@@ -71,8 +71,10 @@ droppedneedle_kernel::sql! {
     pub(super) DROP_ROOT_FOLDER_DIGESTS = "DELETE FROM library_folder_digests WHERE root_id = ?1";
     /// Up to 500 terminal publish journal rows belonging to bundles created
     /// before `?1` where the entire bundle is settled (`cleaned` or
-    /// `compensated`), has no unexpired undo snapshot at `?2`, no un-expired
-    /// recycle-bin replacement, and no generated-output record.
+    /// `compensated`), contains no plugin-added/take-back rows (`add`/`delete`,
+    /// whose take-back undo does not expire), has no unexpired undo snapshot
+    /// at `?2`, no un-expired recycle-bin replacement on any row of the bundle,
+    /// and no generated-output record.
     pub(super) PRUNE_PUBLISH_JOURNAL_CHUNK = "DELETE FROM library_publish_journal \
          WHERE id IN ( \
            SELECT j.id FROM library_publish_journal j \
@@ -82,15 +84,17 @@ droppedneedle_kernel::sql! {
              AND NOT EXISTS ( \
                SELECT 1 FROM library_publish_journal j2 \
                WHERE j2.bundle_id = j.bundle_id \
-                 AND j2.state NOT IN ('cleaned', 'compensated') \
+                 AND (j2.state NOT IN ('cleaned', 'compensated') \
+                      OR j2.kind IN ('add', 'delete')) \
              ) \
              AND NOT EXISTS ( \
                SELECT 1 FROM library_publish_snapshots s \
                WHERE s.bundle_id = j.bundle_id AND s.expires_at > ?2 \
              ) \
              AND NOT EXISTS ( \
-               SELECT 1 FROM library_publish_replacements r \
-               WHERE r.journal_id = j.id \
+               SELECT 1 FROM library_publish_journal j3 \
+               JOIN library_publish_replacements r ON r.journal_id = j3.id \
+               WHERE j3.bundle_id = j.bundle_id \
                  AND r.recycled_at IS NOT NULL AND r.expired_at IS NULL \
              ) \
              AND NOT EXISTS ( \
@@ -123,8 +127,9 @@ droppedneedle_kernel::sql! {
          )";
     /// Up to 500 terminal operation jobs finished before `?1` that are not
     /// referenced by a catalog action, track management state, unconsumed
-    /// automatic edition undo, or an unexpired publish undo snapshot at `?2`.
-    /// Child work, snapshot, plan-item, repair, and idempotency rows cascade.
+    /// automatic edition undo, an unresolved publish bundle, or an unexpired
+    /// publish undo snapshot at `?2`. Child work, snapshot, plan-item, repair,
+    /// and idempotency rows cascade.
     pub(super) PRUNE_OPERATION_JOBS_CHUNK = "DELETE FROM library_operation_jobs \
          WHERE id IN ( \
            SELECT j.id FROM library_operation_jobs j \
@@ -139,6 +144,12 @@ droppedneedle_kernel::sql! {
              AND NOT EXISTS ( \
                SELECT 1 FROM library_automatic_edition_undo u \
                WHERE u.job_id = j.id AND u.consumed_at IS NULL \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_operation_work w \
+               JOIN library_publish_journal pj ON pj.bundle_id = w.bundle_id \
+               WHERE w.job_id = j.id \
+                 AND pj.state NOT IN ('cleaned', 'compensated') \
              ) \
              AND NOT EXISTS ( \
                SELECT 1 FROM library_operation_work w \

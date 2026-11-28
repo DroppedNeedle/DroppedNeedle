@@ -1505,11 +1505,15 @@ fn operational_retention_prunes_closed_rows_and_preserves_undo_and_plays() {
                        'T', 't', 'flac', 'scan', 1, 'automatic');",
         )?;
         // 1. Publish bundles: old settled (prune), old with open sibling (keep),
-        //    old with active undo snapshot (keep), recent settled (keep).
+        //    old with active undo snapshot (keep), old plugin add/delete (keep),
+        //    old with active recycle replacement on a sibling output row (keep whole bundle),
+        //    recent settled (keep).
         for (bundle, created) in [
             ("b-old-done", old_ms),
             ("b-old-open", old_ms),
             ("b-old-undo", old_ms),
+            ("b-old-plugin", old_ms),
+            ("b-old-bin", old_ms),
             ("b-recent", recent_ms),
         ] {
             tx.execute(
@@ -1518,20 +1522,29 @@ fn operational_retention_prunes_closed_rows_and_preserves_undo_and_plays() {
                 rusqlite::params![bundle, created],
             )?;
         }
-        for (id, bundle, state) in [
-            ("j-old-done", "b-old-done", "cleaned"),
-            ("j-old-open-1", "b-old-open", "cleaned"),
-            ("j-old-open-2", "b-old-open", "needs_attention"),
-            ("j-old-undo", "b-old-undo", "cleaned"),
-            ("j-recent", "b-recent", "cleaned"),
+        for (id, bundle, kind, state) in [
+            ("j-old-done", "b-old-done", "audio", "cleaned"),
+            ("j-old-open-1", "b-old-open", "audio", "cleaned"),
+            ("j-old-open-2", "b-old-open", "audio", "needs_attention"),
+            ("j-old-undo", "b-old-undo", "audio", "cleaned"),
+            ("j-old-plugin", "b-old-plugin", "add", "cleaned"),
+            ("j-old-bin-audio", "b-old-bin", "audio", "cleaned"),
+            ("j-old-bin-cover", "b-old-bin", "artwork", "cleaned"),
+            ("j-recent", "b-recent", "audio", "cleaned"),
         ] {
             tx.execute(
                 "INSERT INTO library_publish_journal
                  (id, bundle_id, kind, dest_root, dest_rel, staged, staged_sha256, state)
-                 VALUES (?1, ?2, 'audio', 'r-1', 'a.flac', 's', '0', ?3)",
-                rusqlite::params![id, bundle, state],
+                 VALUES (?1, ?2, ?3, 'r-1', 'a.flac', 's', '0', ?4)",
+                rusqlite::params![id, bundle, kind, state],
             )?;
         }
+        tx.execute(
+            "INSERT INTO library_publish_replacements
+             (journal_id, replaced_rel, replaced_sha256, recycle_to, recycled_at, expired_at)
+             VALUES ('j-old-bin-cover', 'cover.jpg', '0', 'bin/cover.jpg', ?1, NULL)",
+            rusqlite::params![old_ms],
+        )?;
         tx.execute(
             "INSERT INTO library_publish_snapshots
              (id, bundle_id, track_id, blob_sha256, created_at, expires_at)
@@ -1539,11 +1552,13 @@ fn operational_retention_prunes_closed_rows_and_preserves_undo_and_plays() {
             rusqlite::params![old_ms, now_ms + DAY_MS],
         )?;
         // 2. Operation jobs: old succeeded (prune), old running (keep),
-        //    old referenced by catalog_action (keep), recent succeeded (keep).
+        //    old referenced by catalog_action (keep), old failed with unresolved
+        //    needs_attention publish bundle (keep), recent succeeded (keep).
         for (id, state, ts) in [
             ("job-old-done", "succeeded", old_ms),
             ("job-old-running", "running", old_ms),
             ("job-old-ref", "succeeded", old_ms),
+            ("job-old-attn-bundle", "failed", old_ms),
             ("job-recent", "succeeded", recent_ms),
         ] {
             tx.execute(
@@ -1553,6 +1568,13 @@ fn operational_retention_prunes_closed_rows_and_preserves_undo_and_plays() {
                 rusqlite::params![id, state, ts],
             )?;
         }
+        tx.execute(
+            "INSERT INTO library_operation_work
+             (job_id, ordinal, local_album_id, expected_subject_revision, expected_input_revision,
+              action, idempotency_key, state, updated_at, bundle_id)
+             VALUES ('job-old-attn-bundle', 0, 'al-1', 1, '1', 'apply', 'ik-1', 'failed', ?1, 'b-old-open')",
+            rusqlite::params![old_ms],
+        )?;
         tx.execute(
             "INSERT INTO library_catalog_actions
              (id, action_kind, local_album_id, operation_job_id, before_json, after_json, created_at)
@@ -1627,5 +1649,5 @@ fn operational_retention_prunes_closed_rows_and_preserves_undo_and_plays() {
             ))
         })
         .unwrap();
-    assert_eq!(counts, (4, 3, 3, 2, 1));
+    assert_eq!(counts, (7, 5, 4, 2, 1));
 }
