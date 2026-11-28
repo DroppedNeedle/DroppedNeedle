@@ -51,6 +51,8 @@ pub struct NowPlayingSnapshot {
 
 /// Event names on the wire.
 pub mod names {
+    /// Initial handshake carrying this server boot's epoch and current event sequence.
+    pub const STREAM_HELLO: &str = "stream.hello";
     /// Library activity revisions moved.
     pub const ACTIVITY_CHANGED: &str = "activity.changed";
     /// Live now-playing sessions, privacy-projected.
@@ -88,7 +90,8 @@ pub mod names {
     pub const CACHE_SYNC: &str = "cache.sync";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 17] = [
+    pub const ALL: [&str; 18] = [
+        STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
         WANTED_NEW_CANDIDATES,
@@ -109,6 +112,16 @@ pub mod names {
     ];
 }
 
+/// `stream.hello`: sent once immediately when an SSE stream opens so a
+/// reconnecting tab can tell whether any events occurred while it was hidden.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct StreamHello {
+    /// Random identifier for this server boot (changes on restart).
+    pub epoch: String,
+    /// Monotonic count of events published on this boot up to stream open.
+    pub seq: u64,
+}
+
 /// The events the stream sends, keyed by name, for the API document. On
 /// the wire each one is an SSE frame whose `event:` line is `event` here
 /// and whose `data:` line is `data` as JSON. The hub encodes frames itself
@@ -116,6 +129,9 @@ pub mod names {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(tag = "event", content = "data")]
 pub enum StreamEvent {
+    /// To the opening stream: server boot epoch and current event sequence.
+    #[serde(rename = "stream.hello")]
+    StreamHello(StreamHello),
     /// To everyone: library activity revisions moved.
     #[serde(rename = "activity.changed")]
     ActivityChanged(ActivityChanged),
@@ -545,7 +561,7 @@ pub struct Frame {
     pub(super) audience: Audience,
     pub(super) replay: Replay,
     pub(super) name: &'static str,
-    pub(super) id: Option<String>,
+    pub(super) seq: u64,
     pub(super) data: String,
     pub(super) at: std::time::Instant,
 }
@@ -553,40 +569,35 @@ pub struct Frame {
 impl Frame {
     /// Encode one event.
     pub(super) fn encode(event: Event) -> serde_json::Result<Self> {
-        let (audience, replay, name, id, data) = match event {
+        let (audience, replay, name, data) = match event {
             Event::ActivityChanged(payload) => (
                 Audience::Everyone,
                 Replay::State,
                 names::ACTIVITY_CHANGED,
-                Some(payload.id.clone()),
                 serde_json::to_string(&payload)?,
             ),
             Event::NowPlaying(payload) => (
                 Audience::Everyone,
                 Replay::State,
                 names::NOW_PLAYING,
-                None,
                 serde_json::to_string(&payload)?,
             ),
             Event::DownloadsChanged(payload) => (
                 Audience::Everyone,
                 Replay::State,
                 names::DOWNLOADS_CHANGED,
-                Some(payload.id.clone()),
                 serde_json::to_string(&payload)?,
             ),
             Event::CacheSync(payload) => (
                 Audience::Everyone,
                 Replay::State,
                 names::CACHE_SYNC,
-                None,
                 serde_json::to_string(&payload)?,
             ),
             Event::User { user_id, notice } => (
                 Audience::User(user_id),
                 Replay::Notice,
                 notice.name(),
-                None,
                 notice.to_json()?,
             ),
         };
@@ -594,7 +605,7 @@ impl Frame {
             audience,
             replay,
             name,
-            id,
+            seq: 0,
             data,
             at: std::time::Instant::now(),
         })
@@ -605,9 +616,9 @@ impl Frame {
         self.name
     }
 
-    /// The SSE `id:` line, when the event has one.
-    pub fn id(&self) -> Option<&str> {
-        self.id.as_deref()
+    /// Monotonic sequence assigned when this frame was published.
+    pub fn seq(&self) -> u64 {
+        self.seq
     }
 
     /// The JSON payload.

@@ -98,7 +98,7 @@ describe('download queue queries', () => {
 			staleTime: 0
 		});
 		// Invalidations and the interval own freshness, so no focus refetch.
-		expect(summary.refetchOnWindowFocus).toBeUndefined();
+		expect(summary.refetchOnWindowFocus).toBe(false);
 		// The list keeps the default stale window and no always-flag.
 		for (const option of [
 			list.refetchInterval,

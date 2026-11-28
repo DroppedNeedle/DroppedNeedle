@@ -30,6 +30,7 @@ use super::{extract::extract, tokens::hash_token};
 use crate::sqlite::Sessions;
 use crate::users::roles::User;
 use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::events::model::names;
 use droppedneedle_kernel::events::{EventHub, StreamEvent, Subscription};
 use droppedneedle_kernel::mount::{Routes, routes};
 
@@ -119,7 +120,7 @@ pub async fn stream(
         subscription: route.hub.subscribe(caller.user_id()),
         sessions: route.sessions,
         token_hash,
-        opened: false,
+        stage: OpenStage::Retry,
         recheck_at: Instant::now() + SESSION_RECHECK,
     };
     let body = futures_util::stream::unfold(state, |mut state| async move {
@@ -135,21 +136,42 @@ pub async fn stream(
     response
 }
 
+enum OpenStage {
+    Retry,
+    Hello,
+    Live,
+}
+
 /// One open stream.
 struct Stream {
     subscription: Subscription,
     sessions: SessionCheck,
     token_hash: Option<String>,
-    opened: bool,
+    stage: OpenStage,
     recheck_at: Instant,
 }
 
 impl Stream {
     /// The next SSE event to write, or `None` to end the stream.
     async fn next_event(&mut self) -> Option<SseEvent> {
-        if !self.opened {
-            self.opened = true;
-            return Some(SseEvent::default().retry(RETRY));
+        match self.stage {
+            OpenStage::Retry => {
+                self.stage = OpenStage::Hello;
+                return Some(SseEvent::default().retry(RETRY));
+            }
+            OpenStage::Hello => {
+                self.stage = OpenStage::Live;
+                let hello = self.subscription.hello();
+                if let Ok(json) = serde_json::to_string(hello) {
+                    return Some(
+                        SseEvent::default()
+                            .event(names::STREAM_HELLO)
+                            .id(hello.seq.to_string())
+                            .data(json),
+                    );
+                }
+            }
+            OpenStage::Live => {}
         }
         if Instant::now() >= self.recheck_at {
             self.recheck_at = Instant::now() + SESSION_RECHECK;
@@ -158,13 +180,12 @@ impl Stream {
             }
         }
         match tokio::time::timeout(KEEPALIVE, self.subscription.next()).await {
-            Ok(Some(frame)) => {
-                let mut event = SseEvent::default().event(frame.name()).data(frame.data());
-                if let Some(id) = frame.id() {
-                    event = event.id(id);
-                }
-                Some(event)
-            }
+            Ok(Some(frame)) => Some(
+                SseEvent::default()
+                    .event(frame.name())
+                    .id(frame.seq().to_string())
+                    .data(frame.data()),
+            ),
             Ok(None) => None,
             Err(_idle) => Some(SseEvent::default().comment("keepalive")),
         }

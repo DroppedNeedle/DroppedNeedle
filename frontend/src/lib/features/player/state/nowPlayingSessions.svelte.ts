@@ -127,21 +127,47 @@ function createNowPlayingStore(events: EventDispatcher = serverEvents) {
 		}
 	}
 
+	function startTickTimer(): void {
+		if (tickTimer !== undefined) return;
+		if (typeof document !== 'undefined' && document.hidden) return;
+		tickTimer = setInterval(tick, TICK_MS);
+	}
+
+	function stopTickTimer(): void {
+		if (tickTimer !== undefined) {
+			clearInterval(tickTimer);
+			tickTimer = undefined;
+		}
+	}
+
+	function handleVisibilityChange(): void {
+		if (!running) return;
+		if (document.hidden) {
+			stopTickTimer();
+		} else {
+			tick();
+			startTickTimer();
+		}
+	}
+
 	function start(): void {
 		if (running) return;
 		running = true;
 		void hydrate();
 		unsubSnapshot = events.on('snapshot', onSnapshot);
-		tickTimer = setInterval(tick, TICK_MS);
+		startTickTimer();
+		if (typeof document !== 'undefined') {
+			document.addEventListener('visibilitychange', handleVisibilityChange);
+		}
 	}
 
 	function stop(): void {
 		running = false;
 		unsubSnapshot?.();
 		unsubSnapshot = null;
-		if (tickTimer) {
-			clearInterval(tickTimer);
-			tickTimer = undefined;
+		stopTickTimer();
+		if (typeof document !== 'undefined') {
+			document.removeEventListener('visibilitychange', handleVisibilityChange);
 		}
 		sessions = [];
 		interpBasis.clear();

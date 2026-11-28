@@ -27087,6 +27087,11 @@ export interface components {
          *     (`Frame::encode`); this type only describes them.
          */
         StreamEvent: {
+            /** @description To the opening stream: server boot epoch and current event sequence. */
+            data: components["schemas"]["StreamHello"];
+            /** @enum {string} */
+            event: "stream.hello";
+        } | {
             /** @description To everyone: library activity revisions moved. */
             data: components["schemas"]["ActivityChanged"];
             /** @enum {string} */
@@ -27171,6 +27176,19 @@ export interface components {
             data: components["schemas"]["RequestsDecided"];
             /** @enum {string} */
             event: "requests_decided";
+        };
+        /**
+         * @description `stream.hello`: sent once immediately when an SSE stream opens so a
+         *     reconnecting tab can tell whether any events occurred while it was hidden.
+         */
+        StreamHello: {
+            /** @description Random identifier for this server boot (changes on restart). */
+            epoch: string;
+            /**
+             * Format: int64
+             * @description Monotonic count of events published on this boot up to stream open.
+             */
+            seq: number;
         };
         /** @description Typeahead response: one merged list across buckets, best first. */
         SuggestResponse: {

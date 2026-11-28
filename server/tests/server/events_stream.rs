@@ -105,11 +105,20 @@ async fn events_stream_journey_presence_notices_and_replay() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let molly_token = body["token"].as_str().expect("molly token").to_owned();
 
-    // Both streams open with the reconnect delay.
+    // Both streams open with the reconnect delay and the initial hello cursor.
     let mut admin = Stream::open(app.clone(), &admin_token).await;
     let mut molly = Stream::open(app.clone(), &molly_token).await;
     assert_eq!(admin.frame().await, "retry: 5000");
     assert_eq!(molly.frame().await, "retry: 5000");
+    let (hello_name, admin_hello) = admin.event().await;
+    let (molly_hello_name, molly_hello) = molly.event().await;
+    assert_eq!(hello_name, "stream.hello");
+    assert_eq!(molly_hello_name, "stream.hello");
+    let epoch = admin_hello["epoch"].as_str().expect("epoch").to_owned();
+    assert!(!epoch.is_empty());
+    assert_eq!(molly_hello["epoch"], epoch);
+    let initial_seq = admin_hello["seq"].as_u64().expect("initial seq");
+    assert_eq!(molly_hello["seq"].as_u64(), Some(initial_seq));
 
     // A heartbeat goes to everyone as a presence snapshot.
     let (status, body, _) = call(
@@ -155,15 +164,25 @@ async fn events_stream_journey_presence_notices_and_replay() {
     assert_eq!(name, "snapshot", "the admin never sees molly's notice");
     assert_eq!(data["sessions"].as_array().expect("sessions").len(), 0);
 
-    // A tab molly opens now replays current state and her recent notice;
-    // one the admin opens replays the state alone.
+    // A tab molly opens now receives an advanced hello cursor, then replays
+    // current state and her recent notice; one the admin opens replays the
+    // state alone with the same epoch and monotonic seq.
     let mut late = Stream::open(app.clone(), &molly_token).await;
     assert_eq!(late.frame().await, "retry: 5000");
+    let (late_hello_name, late_hello) = late.event().await;
+    assert_eq!(late_hello_name, "stream.hello");
+    assert_eq!(late_hello["epoch"], epoch);
+    let late_seq = late_hello["seq"].as_u64().expect("late seq");
+    assert!(late_seq > initial_seq, "seq must advance after events");
     let mut replayed = vec![late.event().await.0, late.event().await.0];
     replayed.sort();
     assert_eq!(replayed, ["playlist_imported", "snapshot"]);
     let mut late_admin = Stream::open(app.clone(), &admin_token).await;
     assert_eq!(late_admin.frame().await, "retry: 5000");
+    let (admin_late_name, admin_late_hello) = late_admin.event().await;
+    assert_eq!(admin_late_name, "stream.hello");
+    assert_eq!(admin_late_hello["epoch"], epoch);
+    assert_eq!(admin_late_hello["seq"].as_u64(), Some(late_seq));
     assert_eq!(late_admin.event().await.0, "snapshot");
     hub.close();
     assert!(

@@ -38,7 +38,7 @@ const contract = JSON.parse(
 
 function fakeMux() {
 	const listeners = new Map<string, Set<MuxEventListener>>();
-	const connects = new Set<() => void>();
+	const connects = new Set<(stale: boolean) => void>();
 	const mux: MuxEventStream = {
 		connect: () => undefined,
 		disconnect: () => undefined,
@@ -60,8 +60,8 @@ function fakeMux() {
 			const event = new MessageEvent(name, { data: JSON.stringify(data) });
 			for (const listener of listeners.get(name) ?? []) listener(event);
 		},
-		open() {
-			for (const listener of connects) listener();
+		open(stale = true) {
+			for (const listener of connects) listener(stale);
 		}
 	};
 }
@@ -155,13 +155,15 @@ describe('event dispatcher', () => {
 		events.start({ userId: 'user-1', isAdmin: false });
 		const catalogSweeps = () =>
 			h.invalidate.mock.calls.filter(([filter]) =>
-				filter.predicate?.({ queryKey: ['user:user-1', 'artist'] })
+				filter.predicate?.({ queryKey: ['user:user-1', 'local'] })
 			).length;
 		emit('activity.changed', revisions(1));
 		emit('activity.changed', revisions(2));
 		vi.advanceTimersByTime(1000);
 		emit('activity.changed', revisions(3));
 		expect(catalogSweeps()).toBe(1);
+		expect(swept(['user:user-1', 'lyrics'])).toBe(false);
+		expect(swept(['user:user-1', 'discover'])).toBe(false);
 		vi.advanceTimersByTime(9000);
 		expect(catalogSweeps()).toBe(2);
 
@@ -185,12 +187,14 @@ describe('event dispatcher', () => {
 		expect(live).toHaveBeenCalledWith({ task_id: 't1' });
 	});
 
-	it('refreshes what a hidden tab may have missed on every reconnect', () => {
+	it('refreshes what a hidden tab may have missed on stale reconnect, and skips when unchanged', () => {
 		const { mux, open } = fakeMux();
 		const events = createEventDispatcher(mux);
 		events.start({ userId: 'user-1', isAdmin: false });
 		expect(h.invalidate).not.toHaveBeenCalled();
-		open();
+		open(false);
+		expect(h.invalidate).not.toHaveBeenCalled();
+		open(true);
 		expect(swept(['user:user-1', 'following', 'new-releases-unseen'])).toBe(true);
 		expect(swept(['user:user-1', 'wanted', 'list'])).toBe(true);
 		expect(swept(['user:user-1', 'playlists'])).toBe(true);

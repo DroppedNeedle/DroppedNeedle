@@ -16,13 +16,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	catalogChanged: [
 		every('library'),
 		every('library-management'),
-		every('artist'),
 		every('home'),
-		every('discover'),
-		every('genre'),
-		every('lyrics'),
 		every('local'),
-		every('ratings'),
 		every('downloads'),
 		every('drop-import'),
 		key(U, 'search'),

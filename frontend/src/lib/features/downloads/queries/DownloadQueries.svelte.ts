@@ -29,8 +29,9 @@ export const getDownloadActivitySummaryQueryOptions = () =>
 			}),
 		refetchInterval: SAFETY_POLL_MS,
 		refetchIntervalInBackground: false,
-		// reconnect-'always' stays (a reconnect can mean missed SSE events); focus
-		// refetches only when the interval-owned data is actually stale (staleTime: 0).
+		// SSE `downloads.changed` + reconnectEffects (when seq moves) own freshness;
+		// skipping window-focus refetch avoids double-firing on tab return.
+		refetchOnWindowFocus: false,
 		refetchOnReconnect: 'always' as const
 	});
 

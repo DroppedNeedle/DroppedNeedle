@@ -10,8 +10,36 @@ export function createDeckBeat() {
 
 	$effect(() => {
 		if (prefersReducedMotion.current) return;
-		const id = setInterval(() => (cycle += 1), 4200);
-		return () => clearInterval(id);
+		let id: ReturnType<typeof setInterval> | null = null;
+		const start = () => {
+			if (id !== null) return;
+			if (typeof document !== 'undefined' && document.hidden) return;
+			id = setInterval(() => (cycle += 1), 4200);
+		};
+		const stop = () => {
+			if (id !== null) {
+				clearInterval(id);
+				id = null;
+			}
+		};
+		const onVisibility = () => {
+			if (document.hidden) {
+				stop();
+			} else {
+				cycle += 1;
+				start();
+			}
+		};
+		start();
+		if (typeof document !== 'undefined') {
+			document.addEventListener('visibilitychange', onVisibility);
+		}
+		return () => {
+			stop();
+			if (typeof document !== 'undefined') {
+				document.removeEventListener('visibilitychange', onVisibility);
+			}
+		};
 	});
 
 	return {

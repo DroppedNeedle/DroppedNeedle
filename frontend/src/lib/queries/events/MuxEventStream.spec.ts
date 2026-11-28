@@ -33,8 +33,8 @@ class FakeEventSource {
 		this.onopen?.(new Event('open'));
 	}
 
-	emit(type: string, data: unknown): void {
-		const event = new MessageEvent(type, { data: JSON.stringify(data) });
+	emit(type: string, data: unknown, lastEventId = ''): void {
+		const event = new MessageEvent(type, { data: JSON.stringify(data), lastEventId });
 		for (const listener of this.listeners.get(type) ?? []) listener(event);
 	}
 }
@@ -143,5 +143,43 @@ describe('createMuxEventStream', () => {
 
 		expect(FakeEventSource.instances).toHaveLength(1);
 		expect(mux.isConnected).toBe(false);
+	});
+
+	it('skips stale reconnect notification when (epoch, seq) did not move while hidden', () => {
+		const doc = stubDocument(false);
+		const mux = createMuxEventStream();
+		const staleCalls: boolean[] = [];
+		mux.onConnect((stale) => staleCalls.push(stale));
+		mux.on('snapshot', () => undefined);
+		mux.connect();
+
+		// Initial connect: always stale=true, records (e1, 5).
+		FakeEventSource.instances[0].emit('stream.hello', { epoch: 'e1', seq: 5 }, '5');
+		// Live frame advances seq to 7 via lastEventId.
+		FakeEventSource.instances[0].emit('snapshot', { sessions: [] }, '7');
+
+		// Hide and return with no new events (same epoch e1, seq 7).
+		doc.hidden = true;
+		visibilityHandler(doc)();
+		doc.hidden = false;
+		visibilityHandler(doc)();
+		FakeEventSource.instances[1].emit('stream.hello', { epoch: 'e1', seq: 7 }, '7');
+
+		// Hide and return after an event occurred (seq 8).
+		doc.hidden = true;
+		visibilityHandler(doc)();
+		doc.hidden = false;
+		visibilityHandler(doc)();
+		FakeEventSource.instances[2].emit('stream.hello', { epoch: 'e1', seq: 8 }, '8');
+
+		// Hide and return after a server restart (epoch e2, seq 0).
+		doc.hidden = true;
+		visibilityHandler(doc)();
+		doc.hidden = false;
+		visibilityHandler(doc)();
+		FakeEventSource.instances[3].emit('stream.hello', { epoch: 'e2', seq: 0 }, '0');
+
+		expect(staleCalls).toEqual([true, false, true, true]);
+		mux.disconnect();
 	});
 });

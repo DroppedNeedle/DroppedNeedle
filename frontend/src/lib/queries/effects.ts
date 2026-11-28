@@ -15,7 +15,6 @@ import { ArtistLinkQueryKeyFactory } from '$lib/queries/featureKeys';
 import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/DiscoverQueryKeyFactory';
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { FollowQueryKeyFactory } from '$lib/features/following/queries/FollowQueryKeyFactory';
-import { GenreQueryKeyFactory } from '$lib/queries/featureKeys';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 import { DropImportQueryKeyFactory } from '$lib/queries/featureKeys';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
@@ -85,13 +84,8 @@ export const EFFECTS = {
 	catalogChanged: (userId: UserId): Sweep[] => [
 		{ everyScope: [LibraryQueryKeyFactory.feature] },
 		{ everyScope: [LIBRARY_MANAGEMENT] },
-		{ everyScope: [ArtistQueryKeyFactory.feature] },
 		{ everyScope: [HomeQueryKeyFactory.feature] },
-		{ everyScope: [DiscoverQueryKeyFactory.feature] },
-		{ everyScope: [GenreQueryKeyFactory.feature] },
-		{ everyScope: [LyricsQueryKeyFactory.feature] },
 		{ everyScope: [LOCAL_KEYS.feature] },
-		{ everyScope: [RatingQueryKeyFactory.feature] },
 		{ everyScope: [DownloadQueryKeyFactory.feature] },
 		{ everyScope: [DropImportQueryKeyFactory.feature] },
 		{ key: SearchQueryKeyFactory.v3.root(userId) },
