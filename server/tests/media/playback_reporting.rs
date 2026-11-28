@@ -2992,3 +2992,78 @@ async fn a_playback_event_is_a_record_of_its_own_and_never_a_play() {
     );
     assert_eq!(rig.plays(), 2, "forgetting leaves the plays");
 }
+
+/// Playback event retention prunes events older than 365 days across chunks
+/// while preserving recent events, user play history, and imported listens.
+#[tokio::test]
+async fn playback_event_retention_prunes_over_365d_and_keeps_plays_and_imports() {
+    use droppedneedle_kernel::db::{DbError, Lane};
+    use playback::sqlite::PLAYBACK_EVENTS_RETENTION_DAYS;
+
+    const DAY_MS: i64 = 86_400_000;
+    let rig = rig();
+    let now_ms = NOW * 1_000;
+    let old_ms = now_ms - (PLAYBACK_EVENTS_RETENTION_DAYS + 10) * DAY_MS;
+    let recent_ms = now_ms - (PLAYBACK_EVENTS_RETENTION_DAYS - 10) * DAY_MS;
+
+    rig.db
+        .write(Lane::Background, "seed.events", move |tx| {
+            for i in 0..520 {
+                tx.execute(
+                    "INSERT INTO media_playback_events
+                     (id, user_id, track_name, artist_name, source, client, started_at,
+                      ended_at, listened_ms, ended_by, came_from, counted)
+                     VALUES (?1, 'user-1', 'Old Song', 'Band', 'local', 'web', ?2, ?2, 1000,
+                             'finished', 'album', 1)",
+                    rusqlite::params![format!("ev-old-{i}"), old_ms],
+                )?;
+            }
+            for i in 0..2 {
+                tx.execute(
+                    "INSERT INTO media_playback_events
+                     (id, user_id, track_name, artist_name, source, client, started_at,
+                      ended_at, listened_ms, ended_by, came_from, counted)
+                     VALUES (?1, 'user-1', 'Recent Song', 'Band', 'local', 'web', ?2, ?2, 1000,
+                             'finished', 'album', 1)",
+                    rusqlite::params![format!("ev-recent-{i}"), recent_ms],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO library_play_history
+                 (id, user_id, track_name, artist_name, source, played_at)
+                 VALUES ('play-old', 'user-1', 'Old Song', 'Band', 'local', ?1)",
+                rusqlite::params![old_ms],
+            )?;
+            tx.execute(
+                "INSERT INTO media_imported_listens
+                 (user_id, listened_at, track_name, artist_name, imported_at)
+                 VALUES ('user-1', ?1, 'Old Song', 'Band', ?1)",
+                rusqlite::params![old_ms],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+
+    let pruned = rig.deps.store.prune_old_events(now_ms).await.unwrap();
+    assert_eq!(pruned, 520);
+
+    let (events_left, plays_left, imports_left): (i64, i64, i64) = rig
+        .db
+        .read("verify.events", |c| {
+            Ok::<_, DbError>((
+                c.query_row("SELECT COUNT(*) FROM media_playback_events", [], |r| {
+                    r.get(0)
+                })?,
+                c.query_row("SELECT COUNT(*) FROM library_play_history", [], |r| {
+                    r.get(0)
+                })?,
+                c.query_row("SELECT COUNT(*) FROM media_imported_listens", [], |r| {
+                    r.get(0)
+                })?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!((events_left, plays_left, imports_left), (2, 1, 1));
+}

@@ -6,8 +6,8 @@
 //! [`super::rules`], and nothing here touches presence, sessions, dedup or
 //! scrobble jobs. The web player reports its own playbacks ([`submit`]);
 //! a player app's stop report writes one through the compat adapter. Events
-//! are kept like plays, with no age limit; they go with the account, and
-//! [`forget`] removes one person's.
+//! are kept for 365 days (counted plays in `library_play_history` have no age
+//! limit); they also go with the account, and [`forget`] removes one person's.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;

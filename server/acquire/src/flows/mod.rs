@@ -9,6 +9,7 @@
 
 pub mod bundle;
 pub mod loops;
+pub mod retention;
 pub mod seams;
 pub(crate) mod sql;
 pub mod stores;

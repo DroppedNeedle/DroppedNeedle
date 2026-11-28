@@ -1287,6 +1287,8 @@ impl PruneSettings {
 
 /// Store-prune dependencies.
 pub struct PruneDeps {
+    /// Shared database handle for acquire operational retention sweeps.
+    pub db: crate::db::AcquireDb,
     /// The section the retention policy comes from.
     pub settings: Live<AdvancedSettings>,
     /// Request ledger.
@@ -1306,12 +1308,21 @@ pub struct PruneSummary {
     pub watches: u64,
     /// Manual search jobs deleted.
     pub search_jobs: u64,
+    /// Orphaned complete download attempts deleted.
+    pub orphaned_download_attempts: u64,
+    /// Old new-release feed rows deleted.
+    pub new_release_feed: u64,
+    /// Old terminal drop-import jobs deleted.
+    pub drop_import_jobs: u64,
 }
 
 /// One prune at `now`: terminal requests and stopped or fulfilled watches
 /// past the retention window go. The
 /// window is clamped to the settings' 30..3650 days. Manual search jobs
-/// keep their own, shorter window (see [`JobStore::prune`]).
+/// keep their own, shorter window (see [`JobStore::prune`]). Closed
+/// operational tables (new-release feed, terminal drop-import jobs, and
+/// orphaned complete download attempts) are also pruned in 500-row
+/// background chunks.
 pub async fn prune_tick(now: i64, deps: &PruneDeps) -> Result<PruneSummary, RequestsError> {
     // Unreadable retention prunes nothing: a default window could delete
     // history the admin chose to keep.
@@ -1331,10 +1342,16 @@ pub async fn prune_tick(now: i64, deps: &PruneDeps) -> Result<PruneSummary, Requ
         .prune(now as f64)
         .await
         .map_err(|cause| RequestsError::internal(&cause))?;
+    let retention = super::retention::prune_operational_history(&deps.db, now)
+        .await
+        .map_err(|cause| RequestsError::internal(&cause.to_string()))?;
     Ok(PruneSummary {
         requests,
         watches,
         search_jobs,
+        orphaned_download_attempts: retention.orphaned_download_attempts,
+        new_release_feed: retention.new_release_feed,
+        drop_import_jobs: retention.drop_import_jobs,
     })
 }
 

@@ -69,6 +69,101 @@ droppedneedle_kernel::sql! {
     pub(super) DROP_ROOT_MOUNTS = "DELETE FROM library_scan_mounts WHERE root_id = ?1";
     /// Drop cached folder digests for removed root `?1`.
     pub(super) DROP_ROOT_FOLDER_DIGESTS = "DELETE FROM library_folder_digests WHERE root_id = ?1";
+    /// Up to 500 terminal publish journal rows belonging to bundles created
+    /// before `?1` where the entire bundle is settled (`cleaned` or
+    /// `compensated`), has no unexpired undo snapshot at `?2`, no un-expired
+    /// recycle-bin replacement, and no generated-output record.
+    pub(super) PRUNE_PUBLISH_JOURNAL_CHUNK = "DELETE FROM library_publish_journal \
+         WHERE id IN ( \
+           SELECT j.id FROM library_publish_journal j \
+           JOIN library_publish_operations o ON o.bundle_id = j.bundle_id \
+           WHERE j.state IN ('cleaned', 'compensated') \
+             AND o.created_at < ?1 \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_publish_journal j2 \
+               WHERE j2.bundle_id = j.bundle_id \
+                 AND j2.state NOT IN ('cleaned', 'compensated') \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_publish_snapshots s \
+               WHERE s.bundle_id = j.bundle_id AND s.expires_at > ?2 \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_publish_replacements r \
+               WHERE r.journal_id = j.id \
+                 AND r.recycled_at IS NOT NULL AND r.expired_at IS NULL \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_publish_outputs p \
+               WHERE p.journal_id = j.id \
+             ) \
+           LIMIT 500 \
+         )";
+    /// Up to 500 publish operations created before `?1` that have no remaining
+    /// journal rows, undo snapshots, operation blob references, or generated
+    /// output records.
+    pub(super) PRUNE_PUBLISH_OPERATIONS_CHUNK = "DELETE FROM library_publish_operations \
+         WHERE bundle_id IN ( \
+           SELECT o.bundle_id FROM library_publish_operations o \
+           WHERE o.created_at < ?1 \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_publish_journal j WHERE j.bundle_id = o.bundle_id \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_publish_snapshots s WHERE s.bundle_id = o.bundle_id \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_publish_blob_refs r \
+               WHERE r.owner_kind = 'operation' AND r.owner_id = o.bundle_id \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_publish_outputs p WHERE p.bundle_id = o.bundle_id \
+             ) \
+           LIMIT 500 \
+         )";
+    /// Up to 500 terminal operation jobs finished before `?1` that are not
+    /// referenced by a catalog action, track management state, unconsumed
+    /// automatic edition undo, or an unexpired publish undo snapshot at `?2`.
+    /// Child work, snapshot, plan-item, repair, and idempotency rows cascade.
+    pub(super) PRUNE_OPERATION_JOBS_CHUNK = "DELETE FROM library_operation_jobs \
+         WHERE id IN ( \
+           SELECT j.id FROM library_operation_jobs j \
+           WHERE j.state IN ('succeeded', 'failed', 'cancelled', 'stopped') \
+             AND COALESCE(j.terminal_at, j.updated_at, j.created_at) < ?1 \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_catalog_actions a WHERE a.operation_job_id = j.id \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_track_management_state m WHERE m.last_operation_job_id = j.id \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_automatic_edition_undo u \
+               WHERE u.job_id = j.id AND u.consumed_at IS NULL \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM library_operation_work w \
+               JOIN library_publish_snapshots s ON s.bundle_id = w.bundle_id \
+               WHERE w.job_id = j.id AND s.expires_at > ?2 \
+             ) \
+           LIMIT 500 \
+         )";
+    /// Up to 500 identification attempts completed before `?1` that no current
+    /// album, artist, or track external identity row references.
+    pub(super) PRUNE_IDENTIFICATION_ATTEMPTS_CHUNK = "DELETE FROM library_identification_attempts \
+         WHERE id IN ( \
+           SELECT a.id FROM library_identification_attempts a \
+           WHERE a.completed_at < ?1 \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM local_album_external_identities e WHERE e.attempt_id = a.id \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM local_artist_external_identities e WHERE e.attempt_id = a.id \
+             ) \
+             AND NOT EXISTS ( \
+               SELECT 1 FROM local_track_external_identities e WHERE e.attempt_id = a.id \
+             ) \
+           LIMIT 500 \
+         )";
 }
 
 /// `?,?,?` for an `IN` list of `len` values.

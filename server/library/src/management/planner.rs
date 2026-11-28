@@ -2391,15 +2391,17 @@ pub fn plan_album(
     extras.cover_owner = tracks.first().map(|track| track.id.clone());
     // A selection of single files is not the whole album.
     measure_replaygain(ctx, tracks, scope.track_ids.is_none(), &mut extras);
-    let mut saved = Vec::with_capacity(tracks.len());
-    for track in tracks {
-        let mut overrides = ctx.parts.db.read_blocking("management.overrides", |conn| {
-            Ok::<_, ManagementError>(overrides(conn, &scope.album_id, &track.id)?)
-        })?;
-        if let Some(edit) = ctx.tag_edit {
-            overrides = with_tag_edit(overrides, edit, &track.id);
+    let mut saved = ctx.parts.db.read_blocking("management.overrides", |conn| {
+        let mut all = Vec::with_capacity(tracks.len());
+        for track in tracks {
+            all.push(overrides(conn, &scope.album_id, &track.id)?);
         }
-        saved.push(overrides);
+        Ok::<_, ManagementError>(all)
+    })?;
+    if let Some(edit) = ctx.tag_edit {
+        for (overrides, track) in saved.iter_mut().zip(tracks) {
+            *overrides = with_tag_edit(std::mem::take(overrides), edit, &track.id);
+        }
     }
     let subjects: Vec<AcoustIdSubject<'_>> = tracks
         .iter()

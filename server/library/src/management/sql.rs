@@ -184,12 +184,23 @@ droppedneedle_kernel::sql! {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
     pub(super) PURGE_OF_IDEMPOTENCY_KEY = "SELECT impact_token, purged_baseline_count, detached_reference_count \
                      FROM library_management_baseline_purges WHERE idempotency_key = ?1";
-    pub(super) DROP_BASELINE_BLOB_REFS = "DELETE FROM library_publish_blob_refs WHERE owner_kind IN ('baseline', 'v2_baseline')";
-    pub(super) DROP_PUBLISH_BASELINES = "DELETE FROM library_publish_baselines";
-    pub(super) DROP_COVER_BASELINES = "DELETE FROM library_publish_cover_baselines";
+    pub(super) DROP_BASELINE_BLOB_REFS = "DELETE FROM library_publish_blob_refs \
+                 WHERE rowid IN (SELECT rowid FROM library_publish_blob_refs \
+                 WHERE owner_kind IN ('baseline', 'v2_baseline') LIMIT 500)";
+    pub(super) DROP_PUBLISH_BASELINES = "DELETE FROM library_publish_baselines \
+                 WHERE rowid IN (SELECT rowid FROM library_publish_baselines LIMIT 500)";
+    pub(super) DROP_COVER_BASELINES = "DELETE FROM library_publish_cover_baselines \
+                 WHERE rowid IN (SELECT rowid FROM library_publish_cover_baselines LIMIT 500)";
     pub(super) DETACH_BASELINES = "UPDATE library_track_management_state SET baseline_id = NULL, \
-                 row_revision = row_revision + 1 WHERE baseline_id IS NOT NULL";
-    pub(super) DROP_MANAGEMENT_BASELINES = "DELETE FROM library_management_baselines";
+                 row_revision = row_revision + 1 \
+                 WHERE local_track_id IN (SELECT local_track_id FROM library_track_management_state \
+                 WHERE baseline_id IS NOT NULL LIMIT 500)";
+    pub(super) DROP_MANAGEMENT_BASELINES = "DELETE FROM library_management_baselines \
+                 WHERE rowid IN (SELECT rowid FROM library_management_baselines LIMIT 500)";
+    pub(super) SWEEP_UNREFERENCED_MANAGEMENT_BLOBS = "DELETE FROM library_management_blobs \
+                 WHERE sha256 IN (SELECT b.sha256 FROM library_management_blobs b \
+                 WHERE NOT EXISTS (SELECT 1 FROM library_management_baselines m \
+                 WHERE m.semantic_snapshot_blob_sha256 = b.sha256) LIMIT 500)";
     pub(super) RECORD_BASELINE_PURGE = "INSERT INTO library_management_baseline_purges (idempotency_key, impact_token, \
                  actor_user_id, purged_baseline_count, detached_reference_count, created_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)";

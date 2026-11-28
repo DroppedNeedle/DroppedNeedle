@@ -239,6 +239,20 @@ impl SqliteIdentifyStore {
         })
     }
 
+    /// Track identities for `local_track_ids` in one read snapshot.
+    pub(crate) fn track_identities(
+        &self,
+        local_track_ids: &[String],
+    ) -> Result<Vec<Option<TrackIdentity>>, StoreError> {
+        self.db.read_blocking("identify.track_identities", |conn| {
+            let mut out = Vec::with_capacity(local_track_ids.len());
+            for track_id in local_track_ids {
+                out.push(read_track_identity(conn, track_id)?);
+            }
+            Ok(out)
+        })
+    }
+
     /// Save a track's match, guarded like the album's, and carry what
     /// people made of the album's tracks over to the new mapping.
     pub fn save_track_identity(&self, identity: TrackIdentity) -> Result<(), StoreError> {

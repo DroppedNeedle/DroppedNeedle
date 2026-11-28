@@ -888,6 +888,7 @@ impl AcquireSetup {
             },
         );
         let prune = Arc::new(PruneDeps {
+            db: db.clone(),
             settings: config_store.live(),
             ledger: core.requests.store.clone(),
             watches: core.requests.wanted.clone(),
