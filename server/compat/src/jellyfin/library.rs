@@ -322,6 +322,26 @@ impl JellyfinLibrary {
             .pop())
     }
 
+    async fn read_artists(
+        &self,
+        user_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<ArtistView>, CompatError> {
+        let mut unique = ids.to_vec();
+        unique.sort();
+        unique.dedup();
+        if unique.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut views = Vec::with_capacity(unique.len());
+        for chunk in unique.chunks(500) {
+            let found = self.library.artists_by_ids(chunk).await?;
+            let chunk_views = found.into_iter().map(artist_view).collect();
+            views.extend(self.overlay_artists(user_id, chunk_views).await?);
+        }
+        Ok(in_order(ids, views, |view| view.id.as_str()))
+    }
+
     async fn readable_entries(
         &self,
         user_id: &str,
@@ -584,6 +604,15 @@ impl JellyfinLibrary {
         mbid: &str,
     ) -> Result<Option<ArtistView>, ReadFailed> {
         Ok(self.read_artist(user_id, mbid).await?)
+    }
+
+    /// Artists by id in the order asked; unknown ids drop out.
+    pub async fn artists_by_ids(
+        &self,
+        user_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<ArtistView>, ReadFailed> {
+        Ok(self.read_artists(user_id, ids).await?)
     }
 
     /// One track, album or artist (`kind`) as the reads above give it,

@@ -432,12 +432,7 @@ pub(super) async fn favorites_browse(
             )
         }
         _ => {
-            let mut artists = Vec::with_capacity(ids.len());
-            for id in &ids {
-                if let Some(artist) = state.library.artist(user_id, id).await? {
-                    artists.push(artist);
-                }
-            }
+            let artists = state.library.artists_by_ids(user_id, &ids).await?;
             let (artists, total) = page(&artists, start, limit);
             result(
                 build_artists(&b, &artists).await,

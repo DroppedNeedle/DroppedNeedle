@@ -566,16 +566,17 @@ droppedneedle_kernel::sql! {
     /// indexed tracks and art of its own.
     family ARTIST_ART_IN = artist_art_in;
     /// Genres by track count, name tiebreak.
-    pub(crate) GENRES = "WITH tagged(track_id, folded, name) AS ( \
-        SELECT local_track_id, folded_name, name FROM local_track_genres \
+    pub(crate) GENRES = "WITH tagged(track_id, album_id, folded, name) AS ( \
+        SELECT g.local_track_id, t.local_album_id, g.folded_name, g.name \
+        FROM local_track_genres g \
+        JOIN local_tracks t ON t.id = g.local_track_id AND " + LIVE_TRACK + " \
         UNION \
-        SELECT id, genre_folded, genre FROM local_tracks \
-        WHERE genre_folded IS NOT NULL AND genre_folded != '') \
+        SELECT t.id, t.local_album_id, t.genre_folded, t.genre FROM local_tracks t \
+        WHERE " + LIVE_TRACK + " AND t.genre_folded IS NOT NULL AND t.genre_folded != '') \
         SELECT g.folded AS folded_name, MIN(g.name) AS name, \
-        COUNT(DISTINCT t.id) AS track_count, \
-        COUNT(DISTINCT t.local_album_id) AS album_count \
-        FROM tagged g JOIN local_tracks t ON t.id = g.track_id \
-        AND " + LIVE_TRACK + " \
+        COUNT(DISTINCT g.track_id) AS track_count, \
+        COUNT(DISTINCT g.album_id) AS album_count \
+        FROM tagged g \
         GROUP BY g.folded ORDER BY track_count DESC, name ASC";
     /// The newest imports.
     pub(crate) NEWEST_TRACKS = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
@@ -583,11 +584,19 @@ droppedneedle_kernel::sql! {
     /// The oldest imports.
     pub(crate) OLDEST_TRACKS = "SELECT " + TRACK_COLUMNS + " " + TRACK_JOINS
         + " WHERE " + LIVE_TRACK + " ORDER BY t.imported_at ASC, t.id ASC LIMIT ?";
-    /// A uniform random pick of live track ids, optionally from one
-    /// decade (bound three times).
-    pub(crate) RANDOM_TRACK_IDS = "SELECT t.id FROM local_tracks t WHERE " + LIVE_TRACK
-        + " AND (? IS NULL OR (t.year >= ? AND t.year < ? + 10)) \
-        ORDER BY RANDOM() LIMIT ?";
+    /// A uniform random pick of live track ids over the narrow search-key
+    /// index, reading the wide rows for the picked page alone.
+    pub(crate) RANDOM_TRACK_IDS = "SELECT pt.id FROM ( \
+        SELECT t.search_key AS k, RANDOM() AS o FROM local_tracks t \
+        WHERE " + LIVE_TRACK_WALK + " ORDER BY o, k LIMIT ?) p \
+        CROSS JOIN local_tracks pt WHERE pt.search_key = p.k ORDER BY p.o, p.k";
+    /// A uniform random pick of live track ids from one decade (bound twice,
+    /// then the limit).
+    pub(crate) RANDOM_TRACK_IDS_DECADE = "SELECT pt.id FROM ( \
+        SELECT t.search_key AS k, RANDOM() AS o FROM local_tracks t \
+        WHERE " + LIVE_TRACK + " AND t.year >= ? AND t.year < ? + 10 \
+        ORDER BY o, k LIMIT ?) p \
+        CROSS JOIN local_tracks pt WHERE pt.search_key = p.k ORDER BY p.o, p.k";
     /// The track projection for picked ids.
     family TRACKS_IN = tracks_in;
 

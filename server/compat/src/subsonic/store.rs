@@ -542,12 +542,75 @@ impl SubsonicStore {
         &self,
         file_ids: &[String],
     ) -> Result<HashMap<String, ViewTrack>, CompatError> {
-        let tracks = self.library.tracks_by_ids(file_ids).await?;
-        Ok(self
-            .tracks_for_caller(tracks)
-            .await?
-            .into_iter()
-            .map(|view| (view.file_id.clone(), view))
+        let mut unique = file_ids.to_vec();
+        unique.sort();
+        unique.dedup();
+        if unique.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut out = HashMap::with_capacity(unique.len());
+        for chunk in unique.chunks(500) {
+            let tracks = self.library.tracks_by_ids(chunk).await?;
+            for view in self.tracks_for_caller(tracks).await? {
+                out.insert(view.file_id.clone(), view);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Artists by id in the order asked, skipping missing ids, without loading
+    /// their albums.
+    pub async fn get_artists_by_ids(
+        &self,
+        artist_ids: &[String],
+    ) -> Result<Vec<ViewArtist>, CompatError> {
+        let mut unique = artist_ids.to_vec();
+        unique.sort();
+        unique.dedup();
+        if unique.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut by_id = HashMap::with_capacity(unique.len());
+        for chunk in unique.chunks(500) {
+            let artists = self.library.artists_by_ids(chunk).await?;
+            for view in self.artists_for_caller(artists).await? {
+                by_id.insert(view.artist_mbid.clone(), view);
+            }
+        }
+        Ok(artist_ids
+            .iter()
+            .filter_map(|id| by_id.get(id).cloned())
+            .collect())
+    }
+
+    /// Albums with at least one streamable track, by id in the order asked,
+    /// without loading their tracks.
+    pub async fn get_albums_by_ids(
+        &self,
+        album_ids: &[String],
+    ) -> Result<Vec<ViewAlbum>, CompatError> {
+        let mut unique = album_ids.to_vec();
+        unique.sort();
+        unique.dedup();
+        if unique.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut by_id = HashMap::with_capacity(unique.len());
+        for chunk in unique.chunks(500) {
+            let albums: Vec<PlayerAlbum> = self
+                .library
+                .albums_in_order(chunk)
+                .await?
+                .into_iter()
+                .filter(|album| album.record.track_count > 0)
+                .collect();
+            for view in self.albums_for_caller(albums).await? {
+                by_id.insert(view.rg_mbid.clone(), view);
+            }
+        }
+        Ok(album_ids
+            .iter()
+            .filter_map(|id| by_id.get(id).cloned())
             .collect())
     }
 

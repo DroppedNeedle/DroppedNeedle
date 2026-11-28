@@ -393,6 +393,65 @@ impl KeptFacts {
             .await
     }
 
+    /// The kept album lists and album-count status of `artists` (lowercased),
+    /// by artist, in one snapshot.
+    pub(crate) async fn albums_many(
+        &self,
+        artists: &[String],
+    ) -> Result<HashMap<String, (Looked<Vec<RankedAlbum>>, Looked<()>)>, DbError> {
+        let mut unique = artists.to_vec();
+        unique.sort();
+        unique.dedup();
+        if unique.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let list = json(&unique);
+        let asked = unique;
+        self.db
+            .read("discover.facts.albums_many", move |conn| {
+                let fetches = fetch_rows(conn, FactKind::Albums, FactSource::MusicBrainz, &list)?;
+                let counted =
+                    fetch_rows(conn, FactKind::AlbumCounts, FactSource::ListenBrainz, &list)?;
+                let mut grouped: HashMap<String, Vec<RankedAlbum>> = HashMap::new();
+                let rows = conn
+                    .prepare_cached(sql::KEPT_ALBUMS_MANY.text())?
+                    .query_map([&list], sql::KeptAlbumManyColumns::read)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for row in rows {
+                    let artist = row.artist_mbid;
+                    let cols = sql::KeptAlbumColumns {
+                        release_group_mbid: row.release_group_mbid,
+                        title: row.title,
+                        artist_name: row.artist_name,
+                        primary_type: row.primary_type,
+                        secondary_types: row.secondary_types,
+                        first_release_date: row.first_release_date,
+                        credited_artist_mbids: row.credited_artist_mbids,
+                        listeners: row.listeners,
+                        listens: row.listens,
+                    };
+                    let item = album_row(&artist, cols);
+                    grouped.entry(artist).or_default().push(item);
+                }
+                Ok(asked
+                    .into_iter()
+                    .map(|artist| {
+                        let rows = grouped.remove(&artist).filter(|rows| !rows.is_empty());
+                        let albums = looked(fetches.get(&artist), rows);
+                        let counts = counted.get(&artist);
+                        let counted = looked(
+                            counts,
+                            counts
+                                .is_some_and(|row| row.wanted_at.is_none())
+                                .then_some(()),
+                        );
+                        (artist, (albums, counted))
+                    })
+                    .collect())
+            })
+            .await
+    }
+
     /// The kept band links of `artists` (lowercased), by artist.
     pub(crate) async fn links(
         &self,

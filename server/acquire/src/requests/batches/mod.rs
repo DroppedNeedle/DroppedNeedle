@@ -333,10 +333,37 @@ impl DiscoveryBatches {
     /// The caller's Discover batches, newest first.
     pub async fn list(&self, user_id: &str) -> Result<Vec<DiscoveryBatchSummary>, RequestsError> {
         let heads = self.store.heads_of(user_id, BatchSource::Discover).await?;
+        if heads.is_empty() {
+            return Ok(Vec::new());
+        }
+        let batch_ids: Vec<String> = heads.iter().map(|head| head.id.clone()).collect();
+        let mut by_batch = self.store.items_many(&batch_ids).await?;
+        let mut all_mbids: Vec<String> = by_batch
+            .values()
+            .flat_map(|items| items.iter().map(|item| item.release_group_mbid.clone()))
+            .collect();
+        all_mbids.sort();
+        all_mbids.dedup();
+        let owned = if all_mbids.is_empty() {
+            HashSet::new()
+        } else {
+            self.owned(&all_mbids).await?
+        };
         let mut out = Vec::with_capacity(heads.len());
         for head in &heads {
-            let items = self.store.items(&head.id).await?;
-            let statuses = self.statuses(items).await?;
+            let items = by_batch.remove(&head.id).unwrap_or_default();
+            let statuses: Vec<DiscoveryBatchItemStatus> = items
+                .into_iter()
+                .map(|item| DiscoveryBatchItemStatus {
+                    in_library: owned.contains(&item.release_group_mbid.to_ascii_lowercase()),
+                    musicbrainz_id: item.release_group_mbid,
+                    artist_id: item.artist_mbid,
+                    title: item.album_name,
+                    artist_name: item.artist_name,
+                    outcome: item.outcome,
+                    request_status: item.request_status,
+                })
+                .collect();
             out.push(Self::summary(head, &statuses));
         }
         Ok(out)

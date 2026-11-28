@@ -116,7 +116,16 @@ impl PoolJobs {
         let mut walk = Walk::new(proposed::WALK_ARTISTS);
         let mut notes = Notes::default();
         let mut uncounted = Vec::new();
-        for at in rank::walk_order(&ranking.artists, shares) {
+        let order = rank::walk_order(&ranking.artists, shares);
+        let mut to_fetch = Vec::with_capacity(order.len());
+        for &at in &order {
+            let artist = &ranking.artists[at];
+            if !gates.exposure.rests_artist(&artist.mbid) {
+                to_fetch.push(artist.mbid.clone());
+            }
+        }
+        let mut kept_albums = facts.albums_many(&to_fetch).await?;
+        for at in order {
             if walk.done() {
                 break;
             }
@@ -125,7 +134,12 @@ impl PoolJobs {
                 walk.step(artist, AlbumList::Nothing, gates);
                 continue;
             }
-            let (list, counts) = facts.albums(&artist.mbid).await?;
+            let (list, counts) = kept_albums.remove(&artist.mbid).unwrap_or_else(|| {
+                (
+                    crate::discover::facts::Looked::missing(),
+                    crate::discover::facts::Looked::missing(),
+                )
+            });
             notes.saw(
                 now,
                 (FactKind::Albums, FactSource::MusicBrainz, WantOrder::Pool),

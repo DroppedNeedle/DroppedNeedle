@@ -148,10 +148,14 @@ droppedneedle_kernel::sql! {
     /// The live app password with one secret hash.
     pub(super) ACTIVE_APP_PASSWORD_BY_SHA256 = "SELECT " + APP_PASSWORD_COLUMNS
         + " FROM auth_app_passwords WHERE secret_sha256 = ?1 AND revoked = 0";
-    /// The app password with one secret hash, live or revoked, and whether
-    /// it is revoked.
-    pub(super) APP_PASSWORD_BY_SHA256 = "SELECT " + APP_PASSWORD_COLUMNS
-        + ", revoked FROM auth_app_passwords WHERE secret_sha256 = ?1";
+    /// The app password with one secret hash, live or revoked, whether it is
+    /// revoked, and its owning user (when present) in one read.
+    pub(super) APP_PASSWORD_WITH_USER_BY_SHA256 = "SELECT p.id, p.user_id, p.name, \
+        p.secret_sha256, p.secret_encrypted, p.created_at, p.last_used_at, p.last_client, \
+        p.revoked, u.id, u.display_name, u.email, u.avatar_url, u.role, u.created_at, \
+        u.last_login_at, u.username, u.username_display \
+        FROM auth_app_passwords p LEFT JOIN auth_users u ON u.id = p.user_id \
+        WHERE p.secret_sha256 = ?1";
     /// Live app passwords of one account: oldest first, id tiebreak.
     pub(super) ACTIVE_APP_PASSWORDS_OF_USER = "SELECT " + APP_PASSWORD_COLUMNS
         + " FROM auth_app_passwords WHERE user_id = ?1 AND revoked = 0 \

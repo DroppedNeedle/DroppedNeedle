@@ -60,16 +60,26 @@ async fn served_entries(
     ctx: &Ctx<'_>,
     entries: &[PlaylistEntry],
 ) -> Result<Vec<(String, ViewTrack)>, SubsonicError> {
-    let mut served = Vec::new();
-    for entry in entries {
-        let Some(file_id) = entry.library_file_id.as_deref() else {
-            continue;
-        };
-        if let Some(track) = ctx.store.get_track(file_id).await.map_err(Ctx::store_err)? {
-            served.push((entry.id.clone(), track));
-        }
+    let file_ids: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry.library_file_id.clone())
+        .collect();
+    if file_ids.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(served)
+    let by_id = ctx
+        .store
+        .get_tracks_by_file_ids(&file_ids)
+        .await
+        .map_err(Ctx::store_err)?;
+    Ok(entries
+        .iter()
+        .filter_map(|entry| {
+            let file_id = entry.library_file_id.as_deref()?;
+            let track = by_id.get(file_id)?.clone();
+            Some((entry.id.clone(), track))
+        })
+        .collect())
 }
 
 /// A playlist with the tracks it serves.
@@ -165,12 +175,15 @@ pub async fn create_playlist(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
         .map(|sid| decode_expect(sid, IdKind::Track))
         .collect::<Result<Vec<_>, _>>()?;
     let song_file_ids = current_tracks(ctx, song_file_ids).await?;
-    let mut tracks = Vec::new();
-    for fid in &song_file_ids {
-        if let Some(track) = ctx.store.get_track(fid).await.map_err(Ctx::store_err)? {
-            tracks.push(track);
-        }
-    }
+    let by_id = ctx
+        .store
+        .get_tracks_by_file_ids(&song_file_ids)
+        .await
+        .map_err(Ctx::store_err)?;
+    let tracks: Vec<ViewTrack> = song_file_ids
+        .iter()
+        .filter_map(|fid| by_id.get(fid).cloned())
+        .collect();
     let mut other_owner = None;
     let record = match ctx.p("playlistId")? {
         Some(playlist_id) => {
@@ -422,44 +435,49 @@ pub async fn starred_lists(
     SubsonicError,
 > {
     let user_id = ctx.user()?.user_id().to_owned();
-    let mut artists = Vec::new();
-    for (mbid, _) in ctx
+    let artist_ids: Vec<String> = ctx
         .store
         .list_favorites(&user_id, IdKind::Artist)
         .await
         .map_err(Ctx::store_err)?
-    {
-        if let Some((artist, _)) = ctx
-            .store
-            .get_artist_with_albums(&mbid)
-            .await
-            .map_err(Ctx::store_err)?
-        {
-            artists.push(artist);
-        }
-    }
-    let mut albums = Vec::new();
-    for (rg, _) in ctx
+        .into_iter()
+        .map(|(mbid, _)| mbid)
+        .collect();
+    let artists = ctx
+        .store
+        .get_artists_by_ids(&artist_ids)
+        .await
+        .map_err(Ctx::store_err)?;
+    let album_ids: Vec<String> = ctx
         .store
         .list_favorites(&user_id, IdKind::Album)
         .await
         .map_err(Ctx::store_err)?
-    {
-        if let Some(album) = ctx.store.get_album(&rg).await.map_err(Ctx::store_err)? {
-            albums.push(album);
-        }
-    }
-    let mut songs = Vec::new();
-    for (fid, _) in ctx
+        .into_iter()
+        .map(|(rg, _)| rg)
+        .collect();
+    let albums = ctx
+        .store
+        .get_albums_by_ids(&album_ids)
+        .await
+        .map_err(Ctx::store_err)?;
+    let track_ids: Vec<String> = ctx
         .store
         .list_favorites(&user_id, IdKind::Track)
         .await
         .map_err(Ctx::store_err)?
-    {
-        if let Some(track) = ctx.store.get_track(&fid).await.map_err(Ctx::store_err)? {
-            songs.push(track);
-        }
-    }
+        .into_iter()
+        .map(|(fid, _)| fid)
+        .collect();
+    let tracks_by_id = ctx
+        .store
+        .get_tracks_by_file_ids(&track_ids)
+        .await
+        .map_err(Ctx::store_err)?;
+    let songs: Vec<super::views::ViewTrack> = track_ids
+        .iter()
+        .filter_map(|fid| tracks_by_id.get(fid).cloned())
+        .collect();
     Ok((artists, albums, songs))
 }
 

@@ -18,7 +18,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use super::sql;
-use super::stores::{AlbumRecord, ArtistRecord, StoreError, TrackRecord};
+use super::stores::{AlbumRecord, ArtistRecord, GenreRecord, StoreError, TrackRecord};
 
 /// The local catalog. `Clone` is cheap; clones share the database and the
 /// remembered totals.
@@ -36,6 +36,8 @@ struct Totals {
     counted: HashMap<String, Vec<u64>>,
     /// The album counts per primary format, once counted at the revision.
     formats: Option<Vec<(String, u64)>>,
+    /// The library's genres, once counted at the revision.
+    genres: Option<Vec<GenreRecord>>,
 }
 
 /// Most totals remembered at one revision; past this they are dropped.
@@ -144,6 +146,43 @@ impl LocalCatalog {
             };
         }
         memo.formats = Some(counted.clone());
+        Ok(counted)
+    }
+
+    /// The library's genres at the catalog revision now: remembered from an
+    /// earlier ask, else counted by `count`.
+    pub(crate) async fn genres_cached<F>(&self, count: F) -> Result<Vec<GenreRecord>, StoreError>
+    where
+        F: FnOnce(&Connection) -> rusqlite::Result<Vec<GenreRecord>> + Send + 'static,
+    {
+        let revision: i64 = self
+            .read("library.catalog.revision", |conn| {
+                scalar(conn, sql::CATALOG_REVISION.text(), &[])
+            })
+            .await?;
+        {
+            let memo = self
+                .totals
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if memo.revision == revision
+                && let Some(genres) = &memo.genres
+            {
+                return Ok(genres.clone());
+            }
+        }
+        let counted = self.read("library.genres", count).await?;
+        let mut memo = self
+            .totals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if memo.revision != revision {
+            *memo = Totals {
+                revision,
+                ..Totals::default()
+            };
+        }
+        memo.genres = Some(counted.clone());
         Ok(counted)
     }
 

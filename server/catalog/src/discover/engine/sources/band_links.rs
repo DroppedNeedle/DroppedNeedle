@@ -372,8 +372,12 @@ pub(crate) async fn read(
     });
     linked.truncate(proposed::LINKED_ARTISTS);
 
+    let linked_ids: Vec<String> = linked.iter().map(|artist| artist.mbid.clone()).collect();
+    let mut kept_albums = facts.albums_many(&linked_ids).await?;
     for artist in linked {
-        let (list, counts) = facts.albums(&artist.mbid).await?;
+        let (list, counts) = kept_albums
+            .remove(&artist.mbid)
+            .unwrap_or_else(|| (Looked::missing(), Looked::missing()));
         notes.saw(
             now,
             (FactKind::Albums, FactSource::MusicBrainz, WantOrder::Pool),
