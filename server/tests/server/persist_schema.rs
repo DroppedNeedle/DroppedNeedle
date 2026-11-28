@@ -514,6 +514,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0185_discover_app_playlists.sql",
         "3240dd59344c8bc45687d104e938badc25ed7bfd84b7495a26f9fc7b058c1095",
     ),
+    (
+        "0186_efficiency_indexes.sql",
+        "e533d65d291d90201300d201f3b2f36beacfa61af633c52dd167db1821fd7054",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -6992,6 +6996,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::sql::NEWEST_TRACKS",
     "droppedneedle_catalog::local::sql::OLDEST_TRACKS",
     "droppedneedle_catalog::local::sql::RANDOM_TRACK_IDS",
+    "droppedneedle_catalog::local::sql::RANDOM_TRACK_IDS_DECADE",
     "droppedneedle_catalog::local::sql::GENRES",
     "droppedneedle_catalog::local::sql::GENRE_TRACKS",
     "droppedneedle_catalog::local::sql::GENRE_TRACK_COUNT",
@@ -7750,4 +7755,66 @@ fn every_table_is_strict_and_every_time_is_an_integer() {
         [],
     );
     assert!(times.is_empty(), "times that are not integers: {times:?}");
+}
+
+/// 0186 adds the 10 targeted lookup/partial indexes and drops the 9 strictly
+/// redundant indexes cleanly when upgrading from 0185.
+#[test]
+fn efficiency_indexes_upgrade_adds_targeted_and_drops_redundant() {
+    let dir = ScratchDir::new("efficiency-indexes-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 186)
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 185);
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 186);
+
+    let indexes = texts(
+        &connection,
+        "SELECT name FROM sqlite_master WHERE type = 'index'",
+        [],
+    );
+    for added in [
+        "idx_catalog_playlist_tracks_album_id",
+        "idx_library_publish_journal_open",
+        "idx_management_plan_bundle",
+        "idx_durable_jobs_prune",
+        "idx_durable_jobs_active",
+        "idx_download_tasks_search_job_id",
+        "idx_download_attempts_warnings",
+        "idx_local_artists_converged_mbid",
+        "idx_library_operation_jobs_recent",
+        "idx_auth_tokens_revoked",
+    ] {
+        assert!(
+            indexes.iter().any(|name| name == added),
+            "expected index {added} to exist after 0186"
+        );
+    }
+    for dropped in [
+        "idx_local_albums_search",
+        "idx_management_plan_cursor",
+        "idx_management_baseline_track",
+        "idx_management_metadata_lookup",
+        "idx_download_tasks_user",
+        "idx_quarantine_lookup",
+        "idx_acquire_followed_artists_user",
+        "idx_scan_failures_run",
+        "idx_plugin_tick_state_plugin",
+    ] {
+        assert!(
+            !indexes.iter().any(|name| name == dropped),
+            "expected redundant index {dropped} to be dropped by 0186"
+        );
+    }
 }

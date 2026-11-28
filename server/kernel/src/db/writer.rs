@@ -1758,7 +1758,8 @@ pub fn apply_connection_pragmas(connection: &Connection) -> Result<(), DbError> 
          PRAGMA mmap_size={mmap};
          PRAGMA temp_store=MEMORY;
          PRAGMA cache_size={cache};
-         PRAGMA wal_autocheckpoint={checkpoint};",
+         PRAGMA wal_autocheckpoint={checkpoint};
+         PRAGMA journal_size_limit=67108864;",
         mmap = crate::db::MMAP_SIZE,
         cache = crate::db::CACHE_SIZE_KIB,
         checkpoint = crate::db::WAL_AUTOCHECKPOINT,
