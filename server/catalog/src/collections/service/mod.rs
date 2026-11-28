@@ -15,6 +15,7 @@ mod rotation;
 
 pub use follows::follow_status;
 pub(crate) use playlists::MAX_COVER_BYTES;
+pub(super) use playlists::clean_name;
 pub(in crate::collections) use playlists::import_entry;
 pub use playlists::{SavedPlaylist, Visible};
 

@@ -65,3 +65,17 @@ Apps list your own playlists and those shared with you, plus other people's publ
 Discover keeps playlists for you in your apps: "This week's set" (the albums of your weekly set your library holds), "From your shelves" (your own albums played a lot but not lately, and the ones you asked for and never played) and one for each of your Daily Mixes (its tracks your library holds, named as the mix). The app makes them and changes them by itself; you can play them in your apps but not edit them, and the web UI doesn't list them, as Discover shows them there already. A list whose section you switched off on Discover is left out, and "Discover playlists in apps" under Profile > Scrobbling & Discovery turns them all off. "Forget my history" removes them.
 
 Similar songs (Subsonic `getSimilarSongs`) and instant mixes (Jellyfin's Instant Mix and Similar) come from your library only. Once an admin turns on sound analysis (Settings > Library) and it has analysed nine in ten of your tracks, they are the tracks that sound like the song, album or artist; until then, and for a track it hasn't analysed yet, the album artist's own tracks. While it has, Subsonic apps that support the OpenSubsonic `sonicSimilarity` extension can also ask for tracks that sound alike and for a path of songs from one track to another. An artist's similar artists list the artists in your library that Discover found close to it. A track is transcoded only when the app asks for another format or a lower bitrate. A Jellyfin app gets at most 20,000 items per request, and apps that page through a list get the rest. The details, including sign-in limits, pictures and ids, are in [Music apps](discovery.md#music-apps).
+
+### Saved smart playlists
+
+A client signed in to the native v3 API can save a private playlist of library tracks rated by that listener.
+Send `{"name":"Five stars","min_rating":5}` to `POST /api/v3/smart-playlists`.
+A minimum of 1 through 5 stars is supported. The response includes the new playlist's
+`id`. List the listener's definitions with `GET /api/v3/smart-playlists`, or use
+`GET`, `PUT` and `DELETE` on `/api/v3/smart-playlists/{id}` to read, replace or
+remove a definition.
+
+Read matching tracks at `GET /api/v3/smart-playlists/{id}/tracks?limit=50`.
+Follow `next_cursor` as the next request's `cursor` until it is null. A page holds at most
+500 tracks. The playlist can span any number of pages, and reads reflect current
+ratings and file availability. Start at the first page again after editing the rule.

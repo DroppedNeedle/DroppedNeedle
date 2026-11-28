@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 211);
+    assert_eq!(table_names(&connection).len(), 212);
     assert_eq!(
         scalar(
             &connection,
@@ -522,6 +522,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0187_forget_empty_album_custom_editions.sql",
         "3c16a93b9cebb4c2af6130c1bdd65d2f1fc74a715967cc95377170fa0a4b8d04",
     ),
+    (
+        "0188_smart_playlists.sql",
+        "e7b1f778522f97aee6b777b1a7cd669a64601c722f5d7decc78da4fcedd9ac37",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -620,6 +624,48 @@ fn forget_empty_album_custom_editions_allows_delete_keeps_update_immutable() {
         [],
     )
     .unwrap();
+}
+
+/// Saved rules start empty on upgrade and leave with their owner.
+#[test]
+fn smart_playlist_upgrade_preserves_ratings_and_cascades_rules() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 188)
+        .unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u', 'Listener', 1);
+         INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at)
+         VALUES ('u', 'track', 'track-one', 5, 1);",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), 188);
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM catalog_smart_playlists"),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT rating FROM catalog_user_ratings WHERE item_id='track-one'"
+        ),
+        5
+    );
+    conn.execute_batch(
+        "PRAGMA foreign_keys=ON;
+         INSERT INTO catalog_smart_playlists (id,user_id,name,min_rating) VALUES ('p','u','Stars',5);
+         DELETE FROM auth_users WHERE id='u';",
+    ).unwrap();
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM catalog_smart_playlists"),
+        0
+    );
 }
 
 /// The files in `server/migrations/`, by name.
@@ -5750,6 +5796,7 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_playlist_source_songs", "playlist_id", "catalog_playlists", "CASCADE"),
     ("catalog_playlist_tracks", "playlist_id", "catalog_playlists", "CASCADE"),
     ("catalog_playlists", "user_id", "auth_users", "CASCADE"),
+    ("catalog_smart_playlists", "user_id", "auth_users", "CASCADE"),
     ("catalog_rotation_lists", "playlist_id", "catalog_playlists", "SET NULL"),
     ("catalog_rotation_lists", "user_id", "auth_users", "CASCADE"),
     ("catalog_rotation_prefs", "user_id", "auth_users", "CASCADE"),

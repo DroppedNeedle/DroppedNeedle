@@ -10533,6 +10533,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/smart-playlists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the caller's private rules, ordered by name. */
+        get: operations["list_smart_playlists"];
+        put?: never;
+        /** Save a new private rule. */
+        post: operations["create_smart_playlist"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/smart-playlists/{playlist_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one saved rule. */
+        get: operations["get_smart_playlist"];
+        /** Replace a saved rule without changing its id. */
+        put: operations["update_smart_playlist"];
+        post?: never;
+        /** Delete a saved rule. */
+        delete: operations["delete_smart_playlist"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/smart-playlists/{playlist_id}/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Page through the current matching library tracks in title order. */
+        get: operations["smart_playlist_tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/stream/{source}/{*key}": {
         parameters: {
             query?: never;
@@ -21770,6 +21824,116 @@ export interface components {
             total: number | null;
         };
         /** @description One page of a list. */
+        Page_TrackView: {
+            items: {
+                /** @description Local album-artist id of the owning album. */
+                album_artist_id?: string | null;
+                /** @description Linked MusicBrainz id of the album artist, when identified. */
+                album_artist_mbid?: string | null;
+                /** @description Album artist display name. */
+                album_artist_name: string;
+                /** @description Owning local album id. */
+                album_id: string;
+                /** @description Album title. */
+                album_title: string;
+                /**
+                 * @description The owning album's `art_missing`: true when the server knows its
+                 *     cover routes answer 404. False means ask.
+                 */
+                art_missing: boolean;
+                /** @description Local track-artist id, when credited. */
+                artist_id?: string | null;
+                /**
+                 * @description Linked MusicBrainz id of the track artist (the album artist when
+                 *     the track carries no credit), when identified.
+                 */
+                artist_mbid?: string | null;
+                /** @description Track artist display name. */
+                artist_name: string;
+                /**
+                 * Format: int64
+                 * @description Bit depth, when probed (lossless and PCM files).
+                 */
+                bit_depth?: number | null;
+                /**
+                 * Format: int64
+                 * @description Bit rate in kbit/s, when probed.
+                 */
+                bit_rate?: number | null;
+                /**
+                 * Format: int64
+                 * @description Channel count, when probed.
+                 */
+                channels?: number | null;
+                /**
+                 * @description True when the owning album has art of its own: a folder image or an
+                 *     embedded picture.
+                 */
+                cover_available: boolean;
+                /**
+                 * Format: double
+                 * @description Import time, unix seconds.
+                 */
+                date_added?: number | null;
+                /**
+                 * Format: int64
+                 * @description Disc number.
+                 */
+                disc_number: number;
+                /**
+                 * Format: double
+                 * @description Duration, seconds.
+                 */
+                duration_seconds?: number | null;
+                /** @description True when the caller favorited this track. */
+                favorite: boolean;
+                /**
+                 * Format: int64
+                 * @description File size, bytes.
+                 */
+                file_size_bytes: number;
+                /** @description Container or codec label, e.g. `flac`. */
+                format: string;
+                /** @description First genre tag, when tagged. */
+                genre?: string | null;
+                /** @description Local track id. */
+                id: string;
+                /** @description Linked MusicBrainz recording, when identified. */
+                recording_mbid?: string | null;
+                /** @description Linked release group of the owning album, when identified. */
+                release_group_mbid?: string | null;
+                /**
+                 * Format: int64
+                 * @description The track row's revision, which its removal echoes.
+                 */
+                row_revision: number;
+                /**
+                 * Format: int64
+                 * @description Sample rate, when probed.
+                 */
+                sample_rate?: number | null;
+                /** @description Track title. */
+                title: string;
+                /**
+                 * Format: int64
+                 * @description Track number within the disc.
+                 */
+                track_number: number;
+                /**
+                 * Format: int64
+                 * @description Release year, when known.
+                 */
+                year?: number | null;
+            }[];
+            /** @description Pass back as `cursor` for the next page; null on the last. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Rows in the whole list, for lists that count them.
+             */
+            total: number | null;
+        };
+        /** @description One page of a list. */
         Page_WaitingAlbumView: {
             items: {
                 album_id: string;
@@ -26741,6 +26905,28 @@ export interface components {
             slskd_downloads_dir?: string | null;
             /** @description slskd version, when the probe reached it. */
             version?: string | null;
+        };
+        /** @description A saved rule. Track membership is evaluated when a client requests a page. */
+        SmartPlaylist: {
+            /** @description Stable playlist id. */
+            id: string;
+            /**
+             * Format: int32
+             * @description Include tracks this listener rated at least this many stars.
+             */
+            min_rating: number;
+            /** @description Listener-chosen display name. */
+            name: string;
+        };
+        /** @description Create or replace a private rule. */
+        SmartPlaylistInput: {
+            /**
+             * Format: int32
+             * @description Minimum rating, inclusive. Unrated tracks are excluded.
+             */
+            min_rating: number;
+            /** @description Display name, up to 200 UTF-8 bytes after trimming. */
+            name: string;
         };
         /**
          * @description Sound analysis: the library's own files read once in the background to
@@ -55936,6 +56122,266 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SetupFound"];
+                };
+            };
+        };
+    };
+    list_smart_playlists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owned smart playlists */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmartPlaylist"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_smart_playlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SmartPlaylistInput"];
+            };
+        };
+        responses: {
+            /** @description Created playlist */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmartPlaylist"];
+                };
+            };
+            /** @description Invalid definition */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_smart_playlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Playlist id */
+                playlist_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owned smart playlist */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmartPlaylist"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such owned playlist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_smart_playlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Playlist id */
+                playlist_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SmartPlaylistInput"];
+            };
+        };
+        responses: {
+            /** @description Updated smart playlist */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmartPlaylist"];
+                };
+            };
+            /** @description Invalid definition */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such owned playlist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_smart_playlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Playlist id */
+                playlist_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such owned playlist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    smart_playlist_tracks: {
+        parameters: {
+            query?: {
+                /** @description Tracks per page, default 50, clamped to 1–500. */
+                limit?: number;
+                /** @description The previous page's opaque `next_cursor`. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Playlist id */
+                playlist_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching tracks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_TrackView"];
+                };
+            };
+            /** @description Invalid page */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such owned playlist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
