@@ -67,6 +67,20 @@ Discover keeps playlists for you in your apps: "This week's set" (the albums of 
 
 Similar songs (Subsonic `getSimilarSongs`) and instant mixes (Jellyfin's Instant Mix and Similar) come from your library only. Once an admin turns on sound analysis (Settings > Library) and it has analysed nine in ten of your tracks, they are the tracks that sound like the song, album or artist; until then, and for a track it hasn't analysed yet, the album artist's own tracks. While it has, Subsonic apps that support the OpenSubsonic `sonicSimilarity` extension can also ask for tracks that sound alike and for a path of songs from one track to another. An artist's similar artists list the artists in your library that Discover found close to it. A track is transcoded only when the app asks for another format or a lower bitrate. A Jellyfin app gets at most 20,000 items per request, and apps that page through a list get the rest. The details, including sign-in limits, pictures and ids, are in [Music apps](discovery.md#music-apps).
 
+### Saved smart playlists
+
+A client signed in to the native v3 API can save a private playlist of library tracks rated by that listener.
+Send `{"name":"Five stars","min_rating":5}` to `POST /api/v3/smart-playlists`.
+A minimum of 1 through 5 stars is supported. The response includes the new playlist's
+`id`. List the listener's definitions with `GET /api/v3/smart-playlists`, or use
+`GET`, `PUT` and `DELETE` on `/api/v3/smart-playlists/{id}` to read, replace or
+remove a definition.
+
+Read matching tracks at `GET /api/v3/smart-playlists/{id}/tracks?limit=50`.
+Follow `next_cursor` as the next request's `cursor` until it is null. A page holds at most
+500 tracks. The playlist can span any number of pages, and reads reflect current
+ratings and file availability. Start at the first page again after editing the rule.
+
 ## Share links
 
 A share link is a link to songs that anyone can open, with no account: it opens a page with each song's cover and a player. Make one with **Share link** in the menu of a song, an album or a playlist in the web app, which shows the link with buttons to share or copy it, or with a Subsonic app's Share button (Arpeggi has one). The web app makes links, and links open, with the OpenSubsonic API off; a Subsonic app needs it on to make them. The page offers no download button, but it plays the original files, so whoever has the link can save them. Under each song, **Open in** links search for it on Spotify, Apple Music, YouTube Music and Deezer, for a friend who listens there.

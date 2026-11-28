@@ -83,6 +83,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(195, "0195_needle_drop_list.sql"),
     migration!(196, "0196_year_review_include_listens.sql"),
     migration!(197, "0197_playlist_folders.sql"),
+    migration!(198, "0198_smart_playlists.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

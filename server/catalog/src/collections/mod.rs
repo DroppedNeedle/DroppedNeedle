@@ -18,6 +18,7 @@ pub mod models;
 pub mod remote_import;
 pub mod rotation;
 pub mod service;
+pub mod smart_playlists;
 pub(crate) mod sql;
 pub mod state;
 pub mod store;
