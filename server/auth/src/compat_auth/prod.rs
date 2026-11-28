@@ -97,14 +97,11 @@ impl CompatPasswords {
         if !due {
             return;
         }
-        if let Err(error) = self
-            .users
-            .app_passwords
-            .touch(&sha, clock_now(&self.users), client)
-            .await
-        {
-            tracing::warn!(%error, "app-password use stamp failed");
-        }
+        self.users.app_passwords.touch_later(
+            sha,
+            clock_now(&self.users),
+            client.map(str::to_owned),
+        );
     }
 
     /// User id for a lowercased username.

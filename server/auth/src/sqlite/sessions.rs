@@ -189,14 +189,15 @@ impl Sessions {
         Ok(written)
     }
 
-    /// Delete a batch of dead tokens in a write of its own, so a large batch
-    /// can never push the sign-in past its budget. The session is already
-    /// stored, so a failed sweep is logged and the next sign-in tries again.
+    /// Delete a batch of dead tokens in a background write of its own, so a
+    /// large batch can never push the sign-in past its budget or block
+    /// foreground writes. The session is already stored, so a failed sweep is
+    /// logged and the next sign-in tries again.
     async fn sweep(&self, now_unix: i64) {
         if let Err(error) = self
             .db
             .lane()
-            .write(Lane::Foreground, "auth.session.sweep", move |tx| {
+            .write(Lane::Background, "auth.session.sweep", move |tx| {
                 sweep_dead_tokens(tx, now_unix)
             })
             .await

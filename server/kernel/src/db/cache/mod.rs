@@ -265,6 +265,7 @@ impl Shared {
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
+        connection.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;")?;
         Ok(connection)
     }
 
@@ -479,17 +480,21 @@ impl CacheDb {
         }
         let read = self
             .read(move |connection| {
-                let mut statement = connection.prepare_cached(sql::GET.text())?;
+                let tx = connection.unchecked_transaction()?;
                 let mut rows = Vec::with_capacity(wanted.len());
-                for (index, key) in wanted {
-                    let row = statement
-                        .query_row([&key], |row| {
-                            let kind: String = row.get(0)?;
-                            Ok((kind, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-                        })
-                        .optional()?;
-                    rows.push((index, row));
+                {
+                    let mut statement = tx.prepare_cached(sql::GET.text())?;
+                    for (index, key) in wanted {
+                        let row = statement
+                            .query_row([&key], |row| {
+                                let kind: String = row.get(0)?;
+                                Ok((kind, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                            })
+                            .optional()?;
+                        rows.push((index, row));
+                    }
                 }
+                tx.commit()?;
                 Ok(rows)
             })
             .await

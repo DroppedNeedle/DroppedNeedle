@@ -213,7 +213,7 @@ async fn token_scheme_verifies_and_rejects() {
         authenticate(&store, &params).await.unwrap().user_id,
         "user-alice"
     );
-    let stamped = rig.app_password("alice-secret").await;
+    let stamped = wait_for_stamp(&rig, "alice-secret").await;
     assert!(stamped.last_used_at.is_some());
     assert_eq!(stamped.last_client.as_deref(), Some("symfonium"));
 
@@ -314,6 +314,21 @@ async fn subsonic_username_is_stripped_before_lookup() {
     );
 }
 
+/// Wait briefly for the fire-and-forget background `last_used_at` stamp to commit.
+async fn wait_for_stamp(
+    rig: &crate::common::auth::AuthRig,
+    secret: &str,
+) -> droppedneedle_auth::users::models::AppPasswordRecord {
+    for _ in 0..400 {
+        let row = rig.app_password(secret).await;
+        if row.last_used_at.is_some() {
+            return row;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    rig.app_password(secret).await
+}
+
 #[test]
 fn jsonp_callback_allows_unicode_word_chars_and_counts_chars() {
     assert!(callback_is_safe("cbé.ok$1"));
@@ -330,7 +345,7 @@ async fn apikey_scheme_is_lone_and_rejects_account_passwords() {
         authenticate(&store, &params).await.unwrap().user_id,
         "user-bob"
     );
-    let stamped = rig.app_password("bob-secret").await;
+    let stamped = wait_for_stamp(&rig, "bob-secret").await;
     assert!(stamped.last_used_at.is_some());
     assert_eq!(stamped.last_client, None);
 
