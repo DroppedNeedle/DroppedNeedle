@@ -14,8 +14,8 @@ import { constants, brotliCompressSync } from 'node:zlib';
 
 // The numbers measured when this check was added, plus about 10%. Raise one
 // only for a change that has to load on Home; say why in its commit.
-const MAX_FILES = 145;
-const MAX_BROTLI_BYTES = 310_000;
+const MAX_FILES = 100;
+const MAX_BROTLI_BYTES = 292_000;
 
 // Libraries kept off Home, each known by a string its build always keeps.
 const KEPT_OFF = [

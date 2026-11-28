@@ -191,7 +191,13 @@ vi.mock('$lib/shell/lazyComponentLoaders', () => ({
 		return (await import('$lib/features/downloads/components/DiscographyDownloadModal.svelte'))
 			.default;
 	},
-	loadWhatsNewModal: async () => (await import('$lib/shell/WhatsNewModal.svelte')).default
+	loadWhatsNewModal: async () => (await import('$lib/shell/WhatsNewModal.svelte')).default,
+	loadPlayer: async () => (await import('$lib/features/player/components/Player.svelte')).default,
+	loadPreviewWidget: async () =>
+		(await import('$lib/features/discover/components/PreviewWidget.svelte')).default,
+	loadSearchDialog: async () =>
+		(await import('$lib/features/search/components/SearchDialog.svelte')).default,
+	loadMoreNavSheet: async () => (await import('$lib/shell/MoreNavSheet.svelte')).default
 }));
 
 import Layout from './+layout.svelte';
