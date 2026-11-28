@@ -155,5 +155,19 @@ async fn enqueue_wakes_only_matching_kind_after_commit_and_ignores_unrelated_wri
         "committed enqueue of A must not wake B"
     );
 
+    // 4. A separate JobQueue handle over the same Db wakes the same kind.
+    let second_queue = JobQueue::new(runtime.db().clone(), Arc::new(ManualClock::at(1_000_000)));
+    runtime
+        .db()
+        .write(Lane::Background, "test-commit-second-handle", move |tx| {
+            second_queue.enqueue(tx, KIND_A, "k-commit-2", &())
+        })
+        .await
+        .unwrap();
+    assert!(
+        wake_a.has_changed().unwrap(),
+        "separate JobQueue handle on the same Db must wake A"
+    );
+
     runtime.shutdown().await;
 }

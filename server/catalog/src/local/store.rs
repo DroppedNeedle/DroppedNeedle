@@ -139,6 +139,9 @@ impl LocalCatalog {
             .totals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if revision < memo.revision {
+            return Ok(counted);
+        }
         if memo.revision != revision {
             *memo = Totals {
                 revision,
@@ -176,6 +179,9 @@ impl LocalCatalog {
             .totals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if revision < memo.revision {
+            return Ok(counted);
+        }
         if memo.revision != revision {
             *memo = Totals {
                 revision,

@@ -2219,4 +2219,22 @@ async fn genres_cache_hits_on_same_revision_and_refreshes_on_bump() {
         refreshed.iter().any(|g| g.folded_name == "shoegaze"),
         "genres() must refresh after library_catalog_revision advances"
     );
+
+    // Retired artists must never be returned by artists_by_ids.
+    db.write(Lane::Foreground, "test.artists.seed_retired", |tx| {
+        tx.execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at, retired_into_artist_id) \
+             VALUES ('a-live', 'Live Band', 'live band', 'group', 1000, 1000, NULL), \
+                    ('a-retired', 'Retired Band', 'retired band', 'group', 1000, 1000, 'a-live');",
+        )?;
+        Ok::<_, droppedneedle_kernel::db::DbError>(())
+    })
+    .await
+    .unwrap();
+    let artists = catalog
+        .artists_by_ids(&["a-live".to_owned(), "a-retired".to_owned()])
+        .await
+        .expect("artists_by_ids");
+    assert_eq!(artists.len(), 1);
+    assert_eq!(artists[0].id, "a-live");
 }

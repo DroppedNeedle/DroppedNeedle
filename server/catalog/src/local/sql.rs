@@ -2252,10 +2252,10 @@ fn scope_min_tracks(scope: ArtistScope, min_tracks: bool, rated: bool) -> String
     }
 }
 
-/// The artist projection for `ids` artists.
+/// The live artist projection for `ids` artists.
 pub(crate) fn artist_rows(ids: ListLen) -> String {
     format!(
-        "SELECT {ARTIST_COLUMNS} {ARTIST_JOINS} WHERE r.id IN ({})",
+        "SELECT {ARTIST_COLUMNS} {ARTIST_JOINS} WHERE r.id IN ({}) AND r.retired_into_artist_id IS NULL",
         marks(ids)
     )
 }

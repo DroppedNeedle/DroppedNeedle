@@ -420,12 +420,13 @@ fn wake_kind_map(map: &Mutex<HashMap<&'static str, watch::Sender<u64>>>, kind: J
 impl JobQueue {
     /// The jobs table on `db`, stamped by `clock`.
     pub fn new(db: Db, clock: Arc<dyn Clock>) -> Self {
+        let kind_wakes = db.job_wakes();
         Self {
             db,
             clock,
             owners: Owner::new(),
             wake: Arc::new(watch::channel(0).0),
-            kind_wakes: Arc::new(Mutex::new(HashMap::new())),
+            kind_wakes,
         }
     }
 

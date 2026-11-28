@@ -614,6 +614,9 @@ struct Shared {
     commits: Mutex<Option<watch::Sender<u64>>>,
     /// Shared per-topic wakeup senders fired after a write commits.
     topics: Arc<Mutex<std::collections::HashMap<String, watch::Sender<u64>>>>,
+    /// Shared per-job-kind wakeup senders so separate `JobQueue` handles over
+    /// the same database wake each other's runners.
+    job_wakes: Arc<Mutex<std::collections::HashMap<&'static str, watch::Sender<u64>>>>,
 }
 
 /// The lane's bookkeeping. Locked briefly, never while a closure runs.
@@ -1204,6 +1207,7 @@ impl WriteLane {
                 hold: Arc::new(WalHold::default()),
                 commits: Mutex::new(Some(watch::channel(0).0)),
                 topics: Arc::new(Mutex::new(std::collections::HashMap::new())),
+                job_wakes: Arc::new(Mutex::new(std::collections::HashMap::new())),
             }),
         })
     }
@@ -1262,6 +1266,13 @@ impl WriteLane {
         &self,
     ) -> Arc<Mutex<std::collections::HashMap<String, watch::Sender<u64>>>> {
         Arc::clone(&self.shared.topics)
+    }
+
+    /// Shared per-job-kind wakeup channels for this database.
+    pub(crate) fn job_wakes(
+        &self,
+    ) -> Arc<Mutex<std::collections::HashMap<&'static str, watch::Sender<u64>>>> {
+        Arc::clone(&self.shared.job_wakes)
     }
 
     /// How long admissions have waited for their turn so far.

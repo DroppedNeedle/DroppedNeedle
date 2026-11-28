@@ -25,8 +25,10 @@ pub const JOB_NAME: &str = "now-playing-presence";
 /// v2 poll cadence, unchanged.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(4);
 
-/// Idle sweep cadence when no SSE clients are connected.
-pub const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+/// Idle sweep cadence when no SSE clients are connected (matches
+/// `PRESENCE_TTL_SECS` so expired remote sessions clear promptly without
+/// making any upstream HTTP polls).
+pub const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(45);
 
 /// Default spread so presence polls drift against other 4 s timers.
 pub const DEFAULT_JITTER: Duration = Duration::from_secs(1);
