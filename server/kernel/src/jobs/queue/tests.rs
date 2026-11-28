@@ -77,3 +77,83 @@ async fn a_busy_answer_returns_the_attempt_and_never_fails_the_job() {
     assert_eq!(row.not_before_at, 1_002_000);
     runtime.shutdown().await;
 }
+
+#[tokio::test]
+async fn enqueue_wakes_only_matching_kind_after_commit_and_ignores_unrelated_writes() {
+    const KIND_A: JobKind = JobKind::new("test.kind.a");
+    const KIND_B: JobKind = JobKind::new("test.kind.b");
+
+    let (runtime, _dir) = open("kind-wakes").await;
+    let queue = JobQueue::new(runtime.db().clone(), Arc::new(ManualClock::at(1_000_000)));
+    let mut wake_a = queue.subscribe_kind(KIND_A);
+    let wake_b = queue.subscribe_kind(KIND_B);
+
+    // 1. An unrelated DB write commits rows but wakes 0 job kinds.
+    runtime
+        .db()
+        .write(Lane::Background, "test-unrelated", |tx| {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS unrelated_test_rows (x INTEGER); \
+                 INSERT INTO unrelated_test_rows (x) VALUES (1);",
+            )?;
+            Ok::<_, crate::db::DbError>(())
+        })
+        .await
+        .unwrap();
+    assert!(
+        !wake_a.has_changed().unwrap(),
+        "unrelated write must not wake A"
+    );
+    assert!(
+        !wake_b.has_changed().unwrap(),
+        "unrelated write must not wake B"
+    );
+
+    // 2. A rolled-back enqueue of KIND_A wakes 0 runners.
+    let q_rollback = queue.clone();
+    let rolled_back: Result<(), crate::db::DbError> = runtime
+        .db()
+        .write(Lane::Background, "test-rollback", move |tx| {
+            q_rollback
+                .enqueue(tx, KIND_A, "k-rollback", &())
+                .map_err(|error| crate::db::DbError::WriteFailed {
+                    operation: "enqueue".to_owned(),
+                    cause: error.to_string(),
+                })?;
+            Err(crate::db::DbError::WriteFailed {
+                operation: "abort".to_owned(),
+                cause: "intentional rollback".to_owned(),
+            })
+        })
+        .await;
+    assert!(rolled_back.is_err());
+    assert!(
+        !wake_a.has_changed().unwrap(),
+        "rolled-back enqueue must not wake A"
+    );
+    assert!(
+        !wake_b.has_changed().unwrap(),
+        "rolled-back enqueue must not wake B"
+    );
+
+    // 3. A committed enqueue of KIND_A wakes ONLY KIND_A (not KIND_B).
+    let q_commit = queue.clone();
+    runtime
+        .db()
+        .write(Lane::Background, "test-commit-a", move |tx| {
+            q_commit.enqueue(tx, KIND_A, "k-commit", &())
+        })
+        .await
+        .unwrap();
+    assert!(
+        wake_a.has_changed().unwrap(),
+        "committed enqueue of A must wake A"
+    );
+    let _ = wake_a.borrow_and_update();
+    assert!(
+        !wake_b.has_changed().unwrap(),
+        "committed enqueue of A must not wake B"
+    );
+
+    runtime.shutdown().await;
+}

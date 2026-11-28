@@ -135,6 +135,16 @@ impl PresenceRegistry {
         self.generation.load(Ordering::SeqCst)
     }
 
+    /// Whether any SSE client is currently subscribed to live events.
+    pub fn has_watchers(&self) -> bool {
+        self.events.subscriber_count() > 0
+    }
+
+    /// Moves whenever a new SSE client connects.
+    pub fn watcher_arrivals(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.events.subscriber_arrivals()
+    }
+
     /// Broadcast the projected snapshot of `entries`. Callers hold the
     /// entries lock across this call, so two concurrent changes publish in
     /// the order they were applied and the hub keeps the latest one.

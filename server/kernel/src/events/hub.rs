@@ -21,7 +21,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::model::{Audience, Event, Frame, Replay, UserNotice};
@@ -46,6 +46,7 @@ struct Inner {
     sender: broadcast::Sender<Arc<Frame>>,
     retained: Mutex<Retained>,
     closed: CancellationToken,
+    arrivals: watch::Sender<u64>,
 }
 
 impl std::fmt::Debug for EventHub {
@@ -63,11 +64,13 @@ impl EventHub {
     pub fn new() -> Self {
         let (sender, _) = broadcast::channel(CAPACITY);
         let closed = CancellationToken::new();
+        let (arrivals, _) = watch::channel(0);
         Self {
             inner: Arc::new(Inner {
                 sender,
                 retained: Mutex::new(HashMap::new()),
                 closed,
+                arrivals,
             }),
         }
     }
@@ -107,6 +110,9 @@ impl EventHub {
         let receiver = self.inner.sender.subscribe();
         let replay = replayable(&retained, user_id);
         drop(retained);
+        self.inner
+            .arrivals
+            .send_modify(|count| *count = count.wrapping_add(1));
         Subscription {
             user_id: user_id.to_owned(),
             replay,
@@ -114,6 +120,17 @@ impl EventHub {
             closed: self.inner.closed.clone(),
             hub: self.clone(),
         }
+    }
+
+    /// Number of currently open SSE subscriptions.
+    pub fn subscriber_count(&self) -> usize {
+        self.inner.sender.receiver_count()
+    }
+
+    /// Moves whenever a new SSE subscription opens, so presence polling can
+    /// sleep while nobody is listening and wake immediately on connect.
+    pub fn subscriber_arrivals(&self) -> watch::Receiver<u64> {
+        self.inner.arrivals.subscribe()
     }
 
     /// End every open stream (server shutdown), so connection draining

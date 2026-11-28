@@ -271,6 +271,7 @@ pub(crate) fn queue_retry(
 /// revision poller sends `activity.changed` and open tabs refetch.
 pub(crate) fn bump_identification_stream(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute(crate::identify::sql::BUMP_IDENTIFICATION_STREAM.text(), [])?;
+    droppedneedle_kernel::db::notify_on_commit("identification");
     Ok(())
 }
 

@@ -397,6 +397,7 @@ struct Outcome<R, E> {
     value: Result<R, Failure<E>>,
     changes: u64,
     elapsed: Duration,
+    topics: Vec<&'static str>,
 }
 
 /// Why a transaction committed nothing.
@@ -611,6 +612,8 @@ struct Shared {
     /// closes, so every receiver sees the end. Kept apart from `state`:
     /// announcing a commit never touches the turn-taking.
     commits: Mutex<Option<watch::Sender<u64>>>,
+    /// Shared per-topic wakeup senders fired after a write commits.
+    topics: Arc<Mutex<std::collections::HashMap<String, watch::Sender<u64>>>>,
 }
 
 /// The lane's bookkeeping. Locked briefly, never while a closure runs.
@@ -686,6 +689,19 @@ impl Shared {
     fn announce_commit(&self) {
         if let Some(commits) = self.commits().as_ref() {
             commits.send_modify(|count| *count = count.wrapping_add(1));
+        }
+    }
+
+    /// Fire post-commit topic wakeups requested inside the committed write.
+    fn notify_topics(&self, topics: &[&'static str]) {
+        if topics.is_empty() {
+            return;
+        }
+        let mut map = self.topics.lock().unwrap_or_else(PoisonError::into_inner);
+        for &topic in topics {
+            map.entry(topic.to_owned())
+                .or_insert_with(|| watch::channel(0).0)
+                .send_modify(|revision| *revision = revision.wrapping_add(1));
         }
     }
 
@@ -1093,13 +1109,17 @@ impl Turn {
                 })),
                 changes: 0,
                 elapsed: Duration::ZERO,
+                topics: Vec::new(),
             };
         };
         let outcome = connection.transact(budget, name, durable, op);
         // `Ok` only once the lane's commit went through: a rollback, an
         // abort or a panic never gets here with one.
-        if outcome.value.is_ok() && outcome.changes > 0 {
-            self.shared.announce_commit();
+        if outcome.value.is_ok() {
+            if outcome.changes > 0 {
+                self.shared.announce_commit();
+            }
+            self.shared.notify_topics(&outcome.topics);
         }
         // `elapsed` runs from before `BEGIN`, so it includes the wait for
         // the file lock, which the abort budget does not count, and for a
@@ -1183,6 +1203,7 @@ impl WriteLane {
                 idle: Arc::new(LaneIdle::default()),
                 hold: Arc::new(WalHold::default()),
                 commits: Mutex::new(Some(watch::channel(0).0)),
+                topics: Arc::new(Mutex::new(std::collections::HashMap::new())),
             }),
         })
     }
@@ -1234,6 +1255,13 @@ impl WriteLane {
     /// closures knows it.
     pub(crate) fn database(&self) -> LaneId {
         self.shared.id
+    }
+
+    /// Shared post-commit topic wakeup channels for this database.
+    pub(crate) fn topic_wakeups(
+        &self,
+    ) -> Arc<Mutex<std::collections::HashMap<String, watch::Sender<u64>>>> {
+        Arc::clone(&self.shared.topics)
     }
 
     /// How long admissions have waited for their turn so far.
@@ -1785,11 +1813,12 @@ impl WriterConnection {
                 value: Err(Failure::Connection(error)),
                 changes: 0,
                 elapsed: started.elapsed(),
+                topics: Vec::new(),
             };
         }
         let before = self.connection.total_changes();
         let (clock, watch, lane) = (&self.clock, &self.watch, self.lane);
-        let value = if durable {
+        let ran = if durable {
             // The guard is dropped when this arm ends or unwinds, after the
             // transaction inside it has committed or rolled back.
             match FullSync::set(&mut self.connection, name) {
@@ -1801,10 +1830,15 @@ impl WriterConnection {
         } else {
             run_transaction(&mut self.connection, clock, budget.abort, watch, lane, op)
         };
+        let (value, topics) = match ran {
+            Ok((value, topics)) => (Ok(value), topics),
+            Err(error) => (Err(error), Vec::new()),
+        };
         Outcome {
             value,
             changes: self.connection.total_changes().saturating_sub(before),
             elapsed: started.elapsed(),
+            topics,
         }
     }
 
@@ -1877,7 +1911,7 @@ fn run_transaction<R, E: std::fmt::Display>(
     watch: &TxWatch,
     lane: LaneId,
     op: impl FnOnce(&Transaction) -> Result<R, E>,
-) -> Result<R, Failure<E>> {
+) -> Result<(R, Vec<&'static str>), Failure<E>> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(Failure::Sql)?;
@@ -1885,9 +1919,11 @@ fn run_transaction<R, E: std::fmt::Display>(
     // file lock.
     let armed = clock.arm(abort_after);
     watch.begin();
-    let value = {
-        let _inside = scope::enter_write(lane);
-        op(&transaction)
+    let (value, hooks, topics) = {
+        let mut inside = scope::enter_write(lane);
+        let value = op(&transaction);
+        let (hooks, topics) = inside.take_commit_actions();
+        (value, hooks, topics)
     };
     if armed.fired() {
         return Err(Failure::TimedOut);
@@ -1898,7 +1934,10 @@ fn run_transaction<R, E: std::fmt::Display>(
     let value = value.map_err(Failure::Op)?;
     let _allowed = watch.allow_commit();
     transaction.commit().map_err(Failure::Sql)?;
-    Ok(value)
+    for hook in hooks {
+        hook();
+    }
+    Ok((value, topics))
 }
 
 /// What the commit and rollback hooks on the write connection share with

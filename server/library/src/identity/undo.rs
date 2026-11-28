@@ -461,6 +461,7 @@ fn restore_hold(
                         crate::clock::ms(row.queued_at),
                         row.origin
                     ])?;
+                droppedneedle_kernel::db::notify_on_commit(super::remap::OPERATIONS_WAKEUP);
             }
         }
     }

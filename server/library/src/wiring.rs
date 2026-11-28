@@ -256,7 +256,7 @@ impl LibraryCore {
             registry,
             root_dirs,
             dirty: DirtyScopes::new(),
-            wakeups: WorkWakeups::new(),
+            wakeups: WorkWakeups::from_shared(platform.db.topic_wakeups()),
             placement: publish.placement(),
             publish: Arc::new(std::sync::Mutex::new(publish)),
             held_bundles: crate::publish::session::HeldBundles::new(platform.db.clone()),

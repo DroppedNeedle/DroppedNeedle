@@ -106,6 +106,12 @@ impl WorkWakeups {
         Self::default()
     }
 
+    /// Share the wakeup map owned by a database handle so post-commit
+    /// notifications (`notify_on_commit`) wake these subscribers directly.
+    pub fn from_shared(kinds: Arc<Mutex<HashMap<String, watch::Sender<u64>>>>) -> Self {
+        Self { kinds }
+    }
+
     fn sender(&self, kind: &str) -> watch::Sender<u64> {
         self.kinds
             .lock()

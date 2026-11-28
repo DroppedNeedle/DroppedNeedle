@@ -91,7 +91,7 @@ mod lane_tests;
 pub mod migrate;
 pub mod read_pool;
 mod savepoint;
-mod scope;
+pub(crate) mod scope;
 mod spelled;
 pub(crate) mod sql;
 pub mod statement;
@@ -127,7 +127,7 @@ pub use handle::{Db, HealthFault};
 pub use migrate::{Chain, Migration, Plan, SchemaError, Stamp, migrate, migrate_file};
 pub use read_pool::{LONG_READERS, OldestRead, ReadActivity};
 pub use savepoint::savepoint;
-pub use scope::block_on;
+pub use scope::{block_on, notify_on_commit};
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::TEST_PATIENCE;
 pub use undo_dir::UndoDir;
