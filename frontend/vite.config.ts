@@ -6,14 +6,33 @@ import { defineConfig } from 'vitest/config';
 // Browser specs read an empty public env, so a PUBLIC_API_URL set where they run cannot point their API URLs elsewhere
 const envPublicStub = fileURLToPath(new URL('./src/lib/test/env-public-stub.ts', import.meta.url));
 
+function manualChunks(id: string): string | undefined {
+	const path = id.replace(/\\/g, '/');
+	if (path.includes('/node_modules/lucide-svelte/')) return 'icons';
+	if (
+		path.includes('/node_modules/@tanstack/') &&
+		!path.includes('/node_modules/@tanstack/svelte-query-devtools')
+	) {
+		return 'query';
+	}
+	if (path.includes('/node_modules/svelte/')) return 'svelte';
+	if (
+		path.includes('/src/lib/media/') ||
+		path.includes('/src/lib/utils/') ||
+		path.includes('/src/lib/stores/') ||
+		path.includes('/src/lib/queries/')
+	) {
+		return 'core';
+	}
+	return undefined;
+}
+
 export default defineConfig({
 	plugins: [sveltekit()],
 	build: {
 		rollupOptions: {
 			output: {
-				// Each lucide icon is its own tiny module. One chunk with every icon
-				// the app uses costs Home fewer files and fewer bytes than one each.
-				manualChunks: (id) => (id.includes('/node_modules/lucide-svelte/') ? 'icons' : undefined)
+				manualChunks
 			}
 		}
 	},

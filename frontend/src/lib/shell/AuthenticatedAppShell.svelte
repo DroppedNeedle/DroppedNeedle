@@ -20,8 +20,7 @@
 		unlockIdleDecks
 	} from '$lib/features/player/playback/audioElement';
 	import { eqStore } from '$lib/features/player/state/eq.svelte';
-	import Player from '$lib/features/player/components/Player.svelte';
-	import PreviewWidget from '$lib/features/discover/components/PreviewWidget.svelte';
+	import { deckSampler } from '$lib/features/discover/state/deckSampler.svelte';
 	import CacheSyncIndicator from '$lib/shell/CacheSyncIndicator.svelte';
 	import {
 		playlistModalState,
@@ -30,7 +29,14 @@
 		unregisterPlaylistModal,
 		type PlaylistModalHandle
 	} from '$lib/features/playlists/state/playlistModal.svelte';
-	import { loadDiscographyModal, loadPlaylistModal } from '$lib/shell/lazyComponentLoaders';
+	import {
+		loadDiscographyModal,
+		loadMoreNavSheet,
+		loadPlayer,
+		loadPlaylistModal,
+		loadPreviewWidget,
+		loadSearchDialog
+	} from '$lib/shell/lazyComponentLoaders';
 	import { discographyDownloadStore } from '$lib/features/downloads/state/discographyDownload.svelte';
 	import { batchDownloadStore } from '$lib/features/downloads/state/batchDownloadStatus.svelte';
 	import BatchDownloadIndicator from '$lib/shell/BatchDownloadIndicator.svelte';
@@ -54,16 +60,20 @@
 	import TopBar from '$lib/shell/TopBar.svelte';
 	import SidebarNav from '$lib/shell/SidebarNav.svelte';
 	import BottomNav from '$lib/shell/BottomNav.svelte';
-	import MoreNavSheet from '$lib/shell/MoreNavSheet.svelte';
-	import SearchDialog from '$lib/features/search/components/SearchDialog.svelte';
 	import { handlePlayerShortcut, restorePlayerSession } from '$lib/shell/playerSession';
 
 	let { children }: { children: Snippet } = $props();
 	type PlaylistModalComponent = Component<Record<string, never>, PlaylistModalHandle>;
+	type SearchDialogComponent = Awaited<ReturnType<typeof loadSearchDialog>>;
+	type MoreNavSheetComponent = Awaited<ReturnType<typeof loadMoreNavSheet>>;
 
 	// The player's two decks: one plays while the next track loads on the other.
 	let deckA = $state<HTMLAudioElement | undefined>(undefined);
 	let deckB = $state<HTMLAudioElement | undefined>(undefined);
+	let Player = $state<Component | null>(null);
+	let PreviewWidget = $state<Component | null>(null);
+	let SearchDialog = $state<SearchDialogComponent | null>(null);
+	let MoreNavSheet = $state<MoreNavSheetComponent | null>(null);
 	let PlaylistModal = $state<PlaylistModalComponent | null>(null);
 	let DiscographyModal = $state<Component | null>(null);
 	let playlistModalRef = $state<PlaylistModalHandle | undefined>(undefined);
@@ -176,6 +186,86 @@
 				if (cancelled) return;
 				discographyDownloadStore.close();
 				toastStore.notify('Could not load the discography dialog. Try again.', 'error');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	$effect(() => {
+		if (!searchOpen || SearchDialog) return;
+		let cancelled = false;
+		void loadSearchDialog()
+			.then((component) => {
+				if (!cancelled) SearchDialog = component;
+			})
+			.catch(() => {
+				if (cancelled) return;
+				searchOpen = false;
+				toastStore.notify('Could not load search. Try again.', 'error');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	$effect(() => {
+		if (!moreOpen || MoreNavSheet) return;
+		let cancelled = false;
+		void loadMoreNavSheet()
+			.then((component) => {
+				if (!cancelled) MoreNavSheet = component;
+			})
+			.catch(() => {
+				if (cancelled) return;
+				moreOpen = false;
+				toastStore.notify('Could not load the navigation menu. Try again.', 'error');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	const needsPlayer = $derived(
+		Boolean(playerStore.isPlayerVisible || playerStore.nowPlaying || playerStore.queue?.length)
+	);
+
+	$effect(() => {
+		if (!needsPlayer || Player) return;
+		let cancelled = false;
+		void loadPlayer()
+			.then((component) => {
+				if (!cancelled) Player = component;
+			})
+			.catch(() => {
+				if (cancelled) return;
+				toastStore.notify('Could not load the player bar. Try again.', 'error');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	// One-sound rule enforced even before PreviewWidget's chunk finishes loading.
+	let wasPlaying = false;
+	$effect(() => {
+		const playing = playerStore.isPlaying;
+		if (playing && !wasPlaying && deckSampler.status !== 'idle') {
+			deckSampler.stop();
+		}
+		wasPlaying = playing;
+	});
+
+	$effect(() => {
+		if (deckSampler.status === 'idle' || PreviewWidget) return;
+		let cancelled = false;
+		void loadPreviewWidget()
+			.then((component) => {
+				if (!cancelled) PreviewWidget = component;
+			})
+			.catch(() => {
+				if (cancelled) return;
+				toastStore.notify('Could not load the preview player. Try again.', 'error');
 			});
 		return () => {
 			cancelled = true;
@@ -316,13 +406,17 @@
 	onsearch={() => (searchOpen = true)}
 	onmore={() => (moreOpen = true)}
 />
-<MoreNavSheet
-	bind:open={moreOpen}
-	{currentPath}
-	{viewer}
-	updateAvailable={versionUpdateAvailable}
-/>
-<SearchDialog bind:open={searchOpen} />
+{#if MoreNavSheet}
+	<MoreNavSheet
+		bind:open={moreOpen}
+		{currentPath}
+		{viewer}
+		updateAvailable={versionUpdateAvailable}
+	/>
+{/if}
+{#if SearchDialog}
+	<SearchDialog bind:open={searchOpen} />
+{/if}
 <Toaster abovePlayer={playerStore.isPlayerVisible} />
 
 {#if browser}
@@ -330,8 +424,12 @@
 	<audio bind:this={deckB} preload="auto"></audio>
 {/if}
 
-<Player />
-<PreviewWidget />
+{#if Player}
+	<Player />
+{/if}
+{#if PreviewWidget}
+	<PreviewWidget />
+{/if}
 <CacheSyncIndicator />
 <BatchDownloadIndicator />
 {#if DiscographyModal}

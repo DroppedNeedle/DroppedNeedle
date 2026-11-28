@@ -1,8 +1,7 @@
 <script lang="ts">
-	import { type Snippet } from 'svelte';
+	import type { Component, Snippet } from 'svelte';
 	import { queryClient } from './QueryClient';
 	import { QueryClientProvider } from '@tanstack/svelte-query';
-	import { SvelteQueryDevtools } from '@tanstack/svelte-query-devtools';
 	import { dev } from '$app/environment';
 
 	type Props = {
@@ -10,11 +9,25 @@
 	};
 
 	const { children }: Props = $props();
+	let Devtools = $state<Component<{ client: typeof queryClient }> | null>(null);
+
+	$effect(() => {
+		if (!dev || Devtools) return;
+		let cancelled = false;
+		void import('@tanstack/svelte-query-devtools')
+			.then(({ SvelteQueryDevtools }) => {
+				if (!cancelled) Devtools = SvelteQueryDevtools;
+			})
+			.catch(() => undefined);
+		return () => {
+			cancelled = true;
+		};
+	});
 </script>
 
 <QueryClientProvider client={queryClient}>
 	{@render children()}
-	{#if dev}
-		<SvelteQueryDevtools client={queryClient} />
+	{#if Devtools}
+		<Devtools client={queryClient} />
 	{/if}
 </QueryClientProvider>
