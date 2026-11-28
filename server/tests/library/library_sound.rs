@@ -194,3 +194,42 @@ fn a_file_gives_the_references_vector_and_tags() {
         );
     }
 }
+
+/// When a sound pass finds no due tracks (`finish_pass`), it releases the
+/// resident ONNX models from `Sweep` so idle installs do not keep them in RAM.
+#[tokio::test]
+async fn sweep_unloads_onnx_models_when_caught_up() {
+    use droppedneedle_kernel::db::Db;
+    use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+    use droppedneedle_library::sound::{PACE, Sweep};
+
+    let dir = crate::common::ScratchDir::new("sound-unload-models");
+    let db_path = dir.join("app.db");
+    crate::common::migrated_db(&db_path);
+    let db = Db::open_for_tests(&db_path).unwrap();
+    let platform = crate::common::TestPlatform::on(&db, &dir).build().await;
+    platform
+        .settings
+        .save_blocking(SoundAnalysisSettings {
+            sound_analysis_enabled: true,
+            sound_analysis_paused: false,
+        })
+        .unwrap();
+    let (library, _) = crate::common::library::library_at(&platform);
+    let analysis = library.sound.clone();
+
+    let mut sweep = Sweep::default();
+    assert!(!sweep.models_loaded());
+    // Simulate models already loaded from a previous analysis batch.
+    sweep.preload_models_for_test(Models::load().expect("models load"));
+    assert!(sweep.models_loaded());
+
+    let report = analysis
+        .pass(&mut sweep, &PACE, &|| false, &|| false, &|_| true)
+        .expect("empty pass succeeds");
+    assert!(report.finished);
+    assert!(
+        !sweep.models_loaded(),
+        "models must be unloaded once caught up"
+    );
+}

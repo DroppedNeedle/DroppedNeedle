@@ -206,7 +206,7 @@ struct Found {
 /// What the loop keeps between passes: results the database was too busy
 /// to take; files waiting out a failed read, by track and stat revision;
 /// library folders left alone while their files are not there; and the
-/// models, loaded on first use and let go when the switch is turned off.
+/// models, loaded on first use and released when caught up or switched off.
 #[derive(Debug, Default)]
 pub struct Sweep {
     held: Vec<Found>,
@@ -214,6 +214,21 @@ pub struct Sweep {
     roots_waiting: HashMap<String, Instant>,
     missing: HashMap<String, usize>,
     models: Option<Models>,
+}
+
+impl Sweep {
+    /// Whether the ONNX models are currently resident in memory.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn models_loaded(&self) -> bool {
+        self.models.is_some()
+    }
+
+    /// Seed already-loaded models for unload tests without decoding audio.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn preload_models_for_test(&mut self, models: Models) {
+        self.models = Some(models);
+    }
 }
 
 /// What one pass did.
@@ -515,13 +530,16 @@ impl SoundAnalysis {
         }
     }
 
-    /// Nothing is due under the folders that are there: drop the rows of
-    /// other versions once this one covers the library, and say whether
-    /// tracks are left under a folder that is not there (or is left alone
-    /// while its files are not). Files waiting out a failed read do not
-    /// count: they are tried again by themselves.
-    fn finish_pass(&self, report: &mut PassReport, sweep: &Sweep) -> Result<(), SoundError> {
+    /// Nothing is due under the folders that are there: unload the ONNX
+    /// models so idle installs do not keep ~25-40 MB of compiled model plans
+    /// resident (reloading takes ~40 ms on demand), drop the rows of other
+    /// versions once this one covers the library, and say whether tracks are
+    /// left under a folder that is not there (or is left alone while its
+    /// files are not). Files waiting out a failed read do not count: they are
+    /// tried again by themselves.
+    fn finish_pass(&self, report: &mut PassReport, sweep: &mut Sweep) -> Result<(), SoundError> {
         report.finished = true;
+        sweep.models = None;
         let serving = self.db.read_blocking("library.sound_serving", |conn| {
             conn.prepare_cached(sql::SERVING_VERSION.text())?
                 .query_row([ANALYSIS_VERSION], |row| row.get::<_, i64>(0))

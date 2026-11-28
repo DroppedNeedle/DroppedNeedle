@@ -140,16 +140,13 @@ droppedneedle_kernel::sql! {
         newest_row: i64,
     }
     /// Every track with a sound at analysis version `?1` for its current
-    /// bytes, with what the search compares besides its sound: its title,
-    /// its first credited artist (the library's and MusicBrainz's ids) and
-    /// its recording.
+    /// bytes, with only the identity and dedup keys the in-memory search
+    /// index needs (display metadata is hydrated on demand for returned hits).
     pub(super) SEARCH_TRACKS = (concat!(
         "SELECT s.local_track_id AS track_id, s.vector, s.tags, t.title AS title, \
          COALESCE(NULLIF(t.artist_name, ''), t.album_artist_name, '') AS artist_name, \
          ta.local_artist_id AS artist_id, \
-         COALESCE(ae.provider_artist_id, t.embedded_artist_mbid) AS artist_mbid, \
-         t.local_album_id AS album_id, t.album_title AS album_title, \
-         t.duration_seconds AS duration_seconds, ",
+         COALESCE(ae.provider_artist_id, t.embedded_artist_mbid) AS artist_mbid, ",
         crate::recording_mbid!("te", "t"),
         " AS recording_mbid \
          FROM library_sound_analyses s \
@@ -163,7 +160,27 @@ droppedneedle_kernel::sql! {
          WHERE s.analysis_version = ?1 AND s.outcome = 'analysed' \
          AND t.availability = 'indexed' ORDER BY s.local_track_id"
     ));
-    pub(super) row SearchTrack for [SEARCH_TRACKS] {
+    /// Newly analysed tracks at version `?1` inserted after rowid `?2`, for
+    /// incremental index updates while analysis is running.
+    pub(super) SEARCH_TRACKS_SINCE = (concat!(
+        "SELECT s.local_track_id AS track_id, s.vector, s.tags, t.title AS title, \
+         COALESCE(NULLIF(t.artist_name, ''), t.album_artist_name, '') AS artist_name, \
+         ta.local_artist_id AS artist_id, \
+         COALESCE(ae.provider_artist_id, t.embedded_artist_mbid) AS artist_mbid, ",
+        crate::recording_mbid!("te", "t"),
+        " AS recording_mbid \
+         FROM library_sound_analyses s \
+         JOIN local_tracks t ON t.id = s.local_track_id \
+         AND t.stat_revision = s.stat_revision \
+         LEFT JOIN local_track_artists ta ON ta.local_track_id = t.id AND ta.position = 0 \
+         LEFT JOIN local_artist_external_identities ae \
+         ON ae.local_artist_id = ta.local_artist_id AND ae.provider = 'musicbrainz' \
+         LEFT JOIN local_track_external_identities te ON te.local_track_id = t.id \
+         AND te.provider = 'musicbrainz' \
+         WHERE s.analysis_version = ?1 AND s.rowid > ?2 AND s.outcome = 'analysed' \
+         AND +t.availability = 'indexed' ORDER BY s.local_track_id"
+    ));
+    pub(super) row SearchTrack for [SEARCH_TRACKS, SEARCH_TRACKS_SINCE] {
         track_id: String,
         vector: Vec<u8>,
         tags: Vec<u8>,
@@ -171,10 +188,23 @@ droppedneedle_kernel::sql! {
         artist_name: String,
         artist_id: Option<String>,
         artist_mbid: Option<String>,
+        recording_mbid: Option<String>,
+    }
+    /// Display metadata hydrated only for the top returned similarity hits
+    /// (track ids passed as a JSON array in `?1`).
+    pub(super) TRACK_DISPLAYS = "SELECT t.id AS track_id, t.title AS title, \
+         COALESCE(NULLIF(t.artist_name, ''), t.album_artist_name, '') AS artist_name, \
+         t.local_album_id AS album_id, t.album_title AS album_title, \
+         t.duration_seconds AS duration_seconds \
+         FROM local_tracks t \
+         WHERE t.id IN (SELECT value FROM json_each(?1))";
+    pub(super) row TrackDisplayRow for [TRACK_DISPLAYS] {
+        track_id: String,
+        title: String,
+        artist_name: String,
         album_id: String,
         album_title: Option<String>,
         duration_seconds: Option<f64>,
-        recording_mbid: Option<String>,
     }
     /// The sound bench's first tuning for person `?1`: the analysis version
     /// serving now (the newest other than `?3` that has rows, else `?3`),
