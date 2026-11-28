@@ -74,8 +74,9 @@ For app authors, the two playback endpoints use the [v3 API contract](../server/
    without a heartbeat.
 2. To send or pull a queue, `POST /api/v3/playback/handoff` with a fresh
    transfer UUID, this player's ID and the source and destination player IDs.
-   Retry this same request with the same UUID after a lost response.
-   One transfer can run per account at a time.
+   After a lost response, retry the identical request with the same UUID
+   within two minutes of starting it. The account can start one transfer
+   at a time and up to 64 in two minutes while its players stay connected.
 3. On `offer`, the source sends an `offered` receipt with its snapshot.
    Include local IDs, display labels and optional duration for up to 2,000 tracks.
    Keep duplicates, mark the current occurrence by its zero-based index, and
@@ -83,6 +84,9 @@ For app authors, the two playback endpoints use the [v3 API contract](../server/
 4. On `receive`, restore the queue and seek. Send `accepted` only once
    playback has started or the paused queue is ready. Send `declined` if
    a track is unavailable, playback cannot start or the user cancels.
+   The destination keeps playing once `accepted_transfer_id` matches the
+   transfer. If the server cannot confirm it within the 30-second step
+   window, pause that unconfirmed playback.
 5. On `release`, the source pauses the offered playback session and replies
    `released`. If the listener has since started something else, leave that
    playback alone. The release command identifies the destination so the source

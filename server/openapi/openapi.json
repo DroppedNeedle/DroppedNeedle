@@ -53969,6 +53969,13 @@
           "players"
         ],
         "properties": {
+          "accepted_transfer_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Returned to the destination when the server recorded its acceptance of this transfer."
+          },
           "command": {
             "oneOf": [
               {

@@ -18,6 +18,7 @@ use super::error::PlaybackError;
 
 const LIVE_MS: i64 = 45_000;
 const STEP_MS: i64 = 30_000;
+const RETRY_MS: i64 = 120_000;
 
 struct Player {
     visible: HandoffPlayer,
@@ -114,10 +115,13 @@ impl Transfer {
 struct Account {
     players: HashMap<String, Player>,
     transfer: Option<Transfer>,
+    // Keep the request after its transfer has ended so a late HTTP retry cannot restart it.
+    requests: Vec<(HandoffRequest, i64)>,
 }
 
 impl Account {
     fn expire(&mut self, now: i64) {
+        self.requests.retain(|(_, expires)| now < *expires);
         self.players.retain(|_, p| now - p.seen < LIVE_MS);
         if let Some(t) = &mut self.transfer {
             if t.active() {
@@ -182,6 +186,7 @@ impl HandoffRegistry {
             return Ok(HandoffUpdate {
                 players: Vec::new(),
                 command: None,
+                accepted_transfer_id: None,
             });
         }
         if !account.players.contains_key(&id) && account.players.len() >= 16 {
@@ -210,9 +215,15 @@ impl HandoffRegistry {
             .map(|p| p.visible.clone())
             .collect();
         players.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        let accepted_transfer_id = account
+            .transfer
+            .as_ref()
+            .filter(|t| t.destination == id && matches!(t.step, Step::Release | Step::Done))
+            .map(|t| t.id.clone());
         Ok(HandoffUpdate {
             players,
             command: account.transfer.as_ref().and_then(|t| t.command(&id)),
+            accepted_transfer_id,
         })
     }
 
@@ -248,24 +259,34 @@ impl HandoffRegistry {
             .players
             .get(&req.source_id)
             .ok_or(PlaybackError::NotFound)?;
-        if let Some(t) = &account.transfer {
-            if t.id == req.transfer_id
-                && t.source == req.source_id
-                && t.destination == req.destination_id
-            {
+        if let Some((previous, _)) = account
+            .requests
+            .iter()
+            .find(|(r, _)| r.transfer_id == req.transfer_id)
+        {
+            if *previous == req {
                 return Ok(());
             }
-            if t.active() || t.id == req.transfer_id {
-                return Err(PlaybackError::Conflict(
-                    "This account already has a handoff in progress or used this transfer ID.",
-                ));
-            }
+            return Err(PlaybackError::Conflict(
+                "This transfer ID has already been used.",
+            ));
+        }
+        if account.transfer.as_ref().is_some_and(Transfer::active) {
+            return Err(PlaybackError::Conflict(
+                "This account already has a handoff in progress.",
+            ));
+        }
+        if account.requests.len() >= 64 {
+            return Err(PlaybackError::Conflict(
+                "Too many recent handoff requests. Try again shortly.",
+            ));
         }
         if !source.visible.can_send {
             return Err(PlaybackError::Conflict(
                 "The source player has no transferable queue.",
             ));
         }
+        account.requests.push((req.clone(), now + RETRY_MS));
         account.transfer = Some(Transfer {
             id: req.transfer_id,
             source: req.source_id,

@@ -17259,6 +17259,8 @@ export interface components {
             title: string;
         };
         HandoffUpdate: {
+            /** @description Returned to the destination when the server recorded its acceptance of this transfer. */
+            accepted_transfer_id?: string | null;
             command?: null | components["schemas"]["HandoffCommand"];
             players: components["schemas"]["HandoffPlayer"][];
         };

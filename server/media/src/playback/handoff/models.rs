@@ -55,7 +55,7 @@ impl HandoffQueue {
     }
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, PartialEq, ToSchema)]
 pub struct HandoffRequest {
     /// A fresh UUID for this transfer, reused when retrying this request.
     pub transfer_id: String,
@@ -128,6 +128,8 @@ pub enum HandoffCommand {
 pub struct HandoffUpdate {
     pub players: Vec<HandoffPlayer>,
     pub command: Option<HandoffCommand>,
+    /// Returned to the destination when the server recorded its acceptance of this transfer.
+    pub accepted_transfer_id: Option<String>,
 }
 
 #[cfg(test)]

@@ -75,7 +75,16 @@ async fn destination_accepts_before_source_can_release() {
     let mut stale = receipt("accepted");
     stale["transfer_id"] = json!("00000000-0000-4000-8000-000000000004");
     assert_eq!(sync(&browser, DEST, stale).await, received);
-    sync(&browser, DEST, receipt("accepted")).await;
+    for _ in 0..2 {
+        let confirmation = post(
+            &browser,
+            SYNC,
+            heartbeat(DEST, receipt("accepted")),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(confirmation["accepted_transfer_id"], TRANSFER);
+    }
     assert_eq!(
         sync(&phone, SOURCE, Value::Null).await,
         json!({"kind":"release","transfer_id":TRANSFER,"destination_id":DEST})
@@ -100,6 +109,9 @@ async fn destination_accepts_before_source_can_release() {
         json!({"kind":"declined","transfer_id":next_id}),
     )
     .await;
+    assert_eq!(sync(&phone, SOURCE, Value::Null).await["kind"], "failed");
+    // A delayed retry of the first request must not restart an old queue.
+    post(&browser, START, request(), StatusCode::NO_CONTENT).await;
     assert_eq!(sync(&phone, SOURCE, Value::Null).await["kind"], "failed");
 }
 
@@ -201,7 +213,14 @@ async fn disconnected_and_expired_players_cannot_take_over() {
     )
     .await;
     assert_eq!(response["players"].as_array().unwrap().len(), 1);
-    sync(&router, DEST, Value::Null).await;
+    let late = post(
+        &router,
+        SYNC,
+        heartbeat(DEST, receipt("accepted")),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(late["accepted_transfer_id"].is_null());
     let mut new_request = request();
     new_request["transfer_id"] = json!("00000000-0000-4000-8000-000000000005");
     post(&router, START, new_request.clone(), StatusCode::NO_CONTENT).await;
