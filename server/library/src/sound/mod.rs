@@ -213,22 +213,7 @@ pub struct Sweep {
     waiting: HashMap<(String, String), Instant>,
     roots_waiting: HashMap<String, Instant>,
     missing: HashMap<String, usize>,
-    models: Option<Models>,
-}
-
-impl Sweep {
-    /// Whether the ONNX models are currently resident in memory.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn models_loaded(&self) -> bool {
-        self.models.is_some()
-    }
-
-    /// Seed already-loaded models for unload tests without decoding audio.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn preload_models_for_test(&mut self, models: Models) {
-        self.models = Some(models);
-    }
+    pub(crate) models: Option<Models>,
 }
 
 /// What one pass did.

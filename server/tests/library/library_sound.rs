@@ -233,3 +233,82 @@ async fn sweep_unloads_onnx_models_when_caught_up() {
         "models must be unloaded once caught up"
     );
 }
+
+/// The sound search index hydrates display metadata on demand, drops itself
+/// once idle past its TTL, and transparently reloads on the next query.
+#[test]
+fn sound_index_evicts_after_idle_ttl_and_reloads_cleanly() {
+    use std::time::{Duration, Instant};
+
+    use droppedneedle_kernel::db::{Db, Lane};
+    use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+    use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
+    use droppedneedle_library::sound::ANALYSIS_VERSION;
+    use droppedneedle_library::sound::net::{EMBEDDING, TAG_COUNT};
+    use droppedneedle_library::sound::search::SoundSearch;
+
+    let dir = crate::common::ScratchDir::new("sound-idle-evict");
+    let db_path = dir.join("app.db");
+    crate::common::migrated_db(&db_path);
+    let db = Db::open_for_tests(&db_path).unwrap();
+    let config =
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[9u8; 32]).unwrap()).expect("config");
+    config
+        .save_blocking(SoundAnalysisSettings {
+            sound_analysis_enabled: true,
+            sound_analysis_paused: false,
+        })
+        .unwrap();
+    db.write_blocking(Lane::Background, "seed.sound", |tx| {
+        tx.execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, grouping_source, created_at, updated_at)
+               VALUES ('al1', 'r1', 'g1', 'Album', 'album', 'ar1', 'automatic', 1, 1);
+             INSERT INTO local_tracks
+               (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                album_title, album_title_folded, file_format, ingest_source, imported_at,
+                membership_source)
+               VALUES ('tr1', 'al1', 'r1', 'a.flac', 'a.flac', 'h1', 10, 1, 'sr1', 'Song',
+                       'song', 'Album', 'album', 'flac', 'scan', 1, 'automatic');",
+        )?;
+        let mut vec_bytes = Vec::with_capacity(EMBEDDING * 4);
+        for i in 0..EMBEDDING {
+            vec_bytes.extend_from_slice(&(if i == 0 { 1.0f32 } else { 0.0f32 }).to_le_bytes());
+        }
+        let tags = vec![10u8; TAG_COUNT];
+        tx.execute(
+            "INSERT INTO library_sound_analyses
+             (local_track_id, analysis_version, stat_revision, model, outcome,
+              vector, tags, analysed_seconds, analysed_at)
+             VALUES ('tr1', ?1, 'sr1', 'musicnn', 'analysed', ?2, ?3, 10.0, 1)",
+            rusqlite::params![ANALYSIS_VERSION, vec_bytes, tags],
+        )?;
+        Ok::<_, droppedneedle_kernel::db::DbError>(())
+    })
+    .unwrap();
+
+    let search = SoundSearch::new(db, config.live());
+    let first = search.index().unwrap().expect("loaded");
+    assert_eq!(first.len(), 1);
+    assert_eq!(search.loads(), 1);
+
+    let displays = search.track_displays(&["tr1".to_owned()]).unwrap();
+    assert_eq!(displays["tr1"].title, "Song");
+    assert_eq!(displays["tr1"].album_id, "al1");
+
+    let ttl = SoundSearch::idle_evict_ttl();
+    let before = Instant::now() + ttl - Duration::from_secs(1);
+    assert!(!search.evict_if_idle(before));
+    assert!(search.is_loaded());
+
+    let after = Instant::now() + ttl + Duration::from_secs(1);
+    assert!(search.evict_if_idle(after));
+    assert!(!search.is_loaded());
+
+    let reloaded = search.index().unwrap().expect("reloaded");
+    assert_eq!(reloaded.len(), 1);
+    assert_eq!(search.loads(), 2);
+}

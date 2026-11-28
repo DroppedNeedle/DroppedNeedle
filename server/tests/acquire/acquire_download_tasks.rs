@@ -1619,7 +1619,7 @@ async fn clear_finished_and_retention_clean_attempts_feed_and_drop_jobs() {
 
     // Retention sweep prunes orphaned `complete` attempts, old feed rows, and
     // old terminal non-held drop-import jobs.
-    let report = prune_operational_history(&db, now_secs).await.unwrap();
+    let report = prune_operational_history(db, now_secs).await.unwrap();
     assert_eq!(report.orphaned_download_attempts, 1);
     assert_eq!(report.new_release_feed, 1);
     assert_eq!(report.drop_import_jobs, 1);

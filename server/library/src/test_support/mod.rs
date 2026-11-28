@@ -79,6 +79,36 @@ impl crate::contrib::sqlite::SqliteContributions {
     }
 }
 
+impl crate::sound::Sweep {
+    /// Whether the ONNX models are currently resident in memory.
+    #[must_use]
+    pub fn models_loaded(&self) -> bool {
+        self.models.is_some()
+    }
+
+    /// Seed already-loaded models for unload tests without decoding audio.
+    pub fn preload_models_for_test(&mut self, models: crate::sound::Models) {
+        self.models = Some(models);
+    }
+}
+
+impl crate::sound::search::SoundSearch {
+    /// Idle eviction TTL for sound search index tests.
+    #[must_use]
+    pub fn idle_evict_ttl() -> Duration {
+        crate::sound::search::IDLE_EVICT
+    }
+
+    /// Whether the sound search index is currently cached in memory.
+    #[must_use]
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+}
+
 impl crate::contrib::worker::VerificationWorker {
     /// Claim the next due job and run it, as the runner would, for tests.
     /// The claim's lease ends at once, so a job a retry left running is
