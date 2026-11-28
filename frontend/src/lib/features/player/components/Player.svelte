@@ -13,6 +13,8 @@
 	which asks for its album at once.
 -->
 <script lang="ts">
+	import { untrack } from 'svelte';
+	import { connectHandoff } from '../state/handoff.svelte';
 	import { isValidMbid } from '$lib/utils/formatting';
 	import { part } from '$lib/ui/parts';
 	import { formatLabel, playerStore } from '$lib/features/player/state/player.svelte';
@@ -77,6 +79,11 @@
 		Ban,
 		Download
 	} from 'lucide-svelte';
+
+	$effect(() => {
+		const id = authStore.user?.id;
+		if (id) return untrack(() => connectHandoff(id));
+	});
 
 	const floor = $derived(skipByRating.floor);
 	const floorLabel = $derived(
