@@ -428,11 +428,9 @@ impl Management {
             Err(existing) => return Ok(existing),
             Ok(impact) => impact,
         };
-        let detached = drain_chunks(
-            &self.parts.db,
-            "management.purge.blob_refs",
-            crate::management::sql::DROP_BASELINE_BLOB_REFS.text(),
-        )? as i64;
+        // Delete baseline rows before dropping their blob references so a
+        // mid-purge interruption never leaves surviving baselines pointing at
+        // swept blob bytes.
         drain_chunks(
             &self.parts.db,
             "management.purge.publish_baselines",
@@ -455,6 +453,11 @@ impl Management {
             "management.purge.management_baselines",
             crate::management::sql::DROP_MANAGEMENT_BASELINES.text(),
         )?;
+        let detached = drain_chunks(
+            &self.parts.db,
+            "management.purge.blob_refs",
+            crate::management::sql::DROP_BASELINE_BLOB_REFS.text(),
+        )? as i64;
         let now_ms = self.parts.clock.now_ms();
         self.parts
             .db
@@ -507,13 +510,14 @@ fn drain_chunks(
     name: &'static str,
     sql: &'static str,
 ) -> Result<usize, ManagementError> {
+    const CHUNK_LIMIT: usize = 500;
     let mut total = 0;
     loop {
         let changed = db.write_blocking(Lane::Background, name, |tx| {
             Ok::<_, ManagementError>(tx.prepare_cached(sql)?.execute([])?)
         })?;
         total += changed;
-        if changed == 0 {
+        if changed < CHUNK_LIMIT {
             return Ok(total);
         }
     }

@@ -200,7 +200,9 @@ droppedneedle_kernel::sql! {
     pub(super) SWEEP_UNREFERENCED_MANAGEMENT_BLOBS = "DELETE FROM library_management_blobs \
                  WHERE sha256 IN (SELECT b.sha256 FROM library_management_blobs b \
                  WHERE NOT EXISTS (SELECT 1 FROM library_management_baselines m \
-                 WHERE m.semantic_snapshot_blob_sha256 = b.sha256) LIMIT 500)";
+                 WHERE m.semantic_snapshot_blob_sha256 = b.sha256) \
+                 AND NOT EXISTS (SELECT 1 FROM library_publish_blob_refs r \
+                 WHERE r.owner_kind = 'v2_baseline' AND r.sha256 = b.sha256) LIMIT 500)";
     pub(super) RECORD_BASELINE_PURGE = "INSERT INTO library_management_baseline_purges (idempotency_key, impact_token, \
                  actor_user_id, purged_baseline_count, detached_reference_count, created_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
