@@ -15,6 +15,7 @@
 	import { FileText, Plus, RefreshCw, Search, TriangleAlert, Upload } from 'lucide-svelte';
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 	import MadeForYouShelf from '$lib/features/playlists/components/MadeForYouShelf.svelte';
+	import SmartPlaylistShelf from '$lib/features/playlists/components/SmartPlaylistShelf.svelte';
 	import PlaylistImport from '$lib/features/playlists/components/PlaylistImport.svelte';
 	import PlaylistRow from '$lib/features/playlists/components/PlaylistRow.svelte';
 	import PlaylistRowSkeleton from '$lib/features/playlists/components/PlaylistRowSkeleton.svelte';
@@ -271,6 +272,12 @@
 					</div>
 				</section>
 			{/if}
+		{/if}
+
+		{#if authStore.user}
+			{#key authStore.user.id}
+				<SmartPlaylistShelf />
+			{/key}
 		{/if}
 	</div>
 </div>
