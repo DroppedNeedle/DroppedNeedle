@@ -982,6 +982,7 @@ async fn prune_drops_only_settled_rows_past_retention() {
     seed_request(&ledger, "rg-done", "imported", None).await;
     seed_request(&ledger, "rg-live", "pending", None).await;
     let deps = PruneDeps {
+        db: db.clone(),
         settings: settings(&db).live(),
         ledger: ledger.clone(),
         watches: WantedStore::new(db.clone()),

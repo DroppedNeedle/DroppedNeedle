@@ -306,13 +306,15 @@ impl DownloadStore<'_> {
     }
 
     /// Delete finished (completed and cancelled) tasks, for one owner or,
-    /// with `None`, for everyone. Attempt rows stay: their cleanup debt
-    /// outlives the queue row by design, and files still kept for a
-    /// removed task go to cleanup at the next hourly sweep.
+    /// with `None`, for everyone. Completed attempt rows whose tasks are gone
+    /// are deleted in the same transaction; attempts with open cleanup debt
+    /// stay until the cleanup sweep finishes them.
     pub fn clear_finished(&self, owner: Option<&str>) -> Result<i64, StoreError> {
         let removed = self
             .conn
             .execute(sql::CLEAR_FINISHED.text(), params![owner])?;
+        self.conn
+            .execute(sql::DELETE_ORPHANED_COMPLETE_ATTEMPTS.text(), [])?;
         Ok(removed as i64)
     }
 

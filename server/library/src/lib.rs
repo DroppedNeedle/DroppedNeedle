@@ -59,6 +59,7 @@ pub mod reidentify;
 pub mod removal;
 pub mod removed_roots;
 pub mod repairs;
+pub mod retention;
 pub mod reviews;
 pub mod scan;
 pub mod scans;

@@ -2959,6 +2959,19 @@ impl Publishing {
                 .into_iter()
                 .map(|(track, block)| (track, BaselineSkip::Plan(block))),
         );
+        let mut generated_by_track = self
+            .db
+            .read_blocking("publish.generated_for_tracks", |conn| {
+                let mut map = HashMap::with_capacity(plan.eligible.len());
+                for (track_id, _) in &plan.eligible {
+                    map.insert(
+                        track_id.clone(),
+                        crate::publish::operations::generated_for_track(conn, track_id)?,
+                    );
+                }
+                Ok::<_, PublishError>(map)
+            })
+            .map_err(publish_error)?;
         for (track_id, before) in plan.eligible {
             let (Some(live_loc), Some((fingerprint, format, identity))) =
                 (current_locs.get(&track_id), live.get(&track_id))
@@ -2980,12 +2993,7 @@ impl Publishing {
             let mut removals = Vec::new();
             let mut put_back = Vec::new();
             let mut left = Vec::new();
-            let generated = self
-                .db
-                .read_blocking("publish.generated_for_track", |conn| {
-                    crate::publish::operations::generated_for_track(conn, &track_id)
-                })
-                .map_err(publish_error)?;
+            let generated = generated_by_track.remove(&track_id).unwrap_or_default();
             let mut settled = BTreeSet::new();
             for output in generated {
                 let unchanged = sandbox

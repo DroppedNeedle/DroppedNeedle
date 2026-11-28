@@ -657,8 +657,17 @@ impl Publishing {
         drop(cell);
         // Outside the cell: the undo folder's own lock keeps the sweep off
         // a copy whose reference is still being written.
-        let freed =
-            snapshots::sweep_unreferenced_blobs(&self.db)? + self.core.blobs.sweep(&self.db)?;
+        let management_freed =
+            match super::management::restore::sweep_unreferenced_management_blobs(&self.db) {
+                Ok(count) => count,
+                Err(error) => {
+                    tracing::warn!(%error, "could not sweep unreferenced management blobs");
+                    0
+                }
+            };
+        let freed = snapshots::sweep_unreferenced_blobs(&self.db)?
+            + self.core.blobs.sweep(&self.db)?
+            + management_freed;
         if freed > 0 {
             tracing::info!(freed, "freed before-states no undo needs any more");
         }
@@ -908,12 +917,42 @@ pub(crate) fn start_loops(
     let (db, blobs) = (setup.db.clone(), setup.core.blobs.clone());
     supervisor.one_shot(UNDO_MOVE_JOB, move |ctx| undo_move(db, blobs, ctx))?;
     let publish = services.publishing.clone();
+    let retention_db = setup.db.clone();
+    let retention_clock = setup.core.clock.clone();
+    let mut last_retention_ms: Option<i64> = None;
     supervisor.periodic_blocking(
         PUBLISH_JOB,
         Schedule::new(PUBLISH_MAINTENANCE).with_initial_delay(PUBLISH_MAINTENANCE),
-        move |_ctx| match caught("publish maintenance", || publish.publish_tick())? {
-            Ok(_) => Ok(Next::Continue),
-            Err(error) => Err(TickError::new(PUBLISH_FAILED, error)),
+        move |_ctx| {
+            let outcome = caught("publish maintenance", || publish.publish_tick())?;
+            if let Err(error) = outcome {
+                return Err(TickError::new(PUBLISH_FAILED, error));
+            }
+            let now_ms = retention_clock.now_ms();
+            let due =
+                last_retention_ms.is_none_or(|last| now_ms.saturating_sub(last) >= 86_400_000);
+            if due {
+                match caught("library operational retention", || {
+                    super::retention::prune_operational_history(&retention_db, now_ms)
+                })? {
+                    Ok(report) => {
+                        last_retention_ms = Some(now_ms);
+                        if report.total() > 0 {
+                            tracing::info!(
+                                publish_journal = report.publish_journal,
+                                publish_operations = report.publish_operations,
+                                operation_jobs = report.operation_jobs,
+                                identification_attempts = report.identification_attempts,
+                                "pruned closed library operational history"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "library operational retention sweep failed");
+                    }
+                }
+            }
+            Ok(Next::Continue)
         },
     )?;
     let expiry = services.publishing.clone();

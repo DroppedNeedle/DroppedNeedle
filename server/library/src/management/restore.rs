@@ -386,80 +386,111 @@ impl Management {
             .publish
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let outcome = self.parts.db.write_blocking(Lane::Foreground, "management.purge", |tx| {
-            let earlier = tx
-                .query_row(
-                    crate::management::sql::PURGE_OF_IDEMPOTENCY_KEY.text(),
-                    params![request.idempotency_key],
-                    BaselinePurge::read,
-                )
-                .optional()?;
-            if let Some(earlier) = earlier {
-                if earlier.impact_token != request.impact_token {
+        let check = self
+            .parts
+            .db
+            .read_blocking("management.purge.check", |conn| {
+                let earlier = conn
+                    .query_row(
+                        crate::management::sql::PURGE_OF_IDEMPOTENCY_KEY.text(),
+                        params![request.idempotency_key],
+                        BaselinePurge::read,
+                    )
+                    .optional()?;
+                if let Some(earlier) = earlier {
+                    if earlier.impact_token != request.impact_token {
+                        return Err(stale(
+                            "This request key was already used for another purge.",
+                        ));
+                    }
+                    return Ok(Err(PurgeOutcome {
+                        purged_baseline_count: earlier.purged_baseline_count,
+                        detached_reference_count: earlier.detached_reference_count,
+                        cleaned_blob_count: 0,
+                        existing: true,
+                    }));
+                }
+                let impact = purge_impact(conn)?;
+                if impact.impact_token != request.impact_token {
                     return Err(stale(
-                        "This request key was already used for another purge.",
+                        "The saved originals changed since you looked. Check what the purge removes again.",
                     ));
                 }
-                return Ok(PurgeOutcome {
-                    purged_baseline_count: earlier.purged_baseline_count,
-                    detached_reference_count: earlier.detached_reference_count,
-                    cleaned_blob_count: 0,
-                    existing: true,
-                });
-            }
-            let impact = purge_impact(tx)?;
-            if impact.impact_token != request.impact_token {
-                return Err(stale(
-                    "The saved originals changed since you looked. Check what the purge removes again.",
-                ));
-            }
-            if impact.blocked_journal_count > 0 || impact.active_restore_count > 0 {
-                return Err(ManagementError::Conflict(
-                    "A restore or a file write is still running. Wait for it to finish, then purge."
-                        .to_owned(),
-                ));
-            }
-            let detached = tx.execute(
-                crate::management::sql::DROP_BASELINE_BLOB_REFS.text(),
-                [],
-            )? as i64;
-            tx.execute(crate::management::sql::DROP_PUBLISH_BASELINES.text(), [])?;
-            tx.execute(crate::management::sql::DROP_COVER_BASELINES.text(), [])?;
-            // Originals v2 recorded: without this, files v2 managed
-            // would wait for an original that will never come.
-            tx.execute(
-                crate::management::sql::DETACH_BASELINES.text(),
-                [],
-            )?;
-            tx.execute(crate::management::sql::DROP_MANAGEMENT_BASELINES.text(), [])?;
-            tx.execute(
-                crate::management::sql::RECORD_BASELINE_PURGE.text(),
-                params![
-                    request.idempotency_key,
-                    request.impact_token,
-                    actor,
-                    impact.baseline_count,
-                    detached,
-                    self.parts.clock.now_ms()
-                ],
-            )?;
-            Ok(PurgeOutcome {
-                purged_baseline_count: impact.baseline_count,
-                detached_reference_count: detached,
-                cleaned_blob_count: 0,
-                existing: false,
-            })
-        })?;
+                if impact.blocked_journal_count > 0 || impact.active_restore_count > 0 {
+                    return Err(ManagementError::Conflict(
+                        "A restore or a file write is still running. Wait for it to finish, then purge."
+                            .to_owned(),
+                    ));
+                }
+                Ok(Ok(impact))
+            })?;
+        let impact = match check {
+            Err(existing) => return Ok(existing),
+            Ok(impact) => impact,
+        };
+        let detached = drain_chunks(
+            &self.parts.db,
+            "management.purge.blob_refs",
+            crate::management::sql::DROP_BASELINE_BLOB_REFS.text(),
+        )? as i64;
+        drain_chunks(
+            &self.parts.db,
+            "management.purge.publish_baselines",
+            crate::management::sql::DROP_PUBLISH_BASELINES.text(),
+        )?;
+        drain_chunks(
+            &self.parts.db,
+            "management.purge.cover_baselines",
+            crate::management::sql::DROP_COVER_BASELINES.text(),
+        )?;
+        // Originals v2 recorded: without this, files v2 managed
+        // would wait for an original that will never come.
+        drain_chunks(
+            &self.parts.db,
+            "management.purge.detach_baselines",
+            crate::management::sql::DETACH_BASELINES.text(),
+        )?;
+        drain_chunks(
+            &self.parts.db,
+            "management.purge.management_baselines",
+            crate::management::sql::DROP_MANAGEMENT_BASELINES.text(),
+        )?;
+        let now_ms = self.parts.clock.now_ms();
+        self.parts
+            .db
+            .write_blocking(Lane::Foreground, "management.purge.record", |tx| {
+                tx.execute(
+                    crate::management::sql::RECORD_BASELINE_PURGE.text(),
+                    params![
+                        request.idempotency_key,
+                        request.impact_token,
+                        actor,
+                        impact.baseline_count,
+                        detached,
+                        now_ms
+                    ],
+                )?;
+                Ok::<_, ManagementError>(())
+            })?;
+        let outcome = PurgeOutcome {
+            purged_baseline_count: impact.baseline_count,
+            detached_reference_count: detached,
+            cleaned_blob_count: 0,
+            existing: false,
+        };
         // The sweep needs no publish lock: the undo folder's own lock keeps
         // it off a copy that is being kept.
         drop(publishing);
         let blobs = &self.parts.core.blobs;
-        let cleaned = crate::publish::snapshots::sweep_unreferenced_blobs(&self.parts.db)
+        let publish_cleaned = crate::publish::snapshots::sweep_unreferenced_blobs(&self.parts.db)
             .and_then(|rows| Ok(rows + blobs.sweep(&self.parts.db)?))
             .map_err(|error| ManagementError::Store(error.to_string()))?;
+        let management_cleaned = sweep_unreferenced_management_blobs(&self.parts.db)?;
+        let cleaned = publish_cleaned + management_cleaned;
         tracing::info!(
             purged = outcome.purged_baseline_count,
             cleaned,
+            management_cleaned,
             "saved originals purged"
         );
         Ok(PurgeOutcome {
@@ -467,6 +498,37 @@ impl Management {
             ..outcome
         })
     }
+}
+
+/// Repeatedly execute a bounded (LIMIT 500) background write statement until no
+/// matching rows remain, returning the total rows changed.
+fn drain_chunks(
+    db: &droppedneedle_kernel::db::Db,
+    name: &'static str,
+    sql: &'static str,
+) -> Result<usize, ManagementError> {
+    let mut total = 0;
+    loop {
+        let changed = db.write_blocking(Lane::Background, name, |tx| {
+            Ok::<_, ManagementError>(tx.prepare_cached(sql)?.execute([])?)
+        })?;
+        total += changed;
+        if changed == 0 {
+            return Ok(total);
+        }
+    }
+}
+
+/// Delete unreferenced rows from `library_management_blobs` in 500-row
+/// background chunks, returning how many rows were removed.
+pub(crate) fn sweep_unreferenced_management_blobs(
+    db: &droppedneedle_kernel::db::Db,
+) -> Result<usize, ManagementError> {
+    drain_chunks(
+        db,
+        "management.sweep_blobs",
+        crate::management::sql::SWEEP_UNREFERENCED_MANAGEMENT_BLOBS.text(),
+    )
 }
 
 /// Each blob a saved original holds, with its size when its bytes are

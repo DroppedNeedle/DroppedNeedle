@@ -915,13 +915,58 @@ impl Imports {
         // first of two files bound for one path keeps it); the rest import.
         // A file whose replaced tracks cannot be taken away is held too,
         // and its old copies stay where they are.
+        // Resolve planned track ids for all non-blocked placements in a single
+        // read transaction instead of checking out a reader per file.
+        let planned_ids: Vec<Option<Result<String, String>>> = {
+            let candidates: Vec<(usize, String, Vec<String>)> = placements
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, placement)| {
+                    let targets = placement.replaces.as_ref().ok()?;
+                    let freed: Vec<String> = targets
+                        .iter()
+                        .filter(|target| still_indexed.contains(target.track_id.as_str()))
+                        .map(|target| target.track_id.clone())
+                        .collect();
+                    Some((idx, placement.dest_rel.clone(), freed))
+                })
+                .collect();
+            let mut results: Vec<Option<Result<String, String>>> = vec![None; placements.len()];
+            if !candidates.is_empty() {
+                let resolved = self
+                    .db
+                    .read_blocking("import.planned_track_ids", |conn| {
+                        let mut out = Vec::with_capacity(candidates.len());
+                        for (idx, dest_rel, freed) in &candidates {
+                            out.push((
+                                *idx,
+                                self.planned_track_id(
+                                    conn,
+                                    &root.id,
+                                    dest_rel,
+                                    join.is_some(),
+                                    joined.as_ref(),
+                                    &replaced,
+                                    freed,
+                                )?,
+                            ));
+                        }
+                        Ok::<_, PublishError>(out)
+                    })
+                    .map_err(store_fault)?;
+                for (idx, outcome) in resolved {
+                    results[idx] = Some(outcome);
+                }
+            }
+            results
+        };
         let mut skipped = Vec::new();
         let mut blocked = Vec::new();
         let mut removals: Vec<RemoveItem> = Vec::new();
         let mut claimed = std::collections::HashSet::new();
         let mut claimed_tracks = std::collections::HashSet::new();
         let mut kept = Vec::with_capacity(placements.len());
-        for mut placement in placements {
+        for (mut placement, planned_id) in placements.into_iter().zip(planned_ids) {
             let targets: Vec<Target> = match &placement.replaces {
                 Ok(targets) => targets
                     .iter()
@@ -949,10 +994,6 @@ impl Imports {
                 .resolve_no_symlink(&root.id, &placement.dest_rel)
                 .map(|dest| taken(&root.id, &dest, &leaving))
                 .unwrap_or(true);
-            let freed: Vec<String> = targets
-                .iter()
-                .map(|target| target.track_id.clone())
-                .collect();
             let reason = if !claimed.insert(key.clone()) {
                 Some(format!(
                     "another file of this download goes to {}",
@@ -961,20 +1002,8 @@ impl Imports {
             } else if occupied {
                 Some(format!("a file already sits at {}", placement.dest_rel))
             } else {
-                match self
-                    .db
-                    .read_blocking("import.planned_track_id", |conn| {
-                        Ok::<_, PublishError>(self.planned_track_id(
-                            conn,
-                            &root.id,
-                            &placement.dest_rel,
-                            join.is_some(),
-                            joined.as_ref(),
-                            &replaced,
-                            &freed,
-                        )?)
-                    })
-                    .map_err(store_fault)?
+                match planned_id
+                    .unwrap_or_else(|| Err("no free track id for an imported file".to_owned()))
                 {
                     Ok(track_id) => {
                         placement.track_id = track_id;

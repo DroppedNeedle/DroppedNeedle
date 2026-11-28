@@ -459,6 +459,17 @@ droppedneedle_kernel::sql! {
     /// Delete finished tasks of one owner (`?1`, NULL for everyone).
     pub(super) CLEAR_FINISHED = "DELETE FROM download_tasks \
              WHERE status IN ('completed', 'cancelled') AND (?1 IS NULL OR user_id = ?1)";
+    /// Delete completed attempt rows whose parent download task is gone.
+    /// Attempts with open cleanup debt stay until cleanup finishes them.
+    pub(super) DELETE_ORPHANED_COMPLETE_ATTEMPTS = "DELETE FROM download_attempts \
+             WHERE state = 'complete' \
+               AND NOT EXISTS (SELECT 1 FROM download_tasks t WHERE t.id = download_attempts.task_id)";
+    /// Delete up to 500 completed orphaned attempt rows in one background chunk.
+    pub(crate) PRUNE_ORPHANED_COMPLETE_ATTEMPTS_CHUNK = "DELETE FROM download_attempts \
+             WHERE id IN (SELECT id FROM download_attempts \
+             WHERE state = 'complete' \
+               AND NOT EXISTS (SELECT 1 FROM download_tasks t WHERE t.id = download_attempts.task_id) \
+             LIMIT 500)";
     /// Remove one quarantine entry (`?1`).
     pub(super) DELETE_QUARANTINE = "DELETE FROM download_quarantine WHERE id = ?1";
     /// Remove every quarantine entry.

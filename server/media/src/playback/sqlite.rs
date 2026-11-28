@@ -20,9 +20,14 @@
 //! in one transaction: the jobs exist exactly when the play does.
 //!
 //! How each playback ended lands in `media_playback_events`, one
-//! foreground write of its own that no play, job or count reads.
+//! background write of its own that no play, job or count reads.
 
 use std::sync::Arc;
+
+/// Days playback events (`media_playback_events`) are kept before daily
+/// background pruning. Counted play history (`library_play_history`) has no
+/// age limit.
+pub const PLAYBACK_EVENTS_RETENTION_DAYS: i64 = 365;
 
 use droppedneedle_auth::times::{ms_to_secs, secs_to_ms};
 use droppedneedle_auth::users::stores::{LastFmKeys, LastFmSwitch};
@@ -104,10 +109,34 @@ impl PlaybackStore {
         off_worker(|| self.write_play(user_id, record, forward))
     }
 
-    /// Record how one playback ended, as one foreground write. A write
+    /// Record how one playback ended, as one background write. A write
     /// that fails is logged with what the event was, and not kept.
     pub fn record_event(&self, user_id: &str, event: &PlaybackEvent) {
         off_worker(|| self.write_event(user_id, event));
+    }
+
+    /// Delete playback events that ended more than [`PLAYBACK_EVENTS_RETENTION_DAYS`]
+    /// days before `now_ms` (unix ms), in 500-row background chunks. Never
+    /// touches counted play history (`library_play_history`).
+    pub async fn prune_old_events(&self, now_ms: i64) -> Result<u64, DbError> {
+        const CHUNK_LIMIT: usize = 500;
+        let cutoff_ms = now_ms.saturating_sub(PLAYBACK_EVENTS_RETENTION_DAYS * 86_400_000);
+        let mut total = 0u64;
+        loop {
+            let deleted = self
+                .db
+                .write(Lane::Background, "playback-events-prune", move |tx| {
+                    Ok::<_, DbError>(
+                        tx.prepare_cached(sql::PRUNE_OLD_EVENTS_CHUNK.text())?
+                            .execute([cutoff_ms])?,
+                    )
+                })
+                .await?;
+            total += deleted as u64;
+            if deleted < CHUNK_LIMIT {
+                return Ok(total);
+            }
+        }
     }
 
     /// Remove every playback event of `user_id` in one write; the count
@@ -373,7 +402,7 @@ impl PlaybackStore {
         let id = self.ids.new_id();
         let outcome = self
             .db
-            .write_blocking(Lane::Foreground, "playback-event", |tx| {
+            .write_blocking(Lane::Background, "playback-event", |tx| {
                 tx.execute(
                     sql::RECORD_EVENT.text(),
                     rusqlite::params![

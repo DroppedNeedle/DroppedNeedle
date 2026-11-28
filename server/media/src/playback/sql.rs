@@ -76,4 +76,7 @@ droppedneedle_kernel::sql! {
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)";
     /// Every playback event of one user.
     pub(super) FORGET_EVENTS = "DELETE FROM media_playback_events WHERE user_id = ?1";
+    /// Up to 500 playback events that ended before `?1` (unix ms).
+    pub(super) PRUNE_OLD_EVENTS_CHUNK = "DELETE FROM media_playback_events \
+         WHERE id IN (SELECT id FROM media_playback_events WHERE ended_at < ?1 LIMIT 500)";
 }

@@ -111,11 +111,23 @@ pub struct MediaWorkers {
     resolver: Arc<ConnectionResolver>,
     clock: Arc<dyn Clock>,
     now_playing: NowPlayingWorker,
+    playback: Arc<PlaybackStore>,
 }
 
+/// First wait after boot before pruning old playback events, and the daily
+/// cadence between subsequent sweeps.
+const PLAYBACK_EVENTS_RETENTION_FIRST: std::time::Duration =
+    std::time::Duration::from_secs(15 * 60);
+const PLAYBACK_EVENTS_RETENTION_EVERY: std::time::Duration =
+    std::time::Duration::from_secs(24 * 3_600);
+
 impl MediaWorkers {
-    /// Drain both until `stop` is cancelled.
+    /// Drain attribution, now-playing reports, and daily playback-event
+    /// retention until `stop` is cancelled.
     pub async fn run(self, stop: CancellationToken) {
+        let retention_clock = Arc::clone(&self.clock);
+        let retention_store = Arc::clone(&self.playback);
+        let retention_stop = stop.clone();
         tokio::join!(
             run_report_worker(
                 self.reports,
@@ -125,7 +137,34 @@ impl MediaWorkers {
                 stop.clone(),
             ),
             self.now_playing.run(stop),
+            run_playback_event_retention(retention_store, retention_clock, retention_stop),
         );
+    }
+}
+
+async fn run_playback_event_retention(
+    playback: Arc<PlaybackStore>,
+    clock: Arc<dyn Clock>,
+    stop: CancellationToken,
+) {
+    tokio::select! {
+        () = stop.cancelled() => return,
+        () = tokio::time::sleep(PLAYBACK_EVENTS_RETENTION_FIRST) => {}
+    }
+    loop {
+        match playback.prune_old_events(clock.now_ms()).await {
+            Ok(pruned) if pruned > 0 => {
+                tracing::info!(pruned, "pruned old playback events");
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "playback event retention sweep failed");
+            }
+        }
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(PLAYBACK_EVENTS_RETENTION_EVERY) => {}
+        }
     }
 }
 
@@ -246,7 +285,7 @@ impl MediaSetup {
             history: history.clone(),
         };
         let playback = PlaybackDeps {
-            store,
+            store: store.clone(),
             sinks: Arc::new(now_playing),
             lastfm_switch: users.lastfm_switch.clone(),
             remotes: Arc::new(queue),
@@ -262,6 +301,7 @@ impl MediaSetup {
             resolver,
             clock: platform.clock.clone(),
             now_playing: NowPlayingWorker::new(slots, courier.clone()),
+            playback: store,
         };
         Ok((
             Self {

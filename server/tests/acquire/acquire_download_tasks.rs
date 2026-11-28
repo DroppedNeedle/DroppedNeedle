@@ -1508,3 +1508,151 @@ async fn an_album_asked_without_an_edition_prefers_the_page_edition() {
     assert!(target.tracklist.is_empty());
     assert_eq!(plan("t-held").await, Default::default());
 }
+
+/// Clearing finished tasks removes their `complete` download attempts while
+/// preserving attempts with open cleanup debt, and acquire operational
+/// retention prunes orphaned `complete` attempts, >180d feed rows, and >180d
+/// settled drop-import jobs without touching active or held work.
+#[tokio::test]
+async fn clear_finished_and_retention_clean_attempts_feed_and_drop_jobs() {
+    use droppedneedle_acquire::flows::retention::{RETENTION_DAYS, prune_operational_history};
+
+    const DAY_MS: i64 = 86_400_000;
+    let now_secs: i64 = 1_800_000_000;
+    let now_ms: i64 = now_secs * 1_000;
+    let old_ms: i64 = now_ms - (RETENTION_DAYS + 5) * DAY_MS;
+    let recent_ms: i64 = now_ms - (RETENTION_DAYS - 5) * DAY_MS;
+
+    let journal = journal().await;
+    journal
+        .run("test.seed_done", |store| {
+            let now = now_f64();
+            store.insert_task(&task("t-done"), now)?;
+            store.transition_task("t-done", TaskStatus::Completed, now, None)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let db = journal.db();
+    let seed_attempt = move |id: &str, task_id: &str, state: &str| {
+        format!(
+            "INSERT INTO download_attempts
+             (id, task_id, source, candidate_index, handle_json, state, created_at, updated_at)
+             VALUES ('{id}', '{task_id}', 'soulseek', 0, '{{}}', '{state}', {old_ms}, {old_ms});"
+        )
+    };
+    db.write("seed.attempts_and_retention", move |tx| {
+        tx.execute_batch(&format!(
+            "INSERT OR IGNORE INTO auth_users (id, display_name, created_at)
+               VALUES ('u-1', 'User', 1);
+             {}{}{}
+             INSERT INTO acquire_new_release_feed
+               (release_group_mbid_lower, release_group_mbid, artist_mbid_lower, artist_name,
+                title, discovered_at)
+             VALUES
+               ('rg-old', 'rg-old', 'ar-1', 'Band', 'Old', {old_ms}),
+               ('rg-new', 'rg-new', 'ar-1', 'Band', 'New', {recent_ms});
+             INSERT INTO drop_import_jobs
+               (id, user_id, status, created_at, upload_name, staging_dir)
+             VALUES
+               ('dj-old-done', 'u-1', 'completed', {old_ms}, 'a.zip', '/tmp/a'),
+               ('dj-old-held', 'u-1', 'completed', {old_ms}, 'b.zip', '/tmp/b'),
+               ('dj-old-live', 'u-1', 'processing', {old_ms}, 'c.zip', '/tmp/c'),
+               ('dj-recent', 'u-1', 'completed', {recent_ms}, 'd.zip', '/tmp/d');
+             INSERT INTO drop_import_items
+               (id, job_id, folder_name, status, updated_at)
+             VALUES
+               (101, 'dj-old-done', 'a', 'imported', {old_ms}),
+               (102, 'dj-old-held', 'b', 'needs_review', {old_ms}),
+               (103, 'dj-old-live', 'c', 'processing', {old_ms}),
+               (104, 'dj-recent', 'd', 'imported', {recent_ms});
+             INSERT INTO acquire_held_entries
+               (id, user_id, origin, group_key, drop_item_id, state, created_at, expires_at)
+             VALUES
+               (201, 'u-1', 'upload', 'g-held', 102, 'held', {old_ms}, {now_ms});",
+            // On completed task `t-done`: one complete attempt (deleted on clear)
+            // and one with open cleanup debt (must survive clear).
+            seed_attempt("att-done-clear", "t-done", "complete"),
+            seed_attempt("att-debt-keep", "t-done", "cleanup_pending"),
+            // On live task `t-live`: complete attempt must survive both clear & retention.
+            seed_attempt("att-live-keep", "t-live", "complete"),
+        ))?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    // Clear finished tasks (`t-done` is completed).
+    let cleared = journal
+        .run("test.clear", |store| store.clear_finished(None))
+        .await
+        .unwrap();
+    assert_eq!(cleared, 1);
+    let remaining_after_clear: Vec<String> = db
+        .db()
+        .read("read.attempts", |c| {
+            let mut stmt = c.prepare("SELECT id FROM download_attempts ORDER BY id")?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        remaining_after_clear,
+        vec!["att-debt-keep", "att-live-keep", "t-linked-a0"]
+    );
+
+    // Seed pre-existing orphans (no parent task): complete is swept by
+    // retention, needs_attention stays.
+    db.write("seed.orphans", move |tx| {
+        tx.execute_batch(&format!(
+            "{}{}",
+            seed_attempt("att-orphan-done", "t-gone", "complete"),
+            seed_attempt("att-orphan-attn", "t-gone", "needs_attention"),
+        ))?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    // Retention sweep prunes orphaned `complete` attempts, old feed rows, and
+    // old terminal non-held drop-import jobs.
+    let report = prune_operational_history(&db, now_secs).await.unwrap();
+    assert_eq!(report.orphaned_download_attempts, 1);
+    assert_eq!(report.new_release_feed, 1);
+    assert_eq!(report.drop_import_jobs, 1);
+
+    let (attempts, feed, jobs, items): (Vec<String>, Vec<String>, Vec<String>, i64) = db
+        .db()
+        .read("verify.acquire.retention", |c| {
+            let list = |sql: &str| -> rusqlite::Result<Vec<String>> {
+                let mut stmt = c.prepare(sql)?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            };
+            Ok::<_, droppedneedle_kernel::db::DbError>((
+                list("SELECT id FROM download_attempts ORDER BY id")?,
+                list("SELECT release_group_mbid_lower FROM acquire_new_release_feed ORDER BY 1")?,
+                list("SELECT id FROM drop_import_jobs ORDER BY id")?,
+                c.query_row("SELECT COUNT(*) FROM drop_import_items", [], |r| r.get(0))?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        attempts,
+        vec![
+            "att-debt-keep",
+            "att-live-keep",
+            "att-orphan-attn",
+            "t-linked-a0"
+        ]
+    );
+    assert_eq!(feed, vec!["rg-new"]);
+    assert_eq!(jobs, vec!["dj-old-held", "dj-old-live", "dj-recent"]);
+    assert_eq!(items, 3);
+}
