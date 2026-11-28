@@ -740,23 +740,28 @@ pub(crate) fn discover_routes(deps: DiscoverDeps) -> Router {
     )
 }
 
-/// Ask `check` after every commit to `db` until it answers. The work it
-/// waits on ends in a commit, so no answer after the last one fails.
+/// Ask `check` after every commit to `db` until it answers, with a short
+/// fallback poll so in-memory completions right after a commit cannot stall.
 pub(crate) async fn after_commits<T, F, Fut>(db: &Db, what: &str, mut check: F) -> T
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Option<T>>,
 {
     let mut commits = db.commits();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         commits.borrow_and_update();
         if let Some(found) = check().await {
             return found;
         }
-        tokio::time::timeout(Duration::from_secs(30), commits.changed())
-            .await
-            .unwrap_or_else(|_| panic!("never happened: {what}"))
-            .expect("the database is open");
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            panic!("never happened: {what}");
+        };
+        let poll = remaining.min(Duration::from_millis(50));
+        tokio::select! {
+            changed = commits.changed() => changed.expect("the database is open"),
+            () = tokio::time::sleep(poll) => {}
+        }
     }
 }
 
