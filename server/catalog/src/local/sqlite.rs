@@ -1313,9 +1313,10 @@ impl LocalCatalog {
         .await
     }
 
-    /// Genres by descending track count, name tiebreak.
+    /// Genres by descending track count, name tiebreak, remembered per
+    /// catalog revision.
     pub async fn genres(&self) -> Result<Vec<GenreRecord>, StoreError> {
-        self.read("library.genres", |conn| {
+        self.genres_cached(|conn| {
             rows(conn, sql::GENRES.text(), &[], |row| {
                 Ok(GenreRecord {
                     name: row.get("name")?,
@@ -1369,13 +1370,16 @@ impl LocalCatalog {
     ) -> Result<Vec<TrackRecord>, StoreError> {
         // Two phases: a uniform random pick over the narrow rows, then
         // the wide columns for the picks alone.
-        let decade = int(decade);
-        let values = vec![decade.clone(), decade.clone(), decade, count(limit)];
+        let (query, values) = match decade {
+            Some(year) => (
+                sql::RANDOM_TRACK_IDS_DECADE.text(),
+                vec![Value::Integer(year), Value::Integer(year), count(limit)],
+            ),
+            None => (sql::RANDOM_TRACK_IDS.text(), vec![count(limit)]),
+        };
         let ids: Vec<String> = self
             .read("library.tracks.random", move |conn| {
-                rows(conn, sql::RANDOM_TRACK_IDS.text(), &values, |row| {
-                    row.get(0)
-                })
+                rows(conn, query, &values, |row| row.get(0))
             })
             .await?;
         if ids.is_empty() {

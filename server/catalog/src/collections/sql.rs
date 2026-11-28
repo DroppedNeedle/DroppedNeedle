@@ -102,11 +102,12 @@ droppedneedle_kernel::sql! {
     /// The playlists the caller may read.
     pub(super) LIST_READABLE = PLAYLIST_COLUMNS + PLAYLIST_FROM + " WHERE " + READABLE + BY_NAME;
     /// The first `?2` entry covers of each playlist the caller may read.
-    pub(super) LIST_COVERS = "SELECT r.playlist_id, r.cover_url FROM (SELECT playlist_id, \
-         cover_url, ROW_NUMBER() OVER (PARTITION BY playlist_id ORDER BY position) AS rank \
-         FROM catalog_playlist_tracks WHERE cover_url IS NOT NULL AND cover_url != '') r \
-         JOIN catalog_playlists p ON p.id = r.playlist_id \
-         WHERE r.rank <= ?2 AND " + READABLE + " ORDER BY r.playlist_id, r.rank";
+    pub(super) LIST_COVERS = "SELECT r.playlist_id, r.cover_url FROM (SELECT t.playlist_id, \
+         t.cover_url, ROW_NUMBER() OVER (PARTITION BY t.playlist_id ORDER BY t.position) AS rank \
+         FROM catalog_playlist_tracks t \
+         WHERE t.playlist_id IN (SELECT p.id FROM catalog_playlists p WHERE " + READABLE + ") \
+         AND t.cover_url IS NOT NULL AND t.cover_url != '') r \
+         WHERE r.rank <= ?2 ORDER BY r.playlist_id, r.rank";
     /// One playlist `?2` the caller may read.
     pub(super) GET_READABLE = PLAYLIST_COLUMNS + PLAYLIST_FROM
         + " WHERE p.id = ?2 AND " + READABLE;
@@ -143,14 +144,16 @@ droppedneedle_kernel::sql! {
     /// index, the playlists the caller may read holding an entry with
     /// exactly those names, but the lists Discover keeps for apps, which the
     /// web UI does not show.
-    pub(super) MEMBERSHIP = "WITH q(idx, track_name, artist_name, album_name) AS \
+    pub(super) MEMBERSHIP = "WITH readable(id) AS MATERIALIZED \
+         (SELECT p.id FROM catalog_playlists p WHERE " + READABLE
+        + " AND substr(COALESCE(p.source_ref, ''), 1, 14) <> 'discover-list:'), \
+         q(idx, track_name, artist_name, album_name) AS \
          (SELECT key, json_extract(value, '$[0]'), json_extract(value, '$[1]'), \
          json_extract(value, '$[2]') FROM json_each(?2)) \
-         SELECT DISTINCT q.idx, t.playlist_id FROM q \
-         JOIN catalog_playlist_tracks t ON t.track_name = q.track_name \
-         AND t.artist_name = q.artist_name AND t.album_name = q.album_name \
-         JOIN catalog_playlists p ON p.id = t.playlist_id WHERE " + READABLE
-        + " AND substr(COALESCE(p.source_ref, ''), 1, 14) <> 'discover-list:' \
+         SELECT DISTINCT q.idx, t.playlist_id FROM readable r \
+         CROSS JOIN catalog_playlist_tracks t ON t.playlist_id = r.id \
+         JOIN q ON q.track_name = t.track_name \
+         AND q.artist_name = t.artist_name AND q.album_name = t.album_name \
          ORDER BY q.idx, t.playlist_id";
 
     /// Whether playlist `?1` is user `?2`'s to change: theirs and not a
@@ -839,4 +842,65 @@ pub(super) fn mark_play(tracks: MarkTracks, played: bool) -> String {
          SELECT ?1, id, {values} FROM ({tracks}) WHERE true \
          ON CONFLICT (user_id, local_track_id) DO UPDATE SET {update}"
     )
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    fn explain(conn: &rusqlite::Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> String {
+        let plan_sql = format!("EXPLAIN QUERY PLAN {sql}");
+        let mut stmt = conn.prepare(&plan_sql).unwrap();
+        stmt.query_map(params, |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn list_covers_and_membership_do_not_scan_all_playlist_tracks() {
+        let dir =
+            std::env::temp_dir().join(format!("dn-collections-plan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("collections-plan.db");
+        droppedneedle_kernel::db::migrate::migrate_file(
+            &path,
+            &droppedneedle_kernel::schema::CHAIN,
+        )
+        .unwrap();
+        let runtime = droppedneedle_kernel::db::factory::open_runtime(
+            &droppedneedle_kernel::db::factory::DbConfig::new(
+                &path,
+                std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+            ),
+        )
+        .await
+        .unwrap();
+        let (covers_plan, membership_plan) = runtime
+            .db()
+            .read("test.plan.collections", |conn| {
+                let covers = explain(conn, LIST_COVERS.text(), &[&"u1", &4_i64]);
+                let membership = explain(
+                    conn,
+                    MEMBERSHIP.text(),
+                    &[&"u1", &r#"[["Song","Artist","Album"]]"#],
+                );
+                Ok::<_, droppedneedle_kernel::db::DbError>((covers, membership))
+            })
+            .await
+            .unwrap();
+        assert!(
+            !covers_plan.contains("SCAN t")
+                && !covers_plan.contains("SCAN catalog_playlist_tracks"),
+            "LIST_COVERS must drive catalog_playlist_tracks by readable playlist_id:\n{covers_plan}"
+        );
+        assert!(
+            !membership_plan.contains("SCAN t")
+                && !membership_plan.contains("SCAN catalog_playlist_tracks"),
+            "MEMBERSHIP must drive catalog_playlist_tracks by readable playlist_id:\n{membership_plan}"
+        );
+        runtime.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

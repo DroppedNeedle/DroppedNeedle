@@ -528,36 +528,47 @@ async fn enrol_watches(now: i64, settings: &WantedSettings, deps: &WantedDeps) -
                 continue;
             }
         };
+        if rows.is_empty() {
+            continue;
+        }
+        let keys: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+        let owned = deps.library.owned_set(&keys).await;
+        let task_ids: Vec<String> = rows.iter().filter_map(|row| row.task_id.clone()).collect();
+        let tasks = match deps.downloads.tasks_by_ids(&task_ids).await {
+            Ok(tasks) => Some(tasks),
+            Err(cause) => {
+                tracing::warn!(%cause, "wanted enrolment task batch read failed");
+                None
+            }
+        };
+        let watches = match deps.watches.get_many(&keys).await {
+            Ok(watches) => watches,
+            Err(error) => {
+                tracing::warn!(%status, ?error, "wanted enrolment watch batch read failed");
+                continue;
+            }
+        };
         for row in rows {
             let Some(user_id) = row.user_id.clone().filter(|user| !user.is_empty()) else {
                 continue;
             };
-            if deps.library.contains(&row.key).await {
+            if owned.contains(&row.key) {
                 continue;
             }
             if let Some(task_id) = row.task_id.as_deref() {
-                match deps.downloads.task(task_id).await {
-                    // A file of the ask waits in the held list: a person
-                    // decides first. Searching again only downloads another
-                    // copy into the same hold.
-                    Ok(Some(task)) if !task.status.is_terminal() || task.held_for_review => {
-                        continue;
-                    }
-                    Ok(_) => {}
-                    Err(cause) => {
-                        tracing::warn!(task_id, %cause, "wanted enrolment task read failed");
-                        continue;
-                    }
-                }
-            }
-            let stored = match deps.watches.get(&row.key).await {
-                // Enrolment never touches a live or stopped watch.
-                Ok(Some(watch)) if watch.state != WatchState::Fulfilled => continue,
-                Ok(existing) => existing.and_then(|watch| watch.first_release_date),
-                Err(error) => {
-                    tracing::warn!(key = %row.key, ?error, "wanted enrolment watch read failed");
+                let Some(tasks) = tasks.as_ref() else {
+                    continue;
+                };
+                if let Some(task) = tasks.get(task_id)
+                    && (!task.status.is_terminal() || task.held_for_review)
+                {
                     continue;
                 }
+            }
+            let stored = match watches.get(&row.key.to_lowercase()) {
+                // Enrolment never touches a live or stopped watch.
+                Some(watch) if watch.state != WatchState::Fulfilled => continue,
+                existing => existing.and_then(|watch| watch.first_release_date.clone()),
             };
             let date = watch_date(&deps.targets, &row.key, stored.as_deref(), row.year).await;
             let watch = WantedWatch {

@@ -2173,3 +2173,50 @@ async fn app_lyrics_lookups_are_capped_per_person_per_hour() {
     }
     assert_eq!(asked(&online), 0, "a kept answer asks nothing");
 }
+
+#[tokio::test]
+async fn genres_cache_hits_on_same_revision_and_refreshes_on_bump() {
+    use droppedneedle_kernel::db::Lane;
+
+    let fixture = sqlite_fixture().await;
+    let db = fixture.runtime.db();
+    let catalog = LocalCatalog::new(db.clone());
+
+    let first = catalog.genres().await.expect("initial genres");
+    let initial_count = first.len();
+
+    // Update a track's genre WITHOUT bumping library_catalog_revision:
+    // the revision-keyed cache serves the memoized list.
+    db.write(Lane::Foreground, "test.genres.raw_update", |tx| {
+        tx.execute(
+            "UPDATE local_tracks SET genre = 'Shoegaze', genre_folded = 'shoegaze' WHERE id = 't1'",
+            [],
+        )?;
+        Ok::<_, droppedneedle_kernel::db::DbError>(())
+    })
+    .await
+    .unwrap();
+    let cached = catalog.genres().await.expect("cached genres");
+    assert_eq!(cached.len(), initial_count);
+    assert!(
+        !cached.iter().any(|g| g.folded_name == "shoegaze"),
+        "genres() must hit revision cache while catalog revision is unchanged"
+    );
+
+    // Now bump library_catalog_revision: the next read recomputes fresh genres.
+    db.write(Lane::Foreground, "test.genres.bump_revision", |tx| {
+        tx.execute(
+            "INSERT INTO library_catalog_revision (singleton, value) VALUES (1, 1) \
+             ON CONFLICT(singleton) DO UPDATE SET value = value + 1",
+            [],
+        )?;
+        Ok::<_, droppedneedle_kernel::db::DbError>(())
+    })
+    .await
+    .unwrap();
+    let refreshed = catalog.genres().await.expect("refreshed genres");
+    assert!(
+        refreshed.iter().any(|g| g.folded_name == "shoegaze"),
+        "genres() must refresh after library_catalog_revision advances"
+    );
+}

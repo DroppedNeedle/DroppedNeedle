@@ -442,6 +442,47 @@ impl LibraryPresence {
             }
         }
     }
+
+    /// Subset of `mbids` held in the library, read in one database snapshot.
+    /// On a catalog read failure, logs and returns only the in-memory marks.
+    pub async fn owned_set(&self, mbids: &[String]) -> HashSet<String> {
+        let mut owned = HashSet::new();
+        let mut to_check = Vec::new();
+        {
+            let marked = self.mbids.lock().ok();
+            for mbid in mbids {
+                if marked.as_ref().is_some_and(|set| set.contains(mbid)) {
+                    owned.insert(mbid.clone());
+                } else {
+                    to_check.push(mbid.clone());
+                }
+            }
+        }
+        to_check.sort();
+        to_check.dedup();
+        if to_check.is_empty() {
+            return owned;
+        }
+        match self
+            .catalog
+            .read("acquire.edition.library_holds_many", move |conn| {
+                let mut found = Vec::new();
+                for mbid in to_check {
+                    if droppedneedle_library::identity::reads::group_owned(conn, mbid.trim())? {
+                        found.push(mbid);
+                    }
+                }
+                Ok::<_, DbError>(found)
+            })
+            .await
+        {
+            Ok(found) => owned.extend(found),
+            Err(error) => {
+                tracing::warn!(%error, "library presence batch unreadable");
+            }
+        }
+        owned
+    }
 }
 
 /// Admin directory: upgrades are a curator action owned by the oldest

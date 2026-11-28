@@ -180,26 +180,20 @@ impl CompatPasswords {
         if secret.is_empty() {
             return Ok(SecretMatch::Unknown);
         }
-        let row = self
+        let found = self
             .users
             .app_passwords
-            .get_by_sha256(&tokens::hash_token(secret))
+            .get_with_user_by_sha256(&tokens::hash_token(secret))
             .await
             .map_err(|_| JellyfinStoreError)?;
-        let row = match row {
-            None => return Ok(SecretMatch::Unknown),
-            Some((row, true)) => return Ok(SecretMatch::Revoked(row.id)),
-            Some((row, false)) => row,
-        };
-        let user = self
-            .users
-            .users
-            .get_by_id(&row.user_id)
-            .await
-            .map_err(|_| JellyfinStoreError)?;
-        Ok(user.map_or(SecretMatch::Unknown, |user| {
-            SecretMatch::Live(Self::jellyfin_user(&user, row.last_used_at))
-        }))
+        Ok(match found {
+            None => SecretMatch::Unknown,
+            Some((row, true, _)) => SecretMatch::Revoked(row.id),
+            Some((row, false, Some(user))) => {
+                SecretMatch::Live(Self::jellyfin_user(&user, row.last_used_at))
+            }
+            Some((_, false, None)) => SecretMatch::Unknown,
+        })
     }
 
     /// What a username plus app password is. The username rule is v2

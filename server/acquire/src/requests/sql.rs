@@ -320,6 +320,9 @@ droppedneedle_kernel::sql! {
          w.new_candidate_count, w.last_outcome FROM wanted_watches w LEFT JOIN auth_users u ON u.id = w.user_id";
     /// One watch by its key.
     pub(crate) WATCH_BY_KEY = WATCH_SELECT + " WHERE w.release_group_mbid_lower = ?1";
+    /// Watches whose keys are in JSON array `?1`.
+    pub(crate) WATCHES_BY_KEYS = WATCH_SELECT
+        + " WHERE w.release_group_mbid_lower IN (SELECT value FROM json_each(?1))";
     /// Watches of user `?2`, or every watch when `?1`, newest first.
     pub(crate) WATCHES_FOR = WATCH_SELECT
         + " WHERE ?1 OR w.user_id = ?2 ORDER BY w.created_at DESC, w.release_group_mbid_lower";
@@ -522,6 +525,16 @@ droppedneedle_kernel::sql! {
          LEFT JOIN request_history h ON h.musicbrainz_id_lower = lower(i.release_group_mbid) \
              AND h.request_kind = 'album' \
          WHERE i.batch_id = ?1 ORDER BY i.added_at, i.album_name";
+    /// Albums of all batches in JSON array `?1`, with the live state of each
+    /// album's request: `(batch id, group, artist id, album, artist, outcome,
+    /// request status, songs)`.
+    pub(crate) BATCH_ITEMS_FOR_BATCHES = "SELECT i.batch_id, i.release_group_mbid, \
+             i.artist_mbid, i.album_name, i.artist_name, i.outcome, h.status, i.song_count \
+         FROM acquire_discovery_batch_items i \
+         LEFT JOIN request_history h ON h.musicbrainz_id_lower = lower(i.release_group_mbid) \
+             AND h.request_kind = 'album' \
+         WHERE i.batch_id IN (SELECT value FROM json_each(?1)) \
+         ORDER BY i.batch_id, i.added_at, i.album_name";
     /// Record one request batch.
     pub(crate) INSERT_BATCH = "INSERT INTO acquire_discovery_batches (id, user_id, name, \
          source_section, created_at, made_from, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";

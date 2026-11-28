@@ -114,8 +114,15 @@ pub(crate) async fn lists(facts: &KeptFacts, artists: Vec<GapArtist>) -> Result<
     let now = facts.now();
     let mut notes = Notes::default();
     let mut read = Lists::default();
+    let artist_ids: Vec<String> = artists.iter().map(|artist| artist.mbid.clone()).collect();
+    let mut kept_albums = facts.albums_many(&artist_ids).await?;
     for artist in artists {
-        let (list, _) = facts.albums(&artist.mbid).await?;
+        let (list, _) = kept_albums.remove(&artist.mbid).unwrap_or_else(|| {
+            (
+                crate::discover::facts::Looked::missing(),
+                crate::discover::facts::Looked::missing(),
+            )
+        });
         notes.saw(
             now,
             (FactKind::Albums, FactSource::MusicBrainz, WantOrder::Pool),

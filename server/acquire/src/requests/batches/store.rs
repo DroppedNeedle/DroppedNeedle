@@ -3,7 +3,7 @@
 //! requests, in their one transaction ([`NewBatch::insert_tx`]); the store
 //! reads batches and forgets them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -186,6 +186,39 @@ impl BatchStore {
                     })
                 })?
                 .collect()
+        })
+        .await
+    }
+
+    /// Albums for all `batch_ids` in one query, grouped by batch id.
+    pub(crate) async fn items_many(
+        &self,
+        batch_ids: &[String],
+    ) -> Result<HashMap<String, Vec<BatchItem>>, RequestsError> {
+        if batch_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let list = serde_json::to_string(batch_ids).unwrap_or_else(|_| "[]".to_owned());
+        read(&self.db, "requests.batches.items_many", move |conn| {
+            let mut stmt = conn.prepare_cached(sql::BATCH_ITEMS_FOR_BATCHES.text())?;
+            let mut rows = stmt.query(params![list])?;
+            let mut by_batch: HashMap<String, Vec<BatchItem>> = HashMap::new();
+            while let Some(row) = rows.next()? {
+                let batch_id: String = row.get(0)?;
+                let outcome: String = row.get(5)?;
+                by_batch.entry(batch_id).or_default().push(BatchItem {
+                    release_group_mbid: row.get(1)?,
+                    artist_mbid: row.get(2)?,
+                    album_name: row.get(3)?,
+                    artist_name: row.get(4)?,
+                    outcome: BatchOutcome::parse(&outcome)
+                        .ok_or_else(|| unknown_value(5, "outcome", &outcome))?,
+                    request_status: row.get(6)?,
+                    song_count: row.get(7)?,
+                    request_generation: None,
+                });
+            }
+            Ok(by_batch)
         })
         .await
     }

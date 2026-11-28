@@ -6,7 +6,8 @@ use rusqlite::Transaction;
 use super::sql;
 use super::{AuthDb, WriteError, is_write_conflict, op_error, store_error};
 use crate::times::{ms_to_secs, secs_to_ms};
-use crate::users::models::AppPasswordRecord;
+use crate::users::models::{AppPasswordRecord, UserRecord};
+use crate::users::roles::Role;
 use crate::users::stores::StoreError;
 use droppedneedle_kernel::db::Lane;
 use droppedneedle_kernel::db::statement::Statement;
@@ -178,18 +179,38 @@ impl AppPasswords {
         .await
     }
 
-    /// The row for a secret hash, live or revoked, with whether it is
-    /// revoked: one read that tells a live secret, a revoked one and an
-    /// unknown one apart.
-    pub async fn get_by_sha256(
+    /// The row for a secret hash, live or revoked, whether it is revoked, and
+    /// its owning user in one read.
+    pub async fn get_with_user_by_sha256(
         &self,
         secret_sha256: &str,
-    ) -> Result<Option<(AppPasswordRecord, bool)>, StoreError> {
+    ) -> Result<Option<(AppPasswordRecord, bool, Option<UserRecord>)>, StoreError> {
         let value = secret_sha256.to_owned();
         self.db
             .read("auth.app_passwords.get", move |conn| {
-                conn.prepare_cached(sql::APP_PASSWORD_BY_SHA256.text())?
-                    .query_row([value], |row| Ok((map_app_password(row)?, row.get(8)?)))
+                conn.prepare_cached(sql::APP_PASSWORD_WITH_USER_BY_SHA256.text())?
+                    .query_row([value], |row| {
+                        let password = map_app_password(row)?;
+                        let revoked: bool = row.get(8)?;
+                        let user = row
+                            .get::<_, Option<String>>(9)?
+                            .map(|id| -> rusqlite::Result<UserRecord> {
+                                let role: String = row.get(13)?;
+                                Ok(UserRecord {
+                                    id,
+                                    display_name: row.get(10)?,
+                                    email: row.get(11)?,
+                                    avatar_url: row.get(12)?,
+                                    role: Role::from_stored(&role),
+                                    created_at: ms_to_secs(row.get(14)?),
+                                    last_login_at: row.get::<_, Option<i64>>(15)?.map(ms_to_secs),
+                                    username: row.get(16)?,
+                                    username_display: row.get(17)?,
+                                })
+                            })
+                            .transpose()?;
+                        Ok((password, revoked, user))
+                    })
                     .optional()
             })
             .await

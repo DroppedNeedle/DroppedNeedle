@@ -141,6 +141,28 @@ impl WantedStore {
         .await
     }
 
+    /// Watches for `keys` (lowercased), keyed by lowercased release-group MBID.
+    pub async fn get_many(
+        &self,
+        keys: &[String],
+    ) -> Result<std::collections::HashMap<String, WantedWatch>, RequestsError> {
+        let mut lowered: Vec<String> = keys.iter().map(|key| key.to_lowercase()).collect();
+        lowered.sort();
+        lowered.dedup();
+        if lowered.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let list = serde_json::to_string(&lowered).unwrap_or_else(|_| "[]".to_owned());
+        read(&self.db, "wanted.get_many", move |conn| {
+            let watches = read_watches(conn, sql::WATCHES_BY_KEYS.text(), params![list])?;
+            Ok(watches
+                .into_iter()
+                .map(|watch| (watch.key.clone(), watch))
+                .collect())
+        })
+        .await
+    }
+
     /// Watching rows due at `now`, oldest due first, at most `limit`.
     pub async fn list_due(
         &self,

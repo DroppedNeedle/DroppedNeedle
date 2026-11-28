@@ -414,6 +414,43 @@ impl DownloadDispatch {
         }))
     }
 
+    /// Tasks with whether each waits on a file in the held list, in one read
+    /// snapshot. Unknown ids are omitted from the map.
+    pub async fn tasks_by_ids(
+        &self,
+        task_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, TaskView>, DispatchError> {
+        let mut unique = task_ids.to_vec();
+        unique.sort();
+        unique.dedup();
+        if unique.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let rows = self
+            .journal
+            .read("downloads.tasks_by_ids", move |store| {
+                let mut found = Vec::with_capacity(unique.len());
+                for task_id in &unique {
+                    if let Some(row) = store.get_task(task_id)? {
+                        let held = store.task_held(task_id)?;
+                        found.push((row, held));
+                    }
+                }
+                Ok(found)
+            })
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(row, held)| {
+                let view = TaskView {
+                    held_for_review: held,
+                    ..TaskView::from(row)
+                };
+                (view.id.clone(), view)
+            })
+            .collect())
+    }
+
     /// The newest live task for an album, across users.
     pub async fn active_task_for_album(
         &self,

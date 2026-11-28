@@ -1086,6 +1086,24 @@ droppedneedle_kernel::sql! {
         listeners: Option<i64>,
         listens: Option<i64>,
     }
+    /// The kept albums of the artists in the JSON list ?1, each artist's in
+    /// discography order.
+    pub(super) KEPT_ALBUMS_MANY = "SELECT artist_mbid, release_group_mbid, title, artist_name, \
+         primary_type, secondary_types, first_release_date, credited_artist_mbids, listeners, \
+         listens FROM catalog_artist_albums \
+         WHERE artist_mbid IN (SELECT value FROM json_each(?1)) ORDER BY artist_mbid, position";
+    pub(super) row KeptAlbumManyColumns for [KEPT_ALBUMS_MANY] {
+        artist_mbid: String,
+        release_group_mbid: String,
+        title: String,
+        artist_name: String,
+        primary_type: Option<String>,
+        secondary_types: String,
+        first_release_date: Option<String>,
+        credited_artist_mbids: Option<String>,
+        listeners: Option<i64>,
+        listens: Option<i64>,
+    }
     /// The kept band links of the artists in the JSON list ?1, each
     /// artist's in answer order.
     pub(super) KEPT_BAND_LINKS = "SELECT artist_mbid, linked_mbid, linked_name, kind, \
@@ -1532,10 +1550,36 @@ pub(super) fn art_candidates(genres: ListLen) -> String {
 
 /// `RADIO_TRACKS_BY_ARTISTS`: binds the artists twice, then the limit.
 pub(super) fn radio_tracks_by_artists(artists: ListLen) -> String {
-    let marks = marks(artists);
+    let rows = vec!["(?)"; artists.get()].join(",");
     format!(
-        "{RADIO_TRACK_COLUMNS}FROM ({RADIO_TRACK_SELECT}) WHERE release_group_mbid IS NOT NULL \
-         AND (artist_mbid IN ({marks}) OR album_artist_mbid IN ({marks})) \
+        "WITH wanted(mbid) AS (VALUES {rows} UNION VALUES {rows}), \
+         candidates(id) AS ( \
+           SELECT t.id FROM local_artist_external_identities ae \
+           JOIN local_track_artists ta ON ta.local_artist_id = ae.local_artist_id AND ta.position = 0 \
+           JOIN local_tracks t ON t.id = ta.local_track_id \
+           WHERE ae.provider = 'musicbrainz' \
+             AND lower(ae.provider_artist_id) IN (SELECT mbid FROM wanted) \
+             AND t.availability = 'indexed' \
+           UNION \
+           SELECT t.id FROM local_artist_external_identities ae \
+           JOIN local_albums a ON a.album_artist_id = ae.local_artist_id \
+           JOIN local_tracks t ON t.local_album_id = a.id \
+           WHERE ae.provider = 'musicbrainz' \
+             AND lower(ae.provider_artist_id) IN (SELECT mbid FROM wanted) \
+             AND a.retired_into_album_id IS NULL \
+             AND t.availability = 'indexed' \
+           UNION \
+           SELECT t.id FROM local_tracks t \
+           WHERE t.availability = 'indexed' \
+             AND ((t.embedded_artist_mbid IS NOT NULL \
+                   AND lower(t.embedded_artist_mbid) IN (SELECT mbid FROM wanted)) \
+               OR (t.embedded_album_artist_mbid IS NOT NULL \
+                   AND lower(t.embedded_album_artist_mbid) IN (SELECT mbid FROM wanted))) \
+         ) \
+         {RADIO_TRACK_COLUMNS}FROM ({RADIO_TRACK_SELECT} AND t.id IN (SELECT id FROM candidates)) \
+         WHERE release_group_mbid IS NOT NULL \
+           AND (artist_mbid IN (SELECT mbid FROM wanted) \
+                OR album_artist_mbid IN (SELECT mbid FROM wanted)) \
          ORDER BY RANDOM() LIMIT ?"
     )
 }
@@ -1550,11 +1594,24 @@ pub(super) fn radio_tracks_by_ids(ids: ListLen) -> String {
 
 /// `RADIO_TRACKS_OF_ALBUMS`: binds the albums, then the limit.
 pub(super) fn radio_tracks_of_albums(albums: ListLen) -> String {
+    let rows = vec!["(?)"; albums.get()].join(",");
     format!(
-        "{RADIO_TRACK_COLUMNS}FROM ({RADIO_TRACK_SELECT}) \
-         WHERE release_group_mbid IN ({}) \
-         ORDER BY disc_number, track_number, id LIMIT ?",
-        marks(albums)
+        "WITH wanted(mbid) AS (VALUES {rows}), \
+         candidates(id) AS ( \
+           SELECT t.id FROM local_album_external_identities ae \
+           JOIN local_tracks t ON t.local_album_id = ae.local_album_id \
+           WHERE ae.provider = 'musicbrainz' \
+             AND lower(ae.release_group_mbid) IN (SELECT mbid FROM wanted) \
+             AND t.availability = 'indexed' \
+           UNION \
+           SELECT t.id FROM local_tracks t \
+           WHERE t.embedded_release_group_mbid IS NOT NULL \
+             AND lower(t.embedded_release_group_mbid) IN (SELECT mbid FROM wanted) \
+             AND t.availability = 'indexed' \
+         ) \
+         {RADIO_TRACK_COLUMNS}FROM ({RADIO_TRACK_SELECT} AND t.id IN (SELECT id FROM candidates)) \
+         WHERE release_group_mbid IN (SELECT mbid FROM wanted) \
+         ORDER BY disc_number, track_number, id LIMIT ?"
     )
 }
 
@@ -1565,4 +1622,50 @@ pub(super) fn resolutions(ids: ListLen) -> String {
          WHERE source_mbid_lower IN ({})",
         marks(ids)
     )
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn radio_tracks_of_albums_uses_indexes_without_scanning_local_tracks() {
+        let dir = std::env::temp_dir().join(format!("dn-radio-plan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("radio-plan.db");
+        droppedneedle_kernel::db::migrate::migrate_file(
+            &path,
+            &droppedneedle_kernel::schema::CHAIN,
+        )
+        .unwrap();
+        let runtime = droppedneedle_kernel::db::factory::open_runtime(
+            &droppedneedle_kernel::db::factory::DbConfig::new(
+                &path,
+                std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+            ),
+        )
+        .await
+        .unwrap();
+        let sql = format!(
+            "EXPLAIN QUERY PLAN {}",
+            radio_tracks_of_albums(ListLen::new(2))
+        );
+        let plan: String = runtime
+            .db()
+            .read("test.plan.radio_albums", move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let details: Vec<String> = stmt
+                    .query_map(rusqlite::params!["rg-1", "rg-2", 25_i64], |row| row.get(3))?
+                    .collect::<Result<_, _>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(details.join("\n"))
+            })
+            .await
+            .unwrap();
+        assert!(
+            !plan.contains("SCAN t"),
+            "RADIO_TRACKS_OF_ALBUMS must not full-scan local_tracks:\n{plan}"
+        );
+        runtime.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

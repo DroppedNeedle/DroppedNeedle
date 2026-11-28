@@ -386,12 +386,10 @@ pub struct PassReport {
 }
 
 impl Fill {
-    /// Whether the catalog is due a look at `revision`.
+    /// Whether the catalog is due a look at `revision`: on the first pass, or
+    /// whenever the catalog revision has moved since the last finished pass.
     fn catalog_due(&self, revision: i64) -> bool {
         self.done != Some(revision)
-            || self
-                .catalog_at
-                .is_none_or(|at| at.elapsed() >= CATALOG_CEILING)
     }
 
     /// How long to wait before the next pass so passes over the catalog
@@ -527,11 +525,12 @@ impl Fill {
         }
     }
 
-    /// The one column of every row `statement` answers.
+    /// The one column of every row `statement` answers, read on the long pool
+    /// so full-catalog scans never contend with request-path reads.
     async fn list(&self, statement: Statement) -> Result<Vec<String>, IdsError> {
         self.ids
             .db
-            .read("compat.jellyfin_ids.list", move |conn| {
+            .read_long_async("compat.jellyfin_ids.list", move |conn| {
                 let mut prepared = conn.prepare_cached(statement.text())?;
                 let ids = prepared
                     .query_map([], |row| row.get::<_, String>(0))?
@@ -554,7 +553,7 @@ impl Fill {
             let found = self
                 .ids
                 .db
-                .read("compat.jellyfin_ids.stored", move |conn| {
+                .read_long_async("compat.jellyfin_ids.stored", move |conn| {
                     stored_of(conn, &chunk)
                 })
                 .await?;
@@ -593,12 +592,12 @@ impl Fill {
     }
 
     /// The stored current ids that differ from the computed ones. Compared
-    /// inside the read, so the async thread hashes nothing.
+    /// inside the read on the long pool, so the async thread hashes nothing.
     async fn exceptions(&self) -> Result<Exceptions, IdsError> {
         let ids = self.ids.clone();
         self.ids
             .db
-            .read("compat.jellyfin_ids.exceptions", move |conn| {
+            .read_long_async("compat.jellyfin_ids.exceptions", move |conn| {
                 let mut statement = conn.prepare_cached(sql::CURRENT_CAN_DIFFER.text())?;
                 let mut rows = statement.query([])?;
                 let mut exceptions = Exceptions::new();

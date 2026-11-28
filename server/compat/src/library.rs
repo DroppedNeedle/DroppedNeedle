@@ -428,6 +428,11 @@ impl CompatLibrary {
         Ok(self.catalog.get_artist(id).await?)
     }
 
+    /// Artists by id, in no particular order.
+    pub async fn artists_by_ids(&self, ids: &[String]) -> Result<Vec<ArtistRecord>, CompatError> {
+        Ok(self.catalog.artists_by_ids(ids).await?)
+    }
+
     /// One album.
     pub async fn album(&self, id: &str) -> Result<Option<PlayerAlbum>, CompatError> {
         Ok(self
