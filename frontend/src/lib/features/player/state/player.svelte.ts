@@ -239,6 +239,7 @@ function createPlayerStore() {
 	// The listener paused this song and has not played it since: a reload
 	// after a failure waits for them to press play.
 	let listenerPaused = false;
+	let transportAction = 0;
 	// Each deck's level with "Even out volume" on, as set when its song loaded,
 	// and the level of the song playing, by its play, which a reload keeps.
 	const deckLevels: number[] = [];
@@ -908,6 +909,7 @@ function createPlayerStore() {
 	function subscribeToSource(source: PlaybackSource, gen: number): void {
 		source.onStateChange((state) => {
 			if (!isCurrent(gen)) return;
+			if (state === 'paused' && playbackState !== state) transportAction++;
 			playbackState = state;
 			if (state === 'playing') {
 				listenerPaused = false;
@@ -1155,6 +1157,14 @@ function createPlayerStore() {
 		/** Bumped by every new play of a track, the same one again included. */
 		get playId() {
 			return playId;
+		},
+		/** A delayed pause belongs only to the original occurrence, load and listener action. */
+		capturePlaybackGuard(): () => boolean {
+			const occurrence = playId;
+			const load = recovery.generation;
+			const action = transportAction;
+			return () =>
+				occurrence === playId && load === recovery.generation && action === transportAction;
 		},
 		/** Why the last play ended, read when `playId` moves on or the player stops. */
 		get playEnd() {
@@ -1438,12 +1448,14 @@ function createPlayerStore() {
 		},
 
 		play(): void {
+			transportAction++;
 			listenerPaused = false;
 			void resumeAudioEngine();
 			currentSource?.play();
 		},
 
 		pause(): void {
+			transportAction++;
 			listenerPaused = true;
 			currentSource?.pause();
 			transition.interrupt();
@@ -1452,6 +1464,7 @@ function createPlayerStore() {
 		},
 
 		togglePlay(): void {
+			transportAction++;
 			listenerPaused = isPlaying;
 			if (isPlaying) {
 				currentSource?.pause();
@@ -1465,6 +1478,7 @@ function createPlayerStore() {
 		},
 		seekTo(seconds: number): void {
 			if (!isSeekable) return;
+			transportAction++;
 			transition.interrupt();
 			currentSource?.seekTo(seconds);
 			progress = seconds;

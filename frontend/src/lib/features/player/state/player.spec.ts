@@ -808,8 +808,16 @@ describe('track failure reporting', () => {
 			playerStore.playQueue(singleSourceItems(2));
 			await vi.advanceTimersByTimeAsync(0);
 
+			const previousAction = playerStore.capturePlaybackGuard();
+			expect(previousAction()).toBe(true);
+			playerStore.pause();
+			playerStore.play();
+			expect(previousAction()).toBe(false);
+
+			const previousLoad = playerStore.capturePlaybackGuard();
 			fireCurrentTrackError();
 			await vi.advanceTimersByTimeAsync(0);
+			expect(previousLoad()).toBe(false);
 
 			// Retry reloads the same track instead of skipping onward.
 			expect(playerStore.currentIndex).toBe(0);

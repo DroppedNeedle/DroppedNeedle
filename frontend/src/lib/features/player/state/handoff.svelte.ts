@@ -158,15 +158,15 @@ function startPlayer() {
 	let last: { kind: Command['kind']; receipt: Receipt } | undefined;
 	let receipt: Receipt | undefined;
 	const disconnected = 'Could not reach the linked players. Retrying…';
-	let offered: { transfer: string; play: number; queue: Schema['HandoffQueue'] } | undefined;
-	let received: { transfer: string; play: number } | undefined;
+	let offered:
+		{ transfer: string; stillCurrent: () => boolean; queue: Schema['HandoffQueue'] } | undefined;
+	let received: { transfer: string; stillCurrent: () => boolean } | undefined;
 	let confirmTimer: ReturnType<typeof setTimeout> | undefined;
 	let requested: { id: string; until: number } | undefined;
 
 	function cancelUnconfirmed() {
 		clearTimeout(confirmTimer);
-		if (received && received.play === playerStore.playId && playerStore.isPlaying)
-			playerStore.pause();
+		if (received && received.stillCurrent() && playerStore.isPlaying) playerStore.pause();
 		received = undefined;
 	}
 
@@ -195,7 +195,11 @@ function startPlayer() {
 			const queue = snapshot();
 			// Reject here so a too-large offer cannot get stuck in the heartbeat retry loop.
 			if (new TextEncoder().encode(JSON.stringify(queue)).length <= 512 * 1024) {
-				offered = { transfer: transfer_id, play: playerStore.playId, queue };
+				offered = {
+					transfer: transfer_id,
+					stillCurrent: playerStore.capturePlaybackGuard(),
+					queue
+				};
 				return { kind: 'offered', transfer_id, queue };
 			}
 		}
@@ -211,7 +215,7 @@ function startPlayer() {
 			});
 			if (!life.signal.aborted) {
 				if (accepted && command.queue.playing) {
-					received = { transfer: transfer_id, play: playerStore.playId };
+					received = { transfer: transfer_id, stillCurrent: playerStore.capturePlaybackGuard() };
 					confirmTimer = setTimeout(() => declineUnconfirmed(transfer_id), 30_000);
 				}
 				notice = accepted
@@ -223,11 +227,7 @@ function startPlayer() {
 			return { kind: accepted ? 'accepted' : 'declined', transfer_id };
 		}
 		if (command.kind === 'release') {
-			if (
-				offered?.transfer === transfer_id &&
-				offered.play === playerStore.playId &&
-				offered.queue.playing
-			) {
+			if (offered?.transfer === transfer_id && offered.stillCurrent() && offered.queue.playing) {
 				const current = snapshot();
 				const previous = offered.queue;
 				if (

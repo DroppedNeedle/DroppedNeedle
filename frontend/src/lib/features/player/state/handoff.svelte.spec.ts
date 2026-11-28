@@ -4,11 +4,17 @@ import { fakeApi, type FakeApi } from '$lib/test/api';
 import { playerStore } from './player.svelte';
 import type { components } from '$lib/api/v3/openapi';
 
+const transport = vi.hoisted(() => ({ version: 0 }));
+
 vi.mock('./player.svelte', () => ({
 	playerStore: {
 		playbackState: 'playing',
 		isPlaying: true,
 		playId: 1,
+		capturePlaybackGuard: () => {
+			const version = transport.version;
+			return () => transport.version === version;
+		},
 		progress: 2.5,
 		currentIndex: 1,
 		queue: ['file1', 'file1'].map((trackSourceId) => ({
@@ -80,6 +86,19 @@ describe('web player handoff', () => {
 		close = connectHandoff('someone-else');
 		expect(handoff.enabled).toBe(false);
 		expect(handoff.players).toEqual([]);
+	});
+	it('keeps the new playback intent when a release arrives after the offer changed', async () => {
+		commands.push({ kind: 'offer', transfer_id });
+		handoff.setEnabled(true);
+		await expect
+			.poll(() => api.calls(sync).at(-1)?.body, { timeout: 4000 })
+			.toMatchObject({ receipt: { kind: 'offered' } });
+		transport.version++;
+		commands.push({ kind: 'release', transfer_id, destination_id: peer.id });
+		await expect
+			.poll(() => api.calls(sync).at(-1)?.body, { timeout: 4000 })
+			.toMatchObject({ receipt: { kind: 'released' } });
+		expect(playerStore.pause).not.toHaveBeenCalled();
 	});
 	it('withdraws playback when the tab opts out before its acceptance reaches the server', async () => {
 		commands.push({
