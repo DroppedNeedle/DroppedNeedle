@@ -68,6 +68,7 @@ fn tick(
     let mut settings = analysis.settings.subscribe();
     let mut finished: Option<(u64, std::time::Instant)> = None;
     move |ctx| {
+        analysis.search().evict_if_idle(std::time::Instant::now());
         let woken = wakeups.revision(crate::loudness::WAKEUP);
         let changed = settings.has_changed().unwrap_or(true);
         settings.mark_unchanged();

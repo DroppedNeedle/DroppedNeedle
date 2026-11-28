@@ -138,29 +138,39 @@ pub async fn get_similar_tracks(
         let Some(index) = search.index()? else {
             return Ok::<_, SoundError>(None);
         };
-        let tracks = index.similar(&track_id, limit, &|_| false).map(|found| {
-            found
-                .into_iter()
-                .filter_map(|neighbour| {
-                    let track = index.track(&neighbour.track_id)?;
-                    Some(SimilarTrackView {
-                        track_id: neighbour.track_id,
-                        title: track.title.clone(),
-                        artist_name: track.artist_name.clone(),
-                        album_id: track.album_id.clone(),
-                        album_title: track.album_title.clone(),
-                        duration_seconds: track.duration_seconds,
-                        distance: neighbour.distance,
-                        closeness: neighbour.closeness,
-                        shared_tags: neighbour
-                            .shared_tags
-                            .into_iter()
-                            .map(str::to_owned)
-                            .collect(),
-                    })
-                })
-                .collect()
-        });
+        let tracks = match index.similar(&track_id, limit, &|_| false) {
+            Some(found) => {
+                let ids: Vec<String> = found
+                    .iter()
+                    .map(|neighbour| neighbour.track_id.clone())
+                    .collect();
+                let displays = search.track_displays(&ids)?;
+                Some(
+                    found
+                        .into_iter()
+                        .filter_map(|neighbour| {
+                            let track = displays.get(&neighbour.track_id)?;
+                            Some(SimilarTrackView {
+                                track_id: neighbour.track_id,
+                                title: track.title.clone(),
+                                artist_name: track.artist_name.clone(),
+                                album_id: track.album_id.clone(),
+                                album_title: track.album_title.clone(),
+                                duration_seconds: track.duration_seconds,
+                                distance: neighbour.distance,
+                                closeness: neighbour.closeness,
+                                shared_tags: neighbour
+                                    .shared_tags
+                                    .into_iter()
+                                    .map(str::to_owned)
+                                    .collect(),
+                            })
+                        })
+                        .collect(),
+                )
+            }
+            None => None,
+        };
         Ok(Some((index.analysis_version(), tracks)))
     })
     .await?;
