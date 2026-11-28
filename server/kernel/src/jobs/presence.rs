@@ -11,15 +11,22 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::watch;
+
 use super::BoxFuture;
 use super::schedule::Schedule;
-use super::supervisor::{AlreadyRunning, FnTick, Next, Supervisor, TickError};
+use super::supervisor::{
+    AlreadyRunning, FnTick, Next, Supervisor, Tick, TickCtx, TickError, TickResult,
+};
 
 /// Name of the presence loop.
 pub const JOB_NAME: &str = "now-playing-presence";
 
 /// v2 poll cadence, unchanged.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(4);
+
+/// Idle sweep cadence when no SSE clients are connected.
+pub const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Default spread so presence polls drift against other 4 s timers.
 pub const DEFAULT_JITTER: Duration = Duration::from_secs(1);
@@ -67,6 +74,15 @@ pub trait PresenceStore: Send + Sync + 'static {
     fn sweep(&self) -> BoxFuture<'_, ()>;
     /// Replace one source's sessions with the freshly polled ones.
     fn reconcile(&self, source: &str, sessions: Vec<PresenceSession>) -> BoxFuture<'_, ()>;
+    /// Whether any client is actively watching live presence updates.
+    /// Defaults to `true` for test stores that do not track SSE clients.
+    fn has_watchers(&self) -> bool {
+        true
+    }
+    /// Optional wakeup channel fired when a new SSE client connects.
+    fn watcher_arrivals(&self) -> Option<watch::Receiver<u64>> {
+        None
+    }
 }
 
 /// Upstream integrations behind one seam.
@@ -98,6 +114,9 @@ where
     P: PresenceSources,
 {
     store.sweep().await;
+    if !store.has_watchers() {
+        return Ok(());
+    }
     let status = sources.status().await;
     let mut failures = 0_u32;
     if status.jellyfin {
@@ -143,6 +162,43 @@ where
 /// Row code of a cycle where a source failed.
 pub const FAILED: &str = "PRESENCE_SOURCE_FAILED";
 
+struct GatedPresenceTick<T, P> {
+    store: Arc<T>,
+    sources: Arc<P>,
+    arrivals: watch::Receiver<u64>,
+}
+
+impl<T, P> Tick for GatedPresenceTick<T, P>
+where
+    T: PresenceStore,
+    P: PresenceSources,
+{
+    async fn tick(&mut self, ctx: &TickCtx) -> TickResult {
+        if !self.store.has_watchers() {
+            // Drain any stale arrival tick before waiting.
+            let _ = self.arrivals.borrow_and_update();
+            if !self.store.has_watchers() {
+                tokio::select! {
+                    biased;
+                    () = ctx.token().cancelled() => return Ok(Next::Finish),
+                    changed = self.arrivals.changed() => {
+                        if changed.is_err() {
+                            return Ok(Next::Finish);
+                        }
+                    }
+                    () = tokio::time::sleep(IDLE_SWEEP_INTERVAL) => {
+                        self.store.sweep().await;
+                        return Ok(Next::Continue);
+                    }
+                }
+            }
+        }
+        run_once(self.store.as_ref(), self.sources.as_ref())
+            .await
+            .map(|()| Next::Continue)
+    }
+}
+
 /// Start the loop. Failures back the schedule off; they never end it.
 pub fn spawn_on<T, P>(
     supervisor: &Supervisor,
@@ -154,8 +210,20 @@ where
     T: PresenceStore,
     P: PresenceSources,
 {
+    let arrivals = store.watcher_arrivals();
     let store = Arc::new(store);
     let sources = Arc::new(sources);
+    if let Some(arrivals) = arrivals {
+        return supervisor.periodic(
+            JOB_NAME,
+            schedule,
+            GatedPresenceTick {
+                store,
+                sources,
+                arrivals,
+            },
+        );
+    }
     supervisor.periodic(
         JOB_NAME,
         schedule,
@@ -169,4 +237,90 @@ where
             }
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::EventHub;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct HubStore {
+        hub: EventHub,
+        sweeps: Arc<AtomicUsize>,
+    }
+
+    impl PresenceStore for HubStore {
+        fn sweep(&self) -> BoxFuture<'_, ()> {
+            self.sweeps.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
+        }
+
+        fn reconcile(&self, _source: &str, _sessions: Vec<PresenceSession>) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+
+        fn has_watchers(&self) -> bool {
+            self.hub.subscriber_count() > 0
+        }
+
+        fn watcher_arrivals(&self) -> Option<watch::Receiver<u64>> {
+            Some(self.hub.subscriber_arrivals())
+        }
+    }
+
+    struct CountingSources {
+        polls: Arc<AtomicUsize>,
+    }
+
+    impl PresenceSources for CountingSources {
+        fn status(&self) -> BoxFuture<'_, SourceStatus> {
+            Box::pin(async {
+                SourceStatus {
+                    jellyfin: true,
+                    navidrome: false,
+                    plex: false,
+                }
+            })
+        }
+
+        fn poll_jellyfin(&self) -> BoxFuture<'_, Result<Vec<PresenceSession>, String>> {
+            self.polls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn poll_navidrome(&self) -> BoxFuture<'_, Result<Vec<PresenceSession>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn poll_plex(&self) -> BoxFuture<'_, Result<Vec<PresenceSession>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn presence_skips_remote_polls_when_no_sse_clients_connected() {
+        let hub = EventHub::new();
+        let sweeps = Arc::new(AtomicUsize::new(0));
+        let polls = Arc::new(AtomicUsize::new(0));
+        let store = HubStore {
+            hub: hub.clone(),
+            sweeps: Arc::clone(&sweeps),
+        };
+        let sources = CountingSources {
+            polls: Arc::clone(&polls),
+        };
+
+        // With zero SSE subscribers, sweep runs but no upstream HTTP polls fire.
+        run_once(&store, &sources).await.unwrap();
+        assert_eq!(sweeps.load(Ordering::SeqCst), 1);
+        assert_eq!(polls.load(Ordering::SeqCst), 0);
+
+        // Once a subscriber connects, arrival channel moves and polls run.
+        let arrivals = store.watcher_arrivals().unwrap();
+        let _sub = hub.subscribe("u1");
+        assert!(arrivals.has_changed().unwrap());
+        run_once(&store, &sources).await.unwrap();
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+    }
 }

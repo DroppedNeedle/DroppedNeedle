@@ -118,6 +118,14 @@ impl PresenceStore for RegistryFeed {
             .reconcile_source(source, sessions, self.clock.now_unix());
         Box::pin(async {})
     }
+
+    fn has_watchers(&self) -> bool {
+        self.registry.has_watchers()
+    }
+
+    fn watcher_arrivals(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.registry.watcher_arrivals())
+    }
 }
 
 /// Session polling over the admin's shared accounts.

@@ -45,7 +45,8 @@ pub mod lease;
 pub mod runner;
 pub(crate) mod sql;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, Transaction, named_params};
@@ -393,18 +394,26 @@ impl JobCtx {
 }
 
 /// The jobs table. Cloneable; clones share the clock, the owner minter and
-/// the wake channel.
+/// the wake channels.
 #[derive(Clone)]
 pub struct JobQueue {
     pub(crate) db: Db,
     clock: Arc<dyn Clock>,
     pub(crate) owners: Owner,
     wake: Arc<watch::Sender<u64>>,
+    kind_wakes: Arc<Mutex<HashMap<&'static str, watch::Sender<u64>>>>,
 }
 
 impl std::fmt::Debug for JobQueue {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("JobQueue").finish_non_exhaustive()
+    }
+}
+
+fn wake_kind_map(map: &Mutex<HashMap<&'static str, watch::Sender<u64>>>, kind: JobKind) {
+    let wakes = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(sender) = wakes.get(kind.name()) {
+        sender.send_modify(|count| *count = count.wrapping_add(1));
     }
 }
 
@@ -416,7 +425,19 @@ impl JobQueue {
             clock,
             owners: Owner::new(),
             wake: Arc::new(watch::channel(0).0),
+            kind_wakes: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub(crate) fn subscribe_kind(&self, kind: JobKind) -> watch::Receiver<u64> {
+        let mut wakes = self
+            .kind_wakes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        wakes
+            .entry(kind.name())
+            .or_insert_with(|| watch::channel(0).0)
+            .subscribe()
     }
 
     pub(crate) fn now(&self) -> i64 {
@@ -465,6 +486,10 @@ impl JobQueue {
             )
             .optional()?;
         if let Some(id) = added {
+            let wakes = Arc::clone(&self.kind_wakes);
+            crate::db::scope::on_commit(self.db.lane_id(), move || {
+                wake_kind_map(&wakes, kind);
+            });
             return Ok(Enqueued { id, joined: false });
         }
         let id = tx

@@ -197,6 +197,7 @@ impl AnalyzeService {
                     tx.execute_batch(&statement).map_err(DbError::from)
                 })
                 .await?;
+            tokio::task::yield_now().await;
         }
         let indexed_tracks = self.indexed_tracks().await?;
         let at = Millis(self.clock.now_ms());

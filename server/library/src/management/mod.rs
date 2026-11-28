@@ -63,9 +63,10 @@ use crate::jobs::MANAGEMENT_WAKEUP;
 use models::ManagementError;
 use service::Management;
 
-/// How long the worker waits for a wakeup before it looks anyway: a
-/// queued job wakes it, while automatic management comes due with time.
-const IDLE_CEILING: Duration = Duration::from_secs(2);
+/// How long the worker waits for a wakeup before it looks anyway (backstop
+/// for timed automatic management; queued jobs, scans and identifications
+/// notify [`MANAGEMENT_WAKEUP`]).
+const IDLE_CEILING: Duration = Duration::from_secs(60);
 
 /// After a step the database was too busy for, the worker waits this
 /// long, plus up to as much again.

@@ -245,10 +245,46 @@ impl Db {
         }
     }
 
+    /// Run a long-running read closure on the long read pool from async code,
+    /// offloading to a blocking thread so async workers stay free.
+    pub async fn read_long_async<R, E, F>(&self, name: &'static str, op: F) -> Result<R, E>
+    where
+        F: FnOnce(&Connection) -> Result<R, E> + Send + 'static,
+        R: Send + 'static,
+        E: From<DbError> + Send + 'static,
+    {
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || db.read_long(name, &CancelFlag::never(), op))
+            .await
+            .map_err(|error| {
+                if error.is_cancelled() {
+                    E::from(DbError::ReadCancelled {
+                        operation: name.to_owned(),
+                    })
+                } else {
+                    E::from(DbError::ReadPanicked {
+                        operation: name.to_owned(),
+                    })
+                }
+            })?
+    }
+
     /// Moves after each write that committed a changed row, so a listener
     /// can wait for the database to change instead of polling it. Closed
     /// once the lane has shut down.
     pub fn commits(&self) -> tokio::sync::watch::Receiver<u64> {
         self.lane.commits()
+    }
+
+    pub(crate) fn lane_id(&self) -> super::scope::LaneId {
+        self.lane.database()
+    }
+
+    /// Shared post-commit topic wakeup channels for this database.
+    pub fn topic_wakeups(
+        &self,
+    ) -> Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Sender<u64>>>>
+    {
+        self.lane.topic_wakeups()
     }
 }

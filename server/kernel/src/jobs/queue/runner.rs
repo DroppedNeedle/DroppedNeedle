@@ -110,7 +110,7 @@ struct Runner {
     spec: KindSpec,
     handler: Arc<dyn JobHandler>,
     recovered: bool,
-    commits: Option<watch::Receiver<u64>>,
+    kind_wake: watch::Receiver<u64>,
     wake: watch::Receiver<u64>,
     rng: SplitMix64,
     last_beat: Option<Instant>,
@@ -131,14 +131,14 @@ enum Ran {
 
 impl Runner {
     fn new(queue: JobQueue, spec: KindSpec, handler: Arc<dyn JobHandler>) -> Self {
-        let commits = Some(queue.db.commits());
+        let kind_wake = queue.subscribe_kind(spec.kind);
         let wake = queue.wake.subscribe();
         Self {
             queue,
             spec,
             handler,
             recovered: false,
-            commits,
+            kind_wake,
             wake,
             rng: SplitMix64::new(SplitMix64::seed_from_time()),
             last_beat: None,
@@ -168,18 +168,13 @@ impl Runner {
         }
     }
 
-    /// Wait for a commit, a wake, `delay` or the stop. False at the stop.
+    /// Wait for a kind enqueue wake, a global wake, `delay` or the stop.
+    /// False at the stop.
     async fn wait(&mut self, ctx: &TickCtx, delay: Duration) -> bool {
-        let commits = &mut self.commits;
         let woke = tokio::select! {
             biased;
             () = ctx.token().cancelled() => return false,
-            changed = changed(commits) => {
-                if changed.is_err() {
-                    *commits = None;
-                }
-                true
-            }
+            _ = self.kind_wake.changed() => true,
             _ = self.wake.changed() => true,
             () = tokio::time::sleep(delay) => false,
         };
@@ -214,9 +209,7 @@ impl Runner {
                 Err(error) => return Err(TickError::new("JOB_PRUNE_FAILED", error)),
             }
         }
-        if let Some(commits) = &mut self.commits {
-            commits.borrow_and_update();
-        }
+        self.kind_wake.borrow_and_update();
         self.wake.borrow_and_update();
         self.last_read = Some(Instant::now());
         let next = match self.queue.next_due(self.spec.kind).await {
@@ -436,16 +429,6 @@ fn answer(kind: &'static str, id: i64, joined: Result<Outcome, tokio::task::Join
                 at: None,
             }
         }
-    }
-}
-
-/// The next change of a commit counter; pending for ever once it closed.
-async fn changed(
-    commits: &mut Option<watch::Receiver<u64>>,
-) -> Result<(), watch::error::RecvError> {
-    match commits {
-        Some(receiver) => receiver.changed().await,
-        None => std::future::pending().await,
     }
 }
 

@@ -224,6 +224,10 @@ pub fn keep_unplaceable_choice(
     drop_satellite(tx, &pending.local_album_id, sql::DROP_REMAP)
 }
 
+/// Post-commit wakeup topic for the operations worker that drains the edition
+/// remap queue (`library/src/jobs/worker.rs`).
+pub(crate) const OPERATIONS_WAKEUP: &str = "library-operations";
+
 /// Queue the album's files to be placed on the release a person just
 /// chose for it. It replaces any row queued for the album before, which
 /// becomes this person's ask.
@@ -242,6 +246,7 @@ pub fn queue_remap(
             crate::clock::ms(now),
             RemapOrigin::AlbumPin.as_str()
         ])?;
+    droppedneedle_kernel::db::notify_on_commit(OPERATIONS_WAKEUP);
     Ok(())
 }
 
@@ -273,6 +278,7 @@ pub fn queue_placement(tx: &Transaction<'_>, album_id: &str, now: f64) -> rusqli
             crate::clock::ms(now),
             RemapOrigin::PlaceOnly.as_str()
         ])?;
+    droppedneedle_kernel::db::notify_on_commit(OPERATIONS_WAKEUP);
     Ok(true)
 }
 

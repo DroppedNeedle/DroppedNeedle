@@ -74,15 +74,16 @@ pub const LOOPS: &[&str] = &[
 ];
 
 /// Scan idle ceiling: how often the scan loop looks for scheduled work
-/// when nothing wakes it.
-const SUPERVISOR_IDLE_CEILING: Duration = Duration::from_secs(5);
+/// when nothing wakes it (backstop; scan requests notify `"scan"`).
+const SUPERVISOR_IDLE_CEILING: Duration = Duration::from_secs(60);
 
 /// Longest backoff after failed scan turns, short so a failing run never
 /// keeps a requested scan waiting for long.
 const SCAN_BACKOFF_CAP: Duration = Duration::from_secs(30);
 
-/// Identify queue poll cadence.
-const IDENTIFY_POLL: Duration = Duration::from_secs(2);
+/// Identify queue idle ceiling (backstop; offers and retries notify
+/// `"identification"` on commit).
+const IDENTIFY_POLL: Duration = Duration::from_secs(60);
 
 /// After a drain that hit a store error the loop backs off from 2 s,
 /// doubling up to this, plus up to [`IDENTIFY_JITTER`].
@@ -835,7 +836,11 @@ pub(crate) fn start_loops(
         Schedule::new(IDENTIFY_POLL)
             .with_jitter(IDENTIFY_JITTER)
             .with_backoff(Duration::from_secs(1), IDENTIFY_BACKOFF_CAP),
-        identify_tick(services.identification.clone(), handle.clone()),
+        identify_tick(
+            services.identification.clone(),
+            setup.wakeups.clone(),
+            handle.clone(),
+        ),
     )?;
     super::contrib::worker::start_upkeep(supervisor, setup.contrib_worker.clone())?;
     crate::jobs::worker::start(setup, services.operations.clone(), supervisor)?;
@@ -975,6 +980,7 @@ fn scan_tick(scans: Scans, handle: Handle) -> impl FnMut(&TickCtx) -> TickResult
             }
         }
         let mut revision = scans.core.wakeups.revision("scan");
+        let mut ran_scan = false;
         while !stop.is_cancelled() {
             revision = scans.core.wakeups.revision("scan");
             if !drive(
@@ -984,8 +990,14 @@ fn scan_tick(scans: Scans, handle: Handle) -> impl FnMut(&TickCtx) -> TickResult
             )? {
                 break;
             }
+            ran_scan = true;
             sweeps_due = true;
             ctx.heartbeat();
+        }
+        if ran_scan {
+            scans.core.wakeups.notify(super::jobs::MANAGEMENT_WAKEUP);
+            scans.core.wakeups.notify(super::jobs::REPAIRS_WAKEUP);
+            scans.core.wakeups.notify(super::jobs::OPERATIONS_WAKEUP);
         }
         let asked = scans.core.wakeups.revision(super::jobs::SWEEP_WAKEUP);
         if asked != sweep_asked {
@@ -1080,6 +1092,7 @@ fn loudness_tick(
 /// loop off; a resume wakes it at once.
 fn identify_tick(
     identification: Identification,
+    wakeups: super::scan::watcher::WorkWakeups,
     handle: Handle,
 ) -> impl FnMut(&TickCtx) -> TickResult + Send + 'static {
     move |ctx| {
@@ -1088,6 +1101,11 @@ fn identify_tick(
             "library_identify_tick",
             identification.identify_drain(ctx.token()),
         )?;
+        if drain.attempted > 0 {
+            wakeups.notify(super::jobs::MANAGEMENT_WAKEUP);
+            wakeups.notify(super::jobs::REPAIRS_WAKEUP);
+            wakeups.notify(super::jobs::OPERATIONS_WAKEUP);
+        }
         if drain.store_failed {
             return Err(TickError::new(
                 IDENTIFY_STORE_FAILED,

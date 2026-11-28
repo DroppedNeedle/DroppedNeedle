@@ -55,10 +55,9 @@ use crate::jobs::REPAIRS_WAKEUP;
 use crate::jobs::models::OperationError;
 use service::RepairWorker;
 
-/// How long the worker waits for a wakeup before it looks anyway: a
-/// queued or resumed job wakes it, while the cleanups and play filings
-/// that follow a scan or an identification are found by looking.
-const IDLE_CEILING: Duration = Duration::from_secs(2);
+/// How long the worker waits for a wakeup before it looks anyway (backstop
+/// only; queued jobs, scans and identifications notify [`REPAIRS_WAKEUP`]).
+const IDLE_CEILING: Duration = Duration::from_secs(60);
 
 /// The repairs worker's name on the supervisor.
 pub const JOB_NAME: &str = "library-repairs";

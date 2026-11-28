@@ -17,10 +17,9 @@ use crate::jobs::OPERATIONS_WAKEUP;
 use crate::jobs::service::Operations;
 use crate::wiring::LibrarySetup;
 
-/// How long the worker waits for a wakeup before it looks anyway: a
-/// queued re-identification wakes it, while edition remaps are found by
-/// looking.
-const IDLE_CEILING: Duration = Duration::from_secs(2);
+/// How long the worker waits for a wakeup before it looks anyway (backstop
+/// only; enqueued jobs and edition remaps notify [`OPERATIONS_WAKEUP`]).
+const IDLE_CEILING: Duration = Duration::from_secs(60);
 
 /// The operations worker's name on the supervisor.
 pub const JOB_NAME: &str = "library-operations";
