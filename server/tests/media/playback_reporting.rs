@@ -177,6 +177,7 @@ fn rig() -> Rig {
         remotes: remotes.clone(),
         sessions: SessionStore::new(),
         presence: PresenceRegistry::new(events.clone()),
+        handoff: Default::default(),
         dedup: ScrobbleDedup::new(),
         clock: Arc::new(clock.clone()),
         events: Arc::new(playback::ports::NoPlayEvents),
@@ -3192,3 +3193,6 @@ async fn playback_event_retention_prunes_over_365d_and_keeps_plays_and_imports()
         .unwrap();
     assert_eq!((events_left, plays_left, imports_left), (2, 1, 1));
 }
+
+#[path = "playback_handoff.rs"]
+mod playback_handoff;
