@@ -287,4 +287,13 @@ impl Db {
     {
         self.lane.topic_wakeups()
     }
+
+    /// Shared per-job-kind wakeup channels for this database.
+    pub(crate) fn job_wakes(
+        &self,
+    ) -> Arc<
+        std::sync::Mutex<std::collections::HashMap<&'static str, tokio::sync::watch::Sender<u64>>>,
+    > {
+        self.lane.job_wakes()
+    }
 }

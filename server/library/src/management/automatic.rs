@@ -329,10 +329,14 @@ fn retag_followed(conn: &Connection, album_id: &str) -> rusqlite::Result<bool> {
 /// Look again at the skipped albums whose reason may have gone (`None`
 /// wakes every one).
 pub fn wake(conn: &Connection, code: Option<&str>, now: f64) -> rusqlite::Result<usize> {
-    conn.execute(
+    let changed = conn.execute(
         crate::management::sql::WAKE.text(),
         params![crate::clock::ms(now), code],
-    )
+    )?;
+    if changed > 0 {
+        droppedneedle_kernel::db::notify_on_commit(crate::jobs::MANAGEMENT_WAKEUP);
+    }
+    Ok(changed)
 }
 
 /// A file's place and stat signature: changes when the file is moved,

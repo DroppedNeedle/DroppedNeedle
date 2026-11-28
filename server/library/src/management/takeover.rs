@@ -369,6 +369,7 @@ pub(crate) fn stamp_all(tx: &Transaction<'_>, actor: &str, now: f64) -> rusqlite
     }
     if !albums.is_empty() {
         bump_catalog(tx)?;
+        droppedneedle_kernel::db::notify_on_commit(crate::jobs::MANAGEMENT_WAKEUP);
     }
     Ok(albums.len())
 }

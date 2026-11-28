@@ -62,8 +62,7 @@ pub const RESOLVE_WAIT: Duration = Duration::from_secs(3);
 /// times a second.
 const CATALOG_PACE: Duration = Duration::from_secs(1);
 
-/// The catalog is looked over at least this often, whatever its revision
-/// says, in case a writer missed its bump. Also the loop's idle ceiling.
+/// Idle ceiling for the fill loop when no commits wake it.
 const CATALOG_CEILING: Duration = Duration::from_secs(600);
 
 /// Shortest gap between two passes.
@@ -425,10 +424,9 @@ impl Fill {
     }
 
     /// One pass: store the ids of every item that has none. The catalog
-    /// part runs when the catalog revision moved since the last pass that
-    /// finished it, on the first pass, and every ten minutes; playlists are
-    /// looked at every pass. Marked covered only once every chunk has
-    /// committed.
+    /// part runs on the first pass and whenever the catalog revision moved
+    /// since the last pass that finished it; playlists are looked at every
+    /// pass. Marked covered only once every chunk has committed.
     pub async fn pass(&mut self) -> Result<PassReport, IdsError> {
         let start = self.ids.commits();
         let revision = self.revision().await?;
