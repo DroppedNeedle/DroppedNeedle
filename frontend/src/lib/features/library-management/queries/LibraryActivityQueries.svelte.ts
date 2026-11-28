@@ -11,7 +11,9 @@ const getLibraryActivityQueryOptions = (userId: string | undefined) =>
 		queryKey: LibraryQueryKeyFactory.activity(userId),
 		queryFn: ({ signal }): Promise<LibraryActivityResponse> =>
 			api.v3.GET(v3('/api/v3/library/activity'), { signal }),
-		staleTime: STALE_LIVE
+		staleTime: STALE_LIVE,
+		// SSE `activity.changed` + reconnectEffects keep library activity current.
+		refetchOnWindowFocus: false
 	});
 
 export const getLibraryActivityQuery = (getUserId: Getter<string | undefined>) =>

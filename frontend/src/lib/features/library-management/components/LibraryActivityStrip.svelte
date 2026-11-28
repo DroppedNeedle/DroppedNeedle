@@ -41,10 +41,30 @@
 
 	onMount(() => {
 		if (now !== undefined) return;
-		const timer = window.setInterval(() => {
+		let timer: number | null = null;
+		const startTimer = () => {
+			if (timer !== null || document.hidden) return;
 			currentTime = Date.now() / 1000;
-		}, 60_000);
-		return () => window.clearInterval(timer);
+			timer = window.setInterval(() => {
+				currentTime = Date.now() / 1000;
+			}, 60_000);
+		};
+		const stopTimer = () => {
+			if (timer !== null) {
+				window.clearInterval(timer);
+				timer = null;
+			}
+		};
+		const onVisibility = () => {
+			if (document.hidden) stopTimer();
+			else startTimer();
+		};
+		startTimer();
+		document.addEventListener('visibilitychange', onVisibility);
+		return () => {
+			stopTimer();
+			document.removeEventListener('visibilitychange', onVisibility);
+		};
 	});
 
 	$effect(() => {

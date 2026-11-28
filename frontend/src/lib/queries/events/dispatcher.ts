@@ -66,6 +66,7 @@ const albumOr = (title: string | undefined, fallback: string) => title || fallba
  * search jobs, cache sync and now-playing.
  */
 export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
+	'stream.hello': {},
 	'activity.changed': {
 		handle: (data, { activity }) => activity.receive(data)
 	},
@@ -367,8 +368,8 @@ export function createEventDispatcher(mux: MuxEventStream = muxEventStream) {
 		for (const listener of [...(live.get(name) ?? [])]) listener(data);
 	}
 
-	function reconnected(): void {
-		if (session) void applyEffects(...reconnectEffects(session));
+	function reconnected(stale = true): void {
+		if (session && stale) void applyEffects(...reconnectEffects(session));
 	}
 
 	function stop(): void {

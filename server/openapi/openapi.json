@@ -75353,6 +75353,26 @@
         "oneOf": [
           {
             "type": "object",
+            "description": "To the opening stream: server boot epoch and current event sequence.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/StreamHello",
+                "description": "To the opening stream: server boot epoch and current event sequence."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "stream.hello"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "To everyone: library activity revisions moved.",
             "required": [
               "data",
@@ -75693,6 +75713,26 @@
           }
         ],
         "description": "The events the stream sends, keyed by name, for the API document. On\nthe wire each one is an SSE frame whose `event:` line is `event` here\nand whose `data:` line is `data` as JSON. The hub encodes frames itself\n(`Frame::encode`); this type only describes them."
+      },
+      "StreamHello": {
+        "type": "object",
+        "description": "`stream.hello`: sent once immediately when an SSE stream opens so a\nreconnecting tab can tell whether any events occurred while it was hidden.",
+        "required": [
+          "epoch",
+          "seq"
+        ],
+        "properties": {
+          "epoch": {
+            "type": "string",
+            "description": "Random identifier for this server boot (changes on restart)."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Monotonic count of events published on this boot up to stream open.",
+            "minimum": 0
+          }
+        }
       },
       "SuggestResponse": {
         "type": "object",

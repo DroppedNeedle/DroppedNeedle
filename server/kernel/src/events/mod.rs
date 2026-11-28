@@ -42,5 +42,5 @@ pub use model::{
     ActivityChanged, AutoDownloadEnqueued, CacheSyncProgress, ConcertsNew, DownloadProgress,
     DownloadsChanged, DropImportUpdated, Event, NowPlayingEntry, NowPlayingSnapshot,
     PersonalMixRefreshed, PlaylistImported, PlaylistSyncChanged, RequestImported, RequestsDecided,
-    SearchJobUpdated, StreamEvent, UserNotice, WantedNotice, new_event_id,
+    SearchJobUpdated, StreamEvent, StreamHello, UserNotice, WantedNotice, new_event_id,
 };
