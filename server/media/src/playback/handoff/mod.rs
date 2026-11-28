@@ -146,7 +146,10 @@ impl HandoffRegistry {
         let mut accounts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         accounts.retain(|_, account| {
             account.expire(now);
-            !account.players.is_empty()
+            if account.players.is_empty() {
+                account.transfer = None;
+            }
+            !account.players.is_empty() || !account.requests.is_empty()
         });
         accounts
     }

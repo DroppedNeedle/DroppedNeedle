@@ -76,7 +76,9 @@ For app authors, the two playback endpoints use the [v3 API contract](../server/
    transfer UUID, this player's ID and the source and destination player IDs.
    After a lost response, retry the identical request with the same UUID
    within two minutes of starting it. The account can start one transfer
-   at a time and up to 64 in two minutes while its players stay connected.
+   at a time and up to 64 in two minutes. A recent request remains recognized
+   if both players disconnect and reconnect during that window. Restarting the
+   server clears pending transfers and their retry history.
 3. On `offer`, the source sends an `offered` receipt with its snapshot.
    Include local IDs, display labels and optional duration for up to 2,000 tracks.
    Keep duplicates, mark the current occurrence by its zero-based index, and

@@ -246,3 +246,27 @@ async fn invalid_local_queue_never_reaches_destination() {
     assert_eq!(sync(&router, SOURCE, offered).await, receipt("failed"));
     assert_eq!(sync(&router, DEST, Value::Null).await, receipt("failed"));
 }
+
+/// A lost response can be retried after both players lose their network.
+#[tokio::test]
+async fn reconnecting_players_do_not_repeat_a_recent_handoff() {
+    let rig = rig();
+    let router = app(&rig, Some("listener"));
+    sync(&router, SOURCE, Value::Null).await;
+    sync(&router, DEST, Value::Null).await;
+    post(&router, START, request(), StatusCode::NO_CONTENT).await;
+
+    rig.clock.advance(46_000);
+    assert_eq!(sync(&router, SOURCE, Value::Null).await, Value::Null);
+    assert_eq!(sync(&router, DEST, Value::Null).await, Value::Null);
+    post(&router, START, request(), StatusCode::NO_CONTENT).await;
+    assert_eq!(sync(&router, SOURCE, Value::Null).await, Value::Null);
+
+    let mut fresh = request();
+    fresh["transfer_id"] = json!("00000000-0000-4000-8000-000000000005");
+    post(&router, START, fresh.clone(), StatusCode::NO_CONTENT).await;
+    assert_eq!(
+        sync(&router, SOURCE, Value::Null).await,
+        json!({"kind":"offer","transfer_id":fresh["transfer_id"]})
+    );
+}
