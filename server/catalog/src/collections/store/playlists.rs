@@ -25,13 +25,13 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::super::db::{CollectionsDb, StoreError};
-use super::super::entry_cover::entry_cover;
 use super::super::identify_job::{IDENTIFY, IdentifyJob, identify_key};
 use super::super::models::{AlbumPick, FiledKind, PlaylistMember, PlaylistTrack, SourceAlbumKind};
 use super::super::rotation::RotationIdea;
 use super::super::sql::{self, PlaylistExportRow};
 use droppedneedle_auth::users::roles::Admin;
 use droppedneedle_kernel::db::{DbError, fold_text};
+use droppedneedle_kernel::entry_cover::entry_cover;
 use droppedneedle_kernel::jobs::queue::JobQueue;
 
 /// How many track covers a summary carries.

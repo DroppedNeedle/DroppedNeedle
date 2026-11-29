@@ -15,6 +15,7 @@ pub mod config;
 pub mod data_dirs;
 pub mod db;
 pub mod disk;
+pub mod entry_cover;
 pub mod error;
 pub mod events;
 pub mod extract;

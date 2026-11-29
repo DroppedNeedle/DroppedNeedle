@@ -312,7 +312,10 @@ pub struct NowPlayingHeartbeat {
     /// Album title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_name: Option<String>,
-    /// Cover art URL.
+    /// Cover art address to report. Kept only when it is one of
+    /// DroppedNeedle's own cover routes (a base path before `/api/v3/` is
+    /// cut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or
+    /// YouTube; any other address is dropped.
     #[serde(default)]
     pub cover_url: String,
     /// Playback source.

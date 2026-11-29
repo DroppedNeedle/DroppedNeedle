@@ -763,3 +763,227 @@ async fn an_imported_entry_carries_its_recording_to_a_filed_play() {
     assert_eq!(moved["recording_mbid"], Value::Null);
     app.stop().await;
 }
+
+/// Cover addresses on shared YouTube links are kept only when viewers'
+/// browsers may load them: an own image route, a base path cut off, or
+/// https on a known art host. Every write applies the rule, and a stored
+/// address that does not pass it reads as no cover.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn youtube_link_covers_only_from_known_addresses() {
+    const TRACKER: &str = "https://tracker.example/pixel.png?viewer=1";
+    const YOUTUBE: &str = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg";
+    const MBID: &str = "8a7b6c5d-1234-4abc-9def-0123456789ab";
+    let route = format!("/api/v3/covers/release-group/{MBID}?size=250");
+    let based = format!("/music/api/v3/covers/release-group/{MBID}?size=250");
+    let (app, user) = searching_app("youtube-covers", None).await;
+    let headers = [("authorization", user.authorization.as_str())];
+
+    // A row stored before the rule reads as no cover, in both lists.
+    app.seed_with(
+        "INSERT INTO catalog_youtube_links (album_id, video_id, album_name, artist_name, \
+         embed_url, cover_url, created_at, is_manual) \
+         VALUES ('old', 'old-video-1', 'Dummy', 'Portishead', NULL, ?1, 1, 0)",
+        [TRACKER],
+    )
+    .await;
+    let (status, link) = app
+        .call("GET", "/api/v3/youtube/link/old", &headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(link["cover_url"], Value::Null);
+    let (_, list) = app
+        .call("GET", "/api/v3/youtube/links", &headers, None)
+        .await;
+    let old = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link["album_id"] == "old")
+        .unwrap();
+    assert_eq!(old["cover_url"], Value::Null);
+
+    // A pasted link: a hostile address is stored as NULL, a known host is
+    // kept, and an own route loses its base path.
+    for (sent, kept) in [
+        (json!(TRACKER), Value::Null),
+        (json!(YOUTUBE), json!(YOUTUBE)),
+        (json!(based), json!(route)),
+    ] {
+        let (status, made) = app
+            .call(
+                "POST",
+                "/api/v3/youtube/manual",
+                &headers,
+                Some(json!({
+                    "album_name": "Live", "artist_name": "Portishead",
+                    "youtube_url": "https://www.youtube.com/watch?v=abcdefghijk",
+                    "album_id": "manual-1", "cover_url": sent,
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        assert_eq!(made["cover_url"], kept, "{sent}");
+        let stored: Option<String> = app
+            .db()
+            .query_row(
+                "SELECT cover_url FROM catalog_youtube_links WHERE album_id = 'manual-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the link is stored");
+        assert_eq!(stored, kept.as_str().map(str::to_owned), "{sent}");
+    }
+
+    // An edit left without a cover keeps the saved one; a hostile one is
+    // stored as NULL; a known host is kept; null clears it.
+    let (status, kept) = app
+        .call(
+            "PUT",
+            "/api/v3/youtube/link/manual-1",
+            &headers,
+            Some(json!({"album_name": "Live"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(kept["cover_url"], json!(route), "an omitted cover stays");
+    let (status, dropped) = app
+        .call(
+            "PUT",
+            "/api/v3/youtube/link/manual-1",
+            &headers,
+            Some(json!({"cover_url": TRACKER})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        dropped["cover_url"],
+        Value::Null,
+        "an edited tracker address"
+    );
+    let (_, kept) = app
+        .call(
+            "PUT",
+            "/api/v3/youtube/link/manual-1",
+            &headers,
+            Some(json!({"cover_url": YOUTUBE})),
+        )
+        .await;
+    assert_eq!(kept["cover_url"], json!(YOUTUBE));
+    let (_, cleared) = app
+        .call(
+            "PUT",
+            "/api/v3/youtube/link/manual-1",
+            &headers,
+            Some(json!({"cover_url": null})),
+        )
+        .await;
+    assert_eq!(cleared["cover_url"], Value::Null, "a null clears");
+
+    // Generated album links: a hostile address lands as NULL and a known
+    // host is kept.
+    for (album, sent, kept) in [
+        ("rg-bad", TRACKER, Value::Null),
+        ("rg-good", YOUTUBE, json!(YOUTUBE)),
+    ] {
+        let (status, body) = app
+            .call(
+                "POST",
+                "/api/v3/youtube/generate",
+                &headers,
+                Some(json!({
+                    "artist_name": "Portishead", "album_name": "Dummy",
+                    "album_id": album, "cover_url": sent,
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["link"]["cover_url"], kept, "{album}");
+    }
+
+    // A found album link keeps the valid cover a track link stored first.
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/youtube/generate-track",
+            &headers,
+            Some(json!({
+                "album_id": "rg-tracks", "album_name": "Dummy", "artist_name": "Portishead",
+                "track_name": "Roads", "track_number": 1, "cover_url": YOUTUBE,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/youtube/generate",
+            &headers,
+            Some(json!({
+                "artist_name": "Portishead", "album_name": "Dummy",
+                "album_id": "rg-tracks", "cover_url": TRACKER,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["link"]["cover_url"],
+        json!(YOUTUBE),
+        "a found link cannot overwrite a saved cover"
+    );
+
+    // Generated track links, one and many.
+    for (album, sent, kept) in [
+        ("rg-track-bad", TRACKER, Value::Null),
+        ("rg-track-good", YOUTUBE, json!(YOUTUBE)),
+    ] {
+        let (status, body) = app
+            .call(
+                "POST",
+                "/api/v3/youtube/generate-track",
+                &headers,
+                Some(json!({
+                    "album_id": album, "album_name": "Dummy", "artist_name": "Portishead",
+                    "track_name": "Roads", "track_number": 1, "cover_url": sent,
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, entry) = app
+            .call(
+                "GET",
+                &format!("/api/v3/youtube/link/{album}"),
+                &headers,
+                None,
+            )
+            .await;
+        assert_eq!(entry["cover_url"], kept, "{album}");
+    }
+    for (album, sent, kept) in [
+        ("rg-batch-bad", TRACKER, Value::Null),
+        ("rg-batch-good", YOUTUBE, json!(YOUTUBE)),
+    ] {
+        let (status, body) = app
+            .call(
+                "POST",
+                "/api/v3/youtube/generate-tracks",
+                &headers,
+                Some(json!({
+                    "album_id": album, "album_name": "Dummy", "artist_name": "Portishead",
+                    "tracks": [{"track_name": "Roads", "track_number": 1}],
+                    "cover_url": sent,
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, entry) = app
+            .call(
+                "GET",
+                &format!("/api/v3/youtube/link/{album}"),
+                &headers,
+                None,
+            )
+            .await;
+        assert_eq!(entry["cover_url"], kept, "{album}");
+    }
+    app.stop().await;
+}

@@ -23,7 +23,9 @@ pub struct NowPlayingEntry {
     /// Album title (none when redacted or unknown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_name: Option<String>,
-    /// Cover art URL (empty when redacted).
+    /// Cover art address (empty when redacted). Kept only when it is one of
+    /// DroppedNeedle's own cover routes or an https image on Spotify,
+    /// Deezer, Last.fm, TheAudioDB or YouTube.
     pub cover_url: String,
     /// Device label.
     pub device_name: String,

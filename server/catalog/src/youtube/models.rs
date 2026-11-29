@@ -19,7 +19,9 @@ pub struct YouTubeLink {
     pub artist_name: String,
     /// Embed URL for the full-album video, when one is saved.
     pub embed_url: Option<String>,
-    /// Cover image URL, when known.
+    /// Cover art address, when known: one of DroppedNeedle's own cover
+    /// routes, root-relative, or an https image on Spotify, Deezer, Last.fm,
+    /// TheAudioDB or YouTube. Any other stored address reads as null.
     pub cover_url: Option<String>,
     /// When the link was saved (ISO-8601, UTC).
     pub created_at: String,
@@ -77,7 +79,10 @@ pub struct YouTubeLinkGenerateRequest {
     pub album_name: String,
     /// Album id the link is saved under.
     pub album_id: String,
-    /// Cover image URL to show with the link.
+    /// Cover art address to show with the link; kept only when it is one of
+    /// DroppedNeedle's own cover routes (a base path before `/api/v3/` is
+    /// cut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or
+    /// YouTube, else dropped.
     #[serde(default)]
     pub cover_url: Option<String>,
 }
@@ -100,7 +105,10 @@ pub struct YouTubeManualLinkRequest {
     pub artist_name: String,
     /// A YouTube URL or a bare 11-character video id.
     pub youtube_url: String,
-    /// Cover image URL.
+    /// Cover art address to show with the link; kept only when it is one of
+    /// DroppedNeedle's own cover routes (a base path before `/api/v3/` is
+    /// cut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or
+    /// YouTube, else dropped.
     #[serde(default)]
     pub cover_url: Option<String>,
     /// Album id to save under. Left out, a `manual-...` id is made up.
@@ -121,7 +129,11 @@ pub struct YouTubeLinkUpdateRequest {
     /// New artist name.
     #[serde(default)]
     pub artist_name: Option<String>,
-    /// New cover URL; `null` clears it, leaving it out keeps it.
+    /// New cover art address, kept only when it is one of DroppedNeedle's
+    /// own cover routes (a base path before `/api/v3/` is cut off) or an
+    /// https image on Spotify, Deezer, Last.fm, TheAudioDB or YouTube;
+    /// `null` clears it, and any other address is dropped. Leaving it out
+    /// keeps the saved one.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>)]
     pub cover_url: Option<Option<String>>,
@@ -143,7 +155,10 @@ pub struct YouTubeTrackLinkGenerateRequest {
     /// Disc number, 1 when left out.
     #[serde(default = "first_disc")]
     pub disc_number: i64,
-    /// Cover image URL for the album entry.
+    /// Cover art address for the album entry; kept only when it is one of
+    /// DroppedNeedle's own cover routes (a base path before `/api/v3/` is
+    /// cut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or
+    /// YouTube, else dropped.
     #[serde(default)]
     pub cover_url: Option<String>,
 }
@@ -180,7 +195,10 @@ pub struct YouTubeTrackLinkBatchGenerateRequest {
     pub artist_name: String,
     /// Tracks to find videos for.
     pub tracks: Vec<YouTubeTrackInput>,
-    /// Cover image URL for the album entry.
+    /// Cover art address for the album entry; kept only when it is one of
+    /// DroppedNeedle's own cover routes (a base path before `/api/v3/` is
+    /// cut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or
+    /// YouTube, else dropped.
     #[serde(default)]
     pub cover_url: Option<String>,
 }

@@ -13,6 +13,7 @@ use rusqlite::{OptionalExtension as _, Transaction, params};
 use crate::collections::db::{CollectionsDb, StoreError};
 use crate::metadata::clean_recording;
 use droppedneedle_kernel::db::DbError;
+use droppedneedle_kernel::entry_cover::entry_cover;
 
 use super::models::{YouTubeLink, YouTubeTrackLink};
 use super::sql;
@@ -146,7 +147,7 @@ impl LinkStore {
                         album.album_name,
                         album.artist_name,
                         embed_url(&video_id),
-                        album.cover_url,
+                        album.cover_url.as_deref().and_then(entry_cover),
                         origin == LinkOrigin::Manual,
                     ],
                 )?;
@@ -170,7 +171,7 @@ impl LinkStore {
                 let embed = edit.video_id.as_deref().map(embed_url);
                 let (keep_cover, cover) = match edit.cover_url {
                     None => (true, None),
-                    Some(cover) => (false, cover),
+                    Some(cover) => (false, cover.as_deref().and_then(entry_cover)),
                 };
                 let changed = tx.execute(
                     sql::EDIT_LINK.text(),
@@ -234,7 +235,7 @@ impl LinkStore {
                         album.album_id,
                         album.album_name,
                         album.artist_name,
-                        album.cover_url
+                        album.cover_url.as_deref().and_then(entry_cover)
                     ],
                 )?;
                 tracks
@@ -260,7 +261,7 @@ fn link_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<YouTubeLink> {
         album_name: row.album_name,
         artist_name: row.artist_name,
         embed_url: row.embed_url,
-        cover_url: row.cover_url,
+        cover_url: row.cover_url.as_deref().and_then(entry_cover),
         created_at: row.created_at,
         is_manual: row.is_manual,
         track_count: row.track_count,
