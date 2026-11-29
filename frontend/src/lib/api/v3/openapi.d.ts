@@ -20616,7 +20616,11 @@ export interface components {
             album_name?: string | null;
             /** @description Artist name (empty when redacted). */
             artist_name: string;
-            /** @description Cover art URL (empty when redacted). */
+            /**
+             * @description Cover art address (empty when redacted). Kept only when it is one of
+             *     DroppedNeedle's own cover routes or an https image on Spotify,
+             *     Deezer, Last.fm, TheAudioDB or YouTube.
+             */
             cover_url: string;
             /** @description Device label. */
             device_name: string;
@@ -20649,7 +20653,12 @@ export interface components {
             album_name?: string | null;
             /** @description Artist name. */
             artist_name: string;
-            /** @description Cover art URL. */
+            /**
+             * @description Cover art address to report. Kept only when it is one of
+             *     DroppedNeedle's own cover routes (a base path before `/api/v3/` is
+             *     cut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or
+             *     YouTube; any other address is dropped.
+             */
             cover_url?: string;
             /** @description Reporting device slug. */
             device?: string;
@@ -29274,7 +29283,11 @@ export interface components {
             album_name: string;
             /** @description Artist name. */
             artist_name: string;
-            /** @description Cover image URL, when known. */
+            /**
+             * @description Cover art address, when known: one of DroppedNeedle's own cover
+             *     routes, root-relative, or an https image on Spotify, Deezer, Last.fm,
+             *     TheAudioDB or YouTube. Any other stored address reads as null.
+             */
             cover_url?: string | null;
             /** @description When the link was saved (ISO-8601, UTC). */
             created_at: string;
@@ -29298,7 +29311,12 @@ export interface components {
             album_name: string;
             /** @description Artist name to search for. */
             artist_name: string;
-            /** @description Cover image URL to show with the link. */
+            /**
+             * @description Cover art address to show with the link; kept only when it is one of
+             *     DroppedNeedle's own cover routes (a base path before `/api/v3/` is
+             *     cut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or
+             *     YouTube, else dropped.
+             */
             cover_url?: string | null;
         };
         /** @description Answer of `POST /youtube/generate`. */
@@ -29317,7 +29335,13 @@ export interface components {
             album_name?: string | null;
             /** @description New artist name. */
             artist_name?: string | null;
-            /** @description New cover URL; `null` clears it, leaving it out keeps it. */
+            /**
+             * @description New cover art address, kept only when it is one of DroppedNeedle's
+             *     own cover routes (a base path before `/api/v3/` is cut off) or an
+             *     https image on Spotify, Deezer, Last.fm, TheAudioDB or YouTube;
+             *     `null` clears it, and any other address is dropped. Leaving it out
+             *     keeps the saved one.
+             */
             cover_url?: string | null;
             /** @description New YouTube URL or video id. */
             youtube_url?: string | null;
@@ -29330,7 +29354,12 @@ export interface components {
             album_name: string;
             /** @description Artist name. */
             artist_name: string;
-            /** @description Cover image URL. */
+            /**
+             * @description Cover art address to show with the link; kept only when it is one of
+             *     DroppedNeedle's own cover routes (a base path before `/api/v3/` is
+             *     cut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or
+             *     YouTube, else dropped.
+             */
             cover_url?: string | null;
             /** @description A YouTube URL or a bare 11-character video id. */
             youtube_url: string;
@@ -29424,7 +29453,12 @@ export interface components {
             album_name: string;
             /** @description Artist name to search for. */
             artist_name: string;
-            /** @description Cover image URL for the album entry. */
+            /**
+             * @description Cover art address for the album entry; kept only when it is one of
+             *     DroppedNeedle's own cover routes (a base path before `/api/v3/` is
+             *     cut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or
+             *     YouTube, else dropped.
+             */
             cover_url?: string | null;
             /** @description Tracks to find videos for. */
             tracks: components["schemas"]["YouTubeTrackInput"][];
@@ -29463,7 +29497,12 @@ export interface components {
             album_name: string;
             /** @description Artist name to search for. */
             artist_name: string;
-            /** @description Cover image URL for the album entry. */
+            /**
+             * @description Cover art address for the album entry; kept only when it is one of
+             *     DroppedNeedle's own cover routes (a base path before `/api/v3/` is
+             *     cut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or
+             *     YouTube, else dropped.
+             */
             cover_url?: string | null;
             /**
              * Format: int64

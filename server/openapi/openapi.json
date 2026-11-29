@@ -60907,7 +60907,7 @@
           },
           "cover_url": {
             "type": "string",
-            "description": "Cover art URL (empty when redacted)."
+            "description": "Cover art address (empty when redacted). Kept only when it is one of\nDroppedNeedle's own cover routes or an https image on Spotify,\nDeezer, Last.fm, TheAudioDB or YouTube."
           },
           "device_name": {
             "type": "string",
@@ -60976,7 +60976,7 @@
           },
           "cover_url": {
             "type": "string",
-            "description": "Cover art URL."
+            "description": "Cover art address to report. Kept only when it is one of\nDroppedNeedle's own cover routes (a base path before `/api/v3/` is\ncut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or\nYouTube; any other address is dropped."
           },
           "device": {
             "type": "string",
@@ -80467,7 +80467,7 @@
               "string",
               "null"
             ],
-            "description": "Cover image URL, when known."
+            "description": "Cover art address, when known: one of DroppedNeedle's own cover\nroutes, root-relative, or an https image on Spotify, Deezer, Last.fm,\nTheAudioDB or YouTube. Any other stored address reads as null."
           },
           "created_at": {
             "type": "string",
@@ -80524,7 +80524,7 @@
               "string",
               "null"
             ],
-            "description": "Cover image URL to show with the link."
+            "description": "Cover art address to show with the link; kept only when it is one of\nDroppedNeedle's own cover routes (a base path before `/api/v3/` is\ncut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or\nYouTube, else dropped."
           }
         }
       },
@@ -80569,7 +80569,7 @@
               "string",
               "null"
             ],
-            "description": "New cover URL; `null` clears it, leaving it out keeps it."
+            "description": "New cover art address, kept only when it is one of DroppedNeedle's\nown cover routes (a base path before `/api/v3/` is cut off) or an\nhttps image on Spotify, Deezer, Last.fm, TheAudioDB or YouTube;\n`null` clears it, and any other address is dropped. Leaving it out\nkeeps the saved one."
           },
           "youtube_url": {
             "type": [
@@ -80609,7 +80609,7 @@
               "string",
               "null"
             ],
-            "description": "Cover image URL."
+            "description": "Cover art address to show with the link; kept only when it is one of\nDroppedNeedle's own cover routes (a base path before `/api/v3/` is\ncut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or\nYouTube, else dropped."
           },
           "youtube_url": {
             "type": "string",
@@ -80792,7 +80792,7 @@
               "string",
               "null"
             ],
-            "description": "Cover image URL for the album entry."
+            "description": "Cover art address for the album entry; kept only when it is one of\nDroppedNeedle's own cover routes (a base path before `/api/v3/` is\ncut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or\nYouTube, else dropped."
           },
           "tracks": {
             "type": "array",
@@ -80890,7 +80890,7 @@
               "string",
               "null"
             ],
-            "description": "Cover image URL for the album entry."
+            "description": "Cover art address for the album entry; kept only when it is one of\nDroppedNeedle's own cover routes (a base path before `/api/v3/` is\ncut off) or an https image on Spotify, Deezer, Last.fm, TheAudioDB or\nYouTube, else dropped."
           },
           "disc_number": {
             "type": "integer",

@@ -1,14 +1,15 @@
-//! Which playlist entry covers a viewer's browser may load.
+//! Which cover a viewer's browser may load.
 //!
-//! An entry's cover address comes from whoever added the entry, and every
-//! reader of a public or shared playlist loads it. Only DroppedNeedle's own
-//! cover routes and a few known art hosts are kept, so nobody can plant an
-//! address that logs viewers, or a same-origin path the browser would
-//! fetch with the viewer's cookies. This list is kept apart from
+//! A cover address can come from whoever adds a playlist entry, reports
+//! playback or saves a shared YouTube link, and every viewer of a public
+//! playlist or live session loads it. Only DroppedNeedle's own cover routes
+//! and a few known art hosts are kept, so nobody can plant an address that
+//! logs viewers, or a same-origin path the browser would fetch with the
+//! viewer's cookies. This list is kept apart from
 //! `droppedneedle_providers::images` on purpose: that one says what the
 //! server may fetch, this one what viewers' browsers may load.
 
-use url::Url;
+use reqwest::Url;
 
 /// Where an own route starts; anything before it is a base path.
 const API_PREFIX: &str = "/api/v3/";
@@ -34,9 +35,9 @@ const LASTFM_HOST: &str = "lastfm-img.freetls.fastly.net";
 /// YouTube's thumbnail hosts, from manual YouTube links.
 const YOUTUBE_HOSTS: [&str; 2] = ["i.ytimg.com", "img.youtube.com"];
 
-/// The cover address to store or show for an entry, or None when it is not
-/// one a viewer's browser may load.
-pub(crate) fn entry_cover(raw: &str) -> Option<String> {
+/// The cover address to store or show, or None when it is not one a
+/// viewer's browser may load.
+pub fn entry_cover(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.starts_with('/') && !raw.starts_with("//") {
         own_route(raw)
@@ -125,12 +126,24 @@ mod tests {
                 "/api/v3/remotes/navidrome/images/dc-x:1_0".to_owned(),
             ),
             (
+                "/api/v3/remotes/jellyfin/images/al-1?tag=abc123".to_owned(),
+                "/api/v3/remotes/jellyfin/images/al-1?tag=abc123".to_owned(),
+            ),
+            (
                 "/api/v3/library/albums/a1/artwork?size=250&v=3".to_owned(),
                 "/api/v3/library/albums/a1/artwork?size=250&v=3".to_owned(),
             ),
             (
                 "https://i.scdn.co/image/ab".to_owned(),
                 "https://i.scdn.co/image/ab".to_owned(),
+            ),
+            (
+                "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".to_owned(),
+                "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".to_owned(),
+            ),
+            (
+                "https://img.youtube.com/vi/dQw4w9WgXcQ/0.jpg".to_owned(),
+                "https://img.youtube.com/vi/dQw4w9WgXcQ/0.jpg".to_owned(),
             ),
             (
                 "http://www.theaudiodb.com/x.jpg".to_owned(),
@@ -152,6 +165,8 @@ mod tests {
             "https://i.scdn.co:8443/x",
             "http://i.scdn.co/x",
             "https://i.scdn.co.evil.example/x",
+            "http://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            "https://i.ytimg.com.evil.example/vi/x.jpg",
             "https://evil.freetls.fastly.net/x",
             "data:image/png;base64,AAAA",
             "javascript:alert(1)",

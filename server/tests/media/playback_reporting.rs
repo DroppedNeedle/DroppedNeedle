@@ -25,7 +25,7 @@ use droppedneedle_kernel::test_support::ManualClock;
 use droppedneedle_media::remotes::models::SourceName;
 use playback::PlaybackDeps;
 use playback::ports::{RemoteReport, RemoteReporters, ReportTrack, ScrobbleSinks, ScrobbleTargets};
-use playback::presence::PresenceRegistry;
+use playback::presence::{ExternalSession, PresenceRegistry};
 use playback::report::ScrobbleDedup;
 use playback::sessions::{SESSION_TTL_SECS, SessionStore};
 use playback::sqlite::PlaybackStore;
@@ -126,6 +126,7 @@ struct Rig {
     crypto: Arc<droppedneedle_kernel::runtime_config::Crypto>,
     db: droppedneedle_kernel::db::Db,
     scratch: ScratchDir,
+    events: droppedneedle_kernel::events::EventHub,
 }
 
 /// The Last.fm switch over settings in `scratch` with Last.fm on and no
@@ -168,13 +169,14 @@ fn rig() -> Rig {
     ));
     let sinks = Arc::new(FakeSinks::default());
     let remotes = Arc::new(FakeRemotes::default());
+    let events = droppedneedle_kernel::events::EventHub::new();
     let deps = PlaybackDeps {
         store,
         sinks: sinks.clone(),
         lastfm_switch: lastfm_on(&scratch),
         remotes: remotes.clone(),
         sessions: SessionStore::new(),
-        presence: PresenceRegistry::new(droppedneedle_kernel::events::EventHub::new()),
+        presence: PresenceRegistry::new(events.clone()),
         dedup: ScrobbleDedup::new(),
         clock: Arc::new(clock.clone()),
         events: Arc::new(playback::ports::NoPlayEvents),
@@ -187,6 +189,7 @@ fn rig() -> Rig {
         crypto,
         db,
         scratch,
+        events,
     };
     rig.link_listenbrainz("user-1", "lb-token");
     rig.link_lastfm("user-1");
@@ -636,6 +639,128 @@ async fn presence_visibility_redacts_and_omits() {
         assert_eq!(served[0].1, "track-1", "subsonic");
         assert_eq!(served[0].0.track_name, "Roads", "subsonic");
     }
+}
+
+/// Covers on now-playing presence are kept only from addresses viewers'
+/// browsers may load: DroppedNeedle's own image routes, a base path cut
+/// off, and https on known art hosts. Anything else reaches neither the
+/// snapshot nor the live event stream, and a polled upstream session is
+/// held to the same rule.
+#[tokio::test]
+async fn now_playing_heartbeat_covers_only_from_known_addresses() {
+    let mbid = "8a7b6c5d-1234-4abc-9def-0123456789ab";
+    let rig = rig();
+    let mut events = rig.events.subscribe("user-1");
+
+    for cover in [
+        "https://tracker.example/pixel.png",
+        "/api/v3/auth/logout",
+        "javascript:alert(1)",
+    ] {
+        let (status, _, _) = call(
+            app(&rig, Some("user-1")),
+            "POST",
+            "/api/v3/now-playing",
+            Some(json!({
+                "track_name": "Roads",
+                "artist_name": "Portishead",
+                "cover_url": cover,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{cover}");
+
+        let body = snapshot(&rig, "user-hidden").await;
+        let sessions = body["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 1, "{cover}");
+        assert_eq!(sessions[0]["cover_url"], "", "{cover}");
+        assert_eq!(sessions[0]["track_name"], "Roads", "{cover}");
+        assert_eq!(sessions[0]["artist_name"], "Portishead", "{cover}");
+
+        let frame = events.next().await.expect("the heartbeat broadcasts");
+        let live: Value = serde_json::from_str(frame.data()).expect("the event carries json");
+        assert_eq!(live["sessions"][0]["cover_url"], "", "{cover}");
+        assert_eq!(live["sessions"][0]["track_name"], "Roads", "{cover}");
+    }
+
+    for (device, cover, kept) in [
+        (
+            "apath",
+            format!("/music/api/v3/covers/release-group/{mbid}?size=250"),
+            format!("/api/v3/covers/release-group/{mbid}?size=250"),
+        ),
+        (
+            "local",
+            "/api/v3/library/albums/album-1/artwork?size=500".to_owned(),
+            "/api/v3/library/albums/album-1/artwork?size=500".to_owned(),
+        ),
+        (
+            "youtube",
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".to_owned(),
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".to_owned(),
+        ),
+    ] {
+        let (status, _, _) = call(
+            app(&rig, Some("user-1")),
+            "POST",
+            "/api/v3/now-playing",
+            Some(json!({
+                "track_name": "Roads",
+                "artist_name": "Portishead",
+                "cover_url": cover,
+                "device": device,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{cover}");
+        let body = snapshot(&rig, "user-hidden").await;
+        let session = body["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == format!("user-1:{device}"))
+            .unwrap_or_else(|| panic!("{device} is listed"));
+        assert_eq!(session["cover_url"], json!(kept), "{cover}");
+    }
+
+    let external = |key: &str, cover: &str| ExternalSession {
+        key: key.to_owned(),
+        user_name: "Upstream".to_owned(),
+        device_name: "Jellyfin".to_owned(),
+        track_name: "Roads".to_owned(),
+        artist_name: "Portishead".to_owned(),
+        album_name: Some("Dummy".to_owned()),
+        cover_url: cover.to_owned(),
+        is_paused: false,
+        progress_ms: Some(10_000),
+        duration_ms: Some(240_000),
+    };
+    rig.deps.presence.reconcile_source(
+        "jellyfin",
+        vec![
+            external("jellyfin:bad", "https://tracker.example/pixel.png"),
+            external(
+                "jellyfin:good",
+                "/api/v3/remotes/jellyfin/images/al-1?tag=t1",
+            ),
+        ],
+        NOW,
+    );
+    let body = snapshot(&rig, "user-hidden").await;
+    let sessions = body["sessions"].as_array().unwrap();
+    let cover = |id: &str| {
+        sessions
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is listed"))["cover_url"]
+            .clone()
+    };
+    assert_eq!(cover("jellyfin:bad"), "", "an upstream tracker address");
+    assert_eq!(
+        cover("jellyfin:good"),
+        "/api/v3/remotes/jellyfin/images/al-1?tag=t1",
+        "an upstream own route"
+    );
 }
 
 // ---------------------------------------------------------------------------

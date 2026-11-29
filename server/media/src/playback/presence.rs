@@ -17,6 +17,7 @@ use super::{
     },
     rules::presence_cover_url,
 };
+use droppedneedle_kernel::entry_cover::entry_cover;
 use droppedneedle_kernel::events::{NowPlayingEntry, NowPlayingSnapshot};
 
 /// Presence time-to-live in seconds: how long an entry outlives its last
@@ -208,7 +209,7 @@ impl PresenceRegistry {
                     track_name: update.track_name,
                     artist_name: update.artist_name,
                     album_name: update.album_name,
-                    cover_url: update.cover_url,
+                    cover_url: entry_cover(&update.cover_url).unwrap_or_default(),
                     is_paused: update.is_paused,
                     progress_ms: update.progress_ms,
                     duration_ms: update.duration_ms,
@@ -254,7 +255,7 @@ impl PresenceRegistry {
                         track_name: session.track_name,
                         artist_name: session.artist_name,
                         album_name: session.album_name,
-                        cover_url: session.cover_url,
+                        cover_url: entry_cover(&session.cover_url).unwrap_or_default(),
                         is_paused: session.is_paused,
                         progress_ms: session.progress_ms,
                         duration_ms: session.duration_ms,
