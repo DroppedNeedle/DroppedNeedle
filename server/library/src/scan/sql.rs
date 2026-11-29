@@ -574,6 +574,12 @@ droppedneedle_kernel::sql! {
     pub(super) CARRY_ONE = "INSERT OR IGNORE INTO library_management_exclusions (local_album_id, reason, \
              excluded_by_user_id, excluded_at) SELECT ?2, reason, excluded_by_user_id, \
              excluded_at FROM library_management_exclusions WHERE local_album_id = ?1";
+    /// Whether `retag_first_half` already recorded taking `?1`'s state onto `?2`,
+    /// so a retry after a partial pass neither repeats it nor puts back what a
+    /// person lifted since.
+    pub(super) CARRY_ALREADY_RECORDED = "SELECT 1 FROM library_catalog_actions \
+             WHERE local_album_id = ?2 AND action_kind = 'retag_first_half' \
+             AND json_extract(before_json, '$.from_album_id') = ?1 LIMIT 1";
     pub(super) KEEP_DEPARTURES_OF = "INSERT OR IGNORE INTO library_album_departures (local_track_id, \
                  previous_album_id, departed_at, arrived_at) SELECT ?2, ?3, \
                  COALESCE(started_at, ?4), \
@@ -662,6 +668,12 @@ droppedneedle_kernel::sql! {
          ON CONFLICT (root_id, relative_path) DO UPDATE SET \
            missing_count = excluded.missing_count, \
            indexed_count = excluded.indexed_count";
+    /// The held folders the holds run `?1` lets go, by primary key.
+    pub(super) SETTLED_HOLD_KEYS = "SELECT h.root_id, h.relative_path \
+         FROM library_scan_held_scopes h WHERE " + HOLD_LIFTS;
+    /// Drop one held folder by primary key.
+    pub(super) DELETE_HELD_SCOPE = "DELETE FROM library_scan_held_scopes \
+         WHERE root_id = ?1 AND relative_path = ?2";
     /// All currently held-back folders with recorded guard counts, mount flag,
     /// and live indexed track count.
     pub(super) LIST_HELD_SCOPES = "SELECT h.root_id, h.relative_path, h.held_at, \
@@ -1018,8 +1030,6 @@ droppedneedle_kernel::sql! {
     pub(super) AS_THE_APP_PLACED_IT = "SELECT EXISTS (SELECT 1 FROM library_track_management_state \
              WHERE local_track_id = ?1 AND written_stat_revision = ?2 \
              AND written_sha256 = applied_projection_hash)";
-    /// Lift the holds run `?1` settled (`?2` is now).
-    pub(super) LIFT_SETTLED_HOLDS = "DELETE FROM library_scan_held_scopes AS h WHERE " + HOLD_LIFTS;
     /// The held rows of live albums the holds run `?1` lifts let go, with each one's earliest hold.
     pub(super) ROWS_LET_GO = "SELECT n.local_album_id, n.id, MIN(h.held_at) AS first_held_at \
              FROM library_scan_held_scopes h \
@@ -1234,7 +1244,7 @@ droppedneedle_kernel::sql! {
         is_mount: bool,
         indexed_count: i64,
     }
-    pub(super) row ConfirmedScopeRow for [CONFIRMED_SCOPES] {
+    pub(super) row ConfirmedScopeRow for [CONFIRMED_SCOPES, SETTLED_HOLD_KEYS] {
         root_id: String,
         relative_path: String,
     }

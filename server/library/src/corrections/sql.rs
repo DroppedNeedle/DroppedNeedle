@@ -79,6 +79,11 @@ droppedneedle_kernel::sql! {
     pub(super) DROP_LIVE_TRACK_ALIASES = "DELETE FROM local_track_aliases WHERE EXISTS (SELECT 1 FROM local_tracks t \
          WHERE t.id = local_track_aliases.alias AND t.availability = 'indexed')";
     pub(super) TRACK_ALIAS_TARGET = "SELECT local_track_id, moves_overrides FROM local_track_aliases WHERE alias = ?1";
+    /// [`TRACK_ALIAS_TARGET`] while the alias's own row is not indexed: a
+    /// concurrent write may have restored its file since a sweep listed it.
+    pub(super) DEAD_ALIAS_TARGET = "SELECT x.local_track_id, x.moves_overrides \
+         FROM local_track_aliases x JOIN local_tracks t ON t.id = x.alias \
+         WHERE x.alias = ?1 AND t.availability <> 'indexed'";
     /// The album's (`?1`) release, lowered, while its match is accepted.
     pub(super) ACCEPTED_RELEASE = "SELECT lower(trim(e.release_mbid)) FROM local_album_external_identities e \
          WHERE e.local_album_id = ?1 AND e.provider = 'musicbrainz' AND " + (accepted!("e"));
@@ -449,7 +454,10 @@ droppedneedle_kernel::sql! {
     /// an indexed row of the album already holds (a second copy) is left out.
     /// Starts from the albums' identities and reads each album's indexed rows
     /// by album.
-    pub(super) CANDIDATES = "SELECT t.local_album_id, t.id, \
+    pub(super) CANDIDATES = CANDIDATE_ROWS + " ORDER BY t.local_album_id, t.id";
+    /// [`CANDIDATES`] for album `?1` only, by its own rows.
+    pub(super) CANDIDATES_OF_ALBUM = CANDIDATE_ROWS + " AND ae.local_album_id = ?1 ORDER BY t.id";
+    pub(super) fragment CANDIDATE_ROWS = "SELECT t.local_album_id, t.id, \
     lower(trim(COALESCE(t.embedded_release_track_mbid, ''))) AS release_track, \
     lower(trim(COALESCE(t.embedded_recording_mbid, ''))) AS recording, \
     lower(trim(COALESCE(t.embedded_release_mbid, ''))) AS release, \
@@ -475,8 +483,7 @@ droppedneedle_kernel::sql! {
         ON hi.local_track_id = h.id AND hi.provider = 'musicbrainz' \
       WHERE h.local_album_id = t.local_album_id AND +h.availability = 'indexed' \
       AND trim(COALESCE(t.embedded_release_track_mbid, '')) <> '' \
-      AND lower(trim(hi.release_track_mbid)) = lower(trim(t.embedded_release_track_mbid))) \
-    ORDER BY t.local_album_id, t.id";
+      AND lower(trim(hi.release_track_mbid)) = lower(trim(t.embedded_release_track_mbid)))";
     /// The scan run that started last, as a SQL expression.
     pub(super) fragment LATEST_RUN = "(SELECT id FROM library_scan_runs WHERE started_at IS NOT NULL \
     ORDER BY started_at DESC LIMIT 1)";
@@ -565,7 +572,7 @@ droppedneedle_kernel::sql! {
         root_id: String,
         relative_path: String,
     }
-    pub(super) row PlacementCandidate for [CANDIDATES] {
+    pub(super) row PlacementCandidate for [CANDIDATES, CANDIDATES_OF_ALBUM] {
         local_album_id: String,
         id: String,
         release_track: String,

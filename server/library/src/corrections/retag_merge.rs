@@ -219,6 +219,7 @@ pub(crate) fn merge_retagged(
     })?;
     match merged {
         Ok(outcome) => Ok(outcome),
+        Err(error) if crate::scan::sqlite_store::is_interrupted(&error) => Err(error),
         Err(error) => Ok(MergeOutcome::Refused {
             reason: RetagPairReason::StoreError,
             error: Some(error),

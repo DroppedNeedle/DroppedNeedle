@@ -22,7 +22,7 @@
 //!
 //! A file moved to another folder whose new folder a scan read before its
 //! old one comes back as a new row N, and a later scan marks the old row O
-//! missing. At a run end the scan continues O into N ([`continue_moved`])
+//! missing. At a run end the scan continues O into N ([`continue_moved_chunk`])
 //! when N is the file it would have continued O into had it read N after
 //! O went (same album names, disc and track number, and the same
 //! recording id or tagged title and length), the match is unambiguous both
@@ -95,6 +95,14 @@ pub(crate) fn continue_tracks(
     run(tx, scope, &[], None, true, WRITE_BOUND, now).map(|_| ())
 }
 
+/// Drop saved aliases whose old row is indexed again, at the start of a
+/// run end's continuation work: a row whose file is back answers for itself
+/// again, and what moved stays where it went.
+pub(crate) fn drop_live_aliases(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(crate::corrections::sql::DROP_LIVE_TRACK_ALIASES.text(), [])?;
+    Ok(())
+}
+
 /// One turn of working off aliases that still hold what people made:
 /// up to `limit` of them move, each in full, and no new pair is looked
 /// for. `true` while more wait. A store error rolls the turn back with
@@ -153,17 +161,6 @@ pub(crate) fn continue_same_files(
     continue_given(tx, "continue_same_files", SAME_FILE, pairs, now)
 }
 
-/// Continue each `(old, new)` pair the scan proved to be one file moved to
-/// another folder, the new folder read first. The fit and the move are
-/// those of [`continue_same_files`].
-pub(crate) fn continue_moved(
-    tx: &Transaction<'_>,
-    pairs: &[(String, String)],
-    now: f64,
-) -> rusqlite::Result<()> {
-    continue_given(tx, "continue_moved", MOVED_FILE, pairs, now)
-}
-
 fn continue_given(
     tx: &Transaction<'_>,
     name: &'static str,
@@ -175,12 +172,7 @@ fn continue_given(
     let made = savepoint(tx, name, || {
         let mut made = BTreeSet::new();
         for (old, new) in pairs {
-            let fits: bool = tx.query_row(
-                crate::corrections::sql::CONTINUE_GIVEN.text(),
-                params![old, new],
-                |row| row.get(0),
-            )?;
-            if old != new && fits {
+            if continues(tx, old, new)? {
                 add_alias(tx, old, new, true, created_ms)?;
                 made.insert((old.clone(), new.clone()));
             }
@@ -197,6 +189,18 @@ fn continue_given(
         now,
     )
     .map(|_| ())
+}
+
+/// Whether the `(old, new)` pair may still be continued on `conn`'s state:
+/// two different rows, the old one missing and not an alias yet, and the
+/// new one indexed. A concurrent write may have aliased or excluded the old
+/// row, or restored its file, since a pass listed the pair.
+pub(crate) fn continues(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<bool> {
+    if old == new {
+        return Ok(false);
+    }
+    conn.prepare_cached(crate::corrections::sql::CONTINUE_GIVEN.text())?
+        .query_row(params![old, new], |row| row.get(0))
 }
 
 /// Make `old` an alias of `new`, and move every alias naming `old` on to
@@ -246,6 +250,7 @@ fn run(
         )
     })? {
         Ok(more) => Ok(more),
+        Err(error) if crate::scan::sqlite_store::is_interrupted(&error) => Err(error),
         Err(error) => {
             tracing::warn!(
                 %error,
@@ -407,6 +412,17 @@ fn pass(
         log.pairs.push(pair);
     }
 
+    record_logs(tx, logs, now)?;
+    Ok(more)
+}
+
+/// Write one audit row per album a turn's aliases touched, then move the
+/// catalog revision once when anything changed.
+fn record_logs(
+    tx: &Transaction<'_>,
+    logs: BTreeMap<String, AlbumLog>,
+    now: f64,
+) -> rusqlite::Result<()> {
     let mut changed = false;
     for (album, log) in logs {
         let moved: usize = log.moved.values().sum();
@@ -414,7 +430,6 @@ fn pass(
             continue;
         }
         changed = true;
-        at.album = Some(album.clone());
         record_action(
             tx,
             CatalogAction {
@@ -443,7 +458,131 @@ fn pass(
     if changed {
         bump_catalog(tx)?;
     }
-    Ok(more)
+    Ok(())
+}
+
+/// The albums a turn of the end pass discovers pairs on: every album with
+/// a missing, unaliased row mapped to a release track an indexed row of the
+/// same album also holds.
+pub(crate) fn candidate_albums(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(crate::corrections::sql::CANDIDATE_ALBUMS.text())?
+        .query_map([], |row| row.get(0))?
+        .collect()
+}
+
+/// Aliases whose own row is not indexed and that still hold something a
+/// person made.
+pub(crate) fn holding_aliases(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(crate::corrections::sql::HOLDING_ALIASES.text())?
+        .query_map([], |row| row.get(0))?
+        .collect()
+}
+
+/// Continue the pairs `albums` prove in one turn: make each alias, then
+/// sweep only the aliases this turn made, each in full. The library-wide
+/// sweep is [`sweep_aliases`]'s, so a large backlog is never walked here.
+pub(crate) fn continue_albums(
+    tx: &Transaction<'_>,
+    albums: &[String],
+    now: f64,
+) -> rusqlite::Result<()> {
+    let created_ms = (now * 1000.0) as i64;
+    let mut made: BTreeSet<(String, String)> = BTreeSet::new();
+    for album in albums {
+        for (old, new) in pairs_on(tx, album)? {
+            add_alias(tx, &old, &new, true, created_ms)?;
+            made.insert((old, new));
+        }
+    }
+    if made.is_empty() {
+        return Ok(());
+    }
+    let mut logs: BTreeMap<String, AlbumLog> = BTreeMap::new();
+    for (old, new) in &made {
+        let album = album_of(tx, old)?;
+        let log = logs.entry(album).or_default();
+        log.new_pairs += 1;
+        let entry = sweep(tx, old, new, true, now, &mut log.moved)?;
+        let mut pair = json!({
+            "old_track_id": old,
+            "new_track_id": new,
+            "new_pair": true,
+        });
+        if let (Some(target), Value::Object(fields)) = (pair.as_object_mut(), entry) {
+            target.extend(fields);
+        }
+        log.pairs.push(pair);
+    }
+    record_logs(tx, logs, now)
+}
+
+/// Move what people made on `aliases`, already current, in one turn,
+/// recording one audit row per album touched and moving the catalog
+/// revision once.
+pub(crate) fn sweep_aliases(
+    tx: &Transaction<'_>,
+    aliases: &[String],
+    now: f64,
+) -> rusqlite::Result<()> {
+    let mut logs: BTreeMap<String, AlbumLog> = BTreeMap::new();
+    for old in aliases {
+        let target: Option<(String, bool)> = tx
+            .prepare_cached(crate::corrections::sql::DEAD_ALIAS_TARGET.text())?
+            .query_row(params![old], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((new, moves_overrides)) = target else {
+            continue;
+        };
+        let album = album_of(tx, old)?;
+        let log = logs.entry(album).or_default();
+        let entry = sweep(tx, old, &new, moves_overrides, now, &mut log.moved)?;
+        let mut pair = json!({
+            "old_track_id": old,
+            "new_track_id": new,
+            "new_pair": false,
+        });
+        if let (Some(target), Value::Object(fields)) = (pair.as_object_mut(), entry) {
+            target.extend(fields);
+        }
+        log.pairs.push(pair);
+    }
+    record_logs(tx, logs, now)
+}
+
+/// Continue each `(old, new)` pair the scan proved to be one file moved to
+/// another folder, in one turn, then sweep only the aliases this turn made.
+/// A move has no undo; its audit row keeps every row moved or deleted.
+pub(crate) fn continue_moved_chunk(
+    tx: &Transaction<'_>,
+    pairs: &[(String, String)],
+    now: f64,
+) -> rusqlite::Result<()> {
+    let created_ms = (now * 1000.0) as i64;
+    let mut made: BTreeSet<(String, String)> = BTreeSet::new();
+    for (old, new) in pairs {
+        if continues(tx, old, new)? {
+            add_alias(tx, old, new, true, created_ms)?;
+            made.insert((old.clone(), new.clone()));
+        }
+    }
+    let mut logs: BTreeMap<String, AlbumLog> = BTreeMap::new();
+    for (old, new) in &made {
+        let album = album_of(tx, old)?;
+        let log = logs.entry(album).or_default();
+        log.new_pairs += 1;
+        let entry = sweep(tx, old, new, true, now, &mut log.moved)?;
+        let mut pair = json!({
+            "old_track_id": old,
+            "new_track_id": new,
+            "new_pair": true,
+            "basis": MOVED_FILE,
+        });
+        if let (Some(target), Value::Object(fields)) = (pair.as_object_mut(), entry) {
+            target.extend(fields);
+        }
+        log.pairs.push(pair);
+    }
+    record_logs(tx, logs, now)
 }
 
 /// The `(old, new)` pairs the rule proves on one album.

@@ -40,7 +40,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{OptionalExtension as _, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::commit::DURATION_TOLERANCE_SECONDS;
 use super::retag_pairs::{self, RetagPairReason};
@@ -51,49 +51,39 @@ use crate::scan::naming::grouping_directory;
 use droppedneedle_kernel::db::savepoint;
 
 /// A track row of a hands-off album that went away in this run.
-struct Lost {
+pub(super) struct Lost {
     album_id: String,
     root_id: String,
     place: String,
     duration: Option<f64>,
 }
 
-/// Hold the albums whose new files took the place of a hands-off album's
-/// in run `run_id`, and record the pairs for a person, in a savepoint of
-/// the caller's transaction. A store error rolls the savepoint back with
-/// one warning and leaves the caller's work to commit; the signal belongs
-/// to the run, so it is not tried again.
-pub(super) fn hold_replacements(
-    tx: &Transaction<'_>,
-    run_id: &str,
-    now: f64,
-) -> rusqlite::Result<()> {
-    match savepoint(tx, "hold_replacements", || pass(tx, run_id, now))? {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                run_id,
-                "new files beside a hands-off album were not checked"
-            );
-            Ok(())
-        }
-    }
+/// What a run end checks: the run's start, the rows hands-off albums lost,
+/// and the albums new files may have replaced them with.
+pub(super) struct Replacement {
+    pub(super) started: i64,
+    pub(super) lost: Vec<Lost>,
+    pub(super) candidates: Vec<String>,
 }
 
-fn pass(tx: &Transaction<'_>, run_id: &str, now: f64) -> rusqlite::Result<()> {
-    let started: Option<i64> = tx
+/// The albums a run end weighs for a hands-off album's replacement, or
+/// `None` when the run has no start or no hands-off row went.
+pub(super) fn hold_replacements_plan(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<Option<Replacement>> {
+    let started: Option<i64> = conn
         .query_row(crate::scan::sql::PASS.text(), params![run_id], |row| {
             row.get::<_, Option<i64>>(0)
         })
         .optional()?
         .flatten();
     let Some(started) = started else {
-        return Ok(());
+        return Ok(None);
     };
-    let lost = lost_rows(tx, run_id, started)?;
+    let lost = lost_rows(conn, run_id, started)?;
     if lost.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let places: BTreeSet<(&str, &str)> = lost
         .iter()
@@ -101,22 +91,51 @@ fn pass(tx: &Transaction<'_>, run_id: &str, now: f64) -> rusqlite::Result<()> {
         .collect();
     let mut candidates = BTreeSet::new();
     for (root_id, place) in places {
-        candidates.extend(new_albums_at(tx, run_id, started, root_id, place)?);
+        candidates.extend(new_albums_at(conn, run_id, started, root_id, place)?);
     }
-    candidates.extend(held_unpaired(tx)?);
-    for album_id in candidates {
-        settle(tx, &lost, &album_id, started, now)?;
+    candidates.extend(held_unpaired(conn)?);
+    Ok(Some(Replacement {
+        started,
+        lost,
+        candidates: candidates.into_iter().collect(),
+    }))
+}
+
+/// Hold one album whose new files took the place of a hands-off album's, in
+/// a savepoint of the caller's transaction, and record its pair. A store
+/// error rolls the album back with one warning and the rest of the run's
+/// work commits; a run stopped by its progress handler is answered as an
+/// error so the pass stops.
+pub(super) fn settle_replacement(
+    tx: &Transaction<'_>,
+    lost: &[Lost],
+    album_id: &str,
+    started: i64,
+    now: f64,
+) -> rusqlite::Result<()> {
+    match savepoint(tx, "hold_replacements", || {
+        settle(tx, lost, album_id, started, now)
+    })? {
+        Ok(()) => Ok(()),
+        Err(error) if super::is_interrupted(&error) => Err(error),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                album_id,
+                "new files beside a hands-off album were not checked"
+            );
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 /// The rows of hands-off albums that went away in this run: missing since
 /// it began, or still indexed and walked past.
-fn lost_rows(tx: &Transaction<'_>, run_id: &str, started: i64) -> rusqlite::Result<Vec<Lost>> {
+fn lost_rows(conn: &Connection, run_id: &str, started: i64) -> rusqlite::Result<Vec<Lost>> {
     // CROSS JOIN keeps the order: the few hands-off albums first, never a
     // walk over every live album.
     let sql = crate::scan::sql::LOST_ROWS.text();
-    tx.prepare_cached(sql)?
+    conn.prepare_cached(sql)?
         .query_map(params![run_id, started], |row| {
             let row = crate::scan::sql::LostRow::read(row)?;
             Ok(Lost {
@@ -132,7 +151,7 @@ fn lost_rows(tx: &Transaction<'_>, run_id: &str, started: i64) -> rusqlite::Resu
 /// The albums of rows new in this run whose album folder sits at `place`
 /// under `root_id`.
 fn new_albums_at(
-    tx: &Transaction<'_>,
+    conn: &Connection,
     run_id: &str,
     started: i64,
     root_id: &str,
@@ -146,7 +165,7 @@ fn new_albums_at(
             Some((format!("{place}/"), format!("{place}0"))),
         )
     };
-    let mut statement = tx.prepare_cached(sql)?;
+    let mut statement = conn.prepare_cached(sql)?;
     let map = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(String, String, String)> {
         let row = crate::scan::sql::NewTrackRow::read(row)?;
         Ok((row.id, row.local_album_id, row.relative_path))
@@ -168,8 +187,8 @@ fn new_albums_at(
 
 /// Albums already held with this cause that no pair names as the new
 /// album.
-fn held_unpaired(tx: &Transaction<'_>) -> rusqlite::Result<Vec<String>> {
-    tx.prepare_cached(crate::scan::sql::HELD_UNPAIRED.text())?
+fn held_unpaired(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(crate::scan::sql::HELD_UNPAIRED.text())?
         .query_map(params![Cause::ReplacedHandsOff.as_str()], |row| row.get(0))?
         .collect()
 }

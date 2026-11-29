@@ -26,7 +26,7 @@
 //! ([`follow_waiting`]).
 //!
 //! Live records whose names have the same `artist_name_key` (capitals,
-//! spacing and Latin accents aside) join last ([`join_namesakes`]), the
+//! spacing and Latin accents aside) join last ([`join_namesakes_of`]), the
 //! one merge here that names decide: when they hold one MusicBrainz id
 //! between them or none, and no administrator marked them distinct
 //! ([`MergeBasis::same_name`]). Records with two ids between them stay
@@ -73,28 +73,25 @@ use droppedneedle_kernel::db::savepoint;
 /// The reason the duplicate artists list explains an automatic merge by.
 const REASON: &str = "AUTOMATIC_PROVIDER_PROVEN_ARTIST_CONVERGENCE";
 
-/// Merge every group of live rows proven to be one MusicBrainz artist,
-/// then the rows waiting to follow their credits that now can, then join
-/// records of one name. A group the store fails on is rolled back and
-/// logged, and the next run end tries it again.
-pub(crate) fn converge_artists(tx: &Transaction<'_>, now: f64) -> rusqlite::Result<()> {
-    match candidate_ids(tx) {
-        Ok(ids) => {
-            settle_automatic(tx, &ids, now)?;
-            converge_ids(tx, &ids, now)?;
-        }
-        Err(error) => {
-            tracing::warn!(%error, "artist convergence could not list its candidates");
-        }
-    }
-    follow_waiting(tx, now)?;
-    join_namesakes(tx, now)
+/// The MusicBrainz ids two or more live rows hold, by their credits, a
+/// link or a proof: the only ids that can have a group to merge.
+/// MusicBrainz's special-purpose ids are left out.
+pub(crate) fn candidate_ids(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let ids: Vec<String> = conn
+        .prepare_cached(crate::corrections::sql::CANDIDATE_IDS.text())?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids.into_iter().filter(|id| !placeholder(id)).collect())
 }
 
 /// Settle the app's links of every row holding any of `ids`
 /// ([`settle_holders`]) before their groups are judged. A failure is
 /// rolled back and logged; the groups are judged anyway.
-fn settle_automatic(tx: &Transaction<'_>, ids: &[String], now: f64) -> rusqlite::Result<()> {
+pub(crate) fn settle_automatic(
+    tx: &Transaction<'_>,
+    ids: &[String],
+    now: f64,
+) -> rusqlite::Result<()> {
     settle_holders(tx, ids, (now * 1000.0) as i64)
 }
 
@@ -127,6 +124,7 @@ pub(crate) fn converge_ids(tx: &Transaction<'_>, ids: &[String], now: f64) -> ru
                 );
             }
             Ok(false) => {}
+            Err(error) if crate::scan::sqlite_store::is_interrupted(&error) => return Err(error),
             Err(error) => {
                 tracing::warn!(
                     %error,
@@ -142,17 +140,6 @@ pub(crate) fn converge_ids(tx: &Transaction<'_>, ids: &[String], now: f64) -> ru
         bump_catalog(tx)?;
     }
     Ok(())
-}
-
-/// The ids two or more live rows hold, by their credits, a link or a
-/// proof: the only ids that can have a group to merge. MusicBrainz's
-/// special-purpose ids are left out.
-fn candidate_ids(tx: &Transaction<'_>) -> rusqlite::Result<Vec<String>> {
-    let ids: Vec<String> = tx
-        .prepare_cached(crate::corrections::sql::CANDIDATE_IDS.text())?
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(ids.into_iter().filter(|id| !placeholder(id)).collect())
 }
 
 /// What [`follow_one`] did with one row.
@@ -192,6 +179,7 @@ fn follow_one(
             Ok(Followed::Merged)
         }
         Ok(false) => Ok(Followed::Stays),
+        Err(error) if crate::scan::sqlite_store::is_interrupted(&error) => Err(error),
         Err(error) => {
             tracing::warn!(
                 %error,
@@ -255,17 +243,27 @@ pub(crate) fn any_waiting(conn: &Connection) -> rusqlite::Result<bool> {
         .query_row(params![CREDITS_MOVED], |row| row.get(0))
 }
 
-/// Look again at every row waiting to follow its credits
+/// The rows waiting to follow their credits: `(candidate id, from, to)`.
+pub(crate) fn waiting_follows(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<(String, String, String)>> {
+    let mut statement = conn.prepare_cached(crate::corrections::sql::FOLLOW_WAITING.text())?;
+    let rows = statement.query_map(params![CREDITS_MOVED], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    rows.collect()
+}
+
+/// Look again at the rows [`waiting_follows`] names
 /// ([`follow_moved`]), at the end of each scan run and in each sweep of
 /// identification's artist links. A merge resolves the candidate; one
-/// still waiting stays open.
-pub(crate) fn follow_waiting(tx: &Transaction<'_>, now: f64) -> rusqlite::Result<()> {
-    let waiting: Vec<(String, String, String)> = tx
-        .prepare_cached(crate::corrections::sql::FOLLOW_WAITING.text())?
-        .query_map(params![CREDITS_MOVED], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+/// still waiting stays open. A run stopped by its progress handler is
+/// answered as an error so the pass stops.
+pub(crate) fn follow_waiting_rows(
+    tx: &Transaction<'_>,
+    waiting: &[(String, String, String)],
+    now: f64,
+) -> rusqlite::Result<()> {
     let mut merged = 0;
     for (id, from, to) in waiting {
         let Some(mbid) = id
@@ -278,7 +276,7 @@ pub(crate) fn follow_waiting(tx: &Transaction<'_>, now: f64) -> rusqlite::Result
             );
             continue;
         };
-        if let Followed::Merged = follow_one(tx, &from, &to, &mbid, now)? {
+        if let Followed::Merged = follow_one(tx, from, to, &mbid, now)? {
             merged += 1;
         }
     }
@@ -286,6 +284,15 @@ pub(crate) fn follow_waiting(tx: &Transaction<'_>, now: f64) -> rusqlite::Result
         bump_catalog(tx)?;
     }
     Ok(())
+}
+
+/// Look again at every row waiting to follow its credits
+/// ([`follow_waiting_rows`]), at the end of each scan run and in each sweep
+/// of identification's artist links. A merge resolves the candidate; one
+/// still waiting stays open.
+pub(crate) fn follow_waiting(tx: &Transaction<'_>, now: f64) -> rusqlite::Result<()> {
+    let waiting = waiting_follows(tx)?;
+    follow_waiting_rows(tx, &waiting, now)
 }
 
 /// Retire each basis's row into their one survivor and write one audit row
@@ -423,22 +430,31 @@ pub(crate) fn record_move(
     Ok(())
 }
 
-/// The most same-name groups one run end joins; the rest wait for the next.
-const JOINS_PER_RUN: usize = 200;
-
-/// Join each group of live records whose names have the same
-/// `artist_name_key` and that nothing tells apart
-/// ([`MergeBasis::same_name`]), up to [`JOINS_PER_RUN`] groups. A group two
-/// MusicBrainz ids keep apart has its ids asked about. A group the store
-/// fails on is rolled back and logged, and the next run end tries again.
-pub(crate) fn join_namesakes(tx: &Transaction<'_>, now: f64) -> rusqlite::Result<()> {
-    let names: Vec<String> = tx
-        .prepare_cached(crate::corrections::sql::NAMESAKE_NAMES.text())?
+/// The names a run end weighs for a same-name join.
+pub(crate) fn namesake_names(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(crate::corrections::sql::NAMESAKE_NAMES.text())?
         .query_map(
             params![SENTINEL_ARTIST_IDS[0], SENTINEL_ARTIST_IDS[1]],
             |row| row.get(0),
         )?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect()
+}
+
+/// Join each group of live records among `names` whose names have the same
+/// `artist_name_key` and that nothing tells apart
+/// ([`MergeBasis::same_name`]), up to `limit` groups in this turn. A group
+/// two MusicBrainz ids keep apart has its ids asked about. A group the
+/// store fails on is rolled back and logged, and the next run end tries
+/// again. Answers how many groups joined.
+pub(crate) fn join_namesakes_of(
+    tx: &Transaction<'_>,
+    names: &[String],
+    now: f64,
+    limit: usize,
+) -> rusqlite::Result<usize> {
+    if limit == 0 {
+        return Ok(0);
+    }
     let mut joined = 0;
     let mut waiting = 0;
     let mut nominated = BTreeSet::new();
@@ -458,7 +474,7 @@ pub(crate) fn join_namesakes(tx: &Transaction<'_>, now: f64) -> rusqlite::Result
             }
         }
         for ids in by_key.into_values().filter(|ids| ids.len() > 1) {
-            if joined >= JOINS_PER_RUN {
+            if joined >= limit {
                 waiting += 1;
                 continue;
             }
@@ -486,6 +502,9 @@ pub(crate) fn join_namesakes(tx: &Transaction<'_>, now: f64) -> rusqlite::Result
                     );
                 }
                 Ok(false) => {}
+                Err(error) if crate::scan::sqlite_store::is_interrupted(&error) => {
+                    return Err(error);
+                }
                 Err(error) => {
                     tracing::warn!(
                         %error,
@@ -510,7 +529,7 @@ pub(crate) fn join_namesakes(tx: &Transaction<'_>, now: f64) -> rusqlite::Result
     if joined > 0 {
         bump_catalog(tx)?;
     }
-    Ok(())
+    Ok(joined)
 }
 
 /// What the upgrade did with one carried v2 "Unknown Artist" row.

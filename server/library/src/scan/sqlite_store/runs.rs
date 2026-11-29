@@ -4,6 +4,7 @@ use super::*;
 use crate::activity::store::EventStream;
 use crate::scan::models::transition;
 use crate::scan::sql;
+use droppedneedle_kernel::db::savepoint;
 use droppedneedle_kernel::db::statement::Statement;
 use droppedneedle_kernel::db::time::Millis;
 
@@ -393,9 +394,10 @@ impl SqliteScanStore {
     /// and every later run's passes until its wait is over. A pass that
     /// has used every wait, or that fails any other way, is logged and
     /// passed over: the library-wide passes (`join_replaced`,
-    /// `place_scanned`, `continue_tracks`, `converge_artists`) run again
-    /// at the end of every later run, and the run-keyed ones keep their
-    /// own "next scan tries again" records where they have them.
+    /// `place_scanned`, `continue_tracks`, `continue_moved`,
+    /// `converge_artists`) run again at the end of every later run, and
+    /// the run-keyed ones keep their own "next scan tries again" records
+    /// where they have them.
     ///
     /// Answers whether every owed pass is settled.
     pub fn settle_ended_runs(&self, stop: &RunStop) -> Result<bool, ScanStoreError> {
@@ -491,10 +493,12 @@ impl SqliteScanStore {
         Ok(true)
     }
 
-    /// Run end pass `at` of `run_id` once, a chunk of `albums` albums a
-    /// turn where it works album by album, and move the note on past it.
-    /// A pass whose albums fail still tidies what the albums done so far
-    /// left, and answers the failure.
+    /// Run end pass `at` of `run_id` once. Each pass discovers its work on
+    /// the long read pool, writes it in bounded chunks off the writer lane,
+    /// and moves the run's note on in one last small write, so an end that
+    /// outlasts the write budget loses no committed prefix. A pass whose
+    /// albums fail still tidies what the albums done so far left, and
+    /// answers the failure.
     fn end_pass(
         &self,
         stop: &RunStop,
@@ -503,43 +507,106 @@ impl SqliteScanStore {
         at: usize,
         albums: usize,
     ) -> Result<(), ScanStoreError> {
-        use super::commit::{END_PASSES, EndWork};
+        use super::commit::END_PASSES;
+        use crate::scan::models::EndPassName;
         let Some(pass) = END_PASSES.get(at) else {
             return Ok(());
         };
-        match &pass.work {
-            EndWork::Whole(run) => self.write(stop, Lane::Background, pass.name.as_str(), |tx| {
-                let enqueued = run(tx, run_id, ended_at)?;
-                if enqueued > 0 {
-                    tx.execute(
-                        &crate::scan::sql::add_to_counter(Counter::IdentificationEnqueued),
-                        params![enqueued, run_id],
-                    )?;
-                }
+        let name = pass.name.as_str();
+        let now = ended_at;
+        let finish = |store: &Self| {
+            store.write(stop, Lane::Background, name, |tx| {
                 advance(tx, run_id, at + 1)
-            }),
-            EndWork::ByAlbum { each, tidy } => {
+            })
+        };
+        match pass.name {
+            EndPassName::JoinAcrossScans => {
+                let weighed = self.read_long(stop, name, |conn| {
+                    Ok(super::commit::join_across_scans_albums(conn, run_id)?)
+                })?;
+                if !weighed.is_empty() {
+                    self.write_chunked_by(stop, name, &weighed, albums, |chunk, tx| {
+                        let mut offered = 0i64;
+                        for album_id in chunk {
+                            offered +=
+                                super::commit::join_across_scans_album(tx, run_id, album_id, now)?;
+                        }
+                        if offered > 0 {
+                            tx.execute(
+                                &crate::scan::sql::add_to_counter(Counter::IdentificationEnqueued),
+                                params![offered, run_id],
+                            )?;
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
+                finish(self)
+            }
+            EndPassName::CarryToFirstHalf => {
+                let (failed, pairs) = self.read_long(stop, name, |conn| {
+                    Ok(super::commit::carry_pairs(conn, run_id)?)
+                })?;
+                if !failed.is_empty() {
+                    self.write_chunked_by(stop, name, &failed, albums, |chunk, tx| {
+                        for (old, new) in chunk {
+                            super::commit::carry_failed_pair(tx, run_id, old, new, now)?;
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
+                if !pairs.is_empty() {
+                    self.write_chunked_by(stop, name, &pairs, albums, |chunk, tx| {
+                        for (old, new) in chunk {
+                            super::commit::carry_run_pair(tx, run_id, old, new, now)?;
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
+                finish(self)
+            }
+            EndPassName::JoinReplaced => {
+                let olds = self.read_long(stop, name, |conn| {
+                    Ok(crate::corrections::release_join::join_replaced_olds(conn)?)
+                })?;
+                if !olds.is_empty() {
+                    self.write_chunked_by(stop, name, &olds, albums, |chunk, tx| {
+                        for old in chunk {
+                            crate::corrections::release_join::join_replaced_album(tx, old, now)?;
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
+                let releases = self.read_long(stop, name, |conn| {
+                    Ok(crate::identity::split_releases(conn)?)
+                })?;
+                if !releases.is_empty() {
+                    self.write_chunked_by(stop, name, &releases, albums, |chunk, tx| {
+                        for release in chunk {
+                            crate::corrections::copy_join::join_copies_for_release(
+                                tx, release, now,
+                            )?;
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
+                finish(self)
+            }
+            EndPassName::KeepDepartures => {
                 let kept = self
-                    .read_long(stop, pass.name.as_str(), |conn| {
+                    .read_long(stop, name, |conn| {
                         Ok(super::commit::albums_left(conn, run_id)?)
                     })
                     .and_then(|left| {
-                        self.write_chunked_by(
-                            stop,
-                            pass.name.as_str(),
-                            &left,
-                            albums,
-                            |chunk, tx| {
-                                for album_id in chunk {
-                                    each(tx, run_id, album_id, ended_at)?;
-                                }
-                                Ok(chunk.len())
-                            },
-                        )
+                        self.write_chunked_by(stop, name, &left, albums, |chunk, tx| {
+                            for album_id in chunk {
+                                super::commit::keep_departures_of(tx, run_id, album_id, now)?;
+                            }
+                            Ok(chunk.len())
+                        })
                     });
                 match kept {
-                    Ok(_) => self.write(stop, Lane::Background, pass.name.as_str(), |tx| {
-                        tidy(tx, run_id, ended_at)?;
+                    Ok(_) => self.write(stop, Lane::Background, name, |tx| {
+                        super::commit::tidy_departures(tx, run_id, now)?;
                         advance(tx, run_id, at + 1)
                     }),
                     Err(
@@ -548,8 +615,8 @@ impl SqliteScanStore {
                         | ScanStoreError::LaneClosed),
                     ) => Err(error),
                     Err(error) => {
-                        let tidied = self.write(stop, Lane::Background, pass.name.as_str(), |tx| {
-                            Ok(tidy(tx, run_id, ended_at)?)
+                        let tidied = self.write(stop, Lane::Background, name, |tx| {
+                            Ok(super::commit::tidy_departures(tx, run_id, now)?)
                         });
                         match tidied {
                             Ok(()) => Err(error),
@@ -565,16 +632,308 @@ impl SqliteScanStore {
                                                 | ScanStoreError::LaneClosed
                                         )) =>
                             {
-                                tracing::error!(run_id, pass = pass.name.as_str(), %error, "a scan's end pass failed and its tidy did not finish");
+                                tracing::error!(run_id, pass = name, %error, "a scan's end pass failed and its tidy did not finish");
                                 Err(tidy_error)
                             }
                             Err(tidy_error) => {
-                                tracing::error!(run_id, pass = pass.name.as_str(), error = %tidy_error, "a scan's end pass could not tidy after a failure");
+                                tracing::error!(run_id, pass = name, error = %tidy_error, "a scan's end pass could not tidy after a failure");
                                 Err(error)
                             }
                         }
                     }
                 }
+            }
+            EndPassName::PlaceScanned => {
+                let candidates = self.read_long(stop, name, |conn| {
+                    Ok(crate::corrections::placement::placement_candidate_albums(
+                        conn,
+                    )?)
+                })?;
+                if !candidates.is_empty() {
+                    self.write_chunked_by(stop, name, &candidates, albums, |chunk, tx| {
+                        let mut placed_any = false;
+                        for album_id in chunk {
+                            placed_any |= crate::corrections::placement::place_album_scanned(
+                                tx, album_id, now,
+                            )?;
+                        }
+                        if placed_any {
+                            crate::catalog_revision::bump_catalog(tx)?;
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
+                finish(self)
+            }
+            EndPassName::ContinueTracks => {
+                self.write(stop, Lane::Background, name, |tx| {
+                    crate::corrections::continuation::drop_live_aliases(tx)?;
+                    Ok(())
+                })?;
+                let candidates = self.read_long(stop, name, |conn| {
+                    Ok(crate::corrections::continuation::candidate_albums(conn)?)
+                })?;
+                if !candidates.is_empty() {
+                    self.write_chunked_by(stop, name, &candidates, albums, |chunk, tx| {
+                        crate::corrections::continuation::continue_albums(tx, chunk, now)?;
+                        Ok(chunk.len())
+                    })?;
+                }
+                let aliases = self.read_long(stop, name, |conn| {
+                    Ok(crate::corrections::continuation::holding_aliases(conn)?)
+                })?;
+                if !aliases.is_empty() {
+                    self.write_chunked_by(
+                        stop,
+                        name,
+                        &aliases,
+                        if albums == 1 { 1 } else { 100 },
+                        |chunk, tx| {
+                            crate::corrections::continuation::sweep_aliases(tx, chunk, now)?;
+                            Ok(chunk.len())
+                        },
+                    )?;
+                }
+                finish(self)
+            }
+            EndPassName::ContinueMoved => {
+                let gone = self.read_long(stop, name, |conn| {
+                    Ok(super::commit::moved_track_candidates(conn, now)?)
+                })?;
+                if !gone.is_empty() {
+                    self.write_chunked_by(stop, name, &gone, albums, |chunk, tx| {
+                        let mut pairs = Vec::new();
+                        for old in chunk {
+                            match savepoint(tx, "scan_end_continue_moved", || {
+                                super::commit::moved_track_pair(tx, old, now)
+                            })? {
+                                Ok(Some(pair)) => pairs.push(pair),
+                                Ok(None) => {}
+                                Err(error) if super::is_interrupted(&error) => {
+                                    return Err(error.into());
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        %error,
+                                        "a moved track was not continued; the next run end tries again"
+                                    );
+                                }
+                            }
+                        }
+                        if !pairs.is_empty() {
+                            crate::corrections::continuation::continue_moved_chunk(
+                                tx, &pairs, now,
+                            )?;
+                            crate::catalog_revision::bump_catalog(tx)?;
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
+                finish(self)
+            }
+            EndPassName::ConvergeArtists => {
+                let ids = self.read_long(stop, name, |conn| {
+                    Ok(crate::corrections::artist_convergence::candidate_ids(conn)?)
+                })?;
+                if !ids.is_empty() {
+                    self.write_chunked_by(
+                        stop,
+                        name,
+                        &ids,
+                        if albums == 1 { 1 } else { 25 },
+                        |chunk, tx| {
+                            crate::corrections::artist_convergence::settle_automatic(
+                                tx, chunk, now,
+                            )?;
+                            crate::corrections::artist_convergence::converge_ids(tx, chunk, now)?;
+                            Ok(chunk.len())
+                        },
+                    )?;
+                }
+                let waiting = self.read_long(stop, name, |conn| {
+                    Ok(crate::corrections::artist_convergence::waiting_follows(
+                        conn,
+                    )?)
+                })?;
+                if !waiting.is_empty() {
+                    self.write_chunked_by(stop, name, &waiting, albums, |chunk, tx| {
+                        crate::corrections::artist_convergence::follow_waiting_rows(
+                            tx, chunk, now,
+                        )?;
+                        Ok(chunk.len())
+                    })?;
+                }
+                let names = self.read_long(stop, name, |conn| {
+                    Ok(crate::corrections::artist_convergence::namesake_names(
+                        conn,
+                    )?)
+                })?;
+                if !names.is_empty() {
+                    // The run end's whole budget, kept across chunks: a
+                    // chunk whose commit was refused may spend a little of
+                    // it again, so the bound holds and later chunks join
+                    // fewer.
+                    let mut joined = 0usize;
+                    self.write_chunked_by(
+                        stop,
+                        name,
+                        &names,
+                        if albums == 1 { 1 } else { 25 },
+                        |chunk, tx| {
+                            if joined < JOINS_PER_RUN {
+                                joined +=
+                                    crate::corrections::artist_convergence::join_namesakes_of(
+                                        tx,
+                                        chunk,
+                                        now,
+                                        JOINS_PER_RUN.saturating_sub(joined),
+                                    )?;
+                            }
+                            Ok(chunk.len())
+                        },
+                    )?;
+                }
+                finish(self)
+            }
+            EndPassName::HoldReplacements => {
+                let plan = self.read_long(stop, name, |conn| {
+                    Ok(super::hands_off::hold_replacements_plan(conn, run_id)?)
+                })?;
+                if let Some(plan) = plan
+                    && !plan.candidates.is_empty()
+                {
+                    self.write_chunked_by(stop, name, &plan.candidates, albums, |chunk, tx| {
+                        for album_id in chunk {
+                            super::hands_off::settle_replacement(
+                                tx,
+                                &plan.lost,
+                                album_id,
+                                plan.started,
+                                now,
+                            )?;
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
+                finish(self)
+            }
+            EndPassName::OfferHeldBack => {
+                let held_back = self.read_long(stop, name, |conn| {
+                    Ok(super::commit::offer_held_back_albums(conn, run_id)?)
+                })?;
+                if !held_back.is_empty() {
+                    self.write_chunked_by(stop, name, &held_back, albums, |chunk, tx| {
+                        let mut enqueued = 0i64;
+                        for album_id in chunk {
+                            if super::commit::offer_held_back_album(tx, album_id, now)? {
+                                enqueued += 1;
+                            }
+                        }
+                        if enqueued > 0 {
+                            tx.execute(
+                                &crate::scan::sql::add_to_counter(Counter::IdentificationEnqueued),
+                                params![enqueued, run_id],
+                            )?;
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
+                finish(self)
+            }
+            EndPassName::HeldScopes => {
+                let found = self.read_long(stop, name, |conn| {
+                    Ok(super::held_scopes::holding_replacements(conn, run_id)?)
+                })?;
+                let mut judged = true;
+                if !found.is_empty() {
+                    let found: Vec<_> = found.into_iter().collect();
+                    self.write_chunked_by(stop, name, &found, albums, |chunk, tx| {
+                        for (album_id, olds) in chunk {
+                            match savepoint(tx, "mark_replacements", || {
+                                super::held_scopes::judge_album(
+                                    tx, run_id, album_id, olds, now,
+                                )
+                            })? {
+                                Ok(()) => {}
+                                Err(error) if super::is_interrupted(&error) => {
+                                    return Err(error.into());
+                                }
+                                Err(error) => {
+                                    judged = false;
+                                    tracing::warn!(
+                                        %error,
+                                        run_id,
+                                        album_id,
+                                        "new albums in held folders were not judged; the folders stay held"
+                                    );
+                                }
+                            }
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
+                if judged {
+                    let entries = self.read_long(stop, name, |conn| {
+                        Ok(super::held_scopes::let_go_rows(conn, run_id, now)?)
+                    })?;
+                    if !entries.is_empty() {
+                        self.write_chunked_by(stop, name, &entries, albums, |chunk, tx| {
+                            match savepoint(tx, "mark_replacements", || {
+                                super::held_scopes::remember_entries(tx, chunk)
+                            })? {
+                                Ok(()) => {}
+                                Err(error) if super::is_interrupted(&error) => {
+                                    return Err(error.into());
+                                }
+                                Err(error) => {
+                                    judged = false;
+                                    tracing::warn!(
+                                        %error,
+                                        run_id,
+                                        "new albums in held folders were not remembered; the folders stay held"
+                                    );
+                                }
+                            }
+                            Ok(chunk.len())
+                        })?;
+                    }
+                }
+                let lifted = if judged {
+                    self.read_long(stop, name, |conn| {
+                        Ok(super::held_scopes::settled_hold_keys(conn, run_id, now)?)
+                    })?
+                } else {
+                    Vec::new()
+                };
+                self.write(stop, Lane::Background, name, |tx| {
+                    let mut lifted_count = 0usize;
+                    for (root_id, relative_path) in &lifted {
+                        lifted_count += tx.execute(
+                            sql::DELETE_HELD_SCOPE.text(),
+                            params![root_id, relative_path],
+                        )?;
+                    }
+                    let settled = tx.execute(
+                        sql::SETTLE.text(),
+                        params![run_id, crate::clock::ms(now)],
+                    )?;
+                    if lifted_count > 0 || settled > 0 {
+                        bump_scan_stream(tx)?;
+                    }
+                    if lifted_count > 0 {
+                        crate::management::automatic::wake(
+                            tx,
+                            Some(crate::management::automatic::SCAN_HELD_BACK),
+                            now,
+                        )?;
+                        tracing::info!(
+                            run_id,
+                            folders = lifted_count,
+                            "scan found held-back folders as expected; their new files may be managed again"
+                        );
+                    }
+                    advance(tx, run_id, at + 1)
+                })
             }
         }
     }
@@ -641,6 +1000,10 @@ impl SqliteScanStore {
 /// every move of the run, so a turn holds far fewer albums than rows. A
 /// pass tried again after it ran out of time takes one album a turn.
 const END_PASS_ALBUMS: usize = 50;
+
+/// The most same-name artist groups one run end joins; the rest wait for
+/// the next.
+const JOINS_PER_RUN: usize = 200;
 
 /// How long an end pass that keeps failing on time or a busy database
 /// waits before each later try: about half an hour in all. A checkpoint, a

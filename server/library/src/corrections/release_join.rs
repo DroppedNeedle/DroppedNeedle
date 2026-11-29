@@ -79,6 +79,7 @@ pub(crate) fn join_replaced(
     let mut at: (Option<String>, Option<String>) = (None, None);
     match savepoint(tx, "join_replaced", || pass(tx, scope, now, &mut at))? {
         Ok(()) => Ok(()),
+        Err(error) if crate::scan::sqlite_store::is_interrupted(&error) => Err(error),
         Err(error) => {
             tracing::warn!(
                 %error,
@@ -161,6 +162,72 @@ fn pass(
     Ok(())
 }
 
+/// The old albums the library-wide join weighs: every old album
+/// [`RELEASE_JOIN_CANDIDATES`] names, once each.
+pub(crate) fn join_replaced_olds(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut olds: BTreeSet<String> = BTreeSet::new();
+    for (old, _) in candidates(conn, None, None)? {
+        olds.insert(old);
+    }
+    Ok(olds.into_iter().collect())
+}
+
+/// Weigh one old album [`join_replaced_olds`] names against the albums on
+/// its release, in a savepoint of the caller's transaction: join it to the
+/// one album whose files replaced it, keep it apart from several, and log
+/// a store failure without failing the run's other work. A run stopped by
+/// its progress handler is answered as an error so the pass stops.
+pub(crate) fn join_replaced_album(
+    tx: &Transaction<'_>,
+    old: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
+    let news: Vec<String> = candidates(tx, Some(old), None)?
+        .into_iter()
+        .map(|(_, new)| new)
+        .collect();
+    match savepoint(tx, "join_replaced_album", || {
+        decide_one(tx, old, &news, now)
+    })? {
+        Ok(()) => Ok(()),
+        Err(error) if crate::scan::sqlite_store::is_interrupted(&error) => Err(error),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                album_id = old,
+                "album not joined to the album that replaced it; the next run end tries again"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Join `old` into the one album on its release whose rows replaced its
+/// own, or record each pair apart when several did. Nothing is done while
+/// any pair waits.
+fn decide_one(tx: &Transaction<'_>, old: &str, news: &[String], now: f64) -> rusqlite::Result<()> {
+    let Some(targets) = replaced_by(tx, old, news, now)? else {
+        return Ok(());
+    };
+    let mut targets = targets.iter();
+    match (targets.next(), targets.next()) {
+        (Some(new), None) => join(tx, old, new, now),
+        (Some(first), Some(second)) => {
+            for new in [first, second].into_iter().chain(targets) {
+                if tried(tx, old, new)? {
+                    RetagPair { old, new, now }.leave_apart(
+                        tx,
+                        RetagPairReason::TracksElsewhere,
+                        None,
+                    )?;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What became of one pair of rows.
 pub(crate) enum Verdict {
     /// O is replaced by N.
@@ -230,8 +297,8 @@ fn replaced_by(
 /// Whether `pair.old` is replaced by `pair.new` (rule 3.1 to 3.5). Reads
 /// only the two rows' times and paths and the run history, never their
 /// identities. Times are seconds.
-pub(crate) fn judge(tx: &Transaction<'_>, pair: &Pair, now: f64) -> rusqlite::Result<Verdict> {
-    let (missing_at, old_root, old_path): (Option<f64>, String, String) = tx
+pub(crate) fn judge(conn: &Connection, pair: &Pair, now: f64) -> rusqlite::Result<Verdict> {
+    let (missing_at, old_root, old_path): (Option<f64>, String, String) = conn
         .prepare_cached(crate::corrections::sql::GONE_TRACK_FACTS.text())?
         .query_row(params![pair.old], |row| {
             let row = crate::corrections::sql::GoneFacts::read(row)?;
@@ -241,7 +308,7 @@ pub(crate) fn judge(tx: &Transaction<'_>, pair: &Pair, now: f64) -> rusqlite::Re
                 row.relative_path,
             ))
         })?;
-    let (imported_at, new_root, new_path): (Option<f64>, String, String) = tx
+    let (imported_at, new_root, new_path): (Option<f64>, String, String) = conn
         .prepare_cached(crate::corrections::sql::NEW_TRACK_FACTS.text())?
         .query_row(params![pair.new], |row| {
             let row = crate::corrections::sql::NewFacts::read(row)?;
@@ -254,7 +321,7 @@ pub(crate) fn judge(tx: &Transaction<'_>, pair: &Pair, now: f64) -> rusqlite::Re
     let Some(gone) = missing_at else {
         return Ok(Verdict::Stayed);
     };
-    let (by_scan, removed): (bool, bool) = tx
+    let (by_scan, removed): (bool, bool) = conn
         .prepare_cached(crate::corrections::sql::SCAN_OVERLAP_AND_CHANGE.text())?
         .query_row(
             params![
@@ -271,7 +338,7 @@ pub(crate) fn judge(tx: &Transaction<'_>, pair: &Pair, now: f64) -> rusqlite::Re
     let Some(arrived) = imported_at else {
         return Ok(Verdict::Veto);
     };
-    let reaches: bool = tx
+    let reaches: bool = conn
         .prepare_cached(crate::corrections::sql::RUN_ENDED_BY.text())?
         .query_row(params![crate::clock::ms(arrived)], |row| row.get(0))?;
     // A row that gave its path up to a file placed there is read at the
@@ -279,15 +346,15 @@ pub(crate) fn judge(tx: &Transaction<'_>, pair: &Pair, now: f64) -> rusqlite::Re
     let hidden = format!("{HIDDEN_PREFIX}gone/{}/", pair.old);
     let old_path = old_path.strip_prefix(&hidden).unwrap_or(&old_path);
     if !reaches
-        || walked(tx, &old_root, old_path, arrived, gone)?
-        || walked(tx, &new_root, &new_path, gone, arrived)?
+        || walked(conn, &old_root, old_path, arrived, gone)?
+        || walked(conn, &new_root, &new_path, gone, arrived)?
     {
         return Ok(Verdict::Veto);
     }
     // N there before the scan that marked O missing began: a share that
     // dropped out under an older copy looks the same. It waits a scan, so
     // a share back in time keeps the two apart.
-    let waits: bool = tx
+    let waits: bool = conn
         .prepare_cached(crate::corrections::sql::WAITS_FOR_A_SCAN.text())?
         .query_row(
             params![crate::clock::ms(arrived), crate::clock::ms(gone), pair.old],

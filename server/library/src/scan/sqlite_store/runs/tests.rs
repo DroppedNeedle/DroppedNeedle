@@ -67,3 +67,106 @@ fn compat_orphans_go_and_the_queue_keeps_its_place() {
         .write_once(Lane::Foreground, "test", |tx| check(tx))
         .unwrap();
 }
+
+/// A chunked write keeps every chunk that committed when a later chunk runs
+/// past the lane's budget: the failed chunk is tried again one item at a
+/// time from where it stopped, and an item that still runs out of time on
+/// its own fails the whole write after its prefix landed.
+#[test]
+fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use droppedneedle_kernel::db::{Budget, LaneLimits};
+    use droppedneedle_kernel::test_support::ScratchDir;
+
+    let make_store = |tag: &str| {
+        let dir = ScratchDir::new(tag).expect("scratch");
+        let path = dir.path().join("app.db");
+        droppedneedle_kernel::test_support::template::copy_to(&path).expect("template");
+        let limits = LaneLimits {
+            background: Budget {
+                warn: Duration::from_millis(100),
+                abort: Duration::from_millis(250),
+            },
+            ..LaneLimits::default()
+        };
+        let db = Db::open_for_tests_with(&path, limits).expect("database opens");
+        let store = SqliteScanStore::new(db, Arc::new(droppedneedle_kernel::clock::SystemClock));
+        (dir, store)
+    };
+    let run_sql = |store: &SqliteScanStore, sql: &str| {
+        store
+            .write_once(Lane::Foreground, "test_sql", |tx| {
+                tx.execute_batch(sql)?;
+                Ok(())
+            })
+            .expect("fixture")
+    };
+    let items: Vec<String> = (0..8).map(|n| format!("i{n}")).collect();
+    let (_dir, store) = make_store("chunk-shrink");
+    // A count over three 280-row tables costs about 150 ms here, so two of
+    // them outlast the 250 ms budget and one fits inside it.
+    run_sql(
+        &store,
+        "CREATE TABLE hits (item TEXT NOT NULL); \
+         CREATE TABLE spin (v INTEGER); \
+         INSERT INTO spin WITH RECURSIVE n(i) AS \
+         (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 280) SELECT i FROM n; \
+         CREATE TRIGGER slow_two BEFORE INSERT ON hits WHEN NEW.item IN ('i2', 'i3') \
+         BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;",
+    );
+    let conn = droppedneedle_kernel::db::open_connection(&_dir.path().join("app.db"))
+        .expect("side connection opens");
+    let done = store
+        .write_chunked_by(&RunStop::never(), "chunk_shrink", &items, 2, |chunk, tx| {
+            for item in chunk {
+                tx.execute("INSERT INTO hits (item) VALUES (?1)", params![item])?;
+            }
+            Ok(chunk.len())
+        })
+        .expect("the write lands after shrinking");
+    assert_eq!(done, items.len());
+    let mut hits: Vec<String> = column(&conn, "SELECT item FROM hits");
+    hits.sort();
+    assert_eq!(hits, items, "every item lands");
+    assert_eq!(
+        column::<i64>(&conn, "SELECT COUNT(*) FROM hits WHERE item = 'i0'"),
+        [1],
+        "the first chunk is not run twice"
+    );
+
+    // One item that cannot fit the budget even alone fails the write, and
+    // the items before it stay committed.
+    let (_dir2, store) = make_store("chunk-shrink-stuck");
+    run_sql(
+        &store,
+        "CREATE TABLE hits (item TEXT NOT NULL); \
+         CREATE TABLE spin (v INTEGER); \
+         INSERT INTO spin WITH RECURSIVE n(i) AS \
+         (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) SELECT i FROM n; \
+         CREATE TRIGGER slow_five BEFORE INSERT ON hits WHEN NEW.item = 'i5' \
+         BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;",
+    );
+    let conn = droppedneedle_kernel::db::open_connection(&_dir2.path().join("app.db"))
+        .expect("side connection opens");
+    let stuck = store.write_chunked_by(
+        &RunStop::never(),
+        "chunk_shrink_stuck",
+        &items,
+        2,
+        |chunk, tx| {
+            for item in chunk {
+                tx.execute("INSERT INTO hits (item) VALUES (?1)", params![item])?;
+            }
+            Ok(chunk.len())
+        },
+    );
+    assert!(
+        matches!(stuck, Err(ScanStoreError::TxTimeout { .. })),
+        "a single item out of time fails the write: {stuck:?}"
+    );
+    let mut landed: Vec<String> = column(&conn, "SELECT item FROM hits");
+    landed.sort();
+    assert_eq!(landed, items[..5], "the committed prefix stays");
+}
