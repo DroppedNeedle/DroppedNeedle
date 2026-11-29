@@ -447,9 +447,13 @@ Run from the repo root. `make help` lists every target.
   Deemix through their client in acquire, sharing `acquire/src/http.rs` for URL
   joining, retries, capped reads, status mapping and JSON decode. The caller always states its priority
   (a person waiting is user priority, background work is background);
-  there is no default. slskd and Prowlarr calls follow a redirect only on
-  the same host and never to http (the factory's `same_host_redirects`),
-  so their keys go nowhere else; an NZB link follows the grab hop rules.
+  there is no default. slskd, Prowlarr and Newznab API calls follow a
+  redirect only on the same host and port and never from https to http
+  (the factory's `same_host_redirects` and `same_host_redirect`), so their
+  keys go nowhere else; an NZB link and its redirects follow the grab hop
+  rules (`check_web_url`, `web_hop`, no credentials, no https-to-http
+  downgrade, no public-to-private hop, and never handed to `addurl` when
+  refused).
   Deemix has no sign-in of its own and some of its routes crash it: its
   client (`acquire/src/deemix/client.rs`) calls only the routes listed
   there, follows no redirect, and never stores a Deezer sign-in, only

@@ -192,7 +192,7 @@ const HTTP: Rule = Rule {
         },
         Shape {
             name: "factory",
-            pattern: r"\bHttpClientFactory\b|\.\s*(?:no_redirect|remote_audio|direct_no_redirect|lan_probe)\(\)|\b\w*(?:http|factory)\w*\s*\.\s*shared\(\)",
+            pattern: r"\bHttpClientFactory\b|\.\s*(?:no_redirect|remote_audio|direct_no_redirect|lan_probe|public_no_redirect)\(\)|\b\w*(?:http|factory)\w*\s*\.\s*shared\(\)",
         },
         Shape {
             name: "send",

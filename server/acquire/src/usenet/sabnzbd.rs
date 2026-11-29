@@ -24,7 +24,10 @@ use crate::client_error::{ClientError, Service, retry_after};
 use crate::http::{check_and_read, join_url, retrying};
 use crate::landing::DownloadsFolder;
 use crate::landing::confine::{Place, place};
-use droppedneedle_kernel::http_client::{BodyError, read_capped, transport_error};
+use droppedneedle_kernel::http_client::{
+    BodyError, check_web_url, is_public_ip, is_public_lookup_error, read_capped, transport_error,
+    url_is_always_blocked_literal, url_is_non_public_literal, web_hop,
+};
 use droppedneedle_providers::executor::decode_failure;
 use droppedneedle_providers::newznab::NewznabClient;
 use droppedneedle_providers::{PayloadKind, ProviderError, RequestPriority};
@@ -83,7 +86,8 @@ pub enum SabnzbdError {
     /// Two jobs matched one handle; refusing to guess.
     #[error("SABnzbd returned an ambiguous job identity")]
     AmbiguousIdentity,
-    /// The add succeeded on the wire but carried no `nzo_id`.
+    /// The add succeeded on the wire but carried no `nzo_id`, or a grab
+    /// whose address the hop rules refused was never handed over.
     #[error("SABnzbd rejected the NZB (no nzo_id returned)")]
     RejectedNzb,
     /// The addurl fallback got the same empty envelope.
@@ -123,8 +127,8 @@ pub enum NzbGrab<'a> {
 }
 
 /// NZB fetch failure, classified so the enqueue path can decide: only a
-/// no-response transport failure falls back to addurl; a definitive indexer
-/// HTTP error or a content rejection never does.
+/// no-response transport failure falls back to addurl; a refused address or
+/// hop, a definitive indexer HTTP error or a content rejection never does.
 #[derive(Debug, Clone, Error)]
 pub enum NzbFetchError {
     /// No response at all (DNS/refused/timeout): addurl may help. The
@@ -162,6 +166,11 @@ pub enum NzbFetchError {
     /// is not handed the URL either.
     #[error("the NZB is larger than {} MB", MAX_NZB_BYTES / (1024 * 1024))]
     TooLarge,
+    /// The address is not one a grab may take: not http or https, carrying
+    /// credentials, a private hop from a public peer, or a redirect the
+    /// grab rule refuses. The URL is never handed to the download client.
+    #[error("the NZB address is not allowed: {0}")]
+    Refused(&'static str),
 }
 
 /// Query keys whose value is scrubbed, with whether the key must start a
@@ -444,6 +453,9 @@ pub struct SabnzbdClient {
     /// The factory's client that follows no redirect, for an NZB fetched
     /// straight from its link: [`Self::fetch_nzb`] checks each hop.
     nzb_http: Client,
+    /// The factory's client that follows no redirect and resolves a name
+    /// only to a public address, once the grab has come from the internet.
+    public_http: Client,
     base_url: String,
     api_key: String,
     max_attempts: u32,
@@ -463,12 +475,14 @@ impl std::fmt::Debug for SabnzbdClient {
 
 impl SabnzbdClient {
     /// Build over the injected clients: `http`, which follows a redirect
-    /// only on the same host, for the API and `nzb_http`, which follows no
-    /// redirect, for NZB links. `base_url` is the SABnzbd
-    /// origin (`/api` is appended per call).
+    /// only on the same host, for the API, `nzb_http`, which follows no
+    /// redirect, for NZB links, and `public_http`, which also resolves only
+    /// public addresses once a grab has come from the internet. `base_url`
+    /// is the SABnzbd origin (`/api` is appended per call).
     pub fn new(
         http: Client,
         nzb_http: Client,
+        public_http: Client,
         base_url: &str,
         api_key: &str,
         max_attempts: u32,
@@ -477,6 +491,7 @@ impl SabnzbdClient {
         SabnzbdClient {
             http,
             nzb_http,
+            public_http,
             base_url: base_url.trim_end_matches('/').to_owned(),
             api_key: api_key.to_owned(),
             max_attempts: max_attempts.max(1),
@@ -675,6 +690,7 @@ impl SabnzbdClient {
     pub async fn fetch_nzb(&self, url: &str, timeout: Duration) -> Result<Vec<u8>, NzbFetchError> {
         fetch_nzb(
             &self.nzb_http,
+            &self.public_http,
             url,
             timeout,
             self.max_attempts,
@@ -731,6 +747,7 @@ impl SabnzbdClient {
             || http.get(url).query(query).timeout(timeout).send(),
             self.max_attempts,
             self.retry_backoff,
+            |_| true,
         )
         .await
     }
@@ -773,28 +790,58 @@ impl SabnzbdClient {
 }
 
 /// GET a release's NZB straight from its link (the enclosure, its key
-/// already embedded) through `http`, which follows no redirect, and check
-/// the bytes are a real NZB, not an indexer's error page. Redirects are
-/// followed here under the hop rules an indexer's grab follows; one they
-/// refuse ends the fetch, logged, as a definitive answer.
+/// already embedded), following no redirect itself and checking every hop
+/// by the web hop rules (`check_web_url`, `web_hop`): http or https, no
+/// credentials, never https down to http, and never a private address once
+/// an answer has come from the public internet. A refused link or hop ends
+/// the fetch as a policy refusal, which is never handed to SABnzbd. The
+/// bytes must be a real NZB, not an indexer's error page.
 pub(super) async fn fetch_nzb(
     http: &Client,
+    public_http: &Client,
     url: &str,
     timeout: Duration,
     max_attempts: u32,
     backoff: Duration,
 ) -> Result<Vec<u8>, NzbFetchError> {
     let mut link = reqwest::Url::parse(url)
-        .map_err(|_| NzbFetchError::Transport("the NZB link is not an address".to_owned()))?;
+        .ok()
+        .and_then(|url| check_web_url(&url))
+        .ok_or(NzbFetchError::Refused(
+            "the NZB link is not a plain web address",
+        ))?;
     let mut hops = 0;
+    let mut public_only = false;
     let response = loop {
+        if url_is_always_blocked_literal(&link) {
+            return Err(NzbFetchError::Refused("the NZB link is never allowed"));
+        }
+        if public_only && url_is_non_public_literal(&link) {
+            return Err(NzbFetchError::Refused(
+                "a public NZB link led to a private address",
+            ));
+        }
+        let client = if public_only { public_http } else { http };
         let response = retrying(
-            || http.get(link.as_str()).timeout(timeout).send(),
+            || client.get(link.as_str()).timeout(timeout).send(),
             max_attempts,
             backoff,
+            |err| !is_public_lookup_error(err),
         )
         .await
-        .map_err(|err| NzbFetchError::Transport(transport_error(err)))?;
+        .map_err(|err| {
+            if public_only && is_public_lookup_error(&err) {
+                NzbFetchError::Refused("the name has no public address")
+            } else {
+                NzbFetchError::Transport(transport_error(err))
+            }
+        })?;
+        if response
+            .remote_addr()
+            .is_some_and(|address| is_public_ip(address.ip()))
+        {
+            public_only = true;
+        }
         let status = response.status();
         if !status.is_redirection() {
             break response;
@@ -805,7 +852,7 @@ pub(super) async fn fetch_nzb(
             .and_then(|location| location.to_str().ok())
             .and_then(|location| link.join(location).ok())
             .filter(|_| hops < MAX_GRAB_HOPS)
-            .and_then(grab_hop);
+            .and_then(|next| web_hop(&link, &next));
         let Some(next) = next else {
             // The link carries a key, so neither address is logged.
             tracing::warn!(
@@ -813,10 +860,7 @@ pub(super) async fn fetch_nzb(
                 hops,
                 "an NZB link redirected where a grab does not go; not followed"
             );
-            return Err(NzbFetchError::Definitive {
-                status: status.as_u16(),
-                snippet: String::new(),
-            });
+            return Err(NzbFetchError::Refused("a redirect a grab does not follow"));
         };
         link = next;
         hops += 1;
@@ -1078,20 +1122,6 @@ pub struct Health {
 /// Redirects a direct NZB fetch follows at most, as an indexer's grab does.
 const MAX_GRAB_HOPS: usize = 5;
 
-/// Where a redirect from an NZB link may go, by the rule an indexer's grab
-/// follows (`providers::newznab`): an http or https address carrying no
-/// credentials, its fragment dropped. `None` refuses the hop.
-fn grab_hop(mut to: reqwest::Url) -> Option<reqwest::Url> {
-    if !to.username().is_empty()
-        || to.password().is_some()
-        || !matches!(to.scheme(), "http" | "https")
-    {
-        return None;
-    }
-    to.set_fragment(None);
-    Some(to)
-}
-
 /// The bytes, when they are a real NZB and not an indexer's error page.
 fn checked_nzb(
     bytes: Vec<u8>,
@@ -1132,16 +1162,17 @@ fn grab_failed(error: &ProviderError) -> NzbFetchError {
             kind: PayloadKind::TooLarge,
             ..
         } => return NzbFetchError::TooLarge,
-        ProviderError::Transport { .. } | ProviderError::Invalid { .. } => {
+        ProviderError::Transport { .. } => {
             return NzbFetchError::Transport(error.to_string());
+        }
+        ProviderError::Invalid { .. } | ProviderError::Redirect { .. } => {
+            return NzbFetchError::Refused("the indexer refused the NZB address");
         }
         ProviderError::Unauthorized { .. } | ProviderError::Rejected { .. } => 401,
         ProviderError::Forbidden { .. } => 403,
         ProviderError::NotFound { .. } => 404,
         ProviderError::Unavailable { .. } => 503,
-        ProviderError::BadRequest { status, .. }
-        | ProviderError::Redirect { status, .. }
-        | ProviderError::Server { status, .. } => *status,
+        ProviderError::BadRequest { status, .. } | ProviderError::Server { status, .. } => *status,
         _ => 502,
     };
     NzbFetchError::Definitive {
@@ -1153,7 +1184,8 @@ fn grab_failed(error: &ProviderError) -> NzbFetchError {
 /// The download side of Usenet: enqueue, poll, abort, locate.
 ///
 /// Enqueue fetches the NZB, validates it, and `addfile`s it; only a
-/// no-response transport failure falls back to `addurl`. A release from a
+/// no-response transport failure falls back to `addurl`, never a policy
+/// refusal of the address or a hop. A release from a
 /// native Newznab indexer is fetched through that indexer's client; one
 /// from Prowlarr (a service the user runs) or a plugin is fetched directly.
 /// Status walks
@@ -1393,6 +1425,7 @@ impl SabnzbdQueue {
                     nzo_id: nzo_id.clone(),
                 });
             }
+            Err(NzbFetchError::Refused(_)) => return Err(SabnzbdError::RejectedNzb),
             Err(NzbFetchError::Definitive { status, .. }) => {
                 return Err(SabnzbdError::NzbRefused { status });
             }

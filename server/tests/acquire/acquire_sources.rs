@@ -207,6 +207,7 @@ async fn sabnzbd_conforms() {
         SabnzbdClient::new(
             reqwest::Client::new(),
             grab_http(),
+            public_grab_http(),
             &sab,
             "SABKEY",
             3,
@@ -374,6 +375,7 @@ async fn a_usenet_job_stays_with_the_client_that_took_it() {
     let clients = LiveClients::new(
         http.no_redirect().clone(),
         http.same_host_redirects().clone(),
+        http.public_no_redirect().clone(),
         newznab_indexers(),
         ClientLives::new(&rig.settings),
         dir.join("slskd"),
@@ -583,6 +585,7 @@ async fn a_usenet_pick_grabs_through_its_indexer() {
         SabnzbdClient::new(
             reqwest::Client::new(),
             grab_http(),
+            public_grab_http(),
             &sab,
             "SABKEY",
             3,
@@ -675,6 +678,7 @@ async fn a_copy_turned_down_as_not_better_is_not_picked_again() {
         SabnzbdClient::new(
             reqwest::Client::new(),
             grab_http(),
+            public_grab_http(),
             &sab,
             "SABKEY",
             3,
@@ -847,6 +851,14 @@ fn grab_http() -> reqwest::Client {
         .clone()
 }
 
+/// The client a public-only NZB hop goes through: no redirect, public only.
+fn public_grab_http() -> reqwest::Client {
+    droppedneedle_kernel::http_client::HttpClientFactory::new()
+        .expect("http client factory")
+        .public_no_redirect()
+        .clone()
+}
+
 /// A refused key is no releases, never a failure.
 async fn refused(who: &str, indexer: &dyn Indexer) {
     let target = album("Radiohead", "In Rainbows");
@@ -998,6 +1010,7 @@ async fn a_redirect_takes_no_key_elsewhere() {
     let clients = LiveClients::new(
         http.no_redirect().clone(),
         http.same_host_redirects().clone(),
+        http.public_no_redirect().clone(),
         Providers::closed().newznab,
         ClientLives::new(&settings),
         dir.join("slskd"),

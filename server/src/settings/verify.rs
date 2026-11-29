@@ -248,6 +248,10 @@ pub struct LiveProbes {
     /// The factory's client that follows no redirect, which the SABnzbd
     /// and NZBGet clients fetch NZB links through.
     pub no_redirect: reqwest::Client,
+    /// The factory's client that follows no redirect and reaches only
+    /// public addresses, for those NZB links once a hop came from the
+    /// internet.
+    pub public_no_redirect: reqwest::Client,
     /// The MusicBrainz client, over the official, BrainzMash and mirror
     /// rows.
     pub musicbrainz: MusicBrainzClient,
@@ -269,18 +273,20 @@ pub struct LiveProbes {
 
 impl LiveProbes {
     /// Build over the client that follows a redirect only on the same
-    /// host, the one that follows none and the providers' clients,
-    /// presenting this install's stored Plex client id from `install`, as
-    /// every other Plex call does.
+    /// host, the one that follows none, the one that reaches only public
+    /// addresses and the providers' clients, presenting this install's
+    /// stored Plex client id from `install`, as every other Plex call does.
     pub fn new(
         same_host: reqwest::Client,
         no_redirect: reqwest::Client,
+        public_no_redirect: reqwest::Client,
         providers: &Providers,
         install: InstallIds,
     ) -> Self {
         Self {
             same_host,
             no_redirect,
+            public_no_redirect,
             musicbrainz: providers.musicbrainz.clone(),
             lastfm: providers.lastfm.clone(),
             youtube: providers.youtube.clone(),
@@ -711,6 +717,7 @@ impl VerifyProbes for LiveProbes {
             let client = SabnzbdClient::new(
                 self.same_host.clone(),
                 self.no_redirect.clone(),
+                self.public_no_redirect.clone(),
                 url,
                 key,
                 1,
@@ -756,6 +763,7 @@ impl VerifyProbes for LiveProbes {
             let client = NzbgetClient::new(
                 self.same_host.clone(),
                 self.no_redirect.clone(),
+                self.public_no_redirect.clone(),
                 url,
                 username,
                 password,

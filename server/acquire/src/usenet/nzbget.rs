@@ -68,7 +68,8 @@ pub enum NzbgetError {
     /// Two jobs matched one handle; refusing to guess.
     #[error("NZBGet returned an ambiguous job identity")]
     AmbiguousIdentity,
-    /// The add answered no job id.
+    /// The add answered no job id, or a grab whose address the hop rules
+    /// refused was never handed over.
     #[error("NZBGet rejected the NZB (no job id returned)")]
     RejectedNzb,
     /// The add by link answered no job id.
@@ -95,6 +96,9 @@ pub struct NzbgetClient {
     /// The factory's client that follows no redirect, for an NZB fetched
     /// straight from its link.
     nzb_http: Client,
+    /// The factory's client that follows no redirect and resolves a name
+    /// only to a public address, once the grab has come from the internet.
+    public_http: Client,
     base_url: String,
     username: String,
     password: String,
@@ -116,12 +120,14 @@ impl std::fmt::Debug for NzbgetClient {
 
 impl NzbgetClient {
     /// Build over the injected clients: `http`, which follows a redirect
-    /// only on the same host, for the API and `nzb_http`, which follows no
-    /// redirect, for NZB links. `base_url` is NZBGet's
-    /// origin (`/jsonrpc` is appended per call).
+    /// only on the same host, for the API, `nzb_http`, which follows no
+    /// redirect, for NZB links, and `public_http`, which also resolves only
+    /// public addresses once a grab has come from the internet. `base_url`
+    /// is NZBGet's origin (`/jsonrpc` is appended per call).
     pub fn new(
         http: Client,
         nzb_http: Client,
+        public_http: Client,
         base_url: &str,
         username: &str,
         password: &str,
@@ -131,6 +137,7 @@ impl NzbgetClient {
         NzbgetClient {
             http,
             nzb_http,
+            public_http,
             base_url: base_url.trim_end_matches('/').to_owned(),
             username: username.to_owned(),
             password: password.to_owned(),
@@ -227,6 +234,7 @@ impl NzbgetClient {
     pub async fn fetch_nzb(&self, url: &str, timeout: Duration) -> Result<Vec<u8>, NzbFetchError> {
         fetch_nzb(
             &self.nzb_http,
+            &self.public_http,
             url,
             timeout,
             self.max_attempts,
@@ -270,7 +278,7 @@ impl NzbgetClient {
             builder.send()
         };
         let attempts = if retry { self.max_attempts } else { 1 };
-        let response = retrying(request, attempts, self.retry_backoff)
+        let response = retrying(request, attempts, self.retry_backoff, |_| true)
             .await
             .map_err(|err| ClientError::transport(Service::Nzbget, transport_error(err)))?;
         let bytes = check_and_read(
@@ -514,6 +522,7 @@ impl NzbgetQueue {
             Err(NzbFetchError::Transport(_)) => {
                 (AppendContent::Link(url), NzbgetError::RejectedNzbUrl)
             }
+            Err(NzbFetchError::Refused(_)) => return Err(NzbgetError::RejectedNzb),
             Err(NzbFetchError::Definitive { status, .. }) => {
                 return Err(NzbgetError::NzbRefused { status: *status });
             }

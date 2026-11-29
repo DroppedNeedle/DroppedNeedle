@@ -33,10 +33,16 @@ mod models;
 mod xml;
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::http_client::{
+    SAME_HOST_HOPS, check_web_url, is_public_ip, same_host_redirect, url_is_non_public_literal,
+    web_hop,
+};
 use thiserror::Error;
 
 use crate::client::{parse_base, unusable_base};
@@ -127,44 +133,28 @@ fn classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
     }
 }
 
-/// Redirects stay on the indexer's host (an `http` address moving to
-/// `https` included), never carrying credentials.
+/// Redirects stay on the indexer's host and port (an `http` address moving
+/// to `https` included), never carrying credentials, by the rule
+/// `HttpClientFactory::same_host_redirects` follows too.
 static HOPS: RedirectRule = RedirectRule {
-    max_hops: 3,
-    next: same_host,
+    max_hops: SAME_HOST_HOPS,
+    next: same_host_redirect,
     foreign: never_foreign,
 };
 
 /// An indexer may serve its NZBs from another host, so a grab's redirects
-/// may leave the indexer's. Still web addresses, never carrying credentials.
+/// may leave the indexer's. Still web addresses, never carrying credentials
+/// and never from https down to http; a failure on another host says
+/// nothing about the indexer.
 static GRAB_HOPS: RedirectRule = RedirectRule {
     max_hops: 5,
     next: web_hop,
-    foreign: never_foreign,
+    foreign: off_host,
 };
 
-fn web_hop(_from: &Url, to: &Url) -> Option<Url> {
-    if !to.username().is_empty() || to.password().is_some() {
-        return None;
-    }
-    if !matches!(to.scheme(), "http" | "https") {
-        return None;
-    }
-    let mut next = to.clone();
-    next.set_fragment(None);
-    Some(next)
-}
-
-fn same_host(from: &Url, to: &Url) -> Option<Url> {
-    if !to.username().is_empty() || to.password().is_some() {
-        return None;
-    }
-    if !matches!(to.scheme(), "http" | "https") || to.host_str() != from.host_str() {
-        return None;
-    }
-    let mut next = to.clone();
-    next.set_fragment(None);
-    Some(next)
+/// Whether a grab hop left the indexer the request was sent to.
+fn off_host(origin: &Url, target: &Url) -> bool {
+    target.host_str() != origin.host_str()
 }
 
 /// A Newznab failure: the executor's typed error, or an `<error>` answer
@@ -269,6 +259,10 @@ struct Indexer {
     executor: Executor,
     grabs: Executor,
     allowance: Mutex<Allowance>,
+    /// Whether this indexer's own address is a public IP literal. A
+    /// hostname starts unknown (`false`) and turns true once an answer's
+    /// peer was public.
+    base_public: AtomicBool,
 }
 
 impl Indexer {
@@ -387,8 +381,21 @@ impl NewznabIndexers {
                 Arc::clone(&self.clock),
             ),
             allowance: Mutex::new(Allowance::default()),
+            base_public: AtomicBool::new(base_is_public(url)),
         }
     }
+}
+
+/// Whether an indexer address is a public IP literal, known before its
+/// first answer. A hostname waits for the peer address of an answer.
+fn base_is_public(url: &str) -> bool {
+    Url::parse(url)
+        .ok()
+        .and_then(|url| {
+            url.host_str()
+                .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
+        })
+        .is_some_and(is_public_ip)
 }
 
 /// Saved indexers whose last search or caps call failed, by id, with the
@@ -562,27 +569,39 @@ impl NewznabClient {
     }
 
     /// Fetch the NZB at `url`, a release's enclosure from this indexer's
-    /// answer. Counted on the indexer's bucket and its grab cap. Turned down
-    /// at once while the cap is reached or the indexer is resting, so a
-    /// download worker never sits out a long wait here.
+    /// answer. Counted on the indexer's bucket and its grab cap, checked and
+    /// spent under one lock so two workers cannot both take the last grab.
+    /// Turned down at once while the cap is reached or the indexer is
+    /// resting, so a download worker never sits out a long wait here. Once
+    /// the indexer is known to be public, a hop to a private address is
+    /// refused before it is sent.
     ///
     /// # Errors
     ///
-    /// The executor's typed failure, or a rate limit with the wait.
+    /// [`ProviderError::Invalid`] for a first URL that is not a plain web
+    /// address, the executor's typed failure, or a rate limit with the wait.
     pub async fn fetch_nzb(
         &self,
         url: &str,
         priority: RequestPriority,
     ) -> Result<Vec<u8>, ProviderError> {
-        let now = self.clock.now_unix();
-        let capped = self.indexer.allowance().grab.wait(now);
-        let wait = capped
-            .map(|wait| Duration::from_secs(u64::try_from(wait).unwrap_or(0)))
-            .or_else(|| {
-                let cooling = self.indexer.grabs.limiter().cooling_for();
-                (cooling > USER_COOLDOWN_WAIT).then_some(cooling)
+        let address = Url::parse(url)
+            .ok()
+            .and_then(|url| check_web_url(&url))
+            .ok_or(ProviderError::Invalid {
+                provider: SOURCE,
+                reason: "the NZB address is not usable",
+            })?;
+        let public_only = self.indexer.base_public.load(Ordering::Relaxed);
+        if public_only && url_is_non_public_literal(&address) {
+            return Err(ProviderError::Invalid {
+                provider: SOURCE,
+                reason: "the address is not public",
             });
-        if let Some(wait) = wait {
+        }
+        let now = self.clock.now_unix();
+        let cooling = self.indexer.grabs.limiter().cooling_for();
+        if let Some(wait) = self.reserve_grab(now, cooling) {
             tracing::debug!(
                 indexer = self.name.as_str(),
                 wait_secs = wait.as_secs(),
@@ -593,26 +612,45 @@ impl NewznabClient {
                 retry_after: Some(wait),
             });
         }
-        let address = Url::parse(url).map_err(|_| unusable_base(SOURCE))?;
-        let request = Request::get_url(address).redirects(Redirects::Follow(&GRAB_HOPS));
-        self.indexer.allowance().grab.spend(now);
+        let request = Request::get_url(address)
+            .redirects(Redirects::Follow(&GRAB_HOPS))
+            .public_only(public_only);
         let reply = self.indexer.grabs.send(request, priority).await?;
-        Ok(reply.bytes().to_vec())
+        Ok(reply.into_bytes())
     }
 
-    /// The wait before the indexer may be called, while a cap it reported
-    /// is reached: the API cap always, the grab cap for a search.
-    fn capped(&self, search: bool) -> Option<Duration> {
-        let now = self.clock.now_unix();
-        let allowance = self.indexer.allowance();
+    /// Check the grab cap and the indexer's rest, then spend one grab,
+    /// under one lock. Answers the wait when the grab is not taken.
+    fn reserve_grab(&self, now: i64, cooling: Duration) -> Option<Duration> {
+        let mut allowance = self.indexer.allowance();
+        let wait = allowance
+            .grab
+            .wait(now)
+            .map(|wait| Duration::from_secs(u64::try_from(wait).unwrap_or(0)))
+            .or_else(|| (cooling > USER_COOLDOWN_WAIT).then_some(cooling));
+        if wait.is_none() {
+            allowance.grab.spend(now);
+        }
+        wait
+    }
+
+    /// Check the API cap, and the grab cap for a search, then spend one API
+    /// call, under one lock. Answers the wait when it is not taken.
+    fn reserve_api(&self, now: i64, search: bool) -> Option<Duration> {
+        let mut allowance = self.indexer.allowance();
         let api = allowance.api.wait(now);
         let grab = if search {
             allowance.grab.wait(now)
         } else {
             None
         };
-        api.max(grab)
-            .map(|wait| Duration::from_secs(u64::try_from(wait).unwrap_or(0)))
+        let wait = api
+            .max(grab)
+            .map(|wait| Duration::from_secs(u64::try_from(wait).unwrap_or(0)));
+        if wait.is_none() {
+            allowance.api.spend(now);
+        }
+        wait
     }
 
     /// One API call. A saved indexer that fails it shows on service health
@@ -639,7 +677,8 @@ impl NewznabClient {
         priority: RequestPriority,
     ) -> Result<(xml::Element, Url), NewznabError> {
         let base = self.base.as_ref().ok_or_else(|| unusable_base(SOURCE))?;
-        if let Some(wait) = self.capped(search) {
+        let now = self.clock.now_unix();
+        if let Some(wait) = self.reserve_api(now, search) {
             tracing::debug!(
                 indexer = self.name.as_str(),
                 wait_secs = wait.as_secs(),
@@ -656,8 +695,10 @@ impl NewznabClient {
         let request = Request::get(base, &[], &query)
             .map_err(|_| unusable_base(SOURCE))?
             .redirects(Redirects::Follow(&HOPS));
-        self.indexer.allowance().api.spend(self.clock.now_unix());
         let reply = self.indexer.executor.send(request, priority).await?;
+        if reply.peer_public() == Some(true) {
+            self.indexer.base_public.store(true, Ordering::Relaxed);
+        }
         let root = safe_parse(reply.bytes()).map_err(|message| ProviderError::Payload {
             provider: SOURCE,
             kind: PayloadKind::Decode,

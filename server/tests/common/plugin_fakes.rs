@@ -287,6 +287,7 @@ impl Wire for FakeGitHub {
                 status,
                 headers,
                 body,
+                peer_public: None,
             })
         })
     }

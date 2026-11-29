@@ -23,6 +23,7 @@ use crate::{ProviderEndpoints, Providers, TransportKind};
 #[derive(Debug, Default)]
 pub struct ScriptedWire {
     script: Mutex<HashMap<(Method, String), VecDeque<Scripted>>>,
+    public_peers: Mutex<HashMap<String, bool>>,
     sent: Mutex<Vec<Sent>>,
 }
 
@@ -116,6 +117,32 @@ impl ScriptedWire {
             .clone()
     }
 
+    /// Answer `url`'s scripted answers as if the connection reached a
+    /// publicly routable address, so the executor knows the answer came
+    /// from the internet.
+    pub fn mark_peer_public(&self, url: &str) {
+        let bare = Url::parse(url)
+            .map(|mut url| {
+                url.set_query(None);
+                url.to_string()
+            })
+            .unwrap_or_else(|_| url.to_owned());
+        self.public_peers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(bare, true);
+    }
+
+    fn peer_public(&self, url: &Url) -> Option<bool> {
+        let mut bare = url.clone();
+        bare.set_query(None);
+        self.public_peers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&bare.to_string())
+            .copied()
+    }
+
     fn next(&self, method: Method, url: &Url) -> Option<Scripted> {
         let mut bare = url.clone();
         bare.set_query(None);
@@ -162,6 +189,7 @@ impl Wire for ScriptedWire {
                         status,
                         headers,
                         body,
+                        peer_public: self.peer_public(prepared.url),
                     })
                 }
                 Some(Scripted::Transport(kind)) => Err(WireError::Transport(kind)),

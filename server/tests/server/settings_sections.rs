@@ -1025,6 +1025,7 @@ async fn live_probes_answer_honest_verdicts() {
     let probes = LiveProbes::new(
         http.same_host_redirects().clone(),
         http.no_redirect().clone(),
+        http.public_no_redirect().clone(),
         &droppedneedle_providers::Providers::unpaced_at(
             Arc::new(droppedneedle_providers::ReqwestWire::new(&http)),
             droppedneedle_providers::ProviderEndpoints {
@@ -1041,6 +1042,7 @@ async fn live_probes_answer_honest_verdicts() {
     let unreachable = LiveProbes::new(
         http.same_host_redirects().clone(),
         http.no_redirect().clone(),
+        http.public_no_redirect().clone(),
         &droppedneedle_providers::Providers::closed(),
         install,
     );

@@ -12,7 +12,10 @@
 //! skips any proxy and has no total timeout, for plugin audio streams.
 //! The [`lan_probe`](HttpClientFactory::lan_probe) one reaches only
 //! private and loopback addresses, for the setup guide's look at the
-//! services on the user's own network.
+//! services on the user's own network, and the
+//! [`public_no_redirect`](HttpClientFactory::public_no_redirect) one
+//! reaches only publicly routable addresses, for a hop that must never
+//! fall from the internet onto the user's network.
 //! Provider rates live in the providers crate's rate table, and every
 //! provider in that crate sends through its executor, which paces,
 //! retries and cools down.
@@ -82,6 +85,7 @@ pub struct HttpClientFactory {
     client: Client,
     no_redirect: Client,
     same_host: Client,
+    public_no_redirect: Client,
     remote_audio: Client,
     direct: Client,
     lan_probe: Client,
@@ -113,6 +117,13 @@ impl HttpClientFactory {
                         attempt.stop()
                     }
                 }))
+                .build()?,
+            // A caller that follows hops itself uses this once an answer
+            // came from the internet: a name that resolves only to private
+            // or loopback addresses is refused in the lookup.
+            public_no_redirect: builder()
+                .redirect(Policy::none())
+                .dns_resolver(Arc::new(PublicResolver))
                 .build()?,
             // Remote server audio: no total timeout (a long track streams
             // for minutes; the caller times the answer and each chunk), and
@@ -185,6 +196,15 @@ impl HttpClientFactory {
     pub fn lan_probe(&self) -> &Client {
         &self.lan_probe
     }
+
+    /// Redirects off: a name resolves only to the addresses
+    /// [`is_public_ip`] keeps, so it never lands on the user's network or a
+    /// cloud metadata address. A URL naming an address instead of a host is
+    /// not resolved, so its caller checks the address itself with
+    /// [`url_is_non_public_literal`].
+    pub fn public_no_redirect(&self) -> &Client {
+        &self.public_no_redirect
+    }
 }
 
 /// The whole of one [`HttpClientFactory::lan_probe`] request: lookup,
@@ -216,6 +236,103 @@ pub fn keep_lan_address(address: IpAddr) -> bool {
                 && (v6 == Ipv6Addr::LOCALHOST || (v6.segments()[0] & 0xfe00) == 0xfc00)
         }
     }
+}
+
+/// Whether an address is globally routable: the rule a hop that has left
+/// for the internet keeps. Private, loopback, link-local, carrier-grade NAT
+/// (100.64/10, cloud metadata's 100.100.100.200 included), unique local,
+/// unspecified, multicast, broadcast and documentation addresses are not,
+/// and an address that embeds an IPv4 one (mapped, 6to4) is judged by that
+/// address.
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            let segments = v6.segments();
+            if segments[0] == 0x2002 {
+                // 6to4: the IPv4 address sits in the next 32 bits.
+                let [_, _, a, b, c, d, ..] = v6.octets();
+                return is_public_ip(IpAddr::V4(Ipv4Addr::new(a, b, c, d)));
+            }
+            let global_unicast = (segments[0] & 0xe000) == 0x2000;
+            // 2001::/23 (IETF assignments, Teredo inside) and 2001:db8::/32
+            // (documentation).
+            let special = segments[0] == 0x2001 && (segments[1] < 0x0200 || segments[1] == 0x0db8);
+            global_unicast && !special
+        }
+    }
+}
+
+/// Whether an address is never a legitimate service, LAN ones included:
+/// link-local (cloud metadata's 169.254.169.254 among them), unspecified,
+/// and the two metadata addresses those ranges hold. An IPv4 address
+/// written as IPv6 is judged as itself.
+pub fn is_always_blocked_ip(ip: IpAddr) -> bool {
+    const METADATA_V4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
+    const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4 == METADATA_V4,
+        IpAddr::V6(v6) => {
+            let segments = v6.segments();
+            v6.is_unspecified() || (segments[0] & 0xffc0) == 0xfe80 || v6 == METADATA_V6
+        }
+    }
+}
+
+/// The address a URL names, when it names one instead of a host.
+fn literal_ip(url: &Url) -> Option<IpAddr> {
+    url.host_str()
+        .and_then(|host| host.trim_matches(['[', ']']).parse().ok())
+}
+
+/// Whether a URL names an address, or a loopback name, that a hop may not
+/// take: private, loopback, link-local, CGNAT and unique local included,
+/// and `localhost` or any name under it. A trailing dot, which a URL keeps,
+/// names the same host.
+pub fn url_is_non_public_literal(url: &Url) -> bool {
+    if let Some(ip) = literal_ip(url) {
+        return !is_public_ip(ip);
+    }
+    url.host_str().is_some_and(|host| {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        host == "localhost" || host.ends_with(".localhost")
+    })
+}
+
+/// Whether a URL names an address no service may be reached at, whatever
+/// the caller's own network: see [`is_always_blocked_ip`].
+pub fn url_is_always_blocked_literal(url: &Url) -> bool {
+    literal_ip(url).is_some_and(is_always_blocked_ip)
+}
+
+/// One name lookup for [`HttpClientFactory::public_no_redirect`].
+const PUBLIC_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Why [`HttpClientFactory::public_no_redirect`]'s lookup gave no address.
+#[derive(Debug, Error)]
+#[error("the name has no public address")]
+pub struct PublicLookupError;
+
+/// What a [`HttpClientFactory::public_no_redirect`] failure means when its
+/// lookup refused every address: a policy refusal, not a transport fault.
+pub fn is_public_lookup_error(error: &reqwest::Error) -> bool {
+    let first: &(dyn std::error::Error + 'static) = error;
+    std::iter::successors(Some(first), |inner| inner.source())
+        .any(|inner| inner.is::<PublicLookupError>())
 }
 
 /// Why [`HttpClientFactory::lan_probe`]'s lookup gave no address.
@@ -272,28 +389,88 @@ impl Resolve for LanResolver {
     }
 }
 
-/// Redirects [`HttpClientFactory::same_host_redirects`] follows at most.
-const SAME_HOST_HOPS: usize = 3;
+/// Looks a name up as given, with a trailing dot so no search domain is
+/// added, and keeps only the addresses [`is_public_ip`] keeps.
+struct PublicResolver;
 
-/// Whether a redirect stays where the request was sent, as a Newznab
-/// indexer's API redirects must (`providers::newznab`): the first URL's
-/// host, no credentials, never from https to http, and the same port as
-/// [`same_port`] reads it. At most [`SAME_HOST_HOPS`] are followed.
+impl Resolve for PublicResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().trim_end_matches('.').to_owned();
+        Box::pin(async move {
+            let lookup = tokio::net::lookup_host((format!("{host}."), 0));
+            let found: Vec<SocketAddr> =
+                match tokio::time::timeout(PUBLIC_LOOKUP_TIMEOUT, lookup).await {
+                    Ok(Ok(addresses)) => addresses
+                        .filter(|address| is_public_ip(address.ip()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+            if found.is_empty() {
+                return Err(Box::new(PublicLookupError) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(found.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Redirects [`HttpClientFactory::same_host_redirects`] follows at most.
+pub const SAME_HOST_HOPS: usize = 3;
+
+/// Whether a same-host redirect stays where the request was sent.
+/// [`HttpClientFactory::same_host_redirects`] and `providers::newznab`'s API
+/// redirects share this exact rule ([`same_host_redirect`]): the first
+/// URL's host, no credentials, never from https to http, and the same port
+/// as [`same_port`] reads it. `same_host_redirects` follows at most
+/// [`SAME_HOST_HOPS`].
 fn same_host_hop(attempt: &Attempt<'_>) -> bool {
-    let to = attempt.url();
     let previous = attempt.previous();
     let Some(first) = previous.first() else {
         return false;
     };
-    if previous.len() > SAME_HOST_HOPS
-        || !to.username().is_empty()
-        || to.password().is_some()
-        || to.host_str() != first.host_str()
-    {
+    if previous.len() > SAME_HOST_HOPS {
         return false;
     }
-    let downgrade = to.scheme() == "http" && previous.iter().any(|url| url.scheme() == "https");
-    !downgrade && same_port(first, to)
+    let downgrade =
+        attempt.url().scheme() == "http" && previous.iter().any(|url| url.scheme() == "https");
+    !downgrade && same_host_redirect(first, attempt.url()).is_some()
+}
+
+/// Whether a URL may be fetched at all: http or https, with a host, no
+/// credentials, and no address [`is_always_blocked_ip`] refuses. Its
+/// fragment is dropped.
+pub fn check_web_url(url: &Url) -> Option<Url> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.host_str().is_some_and(|host| !host.is_empty())
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url_is_always_blocked_literal(url)
+    {
+        return None;
+    }
+    let mut next = url.clone();
+    next.set_fragment(None);
+    Some(next)
+}
+
+/// Where one web redirect may go: [`check_web_url`]'s rule and never from
+/// https down to http. Its fragment is dropped.
+pub fn web_hop(from: &Url, to: &Url) -> Option<Url> {
+    if from.scheme() == "https" && to.scheme() != "https" {
+        return None;
+    }
+    check_web_url(to)
+}
+
+/// Where an API redirect may stay: [`check_web_url`]'s rule, the same host
+/// and [`same_port`]'s port rule. Its fragment is dropped.
+pub fn same_host_redirect(from: &Url, to: &Url) -> Option<Url> {
+    if from.host_str().is_none() || to.host_str() != from.host_str() {
+        return None;
+    }
+    if !same_port(from, to) {
+        return None;
+    }
+    check_web_url(to)
 }
 
 /// The same scheme on the same port, or http moving to https on the port
@@ -533,6 +710,223 @@ mod tests {
             let ip: IpAddr = address.parse().unwrap();
             assert_eq!(keep_lan_address(ip), kept, "{address}");
         }
+    }
+
+    /// The public and never-allowed checks, as the SSRF rules read them:
+    /// private, loopback, carrier-grade NAT, unique local, metadata and
+    /// embedded IPv4 forms are never public; only metadata, link-local and
+    /// unspecified addresses are refused even for LAN services.
+    #[test]
+    fn only_globally_routable_addresses_are_public() {
+        let public = [
+            "8.8.8.8",
+            "1.1.1.1",
+            "2606:4700::1111",
+            "2001:4860:4860::8888",
+            "2002:0808:0808::",
+        ];
+        let non_public = [
+            "10.0.0.1",
+            "172.16.5.4",
+            "192.168.1.20",
+            "127.0.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.100.100.200",
+            "0.0.0.0",
+            "::",
+            "::1",
+            "fe80::1",
+            "fd00:ec2::254",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "2002:7f00:1::",
+        ];
+        for address in public {
+            let ip: IpAddr = address.parse().unwrap();
+            assert!(is_public_ip(ip), "{address} is public");
+            assert!(!is_always_blocked_ip(ip), "{address} is not always blocked");
+        }
+        for address in non_public {
+            let ip: IpAddr = address.parse().unwrap();
+            assert!(!is_public_ip(ip), "{address} is not public");
+        }
+        for address in [
+            "169.254.169.254",
+            "fe80::1",
+            "100.100.100.200",
+            "fd00:ec2::254",
+            "0.0.0.0",
+            "::",
+            "::ffff:169.254.169.254",
+        ] {
+            let ip: IpAddr = address.parse().unwrap();
+            assert!(is_always_blocked_ip(ip), "{address} is always blocked");
+        }
+        for address in ["127.0.0.1", "10.0.0.1", "192.168.1.5", "8.8.8.8"] {
+            let ip: IpAddr = address.parse().unwrap();
+            assert!(!is_always_blocked_ip(ip), "{address} may be a LAN service");
+        }
+    }
+
+    /// A web URL is http(s), has a host, and carries no credentials or
+    /// never-allowed address; its fragment is dropped.
+    #[test]
+    fn a_web_url_is_plain_http_or_https() {
+        let check = |raw: &str| check_web_url(&Url::parse(raw).unwrap()).map(|url| url.to_string());
+        assert_eq!(
+            check("https://indexer.test/a/b?x=1#frag").as_deref(),
+            Some("https://indexer.test/a/b?x=1")
+        );
+        assert_eq!(
+            check("http://127.0.0.1:8080/nzb").as_deref(),
+            Some("http://127.0.0.1:8080/nzb")
+        );
+        for refused in [
+            "file:///etc/passwd",
+            "ftp://indexer.test/x.nzb",
+            "https://user:pass@indexer.test/x.nzb",
+            "https://user@indexer.test/x.nzb",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.100.100.200/latest/meta-data",
+            "http://[fd00:ec2::254]/latest",
+        ] {
+            assert!(
+                check(refused).is_none(),
+                "{refused} is not a web address a grab may use"
+            );
+        }
+    }
+
+    /// A loopback name is refused however a URL spells it, a trailing dot
+    /// included, and an IPv4 address written as IPv6 is judged as itself.
+    #[test]
+    fn a_loopback_name_is_never_public() {
+        let check = |raw: &str| url_is_non_public_literal(&Url::parse(raw).unwrap());
+        for refused in [
+            "http://localhost/x",
+            "http://sub.localhost/x",
+            "http://localhost./x",
+            "http://sub.localhost./x",
+            "http://LOCALHOST./x",
+            "http://[::ffff:127.0.0.1]/x",
+            "http://127.0.0.1/x",
+            "http://10.1.2.3/x",
+        ] {
+            assert!(check(refused), "{refused} is not public");
+        }
+        for allowed in [
+            "https://indexer.test/x",
+            "http://8.8.8.8/x",
+            "http://[::ffff:8.8.8.8]/x",
+        ] {
+            assert!(!check(allowed), "{allowed} is public");
+        }
+    }
+
+    /// A web hop follows an http(s) address with no credentials and never
+    /// takes https down to http; its fragment is dropped.
+    #[test]
+    fn a_web_hop_never_downgrades_from_https() {
+        let hop = |from: &str, to: &str| {
+            web_hop(&Url::parse(from).unwrap(), &Url::parse(to).unwrap()).map(|url| url.to_string())
+        };
+        assert_eq!(
+            hop("https://cdn.test/a.nzb", "https://other.test/b.nzb#frag").as_deref(),
+            Some("https://other.test/b.nzb")
+        );
+        assert_eq!(
+            hop("http://cdn.test/a.nzb", "https://cdn.test/b.nzb").as_deref(),
+            Some("https://cdn.test/b.nzb")
+        );
+        assert!(hop("https://cdn.test/a.nzb", "http://cdn.test/b.nzb").is_none());
+        for refused in [
+            "file:///etc/passwd",
+            "ftp://cdn.test/b.nzb",
+            "https://user:pass@cdn.test/b.nzb",
+            "http://169.254.169.254/b.nzb",
+        ] {
+            assert!(
+                hop("https://cdn.test/a.nzb", refused).is_none(),
+                "{refused} is not a hop a grab may take"
+            );
+        }
+    }
+
+    /// A same-host redirect keeps the host and port, moves http to https
+    /// only on the port it named, and never takes https down to http.
+    #[test]
+    fn a_same_host_redirect_keeps_the_host_and_port() {
+        let hop = |from: &str, to: &str| {
+            same_host_redirect(&Url::parse(from).unwrap(), &Url::parse(to).unwrap())
+                .map(|url| url.to_string())
+        };
+        assert_eq!(
+            hop(
+                "https://indexer.test/api",
+                "https://indexer.test/api/v2#frag"
+            )
+            .as_deref(),
+            Some("https://indexer.test/api/v2")
+        );
+        assert_eq!(
+            hop(
+                "http://indexer.test:8443/api",
+                "https://indexer.test:8443/api"
+            )
+            .as_deref(),
+            Some("https://indexer.test:8443/api")
+        );
+        assert_eq!(
+            hop("http://indexer.test/api", "https://indexer.test/api").as_deref(),
+            Some("https://indexer.test/api")
+        );
+        for refused in [
+            "http://indexer.test/api",
+            "https://indexer.test:8443/api",
+            "https://other.test/api",
+            "https://user:pass@indexer.test/api",
+            "ftp://indexer.test/api",
+        ] {
+            assert!(
+                hop("https://indexer.test/api", refused).is_none(),
+                "{refused} leaves the indexer's host or port"
+            );
+        }
+        for refused in [
+            "https://indexer.test:8443/api",
+            "https://indexer.test/api",
+            "http://indexer.test:8081/api",
+        ] {
+            assert!(
+                hop("http://indexer.test:8080/api", refused).is_none(),
+                "{refused} changes the port http named"
+            );
+        }
+    }
+
+    /// The public client refuses a name that resolves to a loopback or
+    /// private address, and says the refusal was the lookup's; a literal
+    /// address is the caller's check.
+    #[tokio::test]
+    async fn the_public_client_refuses_private_resolution() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let factory = HttpClientFactory::new().unwrap();
+        let error = factory
+            .public_no_redirect()
+            .get(format!("http://localhost:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(
+            is_public_lookup_error(&error),
+            "the refusal comes from the public lookup: {error}"
+        );
+        assert!(
+            url_is_non_public_literal(&Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap()),
+            "a loopback literal is refused before the lookup"
+        );
     }
 
     #[tokio::test]

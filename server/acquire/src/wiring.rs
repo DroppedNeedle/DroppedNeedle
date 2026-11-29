@@ -837,6 +837,7 @@ impl AcquireSetup {
         let clients = Arc::new(LiveClients::new(
             platform.http.no_redirect().clone(),
             platform.http.same_host_redirects().clone(),
+            platform.http.public_no_redirect().clone(),
             ports.providers.newznab.clone(),
             ClientLives::new(&config_store),
             config.slskd_downloads_path.clone(),

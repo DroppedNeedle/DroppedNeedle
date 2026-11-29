@@ -31,16 +31,20 @@ pub(crate) fn join_base(base: &Url, segments: &[&str]) -> Option<Url> {
 }
 
 /// Send an idempotent request again on a transport error or a 5xx, with
-/// exponential backoff. 4xx and logical errors return for the caller. Never
-/// used for an add: sending one again could add the job twice.
-pub(crate) async fn retrying<F, Fut>(
+/// exponential backoff. 4xx and logical errors return for the caller.
+/// `retry` says whether one error may be tried again: a deterministic
+/// refusal, such as a name the public lookup will not resolve, does not.
+/// Never used for an add: sending one again could add the job twice.
+pub(crate) async fn retrying<F, Fut, P>(
     send: F,
     max_attempts: u32,
     backoff: Duration,
+    retry: P,
 ) -> Result<Response, reqwest::Error>
 where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = Result<Response, reqwest::Error>>,
+    P: Fn(&reqwest::Error) -> bool,
 {
     let max_attempts = max_attempts.max(1);
     let mut attempt = 0;
@@ -49,7 +53,7 @@ where
             Ok(response) if response.status().as_u16() < 500 => return Ok(response),
             Ok(response) if attempt + 1 >= max_attempts => return Ok(response),
             Ok(_) => {}
-            Err(err) if attempt + 1 >= max_attempts => return Err(err),
+            Err(err) if attempt + 1 >= max_attempts || !retry(&err) => return Err(err),
             Err(_) => {}
         }
         attempt += 1;

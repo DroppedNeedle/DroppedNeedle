@@ -60,6 +60,7 @@ impl RawResponse {
                 .map(|(name, value)| (name.to_owned(), value.to_owned()))
                 .collect(),
             body,
+            peer_public: None,
         })
     }
 }
