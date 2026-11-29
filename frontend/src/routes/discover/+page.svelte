@@ -48,6 +48,8 @@
 	import GapsShelf from '$lib/features/discover/components/GapsShelf.svelte';
 	import FromYourShelves from '$lib/features/discover/components/FromYourShelves.svelte';
 	import SoundBench from '$lib/features/discover/components/SoundBench.svelte';
+	import SoundAnalysisHint from '$lib/features/discover/components/SoundAnalysisHint.svelte';
+	import { soundAnalysisHint } from '$lib/features/discover/state/soundAnalysisHint.svelte';
 	import StatedArtists from '$lib/features/discover/components/StatedArtists.svelte';
 	import { getStatedArtistsQuery } from '$lib/features/discover/queries/statedArtists.svelte';
 	import { getDiscoverHomeV3Query } from '$lib/features/discover/queries/DiscoverV3Queries.svelte';
@@ -607,6 +609,8 @@
 	const gaps = $derived(gapsOf(sections));
 	const genreList = $derived(shelfOf(sections, 'genre_list'));
 	const sectionStates = $derived(discoverData?.section_states ?? []);
+	// while sound analysis is off, an admin sees a note in By ear's place
+	const soundHint = soundAnalysisHint();
 
 	// A section that is not on the page but says how it stands takes its
 	// place in its zone, named and ordered as the section settings list it.
@@ -622,6 +626,8 @@
 			...(sections ?? []).map((section) => ({ key: section.key, zone: section.zone, section })),
 			...absent
 		];
+		if (soundHint.show && !list.some((entry) => entry.key === 'sound_bench'))
+			list.push({ key: 'sound_bench', zone: 'from_your_library', section: null });
 		const at = (key: SectionKey) => rank.get(key) ?? Number.MAX_SAFE_INTEGER;
 		return list.sort((a, b) => at(a.key) - at(b.key));
 	});
@@ -646,6 +652,7 @@
 		| { kind: 'gaps'; gaps: Gap[] }
 		| { kind: 'own-shelves'; shelves: OwnShelves }
 		| { kind: 'sound-bench'; bench: Bench }
+		| { kind: 'sound-hint' }
 		| { kind: 'state'; title: string; state: SectionState }
 	);
 
@@ -702,7 +709,9 @@
 			const state = stateOf(sectionStates, key) ?? undefined;
 
 			if (!section) {
-				if (state)
+				if (key === 'sound_bench' && !state && soundHint.show)
+					place({ id, kind: 'sound-hint', width: 'half', kicker });
+				else if (state)
 					place({ id, kind: 'state', width: 'half', kicker, title: titleOfSection(key), state });
 				continue;
 			}
@@ -874,6 +883,7 @@
 
 	<footer class="dn-discover-col dn-discover__end">
 		<p class="dn-discover__end-line">That is everything this week.</p>
+		<SoundAnalysisHint look="footer" />
 		<Button
 			variant="caps-link"
 			size="sm"
@@ -1125,6 +1135,9 @@
 		<SoundBench bench={block.bench}>
 			{#snippet head()}{@render kickerRow(block.kicker)}{/snippet}
 		</SoundBench>
+	{:else if block.kind === 'sound-hint'}
+		{@render kickerRow(block.kicker)}
+		<SoundAnalysisHint look="note" />
 	{:else if block.kind === 'genres-browse' && genreList}
 		{@render kickerRow(block.kicker)}
 		<div class="dn-discover-genres" class:dn-discover-genres--paired={paired}>

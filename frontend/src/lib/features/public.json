@@ -181,10 +181,13 @@
 	],
 	"settings": [
 		"components/qualityTiers.ts",
+		"components/soundAnalysisStatus.ts",
 		"queries/AdvancedSettingsReads.svelte.ts",
+		"queries/SectionSettingsQueries.svelte.ts",
 		"queries/musicbrainz/types.ts",
 		"queries/plex.svelte.ts",
-		"queries/plugins/PluginSourceQueries.svelte.ts"
+		"queries/plugins/PluginSourceQueries.svelte.ts",
+		"queries/section-prefs.svelte.ts"
 	],
 	"upgrade": [],
 	"year": ["components/YearReviewCard.svelte"],
