@@ -75,9 +75,10 @@ pub struct NativeAuthState {
     /// Request limiter; login also takes a per-username token from it.
     pub limits: Arc<RateLimiter>,
     /// The code first-admin setup asks for, logged at boot. Set while a v2
-    /// backup is kept and no account exists: after a fresh start from v2
-    /// nothing came across, federated sign-ins cannot be on, and setup is
-    /// the only way in, so whoever reached it first would own the server.
+    /// backup is kept and no account exists: a fresh start carries nothing
+    /// over, and an upgrade can carry sign-in settings with no accounts, so
+    /// federated sign-ins refuse to create the first admin until setup runs;
+    /// otherwise whoever reached the page first would own the server.
     pub setup_code: Option<OneTimeCode>,
 }
 

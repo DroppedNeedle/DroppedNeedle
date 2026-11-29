@@ -161,6 +161,10 @@ impl AuthSetup {
             trusted_proxies: trusted,
             stated: StatedAddresses::new(config_store.live()),
         };
+        let federated = auth
+            .federated
+            .clone()
+            .with_first_admin_setup_required(setup_code.is_some());
         let native = NativeAuthState::new(
             auth.sessions.clone(),
             auth.passwords.clone(),
@@ -171,7 +175,7 @@ impl AuthSetup {
         );
         let oidc = OidcRouteState::new(
             OidcLogin::new(
-                auth.federated.clone(),
+                federated.clone(),
                 OidcHttp::new(providers.oidc.clone()),
                 auth.oidc_states.clone(),
                 auth.sessions.clone(),
@@ -183,7 +187,7 @@ impl AuthSetup {
             &checks,
         );
         let jellyfin = JellyfinRouteState::new(
-            auth.federated.clone(),
+            federated.clone(),
             jellyfin_http,
             links.clone(),
             auth.sessions.clone(),
@@ -192,7 +196,7 @@ impl AuthSetup {
             &checks,
         );
         let plex = PlexRouteState::new(
-            auth.federated.clone(),
+            federated,
             plex_tv,
             links,
             auth.sessions.clone(),

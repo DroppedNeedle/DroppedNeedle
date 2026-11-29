@@ -26529,8 +26529,9 @@ export interface components {
         /** @description Setup-required probe for the SPA first-run gate. */
         SetupStatusBody: {
             /**
-             * @description True when setup also needs the code from the server log: the server
-             *     was started fresh from v2 and no account exists yet.
+             * @description True when setup also needs the code from the server log: a v2 backup
+             *     is kept and no account exists yet, whether this server started fresh
+             *     or was upgraded with settings and no users.
              */
             code_required: boolean;
             /** @description True when no users exist yet and setup must run. */
@@ -32145,6 +32146,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description First-admin setup must run first */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Too many attempts for this client or username */
             429: {
                 headers: {
@@ -32275,6 +32285,15 @@ export interface operations {
                     "application/json": components["schemas"]["OidcAuthorizeBody"];
                 };
             };
+            /** @description First-admin setup must run first */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description OIDC not configured or unreachable */
             503: {
                 headers: {
@@ -32302,7 +32321,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Redirect to the SPA callback with the exchange code or, when sign-in fails, to the sign-in page at `/login?local&reason=<code>`, the code one of: cancelled, failed, unavailable */
+            /** @description Redirect to the SPA callback with the exchange code or, when sign-in fails, to the sign-in page at `/login?local&reason=<code>`, the code one of: cancelled, failed, unavailable, setup_required */
             302: {
                 headers: {
                     [name: string]: unknown;
@@ -32522,7 +32541,7 @@ export interface operations {
                     "application/json": components["schemas"]["PlexLoginPollResult"];
                 };
             };
-            /** @description Access denied */
+            /** @description Access denied, or first-admin setup must run first */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -32558,6 +32577,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlexStartBody"];
+                };
+            };
+            /** @description First-admin setup must run first */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Plex login is off, or Plex is unreachable */

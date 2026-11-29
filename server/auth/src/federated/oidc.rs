@@ -260,13 +260,17 @@ impl OidcLogin {
         &self,
         config: &OidcConfig,
     ) -> Result<(String, String), FederatedError> {
-        let doc = self.idp.discover(&require_config(config)?.issuer).await?;
+        let config = require_config(config)?;
+        // A start that would end as the first admin waits for setup's code;
+        // it must not reach discovery or keep a state.
+        self.users.ensure_first_admin_allowed().await?;
+        let doc = self.idp.discover(&config.issuer).await?;
         let verifier = generate_verifier()?;
         let state = generate_state()?;
         self.states.store_state(&state, &verifier).await?;
         let url = authorize_url(
             &doc.authorization_endpoint,
-            config,
+            &config,
             &AuthorizeParams {
                 state: &state,
                 challenge: &pkce_challenge(&verifier),

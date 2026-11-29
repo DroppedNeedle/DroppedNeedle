@@ -71,6 +71,9 @@ impl JellyfinLogin {
         password: &str,
         user_agent: Option<&str>,
     ) -> Result<(StoredUser, String), FederatedError> {
+        // Refuse before the Jellyfin server sees the password: while setup's
+        // code is required, this sign-in cannot become the first admin.
+        self.users.ensure_first_admin_allowed().await?;
         let profile = self.idp.authenticate_by_name(username, password).await?;
         let user = find_or_create_federated_user(
             &self.users,

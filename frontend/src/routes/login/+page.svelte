@@ -50,7 +50,8 @@
 	const SSO_RETURN_MESSAGES = new Map([
 		['cancelled', 'Single sign-on was cancelled.'],
 		['failed', 'Single sign-on failed. Try again.'],
-		['unavailable', 'Single sign-on is unavailable. Try again later.']
+		['unavailable', 'Single sign-on is unavailable. Try again later.'],
+		['setup_required', 'Finish first-admin setup with the code from the server log.']
 	]);
 	const ssoReturnMessage = SSO_RETURN_MESSAGES.get(page.url.searchParams.get('reason') ?? '');
 
@@ -154,11 +155,19 @@
 					plexLoading = false;
 					plexError =
 						providerUnavailableMessage(e) ??
-						(e instanceof ApiError ? 'Plex access denied' : 'Plex login failed');
+						(e instanceof ApiError
+							? e.status === 403 && e.message
+								? e.message
+								: 'Plex access denied'
+							: 'Plex login failed');
 				}
 			}, 2000);
 		} catch (e) {
-			plexError = waitMessage(e) ?? 'Plex login unavailable';
+			plexError =
+				waitMessage(e) ??
+				(e instanceof ApiError && e.status === 403 && e.message
+					? e.message
+					: 'Plex login unavailable');
 			plexLoading = false;
 		}
 	}
@@ -181,7 +190,11 @@
 			if (replace) window.location.replace(authorizeLink);
 			else window.location.href = authorizeLink;
 		} catch (e) {
-			oidcError = waitMessage(e) ?? 'SSO is not configured';
+			oidcError =
+				waitMessage(e) ??
+				(e instanceof ApiError && e.status === 403 && e.message
+					? e.message
+					: 'SSO is not configured');
 			oidcLoading = false;
 		}
 	}

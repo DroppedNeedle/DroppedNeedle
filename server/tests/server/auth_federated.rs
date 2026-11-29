@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use droppedneedle_auth::federated::jellyfin_login::emby_auth_header;
 use droppedneedle_auth::federated::oidc::{
-    AuthorizeParams, OidcConfig, RawClaims, authorize_url, form_query, normalise_claims,
+    AuthorizeParams, OidcConfig, RawClaims, authorize_url, form_query, nonce_for, normalise_claims,
     pkce_challenge,
 };
 use droppedneedle_auth::federated::password_import::SESSIONS_SURVIVE_IMPORT;
@@ -23,6 +23,8 @@ use droppedneedle_auth::federated::users::{
     FederatedProfile, derive_username, find_or_create_federated_user, slugify, username_base,
 };
 use droppedneedle_auth::prod::{StoredPassword, Verdict};
+use droppedneedle_auth::routes::federated::SETUP_CODE_REQUIRED;
+use droppedneedle_auth::session::one_time_code::OneTimeCode;
 use droppedneedle_auth::session::tokens;
 use droppedneedle_auth::users::roles::Role;
 use droppedneedle_kernel::runtime_config::Secret;
@@ -114,6 +116,11 @@ async fn providers(app: Router) -> Value {
     let (status, body, _) = call(app, "GET", "/api/v3/auth/providers", &[], None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     body
+}
+
+/// The row count of one `SELECT COUNT(*)` statement.
+fn row_count(e2e: &E2e, sql: &str) -> i64 {
+    e2e.db().one(sql, [])
 }
 
 // ---------------------------------------------------------------------------
@@ -236,6 +243,31 @@ fn oidc_router(mock: Arc<OidcMock>) -> Router {
         .route("/token", post(token))
         .route("/userinfo", get(userinfo))
         .with_state(mock)
+}
+
+/// Serve an OIDC mock with a fresh RSA key and return its issuer and mock.
+async fn oidc_mock() -> (String, Arc<OidcMock>) {
+    let key = RsaKeyPair::from_der(
+        &base64::engine::general_purpose::STANDARD
+            .decode(TEST_RSA_KEY)
+            .expect("fixture decodes"),
+    )
+    .expect("fixture key loads");
+    let slot: Arc<Mutex<Option<Arc<OidcMock>>>> = Arc::new(Mutex::new(None));
+    let build_slot = slot.clone();
+    let issuer = serve(move |issuer| {
+        let mock = Arc::new(OidcMock {
+            issuer,
+            key,
+            nonce: Mutex::new(String::new()),
+            token_requests: Mutex::new(Vec::new()),
+        });
+        *build_slot.lock().expect("slot") = Some(mock.clone());
+        oidc_router(mock)
+    })
+    .await;
+    let mock = slot.lock().expect("slot").clone().expect("mock built");
+    (issuer, mock)
 }
 
 /// One started login as the browser holds it.
@@ -530,6 +562,105 @@ async fn oidc_sign_in_verifies_the_id_token_and_creates_the_first_admin() {
         .expect("oidc settings save");
     let (status, headers) = land(&app, "/api/v3/auth/oidc/callback", &unreachable, true).await;
     assert_sent_to_sign_in(status, &headers, "unavailable");
+}
+
+/// While the boot setup code is required, single sign-on cannot create the
+/// first admin: authorize refuses before discovery, and a callback already
+/// in flight lands back on the sign-in page. After setup it signs in a
+/// plain user.
+#[tokio::test]
+async fn oidc_cannot_become_first_admin_while_setup_code_is_required() {
+    let code = OneTimeCode::mint().expect("setup code");
+    let typed = code.spaced();
+    let e2e = E2e::open("oidc-setup-code").await.with_setup_code(code);
+    let (issuer, mock) = oidc_mock().await;
+    e2e.store
+        .save_secret_blocking(OidcConnection {
+            enabled: true,
+            issuer,
+            client_id: OIDC_CLIENT.to_owned(),
+            client_secret: Secret::new(OIDC_SECRET),
+            scopes: "openid email profile".to_owned(),
+            redirect_uri: "http://e2e.test/api/v3/auth/oidc/callback".to_owned(),
+            auto_redirect: false,
+        })
+        .expect("oidc settings save");
+    let app = e2e.router_with_fresh_buckets();
+
+    // The start is refused before discovery or a state row.
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/oidc/authorize",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["message"], json!(SETUP_CODE_REQUIRED));
+
+    // A callback already in flight cannot slip past the guard either: its
+    // typed code proves the login, but no first admin comes of it.
+    let verifier = "setup-code-verifier";
+    e2e.bundle()
+        .oidc_states
+        .store_state("setup-code-state", verifier)
+        .await
+        .expect("state row seeds");
+    *mock.nonce.lock().expect("nonce") = nonce_for(verifier);
+    let cookie = format!(
+        "droppedneedle_oidc_state={}",
+        tokens::hash_token("setup-code-state")
+    );
+    let (status, _, headers) = call(
+        app.clone(),
+        "GET",
+        &format!(
+            "/api/v3/auth/oidc/callback?{}",
+            form_query(&[("code", OIDC_CODE), ("state", "setup-code-state")])
+        ),
+        &[("cookie", cookie.as_str())],
+        None,
+    )
+    .await;
+    assert_sent_to_sign_in(status, &headers, "setup_required");
+    assert_eq!(row_count(&e2e, "SELECT COUNT(*) FROM auth_users"), 0);
+
+    // Setup with the logged code takes the server, and then single sign-on
+    // is a plain second account.
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/setup",
+        &[],
+        Some(json!({
+            "username": "owner",
+            "password": "a long fresh password",
+            "code": typed,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let login = start_oidc(&app, &mock).await;
+    let (status, headers) = land(&app, "/api/v3/auth/oidc/callback", &login, true).await;
+    assert_eq!(status, StatusCode::FOUND);
+    let exchange_code = headers["location"]
+        .to_str()
+        .expect("ascii")
+        .strip_prefix("/auth/callback?code=")
+        .expect("relative SPA callback")
+        .to_owned();
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/oidc/exchange",
+        &[],
+        Some(json!({"code": exchange_code, "transport": "bearer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user"]["role"], "user", "{body}");
 }
 
 /// The login page goes straight to single sign-on only when the admin asks
@@ -869,6 +1000,64 @@ async fn jellyfin_sign_in_links_the_media_account_and_feeds_the_import() {
     assert_eq!(providers(e2e.router()).await["jellyfin"], false);
     let (status, _, _) = login("right-password").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// While the boot setup code is required, a Jellyfin sign-in is refused
+/// before the server is called and creates no account or link. After setup
+/// it signs in a plain user.
+#[tokio::test]
+async fn jellyfin_cannot_become_first_admin_while_setup_code_is_required() {
+    let code = OneTimeCode::mint().expect("setup code");
+    let typed = code.spaced();
+    let e2e = E2e::open("jellyfin-setup-code").await.with_setup_code(code);
+    let server = serve(jellyfin_router).await;
+    e2e.store
+        .save_secret_blocking(JellyfinConnection {
+            jellyfin_url: server,
+            api_key: Secret::new(JELLYFIN_ADMIN_KEY),
+            user_id: String::new(),
+            enabled: true,
+            login_enabled: true,
+        })
+        .expect("jellyfin settings save");
+    let app = e2e.router_with_fresh_buckets();
+    let login = |app: axum::Router| {
+        call(
+            app,
+            "POST",
+            "/api/v3/auth/jellyfin/login",
+            &[],
+            Some(json!({
+                "username": "jane",
+                "password": "right-password",
+                "transport": "bearer",
+            })),
+        )
+    };
+
+    let (status, body, _) = login(app.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["message"], json!(SETUP_CODE_REQUIRED));
+    assert_eq!(row_count(&e2e, "SELECT COUNT(*) FROM auth_users"), 0);
+    assert_eq!(row_count(&e2e, "SELECT COUNT(*) FROM user_connections"), 0);
+
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/setup",
+        &[],
+        Some(json!({
+            "username": "owner",
+            "password": "a long fresh password",
+            "code": typed,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, body, _) = login(app).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user"]["role"], "user", "{body}");
 }
 
 /// A 307 would send the sign-in password again to wherever it points, so
@@ -1228,6 +1417,111 @@ async fn plex_pins_are_bound_to_their_starter_and_gate_membership() {
         .expect("settings save");
     let (status, _, _) = call(app, "POST", "/api/v3/auth/plex/start", &[], None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A Plex mock for the setup-code test, with fixed ids: it never touches
+/// the shared PIN counter the other Plex test pins its numbers to.
+fn setup_code_plex_router() -> Router {
+    async fn create_pin() -> (StatusCode, Json<Value>) {
+        (
+            StatusCode::CREATED,
+            Json(json!({"id": 1001, "code": "SETUP"})),
+        )
+    }
+    async fn poll_pin() -> Json<Value> {
+        Json(json!({"id": 1001, "authToken": "acct-setup"}))
+    }
+    async fn user() -> Json<Value> {
+        Json(json!({"uuid": "plex-setup-uuid", "friendlyName": "Setup User"}))
+    }
+    async fn identity() -> Json<Value> {
+        Json(json!({"MediaContainer": {"machineIdentifier": PLEX_MACHINE}}))
+    }
+    async fn resources() -> Json<Value> {
+        Json(json!([
+            {"clientIdentifier": PLEX_MACHINE, "provides": "server", "accessToken": "srv-token-setup"},
+        ]))
+    }
+    Router::new()
+        .route("/pins", post(create_pin))
+        .route("/pins/{id}", get(poll_pin))
+        .route("/user", get(user))
+        .route("/identity", get(identity))
+        .route("/resources", get(resources))
+}
+
+/// While the boot setup code is required, a Plex sign-in is refused before
+/// a PIN is minted, and a poll cannot create the first admin. After setup it
+/// signs in a plain user.
+#[tokio::test]
+async fn plex_cannot_become_first_admin_while_setup_code_is_required() {
+    let code = OneTimeCode::mint().expect("setup code");
+    let typed = code.spaced();
+    let mock = serve(|_| setup_code_plex_router()).await;
+    let e2e = E2e::open("plex-setup-code")
+        .await
+        .with_plex_tv(mock.clone())
+        .with_setup_code(code);
+    e2e.store
+        .save_secret_blocking(PlexConnection {
+            plex_url: mock,
+            plex_token: Secret::new(PLEX_ADMIN_TOKEN),
+            enabled: true,
+            login_enabled: true,
+            music_library_ids: Vec::new(),
+        })
+        .expect("plex settings save");
+    let app = e2e.router_with_fresh_buckets();
+
+    let (status, body, _) = call(app.clone(), "POST", "/api/v3/auth/plex/start", &[], None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["message"], json!(SETUP_CODE_REQUIRED));
+
+    // A poll from a PIN started elsewhere cannot become the first admin.
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/poll/login",
+        &[],
+        Some(json!({"pin_id": 1, "pin_secret": "bogus", "transport": "bearer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["message"], json!(SETUP_CODE_REQUIRED));
+    assert_eq!(row_count(&e2e, "SELECT COUNT(*) FROM auth_users"), 0);
+    assert_eq!(row_count(&e2e, "SELECT COUNT(*) FROM user_connections"), 0);
+
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/setup",
+        &[],
+        Some(json!({
+            "username": "owner",
+            "password": "a long fresh password",
+            "code": typed,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, body, _) = call(app.clone(), "POST", "/api/v3/auth/plex/start", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, _) = call(
+        app,
+        "POST",
+        "/api/v3/auth/plex/poll/login",
+        &[],
+        Some(json!({
+            "pin_id": body["pin_id"],
+            "pin_secret": body["pin_secret"],
+            "transport": "bearer",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["completed"], true, "{body}");
+    assert_eq!(body["user"]["role"], "user", "{body}");
 }
 
 // ---------------------------------------------------------------------------

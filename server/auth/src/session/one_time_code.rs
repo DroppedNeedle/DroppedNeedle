@@ -1,6 +1,6 @@
 //! The one-time code a server logs for someone at the host to sign in
 //! with when no account can: upgrade mode's sign-in, and first-admin setup
-//! on a server started fresh from it.
+//! while a v2 backup is kept and no account exists yet.
 //!
 //! A code is 160 random bits in Crockford's base32, logged in groups of
 //! four. It is held in memory only: it cannot be serialized or displayed,

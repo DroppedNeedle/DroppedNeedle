@@ -54,16 +54,20 @@ use droppedneedle_providers::web_address::web_address;
 
 /// Failure of a federated login or import step. HTTP mapping lives in the
 /// handler layer: `Authentication` is 401 on login routes (403 on the Plex
-/// poll, v2 parity), `NotConfigured`, `ProviderUnavailable` and `Paced` are
-/// 503,
-/// `Busy` is the closed-list "server busy" 503, and `StoreUnavailable` and
-/// `RngUnavailable` are 500 with a fixed body.
+/// poll, v2 parity), `SetupRequired` is 403, `NotConfigured`,
+/// `ProviderUnavailable` and `Paced` are 503, `Busy` is the closed-list
+/// "server busy" 503, and `StoreUnavailable` and `RngUnavailable` are 500
+/// with a fixed body.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FederatedError {
     /// Bad credential, bad/expired state or exchange code, rejected
     /// membership, or any other caller fault. Messages mirror v2 verbatim.
     #[error("authentication failed: {0}")]
     Authentication(String),
+    /// The sign-in would create the instance's first admin while first-admin
+    /// setup still asks for the code logged at boot.
+    #[error("finish first-admin setup with the code from the server log")]
+    SetupRequired,
     /// The remote IdP failed or answered unexpectedly (v2
     /// `ExternalServiceError`).
     #[error("provider unavailable: {0}")]

@@ -1,6 +1,6 @@
 import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
 vi.mock('$app/state', async () => ({ page: (await import('$lib/test/page.svelte')).testPage }));
@@ -113,6 +113,22 @@ describe('login page after a single sign-on return', () => {
 		expect(api.calls('POST /api/v3/auth/oidc/authorize')).toHaveLength(0);
 	});
 
+	it('says first-admin setup must run before single sign-on', async () => {
+		testPage.url = new URL('http://localhost/login?local&reason=setup_required');
+		const api = fakeApi({
+			'GET /api/v3/auth/providers': straightToSso,
+			'POST /api/v3/auth/oidc/authorize': refusedStart
+		});
+
+		await renderWithQuery(Login, {});
+
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent('Finish first-admin setup with the code from the server log.');
+		await expect.element(page.getByRole('button', { name: 'Continue with SSO' })).toBeVisible();
+		expect(api.calls('POST /api/v3/auth/oidc/authorize')).toHaveLength(0);
+	});
+
 	it('ignores a reason it does not know', async () => {
 		testPage.url = new URL('http://localhost/login?local&reason=constructor');
 		fakeApi({ 'GET /api/v3/auth/providers': straightToSso });
@@ -121,5 +137,25 @@ describe('login page after a single sign-on return', () => {
 
 		await expectMethodsAfterProvidersLoad();
 		await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+	});
+});
+
+describe('login page when single sign-on is refused', () => {
+	it('shows the server message instead of the generic fallback', async () => {
+		fakeApi({
+			'GET /api/v3/auth/providers': straightToSso,
+			'POST /api/v3/auth/oidc/authorize': apiError(
+				403,
+				'FORBIDDEN',
+				'Finish first-admin setup with the code from the server log'
+			)
+		});
+
+		await renderWithQuery(Login, {});
+
+		await expect
+			.element(page.getByText('Finish first-admin setup with the code from the server log'))
+			.toBeVisible();
+		await expect.element(page.getByText('SSO is not configured')).not.toBeInTheDocument();
 	});
 });

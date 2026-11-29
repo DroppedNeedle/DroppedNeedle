@@ -1,13 +1,14 @@
-//! The code first-admin setup asks for on a server started fresh from v2.
+//! The code first-admin setup asks for while a v2 backup is kept and no
+//! account exists.
 //!
-//! While a v2 backup is kept and no account exists, setup needs a one-time
-//! code from the server log. After a fresh start nothing came across from
-//! v2, federated sign-ins cannot be on (their settings start empty), and
-//! setup is the only way in: without the code, whoever reached the page
-//! first would own the server. The backup folder on disk is the marker; the
-//! code is never stored. Each start mints and logs a new one while the rule
-//! holds, so a restart never locks the owner out. A start that follows
-//! upgrade mode in the same process keeps its code, so the log holds one.
+//! A fresh start carries nothing over from v2; an upgrade can carry sign-in
+//! settings and still have no accounts. Federated sign-ins refuse to create
+//! the first admin until setup runs, so setup is the only way in: without
+//! the code, whoever reached the page first would own the server. The
+//! backup folder on disk is the marker; the code is never stored. Each
+//! start mints and logs a new one while the rule holds, so a restart never
+//! locks the owner out. A start that follows upgrade mode in the same
+//! process keeps its code, so the log holds one.
 
 use droppedneedle_auth::{session::one_time_code::OneTimeCode, sqlite::Users};
 use droppedneedle_kernel::config::AppConfig;
@@ -47,8 +48,8 @@ pub(super) async fn setup_code(
     };
     tracing::warn!(
         setup_code = %code.spaced(),
-        "first-admin setup code: this server was started fresh from v2, so setup asks for this \
-         code; a new one is logged at each start until the first account exists"
+        "first-admin setup code: this server keeps a v2 backup and has no account yet, so setup \
+         asks for this code; a new one is logged at each start until the first account exists"
     );
     Ok(Some(code))
 }
