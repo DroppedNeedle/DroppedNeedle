@@ -80,6 +80,10 @@ pub struct LiveClients {
     /// in a header or the query, which a redirect elsewhere would carry to
     /// another address.
     same_host: reqwest::Client,
+    /// The factory's client that follows no redirect and resolves only
+    /// public addresses, for an NZB link once a hop has come from the
+    /// internet.
+    public_no_redirect: reqwest::Client,
     /// Newznab indexers, called through the providers' executor.
     newznab: NewznabIndexers,
     pub(crate) settings: ClientLives,
@@ -98,13 +102,15 @@ pub struct LiveClients {
 impl LiveClients {
     /// Clients over the live sections. `slskd_downloads` is the slskd
     /// downloads mount (`SLSKD_DOWNLOADS_PATH`); `newznab` hands out the
-    /// indexers' clients; `no_redirect` follows no redirect and
-    /// `same_host` only one on the same host. `deemix` holds the one
-    /// Deemix session every Deezer source shares.
+    /// indexers' clients; `no_redirect` follows no redirect, `same_host`
+    /// only one on the same host, and `public_no_redirect` no redirect and
+    /// only a public address. `deemix` holds the one Deemix session every
+    /// Deezer source shares.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         no_redirect: reqwest::Client,
         same_host: reqwest::Client,
+        public_no_redirect: reqwest::Client,
         newznab: NewznabIndexers,
         settings: ClientLives,
         slskd_downloads: PathBuf,
@@ -116,6 +122,7 @@ impl LiveClients {
         Self {
             no_redirect,
             same_host,
+            public_no_redirect,
             newznab,
             settings,
             slskd_downloads,
@@ -210,6 +217,7 @@ impl LiveClients {
         let sab_queue = sabnzbd_queue(
             &self.same_host,
             &self.no_redirect,
+            &self.public_no_redirect,
             &settings.sabnzbd,
             &usenet_policy,
         );
@@ -229,6 +237,7 @@ impl LiveClients {
         let nzbget_queue = nzbget_queue(
             &self.same_host,
             &self.no_redirect,
+            &self.public_no_redirect,
             &settings.sabnzbd,
             &usenet_policy,
         );
@@ -345,10 +354,12 @@ fn slskd_repository(
 }
 
 /// SABnzbd queue, when the section configures one. Its API goes through
-/// `same_host`, and an NZB fetched from its link through `no_redirect`.
+/// `same_host`, and an NZB fetched from its link through `no_redirect`,
+/// then `public_no_redirect` once a hop came from the internet.
 fn sabnzbd_queue(
     http: &reqwest::Client,
     no_redirect: &reqwest::Client,
+    public_no_redirect: &reqwest::Client,
     section: &DownloadClients,
     policy: &UsenetPolicy,
 ) -> Option<Arc<SabnzbdQueue>> {
@@ -359,6 +370,7 @@ fn sabnzbd_queue(
     let client = SabnzbdClient::new(
         http.clone(),
         no_redirect.clone(),
+        public_no_redirect.clone(),
         &sab.url,
         sab.api_key.expose(),
         3,
@@ -375,10 +387,12 @@ fn sabnzbd_queue(
 
 /// NZBGet queue, when the section configures one. NZBGet may run without a
 /// control password, so the URL alone configures it. Its API goes through
-/// `same_host`, and an NZB fetched from its link through `no_redirect`.
+/// `same_host`, and an NZB fetched from its link through `no_redirect`,
+/// then `public_no_redirect` once a hop came from the internet.
 fn nzbget_queue(
     http: &reqwest::Client,
     no_redirect: &reqwest::Client,
+    public_no_redirect: &reqwest::Client,
     section: &DownloadClients,
     policy: &UsenetPolicy,
 ) -> Option<Arc<NzbgetQueue>> {
@@ -389,6 +403,7 @@ fn nzbget_queue(
     let client = NzbgetClient::new(
         http.clone(),
         no_redirect.clone(),
+        public_no_redirect.clone(),
         &nzbget.url,
         &nzbget.username,
         nzbget.password.expose(),

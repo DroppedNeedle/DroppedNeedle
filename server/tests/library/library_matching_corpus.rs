@@ -161,6 +161,7 @@ impl Replay {
                         status: answer.status,
                         headers,
                         body,
+                        peer_public: None,
                     },
                 )
             })
@@ -191,12 +192,14 @@ impl Wire for Replay {
                     status: 200,
                     headers: Vec::new(),
                     body: br#"{"releases":[],"count":0,"offset":0}"#.to_vec(),
+                    peer_public: None,
                 }
             } else {
                 WireAnswer {
                     status: 404,
                     headers: Vec::new(),
                     body: br#"{"error":"Not Found"}"#.to_vec(),
+                    peer_public: None,
                 }
             })
         })
@@ -366,6 +369,7 @@ impl Wire for AcoustIdReplay {
                 status: 200,
                 headers: Vec::new(),
                 body: self.answer.clone(),
+                peer_public: None,
             })
         })
     }

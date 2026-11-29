@@ -46,10 +46,19 @@ fn grab_http() -> reqwest::Client {
         .clone()
 }
 
+/// The client a public-only NZB hop goes through: no redirect, public only.
+fn public_grab_http() -> reqwest::Client {
+    droppedneedle_kernel::http_client::HttpClientFactory::new()
+        .expect("http client factory")
+        .public_no_redirect()
+        .clone()
+}
+
 fn sab_client(base: &str) -> SabnzbdClient {
     SabnzbdClient::new(
         http(),
         grab_http(),
+        public_grab_http(),
         base,
         "SABKEY",
         3,
@@ -306,7 +315,7 @@ async fn a_direct_nzb_link_redirects_only_where_a_grab_goes() {
             .await
             .expect_err("the hop is refused");
         assert!(
-            matches!(err, SabnzbdError::NzbRefused { status: 302 }),
+            matches!(err, SabnzbdError::RejectedNzb),
             "{location}: {err:?}"
         );
     }
@@ -318,6 +327,99 @@ async fn a_direct_nzb_link_redirects_only_where_a_grab_goes() {
     assert!(
         mock.state().add_url_requests.is_empty(),
         "never handed to SABnzbd"
+    );
+}
+
+/// A direct fetch refuses a link that is not a plain web address, and the
+/// queue never falls back to addurl for it: the address is a policy
+/// refusal, not a transport failure.
+#[tokio::test]
+async fn a_direct_nzb_refusal_never_falls_back_to_addurl() {
+    let mock = SabnzbdMock::new();
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let mount = temp_dir("nzb-refused");
+    let queue = queue_for(&mock, &base, mount.to_path_buf());
+    let client = sab_client(&base);
+
+    for refused in [
+        "ftp://indexer.test/x.nzb",
+        "file:///etc/passwd",
+        "https://user:secret@indexer.test/x.nzb",
+    ] {
+        let err = client
+            .fetch_nzb(refused, TIMEOUT)
+            .await
+            .expect_err("the link is refused");
+        assert!(
+            matches!(err, NzbFetchError::Refused(_)),
+            "{refused}: {err:?}"
+        );
+        let err = queue
+            .enqueue_album(
+                "t-refused",
+                Some(refused),
+                NzbGrab::Direct,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect_err("the link is refused");
+        assert!(
+            matches!(err, SabnzbdError::RejectedNzb),
+            "{refused}: {err:?}"
+        );
+    }
+    assert!(mock.state().add_file_requests.is_empty());
+    assert!(
+        mock.state().add_url_requests.is_empty(),
+        "a refused link is never handed to SABnzbd"
+    );
+}
+
+/// A native indexer's grab that its client refuses by policy is a definite
+/// answer: the URL is never handed to SABnzbd's addurl.
+#[tokio::test]
+async fn a_newznab_policy_refusal_never_falls_back_to_addurl() {
+    let mock = SabnzbdMock::new();
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let mount = temp_dir("nzb-indexer-refused");
+    let queue = queue_for(&mock, &base, mount.to_path_buf());
+    let indexer = newznab_client(&base, "idx", "Indexer");
+
+    let err = queue
+        .enqueue_album(
+            "t-invalid",
+            Some("ftp://indexer.test/x.nzb"),
+            NzbGrab::Indexer(&indexer),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("the link is refused");
+    assert!(matches!(err, SabnzbdError::RejectedNzb), "{err:?}");
+
+    let hop = format!("{base}/nzb/hop");
+    mock.statuses()
+        .redirect_next("http://user:secret@127.0.0.1:9/x.nzb");
+    let err = queue
+        .enqueue_album(
+            "t-redirect",
+            Some(&hop),
+            NzbGrab::Indexer(&indexer),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("the hop is refused");
+    assert!(matches!(err, SabnzbdError::RejectedNzb), "{err:?}");
+
+    assert!(mock.state().add_file_requests.is_empty());
+    assert!(
+        mock.state().add_url_requests.is_empty(),
+        "a refused grab is never handed to SABnzbd"
     );
 }
 
@@ -1681,6 +1783,7 @@ async fn transport_errors_never_carry_the_url() {
         SabnzbdClient::new(
             http(),
             grab_http(),
+            public_grab_http(),
             &base,
             MARKER,
             1,
@@ -1827,6 +1930,7 @@ async fn usenet_enqueue_reattaches_to_existing_job() {
         SabnzbdClient::new(
             reqwest::Client::new(),
             grab_http(),
+            public_grab_http(),
             &base,
             "SABKEY",
             3,

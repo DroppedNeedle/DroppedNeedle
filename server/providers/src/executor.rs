@@ -16,7 +16,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::http_client::{
-    BodyError, FileBodyError, HttpClientFactory, read_capped, read_capped_to,
+    BodyError, FileBodyError, HttpClientFactory, is_public_ip, is_public_lookup_error, read_capped,
+    read_capped_to, url_is_always_blocked_literal, url_is_non_public_literal,
 };
 use futures_util::future::BoxFuture;
 use serde::de::DeserializeOwned;
@@ -99,14 +100,15 @@ pub struct RedirectRule {
     /// Whether a hop target is another service than the provider (such as
     /// the archive's storage nodes). A target's failure then neither counts
     /// toward the provider's failure rest nor marks it down; a wait it
-    /// names still cools the row.
-    pub foreign: fn(&Url) -> bool,
+    /// names still cools the row. Read with the request's first URL and the
+    /// hop's target.
+    pub foreign: fn(&Url, &Url) -> bool,
 }
 
 /// [`RedirectRule::foreign`] for rules whose targets all belong to the
 /// provider.
 #[must_use]
-pub fn never_foreign(_: &Url) -> bool {
+pub fn never_foreign(_: &Url, _: &Url) -> bool {
     false
 }
 
@@ -122,6 +124,8 @@ pub struct Request {
     max_body: Option<usize>,
     large: Option<(usize, Duration)>,
     redirects: Redirects,
+    /// Whether only a publicly routable address may be reached.
+    pub public_only: bool,
 }
 
 impl std::fmt::Debug for Request {
@@ -204,6 +208,7 @@ impl Request {
             max_body: None,
             large: None,
             redirects: Redirects::Refuse,
+            public_only: false,
         }
     }
 
@@ -252,6 +257,15 @@ impl Request {
     #[must_use]
     pub fn redirects(mut self, redirects: Redirects) -> Self {
         self.redirects = redirects;
+        self
+    }
+
+    /// Send only where an address [`is_public_ip`] keeps, once the caller
+    /// knows the answer came from the internet: a hop to the user's
+    /// network or a metadata address is refused before it is sent.
+    #[must_use]
+    pub fn public_only(mut self, public_only: bool) -> Self {
+        self.public_only = public_only;
         self
     }
 }
@@ -375,6 +389,7 @@ pub struct Reply {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    peer_public: Option<bool>,
 }
 
 impl Reply {
@@ -403,6 +418,19 @@ impl Reply {
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.body
+    }
+
+    /// The body, without copying it.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.body
+    }
+
+    /// Whether the answer came from a publicly routable address: `None`
+    /// when the wire did not say.
+    #[must_use]
+    pub fn peer_public(&self) -> Option<bool> {
+        self.peer_public
     }
 
     /// Decode the body as `T`.
@@ -451,6 +479,8 @@ pub struct WireAnswer {
     pub headers: Vec<(String, String)>,
     /// The body, already read under the cap.
     pub body: Vec<u8>,
+    /// Whether the answer came from a publicly routable address.
+    pub peer_public: Option<bool>,
 }
 
 /// Why the wire produced no answer.
@@ -462,6 +492,9 @@ pub enum WireError {
     TooLarge,
     /// A download's file could not be written.
     Write,
+    /// The address or its lookup broke a policy the caller asked for, so
+    /// nothing was sent (or its lookup refused every address).
+    Refused(&'static str),
 }
 
 /// One request ready for the wire.
@@ -474,6 +507,8 @@ pub struct Prepared<'a> {
     pub url: &'a Url,
     /// The cap the body is read under.
     pub max_body: usize,
+    /// Whether only a publicly routable address may be reached.
+    pub public_only: bool,
 }
 
 impl std::fmt::Debug for Prepared<'_> {
@@ -561,18 +596,21 @@ pub struct WireDownload {
 }
 
 /// The production wire: the factory's client that never follows a
-/// redirect, since redirects are the executor's job.
+/// redirect, since redirects are the executor's job, and the public one for
+/// a hop that must stay on the internet.
 #[derive(Debug, Clone)]
 pub struct ReqwestWire {
     client: reqwest::Client,
+    public_client: reqwest::Client,
 }
 
 impl ReqwestWire {
-    /// Send through the factory's no-redirect client.
+    /// Send through the factory's no-redirect clients.
     #[must_use]
     pub fn new(http: &HttpClientFactory) -> Self {
         Self {
             client: http.no_redirect().clone(),
+            public_client: http.public_no_redirect().clone(),
         }
     }
 }
@@ -580,17 +618,31 @@ impl ReqwestWire {
 impl ReqwestWire {
     /// Send `prepared` and hand back the response with its status and
     /// headers. A `deadline` replaces the client's own total timeout, for
-    /// a body that takes longer to arrive.
+    /// a body that takes longer to arrive. An address no service may be
+    /// reached at, or one outside the public internet when the caller asks
+    /// for public only, is refused before anything is sent; a public-only
+    /// name that resolves private is refused by its lookup.
     async fn respond(
         &self,
         prepared: &Prepared<'_>,
         deadline: Option<Duration>,
     ) -> Result<(reqwest::Response, u16, Vec<(String, String)>), WireError> {
+        if url_is_always_blocked_literal(prepared.url) {
+            return Err(WireError::Refused("the address is never allowed"));
+        }
+        if prepared.public_only && url_is_non_public_literal(prepared.url) {
+            return Err(WireError::Refused("the address is not public"));
+        }
         let method = match prepared.request.method {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
         };
-        let mut outgoing = self.client.request(method, prepared.url.clone());
+        let client = if prepared.public_only {
+            &self.public_client
+        } else {
+            &self.client
+        };
+        let mut outgoing = client.request(method, prepared.url.clone());
         for (name, value) in &prepared.request.headers {
             outgoing = outgoing.header(*name, value.as_str());
         }
@@ -605,6 +657,9 @@ impl ReqwestWire {
             outgoing = outgoing.timeout(deadline);
         }
         let response = outgoing.send().await.map_err(|error| {
+            if prepared.public_only && is_public_lookup_error(&error) {
+                return WireError::Refused("the name has no public address");
+            }
             let kind = if error.is_timeout() {
                 TransportKind::Timeout
             } else if error.is_connect() {
@@ -647,6 +702,9 @@ impl Wire for ReqwestWire {
         Box::pin(async move {
             let deadline = prepared.request.large.map(|(_, deadline)| deadline);
             let (response, status, headers) = self.respond(&prepared, deadline).await?;
+            let peer_public = response
+                .remote_addr()
+                .map(|address| is_public_ip(address.ip()));
             let body = read_capped(response, prepared.max_body)
                 .await
                 .map_err(|error| unread(prepared.provider, error))?;
@@ -654,6 +712,7 @@ impl Wire for ReqwestWire {
                 status,
                 headers,
                 body,
+                peer_public,
             })
         })
     }
@@ -904,6 +963,7 @@ impl Executor {
                     request: &request,
                     url: &request.url,
                     max_body: self.spec.max_body,
+                    public_only: request.public_only,
                 },
                 to,
                 (cap, deadline),
@@ -928,6 +988,7 @@ impl Executor {
                         .filter(|(name, _)| kept(name))
                         .collect(),
                     body: got.body,
+                    peer_public: None,
                 };
                 let bytes = got.written.saturating_add(reply.body.len() as u64);
                 if let Some(wait) = cool_down(&reply) {
@@ -1029,7 +1090,14 @@ impl Executor {
         };
         let mut url = request.url.clone();
         let mut hops = 0;
+        let mut public_only = request.public_only;
         loop {
+            if public_only && url_is_non_public_literal(&url) {
+                return Err(ProviderError::Invalid {
+                    provider,
+                    reason: "the address is not public",
+                });
+            }
             let answer = self
                 .wire
                 .send(Prepared {
@@ -1037,10 +1105,14 @@ impl Executor {
                     request,
                     url: &url,
                     max_body,
+                    public_only,
                 })
                 .await;
             let raw = answer.map_err(|error| wire_failure(provider, error, max_body as u64))?;
             *body_bytes = body_bytes.saturating_add(raw.body.len() as u64);
+            if raw.peer_public == Some(true) {
+                public_only = true;
+            }
             let reply = Reply {
                 provider,
                 status: raw.status,
@@ -1050,6 +1122,7 @@ impl Executor {
                     .filter(|(name, _)| kept(name))
                     .collect(),
                 body: raw.body,
+                peer_public: raw.peer_public,
             };
             if (300..400).contains(&reply.status) {
                 match request.redirects {
@@ -1076,8 +1149,14 @@ impl Executor {
                                 status: reply.status,
                             });
                         };
+                        if public_only && url_is_non_public_literal(&next) {
+                            return Err(ProviderError::Redirect {
+                                provider,
+                                status: reply.status,
+                            });
+                        }
                         hops += 1;
-                        *foreign = (rule.foreign)(&next);
+                        *foreign = (rule.foreign)(&request.url, &next);
                         url = next;
                         continue;
                     }
@@ -1209,6 +1288,7 @@ fn wire_failure(provider: &'static str, error: WireError, max_body: u64) -> Prov
             kind: PayloadKind::TooLarge,
             message: format!("larger than {max_body} bytes"),
         },
+        WireError::Refused(reason) => ProviderError::Invalid { provider, reason },
         // Only a download writes a file, and it reads this variant itself.
         WireError::Write => ProviderError::Transport {
             provider,
@@ -1282,6 +1362,7 @@ mod tests {
             request: &request,
             url,
             max_body: CAP,
+            public_only: false,
         })
         .await
     }

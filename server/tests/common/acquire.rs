@@ -326,6 +326,7 @@ pub fn worker_with(
     let clients = Arc::new(LiveClients::new(
         platform.http.no_redirect().clone(),
         platform.http.same_host_redirects().clone(),
+        platform.http.public_no_redirect().clone(),
         droppedneedle_providers::Providers::closed().newznab,
         ClientLives::new(settings),
         slskd_downloads,

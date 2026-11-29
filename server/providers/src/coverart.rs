@@ -66,7 +66,7 @@ static HOPS: RedirectRule = RedirectRule {
 /// 2026-10-22), which hold the image files. One failing node says nothing
 /// about the archive; `archive.org` itself and the archive's own hosts are
 /// the provider.
-fn is_storage_node(url: &Url) -> bool {
+fn is_storage_node(_origin: &Url, url: &Url) -> bool {
     url.domain().is_some_and(|host| {
         let host = host.to_ascii_lowercase();
         host != "archive.org" && host.ends_with(".archive.org")

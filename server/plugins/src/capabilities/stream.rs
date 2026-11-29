@@ -198,43 +198,11 @@ pub fn contained_file(candidate: &Path, roots: &[PathBuf]) -> Result<PathBuf, St
 }
 
 /// Whether an address is one a plugin URL may reach: globally routable
-/// only, like Python's `is_global` (v2's rule). IPv6 must be global
-/// unicast (2000::/3) outside the special ranges, and addresses that embed
-/// an IPv4 address (mapped, 6to4) are judged by that address.
+/// only, like Python's `is_global` (v2's rule). The rule lives in the
+/// HTTP client factory (`droppedneedle_kernel::http_client::is_public_ip`),
+/// which the public client's lookup follows too.
 pub fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, c, _] = v4.octets();
-            !(v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || a == 0
-                || (a == 100 && (64..128).contains(&b))
-                || (a == 192 && b == 0 && c == 0)
-                || (a == 198 && (b == 18 || b == 19))
-                || a >= 240)
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return public_ip(IpAddr::V4(mapped));
-            }
-            let segments = v6.segments();
-            if segments[0] == 0x2002 {
-                // 6to4: the IPv4 address sits in the next 32 bits.
-                let [_, _, a, b, c, d, ..] = v6.octets();
-                return public_ip(IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, d)));
-            }
-            let global_unicast = (segments[0] & 0xe000) == 0x2000;
-            // 2001::/23 (IETF assignments, Teredo inside) and 2001:db8::/32
-            // (documentation).
-            let special = segments[0] == 0x2001 && (segments[1] < 0x0200 || segments[1] == 0x0db8);
-            global_unicast && !special
-        }
-    }
+    droppedneedle_kernel::http_client::is_public_ip(ip)
 }
 
 /// Check one URL: `http(s)`, a host, and only public addresses behind it.

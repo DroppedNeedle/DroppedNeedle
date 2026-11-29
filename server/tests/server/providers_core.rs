@@ -1792,6 +1792,377 @@ async fn a_newznab_indexer_holds_to_its_daily_caps() {
     );
 }
 
+/// A Newznab API redirect stays on the indexer's host and port and never
+/// takes https down to http, so the key goes nowhere else; a path moved on
+/// the same host and an http-to-https upgrade are followed.
+#[tokio::test]
+async fn a_newznab_api_redirect_stays_on_host_and_port_without_downgrade() {
+    use droppedneedle_providers::newznab::{NewznabClient, NewznabError};
+
+    fn client(wire: &Arc<ScriptedWire>, id: &str, base: &str) -> NewznabClient {
+        Providers::unpaced(wire.clone())
+            .newznab
+            .client(id, "Indexer", base, "KEY")
+    }
+
+    async fn search(client: &NewznabClient) -> Result<(), NewznabError> {
+        client
+            .search("Radiohead", &[], 0, 100, RequestPriority::UserInitiated)
+            .await
+            .map(|_| ())
+    }
+
+    fn assert_redirect(result: Result<(), NewznabError>, status: u16) {
+        match result {
+            Err(NewznabError::Provider(ProviderError::Redirect { status: got, .. })) => {
+                assert_eq!(got, status)
+            }
+            other => panic!("expected the hop refused: {other:?}"),
+        }
+    }
+
+    const XML: &str = "<rss><channel></channel></rss>";
+    let (base, location) = ("https://indexer.test/api", "http://indexer.test/api");
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(base, 302, &[("location", location)], "");
+    assert_redirect(search(&client(&wire, "downgrade", base)).await, 302);
+    assert_eq!(wire.sent().len(), 1, "nothing sent to http");
+
+    let (base, location) = (
+        "https://indexer.test:8443/api",
+        "https://indexer.test:8444/api",
+    );
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(base, 302, &[("location", location)], "");
+    assert_redirect(search(&client(&wire, "port", base)).await, 302);
+    assert_eq!(wire.sent().len(), 1, "nothing sent to another port");
+
+    let (base, location) = ("http://indexer.test:8080/api", "https://indexer.test/api");
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(base, 302, &[("location", location)], "");
+    assert_redirect(search(&client(&wire, "reporthttps", base)).await, 302);
+    assert_eq!(wire.sent().len(), 1, "nothing sent to https's default port");
+
+    let base = "http://indexer.test/api";
+    let upgraded = "https://indexer.test/api";
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(base, 302, &[("location", upgraded)], "");
+    wire.answer(upgraded, 302, &[("location", base)], "");
+    assert_redirect(search(&client(&wire, "multihop", base)).await, 302);
+    assert_eq!(
+        wire.sent().len(),
+        2,
+        "the upgrade was followed, the fall back not"
+    );
+
+    let base = "https://indexer.test/api";
+    let moved = "https://indexer.test/api/v2";
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(base, 302, &[("location", moved)], "");
+    wire.answer(moved, 200, &[], XML);
+    search(&client(&wire, "moved", base))
+        .await
+        .expect("a path moved on the same host is followed");
+    assert_eq!(wire.sent().len(), 2);
+
+    let base = "http://indexer.test/api";
+    let upgraded = "https://indexer.test/other";
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(base, 302, &[("location", upgraded)], "");
+    wire.answer(upgraded, 200, &[], XML);
+    search(&client(&wire, "upgrade", base))
+        .await
+        .expect("http may move to https");
+    assert_eq!(wire.sent().len(), 2);
+}
+
+/// A Newznab grab refuses a first URL that is not a web address, never
+/// downgrades from https to http, and once the indexer is public refuses a
+/// hop or a first URL on a private address before connecting; a LAN
+/// indexer still grabs from its own LAN address.
+#[tokio::test]
+async fn a_newznab_nzb_grab_enforces_first_url_no_downgrade_and_public_to_private() {
+    use droppedneedle_providers::newznab::NewznabClient;
+
+    const NZB: &str = "<nzb></nzb>";
+
+    fn client(wire: &Arc<ScriptedWire>, id: &str, base: &str) -> NewznabClient {
+        Providers::unpaced(wire.clone())
+            .newznab
+            .client(id, "Indexer", base, "KEY")
+    }
+
+    let priority = RequestPriority::BackgroundSync;
+    const CAPS: &str = r#"<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
+<newznab:apilimits apiCurrent="1" apiMax="100" grabCurrent="4" grabMax="5"/>
+</channel></rss>"#;
+
+    // A first URL that is not a plain web address is refused before the
+    // grab cap is spent or anything is sent. The cap is seeded at 4 of 5,
+    // so a refused URL that spent a token would leave no room for the last
+    // real grab.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer("https://indexer.test/api", 200, &[], CAPS);
+    wire.answer("https://indexer.test/getnzb/1.nzb", 200, &[], NZB);
+    let indexer = client(&wire, "first", "https://indexer.test/api");
+    indexer
+        .caps(priority)
+        .await
+        .expect("the caps that report the grab counts");
+    for refused in [
+        "ftp://indexer.test/x.nzb",
+        "file:///etc/passwd",
+        "https://user:secret@indexer.test/x.nzb",
+        "http://169.254.169.254/latest/meta-data",
+    ] {
+        let error = indexer.fetch_nzb(refused, priority).await.unwrap_err();
+        assert!(
+            matches!(error, ProviderError::Invalid { .. }),
+            "{refused}: {error:?}"
+        );
+    }
+    assert_eq!(wire.sent().len(), 1, "nothing sent for a refused first URL");
+    let bytes = indexer
+        .fetch_nzb("https://indexer.test/getnzb/1.nzb", priority)
+        .await
+        .expect("the last grab is still there");
+    assert_eq!(bytes, NZB.as_bytes());
+    assert!(
+        matches!(
+            indexer
+                .fetch_nzb("https://indexer.test/getnzb/1.nzb", priority)
+                .await,
+            Err(ProviderError::RateLimited { .. })
+        ),
+        "a refused first URL spent no grab"
+    );
+
+    // https never moves down to http.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        "https://cdn.indexer.test/x.nzb",
+        302,
+        &[("location", "http://cdn.indexer.test/x.nzb")],
+        "",
+    );
+    let error = client(&wire, "down", "https://indexer.test/api")
+        .fetch_nzb("https://cdn.indexer.test/x.nzb", priority)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ProviderError::Redirect { status: 302, .. } | ProviderError::Invalid { .. }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(wire.sent().len(), 1, "nothing sent to http");
+
+    // An answer from a public peer makes the next hop public-only: a
+    // redirect to a loopback address is refused before it is sent.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.mark_peer_public("https://cdn.indexer.test/x.nzb");
+    wire.answer(
+        "https://cdn.indexer.test/x.nzb",
+        302,
+        &[("location", "https://127.0.0.1:9/x.nzb")],
+        "",
+    );
+    let error = client(&wire, "peer", "https://indexer.test/api")
+        .fetch_nzb("https://cdn.indexer.test/x.nzb", priority)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ProviderError::Redirect { status: 302, .. } | ProviderError::Invalid { .. }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(wire.sent().len(), 1, "the private hop was never sent");
+
+    // A public indexer literal makes the first URL public-only too: a
+    // private enclosure is refused before the wire sees it.
+    let wire = Arc::new(ScriptedWire::new());
+    let indexer = client(&wire, "public", "https://8.8.8.8/api");
+    let error = indexer
+        .fetch_nzb("http://127.0.0.1:9/x.nzb", priority)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Invalid { .. }), "{error:?}");
+    assert!(wire.sent().is_empty(), "a private enclosure is never sent");
+
+    // A hostname indexer learns it is public from an answer whose peer is
+    // public: a private first URL is then refused before a grab is spent,
+    // and the last grab is still there.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.mark_peer_public("https://indexer.test/api");
+    wire.answer("https://indexer.test/api", 200, &[], CAPS);
+    wire.answer("https://cdn.indexer.test/x.nzb", 200, &[], NZB);
+    let indexer = client(&wire, "learned", "https://indexer.test/api");
+    indexer
+        .caps(priority)
+        .await
+        .expect("the public answer that teaches the indexer");
+    let error = indexer
+        .fetch_nzb("http://127.0.0.1:9/x.nzb", priority)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Invalid { .. }), "{error:?}");
+    assert_eq!(wire.sent().len(), 1, "the private enclosure was never sent");
+    let bytes = indexer
+        .fetch_nzb("https://cdn.indexer.test/x.nzb", priority)
+        .await
+        .expect("the last grab is still there");
+    assert_eq!(bytes, NZB.as_bytes());
+    assert!(
+        matches!(
+            indexer
+                .fetch_nzb("https://cdn.indexer.test/x.nzb", priority)
+                .await,
+            Err(ProviderError::RateLimited { .. })
+        ),
+        "the refused private enclosure spent no grab"
+    );
+
+    // A LAN indexer grabs from its own LAN address.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer("http://127.0.0.1:9/x.nzb", 200, &[], NZB);
+    let bytes = client(&wire, "lan", "http://127.0.0.1:9/api")
+        .fetch_nzb("http://127.0.0.1:9/x.nzb", priority)
+        .await
+        .expect("a LAN indexer's grab works");
+    assert_eq!(bytes, NZB.as_bytes());
+}
+
+/// A foreign CDN's 500 neither rests the indexer nor marks it down: after
+/// more failures than a failing provider would be rested for, its own next
+/// call is answered at once and service health stays clear.
+#[tokio::test(start_paused = true)]
+async fn a_newznab_foreign_cdn_failure_does_not_rest_the_indexer() {
+    use droppedneedle_providers::newznab::NewznabClient;
+
+    const XML: &str = "<rss><channel></channel></rss>";
+    const NZB: &str = "https://indexer.test/getnzb/1.nzb";
+    const CDN: &str = "https://cdn.other.test/1.nzb";
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(NZB, 302, &[("location", CDN)], "");
+    wire.answer(CDN, 500, &[], "");
+    wire.answer("https://indexer.test/api", 200, &[], XML);
+    let providers = Providers::unpaced(wire.clone());
+    let client: NewznabClient =
+        providers
+            .newznab
+            .client("idx", "Indexer", "https://indexer.test/api", "KEY");
+
+    // More than `FAILURE_RUN` consecutive failures: a provider that counted
+    // them would rest the indexer and turn the next page call down.
+    for round in 0..5 {
+        let error = client
+            .fetch_nzb(NZB, RequestPriority::BackgroundSync)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ProviderError::Server { status: 500, .. }),
+            "round {round}: {error:?}"
+        );
+    }
+    assert!(
+        providers
+            .health
+            .current(std::time::Instant::now())
+            .is_empty(),
+        "a foreign target's failure is not the indexer's"
+    );
+    assert!(
+        providers
+            .limiter("newznab")
+            .expect("the newznab row")
+            .cooling_for()
+            .is_zero(),
+        "a foreign target's failure does not rest the row"
+    );
+    client
+        .search("Radiohead", &[], 0, 100, RequestPriority::UserInitiated)
+        .await
+        .expect("the indexer answers at once, not rate limited");
+    assert!(
+        providers
+            .health
+            .current(std::time::Instant::now())
+            .is_empty()
+    );
+}
+
+/// Two workers racing for the last grab or API call spend it once: the
+/// check and the spend happen under one lock.
+#[tokio::test]
+async fn a_newznab_grab_and_api_cap_spend_atomically_under_concurrency() {
+    const NZB: &str = "https://indexer.test/getnzb/1.nzb";
+    const EMPTY: &str = "<rss><channel></channel></rss>";
+    let priority = RequestPriority::BackgroundSync;
+
+    // The grab cap: 4 of 5, reported by caps; the racing searches report no
+    // counts, so the spent grab stays counted.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        "https://indexer.test/api",
+        200,
+        &[],
+        r#"<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
+<newznab:apilimits apiCurrent="1" apiMax="100" grabCurrent="4" grabMax="5"/>
+</channel></rss>"#,
+    );
+    wire.answer("https://indexer.test/api", 200, &[], EMPTY);
+    wire.answer(NZB, 200, &[], "<nzb></nzb>");
+    let providers = Providers::unpaced(wire.clone());
+    let client = providers
+        .newznab
+        .client("grab", "Indexer", "https://indexer.test/api", "KEY");
+    client
+        .caps(priority)
+        .await
+        .expect("the caps that report the grab counts");
+    let (first, second) = tokio::join!(
+        client.fetch_nzb(NZB, priority),
+        client.fetch_nzb(NZB, priority)
+    );
+    let taken = [first.is_ok(), second.is_ok()]
+        .iter()
+        .filter(|ok| **ok)
+        .count();
+    assert_eq!(taken, 1, "only one worker takes the last grab");
+    assert_eq!(wire.sent().len(), 2, "the caps and one grab were sent");
+
+    // The API cap: 9 of 10.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        "https://indexer.test/api",
+        200,
+        &[],
+        r#"<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
+<newznab:apilimits apiCurrent="9" apiMax="10" grabCurrent="1" grabMax="100"/>
+</channel></rss>"#,
+    );
+    wire.answer("https://indexer.test/api", 200, &[], EMPTY);
+    let providers = Providers::unpaced(wire.clone());
+    let client = providers
+        .newznab
+        .client("api", "Indexer", "https://indexer.test/api", "KEY");
+    client
+        .caps(priority)
+        .await
+        .expect("the caps that report the api counts");
+    let search = || client.search("Radiohead", &[], 0, 100, priority);
+    let (first, second) = tokio::join!(search(), search());
+    let taken = [first.is_ok(), second.is_ok()]
+        .iter()
+        .filter(|ok| **ok)
+        .count();
+    assert_eq!(taken, 1, "only one worker takes the last API call");
+    assert_eq!(wire.sent().len(), 2, "the caps and one search were sent");
+}
+
 /// A saved Newznab indexer whose search fails shows on service health by
 /// name, while another indexer's answer leaves it there, and its own next
 /// answer clears it. A connection test of an unsaved indexer shows nothing.

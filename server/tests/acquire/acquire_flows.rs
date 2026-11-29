@@ -233,6 +233,7 @@ async fn sources_over(
     let clients = Arc::new(LiveClients::new(
         http.no_redirect().clone(),
         http.same_host_redirects().clone(),
+        http.public_no_redirect().clone(),
         droppedneedle_providers::Providers::closed().newznab,
         ClientLives::new(settings),
         dir.join("slskd"),

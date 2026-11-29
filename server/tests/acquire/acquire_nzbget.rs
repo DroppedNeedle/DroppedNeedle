@@ -3,6 +3,7 @@
 //! Transport is real HTTP over `127.0.0.1` only.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use droppedneedle_acquire::usenet::nzbget::{NzbgetClient, NzbgetError, NzbgetQueue};
@@ -20,6 +21,7 @@ fn queue_for(base: &str, username: &str, password: &str, mount: PathBuf) -> Nzbg
     let client = NzbgetClient::new(
         factory.same_host_redirects().clone(),
         factory.no_redirect().clone(),
+        factory.public_no_redirect().clone(),
         base,
         username,
         password,
@@ -100,6 +102,73 @@ async fn nzbget_enqueue_wire_shape() {
     assert!(
         matches!(missing, Err(NzbgetError::MissingNzbUrl)),
         "{missing:?}"
+    );
+}
+
+/// A grab whose address a hop rule refuses is a definite answer: no link
+/// is appended for NZBGet to fetch itself.
+#[tokio::test]
+async fn nzbget_policy_refusal_never_appends_the_link() {
+    use droppedneedle_providers::newznab::NewznabClient;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
+
+    let mock = NzbgetMock::new();
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let mount = crate::common::ScratchDir::new("nzbget-refused");
+    let queue = queue_for(&base, "", "", mount.to_path_buf());
+
+    for refused in [
+        "ftp://indexer.test/x.nzb",
+        "https://user:secret@indexer.test/x.nzb",
+    ] {
+        let err = queue
+            .enqueue_album("t-direct", Some(refused), NzbGrab::Direct, None, None, None)
+            .await;
+        assert!(
+            matches!(err, Err(NzbgetError::RejectedNzb)),
+            "{refused}: {err:?}"
+        );
+    }
+
+    let http = droppedneedle_kernel::http_client::HttpClientFactory::new().expect("http");
+    let providers = Providers::unpaced_at(
+        Arc::new(ReqwestWire::new(&http)),
+        ProviderEndpoints::closed(),
+    );
+    let indexer: NewznabClient =
+        providers
+            .newznab
+            .client("idx", "Indexer", "http://127.0.0.1:9/api", "KEY");
+    let err = queue
+        .enqueue_album(
+            "t-invalid",
+            Some("ftp://indexer.test/x.nzb"),
+            NzbGrab::Indexer(&indexer),
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert!(matches!(err, Err(NzbgetError::RejectedNzb)), "{err:?}");
+
+    // A credential-bearing hop is refused by the grab rule.
+    mock.statuses()
+        .redirect_next("http://user:secret@127.0.0.1:9/x.nzb");
+    let hop = format!("{base}/nzb/good");
+    let err = queue
+        .enqueue_album(
+            "t-redirect",
+            Some(&hop),
+            NzbGrab::Indexer(&indexer),
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert!(matches!(err, Err(NzbgetError::RejectedNzb)), "{err:?}");
+    assert!(
+        mock.calls_to("append").is_empty(),
+        "a refused grab is never appended as a link"
     );
 }
 

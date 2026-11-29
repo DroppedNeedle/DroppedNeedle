@@ -928,6 +928,7 @@ async fn a_rebuild_of_the_clients_keeps_what_the_deezer_source_remembers() {
     let clients = LiveClients::new(
         http.no_redirect().clone(),
         http.same_host_redirects().clone(),
+        http.public_no_redirect().clone(),
         Providers::closed().newznab,
         ClientLives::new(&settings),
         dir.join("slskd"),

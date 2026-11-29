@@ -398,6 +398,9 @@ fn enclosure_address(request_url: &Url, raw: &str) -> Option<String> {
     }
     let absolute = Url::parse(raw).is_ok();
     let parsed = request_url.join(raw).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
