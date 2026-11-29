@@ -12,11 +12,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use crate::common::acquire::no_targets;
 use axum::Router;
 use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
 use axum::routing::get;
 use droppedneedle_acquire::db::AcquireDb;
 use droppedneedle_acquire::downloads::journal::Journal;
@@ -29,14 +31,18 @@ use droppedneedle_acquire::slskd::{
 use droppedneedle_acquire::sources::{SlskdSource, UsenetSource};
 use droppedneedle_acquire::target::SearchTarget;
 use droppedneedle_acquire::usenet::indexer::{Indexer, IndexerQuery, PluginIndexers};
-use droppedneedle_acquire::usenet::newznab::{NewznabIndexer, NewznabIndexerEntry};
+use droppedneedle_acquire::usenet::newznab::{
+    NewznabClient, NewznabIndexer, NewznabIndexerEntry, usenet_identity,
+};
+use droppedneedle_acquire::usenet::nzbget::{NzbgetClient, NzbgetQueue};
 use droppedneedle_acquire::usenet::policy::UsenetPolicy;
 use droppedneedle_acquire::usenet::prowlarr::{ProwlarrClient, ProwlarrIndexer};
-use droppedneedle_acquire::usenet::queue::UsenetQueue;
+use droppedneedle_acquire::usenet::queue::{UsenetClients, UsenetQueue};
 use droppedneedle_acquire::usenet::sabnzbd::{SabnzbdClient, SabnzbdQueue};
 use droppedneedle_kernel::runtime_config::ConfigStore;
 use droppedneedle_kernel::runtime_config::crypto::Crypto;
 use droppedneedle_kernel::runtime_config::sections::PluginConfig;
+use droppedneedle_kernel::test_support::ManualClock;
 use droppedneedle_plugins::host::PluginHost;
 use droppedneedle_plugins::process::ProcessLauncher;
 use droppedneedle_plugins::runtime::RuntimeState;
@@ -1477,6 +1483,503 @@ async fn plugins_conform() {
         (local.status, local.outcome_code),
         (TaskStatus::Queued, Some(Reason::LocalFault)),
         "a local failure moves on, saying why"
+    );
+}
+
+const NZB: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file subject="dummy"></file></nzb>"#;
+
+/// What the feeds answer `t=caps` with: no daily limits, so caps never
+/// concern the searches these tests make.
+const FEED_CAPS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<caps><server appversion="1.0" version="0.1" title="Test" strapline="Test"/>
+<limits max="100" default="100"/>
+<searching><search available="yes" supportedParams="q"/><audio-search available="no" supportedParams=""/></searching>
+<categories><category id="3000" name="Audio"><subcat id="3040" name="Lossless"/></category></categories></caps>"#;
+
+/// Policy for the pacing tests: short timeouts, the default band.
+fn test_policy() -> UsenetPolicy {
+    UsenetPolicy {
+        indexer_timeout: Duration::from_secs(10),
+        enqueue_timeout: Duration::from_secs(10),
+        poll_timeout: Duration::from_secs(10),
+        ..UsenetPolicy::v2_defaults()
+    }
+}
+
+/// The 300 MB release the feeds below list.
+const FEED_SIZE: u64 = 314_572_800;
+
+/// How a feed's one release link answers a grab.
+#[derive(Clone, Copy)]
+enum GrabAnswer {
+    /// A real NZB.
+    Nzb,
+    /// A 429 with this `Retry-After`, then a real NZB.
+    FirstPaced(u64),
+}
+
+/// A Newznab feed at `/api` listing one release, its grab link counting
+/// calls, and the `<newznab:apilimits>` line it advertises when given.
+struct Feed {
+    base: String,
+    grabs: Arc<AtomicUsize>,
+    _server: droppedneedle_testkit::usenet::ServerGuard,
+}
+
+async fn one_release_feed(title: &str, limits: &str, grab: GrabAnswer) -> Feed {
+    let grabs = Arc::new(AtomicUsize::new(0));
+    let body = Arc::new(std::sync::Mutex::new(String::new()));
+    let listed = Arc::clone(&body);
+    let router = Router::new()
+        .route(
+            "/api",
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    let caps = params.get("t").is_some_and(|kind| kind == "caps");
+                    let body = if caps {
+                        FEED_CAPS.to_owned()
+                    } else {
+                        listed.lock().map(|body| body.clone()).unwrap_or_default()
+                    };
+                    async move {
+                        let content_type = if caps {
+                            "application/xml"
+                        } else {
+                            "application/rss+xml"
+                        };
+                        ([(header::CONTENT_TYPE, content_type)], body)
+                    }
+                },
+            ),
+        )
+        .route(
+            "/getnzb/release.nzb",
+            get({
+                let grabs = Arc::clone(&grabs);
+                move || {
+                    let call = grabs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        match grab {
+                            GrabAnswer::Nzb => (
+                                [(header::CONTENT_TYPE, "application/x-nzb")],
+                                NZB.to_owned(),
+                            )
+                                .into_response(),
+                            GrabAnswer::FirstPaced(secs) if call == 0 => (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [(header::RETRY_AFTER, secs.to_string())],
+                            )
+                                .into_response(),
+                            GrabAnswer::FirstPaced(_) => (
+                                [(header::CONTENT_TYPE, "application/x-nzb")],
+                                NZB.to_owned(),
+                            )
+                                .into_response(),
+                        }
+                    }
+                }
+            }),
+        );
+    let (base, server) = serve_loopback(router).await.expect("feed serves");
+    if let Ok(mut body) = body.lock() {
+        *body = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+ <channel>{limits}
+  <item>
+   <title>{title}</title>
+   <guid>{title}</guid>
+   <enclosure url="{base}/getnzb/release.nzb" length="{FEED_SIZE}" type="application/x-nzb"/>
+   <newznab:attr name="category" value="3040"/>
+   <newznab:attr name="size" value="{FEED_SIZE}"/>
+   <newznab:attr name="files" value="12"/>
+  </item>
+ </channel>
+</rss>"#
+        );
+    }
+    Feed {
+        base,
+        grabs,
+        _server: server,
+    }
+}
+
+/// The indexers' Newznab clients over a clock the test drives, so a cap's
+/// wait is measured from the test's time.
+fn newznab_on_clock(clock: &Arc<ManualClock>) -> NewznabIndexers {
+    let http = droppedneedle_kernel::http_client::HttpClientFactory::new().expect("http");
+    Providers::unpaced_on(
+        Arc::new(droppedneedle_providers::ReqwestWire::new(&http)),
+        Arc::clone(clock) as Arc<dyn droppedneedle_kernel::clock::Clock>,
+        ProviderEndpoints::closed(),
+    )
+    .newznab
+}
+
+/// A Usenet source over `clients` and one Newznab entry per tuple, in
+/// priority order.
+async fn source_over(
+    journal: &Arc<Journal>,
+    clients: UsenetClients,
+    entries: Vec<(&str, NewznabClient, u32)>,
+) -> UsenetSource {
+    let indexers: Vec<Arc<dyn Indexer>> = entries
+        .into_iter()
+        .map(|(id, client, priority)| {
+            Arc::new(NewznabIndexer::new(
+                vec![NewznabIndexerEntry {
+                    client,
+                    id: id.to_owned(),
+                    name: id.to_owned(),
+                    categories: vec![3040],
+                    enabled: true,
+                    priority,
+                    limit: 100,
+                }],
+                WAIT,
+                WAIT,
+            )) as Arc<dyn Indexer>
+        })
+        .collect();
+    UsenetSource::new(
+        clients,
+        indexers,
+        test_policy(),
+        Arc::clone(journal),
+        None,
+        no_targets(journal).await,
+    )
+}
+
+/// A SABnzbd queue at its mock, with its downloads mount under `dir`.
+fn sab_queue(base: &str, dir: &Path) -> UsenetQueue {
+    UsenetQueue::Sabnzbd(Arc::new(SabnzbdQueue::new(
+        SabnzbdClient::new(
+            reqwest::Client::new(),
+            grab_http(),
+            public_grab_http(),
+            base,
+            "SABKEY",
+            2,
+            Duration::from_millis(1),
+        ),
+        base,
+        "SABKEY",
+        dir.join("complete"),
+        test_policy(),
+    )))
+}
+
+/// A paced grab through the source seam keeps the wait the indexer named,
+/// for SABnzbd and NZBGet alike, and never looks like a rejected release.
+#[tokio::test]
+async fn nzb_paced_retry_after_survives_the_source_seam() {
+    use droppedneedle_acquire::downloads::sources::SourceError;
+
+    const NOW: i64 = 1_700_000_000;
+    let clock = Arc::new(ManualClock::at(NOW * 1000));
+    let oldest = time::OffsetDateTime::from_unix_timestamp(NOW - 86_400 + 120)
+        .expect("stamp")
+        .format(&time::format_description::well_known::Rfc2822)
+        .expect("rfc2822");
+    let limits = format!(
+        r#"<newznab:apilimits apiCurrent="1" apiMax="100" grabCurrent="1" grabMax="1" grabOldestTime="{oldest}"/>"#
+    );
+    let feed = one_release_feed("Portishead - Dummy (1994) [FLAC]", &limits, GrabAnswer::Nzb).await;
+    let newznab = newznab_on_clock(&clock);
+    let client = newznab.client("paced", "Paced", &format!("{}/api", feed.base), "NZKEY");
+    let dir = ScratchDir::new("paced-seam");
+
+    let sab = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab serves");
+    let journal = journal_with_task("t-sab-paced", "Portishead", "Dummy").await;
+    let source = source_over(
+        &journal,
+        sab_queue(&sab_base, &dir).into(),
+        vec![("paced", client.clone(), 1)],
+    )
+    .await;
+    let error = source
+        .enqueue("t-sab-paced", 0)
+        .await
+        .expect_err("the grab is paced");
+    assert!(
+        matches!(
+            error,
+            SourceError::Paced {
+                retry_after: Some(120),
+                ..
+            }
+        ),
+        "SABnzbd: {error:?}"
+    );
+    assert_eq!(
+        feed.grabs.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a capped grab is never sent"
+    );
+
+    let nzbget = NzbgetMock::new();
+    let (nzbget_base, _nzbget_server) = serve_loopback(nzbget.router())
+        .await
+        .expect("nzbget serves");
+    let queue = NzbgetQueue::new(
+        NzbgetClient::new(
+            droppedneedle_kernel::http_client::HttpClientFactory::new()
+                .expect("http")
+                .same_host_redirects()
+                .clone(),
+            grab_http(),
+            public_grab_http(),
+            &nzbget_base,
+            "",
+            "",
+            2,
+            Duration::from_millis(1),
+        ),
+        &nzbget_base,
+        dir.join("nzbget"),
+        test_policy(),
+    );
+    let journal = journal_with_task("t-nzb-paced", "Portishead", "Dummy").await;
+    let source = source_over(
+        &journal,
+        UsenetQueue::Nzbget(Arc::new(queue)).into(),
+        vec![("paced", client, 1)],
+    )
+    .await;
+    let error = source
+        .enqueue("t-nzb-paced", 0)
+        .await
+        .expect_err("the grab is paced");
+    assert!(
+        matches!(
+            error,
+            SourceError::Paced {
+                retry_after: Some(120),
+                ..
+            }
+        ),
+        "NZBGet: {error:?}"
+    );
+}
+
+/// A capped indexer's warm search cache is not served, and the pick falls
+/// through to the next indexer's release instead of retrying the capped one.
+#[tokio::test]
+async fn capped_indexer_is_skipped_in_cache_and_enqueue_pick() {
+    let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+    let newznab = newznab_on_clock(&clock);
+    let primed = "Portishead - Dummy (1994) [FLAC]";
+    let other = "Portishead - Dummy (1994) [FLAC] [Remaster]";
+    let capped = one_release_feed(
+        primed,
+        r#"<newznab:apilimits apiCurrent="1" apiMax="100" grabCurrent="1" grabMax="1"/>"#,
+        GrabAnswer::Nzb,
+    )
+    .await;
+    let fresh = one_release_feed(other, "", GrabAnswer::Nzb).await;
+    let dir = ScratchDir::new("capped-indexer");
+    let sab = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab serves");
+    let journal = journal_with_task("t-skip", "Portishead", "Dummy").await;
+    let source = source_over(
+        &journal,
+        sab_queue(&sab_base, &dir).into(),
+        vec![
+            (
+                "capped",
+                newznab.client("capped", "Capped", &format!("{}/api", capped.base), "NZKEY"),
+                1,
+            ),
+            (
+                "fresh",
+                newznab.client("fresh", "Fresh", &format!("{}/api", fresh.base), "NZKEY"),
+                2,
+            ),
+        ],
+    )
+    .await;
+
+    // The first look warms both caches; the cap is read from this answer.
+    let first = source
+        .search(&album("Portishead", "Dummy"))
+        .await
+        .expect("searches");
+    let titles: Vec<&str> = first
+        .iter()
+        .map(|candidate| candidate.view.title.as_str())
+        .collect();
+    assert!(titles.contains(&primed), "{titles:?}");
+    assert!(titles.contains(&other), "{titles:?}");
+
+    // The capped indexer's cached copy is not served again.
+    let second = source
+        .search(&album("Portishead", "Dummy"))
+        .await
+        .expect("searches");
+    let titles: Vec<&str> = second
+        .iter()
+        .map(|candidate| candidate.view.title.as_str())
+        .collect();
+    assert!(!titles.contains(&primed), "capped cache served: {titles:?}");
+    assert!(titles.contains(&other), "{titles:?}");
+
+    let handle = source.enqueue("t-skip", 0).await.expect("takes the other");
+    assert_eq!(
+        handle.release_identity,
+        usenet_identity(other, FEED_SIZE),
+        "the pick moves to the indexer that can still grab"
+    );
+    assert_eq!(
+        capped.grabs.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the capped indexer is never asked"
+    );
+    assert_eq!(
+        fresh.grabs.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the other indexer's grab is sent"
+    );
+}
+
+/// A grab the indexer answers with a 429 moves the pick to the next
+/// indexer rather than failing the task; when every indexer is capped the
+/// task waits instead of being rejected as having no source.
+#[tokio::test]
+async fn paced_grabs_fall_over_and_pace_the_task_when_every_indexer_is_capped() {
+    use droppedneedle_acquire::downloads::sources::SourceError;
+
+    let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+    let newznab = newznab_on_clock(&clock);
+    let first_choice = "Portishead - Dummy (1994) [FLAC]";
+    let other = "Portishead - Dummy (1994) [FLAC] [Remaster]";
+    let paced = one_release_feed(first_choice, "", GrabAnswer::FirstPaced(120)).await;
+    let fresh = one_release_feed(other, "", GrabAnswer::Nzb).await;
+    let dir = ScratchDir::new("paced-grab");
+    let sab = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab serves");
+    let journal = journal_with_task("t-fallover", "Portishead", "Dummy").await;
+    let source = source_over(
+        &journal,
+        sab_queue(&sab_base, &dir).into(),
+        vec![
+            (
+                "paced",
+                newznab.client("paced", "Paced", &format!("{}/api", paced.base), "NZKEY"),
+                1,
+            ),
+            (
+                "fresh",
+                newznab.client("fresh", "Fresh", &format!("{}/api", fresh.base), "NZKEY"),
+                2,
+            ),
+        ],
+    )
+    .await;
+    let handle = source
+        .enqueue("t-fallover", 0)
+        .await
+        .expect("the next indexer takes it");
+    assert_eq!(
+        handle.release_identity,
+        usenet_identity(other, FEED_SIZE),
+        "the paced release is skipped"
+    );
+    assert_eq!(
+        paced.grabs.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the paced grab was asked once"
+    );
+    assert_eq!(
+        fresh.grabs.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the other indexer's grab is sent"
+    );
+
+    // Every indexer capped: the task waits for the shortest cap.
+    let capped_a = one_release_feed(
+        first_choice,
+        r#"<newznab:apilimits apiCurrent="1" apiMax="100" grabCurrent="1" grabMax="1"/>"#,
+        GrabAnswer::Nzb,
+    )
+    .await;
+    let capped_b = one_release_feed(
+        other,
+        r#"<newznab:apilimits apiCurrent="1" apiMax="100" grabCurrent="1" grabMax="1"/>"#,
+        GrabAnswer::Nzb,
+    )
+    .await;
+    let journal = journal_with_task("t-both-capped", "Portishead", "Dummy").await;
+    let source = source_over(
+        &journal,
+        UsenetQueue::Sabnzbd(Arc::new(SabnzbdQueue::new(
+            SabnzbdClient::new(
+                reqwest::Client::new(),
+                grab_http(),
+                public_grab_http(),
+                &sab_base,
+                "SABKEY",
+                2,
+                Duration::from_millis(1),
+            ),
+            &sab_base,
+            "SABKEY",
+            dir.join("complete"),
+            test_policy(),
+        )))
+        .into(),
+        vec![
+            (
+                "capped-a",
+                newznab.client(
+                    "capped-a",
+                    "Capped A",
+                    &format!("{}/api", capped_a.base),
+                    "NZKEY",
+                ),
+                1,
+            ),
+            (
+                "capped-b",
+                newznab.client(
+                    "capped-b",
+                    "Capped B",
+                    &format!("{}/api", capped_b.base),
+                    "NZKEY",
+                ),
+                2,
+            ),
+        ],
+    )
+    .await;
+    let error = source
+        .enqueue("t-both-capped", 0)
+        .await
+        .expect_err("both indexers are capped");
+    assert!(
+        matches!(
+            error,
+            SourceError::Paced {
+                retry_after: Some(_),
+                ..
+            }
+        ),
+        "a capped pick is paced, never rejected: {error:?}"
+    );
+    assert_eq!(
+        capped_a.grabs.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no capped grab is sent"
+    );
+    assert_eq!(
+        capped_b.grabs.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no capped grab is sent"
     );
 }
 

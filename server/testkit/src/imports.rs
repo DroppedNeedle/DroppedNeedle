@@ -123,6 +123,7 @@ pub fn spotify_track(id: &str, name: &str, artist: &str, album: (&str, &str), is
 pub struct MockRecorder {
     inner: Arc<Mutex<RecordedCalls>>,
     limit_playlists: Arc<std::sync::atomic::AtomicBool>,
+    limit_playlist_items: Arc<Mutex<(usize, u64)>>,
     refuse_refresh: Arc<Mutex<Option<(u16, &'static str)>>>,
     library: Arc<Mutex<MockLibrary>>,
     lidarr_statuses: ScriptedStatuses,
@@ -197,6 +198,24 @@ impl MockRecorder {
     pub fn limit_playlists(&self) {
         self.limit_playlists
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Answer `/playlists/{id}/items` with a 429 asking for `retry_after`
+    /// seconds, `times` times, then answer as usual.
+    pub fn limit_playlist_items(&self, times: usize, retry_after: u64) {
+        if let Ok(mut limit) = self.limit_playlist_items.lock() {
+            *limit = (times, retry_after);
+        }
+    }
+
+    /// One turn of the item limit: the wait to answer with, then spent.
+    fn item_limit(&self) -> Option<u64> {
+        let mut limit = self.limit_playlist_items.lock().ok()?;
+        if limit.0 == 0 {
+            return None;
+        }
+        limit.0 -= 1;
+        Some(limit.1)
     }
 
     /// The redirect URI the mock app lists.
@@ -588,6 +607,13 @@ async fn spotify_items(
         .record(|calls| calls.spotify_paths.push(format!("/playlists/{id}/items")));
     if !spotify_authed(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Some(retry_after) = state.recorder.item_limit() {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+        )
+            .into_response();
     }
     if id == SPOTIFY_PLAYLIST_NOT_JOINED {
         return StatusCode::FORBIDDEN.into_response();

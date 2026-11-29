@@ -333,7 +333,9 @@ impl DownloadWorker {
                 })
                 .await;
                 match error {
-                    SourceError::Unavailable(_) => Polled::Unavailable(lane),
+                    SourceError::Unavailable(_) | SourceError::Paced { .. } => {
+                        Polled::Unavailable(lane)
+                    }
                     _ => Polled::Answered,
                 }
             }

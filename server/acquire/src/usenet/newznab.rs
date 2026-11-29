@@ -210,6 +210,17 @@ impl NewznabIndexer {
         self.entries.iter().any(|entry| entry.enabled)
     }
 
+    /// The shortest wait any enabled indexer's grabs ask for, when one is
+    /// at its grab cap or resting. Read-only: asking spends no grab.
+    #[must_use]
+    pub fn grab_wait(&self) -> Option<Duration> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.enabled)
+            .filter_map(|entry| entry.client.grab_wait())
+            .min()
+    }
+
     /// Album search: `artist album` free text, structured `t=music` when
     /// caps allows it.
     pub async fn search_album(
@@ -340,7 +351,9 @@ impl NewznabIndexer {
     /// One indexer's search. The bool reports a successful indexer answer
     /// (results or a genuine empty); rate limits (the indexer's, its daily
     /// cap, or a turn too far off) and refused keys report false so the
-    /// ladder never retries on their silence.
+    /// ladder never retries on their silence. An indexer at its grab cap
+    /// serves nothing, its warm cache included: none of its releases could
+    /// be fetched, and another indexer may have the release.
     #[allow(clippy::too_many_arguments)]
     async fn search_one(
         &self,
@@ -353,6 +366,13 @@ impl NewznabIndexer {
         text_only: bool,
     ) -> Result<(Vec<UsenetRelease>, bool), NewznabError> {
         let now = Instant::now();
+        if entry.client.grab_wait().is_some() {
+            tracing::debug!(
+                indexer = entry.name.as_str(),
+                "newznab indexer at its grab cap; search skipped"
+            );
+            return Ok((Vec::new(), false));
+        }
         let cache_key = (entry.id.clone(), query.to_owned());
         if let Ok(guard) = self.search_cache.lock()
             && let Some((until, releases)) = guard.get(&cache_key)
@@ -505,6 +525,10 @@ impl Indexer for NewznabIndexer {
             .iter()
             .find(|entry| entry.id == indexer_id)
             .map(|entry| entry.client.clone())
+    }
+
+    fn grab_wait(&self) -> Option<Duration> {
+        NewznabIndexer::grab_wait(self)
     }
 
     fn search<'a>(

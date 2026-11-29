@@ -492,6 +492,28 @@ impl NewznabClient {
         &self.name
     }
 
+    /// How long this indexer's grabs are paced for, when its daily grab
+    /// cap is reached or it is resting: read-only, so asking spends no
+    /// grab and calls nothing.
+    #[must_use]
+    pub fn grab_wait(&self) -> Option<Duration> {
+        let now = self.clock.now_unix();
+        let capped = {
+            let allowance = self.indexer.allowance();
+            allowance
+                .grab
+                .wait(now)
+                .and_then(|wait| u64::try_from(wait).ok())
+                .filter(|wait| *wait > 0)
+                .map(Duration::from_secs)
+        };
+        if capped.is_some() {
+            return capped;
+        }
+        let cooling = self.indexer.grabs.limiter().cooling_for();
+        (cooling > USER_COOLDOWN_WAIT).then_some(cooling)
+    }
+
     /// Parsed `t=caps`.
     ///
     /// # Errors
