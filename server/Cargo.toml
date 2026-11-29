@@ -176,12 +176,12 @@ url.workspace = true
 zip.workspace = true
 
 # The profile the shipped binaries are built with (the dev image and
-# releases): fat link-time optimisation and one codegen unit for a smaller
-# binary, no symbols or debug info.
+# releases): thin link-time optimisation, no symbols or debug info. Fat LTO
+# with one codegen unit linked the server alone for about 15 minutes and ran
+# the 16 GB arm64 runner out of memory.
 [profile.release]
 strip = true
-lto = "fat"
-codegen-units = 1
+lto = "thin"
 
 # Release without link-time optimisation, which builds much quicker and with
 # less memory: what `make image` builds by default.
