@@ -18,7 +18,6 @@ use super::seams::{
     ContributionCatalog, DiscogsContrib, DuplicateSearchFacts, MusicBrainzContrib, ProviderFailure,
     UrlRelation,
 };
-use crate::clock::LibraryClock as _;
 use droppedneedle_providers::ProviderError;
 use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::discogs;

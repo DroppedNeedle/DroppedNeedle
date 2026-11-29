@@ -40,7 +40,6 @@ use super::queue::{
 pub use super::queue::{album_input_revision, offer_album};
 use super::sources::ArtistAnswer;
 use super::stores::{Approval, AttemptLanding, RELEASE_FRESH_SECS, StoreError, land_job};
-use crate::clock::LibraryClock as _;
 use crate::corrections::artist_convergence::{
     any_waiting, converge_ids, follow_moved, follow_waiting,
 };

@@ -31,4 +31,5 @@ pub mod runtime_config;
 pub mod schema;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub mod text;
 pub mod upgrade_progress;

@@ -11,7 +11,6 @@
 use droppedneedle_kernel::db::DbError;
 use rusqlite::OptionalExtension as _;
 
-use super::source::BoxFuture;
 use super::sql;
 
 /// Whether a user browses every folder or a chosen few.
@@ -73,19 +72,6 @@ pub struct FolderResolution {
     pub source_available: bool,
 }
 
-/// Folder preference persistence. Errors carry a log-only cause.
-pub trait FolderStore: Send + Sync {
-    /// Fetch one user's preference. A missing row reads as the "all" default.
-    fn get<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, Result<FolderPreference, String>>;
-
-    /// Replace one user's preference.
-    fn set<'a>(
-        &'a self,
-        user_id: &'a str,
-        preference: FolderPreference,
-    ) -> BoxFuture<'a, Result<(), String>>;
-}
-
 /// One `media_navidrome_folder_preferences` row as stored.
 struct FolderPreferenceRow {
     mode: FolderMode,
@@ -130,63 +116,55 @@ impl SqliteFolderStore {
     ) -> Self {
         Self { db, clock }
     }
-}
 
-impl FolderStore for SqliteFolderStore {
-    fn get<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, Result<FolderPreference, String>> {
+    /// Fetch one user's preference. A missing row reads as the "all" default.
+    pub async fn get(&self, user_id: &str) -> Result<FolderPreference, String> {
         let user_id = user_id.to_owned();
-        Box::pin(async move {
-            let row = self
-                .db
-                .read("remotes.folders.get", move |conn| {
-                    Ok(conn
-                        .query_row(
-                            sql::FOLDER_PREFERENCE.text(),
-                            [user_id],
-                            FolderPreferenceRow::from_row,
-                        )
-                        .optional()?)
-                })
-                .await
-                .map_err(|error: DbError| error.to_string())?;
-            row.map_or_else(
-                || Ok(FolderPreference::default()),
-                FolderPreferenceRow::decode,
-            )
-        })
+        let row = self
+            .db
+            .read("remotes.folders.get", move |conn| {
+                Ok(conn
+                    .query_row(
+                        sql::FOLDER_PREFERENCE.text(),
+                        [user_id],
+                        FolderPreferenceRow::from_row,
+                    )
+                    .optional()?)
+            })
+            .await
+            .map_err(|error: DbError| error.to_string())?;
+        row.map_or_else(
+            || Ok(FolderPreference::default()),
+            FolderPreferenceRow::decode,
+        )
     }
 
-    fn set<'a>(
-        &'a self,
-        user_id: &'a str,
-        preference: FolderPreference,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    /// Replace one user's preference.
+    pub async fn set(&self, user_id: &str, preference: FolderPreference) -> Result<(), String> {
         let user_id = user_id.to_owned();
         let now = self.clock.now_ms();
-        Box::pin(async move {
-            let selected = serde_json::to_string(&preference.selected_folder_ids)
-                .map_err(|error| error.to_string())?;
-            self.db
-                .write(
-                    droppedneedle_kernel::db::Lane::Foreground,
-                    "remotes.folders.set",
-                    move |tx| {
-                        tx.execute(
-                            sql::SAVE_FOLDER_PREFERENCE.text(),
-                            rusqlite::params![
-                                user_id,
-                                preference.mode,
-                                selected,
-                                preference.server_identity,
-                                now
-                            ],
-                        )?;
-                        Ok(())
-                    },
-                )
-                .await
-                .map_err(|error: DbError| error.to_string())
-        })
+        let selected = serde_json::to_string(&preference.selected_folder_ids)
+            .map_err(|error| error.to_string())?;
+        self.db
+            .write(
+                droppedneedle_kernel::db::Lane::Foreground,
+                "remotes.folders.set",
+                move |tx| {
+                    tx.execute(
+                        sql::SAVE_FOLDER_PREFERENCE.text(),
+                        rusqlite::params![
+                            user_id,
+                            preference.mode,
+                            selected,
+                            preference.server_identity,
+                            now
+                        ],
+                    )?;
+                    Ok(())
+                },
+            )
+            .await
+            .map_err(|error: DbError| error.to_string())
     }
 }
 

@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use rusqlite::params;
 
-use crate::clock::LibraryClock as _;
 use crate::sql;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::writer::Lane;

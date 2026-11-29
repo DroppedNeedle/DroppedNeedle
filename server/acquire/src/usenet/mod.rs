@@ -32,16 +32,9 @@ pub mod queue;
 pub mod sabnzbd;
 pub mod sabnzbd_models;
 
-use droppedneedle_kernel::http_client::{BodyError, read_capped};
-
 /// The most an indexer response may weigh before it is refused. A search
 /// page is at most a few megabytes even from an indexer that allows 1000
 /// results a page (about 3 KB an item with extended attributes), and a
 /// caps document is tens of kilobytes, so 10 MB refuses nothing real and
 /// still stops an indexer from filling memory.
 pub const MAX_INDEXER_BODY_BYTES: usize = 10 * 1024 * 1024;
-
-/// Read an indexer body under [`MAX_INDEXER_BODY_BYTES`].
-pub(crate) async fn read_indexer_body(response: reqwest::Response) -> Result<Vec<u8>, BodyError> {
-    read_capped(response, MAX_INDEXER_BODY_BYTES).await
-}

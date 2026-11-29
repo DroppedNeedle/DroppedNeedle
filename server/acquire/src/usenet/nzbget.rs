@@ -24,10 +24,10 @@ use super::sabnzbd::{
     DIAGNOSIS_SAMPLE, Health, MAX_NZB_BYTES, Materialization, MountDiagnosis, NzbFetchError,
     NzbGrab, TaskHandle, TaskStatus, dir_has_file, exact_local_storage, fetch_nzb, grab_nzb,
     local_storage, mount_has_any_file, mount_healthy, non_empty, redact_query_secrets,
-    response_snippet, retrying,
 };
-use crate::client_error::{ClientError, Service, retry_after};
-use droppedneedle_kernel::http_client::{BodyError, read_capped, transport_error};
+use crate::client_error::{ClientError, Service};
+use crate::http::{check_and_read, join_url, retrying};
+use droppedneedle_kernel::http_client::transport_error;
 use droppedneedle_providers::executor::decode_failure;
 
 /// The most one NZBGet answer may weigh. The largest is the history list,
@@ -254,11 +254,13 @@ impl NzbgetClient {
             "params": params,
         })
         .to_string();
-        let url = format!("{}/jsonrpc", self.base_url);
+        let url = join_url(&self.base_url, &["jsonrpc"]).ok_or_else(|| {
+            ClientError::transport(Service::Nzbget, "the NZBGet URL is not a usable address")
+        })?;
         let request = || {
             let mut builder = self
                 .http
-                .post(&url)
+                .post(url.clone())
                 .header(CONTENT_TYPE, "application/json")
                 .body(body.clone())
                 .timeout(timeout);
@@ -271,25 +273,15 @@ impl NzbgetClient {
         let response = retrying(request, attempts, self.retry_backoff)
             .await
             .map_err(|err| ClientError::transport(Service::Nzbget, transport_error(err)))?;
-        let status = response.status().as_u16();
-        // A 3xx here is a redirect to another host or to plain http, which
-        // the client does not follow: not an answer.
-        if status >= 300 {
-            let wait = retry_after(response.headers());
-            let snippet = response_snippet(response).await;
-            return Err(
-                ClientError::for_status(Service::Nzbget, status, wait, snippet.as_bytes()).into(),
-            );
-        }
-        let bytes =
-            read_capped(response, MAX_NZBGET_BODY_BYTES)
-                .await
-                .map_err(|error| match error {
-                    BodyError::TooLarge => decode("the answer is too large to read".to_owned()),
-                    BodyError::Transport(detail) => {
-                        ClientError::transport(Service::Nzbget, detail).into()
-                    }
-                })?;
+        let bytes = check_and_read(
+            response,
+            Service::Nzbget,
+            MAX_NZBGET_BODY_BYTES,
+            || "the answer is too large to read".to_owned(),
+            None,
+            true,
+        )
+        .await?;
         // A page that is not JSON-RPC is almost always the web UI: the URL
         // points somewhere other than NZBGet's root.
         let reply: RpcReply = serde_json::from_slice(&bytes).map_err(|_| {

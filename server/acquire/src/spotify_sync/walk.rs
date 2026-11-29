@@ -122,14 +122,7 @@ fn stop_of(error: RequestsError) -> WalkStop {
 
 /// The first credited artist of an entry's artist text, as a request
 /// names it.
-fn first_artist(artist: &str) -> String {
-    artist
-        .split([',', ';'])
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
+use droppedneedle_kernel::text::first_artist;
 
 impl SpotifySync {
     /// Whether the owner's songs are requested by themselves: by role for

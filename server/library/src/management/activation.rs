@@ -13,7 +13,6 @@ use super::models::{
 use super::profile;
 use super::service::{JobSpec, Management, stale};
 use super::store;
-use crate::clock::LibraryClock as _;
 use crate::management::settings::service::{ActivationProofPins, LibraryManagementService};
 use crate::management::settings::settings_revision;
 use crate::publish::snapshots::sha256_hex;

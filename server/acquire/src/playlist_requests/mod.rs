@@ -121,14 +121,7 @@ fn is_missing(track: &PlaylistTrack) -> bool {
 
 /// The first credited artist of an entry's artist text, as a request
 /// names it.
-fn first_artist(artist: &str) -> String {
-    artist
-        .split([',', ';'])
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
+use droppedneedle_kernel::text::first_artist;
 
 /// One album a press considers: its group, the entry that names it first
 /// and how many of the playlist's songs it carries.

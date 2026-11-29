@@ -315,13 +315,18 @@ const HTTP: Rule = Rule {
             why: USER_RUN,
         },
         Allow {
+            path: "acquire/src/http.rs",
+            shapes: &["client"],
+            why: USER_RUN,
+        },
+        Allow {
             path: "acquire/src/usenet/prowlarr.rs",
-            shapes: &["client", "send"],
+            shapes: &["client"],
             why: USER_RUN,
         },
         Allow {
             path: "acquire/src/imports/lidarr.rs",
-            shapes: &["client", "send"],
+            shapes: &["client"],
             why: USER_RUN,
         },
         Allow {

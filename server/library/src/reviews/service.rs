@@ -1,6 +1,5 @@
 //! The operations service's review calls and review jobs.
 
-use crate::clock::LibraryClock as _;
 use crate::identify::models::{AlbumIdentity, ReviewState};
 use crate::jobs::OperationJob;
 use crate::jobs::OperationState;

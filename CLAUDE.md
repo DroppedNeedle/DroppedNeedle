@@ -442,8 +442,9 @@ Run from the repo root. `make help` lists every target.
   `Retry-After`, with a row in `rates.rs`. No area builds its own request
   to the internet. Services the user runs keep one client each, built from
   the factory, with no rate limiter: media servers through
-  `ConnectionResolver` (below), and slskd, SABnzbd, Lidarr, Prowlarr and
-  Deemix through their client in acquire. The caller always states its priority
+  `ConnectionResolver` (below), and slskd, SABnzbd, NZBGet, Lidarr, Prowlarr and
+  Deemix through their client in acquire, sharing `acquire/src/http.rs` for URL
+  joining, retries, capped reads, status mapping and JSON decode. The caller always states its priority
   (a person waiting is user priority, background work is background);
   there is no default. slskd and Prowlarr calls follow a redirect only on
   the same host and never to http (the factory's `same_host_redirects`),

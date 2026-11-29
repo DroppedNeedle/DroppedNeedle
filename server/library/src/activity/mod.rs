@@ -19,7 +19,6 @@ use droppedneedle_kernel::db::{Db, DbError};
 
 use self::feed::{FeedInputs, LibraryActivity};
 use self::store::{ControlError, IdentificationControl};
-use super::clock::LibraryClock as _;
 use super::scan::models::{Counters, ScanRun};
 use super::scan::sqlite_store::SqliteScanStore;
 use super::scan::store::ScanStoreError;

@@ -17,7 +17,6 @@ use super::reasons::ItemReason;
 use super::selection;
 use super::service::{JobSpec, Management, Refused, expired_unapplied, stale};
 use super::store::{self, Snapshot};
-use crate::clock::LibraryClock as _;
 use crate::publish::planner::PlanKind;
 use crate::removal::{MutationError, NO_RECYCLE_BIN, RECYCLE_BIN_UNKNOWN, REMOVAL_CHANGED};
 use rusqlite::OptionalExtension as _;

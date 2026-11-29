@@ -6,7 +6,6 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Lane;
 use droppedneedle_kernel::ids::IdGenerator;
 
-use super::clock::LibraryClock as _;
 use super::identify::models::{IdentifyJob, IdentifyKind};
 use super::identify::service::IdentifyService;
 use super::identify::sqlite::SqliteIdentifyStore;

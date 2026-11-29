@@ -35,7 +35,6 @@ use super::snapshots::{BlobOwner, BlobStore, SnapshotStore, sha256_hex};
 use super::step::{AdoptionFrom, Advanced, Hooks, Run};
 use super::tags_seam::TagDocument;
 use super::{PublishError, paths};
-use crate::clock::LibraryClock as _;
 use crate::scan::models::Availability;
 use droppedneedle_kernel::clock::Clock;
 

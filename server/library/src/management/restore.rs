@@ -17,7 +17,6 @@ use super::selection;
 use super::service::{JobSpec, Management, UNDO_COPY_MISSING, stale};
 use super::sql::{BaselinePurge, BlobSize};
 use super::store::Snapshot;
-use crate::clock::LibraryClock as _;
 use crate::jobs::OperationState;
 use crate::publish::record::changed_since_written;
 use crate::publish::session::BaselineSkip;

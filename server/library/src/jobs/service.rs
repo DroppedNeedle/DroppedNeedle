@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 
-use crate::clock::LibraryClock as _;
 use crate::identify::service::IdentifyService;
 use crate::identify::sqlite::SqliteIdentifyStore;
 use crate::jobs::OperationJob;

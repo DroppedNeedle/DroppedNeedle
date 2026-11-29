@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::activity::store::EventStream;
-use crate::clock::LibraryClock as _;
 use crate::scan::models::transition;
 use crate::scan::sql;
 use droppedneedle_kernel::db::statement::Statement;

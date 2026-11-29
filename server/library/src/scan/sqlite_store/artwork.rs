@@ -49,7 +49,6 @@ use rusqlite::params;
 use sha2::{Digest as _, Sha256};
 
 use super::{Lane, RunStop, ScanStoreError, SqliteScanStore};
-use crate::clock::LibraryClock as _;
 use crate::scan::models::ArtworkSource;
 use crate::tags::TagsError;
 use droppedneedle_providers::coverart::sniff_image_content_type;

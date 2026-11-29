@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::adapters::FsSpaceProbe;
-use crate::clock::LibraryClock as _;
 use crate::publish::bin::BinSource;
 use crate::publish::journal::{JournalState, JournalStore};
 use crate::publish::paths::{ResolvedRoot, Root, left_out};

@@ -17,7 +17,6 @@ pub use identify::{FakeProviders, file_review};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::clock::LibraryClock as _;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::statement::StatementFile;
 use droppedneedle_kernel::db::{Db, Lane};

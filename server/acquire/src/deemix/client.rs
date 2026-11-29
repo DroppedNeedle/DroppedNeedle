@@ -460,11 +460,8 @@ impl DeemixClient {
 
     /// The address of `route`, built on the parsed base.
     fn url(&self, route: Route, query: &[(&str, &str)]) -> Result<Url, DeemixError> {
-        let mut url = self.base.clone();
-        url.path_segments_mut()
-            .map_err(|()| DeemixError::BadUrl)?
-            .pop_if_empty()
-            .extend(["api", route.name()]);
+        let mut url = crate::http::join_base(&self.base, &["api", route.name()])
+            .ok_or(DeemixError::BadUrl)?;
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }

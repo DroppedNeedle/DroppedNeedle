@@ -49,6 +49,7 @@ pub mod flows;
 pub mod folder_overlap;
 pub mod follows;
 pub mod held;
+pub(crate) mod http;
 pub mod import_folder;
 pub mod imports;
 pub mod intake;

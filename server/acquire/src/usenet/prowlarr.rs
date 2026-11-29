@@ -18,12 +18,12 @@ use futures_util::future::BoxFuture;
 use reqwest::Client;
 use serde::Deserialize;
 
+use super::MAX_INDEXER_BODY_BYTES;
 use super::indexer::{Indexer, IndexerQuery};
 use super::newznab::{IndexerResult, UsenetRelease, newznab_retry_queries, parse_rfc2822_date};
-use super::{MAX_INDEXER_BODY_BYTES, read_indexer_body};
-use crate::client_error::{ClientError, Service, retry_after};
+use crate::client_error::{ClientError, Service};
 use crate::downloads::source_tag::SourceTag;
-use droppedneedle_kernel::http_client::{BodyError, transport_error};
+use crate::http::{decode_json, join_url, send_checked};
 
 // ---------------------------------------------------------------------------
 // Wire models (devopsarr/prowlarr-py shapes).
@@ -187,8 +187,8 @@ impl ProwlarrClient {
         &self,
         timeout: Duration,
     ) -> Result<Option<ProwlarrSystemStatus>, ClientError> {
-        match self.get("/system/status", &[], timeout).await {
-            Ok(content) => Ok(Some(decode(&content)?)),
+        match self.get(&["system", "status"], &[], timeout).await {
+            Ok(content) => Ok(Some(decode_json(Service::Prowlarr, &content)?)),
             Err(ClientError::NotFound { .. }) => Ok(None),
             Err(err) => Err(err),
         }
@@ -199,8 +199,8 @@ impl ProwlarrClient {
         &self,
         timeout: Duration,
     ) -> Result<Vec<ProwlarrIndexerInfo>, ClientError> {
-        let content = self.get("/indexer", &[], timeout).await?;
-        decode(&content)
+        let content = self.get(&["indexer"], &[], timeout).await?;
+        decode_json(Service::Prowlarr, &content)
     }
 
     /// Basic free-text `GET /api/v1/search` (no `type` param: that is the
@@ -222,8 +222,8 @@ impl ProwlarrClient {
             params.push(("indexerIds".to_owned(), id.to_string()));
         }
         params.push(("limit".to_owned(), limit.to_string()));
-        let content = self.get("/search", &params, timeout).await?;
-        let releases: Vec<ProwlarrRelease> = decode(&content)?;
+        let content = self.get(&["search"], &params, timeout).await?;
+        let releases: Vec<ProwlarrRelease> = decode_json(Service::Prowlarr, &content)?;
         Ok(releases
             .iter()
             .filter_map(|release| self.to_usenet(release))
@@ -269,55 +269,37 @@ impl ProwlarrClient {
 
     async fn get(
         &self,
-        path: &str,
+        segments: &[&str],
         params: &[(String, String)],
         timeout: Duration,
     ) -> Result<Vec<u8>, ClientError> {
-        let url = format!("{}{path}", self.api_base());
+        let mut path = Vec::with_capacity(2 + segments.len());
+        path.extend_from_slice(&["api", "v1"]);
+        path.extend_from_slice(segments);
+        let url = join_url(&self.base_url, &path).ok_or_else(|| {
+            ClientError::transport(
+                Service::Prowlarr,
+                "the Prowlarr URL is not a usable address",
+            )
+        })?;
         let refs: Vec<(&str, &str)> = params
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
-        let response = self
-            .http
-            .get(&url)
-            .query(&refs)
-            .header("X-Api-Key", &self.api_key)
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(|err| ClientError::transport(Service::Prowlarr, transport_error(err)))?;
-        let status = response.status().as_u16();
-        // A 3xx here is a redirect the client would not follow, not an
-        // answer.
-        if status >= 300 {
-            let wait = retry_after(response.headers());
-            return Err(ClientError::for_status(
-                Service::Prowlarr,
-                status,
-                wait,
-                b"",
-            ));
-        }
-        read_indexer_body(response)
-            .await
-            .map_err(|error| match error {
-                BodyError::TooLarge => ClientError::decode(
-                    Service::Prowlarr,
-                    format!("response is larger than {MAX_INDEXER_BODY_BYTES} bytes"),
-                ),
-                BodyError::Transport(detail) => ClientError::transport(Service::Prowlarr, detail),
-            })
+        send_checked(
+            self.http
+                .get(url)
+                .query(&refs)
+                .header("X-Api-Key", &self.api_key)
+                .timeout(timeout),
+            Service::Prowlarr,
+            MAX_INDEXER_BODY_BYTES,
+            || format!("response is larger than {MAX_INDEXER_BODY_BYTES} bytes"),
+            None,
+            false,
+        )
+        .await
     }
-
-    fn api_base(&self) -> String {
-        format!("{}/api/v1", self.base_url)
-    }
-}
-
-fn decode<T: serde::de::DeserializeOwned>(content: &[u8]) -> Result<T, ClientError> {
-    serde_json::from_slice(content)
-        .map_err(|err| ClientError::decode(Service::Prowlarr, err.to_string()))
 }
 
 /// `publishDate` (ISO-8601 when present) → unix time. ISO first, then the

@@ -12,11 +12,11 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::models::{LidarrArtistCandidate, LidarrArtistListResponse, LidarrImportResponse};
-use crate::client_error::{ClientError, Service, retry_after};
+use crate::client_error::{ClientError, Service};
 use crate::follows::{Follows, ImportArtist};
+use crate::http::{decode_json, join_url, send_checked};
 use crate::requests::error::RequestsError;
 use crate::settings::ConfigLidarrSettings;
-use droppedneedle_kernel::http_client::{BodyError, read_capped, transport_error};
 use droppedneedle_kernel::runtime_config::ConfigError;
 
 /// Largest Lidarr answer read. `/artist` is one unpaged list of every
@@ -24,31 +24,7 @@ use droppedneedle_kernel::runtime_config::ConfigError;
 /// of megabytes.
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
-/// Largest error answer read, for the short line kept for the log.
-const ERROR_BODY_BYTES: usize = 8 * 1024;
-
-/// True for a well-formed MusicBrainz id: `8-4-4-4-12` lowercase-or-upper
-/// hex, surrounding whitespace ignored, `unknown_` ids rejected.
-pub fn is_valid_mbid(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.starts_with("unknown_") {
-        return false;
-    }
-    let bytes = trimmed.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    for (index, byte) in bytes.iter().enumerate() {
-        if matches!(index, 8 | 13 | 18 | 23) {
-            if *byte != b'-' {
-                return false;
-            }
-        } else if !byte.is_ascii_hexdigit() {
-            return false;
-        }
-    }
-    true
-}
+pub use droppedneedle_providers::musicbrainz::is_valid_mbid;
 
 /// Normalise a Lidarr base URL to a bare origin: trim, default a
 /// schemeless host to `http://` (Lidarr is a plain-http LAN service, never
@@ -120,9 +96,8 @@ impl LidarrClient {
         base_url: &str,
         api_key: &str,
     ) -> Result<LidarrSystemStatus, ClientError> {
-        let body = self.get(base_url, api_key, "/system/status").await?;
-        serde_json::from_slice::<LidarrSystemStatus>(&body)
-            .map_err(|cause| ClientError::decode(Service::Lidarr, cause.to_string()))
+        let body = self.get(base_url, api_key, &["system", "status"]).await?;
+        decode_json(Service::Lidarr, &body)
     }
 
     /// Fetch the whole artist catalog for the import.
@@ -131,45 +106,31 @@ impl LidarrClient {
         base_url: &str,
         api_key: &str,
     ) -> Result<Vec<LidarrArtist>, ClientError> {
-        let body = self.get(base_url, api_key, "/artist").await?;
-        serde_json::from_slice::<Vec<LidarrArtist>>(&body)
-            .map_err(|cause| ClientError::decode(Service::Lidarr, cause.to_string()))
+        let body = self.get(base_url, api_key, &["artist"]).await?;
+        decode_json(Service::Lidarr, &body)
     }
 
-    async fn get(&self, base_url: &str, api_key: &str, path: &str) -> Result<Vec<u8>, ClientError> {
-        let endpoint = format!("{}/api/v1{path}", base_url.trim_end_matches('/'));
-        let response = self
-            .http
-            .get(&endpoint)
-            .header("X-Api-Key", api_key)
-            .send()
-            .await
-            .map_err(|cause| ClientError::transport(Service::Lidarr, transport_error(cause)))?;
-        let status = response.status();
-        if !status.is_success() {
-            let wait = retry_after(response.headers());
-            let body = read_capped(response, ERROR_BODY_BYTES)
-                .await
-                .unwrap_or_default();
-            let mut text = String::from_utf8_lossy(&body).into_owned();
-            if !api_key.is_empty() {
-                text = text.replace(api_key, "<redacted>");
-            }
-            return Err(ClientError::for_status(
-                Service::Lidarr,
-                status.as_u16(),
-                wait,
-                text.as_bytes(),
-            ));
-        }
-        read_capped(response, MAX_BODY_BYTES)
-            .await
-            .map_err(|cause| match cause {
-                BodyError::TooLarge => {
-                    ClientError::decode(Service::Lidarr, "the answer exceeded the size limit")
-                }
-                BodyError::Transport(cause) => ClientError::transport(Service::Lidarr, cause),
-            })
+    async fn get(
+        &self,
+        base_url: &str,
+        api_key: &str,
+        segments: &[&str],
+    ) -> Result<Vec<u8>, ClientError> {
+        let mut path = Vec::with_capacity(2 + segments.len());
+        path.extend_from_slice(&["api", "v1"]);
+        path.extend_from_slice(segments);
+        let url = join_url(base_url, &path).ok_or_else(|| {
+            ClientError::transport(Service::Lidarr, "the Lidarr URL is not a usable address")
+        })?;
+        send_checked(
+            self.http.get(url).header("X-Api-Key", api_key),
+            Service::Lidarr,
+            MAX_BODY_BYTES,
+            || "the answer exceeded the size limit".to_owned(),
+            Some(api_key),
+            true,
+        )
+        .await
     }
 }
 

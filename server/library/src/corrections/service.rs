@@ -18,7 +18,6 @@ use super::reasons;
 use super::reset;
 use super::retag_pairs;
 use crate::catalog_actions::ActionKind;
-use crate::clock::LibraryClock as _;
 use crate::preview::{self, TokenFault};
 use crate::settings::LibrarySettings;
 use droppedneedle_auth::Admin;

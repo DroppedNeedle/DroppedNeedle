@@ -11,7 +11,6 @@ use droppedneedle_kernel::jobs::{
 };
 use tokio::runtime::Handle;
 
-use super::clock::LibraryClock as _;
 use super::identify::queue::Answering;
 use super::publish::PublishError;
 use super::publish::expiry::{self, ExpiryPass, ExpiryReport};

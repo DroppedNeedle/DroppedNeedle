@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use super::groups::{self, build};
 use super::models::{Group, GroupDetail, GroupPage, GroupState, Progress, ReconcileError};
 use super::{reasons, store};
-use crate::clock::LibraryClock as _;
 use crate::corrections::artist_join::{UndoRefused, UndoneJoin, undo_join};
 use droppedneedle_auth::Admin;
 use droppedneedle_kernel::db::{Db, Lane};

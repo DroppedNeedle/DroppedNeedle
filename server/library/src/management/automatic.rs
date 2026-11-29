@@ -25,7 +25,6 @@ use super::reasons::{self, ItemReason};
 use super::service::{JobSpec, Management};
 use super::sql::{AlbumFile, AutomaticDueRow, SkippedRow};
 use super::{planner, profile, store, takeover};
-use crate::clock::LibraryClock as _;
 use crate::edition::status;
 use crate::identify::models::AlbumIdentity;
 use crate::jobs::{ManagementPhase, OperationState};
