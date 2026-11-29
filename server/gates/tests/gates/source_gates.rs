@@ -70,7 +70,7 @@ const OPENS: &[Place] = &[
         "the offline import runs on a connection of its own, with its bundle attached",
     ),
     place(
-        "src/bootstrap/data_dirs.rs",
+        "kernel/src/data_dirs.rs",
         "the read-only stamp probe of an existing database before the runtime opens it, upgrade mode's read of the v2 admins' passwords, and its tests",
     ),
 ];
@@ -114,7 +114,7 @@ const RULES: &[Rule] = &[
             DB,
             TOOL,
             place(
-                "src/bootstrap/data_dirs.rs",
+                "kernel/src/data_dirs.rs",
                 "its tests build a database in WAL mode to probe",
             ),
         ],
@@ -1514,8 +1514,8 @@ const LAYERS: &[(&str, &str)] = &[
     ("catalog", "droppedneedle-catalog"),
     ("acquire", "droppedneedle-acquire"),
     ("compat", "droppedneedle-compat"),
-    (".", "droppedneedle"),
     ("tool", "droppedneedle-tool"),
+    (".", "droppedneedle"),
 ];
 
 /// A crate's shipping dependencies point down the layers only. Cargo

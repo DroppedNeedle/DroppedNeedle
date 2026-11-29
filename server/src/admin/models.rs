@@ -72,30 +72,7 @@ pub struct BackupRunResponse {
     pub duration_ms: u64,
 }
 
-/// One pre-restore verification check.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct RestoreCheck {
-    /// Check name, e.g. `manifest-sha256`.
-    pub name: String,
-    /// Whether the check passed.
-    pub passed: bool,
-    /// Plain-language detail.
-    pub detail: String,
-}
-
-/// Pre-restore verification report. Read-only: nothing here writes or moves
-/// the live database (the actual restore stays an offline CLI).
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct RestoreReport {
-    /// Backup file name the report covers.
-    pub backup: String,
-    /// True when every check passed.
-    pub ok: bool,
-    /// True when an offline restore of this backup should succeed.
-    pub restorable: bool,
-    /// Per-check results.
-    pub checks: Vec<RestoreCheck>,
-}
+pub use droppedneedle_kernel::db::restore_report::{RestoreCheck, RestoreReport};
 
 /// Provider data and image cache counters.
 #[derive(Debug, Clone, Serialize, ToSchema)]

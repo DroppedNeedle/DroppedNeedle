@@ -2,8 +2,6 @@
 //! read-only, and the support bundle's counts.
 
 droppedneedle_kernel::sql! {
-    /// Rows that break a foreign key.
-    pub(super) FOREIGN_KEY_VIOLATIONS = "SELECT COUNT(*) FROM pragma_foreign_key_check";
     /// The support bundle's library and held-file counts.
     pub(super) BUNDLE_COUNTS = "SELECT (SELECT COUNT(*) FROM local_artists) AS artists, \
          (SELECT COUNT(*) FROM local_albums) AS albums, \

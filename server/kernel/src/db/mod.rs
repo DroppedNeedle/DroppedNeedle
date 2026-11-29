@@ -90,6 +90,7 @@ pub mod handle;
 mod lane_tests;
 pub mod migrate;
 pub mod read_pool;
+pub mod restore_report;
 mod savepoint;
 pub(crate) mod scope;
 mod spelled;

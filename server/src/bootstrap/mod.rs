@@ -17,7 +17,6 @@ mod outbound;
 pub mod platform;
 mod serve;
 mod setup_code;
-pub(crate) mod sql;
 pub mod upgrade_progress;
 
 use droppedneedle_kernel::problems_ring::RecentProblems;

@@ -42,6 +42,13 @@ crate::sql! {
     pub(super) HEALTH_PROBE = "SELECT EXISTS(SELECT 1 FROM sqlite_schema)";
     /// Foreign-key violations in a database copy.
     pub(super) FOREIGN_KEY_VIOLATIONS = "SELECT COUNT(*) FROM pragma_foreign_key_check";
+    /// Whether any settings section is stored.
+    pub(crate) ANY_SETTINGS = "SELECT EXISTS(SELECT 1 FROM config_sections)";
+    /// Whether any account exists.
+    pub(crate) ANY_ACCOUNT = "SELECT EXISTS(SELECT 1 FROM auth_users)";
+    /// The tables a file holds, leaving out SQLite's own.
+    pub(crate) TABLE_COUNT = "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+        AND name NOT LIKE 'sqlite_%'";
     /// What the last planner statistics run recorded.
     pub(super) row LastAnalyze for [LAST_ANALYZE] {
         analyzed_at: Millis,

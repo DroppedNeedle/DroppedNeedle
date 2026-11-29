@@ -20,10 +20,10 @@ use std::path::Path;
 use serde::Serialize;
 use thiserror::Error;
 
-use droppedneedle::admin::backups::{ReportDepth, UNDO_COPIES_CHECK, restore_report};
 use droppedneedle_kernel::db::BackupService;
 use droppedneedle_kernel::db::backup::Placement;
 use droppedneedle_kernel::db::datalock::DataLockError;
+use droppedneedle_kernel::db::restore_report::{ReportDepth, UNDO_COPIES_CHECK, restore_report};
 
 /// Restore failures. Messages name the fix, never file contents.
 #[derive(Debug, Error, PartialEq, Eq)]

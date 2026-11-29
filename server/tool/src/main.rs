@@ -33,15 +33,15 @@ use std::fmt::Display;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use droppedneedle::bootstrap::data_dirs::{DataDirs, Layout, detect, refuse_unfinished_restore};
-use droppedneedle::bootstrap::upgrade_progress::{
-    self as lines, Address, BackupFolders, CheckResult, Code, Event, FailedLine, Finished,
-    FoundLayout, Line, Outcome, ProgressLine, StepId, StepLine, V2Files,
-};
 use droppedneedle_kernel::config::AppConfig;
+use droppedneedle_kernel::data_dirs::{DataDirs, Layout, detect, refuse_unfinished_restore};
 use droppedneedle_kernel::db::datalock::DataLock;
 use droppedneedle_kernel::runtime_config::Secret;
 use droppedneedle_kernel::runtime_config::sections::ContentSecurityPolicyMode;
+use droppedneedle_kernel::upgrade_progress::{
+    self as lines, Address, BackupFolders, CheckResult, Code, Event, FailedLine, Finished,
+    FoundLayout, Line, Outcome, ProgressLine, StepId, StepLine, V2Files,
+};
 use droppedneedle_tool::export::callbacks::{CALLBACKS_CHANGED_FLAG, check_callbacks};
 use droppedneedle_tool::export::v2dir::{V2Dirs, resolve_db_path};
 use droppedneedle_tool::export::{ExportRequest, LeftBehind, export_v2_to_file};
