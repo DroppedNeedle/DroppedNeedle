@@ -9,5 +9,5 @@
 #
 # path                    ceiling_mb  set_on      reason
 server/droppedneedle      146         2026-11-28  132.4 MB measured on amd64 with LTO, plus 10%
-server/droppedneedle-tool 15          2026-11-25  13.7 MB before LTO, plus 10%
+server/droppedneedle-tool 29          2026-11-29  25.6 MB measured on amd64 with LTO (links library sound deps), plus 10%
 web-ui                    8.5         2026-11-25  7.8 MB measured, plus 10%
