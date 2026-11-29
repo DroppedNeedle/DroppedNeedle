@@ -49,6 +49,7 @@ Everything user-editable lives in the web UI and is stored in the database, so a
 | `CONFIG_DIR` | `/app/config` | Holds `data_enc.key`, the key that seals stored secrets. `CONFIG_FILE_PATH` is no longer read and stops the start: remove it, and if it named a `config.json` outside `ROOT_APP_DIR/config`, move that file there first, beside v2's `.env` |
 | `DROPPEDNEEDLE_STATIC_DIR` | `/app/static` | The web UI build shipped in the image |
 | `TMPDIR` | `/tmp` | Folder for plugin stream spools, up to 2 GB at once |
+| `COMMIT_TAG` | unset | Release version string shown in About and update checks on standalone builds (Docker images and packages set this at build time) |
 
 </details>
 
@@ -102,7 +103,7 @@ services:
 
 | Setting | Location |
 |-|-|
-| Library paths, import naming script, scan schedule, folder watching, AcoustID key, storage cap | Settings > Library |
+| Library paths, import folder, import naming script, scan schedule, folder watching, AcoustID key, online lyrics (LRCLIB), storage cap | Settings > Library |
 | Prefer local cover art before online covers | Settings > Library > Covers |
 | Sound analysis: on or off, and pause (admin) | Settings > Library |
 | Library Management profiles, previews, recovery, the recycle bin folder and retention | Library Management (admin), also reached from Organize files under Settings > Library |
@@ -134,7 +135,8 @@ services:
 | Plugins | Settings > Plugins |
 | Library images, cache counts and clearing | Settings > Cache |
 | Wrapped API key ([Wrapped API](accounts-and-sign-in.md#wrapped-api)) | Settings > Wrapped API |
-| Outbound provider calls, rate limits and background jobs | Settings > Diagnostics |
+| Current server problems, worst first ([Health](health.md)) | Settings > Health |
+| Outbound provider calls, rate limits, background jobs, recent problems (by error ref) and support bundle download | Settings > Diagnostics |
 | Discover tuning | Settings > Advanced |
 | AudioDB images: on or off, key, name search fallback, direct remote images | Settings > Advanced |
 | Request history, ignored albums and clean-up interval | Settings > Advanced |

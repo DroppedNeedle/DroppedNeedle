@@ -45,9 +45,9 @@ One container. No Lidarr.
 - **Your library**, scanned and identified against MusicBrainz and AcoustID without renaming or retagging anything. Browse, search, rate and play it.
 - **Library Management**: Picard-style tags, artwork and file naming behind a preview, with undo. Automatic management waits until you turn it on.
 - **Drop imports** for music you bought elsewhere: drag in a zip or loose files.
-- **Discovery**: trending, charts, genres, recommendations from ListenBrainz or Last.fm, a weekly set of picks, a weekly mix, new releases from artists you follow, and upcoming gigs in your cities.
+- **Discovery**: a weekly set of picks with real reasons, editable taste groups, Daily Mixes, endless radio and By ear powered by optional local sound analysis, new releases, library gaps, a weekly mix, upcoming gigs in your cities, Your year in review, and charts on Home.
 - **A web player** with a queue, gapless playback, crossfade that starts the next song where this one fades out, even volume, a 10-band EQ, lyrics and live now-playing.
-- **Playlists** mixing your library, Jellyfin, Navidrome, Plex, YouTube and Spotify imports.
+- **Playlists** mixing your library, Jellyfin, Navidrome, Plex, YouTube and Spotify imports, with Spotify playlist and Liked Songs sync and five lists on rotation made from your library.
 - **Plugins** for more download sources, scrobble targets and purchase links.
 
 Every feature, one line each: [docs/features.md](docs/features.md).
@@ -72,7 +72,7 @@ The engine searches your client, ranks candidates, and accepts a confident match
 
 You need Docker, a music library, and a download client. The example below uses slskd; [SABnzbd](https://sabnzbd.org/) or [NZBGet](https://nzbget.com/) with Newznab indexers or Prowlarr works too, and so does Deemix for Deezer. DroppedNeedle runs none of them for you: see [Download clients](docs/download-clients.md).
 
-No Docker? Each release also carries Linux builds: see [Running without Docker](docs/configuration.md#running-without-docker).
+No Docker? Each release also carries Linux packages (`.deb`, `.rpm`) and standalone builds: see [Running without Docker](docs/configuration.md#running-without-docker).
 
 **1. Save this compose file.** Images are on [Docker Hub](https://hub.docker.com/r/droppedneedle/droppedneedle) as `droppedneedle/droppedneedle`.
 
@@ -176,4 +176,4 @@ DroppedNeedle is [AGPL-3.0](LICENSE). Copyright (c) 2025 DroppedNeedle and contr
 
 The Docker image bundles [FFmpeg](https://ffmpeg.org) under the LGPL, built with libmp3lame and libopus, to transcode FLAC, MP3, Ogg Vorbis, Opus, AAC, ALAC and WAV. Its license files, configure line and source are in `/usr/share/doc/ffmpeg/` inside the image, and libmp3lame's Debian source is in `/usr/share/doc/ffmpeg/lame/`.
 
-The licenses of the Rust crates and web UI packages DroppedNeedle is built from are in `/usr/share/doc/droppedneedle/` inside the image (`NOTICES-server.txt` and `NOTICES-web-ui.txt`), beside DroppedNeedle's own `LICENSE`.
+The licenses of the Rust crates, bundled MusiCNN sound analysis model and web UI packages DroppedNeedle is built from are in `/usr/share/doc/droppedneedle/` inside the image (`NOTICES-server.txt` and `NOTICES-web-ui.txt`), beside DroppedNeedle's own `LICENSE`.

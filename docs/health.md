@@ -8,11 +8,11 @@ The list is worked out from what the server already knows. It never calls an out
 
 - **Saved settings don't read.** A stored settings section cannot be opened, usually after the key file changed. The work it controls waits. Open its settings page and save it again.
 - **A background job keeps failing.** A loop has failed for ten minutes or stopped. Settings > Diagnostics shows its last error code; the server log has the detail.
-- **A download client isn't answering.** It is on and set up, and its last check failed. Check that it runs and that its address is right under Settings > Download clients.
+- **A download client isn't answering.** It is on and set up, and its last check failed. Check that it runs and that its address is right under Settings > Download Client.
 - **slskd's downloads folder can't be used.** The folder is not there or cannot be written. Check the container's mounts.
-- **The recycle bin can't be used.** Removals and upgrades wait. Library > Management shows why, and "Use this folder" when you moved the bin on purpose.
+- **The recycle bin can't be used.** Removals and upgrades wait. Library Management shows why, and "Use this folder" when you moved the bin on purpose.
 - **The import folder can't be used.** It is not there, cannot be written, or overlaps another folder. See Settings > Library.
-- **File changes need you.** A tag, cover or file move stopped part way. Library > Management lists them.
+- **File changes need you.** A tag, cover or file move stopped part way. Library Management lists them.
 - **The data disk is nearly full.** Backups and uploads are refused. Free some space.
 - **The nightly backup fails.** It found the database damaged, or has no room. See [Backups and restore](backups-and-restore.md).
 
@@ -23,7 +23,7 @@ The list is worked out from what the server already knows. It never calls an out
 - **A disk is running low.**
 - **No nightly backup for two days** while nightly backups are on.
 - **Couldn't check.** A folder check (the recycle bin, the import folder, the publish journal, the backups folder) did not answer within two seconds, a disk could not be read, or failed jobs could not be counted, so the list may be missing rows. Rows from the last answer are marked "last known". A dead network share is the usual cause.
-- **The database is in memory.** Nothing survives a restart; set `LIBRARY_DB_PATH` to a file.
+- **The database is in memory.** The database sits on a memory-backed folder (`tmpfs` or `ramfs`, such as a Docker `tmpfs` mount or an Unraid pool name that does not exist), so nothing survives a restart. Move it to a real disk: see [Storage and permissions](configuration.md#storage-and-permissions).
 
 ## For your information
 

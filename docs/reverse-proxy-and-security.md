@@ -73,4 +73,4 @@ Profile > Sessions lists the browsers and devices signed in to your account. "Si
 
 ## Backups
 
-Admins make and check database backups under Settings > Backups, and DroppedNeedle makes one by itself before an update changes the database. Keep `config/data_enc.key` with them. Restoring is done on the host, never from the web UI: [Backups and restore](backups-and-restore.md) has the steps.
+Admins make and check database backups under Settings > Backups, and DroppedNeedle backs up nightly by itself as well as before an update changes the database. Keep `config/data_enc.key` with them. Restoring is done on the host, never from the web UI: [Backups and restore](backups-and-restore.md) has the steps.
