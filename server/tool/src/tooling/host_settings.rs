@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-use droppedneedle::bootstrap::data_dirs::{BootRefusal, DataDirs, check_bootable, refuse_lost_key};
+use droppedneedle_kernel::data_dirs::{BootRefusal, DataDirs, check_bootable, refuse_lost_key};
 use droppedneedle_kernel::db::datalock::{DataLock, DataLockError};
 use droppedneedle_kernel::db::{DbConfig, DurableLane, open_runtime};
 use droppedneedle_kernel::runtime_config::crypto::CryptoError;

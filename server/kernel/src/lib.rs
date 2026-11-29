@@ -12,6 +12,7 @@
 pub mod beneath;
 pub mod clock;
 pub mod config;
+pub mod data_dirs;
 pub mod db;
 pub mod disk;
 pub mod error;
@@ -30,3 +31,4 @@ pub mod runtime_config;
 pub mod schema;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub mod upgrade_progress;

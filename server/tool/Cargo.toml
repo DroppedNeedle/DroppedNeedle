@@ -11,7 +11,6 @@ publish = false
 doctest = false
 
 [dependencies]
-droppedneedle = { path = "..", version = "3.0.0" }
 droppedneedle-acquire.workspace = true
 droppedneedle-auth.workspace = true
 droppedneedle-catalog.workspace = true
@@ -40,13 +39,13 @@ uuid.workspace = true
 [features]
 # The scratch v2 fixture for the test suites above.
 test-support = [
-    "droppedneedle/test-support",
     "droppedneedle-kernel/test-support",
     "droppedneedle-auth/test-support",
     "droppedneedle-library/test-support",
 ]
 
 [dev-dependencies]
+droppedneedle = { path = "..", version = "3.0.0", features = ["test-support"] }
 droppedneedle-tool = { path = ".", features = ["test-support"] }
 droppedneedle-kernel = { workspace = true, features = ["test-support"] }
 droppedneedle-compat.workspace = true

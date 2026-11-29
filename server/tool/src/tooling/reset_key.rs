@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use droppedneedle::bootstrap::data_dirs::{BootRefusal, DataDirs, check_bootable};
-use droppedneedle::bootstrap::key_check::{Forgotten, forget_secrets};
+use droppedneedle_auth::key_reset::{Forgotten, forget_secrets};
+use droppedneedle_kernel::data_dirs::{BootRefusal, DataDirs, check_bootable};
 use droppedneedle_kernel::db::datalock::{DataLock, DataLockError};
 use droppedneedle_kernel::db::{Db, DbConfig, open_runtime};
 use droppedneedle_kernel::runtime_config::Crypto;

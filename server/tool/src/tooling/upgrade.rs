@@ -26,7 +26,7 @@
 //! and the v2 entries are renamed back. A killed run leaves the marker, and
 //! the next run rolls back before it starts again. The server boots only
 //! on an empty or v3 layout
-//! ([`check_bootable`](droppedneedle::bootstrap::data_dirs::check_bootable)), so it
+//! ([`check_bootable`](droppedneedle_kernel::data_dirs::check_bootable)), so it
 //! never migrates over a v2 database and never serves a half-imported one.
 //!
 //! The marker records one fact: whether anything outside the backup may be
@@ -71,12 +71,9 @@ use crate::import::{
     ExitCode, ExportFile, ImportReport, ImportRequest, ValidationIssue, check_attachments,
     run_import, validate_export,
 };
-use droppedneedle::bootstrap::data_dirs::{
+use droppedneedle_kernel::data_dirs::{
     BACKUP_DIR_NAME, BootRefusal, DataDirs, Layout, MARKER_FILE_NAME, UnknownLayout, detect,
     key_refusal, refuse_lost_key,
-};
-use droppedneedle::bootstrap::upgrade_progress::{
-    Address, Blocker, CallbackFeature, CheckResult, Code, FoundLayout, Warning,
 };
 use droppedneedle_kernel::db::backup::{WalState, wal_path, wal_state};
 use droppedneedle_kernel::db::datalock::{DataLock, DataLockError, lock_path, server_lock_path};
@@ -88,6 +85,9 @@ use droppedneedle_kernel::runtime_config::crypto::{CryptoError, KEY_FILE_NAME};
 use droppedneedle_kernel::runtime_config::ingest::{LEGACY_CONFIG_FILE_NAME, mark_skip};
 use droppedneedle_kernel::runtime_config::key_check::{Assessment, KeyCheck, assess, enforce};
 use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto, KeyOrigin, LegacyConfig, Secret};
+use droppedneedle_kernel::upgrade_progress::{
+    Address, Blocker, CallbackFeature, CheckResult, Code, FoundLayout, Warning,
+};
 
 /// Work folder in `cache/` for the export file and its bundle.
 const WORK_DIR_NAME: &str = ".upgrade-work";
@@ -251,7 +251,7 @@ pub enum Upgraded {
 #[derive(Debug)]
 pub struct Summary {
     /// The import report, also saved as
-    /// [`REPORT_FILE_NAME`](droppedneedle::bootstrap::data_dirs::REPORT_FILE_NAME).
+    /// [`REPORT_FILE_NAME`](droppedneedle_kernel::data_dirs::REPORT_FILE_NAME).
     pub report: ImportReport,
     /// Follows and approvals of deleted users removed from the v2 database.
     pub orphans_removed: usize,

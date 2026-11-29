@@ -49,24 +49,17 @@ const ALLOWED_LITERALS: &[AllowedLiteral] = &[
         why: "an HTTP method a plugin route may declare, not a statement",
     },
     AllowedLiteral {
-        path: "src/bootstrap/data_dirs.rs",
+        path: "kernel/src/data_dirs.rs",
         starts_with: "PRAGMA ",
         whole: false,
         why: "the stamp probe reads a file's version before the runtime opens it, and its \
               tests put a probed file in WAL mode; a pragma prepares only in kernel/src/db/",
     },
     AllowedLiteral {
-        path: "src/bootstrap/data_dirs.rs",
+        path: "kernel/src/data_dirs.rs",
         starts_with: "CREATE TABLE ",
         whole: false,
         why: "the stamp probe's tests build a small file of each kind it tells apart",
-    },
-    AllowedLiteral {
-        path: "src/admin/backups.rs",
-        starts_with: "PRAGMA ",
-        whole: false,
-        why: "the backup checks read a backup file's integrity and version, a file the \
-              server never opens as its database",
     },
     AllowedLiteral {
         path: "tool/src/export/sql.rs",

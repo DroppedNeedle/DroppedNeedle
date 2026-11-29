@@ -24,6 +24,7 @@ pub use users::roles::{Admin, Curator, Principal, Role, RoleRequired, User};
 // Password hashing, the repositories, avatar files, the routers, and the
 // wiring that binds them.
 pub mod avatars;
+pub mod key_reset;
 pub mod passwords;
 pub mod prod;
 pub mod routes;

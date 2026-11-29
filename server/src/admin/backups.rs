@@ -20,23 +20,17 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::Connection;
-
 use super::{
     error::AdminError,
-    models::{
-        BackupKeep, BackupListResponse, BackupRunResponse, BackupView, RestoreCheck, RestoreReport,
-    },
+    models::{BackupKeep, BackupListResponse, BackupRunResponse, BackupView, RestoreReport},
 };
 use droppedneedle_acquire::folder_overlap::folder_clear;
+pub use droppedneedle_kernel::db::restore_report::{
+    ReportDepth, SCHEMA_FLOOR_CHECK, UNDO_COPIES_CHECK,
+};
 use droppedneedle_kernel::db::{
-    BackupError, BackupKind, BackupManifest, BackupReport, BackupService, RETENTION, SchemaError,
-    Stamp, UndoDir,
-    backup::{
-        PACKED_SUFFIX, PLAIN_SUFFIX, SecondFolderError, backup_order, backup_undo_names,
-        is_backup_name, is_packed_name, manifest_path, mark_second_folder, open_immutable,
-    },
-    undo_dir::UNDO_DIR_NAME,
+    BackupError, BackupKind, BackupManifest, BackupReport, BackupService, RETENTION,
+    backup::{SecondFolderError, backup_order, is_backup_name, manifest_path, mark_second_folder},
     writer::CancelFlag,
 };
 use droppedneedle_kernel::jobs::{
@@ -48,15 +42,6 @@ use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
 use droppedneedle_kernel::runtime_config::sections::{Backups, ImportFolder, LibraryManagement};
 use droppedneedle_library::publish::bin::DownloadTrees;
-
-/// The restore report's check on the backup's undo copies. A restore
-/// does not stop on it.
-pub const UNDO_COPIES_CHECK: &str = "undo-copies";
-
-/// The restore report's check that the schema runner would open the
-/// backup at all: not an older pre-release stamp, not tables with no stamp.
-/// Unlike `schema-version`, `--allow-downgrade` never overrides it.
-pub const SCHEMA_FLOOR_CHECK: &str = "schema-floor";
 
 /// The nightly backup loop's name in the jobs view.
 pub const BACKUP_JOB: &str = "database-backup";
@@ -484,18 +469,6 @@ impl Tick for NightlyBackup {
 /// intact and its schema is not newer than this binary (a missing manifest
 /// fails `ok` but a hand-placed backup can still restore).
 ///
-/// How deep a restore report looks at a gzip backup.
-#[derive(Clone, Copy)]
-pub enum ReportDepth<'a> {
-    /// Unpack it through the server's backup service into a temporary file
-    /// in the backups folder, and run the database checks on that.
-    Unpacked(&'a BackupService),
-    /// Check only the stored file against its manifest and write nothing
-    /// beside it: the offline restore's preflight, whose restore unpacks
-    /// the backup and runs the database checks itself.
-    StoredFile,
-}
-
 /// A gzip backup is looked at as `depth` says; a plain one always gets the
 /// database checks.
 pub fn restore_report(
@@ -503,227 +476,11 @@ pub fn restore_report(
     name: &str,
     depth: ReportDepth<'_>,
 ) -> Result<RestoreReport, AdminError> {
-    let safe = safe_backup_name(name).ok_or_else(|| AdminError::InvalidInput {
-        message: "Backup name must be a plain file name ending in .db or .db.gz".to_owned(),
-    })?;
-    let path = backup_dir.join(safe);
-    let mut checks: Vec<RestoreCheck> = Vec::new();
-
-    let present = path.is_file();
-    checks.push(RestoreCheck {
-        name: "file-present".to_owned(),
-        passed: present,
-        detail: if present {
-            format!("{safe} is on disk")
-        } else {
-            format!("{safe} is not in the backups directory")
+    droppedneedle_kernel::db::restore_report::restore_report(backup_dir, name, depth).map_err(
+        |error| AdminError::InvalidInput {
+            message: error.to_string(),
         },
-    });
-    if !present {
-        return Ok(RestoreReport {
-            backup: safe.to_owned(),
-            ok: false,
-            restorable: false,
-            checks,
-        });
-    }
-
-    let manifest = read_manifest(&path);
-    checks.push(RestoreCheck {
-        name: "manifest-present".to_owned(),
-        passed: manifest.is_some(),
-        detail: manifest.as_ref().map_or_else(
-            || "No manifest sits beside this backup; identity checks are skipped".to_owned(),
-            |found| {
-                format!(
-                    "Manifest records {} bytes at schema {}",
-                    found.size_bytes, found.user_version
-                )
-            },
-        ),
-    });
-
-    let mut identity_ok = true;
-    if let Some(found) = &manifest {
-        let size_bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-        let size_ok = size_bytes == found.size_bytes;
-        checks.push(RestoreCheck {
-            name: "manifest-size".to_owned(),
-            passed: size_ok,
-            detail: if size_ok {
-                format!("On-disk size matches the manifest ({size_bytes} bytes)")
-            } else {
-                format!(
-                    "On-disk size {size_bytes} differs from the manifest {}",
-                    found.size_bytes
-                )
-            },
-        });
-        let sha_ok = droppedneedle_kernel::db::backup::file_sha256(&path)
-            .is_ok_and(|(sha256, _)| sha256 == found.sha256);
-        checks.push(RestoreCheck {
-            name: "manifest-sha256".to_owned(),
-            passed: sha_ok,
-            detail: if sha_ok {
-                "SHA-256 matches the manifest".to_owned()
-            } else {
-                "SHA-256 differs from the manifest; the file changed after the backup".to_owned()
-            },
-        });
-        identity_ok = size_ok && sha_ok;
-    }
-
-    let packed = is_packed_name(&path);
-    let unpacked = match (packed, depth) {
-        (false, _) => None,
-        (true, ReportDepth::Unpacked(service)) => Some(service.unpack_for_check(&path)),
-        (true, ReportDepth::StoredFile) => {
-            return Ok(RestoreReport {
-                backup: safe.to_owned(),
-                ok: checks.iter().all(|check| check.passed),
-                restorable: identity_ok,
-                checks,
-            });
-        }
-    };
-    let database: Option<&Path> = match &unpacked {
-        None => Some(&path),
-        Some(Ok(copy)) => Some(copy.path()),
-        Some(Err(_)) => None,
-    };
-
-    let integrity = database.is_some_and(integrity_clean);
-    checks.push(RestoreCheck {
-        name: "integrity-check".to_owned(),
-        passed: integrity,
-        detail: if integrity {
-            "integrity_check reads ok with no foreign-key violations".to_owned()
-        } else if database.is_none() {
-            "The backup does not unpack; the file is damaged or cut short".to_owned()
-        } else {
-            "The backup fails integrity_check or has foreign-key violations".to_owned()
-        },
-    });
-
-    // Two checks: newer than the binary (which `--allow-downgrade` may
-    // override) and the floor, a stamp the runner refuses at any binary.
-    let stamp = database.and_then(|database| {
-        open_immutable(database)
-            .ok()
-            .and_then(|connection| Stamp::read(&connection).ok())
-    });
-    let (version_ok, floor_ok) = match stamp {
-        Some(stamp) => {
-            let expected = droppedneedle_kernel::schema::latest_version();
-            let found = stamp.version;
-            let current = found <= expected;
-            checks.push(RestoreCheck {
-                name: "schema-version".to_owned(),
-                passed: current,
-                detail: if current {
-                    format!("Backup schema {found} restores under binary schema {expected}")
-                } else {
-                    format!(
-                        "Backup schema {found} is newer than binary schema {expected}; \
-                         restore needs --allow-downgrade"
-                    )
-                },
-            });
-            let floor = match droppedneedle_kernel::schema::CHAIN.plan(stamp) {
-                Ok(_) | Err(SchemaError::TooNew { .. }) => None,
-                Err(refused) => Some(refused),
-            };
-            checks.push(RestoreCheck {
-                name: SCHEMA_FLOOR_CHECK.to_owned(),
-                passed: floor.is_none(),
-                detail: match &floor {
-                    None => format!("Backup schema {found} is one this binary can open"),
-                    Some(refused) => refused.to_string(),
-                },
-            });
-            (current, floor.is_none())
-        }
-        None => {
-            for name in ["schema-version", SCHEMA_FLOOR_CHECK] {
-                checks.push(RestoreCheck {
-                    name: name.to_owned(),
-                    passed: false,
-                    detail: "The backup stamp could not be read".to_owned(),
-                });
-            }
-            (false, false)
-        }
-    };
-    drop(unpacked);
-
-    checks.push(undo_copies_check(backup_dir, &path, manifest.as_ref()));
-
-    let ok = checks.iter().all(|check| check.passed);
-    Ok(RestoreReport {
-        backup: safe.to_owned(),
-        ok,
-        restorable: present && integrity && version_ok && floor_ok,
-        checks,
-    })
-}
-
-/// Whether the pool beside the backups holds every undo copy the backup
-/// names. For information only: a restore goes ahead without a missing
-/// copy and lists it, and Undo then skips only the files that need it.
-fn undo_copies_check(
-    backup_dir: &Path,
-    path: &Path,
-    manifest: Option<&BackupManifest>,
-) -> RestoreCheck {
-    let name = UNDO_COPIES_CHECK.to_owned();
-    let named = match backup_undo_names(path) {
-        Ok(named) => named,
-        Err(_) => {
-            return RestoreCheck {
-                name,
-                passed: false,
-                detail: "The undo copies this backup names could not be read".to_owned(),
-            };
-        }
-    };
-    let pool = UndoDir::new(backup_dir.join(UNDO_DIR_NAME));
-    let known_missing = manifest.map_or(&[][..], |found| found.undo_missing.as_slice());
-    let missing = named
-        .iter()
-        .filter(|sha256| known_missing.contains(*sha256) || !pool.contains(sha256))
-        .count();
-    RestoreCheck {
-        name,
-        passed: missing == 0,
-        detail: if missing == 0 {
-            format!("All {} undo copies are beside the backup", named.len())
-        } else {
-            format!(
-                "{missing} of {} undo copies are missing; undo skips the files that need them",
-                named.len()
-            )
-        },
-    }
-}
-
-/// Accept only plain backup file names: no separators, no parent climbs,
-/// no hidden files, ending in `.db` or `.db.gz`.
-fn safe_backup_name(name: &str) -> Option<&str> {
-    if name.is_empty()
-        || !(name.ends_with(PLAIN_SUFFIX) || name.ends_with(PACKED_SUFFIX))
-        || name.starts_with('.')
-    {
-        return None;
-    }
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
-        return None;
-    }
-    let path = Path::new(name);
-    if path.file_name().is_some_and(|base| base == name) {
-        Some(name)
-    } else {
-        None
-    }
+    )
 }
 
 /// Best-effort manifest read: a missing or corrupt sidecar is `None`, never
@@ -738,26 +495,6 @@ fn unix_secs(at: SystemTime) -> Option<u64> {
     at.duration_since(UNIX_EPOCH)
         .ok()
         .map(|span| span.as_secs())
-}
-
-/// `integrity_check` must read `ok` and `foreign_key_check` must be empty.
-/// Opens read-only and immutable, so nothing is written beside the file;
-/// any failure reads as unclean.
-fn integrity_clean(path: &Path) -> bool {
-    let connection: Connection = match open_immutable(path) {
-        Ok(connection) => connection,
-        Err(_) => return false,
-    };
-    let integrity: Result<String, _> =
-        connection.query_row("PRAGMA integrity_check", [], |row| row.get(0));
-    if integrity.as_deref() != Ok("ok") {
-        return false;
-    }
-    let violations: Result<i64, _> =
-        connection.query_row(super::sql::FOREIGN_KEY_VIOLATIONS.text(), [], |row| {
-            row.get(0)
-        });
-    violations == Ok(0)
 }
 
 /// Map a run report onto the wire shape.
@@ -778,6 +515,7 @@ fn run_response(report: &BackupReport) -> BackupRunResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use droppedneedle_kernel::db::restore_report::safe_backup_name;
 
     /// A route takes a plain backup file name only, and the listing counts
     /// finished backups only.
