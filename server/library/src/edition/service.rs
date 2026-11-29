@@ -1,6 +1,5 @@
 //! The operations service's edition calls.
 
-use crate::clock::LibraryClock as _;
 use crate::edition::choice;
 use crate::edition::decisions;
 use crate::edition::decisions::indexed_track_ids;

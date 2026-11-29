@@ -757,8 +757,6 @@ async fn navidrome_folder_scope_fails_closed() {
 /// that no longer opens falls back to the shared account, as unlinking does.
 #[tokio::test]
 async fn a_users_own_link_is_sealed_wins_and_needs_the_admin_server() {
-    use remotes::connections::ConnectionStore as _;
-
     // No admin server: a saved link resolves nothing.
     let rig = Rig::open("remotes-no-server").await;
     let resolver = rig.resolver();

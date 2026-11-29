@@ -15,7 +15,6 @@ use super::models::{JobMode, ManagementError};
 use super::service::Management;
 use super::store::{self, ManagedMark, Snapshot};
 use super::takeover;
-use crate::clock::LibraryClock as _;
 use crate::jobs;
 use crate::publish::PublishError;
 use crate::service::ServiceError;

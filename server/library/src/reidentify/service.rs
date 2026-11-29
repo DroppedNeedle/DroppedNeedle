@@ -1,6 +1,5 @@
 //! The operations service's re-identification calls.
 
-use crate::clock::LibraryClock as _;
 use crate::identify::queue::queue_retry;
 use crate::jobs::OperationJob;
 use crate::jobs::models::OperationError;

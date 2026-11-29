@@ -12,6 +12,7 @@ use std::time::Duration;
 use droppedneedle_kernel::http_client::{BodyError, read_capped, transport_error};
 
 use crate::client_error::retry_after;
+use crate::http::join_url;
 
 /// Largest slskd answer read. A search's responses list every file every
 /// peer offered and the transfer list is unpaged, so both can run to
@@ -91,14 +92,11 @@ impl ReqwestSlskdHttp {
     /// The address of `path` below `/api/v0`, built on the parsed base URL
     /// with each value pushed as one encoded segment.
     fn url(&self, path: &[&str]) -> Result<reqwest::Url, HttpFault> {
-        let unusable = || HttpFault("the slskd URL is not a usable address".to_owned());
-        let mut url = reqwest::Url::parse(&self.base_url).map_err(|_| unusable())?;
-        url.path_segments_mut()
-            .map_err(|()| unusable())?
-            .pop_if_empty()
-            .extend(["api", "v0"])
-            .extend(path);
-        Ok(url)
+        let mut segments = Vec::with_capacity(2 + path.len());
+        segments.extend_from_slice(&["api", "v0"]);
+        segments.extend_from_slice(path);
+        join_url(&self.base_url, &segments)
+            .ok_or_else(|| HttpFault("the slskd URL is not a usable address".to_owned()))
     }
 
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<HttpReply, HttpFault> {

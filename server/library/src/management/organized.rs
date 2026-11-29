@@ -15,7 +15,6 @@ use super::models::{Eligibility, ManagementError, PlannedItem};
 use super::service::Management;
 use super::store::{self, ManagedMark, TrackState};
 use super::{automatic, custom, planner};
-use crate::clock::LibraryClock as _;
 use crate::identify::models::{AlbumIdentity, TrackIdentity};
 use crate::identify::sqlite::{read_album_identity, read_track_identity};
 use crate::publish::Sandbox;

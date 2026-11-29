@@ -31,7 +31,6 @@ use super::seams::Checkpoint;
 use super::sqlite_store::SqliteScanStore;
 use super::stop::RunStop;
 use super::store::{ClassifyInput, ScanStoreError};
-use crate::clock::LibraryClock as _;
 
 /// Bounded discovery queue.
 pub const INVENTORY_QUEUE_SIZE: usize = 256;

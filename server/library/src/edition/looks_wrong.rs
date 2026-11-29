@@ -5,7 +5,6 @@
 
 use rusqlite::{Transaction, params};
 
-use crate::clock::LibraryClock as _;
 use crate::jobs::models::OperationError;
 use crate::jobs::service::Operations;
 use crate::reasons;

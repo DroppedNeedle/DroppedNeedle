@@ -23,7 +23,6 @@ use super::reasons::{self, ItemReason};
 use super::selection;
 use super::store::{self, NewJob, Snapshot};
 use super::takeover;
-use crate::clock::LibraryClock as _;
 use crate::jobs::OperationJob;
 use crate::jobs::{self, ManagementPhase, OperationKind, OperationState};
 use crate::preview::{self, TokenFault};

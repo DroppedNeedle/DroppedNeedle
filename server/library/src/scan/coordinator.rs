@@ -36,7 +36,6 @@ use super::store::{
 use super::walk::InventoryScanner;
 use super::watcher::WorkWakeups;
 use crate::activity::store::EventStream;
-use crate::clock::LibraryClock as _;
 use crate::tags::TrackFile;
 
 /// Return freed scan heap to the OS after a terminal run. A 100k scan

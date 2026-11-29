@@ -77,34 +77,6 @@ impl std::fmt::Debug for ConnectionRow {
     }
 }
 
-/// Persistence for `user_connections`. Errors carry a log-only cause.
-pub trait ConnectionStore: Send + Sync {
-    /// One user's row for one service. None is absence.
-    fn get<'a>(
-        &'a self,
-        user_id: &'a str,
-        service: &'a str,
-    ) -> BoxFuture<'a, Result<Option<ConnectionRow>, String>>;
-
-    /// Insert or replace one user's row for one service (enabled).
-    fn upsert<'a>(
-        &'a self,
-        user_id: &'a str,
-        service: &'a str,
-        data: String,
-    ) -> BoxFuture<'a, Result<(), String>>;
-
-    /// Delete one user's row. False when there was none.
-    fn delete<'a>(
-        &'a self,
-        user_id: &'a str,
-        service: &'a str,
-    ) -> BoxFuture<'a, Result<bool, String>>;
-
-    /// Every row for one user, ordered by service.
-    fn list<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, Result<Vec<ConnectionRow>, String>>;
-}
-
 /// `user_connections` over the database.
 #[derive(Clone)]
 pub struct SqliteConnectionStore {
@@ -121,73 +93,54 @@ impl SqliteConnectionStore {
         let writes = droppedneedle_auth::sqlite::UserConnections::new(db.clone(), clock);
         Self { db, writes }
     }
-}
 
-impl ConnectionStore for SqliteConnectionStore {
-    fn get<'a>(
-        &'a self,
-        user_id: &'a str,
-        service: &'a str,
-    ) -> BoxFuture<'a, Result<Option<ConnectionRow>, String>> {
+    /// One user's row for one service. None is absence.
+    pub async fn get(&self, user_id: &str, service: &str) -> Result<Option<ConnectionRow>, String> {
         let user_id = user_id.to_owned();
         let service = service.to_owned();
-        Box::pin(async move {
-            self.db
-                .read("remotes.connection.get", move |conn| {
-                    Ok(conn
-                        .query_row(
-                            sql::CONNECTION.text(),
-                            [user_id, service],
-                            ConnectionRow::from_row,
-                        )
-                        .optional()?)
-                })
-                .await
-                .map_err(|error: DbError| error.to_string())
-        })
+        self.db
+            .read("remotes.connection.get", move |conn| {
+                Ok(conn
+                    .query_row(
+                        sql::CONNECTION.text(),
+                        [user_id, service],
+                        ConnectionRow::from_row,
+                    )
+                    .optional()?)
+            })
+            .await
+            .map_err(|error: DbError| error.to_string())
     }
 
-    fn upsert<'a>(
-        &'a self,
-        user_id: &'a str,
-        service: &'a str,
-        data: String,
-    ) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            self.writes
-                .save_enabled(user_id, service, &data)
-                .await
-                .map_err(|error: DbError| error.to_string())
-        })
+    /// Insert or replace one user's row for one service (enabled).
+    pub async fn upsert(&self, user_id: &str, service: &str, data: String) -> Result<(), String> {
+        self.writes
+            .save_enabled(user_id, service, &data)
+            .await
+            .map_err(|error: DbError| error.to_string())
     }
 
-    fn delete<'a>(
-        &'a self,
-        user_id: &'a str,
-        service: &'a str,
-    ) -> BoxFuture<'a, Result<bool, String>> {
-        Box::pin(async move {
-            self.writes
-                .delete(user_id, service)
-                .await
-                .map_err(|error: DbError| error.to_string())
-        })
+    /// Delete one user's row. False when there was none.
+    pub async fn delete(&self, user_id: &str, service: &str) -> Result<bool, String> {
+        self.writes
+            .delete(user_id, service)
+            .await
+            .map_err(|error: DbError| error.to_string())
     }
 
-    fn list<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, Result<Vec<ConnectionRow>, String>> {
+    /// Every row for one user, ordered by service.
+    pub async fn list(&self, user_id: &str) -> Result<Vec<ConnectionRow>, String> {
         let user_id = user_id.to_owned();
-        Box::pin(async move {
-            self.db
-                .read("remotes.connection.list", move |conn| {
-                    let mut query = conn.prepare(sql::CONNECTIONS.text())?;
-                    let rows = query
-                        .query_map([user_id], ConnectionRow::from_row)?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    Ok(rows)
-                })
-                .await
-                .map_err(|error: DbError| error.to_string())
-        })
+        self.db
+            .read("remotes.connection.list", move |conn| {
+                let mut query = conn.prepare(sql::CONNECTIONS.text())?;
+                let rows = query
+                    .query_map([user_id], ConnectionRow::from_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .await
+            .map_err(|error: DbError| error.to_string())
     }
 }
 
@@ -635,7 +588,7 @@ pub enum Reads {
 /// link it was handed uses this alone.
 #[derive(Clone)]
 pub struct ConnectionLinks {
-    rows: Arc<dyn ConnectionStore>,
+    rows: Arc<SqliteConnectionStore>,
     coder: Arc<CredentialCoder>,
 }
 

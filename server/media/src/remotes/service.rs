@@ -14,7 +14,7 @@ use super::connections::{
     ConnectionResolver, LinkSummary, Reads, ResolveError, ResolvedConnection, SaveError, UserLink,
 };
 use super::folders::{
-    FolderListCache, FolderSaveError, FolderStore, checked_preference, resolve_scope,
+    FolderListCache, FolderSaveError, SqliteFolderStore, checked_preference, resolve_scope,
 };
 use super::jellyfin::{JellyfinAdapter, MixSeed};
 use super::models::{
@@ -160,7 +160,7 @@ const MAX_GENRES: usize = 10;
 pub struct RemotesService {
     http: reqwest::Client,
     resolver: Arc<ConnectionResolver>,
-    folders: Arc<dyn FolderStore>,
+    folders: Arc<SqliteFolderStore>,
     folder_lists: Arc<FolderListCache>,
     imports: Arc<dyn ImportSink>,
     index: MbidIndex,
@@ -175,7 +175,7 @@ impl RemotesService {
     pub fn new(
         http: reqwest::Client,
         resolver: Arc<ConnectionResolver>,
-        folders: Arc<dyn FolderStore>,
+        folders: Arc<SqliteFolderStore>,
         imports: Arc<dyn ImportSink>,
         index: MbidIndex,
         clock: Arc<dyn Clock>,

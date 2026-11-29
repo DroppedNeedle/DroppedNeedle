@@ -32,7 +32,6 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::catalog_actions::ActionKind;
 use crate::catalog_revision::bump_catalog;
-use crate::clock::LibraryClock as _;
 use crate::management::takeover;
 use crate::publish::PublishError;
 use crate::publish::bin::{BinsUnknown, fresh_entry, serving};

@@ -1297,15 +1297,7 @@ pub(crate) fn clean_isrc(raw: &str) -> Option<String> {
 
 /// `CC XXX YY NNNNN`: two letters, three letters or digits, then seven
 /// digits.
-fn is_isrc(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 12
-        && bytes[..2].iter().all(u8::is_ascii_uppercase)
-        && bytes[2..5]
-            .iter()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-        && bytes[5..].iter().all(u8::is_ascii_digit)
-}
+use droppedneedle_kernel::text::is_isrc;
 
 #[cfg(test)]
 mod tests {

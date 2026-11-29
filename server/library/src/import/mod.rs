@@ -84,7 +84,6 @@ use std::sync::Arc;
 
 use droppedneedle_kernel::db::{CancelFlag, Db, Lane};
 
-use super::clock::LibraryClock as _;
 use super::identify::stores::StoreError;
 use super::matching::Release;
 use super::publish::import_staging::{

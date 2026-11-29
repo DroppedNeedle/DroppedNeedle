@@ -21,7 +21,6 @@ use super::models::{
 use super::plays;
 use super::reasons;
 use super::store::{self, RepairSnapshot, Unreadable, Watermark};
-use crate::clock::LibraryClock as _;
 use crate::identify::models::{IdentifyKind, LocalAlbumFacts, RecallResult};
 use crate::identify::service::IdentifyService;
 use crate::identify::sqlite::{SqliteIdentifyStore, album_input_revision};

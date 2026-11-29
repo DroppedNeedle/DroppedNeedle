@@ -22,7 +22,6 @@ use crate::catalog_actions::ActionKind;
 use crate::catalog_actions::CatalogAction;
 use crate::catalog_actions::record_action;
 use crate::catalog_revision::bump_catalog;
-use crate::clock::LibraryClock as _;
 use crate::publish::record::changed_since_written;
 use droppedneedle_kernel::db::Lane;
 
