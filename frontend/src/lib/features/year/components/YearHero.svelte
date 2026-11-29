@@ -90,6 +90,11 @@
 			gap: 4rem;
 		}
 	}
+	@media (min-width: 1536px) {
+		.yr-hero {
+			grid-template-columns: minmax(0, 1fr) minmax(0, 34rem);
+		}
+	}
 
 	.yr-hero__text {
 		display: flex;
