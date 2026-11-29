@@ -451,92 +451,8 @@ impl Imports {
         let task_dir = staging_rel(import.staging.as_deref().unwrap_or(&import.task_id));
         let named_only = local.map(LocalOnlyAlbum::release);
         let release = named_only.as_ref().unwrap_or(&import.release);
-        let mut sources = Vec::with_capacity(import.files.len() + import.extras.len());
-        for file in &import.files {
-            let track = release.tracks.get(file.track).ok_or_else(|| {
-                fault("a file names a track the release does not have".to_owned())
-            })?;
-            sources.push((&file.path, track.clone(), file.replaces.as_slice()));
-        }
-        for extra in &import.extras {
-            sources.push((
-                &extra.path,
-                super::matching::ReleaseTrack {
-                    title: extra.title.clone(),
-                    disc: extra.disc.max(1),
-                    position: extra.position,
-                    ..super::matching::ReleaseTrack::default()
-                },
-                &[],
-            ));
-        }
-        let replaced_ids: Vec<String> = sources
-            .iter()
-            .flat_map(|(_, _, replaces)| replaces.iter().cloned())
-            .collect();
-        let indexed = self.indexed_copies("import.replaced_rows", &replaced_ids)?;
-        let old_copies: Vec<Result<Vec<Target>, String>> = sources
-            .iter()
-            .map(|(_, _, replaces)| old_copies(&registry, &indexed, replaces))
-            .collect();
-        let mut formats = Vec::with_capacity(sources.len());
-        for (path, _, _) in &sources {
-            formats.push(
-                super::tags::format_for_path(path)
-                    .map_err(|error| fault(format!("unsupported file: {error}")))?,
-            );
-        }
-        let headers: Vec<HeaderInfo> = sources
-            .iter()
-            .map(|(path, _, _)| stream_header(path, open_source))
-            .collect();
-        let name = |root: &LibraryRoot,
-                    track: &super::matching::ReleaseTrack,
-                    format: AudioFormat,
-                    header: &HeaderInfo|
-         -> Result<String, ImportError> {
-            let named = super::matching::ReleaseTrack {
-                disc: track.disc.max(1),
-                ..track.clone()
-            };
-            naming::render(
-                &script,
-                &naming::variables(release, &named, format.as_str(), header),
-                &root.path.to_string_lossy(),
-            )
-            .map_err(|error| ImportError::NamingScript(error.to_string()))
-        };
-        let render = |root: &LibraryRoot| -> Result<Vec<String>, ImportError> {
-            sources
-                .iter()
-                .zip(formats.iter().zip(&headers))
-                .map(|((_, track, _), (format, header))| name(root, track, *format, header))
-                .collect()
-        };
-        // A folder the naming script gives no path in is skipped, and the
-        // skip is logged the same way on every path.
-        let render_logged = |root: &LibraryRoot| {
-            render(root).inspect_err(|error| {
-                tracing::info!(
-                    root = root.id,
-                    ?error,
-                    "an import skips a folder the naming script gives no path in"
-                );
-            })
-        };
-        // Joins, upgrades, drop imports and downloads for an album the
-        // library already holds take the first folder where no file's
-        // destination is excluded. A plain download takes the first folder
-        // whose policy is automatic tags at every file's destination, else
-        // that same folder, where it keeps the tags it came with.
-        let usable: Vec<&LibraryRoot> = registry
-            .roots()
-            .iter()
-            .filter(|root| root.policy != EffectivePolicy::Excluded)
-            .collect();
-        if usable.is_empty() {
-            return Err(fault("no library root takes imports".to_owned()));
-        }
+        let (prepared, replaced_snapshot) =
+            self.collect_import_sources(import, release, &registry, open_source)?;
         // A folder reached through a link into another takes no managed
         // writes.
         let left_out = left_out(
@@ -546,178 +462,24 @@ impl Imports {
                 .map(|root| ResolvedRoot::of(&root.id, &root.path))
                 .collect::<Vec<_>>(),
         );
-        // Files fetched for a library copy join it. Files with no such
-        // copy that replace no track join the copy on their own release,
-        // when the library holds one ([`crate::identity::copy_on_release`]).
-        let replaced = join
-            .as_ref()
-            .map(|join| join.replaced.clone())
-            .unwrap_or_default();
-        let given = join.map(|join| AlbumJoin {
-            album_id: join.album_id,
-            release_mbid: join.release_mbid,
-            release_group_mbid: release.release_group_id.clone(),
-            exact: false,
-        });
-        // A local-only album joins nothing.
-        let keyed = given.is_none()
-            && local.is_none()
-            && import.files.iter().all(|file| file.replaces.is_empty());
-        let wanted: Vec<(String, String)> = import
-            .files
-            .iter()
-            .filter_map(|file| release.tracks.get(file.track))
-            .map(|track| (track.id.clone(), track.recording_id.clone()))
-            .collect();
-        let discs: Vec<u32> = sources.iter().map(|(_, track, _)| track.disc).collect();
-        let join_state = |conn: &rusqlite::Connection| -> Result<JoinState, PublishError> {
-            // The join, the album it lands on and the folder of each file's
-            // copy must agree, so the statements share this closure.
-            let join =
-                match &given {
-                    Some(given) => Some(given.clone()),
-                    None if keyed => crate::identity::copy_on_release(conn, &release.id, &wanted)?
-                        .map(|copy| AlbumJoin {
-                            album_id: copy.album_id,
-                            release_mbid: copy.release_mbid,
-                            release_group_mbid: release.release_group_id.clone(),
-                            exact: true,
-                        }),
-                    None => None,
-                };
-            let joined = match &join {
-                Some(join) => joined_album(conn, join)?,
-                None => None,
-            };
-            let mut folders = Vec::with_capacity(discs.len());
-            for disc in &discs {
-                folders.push(match &joined {
-                    Some(joined) => copy_folder(conn, &joined.album_id, *disc)?,
-                    None => None,
-                });
-            }
-            Ok((join, joined, folders))
+        let ctx = ImportPlanContext {
+            import,
+            release,
+            registry: &registry,
+            script: &script,
+            task_dir: &task_dir,
+            local,
+            left_out: &left_out,
         };
-        let read_join = |name: &'static str| -> Result<JoinState, ImportError> {
-            if given.is_none() && !keyed {
-                return Ok((None, None, vec![None; discs.len()]));
-            }
-            self.db.read_blocking(name, join_state).map_err(store_fault)
-        };
+        let (join_lookup, replaced) = JoinLookup::new(join, &ctx, &prepared.sources);
         // A join's folders are judged by where its files land, beside
         // their copy; the publish lock reads the copy again and refuses a
         // plan it no longer holds.
-        let (join, early_joined, early_folders) = read_join("import.join_folders")?;
-        let plain = join.is_none()
-            && matches!(import.origin, ImportOrigin::Download | ImportOrigin::Folder)
-            && import.files.iter().all(|file| file.replaces.is_empty())
-            && !self
-                .db
-                .read_blocking("import.group_held", |conn| {
-                    Ok::<_, PublishError>(crate::identity::reads::group_owned(
-                        conn,
-                        &release.release_group_id,
-                    )?)
-                })
-                .map_err(store_fault)?;
-        let tagged = plain
-            .then(|| {
-                usable
-                    .iter()
-                    .filter(|root| !left_out.contains(&root.id))
-                    .find_map(|root| {
-                        let dests = render_logged(root).ok()?;
-                        dests
-                            .iter()
-                            .all(|dest| {
-                                root.policy_for(&root.path.join(dest)) == EffectivePolicy::Automatic
-                            })
-                            .then_some((*root, dests))
-                    })
-            })
-            .flatten();
-        // A joined file goes beside its copy's files, named as the script
-        // names it.
-        let beside = |root: &LibraryRoot, dest: &str, folder: &Option<(String, String)>| {
-            let (copy_root, folder) = folder.as_ref()?;
-            let file = Path::new(dest).file_name()?;
-            (*copy_root == root.id).then(|| format!("{folder}/{}", file.to_string_lossy()))
-        };
-        // Where a file the script names `dest` lands in `root`: beside its
-        // copy when that is there and not excluded, else at `dest`.
-        let landing = |root: &LibraryRoot, dest: &str, folder: &Option<(String, String)>| {
-            beside(root, dest, folder)
-                .filter(|at| root.policy_for(&root.path.join(at)) != EffectivePolicy::Excluded)
-                .unwrap_or_else(|| dest.to_owned())
-        };
-        let (root, dests) = match tagged {
-            Some(chosen) => chosen,
-            None => {
-                // The first refusal says why when no folder takes the
-                // files: the script's own fault, or an excluded path.
-                let mut refused = None;
-                let chosen = usable.iter().find_map(|root| {
-                    let dests = render_logged(root)
-                        .inspect_err(|error| {
-                            refused.get_or_insert_with(|| error.clone());
-                        })
-                        .ok()?;
-                    let landed: Vec<String> = dests
-                        .iter()
-                        .zip(&early_folders)
-                        .map(|(dest, folder)| landing(root, dest, folder))
-                        .collect();
-                    match excluded_dest(root, &landed) {
-                        Some(dest) => {
-                            refused.get_or_insert_with(|| excluded_refusal(root, dest));
-                            None
-                        }
-                        None => Some((*root, dests)),
-                    }
-                });
-                chosen.ok_or_else(|| {
-                    refused.unwrap_or_else(|| fault("no library root takes imports".to_owned()))
-                })?
-            }
-        };
-        let mut root = root.clone();
-        let mut placements = Vec::with_capacity(sources.len());
-        for (ordinal, ((((path, track, _), replaces), (format, header)), dest_rel)) in sources
-            .into_iter()
-            .zip(old_copies)
-            .zip(formats.into_iter().zip(headers))
-            .zip(dests)
-            .enumerate()
-        {
-            let track = &track;
-            let mut tags = super::tags::picard::release_tags(release, track);
-            tags.retain(|name, values| {
-                super::tags::TagField::from_name(name).is_some_and(|field| {
-                    super::tags::save::accepts(&super::tags::TagEdit::new(field, values.clone()))
-                })
-            });
-            // A local-only album keeps its tags as they came.
-            if local.is_some() || !super::tags::save::writable(format) {
-                tags.clear();
-            }
-            let tags = TagUpdates::from_fields(tags)
-                .map_err(|error| fault(format!("release tags: {error}")))?;
-            placements.push(Placement {
-                index: ordinal,
-                source: path.clone(),
-                track: track.clone(),
-                staged_rel: format!("{task_dir}/{ordinal:03}.{}", format.as_str()),
-                dest_rel,
-                format,
-                header,
-                tags,
-                policy: root.policy,
-                track_id: String::new(),
-                replaces,
-                copy_folder: None,
-                set_aside: import.files.get(ordinal).is_some_and(|file| file.set_aside),
-            });
-        }
+        let (join, early_joined, early_folders) =
+            join_lookup.read(&self.db, "import.join_folders")?;
+        let (mut root, dests) =
+            self.choose_import_root(&ctx, &prepared, join.is_some(), &early_folders)?;
+        let mut placements = build_placements(&ctx, root.policy, prepared, dests)?;
 
         // The commit seals the match against this document and makes no
         // outside call, so it is kept first. A local-only album has none.
@@ -746,41 +508,11 @@ impl Imports {
         }
         cell.refresh(&registry, &self.core.root_dirs)
             .map_err(store_fault)?;
-        // An earlier publish from this folder that a busy database stopped
-        // gets its recovery now, not at the next maintenance tick. This pass
-        // waits even when that settles it: recovery may have finished it
-        // forward, so the next pass plans afresh and finds the files owned.
-        let settled = self
-            .db
-            .read_blocking("import.staging_settled", |conn| {
-                Ok::<_, PublishError>(staging_settled(conn, &task_dir)?)
-            })
-            .map_err(store_fault)?;
-        if !settled {
-            cell.retry_held().map_err(store_fault)?;
-            let attention = self
-                .db
-                .read_blocking("import.staging_needs_attention", |conn| {
-                    Ok::<_, PublishError>(staging_needs_attention(conn, &task_dir)?)
-                })
-                .map_err(store_fault)?;
-            if attention {
-                return Err(fault(
-                    "an earlier import of this download needs attention".to_owned(),
-                ));
-            }
-            tracing::warn!(
-                task_dir,
-                "a landing waits: an earlier import of this download was unfinished"
-            );
-            return Err(ImportError::Busy(
-                "an earlier import of this download was unfinished".to_owned(),
-            ));
-        }
+        self.ensure_staging_settled(&mut cell, &task_dir)?;
         let open = cell.open().map_err(store_fault)?;
         // The album the files join and the folder of each joined file's
         // copy, in one read.
-        let (lock_join, joined, folders) = read_join("import.join_state")?;
+        let (lock_join, joined, folders) = join_lookup.read(&self.db, "import.join_state")?;
         if lock_join != join || joined != early_joined || folders != early_folders {
             tracing::info!(
                 task_dir,
@@ -793,109 +525,373 @@ impl Imports {
         // Read under the lock, so two uploads of one album never both go
         // in as local-only albums.
         if let Some(local) = local {
-            let twin = self
+            self.ensure_no_local_twin(&task_dir, local)?;
+        }
+        let staged_dir =
+            finalize_root_and_policies(&ctx, &open.sandbox, &folders, &mut root, &mut placements)?;
+        let bundle_id = self.core.ids.new_id();
+        let resolve_ctx = ResolveContext {
+            import,
+            root: &root,
+            bundle_id: &bundle_id,
+            replaced_snapshot: &replaced_snapshot,
+            join: join.as_ref(),
+            joined: joined.as_ref(),
+            replaced: &replaced,
+        };
+        let mut resolved =
+            self.resolve_placements_and_removals(&resolve_ctx, &open.sandbox, placements)?;
+        if resolved.placements.is_empty() {
+            return Ok(ImportedAlbum {
+                bundle_id: String::new(),
+                album_id: String::new(),
+                paths: Vec::new(),
+                skipped: resolved.skipped,
+                blocked: resolved.blocked,
+                tags_kept: 0,
+            });
+        }
+        let sidecar_dests = self.sidecar_dests(
+            &root,
+            &open.sandbox,
+            &resolved.placements,
+            sidecars,
+            &mut resolved.claimed,
+        );
+        let result = self.stage_and_publish_bundle(
+            open,
+            PublishInput {
+                ctx: &ctx,
+                root: &root,
+                bundle_id: &bundle_id,
+                staged_dir: &staged_dir,
+                join: &join,
+                replaced: &replaced,
+                placements: &resolved.placements,
+                removals: resolved.removals,
+                sidecars,
+                sidecar_dests: &sidecar_dests,
+                open_source,
+            },
+        );
+        // A publish that did not settle waits for recovery, which reads the
+        // provenance record: the folder stays until the leftover sweep.
+        match self.db.read_blocking("import.staging_settled", |conn| {
+            Ok::<_, PublishError>(staging_settled(conn, &task_dir)?)
+        }) {
+            Ok(true) => remove_staging(&staged_dir),
+            Ok(false) => tracing::warn!(
+                dir = %staged_dir.display(),
+                "import staging folder kept: its publish waits for recovery"
+            ),
+            Err(error) => tracing::warn!(
+                dir = %staged_dir.display(),
+                %error,
+                "import staging folder kept: the publish journal is unreadable"
+            ),
+        }
+        let bundle = result?;
+        self.core.sweep_soon();
+        drop(cell);
+
+        // The commit sealed the match on this album and queued it for
+        // automatic management.
+        let tracks: Vec<&str> = bundle
+            .items
+            .iter()
+            .map(|item| item.track_id.as_str())
+            .collect();
+        let album_id = self
+            .db
+            .read_long("import.album", &CancelFlag::never(), |conn| {
+                Ok::<_, PublishError>(crate::identity::import_album(conn, &tracks)?)
+            })
+            .map_err(|error| fault(format!("the catalog could not be read: {error}")))?
+            .ok_or_else(|| fault("imported track is not in the catalog".to_owned()))?;
+        // The commit sealed the match; its artist proofs and links follow
+        // in their own write, so they can never fail the publish.
+        if local.is_none() {
+            self.identify_store.link_after_command(&album_id);
+        }
+        let paths = bundle
+            .items
+            .iter()
+            .map(|item| root.path.join(&item.dest_rel))
+            .collect();
+        let tags_kept = resolved
+            .placements
+            .iter()
+            .filter(|placement| placement.policy == EffectivePolicy::LocalMetadata)
+            .count();
+        Ok(ImportedAlbum {
+            bundle_id: bundle.id.clone(),
+            album_id,
+            paths,
+            skipped: resolved.skipped,
+            blocked: resolved.blocked,
+            tags_kept,
+        })
+    }
+
+    /// Resolve import files and extras into source entries, probe their audio
+    /// formats and stream headers, and snapshot any replaced catalog rows.
+    fn collect_import_sources<'a>(
+        &self,
+        import: &'a DownloadImport,
+        release: &Release,
+        registry: &RootRegistry,
+        open_source: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
+    ) -> Result<(PreparedSources<'a>, ReplacedSnapshot), ImportError> {
+        let fault = |message: String| ImportError::LocalFault(message);
+        let mut sources = Vec::with_capacity(import.files.len() + import.extras.len());
+        for file in &import.files {
+            let track = release.tracks.get(file.track).ok_or_else(|| {
+                fault("a file names a track the release does not have".to_owned())
+            })?;
+            sources.push((&file.path, track.clone(), file.replaces.as_slice()));
+        }
+        for extra in &import.extras {
+            sources.push((
+                &extra.path,
+                super::matching::ReleaseTrack {
+                    title: extra.title.clone(),
+                    disc: extra.disc.max(1),
+                    position: extra.position,
+                    ..super::matching::ReleaseTrack::default()
+                },
+                &[],
+            ));
+        }
+        let replaced_ids: Vec<String> = sources
+            .iter()
+            .flat_map(|(_, _, replaces)| replaces.iter().cloned())
+            .collect();
+        let indexed = self.indexed_copies("import.replaced_rows", &replaced_ids)?;
+        let old_copies: Vec<Result<Vec<Target>, String>> = sources
+            .iter()
+            .map(|(_, _, replaces)| old_copies(registry, &indexed, replaces))
+            .collect();
+        let mut formats = Vec::with_capacity(sources.len());
+        for (path, _, _) in &sources {
+            formats.push(
+                super::tags::format_for_path(path)
+                    .map_err(|error| fault(format!("unsupported file: {error}")))?,
+            );
+        }
+        let headers: Vec<HeaderInfo> = sources
+            .iter()
+            .map(|(path, _, _)| stream_header(path, open_source))
+            .collect();
+        Ok((
+            PreparedSources {
+                sources,
+                old_copies,
+                formats,
+                headers,
+            },
+            ReplacedSnapshot {
+                ids: replaced_ids,
+                indexed,
+            },
+        ))
+    }
+
+    /// Pick the initial library root and rendered relative destinations for an
+    /// import.
+    ///
+    /// Joins, upgrades, drop imports and downloads for an album the library
+    /// already holds take the first folder where no file's destination is
+    /// excluded. A plain download takes the first folder whose policy is
+    /// automatic tags at every file's destination, else that same folder,
+    /// where it keeps the tags it came with.
+    fn choose_import_root(
+        &self,
+        ctx: &ImportPlanContext<'_>,
+        prepared: &PreparedSources<'_>,
+        has_join: bool,
+        early_folders: &[Option<(String, String)>],
+    ) -> Result<(LibraryRoot, Vec<String>), ImportError> {
+        let fault = |message: String| ImportError::LocalFault(message);
+        let render_logged = |root: &LibraryRoot| {
+            prepared
+                .sources
+                .iter()
+                .zip(prepared.formats.iter().zip(&prepared.headers))
+                .map(|((_, track, _), (format, header))| {
+                    render_dest_name(ctx.script, ctx.release, root, track, *format, header)
+                })
+                .collect::<Result<Vec<String>, ImportError>>()
+                .inspect_err(|error| {
+                    tracing::info!(
+                        root = root.id,
+                        ?error,
+                        "an import skips a folder the naming script gives no path in"
+                    );
+                })
+        };
+        let usable: Vec<&LibraryRoot> = ctx
+            .registry
+            .roots()
+            .iter()
+            .filter(|root| root.policy != EffectivePolicy::Excluded)
+            .collect();
+        if usable.is_empty() {
+            return Err(fault("no library root takes imports".to_owned()));
+        }
+        let plain = !has_join
+            && matches!(
+                ctx.import.origin,
+                ImportOrigin::Download | ImportOrigin::Folder
+            )
+            && ctx.import.files.iter().all(|file| file.replaces.is_empty())
+            && !self
                 .db
-                .read_blocking("import.local_twin", |conn| {
-                    Ok::<_, PublishError>(crate::identity::reads::local_twin(
+                .read_blocking("import.group_held", |conn| {
+                    Ok::<_, PublishError>(crate::identity::reads::group_owned(
                         conn,
-                        &droppedneedle_kernel::db::fold_text(&local.title),
-                        &droppedneedle_kernel::db::fold_text(&local.album_artist),
-                        local.tagged_group.as_deref(),
-                        local.tagged_release.as_deref(),
+                        &ctx.release.release_group_id,
                     )?)
                 })
                 .map_err(store_fault)?;
-            if let Some((title, artist)) = twin {
-                tracing::info!(task_dir, "a local-only album is held: the library has it");
-                return Err(ImportError::AlreadyInLibrary(if artist.is_empty() {
-                    format!("Your library already has {title}.")
-                } else {
-                    format!("Your library already has {title} by {artist}.")
-                }));
-            }
-        }
-        for (placement, folder) in placements.iter_mut().zip(&folders) {
-            placement.copy_folder.clone_from(folder);
-        }
-        // When the copy sits in another library folder, the files go
-        // there, staged there too, if that folder is there, takes managed
-        // writes and leaves none of them excluded; else they stay in the
-        // folder chosen above.
-        let copy_roots: std::collections::BTreeSet<&str> = folders
-            .iter()
-            .flatten()
-            .map(|(copy_root, _)| copy_root.as_str())
-            .collect();
-        let moved = match copy_roots.into_iter().collect::<Vec<_>>()[..] {
-            [copy_root] if copy_root != root.id => registry
-                .resolve(copy_root)
-                .filter(|other| !left_out.contains(&other.id))
-                .and_then(|other| {
-                    let dests = placements
-                        .iter()
-                        .zip(&folders)
-                        .map(|(placement, folder)| {
-                            let rendered =
-                                name(other, &placement.track, placement.format, &placement.header)
-                                    .ok()?;
-                            Some(beside(other, &rendered, folder).unwrap_or(rendered))
-                        })
-                        .collect::<Option<Vec<String>>>()?;
-                    if excluded_dest(other, &dests).is_some() {
-                        return None;
-                    }
-                    let staged = open.sandbox.resolve_no_symlink(&other.id, &task_dir).ok()?;
-                    Some((other.clone(), dests, staged))
-                }),
-            _ => None,
-        };
-        let staged_dir = match moved {
-            Some((other, dests, staged)) => {
-                root = other;
-                for (placement, dest) in placements.iter_mut().zip(dests) {
-                    placement.dest_rel = dest;
-                }
-                staged
-            }
+        let tagged = plain
+            .then(|| {
+                usable
+                    .iter()
+                    .filter(|root| !ctx.left_out.contains(&root.id))
+                    .find_map(|root| {
+                        let dests = render_logged(root).ok()?;
+                        dests
+                            .iter()
+                            .all(|dest| {
+                                root.policy_for(&root.path.join(dest)) == EffectivePolicy::Automatic
+                            })
+                            .then_some((*root, dests))
+                    })
+            })
+            .flatten();
+        let (root, dests) = match tagged {
+            Some(chosen) => chosen,
             None => {
-                for (placement, folder) in placements.iter_mut().zip(&folders) {
-                    placement.dest_rel = landing(&root, &placement.dest_rel, folder);
-                }
-                open.sandbox
-                    .resolve_no_symlink(&root.id, &task_dir)
-                    .map_err(|error| {
-                        if matches!(error, PublishError::FolderMissing) {
-                            tracing::warn!(
-                                root = root.id,
-                                "a landing stopped: the library folder is not there"
-                            );
-                            return ImportError::FolderMissing(root.path.display().to_string());
+                // The first refusal says why when no folder takes the
+                // files: the script's own fault, or an excluded path.
+                let mut refused = None;
+                let chosen = usable.iter().find_map(|root| {
+                    let dests = render_logged(root)
+                        .inspect_err(|error| {
+                            refused.get_or_insert_with(|| error.clone());
+                        })
+                        .ok()?;
+                    let landed: Vec<String> = dests
+                        .iter()
+                        .zip(early_folders)
+                        .map(|(dest, folder)| landing_dest(root, dest, folder))
+                        .collect();
+                    match excluded_dest(root, &landed) {
+                        Some(dest) => {
+                            refused.get_or_insert_with(|| excluded_refusal(root, dest));
+                            None
                         }
-                        fault(error.to_string())
-                    })?
+                        None => Some((*root, dests)),
+                    }
+                });
+                chosen.ok_or_else(|| {
+                    refused.unwrap_or_else(|| fault("no library root takes imports".to_owned()))
+                })?
             }
         };
-        // A folder that keeps its own tags takes the file as it came. The
-        // policy is read here, at the final destination and under the lock,
-        // so the bytes and the row's policy agree. The copy a join was
-        // judged by may have moved since: nothing lands excluded.
-        for placement in &mut placements {
-            placement.policy = root.policy_for(&root.path.join(&placement.dest_rel));
-            if placement.policy == EffectivePolicy::Excluded {
-                return Err(excluded_refusal(&root, &placement.dest_rel));
-            }
-            if placement.policy == EffectivePolicy::LocalMetadata {
-                placement.tags = TagUpdates::new();
-            }
+        Ok((root.clone(), dests))
+    }
+
+    /// Ensure no unfinished publish still owns this download's staging folder.
+    ///
+    /// An earlier publish from this folder that a busy database stopped gets
+    /// its recovery now, not at the next maintenance tick. This pass waits
+    /// even when that settles it: recovery may have finished it forward, so
+    /// the next pass plans afresh and finds the files owned.
+    fn ensure_staging_settled(
+        &self,
+        cell: &mut crate::publish::session::PublishCell,
+        task_dir: &str,
+    ) -> Result<(), ImportError> {
+        let settled = self
+            .db
+            .read_blocking("import.staging_settled", |conn| {
+                Ok::<_, PublishError>(staging_settled(conn, task_dir)?)
+            })
+            .map_err(store_fault)?;
+        if settled {
+            return Ok(());
         }
-        let bundle_id = self.core.ids.new_id();
+        cell.retry_held().map_err(store_fault)?;
+        let attention = self
+            .db
+            .read_blocking("import.staging_needs_attention", |conn| {
+                Ok::<_, PublishError>(staging_needs_attention(conn, task_dir)?)
+            })
+            .map_err(store_fault)?;
+        if attention {
+            return Err(ImportError::LocalFault(
+                "an earlier import of this download needs attention".to_owned(),
+            ));
+        }
+        tracing::warn!(
+            task_dir,
+            "a landing waits: an earlier import of this download was unfinished"
+        );
+        Err(ImportError::Busy(
+            "an earlier import of this download was unfinished".to_owned(),
+        ))
+    }
+
+    /// Refuse a local-only upload when the library already holds a matching album.
+    fn ensure_no_local_twin(
+        &self,
+        task_dir: &str,
+        local: &LocalOnlyAlbum,
+    ) -> Result<(), ImportError> {
+        let twin = self
+            .db
+            .read_blocking("import.local_twin", |conn| {
+                Ok::<_, PublishError>(crate::identity::reads::local_twin(
+                    conn,
+                    &droppedneedle_kernel::db::fold_text(&local.title),
+                    &droppedneedle_kernel::db::fold_text(&local.album_artist),
+                    local.tagged_group.as_deref(),
+                    local.tagged_release.as_deref(),
+                )?)
+            })
+            .map_err(store_fault)?;
+        if let Some((title, artist)) = twin {
+            tracing::info!(task_dir, "a local-only album is held: the library has it");
+            return Err(ImportError::AlreadyInLibrary(if artist.is_empty() {
+                format!("Your library already has {title}.")
+            } else {
+                format!("Your library already has {title} by {artist}.")
+            }));
+        }
+        Ok(())
+    }
+
+    /// Allocate track ids, filter occupied or blocked placements, and plan
+    /// removals for replaced copies.
+    fn resolve_placements_and_removals(
+        &self,
+        ctx: &ResolveContext<'_>,
+        sandbox: &super::publish::Sandbox,
+        placements: Vec<Placement>,
+    ) -> Result<ResolvedPlacements, ImportError> {
         // A replaced track that left the catalog since it was read has no
         // file to take away. One indexed again since then has a file the
         // plan did not read, which would stay beside the new one: the
         // import is planned again.
-        let still_indexed = self.indexed_copies("import.replaced_indexed", &replaced_ids)?;
-        let read_before: std::collections::HashSet<&str> =
-            indexed.iter().map(|copy| copy.id.as_str()).collect();
+        let still_indexed =
+            self.indexed_copies("import.replaced_indexed", &ctx.replaced_snapshot.ids)?;
+        let read_before: std::collections::HashSet<&str> = ctx
+            .replaced_snapshot
+            .indexed
+            .iter()
+            .map(|copy| copy.id.as_str())
+            .collect();
         if let Some(back) = still_indexed
             .iter()
             .find(|copy| !read_before.contains(copy.id.as_str()))
@@ -941,11 +937,11 @@ impl Imports {
                                 *idx,
                                 self.planned_track_id(
                                     conn,
-                                    &root.id,
+                                    &ctx.root.id,
                                     dest_rel,
-                                    join.is_some(),
-                                    joined.as_ref(),
-                                    &replaced,
+                                    ctx.join.is_some(),
+                                    ctx.joined,
+                                    ctx.replaced,
                                     freed,
                                 )?,
                             ));
@@ -977,7 +973,7 @@ impl Imports {
                     continue;
                 }
             };
-            let key = super::publish::collision_key(&root.id, &placement.dest_rel);
+            let key = super::publish::collision_key(&ctx.root.id, &placement.dest_rel);
             // The file's own old copies leave first, so the paths they hold
             // are not taken. Anything else at the destination, or under a
             // name that folds to it, is.
@@ -988,10 +984,9 @@ impl Imports {
                     Probe::Gone => None,
                 })
                 .collect();
-            let occupied = open
-                .sandbox
-                .resolve_no_symlink(&root.id, &placement.dest_rel)
-                .map(|dest| taken(&root.id, &dest, &leaving))
+            let occupied = sandbox
+                .resolve_no_symlink(&ctx.root.id, &placement.dest_rel)
+                .map(|dest| taken(&ctx.root.id, &dest, &leaving))
                 .unwrap_or(true);
             let reason = if !claimed.insert(key.clone()) {
                 Some(format!(
@@ -1023,12 +1018,12 @@ impl Imports {
             if !targets.is_empty() {
                 match remove::plan(
                     &self.db,
-                    &open.sandbox,
-                    &bundle_id,
+                    sandbox,
+                    ctx.bundle_id,
                     &targets,
                     &[],
                     "FILE_RECYCLED",
-                    import.actor.as_deref(),
+                    ctx.import.actor.as_deref(),
                     None,
                     self.core.clock.now_system(),
                 ) {
@@ -1053,24 +1048,41 @@ impl Imports {
             }
             kept.push(placement);
         }
-        let placements = kept;
-        if placements.is_empty() {
-            return Ok(ImportedAlbum {
-                bundle_id: String::new(),
-                album_id: String::new(),
-                paths: Vec::new(),
-                skipped,
-                blocked,
-                tags_kept: 0,
-            });
-        }
-        let sidecar_dests =
-            self.sidecar_dests(&root, &open.sandbox, &placements, sidecars, &mut claimed);
+        Ok(ResolvedPlacements {
+            placements: kept,
+            skipped,
+            blocked,
+            removals,
+            claimed,
+        })
+    }
+
+    /// Copy audio files and sidecars into staging, write provenance, seal the
+    /// bundle and publish it atomically.
+    fn stage_and_publish_bundle(
+        &self,
+        open: &mut crate::publish::session::OpenPublish,
+        input: PublishInput<'_>,
+    ) -> Result<PlanBundle, ImportError> {
+        let fault = |message: String| ImportError::LocalFault(message);
+        let PublishInput {
+            ctx,
+            root,
+            bundle_id,
+            staged_dir,
+            join,
+            replaced,
+            placements,
+            removals,
+            sidecars,
+            sidecar_dests,
+            open_source,
+        } = input;
         // Where a file sits on the join's release, when the import matched
         // that release (an extra file has no place).
         let joined_track = |track: &super::matching::ReleaseTrack| {
             join.as_ref()
-                .filter(|join| !track.id.is_empty() && release.answers_to(&join.release_mbid))
+                .filter(|join| !track.id.is_empty() && ctx.release.answers_to(&join.release_mbid))
                 .map(|_| JoinedTrack {
                     recording_mbid: track.recording_id.clone(),
                     release_track_mbid: track.id.clone(),
@@ -1084,216 +1096,156 @@ impl Imports {
         };
         let dest_policy = |policy: EffectivePolicy| super::publish::planner::Adoption {
             policy,
-            policy_revision: registry.fingerprint().to_owned(),
-            download_task_id: (import.origin == ImportOrigin::Download)
-                .then(|| import.task_id.clone()),
+            policy_revision: ctx.registry.fingerprint().to_owned(),
+            download_task_id: (ctx.import.origin == ImportOrigin::Download)
+                .then(|| ctx.import.task_id.clone()),
             source_path: None,
-            ingest_source: import.origin.as_str().to_owned(),
+            ingest_source: ctx.import.origin.as_str().to_owned(),
             join: join.clone(),
             track: None,
             set_aside: false,
             copy_seal: None,
         };
-        let result = (|| {
-            let mut items = Vec::with_capacity(placements.len());
-            let mut next_sidecar = 0usize;
-            for placement in &placements {
-                let staged = open
+        let mut items = Vec::with_capacity(placements.len());
+        let mut next_sidecar = 0usize;
+        for placement in placements {
+            let staged = open
+                .sandbox
+                .resolve_no_symlink(&root.id, &placement.staged_rel)
+                .map_err(|error| fault(error.to_string()))?;
+            let source = open_source(&placement.source)
+                .map_err(|error| fault(format!("copy into the library failed: {error}")))?;
+            let fingerprint = copy_in(source, &staged)
+                .map_err(|error| fault(format!("copy into the library failed: {error}")))?;
+            let track = &placement.track;
+            let mut carried = Vec::new();
+            for (sidecar, dest_rel) in sidecar_dests
+                .iter()
+                .filter(|dest| dest.0 == placement.index)
+                .map(|dest| (&sidecars[dest.1], &dest.2))
+            {
+                let staged_rel = format!("{}/sidecar-{next_sidecar:03}", ctx.task_dir);
+                next_sidecar += 1;
+                let copied = open
                     .sandbox
-                    .resolve_no_symlink(&root.id, &placement.staged_rel)
-                    .map_err(|error| fault(error.to_string()))?;
-                let source = open_source(&placement.source)
-                    .map_err(|error| fault(format!("copy into the library failed: {error}")))?;
-                let fingerprint = copy_in(source, &staged)
-                    .map_err(|error| fault(format!("copy into the library failed: {error}")))?;
-                let track = &placement.track;
-                let mut carried = Vec::new();
-                for (sidecar, dest_rel) in sidecar_dests
-                    .iter()
-                    .filter(|dest| dest.0 == placement.index)
-                    .map(|dest| (&sidecars[dest.1], &dest.2))
-                {
-                    let staged_rel = format!("{task_dir}/sidecar-{next_sidecar:03}");
-                    next_sidecar += 1;
-                    let copied = open
-                        .sandbox
-                        .resolve_no_symlink(&root.id, &staged_rel)
-                        .map_err(|error| std::io::Error::other(error.to_string()))
-                        .and_then(|staged| copy_in(open_source(&sidecar.path)?, &staged));
-                    match copied {
-                        Ok(fingerprint) => carried.push(super::publish::planner::SidecarPlan {
-                            source_root: root.id.clone(),
-                            source_rel: staged_rel,
-                            dest_root: root.id.clone(),
-                            dest_rel: dest_rel.clone(),
-                            fingerprint,
-                        }),
-                        Err(error) => tracing::info!(
-                            %error,
-                            "an import leaves a sidecar it could not copy where it was"
-                        ),
-                    }
-                }
-                items.push(PlanItem {
-                    track_id: placement.track_id.clone(),
-                    source_root: root.id.clone(),
-                    source_rel: placement.staged_rel.clone(),
-                    dest_root: root.id.clone(),
-                    dest_rel: placement.dest_rel.clone(),
-                    kind: PlanKind::Move,
-                    staged_bytes_estimate: fingerprint.size + 65_536,
-                    fingerprint,
-                    identity: ReleaseIdentity {
-                        release_mbid: release.id.clone(),
-                        release_group_mbid: release.release_group_id.clone(),
-                        recording_mbid: track.recording_id.clone(),
-                        release_track_mbid: track.id.clone(),
-                        album_identity_revision: 0,
-                        mapping_revision: 0,
-                    },
-                    override_revision: 0,
-                    capabilities: if placement.tags.is_empty() {
-                        vec![Capability::SameRootMove]
-                    } else {
-                        vec![Capability::Metadata, Capability::SameRootMove]
-                    },
-                    format: placement.format,
-                    managed_updates: placement.tags.clone(),
-                    sidecars: carried,
-                    adopt: Some(super::publish::planner::Adoption {
-                        source_path: Some(placement.source.to_string_lossy().into_owned()),
-                        track: joined_track(track),
-                        copy_seal: join.is_some().then(|| CopySeal {
-                            disc: track.disc,
-                            folder: placement.copy_folder.clone(),
-                        }),
-                        set_aside: placement.set_aside,
-                        ..dest_policy(placement.policy)
+                    .resolve_no_symlink(&root.id, &staged_rel)
+                    .map_err(|error| std::io::Error::other(error.to_string()))
+                    .and_then(|staged| copy_in(open_source(&sidecar.path)?, &staged));
+                match copied {
+                    Ok(fingerprint) => carried.push(super::publish::planner::SidecarPlan {
+                        source_root: root.id.clone(),
+                        source_rel: staged_rel,
+                        dest_root: root.id.clone(),
+                        dest_rel: dest_rel.clone(),
+                        fingerprint,
                     }),
-                    replaces: None,
-                    outputs: Vec::new(),
-                    removals: Vec::new(),
-                    sealed: None,
-                });
+                    Err(error) => tracing::info!(
+                        %error,
+                        "an import leaves a sidecar it could not copy where it was"
+                    ),
+                }
             }
-            write_provenance(&staged_dir, import, &bundle_id, &items)
-                .map_err(|error| fault(format!("import provenance not written: {error}")))?;
-            let bundle = PlanBundle {
-                id: bundle_id.clone(),
-                items,
-                profile_revision: PINNED_REVISION,
-                naming_revision: PINNED_REVISION,
-                policy_revision: crate::publish::session::policy_revision_u64(&registry),
-                put_back: None,
-                added: None,
-                removal: (!removals.is_empty()).then(|| Removal {
-                    reason_code: "FILE_RECYCLED".to_owned(),
-                    actor: import.actor.clone(),
-                    items: removals,
-                    sidecars: Vec::new(),
-                    undo: None,
-                    album_removed: None,
-                    guard: None,
+            items.push(PlanItem {
+                track_id: placement.track_id.clone(),
+                source_root: root.id.clone(),
+                source_rel: placement.staged_rel.clone(),
+                dest_root: root.id.clone(),
+                dest_rel: placement.dest_rel.clone(),
+                kind: PlanKind::Move,
+                staged_bytes_estimate: fingerprint.size + 65_536,
+                fingerprint,
+                identity: ReleaseIdentity {
+                    release_mbid: ctx.release.id.clone(),
+                    release_group_mbid: ctx.release.release_group_id.clone(),
+                    recording_mbid: track.recording_id.clone(),
+                    release_track_mbid: track.id.clone(),
+                    album_identity_revision: 0,
+                    mapping_revision: 0,
+                },
+                override_revision: 0,
+                capabilities: if placement.tags.is_empty() {
+                    vec![Capability::SameRootMove]
+                } else {
+                    vec![Capability::Metadata, Capability::SameRootMove]
+                },
+                format: placement.format,
+                managed_updates: placement.tags.clone(),
+                sidecars: carried,
+                adopt: Some(super::publish::planner::Adoption {
+                    source_path: Some(placement.source.to_string_lossy().into_owned()),
+                    track: joined_track(track),
+                    copy_seal: join.is_some().then(|| CopySeal {
+                        disc: track.disc,
+                        folder: placement.copy_folder.clone(),
+                    }),
+                    set_aside: placement.set_aside,
+                    ..dest_policy(placement.policy)
                 }),
-                from_match: false,
-            };
-            let token_hash = sha256_hex(bundle.id.as_bytes());
-            let live = SealRecheck {
-                fingerprints: bundle
-                    .items
-                    .iter()
-                    .map(|item| (item.track_id.clone(), item.fingerprint.clone()))
-                    .collect(),
-                identities: bundle
-                    .items
-                    .iter()
-                    .map(|item| (item.track_id.clone(), item.identity.clone()))
-                    .collect(),
-                overrides: bundle
-                    .items
-                    .iter()
-                    .map(|item| (item.track_id.clone(), item.override_revision))
-                    .collect(),
-                profile_revision: PINNED_REVISION,
-                naming_revision: PINNED_REVISION,
-                policy_revision: bundle.policy_revision,
-                settings_revision: PINNED_REVISION,
-                today_day: self.core.clock.today_day(),
-                token_hash: token_hash.clone(),
-            };
-            let sealed = SealedPreview::seal(
-                bundle,
-                token_hash,
-                PINNED_REVISION,
-                self.core.clock.today_day() + 1,
-            );
-            open.publisher
-                .publish(&sealed, &live, &BTreeMap::new())
-                .map_err(|error| match error {
-                    PublishError::Collision(detail) => ImportError::Occupied(detail.message),
-                    PublishError::JoinChanged(detail) => {
-                        ImportError::LibraryChanged(detail.message)
-                    }
-                    other => store_fault(other),
-                })?;
-            Ok(sealed.bundle)
-        })();
-        // A publish that did not settle waits for recovery, which reads the
-        // provenance record: the folder stays until the leftover sweep.
-        match self.db.read_blocking("import.staging_settled", |conn| {
-            Ok::<_, PublishError>(staging_settled(conn, &task_dir)?)
-        }) {
-            Ok(true) => remove_staging(&staged_dir),
-            Ok(false) => tracing::warn!(
-                dir = %staged_dir.display(),
-                "import staging folder kept: its publish waits for recovery"
-            ),
-            Err(error) => tracing::warn!(
-                dir = %staged_dir.display(),
-                %error,
-                "import staging folder kept: the publish journal is unreadable"
-            ),
+                replaces: None,
+                outputs: Vec::new(),
+                removals: Vec::new(),
+                sealed: None,
+            });
         }
-        let bundle = result?;
-        self.core.sweep_soon();
-        drop(cell);
-
-        // The commit sealed the match on this album and queued it for
-        // automatic management.
-        let tracks: Vec<&str> = bundle
-            .items
-            .iter()
-            .map(|item| item.track_id.as_str())
-            .collect();
-        let album_id = self
-            .db
-            .read_long("import.album", &CancelFlag::never(), |conn| {
-                Ok::<_, PublishError>(crate::identity::import_album(conn, &tracks)?)
-            })
-            .map_err(|error| fault(format!("the catalog could not be read: {error}")))?
-            .ok_or_else(|| fault("imported track is not in the catalog".to_owned()))?;
-        // The commit sealed the match; its artist proofs and links follow
-        // in their own write, so they can never fail the publish.
-        if local.is_none() {
-            self.identify_store.link_after_command(&album_id);
-        }
-        let paths = bundle
-            .items
-            .iter()
-            .map(|item| root.path.join(&item.dest_rel))
-            .collect();
-        let tags_kept = placements
-            .iter()
-            .filter(|placement| placement.policy == EffectivePolicy::LocalMetadata)
-            .count();
-        Ok(ImportedAlbum {
-            bundle_id: bundle.id.clone(),
-            album_id,
-            paths,
-            skipped,
-            blocked,
-            tags_kept,
-        })
+        write_provenance(staged_dir, ctx.import, bundle_id, &items)
+            .map_err(|error| fault(format!("import provenance not written: {error}")))?;
+        let bundle = PlanBundle {
+            id: bundle_id.to_owned(),
+            items,
+            profile_revision: PINNED_REVISION,
+            naming_revision: PINNED_REVISION,
+            policy_revision: crate::publish::session::policy_revision_u64(ctx.registry),
+            put_back: None,
+            added: None,
+            removal: (!removals.is_empty()).then(|| Removal {
+                reason_code: "FILE_RECYCLED".to_owned(),
+                actor: ctx.import.actor.clone(),
+                items: removals,
+                sidecars: Vec::new(),
+                undo: None,
+                album_removed: None,
+                guard: None,
+            }),
+            from_match: false,
+        };
+        let token_hash = sha256_hex(bundle.id.as_bytes());
+        let live = SealRecheck {
+            fingerprints: bundle
+                .items
+                .iter()
+                .map(|item| (item.track_id.clone(), item.fingerprint.clone()))
+                .collect(),
+            identities: bundle
+                .items
+                .iter()
+                .map(|item| (item.track_id.clone(), item.identity.clone()))
+                .collect(),
+            overrides: bundle
+                .items
+                .iter()
+                .map(|item| (item.track_id.clone(), item.override_revision))
+                .collect(),
+            profile_revision: PINNED_REVISION,
+            naming_revision: PINNED_REVISION,
+            policy_revision: bundle.policy_revision,
+            settings_revision: PINNED_REVISION,
+            today_day: self.core.clock.today_day(),
+            token_hash: token_hash.clone(),
+        };
+        let sealed = SealedPreview::seal(
+            bundle,
+            token_hash,
+            PINNED_REVISION,
+            self.core.clock.today_day() + 1,
+        );
+        open.publisher
+            .publish(&sealed, &live, &BTreeMap::new())
+            .map_err(|error| match error {
+                PublishError::Collision(detail) => ImportError::Occupied(detail.message),
+                PublishError::JoinChanged(detail) => ImportError::LibraryChanged(detail.message),
+                other => store_fault(other),
+            })?;
+        Ok(sealed.bundle)
     }
 
     /// Where each sidecar the destination folder's patterns name goes:
@@ -1448,6 +1400,335 @@ impl Imports {
             })
             .map_err(store_fault)
     }
+}
+
+type ImportSourceEntry<'a> = (&'a PathBuf, super::matching::ReleaseTrack, &'a [String]);
+
+struct ImportPlanContext<'a> {
+    import: &'a DownloadImport,
+    release: &'a Release,
+    registry: &'a RootRegistry,
+    script: &'a str,
+    task_dir: &'a str,
+    local: Option<&'a LocalOnlyAlbum>,
+    left_out: &'a [String],
+}
+
+struct PreparedSources<'a> {
+    sources: Vec<ImportSourceEntry<'a>>,
+    old_copies: Vec<Result<Vec<Target>, String>>,
+    formats: Vec<AudioFormat>,
+    headers: Vec<HeaderInfo>,
+}
+
+struct ReplacedSnapshot {
+    ids: Vec<String>,
+    indexed: Vec<sql::IndexedCopy>,
+}
+
+struct JoinLookup<'a> {
+    given: Option<AlbumJoin>,
+    keyed: bool,
+    release: &'a Release,
+    wanted: Vec<(String, String)>,
+    discs: Vec<u32>,
+}
+
+impl<'a> JoinLookup<'a> {
+    /// Files fetched for a library copy join it. Files with no such copy that
+    /// replace no track join the copy on their own release, when the library
+    /// holds one ([`crate::identity::copy_on_release`]).
+    fn new(
+        join: Option<ImportJoin>,
+        ctx: &ImportPlanContext<'a>,
+        sources: &[ImportSourceEntry<'_>],
+    ) -> (Self, Vec<(String, String)>) {
+        let replaced = join
+            .as_ref()
+            .map(|join| join.replaced.clone())
+            .unwrap_or_default();
+        let given = join.map(|join| AlbumJoin {
+            album_id: join.album_id,
+            release_mbid: join.release_mbid,
+            release_group_mbid: ctx.release.release_group_id.clone(),
+            exact: false,
+        });
+        // A local-only album joins nothing.
+        let keyed = given.is_none()
+            && ctx.local.is_none()
+            && ctx.import.files.iter().all(|file| file.replaces.is_empty());
+        let wanted: Vec<(String, String)> = ctx
+            .import
+            .files
+            .iter()
+            .filter_map(|file| ctx.release.tracks.get(file.track))
+            .map(|track| (track.id.clone(), track.recording_id.clone()))
+            .collect();
+        let discs: Vec<u32> = sources.iter().map(|(_, track, _)| track.disc).collect();
+        (
+            Self {
+                given,
+                keyed,
+                release: ctx.release,
+                wanted,
+                discs,
+            },
+            replaced,
+        )
+    }
+
+    fn read(&self, db: &Db, name: &'static str) -> Result<JoinState, ImportError> {
+        if self.given.is_none() && !self.keyed {
+            return Ok((None, None, vec![None; self.discs.len()]));
+        }
+        db.read_blocking(name, |conn| {
+            // The join, the album it lands on and the folder of each file's
+            // copy must agree, so the statements share this closure.
+            let join = match &self.given {
+                Some(given) => Some(given.clone()),
+                None if self.keyed => {
+                    crate::identity::copy_on_release(conn, &self.release.id, &self.wanted)?.map(
+                        |copy| AlbumJoin {
+                            album_id: copy.album_id,
+                            release_mbid: copy.release_mbid,
+                            release_group_mbid: self.release.release_group_id.clone(),
+                            exact: true,
+                        },
+                    )
+                }
+                None => None,
+            };
+            let joined = match &join {
+                Some(join) => joined_album(conn, join)?,
+                None => None,
+            };
+            let mut folders = Vec::with_capacity(self.discs.len());
+            for disc in &self.discs {
+                folders.push(match &joined {
+                    Some(joined) => copy_folder(conn, &joined.album_id, *disc)?,
+                    None => None,
+                });
+            }
+            Ok::<_, PublishError>((join, joined, folders))
+        })
+        .map_err(store_fault)
+    }
+}
+
+struct ResolveContext<'a> {
+    import: &'a DownloadImport,
+    root: &'a LibraryRoot,
+    bundle_id: &'a str,
+    replaced_snapshot: &'a ReplacedSnapshot,
+    join: Option<&'a AlbumJoin>,
+    joined: Option<&'a JoinedAlbum>,
+    replaced: &'a [(String, String)],
+}
+
+struct ResolvedPlacements {
+    placements: Vec<Placement>,
+    skipped: Vec<(usize, String)>,
+    blocked: Vec<(usize, String)>,
+    removals: Vec<RemoveItem>,
+    claimed: std::collections::HashSet<super::publish::CollisionKey>,
+}
+
+struct PublishInput<'a> {
+    ctx: &'a ImportPlanContext<'a>,
+    root: &'a LibraryRoot,
+    bundle_id: &'a str,
+    staged_dir: &'a Path,
+    join: &'a Option<AlbumJoin>,
+    replaced: &'a [(String, String)],
+    placements: &'a [Placement],
+    removals: Vec<RemoveItem>,
+    sidecars: &'a [SidecarSource],
+    sidecar_dests: &'a [(usize, usize, String)],
+    open_source: &'a dyn Fn(&Path) -> std::io::Result<std::fs::File>,
+}
+
+fn render_dest_name(
+    script: &str,
+    release: &Release,
+    root: &LibraryRoot,
+    track: &super::matching::ReleaseTrack,
+    format: AudioFormat,
+    header: &HeaderInfo,
+) -> Result<String, ImportError> {
+    let named = super::matching::ReleaseTrack {
+        disc: track.disc.max(1),
+        ..track.clone()
+    };
+    naming::render(
+        script,
+        &naming::variables(release, &named, format.as_str(), header),
+        &root.path.to_string_lossy(),
+    )
+    .map_err(|error| ImportError::NamingScript(error.to_string()))
+}
+
+/// A joined file goes beside its copy's files, named as the script names it.
+fn beside_copy(
+    root: &LibraryRoot,
+    dest: &str,
+    folder: &Option<(String, String)>,
+) -> Option<String> {
+    let (copy_root, folder) = folder.as_ref()?;
+    let file = Path::new(dest).file_name()?;
+    (*copy_root == root.id).then(|| format!("{folder}/{}", file.to_string_lossy()))
+}
+
+/// Where a file the script names `dest` lands in `root`: beside its copy when
+/// that is there and not excluded, else at `dest`.
+fn landing_dest(root: &LibraryRoot, dest: &str, folder: &Option<(String, String)>) -> String {
+    beside_copy(root, dest, folder)
+        .filter(|at| root.policy_for(&root.path.join(at)) != EffectivePolicy::Excluded)
+        .unwrap_or_else(|| dest.to_owned())
+}
+
+/// Build the initial `Placement` list with filtered Picard release tags.
+fn build_placements(
+    ctx: &ImportPlanContext<'_>,
+    root_policy: EffectivePolicy,
+    prepared: PreparedSources<'_>,
+    dests: Vec<String>,
+) -> Result<Vec<Placement>, ImportError> {
+    let fault = |message: String| ImportError::LocalFault(message);
+    let mut placements = Vec::with_capacity(prepared.sources.len());
+    for (ordinal, ((((path, track, _), replaces), (format, header)), dest_rel)) in prepared
+        .sources
+        .into_iter()
+        .zip(prepared.old_copies)
+        .zip(prepared.formats.into_iter().zip(prepared.headers))
+        .zip(dests)
+        .enumerate()
+    {
+        let mut tags = super::tags::picard::release_tags(ctx.release, &track);
+        tags.retain(|name, values| {
+            super::tags::TagField::from_name(name).is_some_and(|field| {
+                super::tags::save::accepts(&super::tags::TagEdit::new(field, values.clone()))
+            })
+        });
+        // A local-only album keeps its tags as they came.
+        if ctx.local.is_some() || !super::tags::save::writable(format) {
+            tags.clear();
+        }
+        let tags = TagUpdates::from_fields(tags)
+            .map_err(|error| fault(format!("release tags: {error}")))?;
+        placements.push(Placement {
+            index: ordinal,
+            source: path.clone(),
+            track,
+            staged_rel: format!("{}/{ordinal:03}.{}", ctx.task_dir, format.as_str()),
+            dest_rel,
+            format,
+            header,
+            tags,
+            policy: root_policy,
+            track_id: String::new(),
+            replaces,
+            copy_folder: None,
+            set_aside: ctx
+                .import
+                .files
+                .get(ordinal)
+                .is_some_and(|file| file.set_aside),
+        });
+    }
+    Ok(placements)
+}
+
+/// Relocate joined files to their existing copy root when eligible, resolve
+/// the staging directory, and lock in per-destination policies.
+fn finalize_root_and_policies(
+    ctx: &ImportPlanContext<'_>,
+    sandbox: &super::publish::Sandbox,
+    folders: &[Option<(String, String)>],
+    root: &mut LibraryRoot,
+    placements: &mut [Placement],
+) -> Result<PathBuf, ImportError> {
+    let fault = |message: String| ImportError::LocalFault(message);
+    for (placement, folder) in placements.iter_mut().zip(folders) {
+        placement.copy_folder.clone_from(folder);
+    }
+    // When the copy sits in another library folder, the files go there, staged
+    // there too, if that folder is there, takes managed writes and leaves none
+    // of them excluded; else they stay in the folder chosen above.
+    let copy_roots: std::collections::BTreeSet<&str> = folders
+        .iter()
+        .flatten()
+        .map(|(copy_root, _)| copy_root.as_str())
+        .collect();
+    let moved = match copy_roots.into_iter().collect::<Vec<_>>()[..] {
+        [copy_root] if copy_root != root.id => ctx
+            .registry
+            .resolve(copy_root)
+            .filter(|other| !ctx.left_out.contains(&other.id))
+            .and_then(|other| {
+                let dests = placements
+                    .iter()
+                    .zip(folders)
+                    .map(|(placement, folder)| {
+                        let rendered = render_dest_name(
+                            ctx.script,
+                            ctx.release,
+                            other,
+                            &placement.track,
+                            placement.format,
+                            &placement.header,
+                        )
+                        .ok()?;
+                        Some(beside_copy(other, &rendered, folder).unwrap_or(rendered))
+                    })
+                    .collect::<Option<Vec<String>>>()?;
+                if excluded_dest(other, &dests).is_some() {
+                    return None;
+                }
+                let staged = sandbox.resolve_no_symlink(&other.id, ctx.task_dir).ok()?;
+                Some((other.clone(), dests, staged))
+            }),
+        _ => None,
+    };
+    let staged_dir = match moved {
+        Some((other, dests, staged)) => {
+            *root = other;
+            for (placement, dest) in placements.iter_mut().zip(dests) {
+                placement.dest_rel = dest;
+            }
+            staged
+        }
+        None => {
+            for (placement, folder) in placements.iter_mut().zip(folders) {
+                placement.dest_rel = landing_dest(root, &placement.dest_rel, folder);
+            }
+            sandbox
+                .resolve_no_symlink(&root.id, ctx.task_dir)
+                .map_err(|error| {
+                    if matches!(error, PublishError::FolderMissing) {
+                        tracing::warn!(
+                            root = root.id,
+                            "a landing stopped: the library folder is not there"
+                        );
+                        return ImportError::FolderMissing(root.path.display().to_string());
+                    }
+                    fault(error.to_string())
+                })?
+        }
+    };
+    // A folder that keeps its own tags takes the file as it came. The policy is
+    // read here, at the final destination and under the lock, so the bytes and
+    // the row's policy agree. The copy a join was judged by may have moved
+    // since: nothing lands excluded.
+    for placement in placements {
+        placement.policy = root.policy_for(&root.path.join(&placement.dest_rel));
+        if placement.policy == EffectivePolicy::Excluded {
+            return Err(excluded_refusal(root, &placement.dest_rel));
+        }
+        if placement.policy == EffectivePolicy::LocalMetadata {
+            placement.tags = TagUpdates::new();
+        }
+    }
+    Ok(staged_dir)
 }
 
 /// The files of the tracks in `replaces` that `indexed` lists, each probed
