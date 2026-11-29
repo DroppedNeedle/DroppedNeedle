@@ -343,15 +343,24 @@ fn parse_bind_host(raw: Option<&str>) -> Result<BindHost, ConfigError> {
 /// Audio decoders log a line per damaged frame or odd tag at info and warn
 /// (symphonia's "count1 overrun, malformed bitstream" and "invalid language
 /// code", lofty's bitrate and duration estimates): tens of thousands of lines
-/// an hour while a library is analysed, none a person can act on. `LOG_LEVEL` keeps them at error;
-/// `RUST_LOG` replaces the whole filter as before.
-const QUIET_DECODERS: &str = "symphonia=error,lofty=error";
+/// an hour while a library is analysed, none a person can act on. `LOG_LEVEL`
+/// keeps them at error, and so does Recent problems; `RUST_LOG` replaces the
+/// log's whole filter as before.
+pub(crate) const QUIET_DECODERS: [&str; 2] = ["symphonia", "lofty"];
+
+/// [`QUIET_DECODERS`] as filter directives, each after a comma.
+fn quiet_decoders() -> String {
+    QUIET_DECODERS
+        .iter()
+        .map(|target| format!(",{target}=error"))
+        .collect()
+}
 
 /// Map v2's `LOG_LEVEL` names onto a tracing filter. `CRITICAL` has no
 /// tracing level of its own and maps to `error`.
 fn log_filter_for(raw: Option<&str>) -> Result<String, ConfigError> {
     let Some(text) = raw else {
-        return Ok(format!("info,{QUIET_DECODERS}"));
+        return Ok(format!("info{}", quiet_decoders()));
     };
     let level = match text.to_ascii_uppercase().as_str() {
         "TRACE" => "trace",
@@ -361,7 +370,7 @@ fn log_filter_for(raw: Option<&str>) -> Result<String, ConfigError> {
         "ERROR" | "CRITICAL" => "error",
         _ => return Err(ConfigError::InvalidLogLevel(text.to_owned())),
     };
-    Ok(format!("{level},{QUIET_DECODERS}"))
+    Ok(format!("{level}{}", quiet_decoders()))
 }
 
 /// `text` (or unset) or `json`, any case.
