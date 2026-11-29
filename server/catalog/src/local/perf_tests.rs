@@ -1503,7 +1503,7 @@ async fn assert_hot_plans(db: &Db) {
     let plan = explain_outer(db, &sql::album_key_at(AlbumSort::Name, false, false)).await;
     assert!(
         plan.iter()
-            .any(|line| line.contains("idx_local_albums_search")),
+            .any(|line| line.contains("idx_local_albums_ownership")),
         "an album at a position by name walks the title index: {plan:?}"
     );
 
@@ -1532,7 +1532,7 @@ async fn assert_hot_plans(db: &Db) {
     let plan = explain_unbound(db, &sql::album_page(AlbumSort::Name, false, true)).await;
     assert!(
         plan.iter()
-            .any(|line| line.contains("idx_local_albums_search (title_folded>?)")),
+            .any(|line| line.contains("idx_local_albums_ownership (title_folded>?)")),
         "a deep album page seeks its title: {plan:?}"
     );
 
@@ -1778,7 +1778,7 @@ async fn assert_filter_plans(db: &Db) {
     let plan = explain_unbound(db, &sql::album_page(AlbumSort::Name, false, false)).await;
     assert!(
         plan.iter()
-            .any(|line| line.contains("idx_local_albums_search")),
+            .any(|line| line.contains("idx_local_albums_ownership")),
         "a filtered album page still walks the title index: {plan:?}"
     );
 
