@@ -1,0 +1,4946 @@
+use super::helpers::*;
+
+/// A best guess in Check albums names what "That's right" confirms and
+/// why it is a guess; a "Looks wrong" mark lists the album for curators,
+/// and confirming the guess or approving a review clears every mark.
+#[tokio::test]
+async fn check_albums_names_the_guess_and_settling_clears_looks_wrong() {
+    let rig = Rig::start("lib-check-albums").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-g/01.flac", "flac_full_01.flac");
+    plant(&music, "album-g/02.flac", "flac_full_02.flac");
+    let paused_at = rig.pause_identification().await;
+    app.add_library_folder("music", &music).await;
+    let track_id = rig
+        .scan_store
+        .track_at("music", "album-g/01.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = track_album(app, &headers, &track_id).await;
+    let fit = tagged_release(&rig.identify_store, &album);
+    rig.identify.set_recall(RecallResult {
+        releases: vec![fit.clone()],
+        ..RecallResult::default()
+    });
+    rig.resume_identification(paused_at).await;
+    rig.identified(&album, 1).await;
+    let candidates = json!([{
+        "candidate_key": format!("release:{}", fit.id),
+        "release_group_mbid": fit.release_group_id,
+        "release_mbid": fit.id,
+        "album_title": "The Guess",
+        "album_artist_name": "Someone Else",
+        "track_evidence": [{
+            "local_track_id": track_id,
+            "classification": "supported",
+            "evidence_kinds": ["title_and_length"],
+            "recording_mbid": null,
+            "release_track_mbid": null
+        }],
+        "score": 0.8,
+        "reason_code": "CLOSE_MATCH"
+    }]);
+    app.seed_with(
+        "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+         release_mbid, candidates_json, updated_at) \
+         VALUES (?1, 'unconfirmed', 'NAMED_GROUP_DIFFERS', ?2, ?3, 1)",
+        rusqlite::params![album, fit.id, candidates.to_string()],
+    )
+    .await;
+    let title = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album}"),
+            &headers,
+            None,
+        )
+        .await
+        .1["title"]
+        .as_str()
+        .expect("album title")
+        .to_owned();
+
+    let list = |state: &'static str| async move {
+        let (status, body) = app
+            .call(
+                "GET",
+                &format!("/api/v3/library/unconfirmed?state={state}"),
+                &headers,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    let body = list("unconfirmed").await;
+    let row = &body["items"][0];
+    assert_eq!(row["album_id"], json!(album), "{body}");
+    assert_eq!(row["guess"]["title"], json!("The Guess"), "{body}");
+    assert_eq!(row["guess"]["matched_files"], json!(1), "{body}");
+    assert_eq!(row["file_count"], json!(2), "{body}");
+    assert_eq!(
+        row["reason"]["message"],
+        json!(format!(
+            "Your files say {title}. This fits The Guess better."
+        )),
+        "{body}"
+    );
+
+    let mark = format!("/api/v3/library/albums/{album}/looks-wrong");
+    let (status, body) = app
+        .call("PUT", &mark, &headers, Some(json!({"looks_wrong": true})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = list("looks_wrong").await;
+    assert_eq!(body["total"], json!(1), "{body}");
+    assert_eq!(body["items"][0]["looks_wrong_count"], json!(1), "{body}");
+    assert_eq!(body["items"][0]["state"], json!("unconfirmed"), "{body}");
+
+    let edition = format!("/api/v3/library/albums/{album}/edition");
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("{edition}/confirm"),
+            &headers,
+            Some(json!({
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], json!("chosen"), "{body}");
+    assert_eq!(body["looks_wrong_count"], json!(0), "{body}");
+    assert_eq!(list("looks_wrong").await["total"], json!(0));
+    assert_eq!(list("unconfirmed").await["total"], json!(0));
+
+    // Approving a review settles the album as well.
+    let (status, body) = app
+        .call("PUT", &mark, &headers, Some(json!({"looks_wrong": true})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    app.seed_with(
+        "INSERT INTO library_identify_reviews (id, local_album_id, reason_code, candidates_json, \
+         state, created_at, updated_at) VALUES ('rv-approve', ?1, 'EDITION_MERGED', ?2, 'pending', 1, 1)",
+        rusqlite::params![album, candidates.to_string()],
+    )
+    .await;
+    let (_, review) = app
+        .call("GET", "/api/v3/library/reviews/rv-approve", &headers, None)
+        .await;
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/library/reviews/rv-approve/approve",
+            &headers,
+            Some(json!({
+                "candidate_key": format!("release:{}", fit.id),
+                "expected_revision": review["row_revision"],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(list("looks_wrong").await["total"], json!(0));
+}
+
+/// A person who kept the tags or left a review for later can reopen it;
+/// a review the system closed, with nobody's decision on it, cannot.
+#[tokio::test]
+async fn only_a_review_a_person_closed_reopens() {
+    let rig = Rig::start("lib-review-reopen").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    app.seed(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+         VALUES ('re-artist', 'Someone', 'someone', 'person', 0, 0); \
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_id, grouping_source, created_at, updated_at) VALUES \
+         ('re-album', 'root-1', 'g-re', 'Something', 'something', 're-artist', 'manual', 0, 0); \
+         INSERT INTO library_identify_reviews (id, local_album_id, reason_code, candidates_json, \
+         state, created_at, updated_at) VALUES \
+         ('rv-system', 're-album', 'EDITION_MERGED', '[]', 'dismissed', 1, 1), \
+         ('rv-person', 're-album', 'EDITION_MERGED', '[]', 'pending', 1, 1)",
+    )
+    .await;
+    let revision = |id: &'static str| async move {
+        app.call(
+            "GET",
+            &format!("/api/v3/library/reviews/{id}"),
+            &headers,
+            None,
+        )
+        .await
+        .1["row_revision"]
+            .clone()
+    };
+    let reopen = |id: &'static str, revision: Value| async move {
+        app.call(
+            "POST",
+            &format!("/api/v3/library/reviews/{id}/reopen"),
+            &headers,
+            Some(json!({"expected_revision": revision})),
+        )
+        .await
+    };
+
+    let (status, body) = reopen("rv-system", revision("rv-system").await).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("REVIEW_NOT_CLOSED"), "{body}");
+
+    let (status, kept) = app
+        .call(
+            "POST",
+            "/api/v3/library/reviews/rv-person/keep-tagged",
+            &headers,
+            Some(json!({"expected_revision": revision("rv-person").await})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    let (status, body) = reopen("rv-person", kept["row_revision"].clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], json!("pending"), "{body}");
+}
+
+/// One edition operation: a person chooses another edition (partial
+/// mapping), automatic passes leave it alone, undo takes it back, and
+/// "Let DroppedNeedle choose" returns the album to its best fit.
+#[tokio::test]
+async fn library_journey_choose_edition() {
+    const OTHER: &str = "0f6e7a1c-2b3d-4e5f-8a9b-1c2d3e4f5a6b";
+    let rig = Rig::start("lib-edition").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-e/01.flac", "flac_full_01.flac");
+    plant(&music, "album-e/02.flac", "flac_full_02.flac");
+    // Identification waits until the journey has scripted MusicBrainz for
+    // the album the scan finds.
+    let paused_at = rig.pause_identification().await;
+    app.add_library_folder("music", &music).await;
+    let track_id = {
+        rig.scan_store
+            .track_at("music", "album-e/01.flac")
+            .unwrap()
+            .expect("track indexed")
+    };
+    let album = track_album(app, &headers, &track_id).await;
+    let fit = tagged_release(&rig.identify_store, &album);
+    // Another edition of the group holding only the first song.
+    let mut other = fit.clone();
+    other.id = OTHER.to_owned();
+    other.tracks.truncate(1);
+    other.tracks[0].id = "other-track-0".to_owned();
+    rig.identify.set_recall(RecallResult {
+        releases: vec![fit.clone(), other.clone()],
+        ..RecallResult::default()
+    });
+    rig.resume_identification(paused_at).await;
+    rig.identified(&album, 1).await;
+    let edition = format!("/api/v3/library/albums/{album}/edition");
+    let (_, body) = app.call("GET", &edition, &headers, None).await;
+    assert_eq!(body["state"], json!("confirmed"), "{body}");
+    assert_eq!(body["release_mbid"], json!(fit.id));
+
+    // The plan for the current edition: both files keep their place.
+    let (status, body) = app
+        .call("GET", &format!("{edition}/plan"), &headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["is_current"], json!(true));
+    assert_eq!(
+        (
+            &body["kept_count"],
+            &body["missing_count"],
+            &body["extra_count"]
+        ),
+        (&json!(2), &json!(0), &json!(0)),
+        "{body}"
+    );
+    // The plan for the smaller edition, before choosing it: one file
+    // keeps its place, the other becomes an extra, nothing changes yet.
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("{edition}/plan?release_mbid={OTHER}"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["is_current"], json!(false));
+    assert_eq!(
+        (
+            &body["kept_count"],
+            &body["missing_count"],
+            &body["extra_count"]
+        ),
+        (&json!(1), &json!(0), &json!(1)),
+        "{body}"
+    );
+    let unchanged = rig
+        .identify_store
+        .album_identity(&album)
+        .unwrap()
+        .expect("row");
+    assert_eq!(unchanged.release_mbid.as_deref(), Some(fit.id.as_str()));
+
+    // Choose the smaller edition: one file placed, one kept as an extra.
+    let (status, body) = app
+        .call(
+            "PUT",
+            &edition,
+            &headers,
+            Some(json!({
+                "release_mbid": OTHER,
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["retag_files"].as_array().map(Vec::len), Some(1));
+    assert_eq!(body["extra_track_ids"].as_array().map(Vec::len), Some(1));
+    assert_eq!(body["status"]["state"], json!("chosen"));
+    assert_eq!(body["status"]["undo_available"], json!(true));
+
+    // An automatic pass never flips the choice.
+    rig.reidentify(&album).await;
+    rig.identified(&album, 1).await;
+    let kept = rig
+        .identify_store
+        .album_identity(&album)
+        .unwrap()
+        .expect("row");
+    assert_eq!(kept.release_mbid.as_deref(), Some(OTHER));
+
+    // Undo brings back the automatic best fit.
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("{edition}/undo"),
+            &headers,
+            Some(json!({
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], json!("confirmed"));
+    assert_eq!(body["release_mbid"], json!(fit.id));
+
+    // Choose again, then let DroppedNeedle choose: best fit again.
+    let (status, _) = app
+        .call(
+            "PUT",
+            &edition,
+            &headers,
+            Some(json!({
+                "release_mbid": OTHER,
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = app
+        .call(
+            "DELETE",
+            &format!(
+                "{edition}?expected_identity_revision={}",
+                edition_revision(app, &headers, &album).await
+            ),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.identified(&album, 1).await;
+    let back = rig
+        .identify_store
+        .album_identity(&album)
+        .unwrap()
+        .expect("row");
+    assert_eq!(back.release_mbid.as_deref(), Some(fit.id.as_str()));
+
+    // A release MusicBrainz does not know is refused with a reason.
+    let (status, body) = app
+        .call(
+            "PUT",
+            &edition,
+            &headers,
+            Some(json!({
+                "release_mbid": "11111111-2222-4333-8444-555555555555",
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], json!("EDITION_NOT_FOUND"));
+    rig.stop().await;
+}
+
+/// A custom edition sealed directly on the album: refused when the
+/// release's title contradicts the files or the album moved since it was
+/// read; sealed with one audit row; undone back to the release, the
+/// manifest kept. A person's "leave unmanaged" survives both the seal and
+/// a later "Use this edition", and undoing that choice brings the custom
+/// edition back on its own manifest.
+#[tokio::test]
+async fn custom_edition_is_sealed_on_the_album_and_undone() {
+    const OTHER: &str = "0f6e7a1c-2b3d-4e5f-8a9b-1c2d3e4f5a6b";
+    let rig = Rig::start("lib-custom-direct").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    let (album, fit, _) = identified_album(&rig, &music, "album-c").await;
+    let edition = format!("/api/v3/library/albums/{album}/edition");
+    let custom = format!("{edition}/custom");
+    let db = app.db();
+    let revision = edition_status(app, &headers, &edition).await["identity_revision"].clone();
+
+    // A release whose title contradicts the files is refused.
+    let mut renamed = fit.clone();
+    renamed.id = OTHER.to_owned();
+    renamed.title = "Nothing Like These Files".to_owned();
+    rig.identify.set_recall(RecallResult {
+        releases: vec![renamed],
+        ..RecallResult::default()
+    });
+    let (status, body) = app
+        .call(
+            "POST",
+            &custom,
+            &headers,
+            Some(json!({"release_mbid": OTHER, "expected_identity_revision": revision})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_EDITION_NOT_SEALABLE"));
+    rig.identify.set_recall(RecallResult {
+        releases: vec![fit.clone()],
+        ..RecallResult::default()
+    });
+    // So is an identity revision the album has moved past.
+    let (status, body) = app
+        .call(
+            "POST",
+            &custom,
+            &headers,
+            Some(json!({"release_mbid": fit.id, "expected_identity_revision": 999})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("STALE_REVISION"));
+    let body = edition_status(app, &headers, &edition).await;
+    assert_eq!(body["identity_revision"], revision);
+    assert_eq!(body["edition_kind"], json!("release"));
+    assert_eq!(catalog_actions(&db, &album, "custom_edition"), 0);
+
+    let (status, body) = app
+        .call(
+            "POST",
+            &custom,
+            &headers,
+            Some(json!({"release_mbid": fit.id, "expected_identity_revision": revision})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["edition_kind"], json!("custom"), "{body}");
+    assert_eq!(body["state"], json!("chosen"));
+    assert_eq!(body["release_mbid"], Value::Null);
+    assert_eq!(body["undo_available"], json!(true));
+    assert_eq!(catalog_actions(&db, &album, "custom_edition"), 1);
+    assert!(active_manifest(&db, &album).is_some());
+
+    // Undo: the release is back, the custom edition no longer active, its
+    // manifest kept.
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("{edition}/undo"),
+            &headers,
+            Some(json!({
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["release_mbid"], json!(fit.id), "{body}");
+    assert_eq!(body["edition_kind"], json!("release"));
+    assert_eq!(active_manifest(&db, &album), None);
+    let manifests: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_custom_edition_manifests WHERE local_album_id = ?1",
+            [&album],
+            |row| row.get(0),
+        )
+        .expect("manifests read");
+    assert_eq!(manifests, 1);
+
+    // With a person's "leave unmanaged": sealing and then choosing a
+    // release both keep it.
+    app.seed_with(EXCLUDE_BY_HAND, [&album]).await;
+    let revision = edition_status(app, &headers, &edition).await["identity_revision"].clone();
+    let (status, body) = app
+        .call(
+            "POST",
+            &custom,
+            &headers,
+            Some(json!({"release_mbid": fit.id, "expected_identity_revision": revision})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sealed = active_manifest(&db, &album).expect("custom edition active");
+    assert_eq!(
+        management_hold(app, &headers, &album).await["kind"],
+        json!("your_choice")
+    );
+    let (status, body) = app
+        .call(
+            "PUT",
+            &edition,
+            &headers,
+            Some(json!({
+                "release_mbid": fit.id,
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(active_manifest(&db, &album), None);
+    assert_eq!(
+        management_hold(app, &headers, &album).await["kind"],
+        json!("your_choice")
+    );
+
+    // Undoing that choice brings the custom edition back as it was.
+    let revision = edition_revision(app, &headers, &album).await;
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("{edition}/undo"),
+            &headers,
+            Some(json!({"expected_identity_revision": revision})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["edition_kind"], json!("custom"), "{body}");
+    assert_eq!(active_manifest(&db, &album), Some(sealed));
+    assert_eq!(
+        management_hold(app, &headers, &album).await["kind"],
+        json!("your_choice")
+    );
+    rig.stop().await;
+}
+
+/// "Leave unmanaged" made directly on an automatically matched album: a
+/// stale revision changes nothing; otherwise the release goes, the group
+/// stays as the person's choice, the album is held as their choice and a
+/// queued placement is dropped. Only an admin's Undo lifts it, as only an
+/// admin may "Manage it again"; a trusted user's is refused and changes
+/// nothing. Undo brings the release and placements back and lifts the
+/// hold, or keeps a hold the person had set before.
+/// "Manage it again" lifts it too.
+#[tokio::test]
+async fn leave_unmanaged_on_the_album_and_undo() {
+    let rig = Rig::start("lib-leave-direct").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    let (album, fit, _) = identified_album(&rig, &music, "album-l").await;
+    let track = rig
+        .scan_store
+        .track_at("music", "album-l/01.flac")
+        .unwrap()
+        .expect("track indexed");
+    let edition = format!("/api/v3/library/albums/{album}/edition");
+    let leave = format!("{edition}/leave-unmanaged");
+    let db = app.db();
+    let identity = || {
+        db.query_row(
+            "SELECT decision_source, release_group_mbid, release_mbid, row_revision \
+             FROM local_album_external_identities WHERE local_album_id = ?1",
+            [&album],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .expect("identity reads")
+    };
+    let matched = identity();
+    assert_eq!(matched.0, "automatic");
+    let revision = matched.3;
+
+    let (status, body) = app
+        .call(
+            "POST",
+            &leave,
+            &headers,
+            Some(json!({"expected_identity_revision": revision + 1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("STALE_REVISION"));
+    assert_eq!(identity(), matched);
+    assert_eq!(management_hold(app, &headers, &album).await, Value::Null);
+    assert_eq!(catalog_actions(&db, &album, "leave_unmanaged"), 0);
+
+    app.seed_with(
+        "INSERT INTO library_edition_remap_queue \
+         (local_album_id, release_mbid, queued_at, attempts, not_before_at, origin) \
+         VALUES (?1, ?2, 0, 0, 1e15, 'album_pin')",
+        rusqlite::params![album, fit.id],
+    )
+    .await;
+    // The match waits in Unconfirmed matches; the person's word settles it.
+    let match_state = || {
+        use rusqlite::OptionalExtension as _;
+        db.query_row(
+            "SELECT state FROM library_album_match_state WHERE local_album_id = ?1",
+            [&album],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .expect("match state reads")
+    };
+    app.seed_with(
+        "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+         release_mbid, candidates_json, updated_at) \
+         VALUES (?1, 'unconfirmed', 'CLOSE_CALL', ?2, '[]', 1)",
+        rusqlite::params![album, fit.id],
+    )
+    .await;
+    let (status, body) = app
+        .call(
+            "POST",
+            &leave,
+            &headers,
+            Some(json!({"expected_identity_revision": revision})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["release_mbid"], Value::Null, "{body}");
+    assert_eq!(body["edition_kind"], json!("group_only"));
+    assert_eq!(body["state"], json!("chosen"));
+    assert_eq!(body["placing"], Value::Null);
+    let left = identity();
+    assert_eq!(
+        (left.0.as_str(), left.1.as_str(), left.2.as_deref()),
+        ("manual", matched.1.as_str(), None)
+    );
+    assert_eq!(placement(&db, &track).0, None);
+    assert_eq!(match_state(), None);
+    assert_eq!(
+        management_hold(app, &headers, &album).await["kind"],
+        json!("your_choice")
+    );
+    assert_eq!(catalog_actions(&db, &album, "leave_unmanaged"), 1);
+
+    // A trusted user may not lift it.
+    let trusted = app.login_user("tris").await;
+    let (status, body) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/users/{}/role", trusted.user_id),
+            &headers,
+            Some(json!({"role": "trusted"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("{edition}/undo"),
+            &[("authorization", trusted.authorization.as_str())],
+            Some(json!({
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("FORBIDDEN"));
+    assert_eq!(identity(), left);
+    assert_eq!(
+        management_hold(app, &headers, &album).await["kind"],
+        json!("your_choice")
+    );
+
+    // Undo: the release and its placements are back, the hold is lifted.
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("{edition}/undo"),
+            &headers,
+            Some(json!({
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["release_mbid"], json!(fit.id), "{body}");
+    assert_eq!(placement(&db, &track).0.as_deref(), Some(fit.id.as_str()));
+    assert_eq!(match_state().as_deref(), Some("unconfirmed"));
+    assert_eq!(management_hold(app, &headers, &album).await, Value::Null);
+
+    // A hold the person set before stays through the undo, which a trusted
+    // user may then make since it lifts nothing, and "Manage it again"
+    // lifts it.
+    app.seed_with(EXCLUDE_BY_HAND, [&album]).await;
+    let (status, body) = app
+        .call(
+            "POST",
+            &leave,
+            &headers,
+            Some(json!({"expected_identity_revision": identity().3})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("{edition}/undo"),
+            &[("authorization", trusted.authorization.as_str())],
+            Some(json!({
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hold = management_hold(app, &headers, &album).await;
+    assert_eq!(hold["kind"], json!("your_choice"), "{hold}");
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{album}/management/re-enable"),
+            &headers,
+            Some(json!({"expected_exclusion_revision": hold["exclusion_revision"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reenabled"], json!(true));
+    assert_eq!(management_hold(app, &headers, &album).await, Value::Null);
+    rig.stop().await;
+}
+
+/// The edition status says what happens next: while the chosen edition's
+/// files are placed (and how often MusicBrainz failed), while the album is
+/// identified again after "Let DroppedNeedle choose", the kind of edition
+/// and its revision, and that nothing writes the files by itself in a
+/// folder managed by hand. In a folder managed automatically the app
+/// writes a chosen edition's files by itself, unless the album is left
+/// unmanaged, parked, waiting on a person or taken over; right after a
+/// choice that write is still to happen.
+#[tokio::test]
+async fn edition_status_says_what_happens_next() {
+    let rig = Rig::start("lib-edition-status").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    let (album, fit, control) = identified_album(&rig, &music, "album-s").await;
+    let edition = format!("/api/v3/library/albums/{album}/edition");
+    let status = || edition_status(app, &headers, &edition);
+
+    let body = status().await;
+    assert_eq!(body["release_mbid"], json!(fit.id), "{body}");
+    assert_eq!(body["edition_kind"], json!("release"));
+    assert!(body["identity_revision"].as_i64() > Some(0), "{body}");
+    assert_eq!(body["placing"], Value::Null);
+    assert_eq!(body["identifying"], json!(false));
+    assert_eq!(body["files_by_itself"], json!(false), "a manual folder");
+    assert_eq!(body["writing"], json!(false));
+
+    // A remap row seeded with a far-off `not_before_at`, so the loop never
+    // takes it: placing, then waiting on MusicBrainz, then done.
+    app.seed_with(
+        "INSERT INTO library_edition_remap_queue \
+         (local_album_id, release_mbid, queued_at, attempts, not_before_at, origin) \
+         VALUES (?1, ?2, 0, 0, 1e15, 'album_pin')",
+        rusqlite::params![album, fit.id],
+    )
+    .await;
+    assert_eq!(status().await["placing"], json!({"attempts": 0}));
+    app.seed_with(
+        "UPDATE library_edition_remap_queue SET attempts = 1 WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+    assert_eq!(status().await["placing"], json!({"attempts": 1}));
+    app.seed_with(
+        "DELETE FROM library_edition_remap_queue WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+    assert_eq!(status().await["placing"], Value::Null);
+
+    // "Let DroppedNeedle choose" while identification is paused: the job
+    // stays open and the status says so until it has run.
+    let (code, body) = app
+        .call(
+            "POST",
+            "/api/v3/library/identification/pause",
+            &headers,
+            Some(json!({"expected_revision": control})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let paused_at = body["row_revision"].as_u64().expect("revision");
+    let (code, body) = app
+        .call(
+            "DELETE",
+            &format!(
+                "{edition}?expected_identity_revision={}",
+                edition_revision(app, &headers, &album).await
+            ),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["identifying"], json!(true), "{body}");
+    assert_eq!(status().await["identifying"], json!(true));
+    rig.resume_identification(paused_at).await;
+    rig.identified(&album, 1).await;
+    assert_eq!(status().await["identifying"], json!(false));
+
+    // The same album in a folder managed automatically.
+    activate_automatic_folder(app, &headers, false).await;
+    let (status, body) = app.call("GET", &edition, &headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["files_by_itself"], json!(true), "{body}");
+
+    app.seed_with(
+        "INSERT INTO library_management_exclusions \
+         (local_album_id, reason, excluded_by_user_id, excluded_at) \
+         SELECT ?1, 'user', id, 0 FROM auth_users WHERE role = 'admin' LIMIT 1",
+        [&album],
+    )
+    .await;
+    let (_, body) = app.call("GET", &edition, &headers, None).await;
+    assert_eq!(body["files_by_itself"], json!(false), "{body}");
+    assert_eq!(body["writing"], json!(false));
+    app.seed_with(
+        "DELETE FROM library_management_exclusions WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+
+    let (status, body) = app
+        .call(
+            "PUT",
+            &edition,
+            &headers,
+            Some(json!({
+                "release_mbid": fit.id,
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"]["files_by_itself"], json!(true), "{body}");
+    assert_eq!(body["status"]["writing"], json!(true), "{body}");
+    let status = || async {
+        let (code, body) = app.call("GET", &edition, &headers, None).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        body
+    };
+    let writes = |body: &Value| (body["files_by_itself"].clone(), body["writing"].clone());
+
+    // Parked, or waiting on a preview a person must look at: nothing is
+    // about to be written.
+    app.seed_with(
+        "UPDATE library_management_automatic_queue SET not_before_at = 1000000000000000000, \
+         last_reason_code = 'MANAGEMENT_FAILED' WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+    assert_eq!(writes(&status().await), (json!(true), json!(false)));
+    app.seed_with(
+        "UPDATE library_management_automatic_queue SET not_before_at = 1e12, \
+         last_reason_code = 'PREVIEW_BLOCKED' WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+    assert_eq!(writes(&status().await), (json!(true), json!(false)));
+
+    // The app stepped back from the album: it writes nothing until the
+    // album is handed back, and a hand-back on its way counts as done.
+    app.seed_with(
+        "INSERT INTO library_album_takeovers (local_album_id, cause, noticed_at) \
+         VALUES (?1, 'files_changed', 0)",
+        [&album],
+    )
+    .await;
+    assert_eq!(writes(&status().await), (json!(false), json!(false)));
+    app.seed_with(
+        "UPDATE library_album_takeovers SET handed_back_at = 1, hand_back_retry_at = 1000000000000000 \
+         WHERE local_album_id = ?1",
+        [&album],
+    ).await;
+    assert_eq!(status().await["files_by_itself"], json!(true));
+    app.seed_with(
+        "DELETE FROM library_album_takeovers WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+
+    // A custom edition, where the folder does not manage custom editions
+    // by itself.
+    app.seed(&format!(
+        "UPDATE local_album_external_identities SET release_mbid = NULL, \
+         row_revision = row_revision + 1 WHERE local_album_id = '{album}'; \
+         INSERT INTO library_custom_edition_manifests (id, local_album_id, version, \
+         release_group_mbid, album_title, album_artist_name, source_album_revision, \
+         input_revision, content_hash, sealed_by_user_id, sealed_at) \
+         SELECT 'manifest-1', '{album}', 1, '{group}', 'Sealed', 'Sealed', 1, 'input', 'hash', \
+         id, 0 FROM auth_users WHERE role = 'admin' LIMIT 1; \
+         INSERT INTO library_custom_edition_tracks (manifest_id, ordinal, local_track_id, \
+         source_track_revision, stat_revision, tag_revision, title, artist_name, album_title, \
+         album_artist_name, disc_number, track_number) SELECT 'manifest-1', rowid, id, 1, 's', \
+         't', 'Sealed', 'Sealed', 'Sealed', 'Sealed', 1, rowid FROM local_tracks \
+         WHERE local_album_id = '{album}' AND availability = 'indexed'; \
+         INSERT INTO library_custom_edition_active (local_album_id, manifest_id, activated_at) \
+         VALUES ('{album}', 'manifest-1', 0);",
+        group = fit.release_group_id,
+    ))
+    .await;
+    let body = status().await;
+    assert_eq!(body["edition_kind"], json!("custom"), "{body}");
+    assert_eq!(writes(&body), (json!(false), json!(false)));
+    // Where the folder manages custom editions by itself, it writes this one.
+    activate_automatic_folder(app, &headers, true).await;
+    assert_eq!(status().await["files_by_itself"], json!(true));
+    // A manifest that lists only some of the album's files is no custom
+    // edition to the worker: it waits for a release, and so does the status.
+    app.seed(&format!(
+        "INSERT INTO library_custom_edition_manifests (id, local_album_id, version, \
+         release_group_mbid, album_title, album_artist_name, source_album_revision, \
+         input_revision, content_hash, sealed_by_user_id, sealed_at) \
+         SELECT 'manifest-2', '{album}', 2, '{group}', 'Sealed', 'Sealed', 1, 'input', 'hash-2', \
+         id, 0 FROM auth_users WHERE role = 'admin' LIMIT 1; \
+         INSERT INTO library_custom_edition_tracks (manifest_id, ordinal, local_track_id, \
+         source_track_revision, stat_revision, tag_revision, title, artist_name, album_title, \
+         album_artist_name, disc_number, track_number) SELECT 'manifest-2', 0, id, 1, 's', \
+         't', 'Sealed', 'Sealed', 'Sealed', 'Sealed', 1, 1 FROM local_tracks \
+         WHERE local_album_id = '{album}' AND availability = 'indexed' LIMIT 1; \
+         UPDATE library_custom_edition_active SET manifest_id = 'manifest-2' \
+         WHERE local_album_id = '{album}';",
+        group = fit.release_group_id,
+    ))
+    .await;
+    let body = status().await;
+    assert_eq!(body["edition_kind"], json!("custom"), "{body}");
+    assert_eq!(writes(&body), (json!(false), json!(false)));
+    app.seed_with(
+        "DELETE FROM library_custom_edition_active WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+    // Only a release group: nothing is written until a release is chosen.
+    let body = status().await;
+    assert_eq!(body["edition_kind"], json!("group_only"), "{body}");
+    assert_eq!(writes(&body), (json!(false), json!(false)));
+
+    // An unconfirmed match waits for a person before anything is written.
+    app.seed_with(
+        "UPDATE local_album_external_identities SET release_mbid = ?2, \
+         row_revision = row_revision + 1 WHERE local_album_id = ?1",
+        [&album, &fit.id],
+    )
+    .await;
+    assert_eq!(status().await["files_by_itself"], json!(true));
+    app.seed_with(
+        "INSERT INTO library_album_match_state (local_album_id, state, reason_code, updated_at) \
+         VALUES (?1, 'unconfirmed', 'LOOSE_MATCH', 0)",
+        [&album],
+    )
+    .await;
+    assert_eq!(writes(&status().await), (json!(false), json!(false)));
+    app.seed_with(
+        "DELETE FROM library_album_match_state WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+
+    // An edition with no track for one of the files: that file can never
+    // be written from it, so once the files are placed nothing is written
+    // by itself.
+    let mut other = fit.clone();
+    other.id = "3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b".to_owned();
+    other.tracks[1].id = "other-track-1".to_owned();
+    other.tracks[1].recording_id = "c3d4e5f6-0000-4000-8000-000000000002".to_owned();
+    other.tracks[1].length_ms = other.tracks[1].length_ms.map(|length| length + 45_000);
+    rig.identify.set_recall(RecallResult {
+        releases: vec![fit.clone(), other.clone()],
+        ..RecallResult::default()
+    });
+    let (code, body) = app
+        .call(
+            "PUT",
+            &edition,
+            &headers,
+            Some(json!({
+                "release_mbid": other.id,
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let body = app
+        .until("the files are placed", || async {
+            let body = status().await;
+            (body["placing"].is_null() && body["identifying"] == json!(false)).then_some(body)
+        })
+        .await;
+    assert_eq!(body["release_mbid"], json!(other.id), "{body}");
+    assert_eq!(writes(&body), (json!(false), json!(false)), "{body}");
+    rig.stop().await;
+}
+
+/// A management preview and a dry run take the policy revision the
+/// library settings page shows, right after a folder is saved there. Once
+/// a rule changes, the old revision is refused.
+#[tokio::test]
+async fn management_previews_take_the_settings_policy_revision() {
+    let started = TestApp::start("lib-mgmt-revision").await;
+    let app = &started;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    std::fs::create_dir_all(&music).expect("music dir");
+
+    let library = "/api/v3/settings/library";
+    let save_library = |roots: Value| async move {
+        let (status, mut settings) = app.call("GET", library, &headers, None).await;
+        assert_eq!(status, StatusCode::OK, "{settings}");
+        let revision = settings["policy_revision"].clone();
+        settings["library_roots"] = roots;
+        let (status, body) = app
+            .call(
+                "PUT",
+                library,
+                &headers,
+                Some(json!({"settings": settings, "expected_policy_revision": revision})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["policy_revision"]
+            .as_str()
+            .expect("policy revision")
+            .to_owned()
+    };
+    let root = |rules: Value| {
+        json!([{
+            "id": "music",
+            "label": "Music",
+            "path": music.to_string_lossy(),
+            "policy": "automatic",
+            "rules": rules,
+        }])
+    };
+    let saved = save_library(root(json!([]))).await;
+    let (status, shown) = app.call("GET", library, &headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let policy = shown["policy_revision"].clone();
+    assert_eq!(policy, json!(saved));
+
+    let (status, mut management) = app
+        .call("GET", "/api/v3/settings/library-management", &headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{management}");
+    let settings_revision = management["settings_revision"].clone();
+    let preview = |policy: Value| {
+        let body = json!({
+            "selection": {"kind": "roots", "ids": ["music"]},
+            "profile_id": droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID,
+            "expected_settings_revision": settings_revision.clone(),
+            "expected_policy_revision": policy,
+        });
+        async move {
+            app.call(
+                "POST",
+                "/api/v3/library/management/previews",
+                &headers,
+                Some(body),
+            )
+            .await
+        }
+    };
+    let (status, body) = preview(policy.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    if let Some(fields) = management.as_object_mut() {
+        fields.remove("settings_revision");
+    }
+    management["root_assignments"] = json!([{
+        "root_id": "music",
+        "profile_id": droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID,
+        "enabled": true,
+        "automatic_scan_discovered": true,
+    }]);
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/library-management/activation-previews",
+            &headers,
+            Some(json!({
+                "root_id": "music",
+                "settings": management,
+                "expected_settings_revision": settings_revision.clone(),
+                "expected_policy_revision": policy.clone(),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    save_library(root(json!([
+        {"id": "live", "relative_path": "Live", "policy": "excluded"}
+    ])))
+    .await;
+    let (status, body) = preview(policy).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("library folders"), "{body}");
+    started.stop().await;
+}
+
+/// An album nobody matched, in a folder that keeps its own tags, says the
+/// folder is why: identification never runs there by itself. One with a
+/// file under a folder that identifies does not.
+#[tokio::test]
+async fn an_unmatched_album_in_a_keep_tags_folder_says_why() {
+    let rig = Rig::start("lib-edition-keep-tags").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-k/01.flac", "flac_full_01.flac");
+    plant(&music, "album-k/02.flac", "flac_full_02.flac");
+    let library = "/api/v3/settings/library";
+    let (status, mut settings) = app.call("GET", library, &headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+    let revision = settings["policy_revision"].clone();
+    settings["library_roots"] = json!([{
+        "id": "music",
+        "path": music.to_string_lossy(),
+        "label": "music",
+        "policy": "local_metadata",
+    }]);
+    let (status, body) = app
+        .call(
+            "PUT",
+            library,
+            &headers,
+            Some(json!({"settings": settings, "expected_policy_revision": revision})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let album = app
+        .until("the album is indexed", || {
+            let album = rig
+                .scan_store
+                .track_at("music", "album-k/01.flac")
+                .unwrap()
+                .and_then(|track| rig.scan_store.album_for_track(&track).unwrap());
+            async move { album }
+        })
+        .await;
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album}/edition"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], json!("unidentified"), "{body}");
+    assert_eq!(body["reason"]["code"], json!("FOLDER_KEEPS_TAGS"), "{body}");
+    assert_eq!(body["edition_kind"], json!("none"));
+    assert_eq!(body["identity_revision"], json!(0));
+
+    let second = app
+        .until("the second file is indexed", || {
+            let track = rig.scan_store.track_at("music", "album-k/02.flac").unwrap();
+            async move { track }
+        })
+        .await;
+    assert_eq!(
+        rig.scan_store.album_for_track(&second).unwrap().as_ref(),
+        Some(&album)
+    );
+    app.seed_with(
+        "UPDATE local_tracks SET applied_policy = 'automatic' WHERE id = ?1",
+        [&second],
+    )
+    .await;
+    let (_, body) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album}/edition"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(body["reason"]["code"], json!("UNIDENTIFIED"), "{body}");
+    rig.stop().await;
+}
+
+/// The plan of another edition names a file that is another version of one
+/// of its tracks (same title and artist, 45 s longer, another recording)
+/// instead of listing it as an extra beside a missing track, still counts
+/// that track missing, and carries the edition's facts and the files'
+/// lengths. It pairs one file with one track: two files that could both be
+/// another version of one missing track are both extras. Any signed-in
+/// user reads the album's own plan; planning another release and searching
+/// for one are for curators.
+#[tokio::test]
+async fn edition_plan_pairs_another_version() {
+    const OTHER: &str = "0f6e7a1c-2b3d-4e5f-8a9b-1c2d3e4f5a6b";
+    const PAIRED: &str = "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
+    const STRANGER: &str = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d";
+    let rig = Rig::start("lib-edition-plan").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    let (album, fit, control) = identified_album(&rig, &music, "album-p").await;
+    let mut other = fit.clone();
+    other.id = OTHER.to_owned();
+    other.date = Some("2004-05-01".to_owned());
+    other.country = Some("GB".to_owned());
+    other.tracks[1].id = "other-track-1".to_owned();
+    other.tracks[1].recording_id = "a1b2c3d4-0000-4000-8000-000000000002".to_owned();
+    other.tracks[1].length_ms = other.tracks[1].length_ms.map(|length| length + 45_000);
+    rig.identify.set_recall(RecallResult {
+        releases: vec![fit.clone(), other.clone()],
+        ..RecallResult::default()
+    });
+    let plan = format!("/api/v3/library/albums/{album}/edition/plan");
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("{plan}?release_mbid={OTHER}"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (
+            &body["kept_count"],
+            &body["missing_count"],
+            &body["other_version_count"],
+            &body["extra_count"],
+        ),
+        (&json!(1), &json!(1), &json!(1), &json!(0)),
+        "{body}"
+    );
+    let second = body["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .find(|file| file["fate"] != json!("keep"))
+        .expect("the unplaced file");
+    assert_eq!(second["fate"], json!("other_version"), "{body}");
+    assert_eq!(
+        (&second["edition_disc_number"], &second["edition_position"]),
+        (
+            &json!(other.tracks[1].disc),
+            &json!(other.tracks[1].position)
+        )
+    );
+    assert!(second["length_ms"].as_u64() > Some(0), "{body}");
+    assert_eq!(body["edition"]["date"], json!("2004-05-01"));
+    assert_eq!(body["edition"]["country"], json!("GB"));
+    assert_eq!(body["same_album"], json!(true));
+
+    // The same title by another artist, on another album: not another
+    // version, just a file the edition has no track for.
+    let mut stranger = other.clone();
+    stranger.id = STRANGER.to_owned();
+    stranger.release_group_id = "5d6e7f80-1a2b-4c3d-8e9f-0a1b2c3d4e5f".to_owned();
+    stranger.tracks[1].artists = vec![CreditedArtist {
+        id: "0e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b".to_owned(),
+        name: "Someone Else".to_owned(),
+        sort_name: None,
+        join: String::new(),
+        disambiguation: None,
+    }];
+    rig.identify.set_recall(RecallResult {
+        releases: vec![fit.clone(), other.clone(), stranger],
+        ..RecallResult::default()
+    });
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("{plan}?release_mbid={STRANGER}"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (&body["other_version_count"], &body["extra_count"]),
+        (&json!(0), &json!(1)),
+        "{body}"
+    );
+    assert_eq!(body["same_album"], json!(false), "{body}");
+
+    let user = app.login_user("plain").await;
+    let user_headers = [("authorization", user.authorization.as_str())];
+    let (status, body) = app.call("GET", &plan, &user_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kept_count"], json!(2), "{body}");
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("{plan}?release_mbid={OTHER}"),
+            &user_headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let search = format!("/api/v3/library/albums/{album}/reidentification/releases?title=Album");
+    let (status, body) = app.call("GET", &search, &user_headers, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let trusted = app.login_user("tris").await;
+    let (status, body) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/users/{}/role", trusted.user_id),
+            &headers,
+            Some(json!({"role": "trusted"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = app
+        .call(
+            "GET",
+            &search,
+            &[("authorization", trusted.authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Two files (a 4:11 and a 6:02 cut, say) that could both be another
+    // version of the same missing track: neither is, and both stay files
+    // the edition has no track for.
+    plant(&music, "album-v/01.flac", "flac_full_01.flac");
+    plant(&music, "album-v/02.flac", "flac_full_02.flac");
+    plant(&music, "album-v/03.flac", "flac_full_02.flac");
+    // Paused at the revision the resume above left, which the idle
+    // activity feed no longer shows.
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/library/identification/pause",
+            &headers,
+            Some(json!({"expected_revision": control})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    app.scan_library().await;
+    let tracks: Vec<String> = ["01", "02", "03"]
+        .iter()
+        .map(|name| {
+            rig.scan_store
+                .track_at("music", &format!("album-v/{name}.flac"))
+                .unwrap()
+                .expect("track indexed")
+        })
+        .collect();
+    let album = rig
+        .scan_store
+        .album_for_track(&tracks[0])
+        .unwrap()
+        .expect("album");
+    for track in &tracks {
+        assert_eq!(
+            rig.scan_store.album_for_track(track).unwrap().as_ref(),
+            Some(&album)
+        );
+    }
+    let mut paired = tagged_release(&rig.identify_store, &album);
+    let mut seen = std::collections::HashSet::new();
+    paired
+        .tracks
+        .retain(|track| seen.insert(track.title.clone()));
+    assert_eq!(paired.tracks.len(), 2, "one track per song");
+    paired.id = PAIRED.to_owned();
+    let second = paired
+        .tracks
+        .iter_mut()
+        .find(|track| track.position == 2)
+        .expect("the second track");
+    second.id = "other-track-2".to_owned();
+    second.recording_id = "b2c3d4e5-0000-4000-8000-000000000002".to_owned();
+    second.length_ms = second.length_ms.map(|length| length + 45_000);
+    rig.identify.set_recall(RecallResult {
+        releases: vec![paired],
+        ..RecallResult::default()
+    });
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album}/edition/plan?release_mbid={PAIRED}"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (
+            &body["kept_count"],
+            &body["missing_count"],
+            &body["other_version_count"],
+            &body["extra_count"],
+        ),
+        (&json!(1), &json!(1), &json!(0), &json!(2)),
+        "two files for one track: {body}"
+    );
+    rig.stop().await;
+}
+
+/// Catalog corrections end to end: split a track off, find it still there
+/// after a rescan, reset it back to the original album, merge a copy in
+/// with its chosen edition following it, and merge a duplicate artist.
+/// Applies refuse a token that does not match, and a replayed key returns
+/// the first result. After a merge, the old album and artist ids still open
+/// the survivor.
+#[tokio::test]
+async fn library_journey_catalog_corrections() {
+    let rig = Rig::start("lib-corrections").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "a/01.flac", "flac_full_01.flac");
+    plant(&music, "a/02.flac", "flac_full_02.flac");
+    plant(&music, "b/01.flac", "flac_full_01.flac");
+    // Nothing is scripted at MusicBrainz, so identification stays paused:
+    // the journey is about what a person does with the album.
+    rig.pause_identification().await;
+    app.add_library_folder("music", &music).await;
+    let scan = || async {
+        app.scan_library().await;
+    };
+    scan().await;
+    let store = &rig.scan_store;
+    let a1 = store.track_at("music", "a/01.flac").unwrap().expect("a/01");
+    let a2 = store.track_at("music", "a/02.flac").unwrap().expect("a/02");
+    let b1 = store.track_at("music", "b/01.flac").unwrap().expect("b/01");
+    let album_a = store.album_for_track(&a1).unwrap().expect("album a");
+    let album_b = store.album_for_track(&b1).unwrap().expect("album b");
+    assert_ne!(album_a, album_b, "copies in two folders are two albums");
+
+    // Split track 2 off album A.
+    let selection = json!({"track_ids": [a2], "title": "Bonus"});
+    let (status, preview) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{album_a}/split-preview"),
+            &headers,
+            Some(selection.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["automatic_groups"][0]["created"], json!(true));
+    assert_eq!(preview["automatic_groups"][0]["title"], json!("Bonus"));
+    assert_eq!(
+        store.album_for_track(&a2).unwrap().as_deref(),
+        Some(album_a.as_str()),
+        "a preview changes nothing"
+    );
+    let token = preview["preview_token"].as_str().expect("token").to_owned();
+    let split = format!("/api/v3/library/albums/{album_a}/split");
+    let mut apply = selection.clone();
+    apply["preview_token"] = json!("1.0000");
+    let (status, body) = app.call("POST", &split, &headers, Some(apply)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("PREVIEW_EXPIRED"));
+    let mut apply = selection.clone();
+    apply["preview_token"] = json!(token);
+    apply["idempotency_key"] = json!("split-1");
+    let (status, applied) = app
+        .call("POST", &split, &headers, Some(apply.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    let album_new = applied["target_album_id"]
+        .as_str()
+        .expect("new album")
+        .to_owned();
+    assert_eq!(
+        store.album_for_track(&a2).unwrap().as_deref(),
+        Some(album_new.as_str())
+    );
+    let (status, replay) = app.call("POST", &split, &headers, Some(apply)).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["target_album_id"], json!(album_new));
+
+    // A rescan keeps the manual grouping.
+    scan().await;
+    assert_eq!(
+        store.album_for_track(&a2).unwrap().as_deref(),
+        Some(album_new.as_str())
+    );
+
+    // Reset grouping sends the track back to album A; the split album is
+    // retired into it.
+    let selection = json!({"track_ids": [a2]});
+    let (status, preview) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{album_new}/reset-grouping-preview"),
+            &headers,
+            Some(selection.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["automatic_groups"][0]["local_album_id"],
+        json!(album_a)
+    );
+    let mut apply = selection;
+    apply["preview_token"] = preview["preview_token"].clone();
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{album_new}/reset-grouping"),
+            &headers,
+            Some(apply),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        store.album_for_track(&a2).unwrap().as_deref(),
+        Some(album_a.as_str())
+    );
+    let db = app.db();
+    let retired_into = |album: &str| -> Option<String> {
+        db.query_row(
+            "SELECT retired_into_album_id FROM local_albums WHERE id = ?1",
+            [album],
+            |row| row.get(0),
+        )
+        .expect("album row")
+    };
+    assert_eq!(retired_into(&album_new).as_deref(), Some(album_a.as_str()));
+
+    // Album B carries a chosen edition, album A none: merging B into A
+    // moves the edition onto A.
+    const CHOSEN: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    app.seed(&format!(
+        "DELETE FROM local_track_external_identities; \
+         DELETE FROM local_album_external_identities; \
+         INSERT INTO local_album_external_identities (local_album_id, release_group_mbid, \
+         release_mbid, decision_source, selected_at) VALUES ('{album_b}', \
+         '11111111-2222-4333-8444-555555555555', '{CHOSEN}', 'manual', 1);"
+    ))
+    .await;
+    // Someone favorited album B and played it; both follow the merge.
+    app.seed(&format!(
+        "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) VALUES ('listener', 'Person', 'user', 1); \
+         INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) \
+         VALUES ('listener', 'album', '{album_b}', 1); \
+         INSERT INTO catalog_user_favorite_names (user_id, item_kind, item_id, display_name) \
+         VALUES ('listener', 'album', '{album_b}', 'Album B'); \
+         INSERT INTO library_play_history (id, user_id, local_album_id, track_name, \
+         artist_name, played_at) VALUES ('play-1', 'listener', '{album_b}', 'Song', \
+         'Artist', 1767225600000);"
+    ))
+    .await;
+    let selection = json!({"track_ids": [b1], "target_album_id": album_a});
+    let (status, preview) = app
+        .call(
+            "POST",
+            "/api/v3/library/albums/merge-preview",
+            &headers,
+            Some(selection.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["aliases"], json!([album_b]));
+    assert_eq!(preview["edition_changes"][0]["change"], json!("moved"));
+    // The preview was for "detach"; applying it as "retain" is refused.
+    let mut apply = selection;
+    apply["preview_token"] = preview["preview_token"].clone();
+    let mut other_choice = apply.clone();
+    other_choice["identity_choice"] = json!("retain_manual");
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/library/albums/merge",
+            &headers,
+            Some(other_choice),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("STALE_REVISION"));
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/library/albums/merge",
+            &headers,
+            Some(apply),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (favorite, played): (String, String) = db
+        .query_row(
+            "SELECT (SELECT item_id FROM catalog_user_favorite_names WHERE user_id = 'listener' \
+             AND display_name = 'Album B'), \
+             (SELECT local_album_id FROM library_play_history WHERE id = 'play-1')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("references");
+    assert_eq!(
+        (favorite.as_str(), played.as_str()),
+        (album_a.as_str(), album_a.as_str())
+    );
+    assert_eq!(
+        store.album_for_track(&b1).unwrap().as_deref(),
+        Some(album_a.as_str())
+    );
+    assert_eq!(retired_into(&album_b).as_deref(), Some(album_a.as_str()));
+    let pinned: String = db
+        .query_row(
+            "SELECT release_mbid FROM local_album_external_identities WHERE local_album_id = ?1",
+            [&album_a],
+            |row| row.get(0),
+        )
+        .expect("edition moved to album a");
+    assert_eq!(pinned, CHOSEN);
+
+    // The merged album's old id opens the survivor, with its tracks.
+    let (status, survivor) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album_a}"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{survivor}");
+    let (status, old) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album_b}"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{old}");
+    assert_eq!(old["id"], json!(album_a));
+    assert_eq!(old["title"], survivor["title"]);
+    let (status, tracks) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album_b}/tracks"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{tracks}");
+    let (_, survivor_tracks) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album_a}/tracks"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(tracks, survivor_tracks);
+    assert!(
+        tracks["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|track| track["id"] == json!(b1)))
+    );
+
+    // Two artists that are the same person: merge one into the other.
+    app.seed(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+         VALUES ('artist-keep', 'Same', 'same', 'person', 1, 1), \
+         ('artist-dupe', 'Same.', 'same.', 'person', 1, 1); \
+         INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) VALUES ('someone', 'Person', 'user', 1); \
+         INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) \
+         VALUES ('someone', 'artist', 'artist-dupe', 1);",
+    )
+    .await;
+    let selection = json!({
+        "source_artist_ids": ["artist-keep", "artist-dupe"],
+        "surviving_artist_id": "artist-keep",
+        "expected_revisions": {"artist-keep": 1, "artist-dupe": 1},
+    });
+    let (status, preview) = app
+        .call(
+            "POST",
+            "/api/v3/library/artists/merge-preview",
+            &headers,
+            Some(selection.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["reference_counts"]["favorites"], json!(1));
+    let mut apply = selection;
+    apply["preview_token"] = preview["preview_token"].clone();
+    apply["idempotency_key"] = json!("artist-merge-1");
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/library/artists/merge",
+            &headers,
+            Some(apply),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["retired_artist_ids"], json!(["artist-dupe"]));
+    let (retired, favorite): (Option<String>, String) = db
+        .query_row(
+            "SELECT (SELECT retired_into_artist_id FROM local_artists WHERE id = 'artist-dupe'), \
+             (SELECT item_id FROM catalog_user_favorites WHERE user_id = 'someone')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("merged artist");
+    assert_eq!(retired.as_deref(), Some("artist-keep"));
+    assert_eq!(favorite, "artist-keep");
+
+    // The merged artist's old id opens the survivor and its albums.
+    let (status, old) = app
+        .call("GET", "/api/v3/library/artists/artist-dupe", &headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{old}");
+    assert_eq!(old["id"], json!("artist-keep"));
+    let (status, albums) = app
+        .call(
+            "GET",
+            "/api/v3/library/artists/artist-dupe/albums",
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{albums}");
+    let (_, survivor_albums) = app
+        .call(
+            "GET",
+            "/api/v3/library/artists/artist-keep/albums",
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(albums, survivor_albums);
+    rig.stop().await;
+}
+
+/// A management preview's token and an activation dry run's token confirm
+/// only for the administrator who made them: another administrator who
+/// sends them is refused as an invalid token. They stay good until the
+/// preview's own expiry, not for a fixed 15 minutes.
+#[tokio::test]
+async fn a_management_token_confirms_only_for_its_admin_until_the_preview_expires() {
+    use crate::common::auth::{test_principal, with_test_principal};
+    use axum::body::Body;
+    use axum::http::Request;
+    use droppedneedle_auth::users::roles::{Role, SessionKind};
+    use droppedneedle_kernel::clock::Clock;
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_library::management::service::Management;
+    use droppedneedle_library::management::settings as lm;
+    use tower::ServiceExt as _;
+
+    let clock = Arc::new(ManualClock::at(
+        droppedneedle_kernel::clock::SystemClock.now_ms(),
+    ));
+    let (scratch, library, music) =
+        bare_library_at("lib-management-tokens", None, clock.clone()).await;
+    plant(&music, "incoming/track.flac", "management_full.flac");
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "incoming/track.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    scratch
+        .identify
+        .set_recall(ambiguous_recall(&library.identify_store, &album));
+    assert_eq!(library.identification.identify_tick().await, 1);
+    library
+        .scan_store
+        .db()
+        .run_sql(
+            "INSERT INTO auth_users (id, display_name, role, created_at) VALUES \
+             ('admin-a', 'Ann', 'admin', 0), ('admin-b', 'Bob', 'admin', 0)",
+        )
+        .expect("admin rows");
+    crate::common::library::operations(&library)
+        .confirm_match(&album, shown_revision(&library, &album), "admin-a")
+        .expect("match confirmed");
+    let shown = library
+        .management_settings
+        .get_settings()
+        .expect("settings read");
+    let (settings, revision) = (shown.settings, shown.settings_revision);
+    let policy = library.core.policy_revision().expect("policy revision");
+
+    let services = crate::common::library::services(&library);
+    let signed_in = |user: &str| {
+        with_test_principal(
+            droppedneedle_library::http::management::routes()
+                .merge(droppedneedle_library::http::management_tools::routes())
+                .with_state(services.clone())
+                .into_router(),
+            test_principal(
+                user,
+                Role::Admin,
+                &format!("sess-{user}"),
+                SessionKind::Standard,
+            ),
+        )
+    };
+    let (ann, bob) = (signed_in("admin-a"), signed_in("admin-b"));
+    let call = |app: &axum::Router, uri: &str, body: Value| {
+        let request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request builds");
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.expect("router answers");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body reads");
+            let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, json)
+        }
+    };
+
+    let (status, preview) = call(
+        &ann,
+        "/api/v3/library/management/previews",
+        json!({
+            "selection": {"kind": "albums", "ids": [album]},
+            "profile_id": lm::PICARD_ORGANIZER_PROFILE_ID,
+            "expected_settings_revision": revision,
+            "expected_policy_revision": policy,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert!(management_step(&library).await, "planning runs");
+    let job = preview["job_id"].as_str().expect("job").to_owned();
+
+    let mut proposed = settings;
+    proposed
+        .root_assignments
+        .retain(|assignment| assignment.root_id != "music");
+    proposed
+        .root_assignments
+        .push(LibraryManagementRootAssignment {
+            root_id: "music".to_owned(),
+            profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+            enabled: true,
+            automatic_scan_discovered: true,
+            ..Default::default()
+        });
+    let (status, dry_run) = call(
+        &ann,
+        "/api/v3/settings/library-management/activation-previews",
+        json!({
+            "root_id": "music",
+            "settings": proposed,
+            "expected_settings_revision": revision,
+            "expected_policy_revision": policy,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{dry_run}");
+    assert!(management_step(&library).await, "dry run planning runs");
+
+    let management = Management::new(&library);
+    let apply = format!("/api/v3/library/management/previews/{job}/apply");
+    let apply_body = || {
+        json!({
+            "preview_token": preview["preview_token"],
+            "expected_operation_row_revision":
+                management.detail(&job).expect("detail").job.row_revision,
+            "idempotency_key": "apply-1",
+            "confirmation": true,
+        })
+    };
+    let confirm = "/api/v3/settings/library-management/activation-confirmations";
+    let confirm_body = json!({
+        "settings": proposed,
+        "proofs": [{
+            "root_id": "music",
+            "job_id": dry_run["job_id"],
+            "preview_token": dry_run["preview_token"],
+        }],
+        "expected_settings_revision": revision,
+        "confirmation": true,
+    });
+
+    let (status, body) = call(&bob, &apply, apply_body()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("PREVIEW_TOKEN_INVALID"));
+    let (status, body) = call(&bob, confirm, confirm_body.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("PREVIEW_TOKEN_INVALID"));
+
+    clock.advance(20 * 60 * 1000);
+    let (status, body) = call(&ann, &apply, apply_body()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(&ann, confirm, confirm_body).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A preview nobody applied loses its plan items a day after it expires,
+/// and the files it generated go with the next publish tick unless
+/// something else holds them. Its job, snapshot and History stay. Applied
+/// runs, live previews, applies that began before the expiry (stopped or
+/// not), previews less than a day past their expiry, previews with no
+/// expiry, and a preview a live job was made from keep their items. A
+/// dead duplicate resolution no longer holds "Undo match" back.
+#[tokio::test]
+async fn an_expired_preview_never_applied_loses_its_plan_a_day_later() {
+    use droppedneedle_kernel::clock::Clock as _;
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_library::jobs::models::{Control, OperationError};
+    use droppedneedle_library::management::models::{ManagementError, SelectionKind};
+    use droppedneedle_library::management::service::ApplyRequest;
+
+    const DAY: i64 = 86_400_000;
+    let clock = Arc::new(ManualClock::at(
+        droppedneedle_kernel::clock::SystemClock.now_ms(),
+    ));
+    let managed = ManagedLibrary::start_on("lib-dead-previews", |_| {}, None, clock.clone()).await;
+    let management = managed.management();
+    let names = [
+        "ready",
+        "discarded",
+        "applied",
+        "begun",
+        "stopped",
+        "planning",
+        "duplicate",
+        "source",
+        "live",
+        "recent",
+        "no-expiry",
+    ];
+    let mut albums = HashMap::new();
+    for name in names {
+        albums.insert(name, managed.add_album(name, 1).await);
+    }
+    let mut handles = HashMap::new();
+    for name in names {
+        let (handle, items) = managed
+            .preview(SelectionKind::Albums, &[&albums[name].0], name)
+            .await;
+        assert!(!items.is_empty(), "{name} is planned");
+        handles.insert(name, handle);
+    }
+    let job = |name: &str| handles[name].job_id.clone();
+    let revision = |job: &str| management.detail(job).expect("detail").job.row_revision;
+    let items = |job: &str| {
+        management
+            .items(job, -1, 100, &Default::default())
+            .expect("items")
+            .items
+            .len()
+    };
+
+    management_apply(&managed.library, &handles["applied"]).await;
+    let undo = management
+        .undo_preview(
+            &job("applied"),
+            revision(&job("applied")),
+            "undo-1",
+            "admin",
+        )
+        .expect("undo preview");
+    assert!(
+        management_step(&managed.library).await,
+        "undo planning runs"
+    );
+    assert!(items(&undo.job_id) > 0);
+    management
+        .discard(&job("discarded"), revision(&job("discarded")))
+        .expect("discarded");
+    let db = managed.db();
+    db.execute_batch(&format!(
+        "UPDATE library_management_job_snapshots SET phase = 'planning' WHERE job_id = '{planning}'; \
+         UPDATE library_operation_jobs SET state = 'stopped' WHERE id = '{planning}'; \
+         UPDATE library_management_job_snapshots SET mode = 'duplicate_resolution' \
+             WHERE job_id = '{duplicate}'; \
+         UPDATE library_management_job_snapshots SET preview_expires_at = NULL \
+             WHERE job_id = '{no_expiry}';",
+        planning = job("planning"),
+        duplicate = job("duplicate"),
+        no_expiry = job("no-expiry"),
+    ))
+    .expect("previews seeded");
+    // A job made from the source preview, as a duplicate resolution is,
+    // still queued.
+    let queued = management
+        .create_preview(
+            droppedneedle_library::management::service::PreviewRequest {
+                selection: droppedneedle_library::management::models::Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![albums["source"].0.clone()],
+                    catalog_filter: None,
+                },
+                profile_id:
+                    droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
+                        .to_owned(),
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: managed
+                    .library
+                    .core
+                    .policy_revision()
+                    .expect("policy revision"),
+                idempotency_key: Some("queued".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+            },
+            "admin",
+        )
+        .expect("queued preview");
+    db.execute(
+        "UPDATE library_management_job_snapshots SET linked_operation_job_id = ?2 \
+         WHERE job_id = ?1",
+        [&queued.job_id, &job("source")],
+    )
+    .expect("linked to the source");
+    // Two applies that began before the expiry; one is then stopped.
+    let apply = |name: &str| {
+        management
+            .apply(
+                &job(name),
+                ApplyRequest {
+                    preview_token: handles[name].preview_token.clone(),
+                    expected_row_revision: revision(&job(name)),
+                    idempotency_key: format!("apply-{name}"),
+                    confirmation: true,
+                },
+                "admin",
+            )
+            .expect("apply queued")
+    };
+    apply("begun");
+    apply("stopped");
+    crate::common::library::operations(&managed.library)
+        .control(
+            &job("stopped"),
+            Control::Stop,
+            revision(&job("stopped")),
+            None,
+        )
+        .expect("stopped while queued");
+
+    // The duplicate preview's planned file was matched by hand before it.
+    let hand_matched = albums["duplicate"].1[0].clone();
+    db.execute_batch(&format!(
+        "UPDATE local_track_external_identities SET decision_source = 'manual' \
+             WHERE local_track_id = '{hand_matched}'; \
+         INSERT INTO library_track_hand_matches (local_track_id, release_mbid, \
+             release_track_mbid, matched_by_user_id, matched_at) \
+             SELECT local_track_id, release_mbid, release_track_mbid, 'admin', 0 \
+             FROM local_track_external_identities WHERE local_track_id = '{hand_matched}';"
+    ))
+    .expect("hand match seeded");
+    let undo_match = || {
+        let edition: i64 = db
+            .query_row(
+                "SELECT row_revision FROM local_album_external_identities \
+                 WHERE local_album_id = ?1",
+                [&albums["duplicate"].0],
+                |row| row.get(0),
+            )
+            .expect("edition revision");
+        crate::common::library::operations(&managed.library).unmatch_file(
+            &albums["duplicate"].0,
+            &hand_matched,
+            edition,
+            "admin",
+        )
+    };
+
+    // Generated files: one only the ready preview holds, one an applied
+    // run's undo holds too.
+    let (own, shared) = ("a".repeat(64), "b".repeat(64));
+    db.execute_batch(&format!(
+        "INSERT INTO library_publish_blobs (sha256, bytes) VALUES ('{own}', x'01'), ('{shared}', x'02'); \
+         INSERT INTO library_publish_blob_refs (sha256, owner_kind, owner_id) VALUES \
+             ('{own}', 'preview', '{ready}'), ('{shared}', 'preview', '{ready}'), \
+             ('{shared}', 'operation', 'bundle-kept');",
+        ready = job("ready"),
+    ))
+    .expect("blobs seeded");
+
+    clock.advance(2 * DAY + 60_000);
+    let now = clock.now_ms();
+    db.execute_batch(&format!(
+        "UPDATE library_management_job_snapshots SET preview_expires_at = {live} \
+             WHERE job_id = '{live_job}'; \
+         UPDATE library_management_job_snapshots SET preview_expires_at = {recent} \
+             WHERE job_id = '{recent_job}';",
+        live = now + DAY,
+        live_job = job("live"),
+        recent = now - DAY + 3_600_000,
+        recent_job = job("recent"),
+    ))
+    .expect("expiries seeded");
+    let dead = [
+        job("ready"),
+        job("discarded"),
+        job("planning"),
+        job("duplicate"),
+        undo.job_id.clone(),
+    ];
+    let kept = [
+        job("applied"),
+        job("begun"),
+        job("stopped"),
+        job("source"),
+        job("live"),
+        job("recent"),
+        job("no-expiry"),
+    ];
+    let before: HashMap<String, (usize, i64)> = dead
+        .iter()
+        .chain(&kept)
+        .map(|job| (job.clone(), (items(job), revision(job))))
+        .collect();
+    assert!(before.values().all(|(count, _)| *count > 0));
+    assert!(
+        matches!(
+            undo_match(),
+            Err(OperationError::Conflict(reason)) if reason.code == "HAND_MATCH_WRITTEN"
+        ),
+        "the dead duplicate preview still counts as a write"
+    );
+
+    // A pass told to stop at once clears nothing; the next one does.
+    let stopped = management.clear_dead_previews(&|| false).expect("pass");
+    assert_eq!(stopped.items, 0);
+    let cleared = management.clear_dead_previews(&|| true).expect("pass");
+    assert_eq!(cleared.previews, dead.len());
+    assert_eq!(
+        cleared.items,
+        dead.iter().map(|job| before[job].0).sum::<usize>()
+    );
+    managed
+        .library
+        .publishing
+        .publish_tick()
+        .expect("publish tick");
+
+    for job in &dead {
+        assert_eq!(items(job), 0, "{job} lost its plan");
+        assert!(revision(job) > before[job].1, "{job} changed for its page");
+        let detail = management.detail(job).expect("job and snapshot stay");
+        assert!(detail.summary.item_count > 0, "{job} keeps its summary");
+        assert!(detail.plan_cleared, "{job} says its plan was cleared");
+    }
+    for job in &kept {
+        assert_eq!(items(job), before[job].0, "{job} keeps its plan");
+        assert!(!management.detail(job).expect("detail").plan_cleared);
+    }
+    let history: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_management_job_snapshots",
+            [],
+            |row| row.get(0),
+        )
+        .expect("history counts");
+    assert_eq!(history, i64::try_from(names.len() + 2).expect("count"));
+    let blob = |sha: &str| -> i64 {
+        db.query_row(
+            "SELECT COUNT(*) FROM library_publish_blobs WHERE sha256 = ?1",
+            [sha],
+            |row| row.get(0),
+        )
+        .expect("blob counts")
+    };
+    let preview_refs: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_publish_blob_refs WHERE owner_id = ?1",
+            [&job("ready")],
+            |row| row.get(0),
+        )
+        .expect("refs count");
+    assert_eq!(preview_refs, 0);
+    assert_eq!((blob(&own), blob(&shared)), (0, 1));
+    assert!(clear_nothing(&management));
+
+    assert!(
+        undo_match().is_ok(),
+        "Undo match is allowed once it is cleared"
+    );
+    let refused = management.apply(
+        &job("ready"),
+        ApplyRequest {
+            preview_token: handles["ready"].preview_token.clone(),
+            expected_row_revision: revision(&job("ready")),
+            idempotency_key: "apply-late".to_owned(),
+            confirmation: true,
+        },
+        "admin",
+    );
+    assert!(
+        matches!(refused, Err(ManagementError::Conflict(_))),
+        "{refused:?}"
+    );
+
+    // The applies that began before the expiry still write.
+    while management_step(&managed.library).await {}
+    crate::common::library::operations(&managed.library)
+        .control(
+            &job("stopped"),
+            Control::Resume,
+            revision(&job("stopped")),
+            None,
+        )
+        .expect("resumed");
+    while management_step(&managed.library).await {}
+    for name in ["begun", "stopped"] {
+        let detail = management.detail(&job(name)).expect("detail");
+        assert_eq!(detail.job.state.as_str(), "succeeded", "{name}");
+        assert!(detail.job.succeeded_count > 0, "{name} wrote its files");
+    }
+    // The applied run still plans its undo.
+    let again = management
+        .undo_preview(
+            &job("applied"),
+            revision(&job("applied")),
+            "undo-2",
+            "admin",
+        )
+        .expect("undo preview");
+    assert!(
+        management_step(&managed.library).await,
+        "undo planning runs"
+    );
+    assert!(items(&again.job_id) > 0);
+}
+
+/// An automatic preview that finishes planning after its expiry is never
+/// applied: it writes nothing and records no file as managed, and its
+/// album is queued again, so the next look makes a new run that writes it.
+#[tokio::test]
+async fn an_automatic_preview_planned_after_its_expiry_is_queued_again() {
+    use droppedneedle_kernel::clock::Clock as _;
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    let clock = Arc::new(ManualClock::at(
+        droppedneedle_kernel::clock::SystemClock.now_ms(),
+    ));
+    let managed = ManagedLibrary::start_on("lib-late-automatic", |_| {}, None, clock.clone()).await;
+    let (album, tracks) = managed.add_album("late", 1).await;
+    managed.activate().await;
+    let states = || {
+        managed.count(&format!(
+            "SELECT COUNT(*) FROM library_track_management_state WHERE local_track_id = '{}'",
+            tracks[0]
+        ))
+    };
+    let before = states();
+    managed
+        .library
+        .identification
+        .queue_automatic_management(&album);
+    assert!(automatic_next(&managed.library).await, "a run starts");
+    assert_eq!(managed.queue_row(&album), None, "the run took the album");
+    clock.advance(25 * 3_600_000);
+    while management_step(&managed.library).await {}
+
+    let runs = managed.automatic_runs();
+    assert_eq!(runs.len(), 1);
+    assert_ne!(runs[0].0, "succeeded", "{runs:?}");
+    assert_eq!(states(), before, "no file is recorded as managed");
+    assert!(
+        managed.queue_row(&album).is_some(),
+        "the album is queued again"
+    );
+
+    managed.worker_looks().await;
+    let runs = managed.automatic_runs();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[1].0, "succeeded", "{runs:?}");
+}
+
+/// A cleanup pass that finds nothing more to clear.
+fn clear_nothing(management: &droppedneedle_library::management::service::Management) -> bool {
+    management.clear_dead_previews(&|| true).expect("pass") == Default::default()
+}
+
+/// A management step whose read finds the database busy puts its job
+/// back in the queue as it stood, not failed, and the next step plans it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_database_leaves_a_management_job_runnable() {
+    use droppedneedle_kernel::db::{DbConfig, DbError, open_runtime};
+    use droppedneedle_library::management::models::{ManagementError, Selection, SelectionKind};
+    use droppedneedle_library::management::service::{Management, PreviewRequest};
+    use droppedneedle_library::management::settings as lm;
+
+    let scratch = Scratch {
+        dir: ScratchDir::new("lib-management-busy"),
+        identify: Arc::new(FakeProviders::default()),
+        enrichment: None,
+    };
+    crate::common::migrated_db(&scratch.join("app.db"));
+    // One request reader and a short wait for it: while a read holds it,
+    // the worker's reads answer busy at once.
+    let mut config = DbConfig::new(
+        &scratch.join("app.db"),
+        std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+    )
+    .with_read_wait(std::time::Duration::from_millis(100));
+    config.readers = 1;
+    let runtime = open_runtime(&config).await.expect("database opens");
+    let settings_store = Arc::new(
+        ConfigStore::scratch(
+            &scratch,
+            Crypto::from_key_bytes(&[7u8; 32]).expect("test key"),
+        )
+        .expect("config opens"),
+    );
+    let platform = crate::common::TestPlatform::on(runtime.db(), &scratch)
+        .settings(settings_store)
+        .build()
+        .await;
+    let library = library_asking(&platform, scratch.identify.clone());
+    let music = scratch.join("music");
+    plant(&music, "incoming/busy.flac", "management_full.flac");
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "incoming/busy.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    runtime
+        .db()
+        .run_sql(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('admin', 'Admin', 'admin', 0)",
+        )
+        .expect("admin row");
+    let settings = library
+        .settings
+        .store()
+        .save_blocking(lm::initial_settings())
+        .expect("settings saved");
+    let management = Management::new(&library);
+    let handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![album],
+                    catalog_filter: None,
+                },
+                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                expected_settings_revision: lm::settings_revision(&settings),
+                expected_policy_revision: library.core.policy_revision().expect("policy revision"),
+                idempotency_key: Some("preview-busy".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+            },
+            "admin",
+        )
+        .expect("preview queued");
+
+    // The reader is held: the step claims the job, a write, and its first
+    // read is busy.
+    let (entered, inside) = std::sync::mpsc::channel();
+    let (let_go, release) = std::sync::mpsc::channel::<()>();
+    let held = {
+        let db = runtime.db().clone();
+        std::thread::spawn(move || {
+            db.read_blocking("test.held", |_| {
+                entered.send(()).expect("test waits");
+                release.recv().expect("test lets go");
+                Ok::<_, DbError>(())
+            })
+        })
+    };
+    inside.recv().expect("reader held");
+    let step = Management::new(&library);
+    let outcome = tokio::task::spawn_blocking(move || step.run_next("test-worker"))
+        .await
+        .expect("worker joins");
+    let_go.send(()).expect("reader lets go");
+    held.join().expect("reader joins").expect("held read");
+
+    let job = management.detail(&handle.job_id).expect("detail").job;
+    assert_eq!(job.state.as_str(), "queued", "{outcome:?}");
+    assert!(
+        matches!(outcome, Err(ManagementError::Busy(_))),
+        "{outcome:?}"
+    );
+    assert!(management_step(&library).await, "planning runs");
+    let job = management.detail(&handle.job_id).expect("detail").job;
+    assert_eq!(job.state.as_str(), "ready");
+    runtime.shutdown().await;
+}
+
+/// Each library worker recovers its own jobs, with no other library loop
+/// running: a management job whose worker died, its lease run out, is
+/// requeued and finished by a management step alone; on its own loop, the
+/// management and the repairs worker each requeue and run at their first
+/// turn a job a stopped process left running, and start a job queued
+/// later on the wakeup its queueing sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_library_worker_recovers_and_wakes() {
+    use droppedneedle_library::jobs::{MANAGEMENT_WAKEUP, REPAIRS_WAKEUP};
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::service::{Management, PreviewRequest};
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::repairs::models::Purpose;
+
+    let case = "management, lease run out";
+    let (_scratch, library, music) = bare_library("lib-management-dead-worker").await;
+    plant(&music, "incoming/dead.flac", "management_full.flac");
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "incoming/dead.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    library
+        .scan_store
+        .db()
+        .run_sql(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('admin', 'Admin', 'admin', 0)",
+        )
+        .expect("admin row");
+    let settings = library
+        .settings
+        .store()
+        .save_blocking(lm::initial_settings())
+        .expect("settings saved");
+    let management = Management::new(&library);
+    let handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![album],
+                    catalog_filter: None,
+                },
+                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                expected_settings_revision: lm::settings_revision(&settings),
+                expected_policy_revision: library.core.policy_revision().expect("policy revision"),
+                idempotency_key: Some("preview-dead-worker".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+            },
+            "admin",
+        )
+        .expect("preview queued");
+
+    // A worker took the job and died: the row says running, under a
+    // lease that ran out a minute ago.
+    library
+        .scan_store
+        .db()
+        .run_sql(&format!(
+            "UPDATE library_operation_jobs SET state = 'running', lease_owner = 'gone', \
+             lease_expires_at = unixepoch('now') - 60, heartbeat_at = unixepoch('now') - 120 \
+             WHERE id = '{}'",
+            handle.job_id
+        ))
+        .expect("job held by a dead worker");
+
+    assert!(
+        management_step(&library).await,
+        "{case}: the job is taken again"
+    );
+    let job = management.detail(&handle.job_id).expect("detail").job;
+    assert_eq!(job.state.as_str(), "ready", "{case}: planning finished");
+
+    let case = "management loop";
+    let scratch = Scratch {
+        dir: ScratchDir::new("lib-management-loop"),
+        identify: Arc::new(FakeProviders::default()),
+        enrichment: None,
+    };
+    crate::common::migrated_db(&scratch.join("app.db"));
+    let db = droppedneedle_kernel::db::Db::open_for_tests(&scratch.join("app.db"))
+        .expect("database opens");
+    let platform = crate::common::TestPlatform::on(&db, &scratch)
+        .settings(Arc::new(
+            ConfigStore::scratch(
+                &scratch,
+                Crypto::from_key_bytes(&[7u8; 32]).expect("test key"),
+            )
+            .expect("config opens"),
+        ))
+        .build()
+        .await;
+    let library = library_with(&platform, scratch.identify.clone(), None);
+    let music = scratch.join("music");
+    plant(&music, "incoming/loop.flac", "management_full.flac");
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "incoming/loop.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    db.run_sql(
+        "INSERT INTO auth_users (id, display_name, role, created_at) \
+         VALUES ('admin', 'Admin', 'admin', 0)",
+    )
+    .expect("admin row");
+    let settings = library
+        .settings
+        .store()
+        .save_blocking(lm::initial_settings())
+        .expect("settings saved");
+    let management = Management::new(&library);
+    let preview = |key: &str| {
+        management
+            .create_preview(
+                PreviewRequest {
+                    selection: Selection {
+                        kind: SelectionKind::Albums,
+                        ids: vec![album.clone()],
+                        catalog_filter: None,
+                    },
+                    profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                    expected_settings_revision: lm::settings_revision(&settings),
+                    expected_policy_revision: library
+                        .core
+                        .policy_revision()
+                        .expect("policy revision"),
+                    idempotency_key: Some(key.to_owned()),
+                    target_root_id: None,
+                    overrides: None,
+                    include_organized: false,
+                },
+                "admin",
+            )
+            .expect("preview queued")
+            .job_id
+    };
+    // Waits on the job's own state, woken by each commit; the bound only
+    // stops a hang.
+    let settled = |job_id: String| {
+        let (management, mut commits) = (management.clone(), db.commits());
+        async move {
+            let wait = async {
+                loop {
+                    let job_id = job_id.clone();
+                    let step = management.clone();
+                    let state = tokio::task::spawn_blocking(move || {
+                        step.detail(&job_id).expect("detail").job.state
+                    })
+                    .await
+                    .expect("detail joins");
+                    if state.as_str() == "ready" {
+                        return;
+                    }
+                    commits.changed().await.expect("database open");
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(60), wait)
+                .await
+                .expect("the job reached ready");
+        }
+    };
+
+    // A process held the job and stopped before its lease ran out.
+    let interrupted = preview("preview-interrupted");
+    db.run_sql(&format!(
+        "UPDATE library_operation_jobs SET state = 'running', lease_owner = 'stopped', \
+         lease_expires_at = unixepoch('now') + 600, heartbeat_at = unixepoch('now') \
+         WHERE id = '{interrupted}'"
+    ))
+    .expect("job held by a stopped process");
+
+    droppedneedle_library::management::start(
+        droppedneedle_library::management::service::Management::new(&library),
+        &platform.supervisor,
+    )
+    .expect("management loop starts");
+    settled(interrupted).await;
+
+    let woken_at = library.wakeups.revision(MANAGEMENT_WAKEUP);
+    let queued = preview("preview-queued");
+    assert_ne!(
+        library.wakeups.revision(MANAGEMENT_WAKEUP),
+        woken_at,
+        "{case}: queueing the job woke the worker"
+    );
+    settled(queued).await;
+
+    assert_eq!(
+        platform.supervisor.running_names(),
+        vec![
+            droppedneedle_library::management::JOB_NAME.to_owned(),
+            droppedneedle_library::management::PREVIEW_CLEANUP_JOB.to_owned(),
+        ],
+        "{case}"
+    );
+    platform
+        .supervisor
+        .shutdown(std::time::Duration::from_secs(5))
+        .await;
+
+    let case = "repairs loop";
+    let scratch = Scratch {
+        dir: ScratchDir::new("lib-repairs-loop"),
+        identify: Arc::new(FakeProviders::default()),
+        enrichment: None,
+    };
+    crate::common::migrated_db(&scratch.join("app.db"));
+    let db = droppedneedle_kernel::db::Db::open_for_tests(&scratch.join("app.db"))
+        .expect("database opens");
+    let platform = crate::common::TestPlatform::on(&db, &scratch)
+        .settings(Arc::new(
+            ConfigStore::scratch(
+                &scratch,
+                Crypto::from_key_bytes(&[7u8; 32]).expect("test key"),
+            )
+            .expect("config opens"),
+        ))
+        .build()
+        .await;
+    let library = library_with(&platform, scratch.identify.clone(), None);
+    let repairs = crate::common::library::services(&library).repairs;
+    // A recheck of an empty library: its report is ready once it runs.
+    let check = |key: &str| {
+        repairs
+            .create(
+                Purpose::ExistingMatches,
+                "admin",
+                key,
+                Vec::new(),
+                None,
+                "test-matcher".to_owned(),
+            )
+            .expect("check queued")
+            .id
+    };
+    // Waits on the job's own state, woken by each commit; the bound only
+    // stops a hang.
+    let settled = |job_id: String| {
+        let (db, mut commits) = (db.clone(), db.commits());
+        async move {
+            let wait = async {
+                loop {
+                    let state: String = db.one(
+                        "SELECT state FROM library_operation_jobs WHERE id = ?1",
+                        rusqlite::params![&job_id],
+                    );
+                    if state == "ready" {
+                        return;
+                    }
+                    commits.changed().await.expect("database open");
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(60), wait)
+                .await
+                .expect("the report is ready");
+        }
+    };
+
+    // A process held the job and stopped before its lease ran out.
+    let interrupted = check("repair-interrupted");
+    db.run_sql(&format!(
+        "UPDATE library_operation_jobs SET state = 'running', lease_owner = 'stopped', \
+         lease_expires_at = unixepoch('now') + 600, heartbeat_at = unixepoch('now') \
+         WHERE id = '{interrupted}'"
+    ))
+    .expect("job held by a stopped process");
+
+    droppedneedle_library::repairs::start(
+        crate::common::library::repair_worker(&library),
+        &platform.supervisor,
+    )
+    .expect("repairs loop starts");
+    settled(interrupted).await;
+
+    let woken_at = library.wakeups.revision(REPAIRS_WAKEUP);
+    let queued = check("repair-queued");
+    assert_ne!(
+        library.wakeups.revision(REPAIRS_WAKEUP),
+        woken_at,
+        "{case}: queueing the job woke the worker"
+    );
+    settled(queued).await;
+
+    assert_eq!(
+        platform.supervisor.running_names(),
+        vec![droppedneedle_library::repairs::JOB_NAME.to_owned()],
+        "{case}"
+    );
+    platform
+        .supervisor
+        .shutdown(std::time::Duration::from_secs(5))
+        .await;
+}
+
+/// Art a publish wrote shows once the publish asks for the sweep: the
+/// scan loop looks at the album again without a scan, so the cover's
+/// version moves before the folder watcher (off here) would notice. An
+/// import asks for the sweep too, so the album it adds gets the art in
+/// its files, here an embedded picture, without a scan.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scan_loop_sweeps_album_art_when_a_publish_asks() {
+    use droppedneedle_kernel::runtime_config::sections::FilesystemWatcher;
+
+    let scratch = Scratch {
+        dir: ScratchDir::new("lib-sweep-on-publish"),
+        identify: Arc::new(FakeProviders::default()),
+        enrichment: None,
+    };
+    crate::common::migrated_db(&scratch.join("app.db"));
+    let db = droppedneedle_kernel::db::Db::open_for_tests(&scratch.join("app.db"))
+        .expect("database opens");
+    let platform = crate::common::TestPlatform::on(&db, &scratch)
+        .settings(Arc::new(
+            ConfigStore::scratch(
+                &scratch,
+                Crypto::from_key_bytes(&[7u8; 32]).expect("test key"),
+            )
+            .expect("config opens"),
+        ))
+        .build()
+        .await;
+    let library = library_with(&platform, scratch.identify.clone(), None);
+    library
+        .settings
+        .store()
+        .save_blocking(FilesystemWatcher {
+            enabled: false,
+            ..FilesystemWatcher::default()
+        })
+        .expect("watcher off");
+    let music = scratch.join("music");
+    let track_path = plant(&music, "album/track.flac", "management_full.flac");
+    let cover = track_path.with_file_name("cover.png");
+    let png = |rgb: [u8; 3]| {
+        let mut bytes = Vec::new();
+        image::RgbImage::from_pixel(8, 8, image::Rgb(rgb))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("png");
+        bytes
+    };
+    std::fs::write(&cover, png([30, 30, 200])).unwrap();
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "album/track.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    let art = |album: String| {
+        let path = scratch.join("app.db");
+        async move {
+            tokio::task::spawn_blocking(move || {
+                droppedneedle_kernel::db::open_connection(&path)
+                    .expect("db")
+                    .query_row(
+                        "SELECT content_hash, version, source FROM local_album_artwork \
+                         WHERE local_album_id = ?1",
+                        [&album],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, i64>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
+                        },
+                    )
+                    .ok()
+            })
+            .await
+            .expect("read joins")
+        }
+    };
+    // Waits on the recorded version, woken by each commit; the bound only
+    // stops a hang.
+    let until_version = |version: i64| {
+        let album = album.clone();
+        let art = &art;
+        let mut commits = db.commits();
+        async move {
+            let wait = async {
+                loop {
+                    if let Some(found) =
+                        art(album.clone()).await.filter(|(_, at, _)| *at == version)
+                    {
+                        return found.0;
+                    }
+                    commits.changed().await.expect("database open");
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(20), wait).await
+        }
+    };
+
+    crate::common::library::services(&library)
+        .start_loops(&platform.supervisor)
+        .expect("library loops start");
+    let first = until_version(1)
+        .await
+        .expect("the boot sweep records the cover");
+
+    // A publish replaced the cover; no scan runs and the watcher is off.
+    std::fs::write(&cover, png([200, 30, 30])).unwrap();
+    library.core.sweep_soon();
+    let second = until_version(2)
+        .await
+        .expect("the sweep the publish asked for records the new cover");
+    assert_ne!(first, second, "the new cover is recorded");
+
+    // An import asks for the same sweep, so the album it adds has its
+    // embedded picture recorded without a scan.
+    let imported = {
+        use droppedneedle_library::import::{DownloadImport, ImportOrigin, ImportSource};
+
+        let release = Release {
+            id: "30000000-0000-4000-8000-000000000001".to_owned(),
+            release_group_id: "30000000-0000-4000-8000-000000000002".to_owned(),
+            title: "Picture Album".to_owned(),
+            artists: vec![CreditedArtist {
+                id: "30000000-0000-4000-8000-000000000003".to_owned(),
+                name: "Picture Band".to_owned(),
+                sort_name: None,
+                join: String::new(),
+                disambiguation: None,
+            }],
+            tracks: vec![ReleaseTrack {
+                id: "30000000-0000-4000-8000-000000000004".to_owned(),
+                recording_id: "30000000-0000-4000-8000-000000000005".to_owned(),
+                title: "Picture Song".to_owned(),
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                ..ReleaseTrack::default()
+            }],
+            ..Release::default()
+        };
+        let source = scratch
+            .to_path_buf()
+            .join("incoming/picture-album/management_full.flac");
+        std::fs::create_dir_all(source.parent().expect("parent")).expect("mkdir");
+        std::fs::copy(fixtures_dir().join("management_full.flac"), &source)
+            .expect("download planted");
+        library
+            .imports
+            .import_download(&DownloadImport {
+                task_id: "task-picture".to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                release,
+                files: vec![ImportSource {
+                    path: source,
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+            })
+            .expect("imported")
+            .album_id
+    };
+    let mut commits = db.commits();
+    let wait = async {
+        loop {
+            if let Some((_, _, source)) = art(imported.clone()).await {
+                return source;
+            }
+            commits.changed().await.expect("database open");
+        }
+    };
+    let recorded = tokio::time::timeout(std::time::Duration::from_secs(20), wait)
+        .await
+        .expect("the sweep the import asked for records the album's art");
+    assert_eq!(
+        recorded, "embedded",
+        "the album's art is its embedded picture"
+    );
+
+    platform
+        .supervisor
+        .shutdown(std::time::Duration::from_secs(5))
+        .await;
+}
+
+/// A Library Management job end to end:
+/// - an album whose edition is a best guess is left alone with its reason;
+/// - once confirmed, picking one file still plans (and moves) the whole
+///   album, and a rename that only changes letter case goes through;
+/// - the Picard-style profile then retags and moves the album, its cover
+///   and rip log travel with it, a wrong token is refused, and results
+///   and history read back;
+/// - an undo preview, applied, puts files and sidecars back with their
+///   tags, and a second undo is refused.
+#[tokio::test]
+async fn library_management_preview_apply_undo() {
+    use droppedneedle_kernel::runtime_config::sections::NamingScript;
+    use droppedneedle_library::management::models::{ItemFilter, Selection, SelectionKind};
+    use droppedneedle_library::management::service::{ApplyRequest, Management, PreviewRequest};
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::{TagField, read_fields};
+
+    let (scratch, library, music) = bare_library("lib-management-jobs").await;
+    let first = plant(
+        &music,
+        "incoming/management track.flac",
+        "management_full.flac",
+    );
+    let second = plant(&music, "incoming/second.flac", "management_full.flac");
+    save_tags(
+        &second,
+        &[
+            TagEdit::verbatim(TagField::Title, vec!["Second Song".to_owned()]),
+            TagEdit::verbatim(TagField::TrackNumber, vec!["3".to_owned()]),
+            TagEdit::verbatim(TagField::MusicBrainzRecordingId, Vec::new()),
+            TagEdit::verbatim(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+        ],
+    )
+    .expect("second file retagged");
+    std::fs::write(music.join("incoming/cover.jpg"), b"cover bytes").expect("cover");
+    std::fs::write(music.join("incoming/rip.log"), b"rip log").expect("log");
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "incoming/management track.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    scratch
+        .identify
+        .set_recall(ambiguous_recall(&library.identify_store, &album));
+    assert_eq!(library.identification.identify_tick().await, 1);
+    library
+        .scan_store
+        .db()
+        .run_sql(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('admin', 'Admin', 'admin', 0)",
+        )
+        .expect("admin row");
+    // A second profile names files after their title in place, so the
+    // first file's rename only changes letter case.
+    let mut settings = lm::initial_settings();
+    settings.naming_scripts.push(NamingScript {
+        id: "in-place".to_owned(),
+        name: "In place".to_owned(),
+        source: "incoming/{title}.{ext}".to_owned(),
+        ..NamingScript::default()
+    });
+    let mut in_place = settings
+        .profiles
+        .iter()
+        .find(|profile| profile.id == lm::PICARD_ORGANIZER_PROFILE_ID)
+        .expect("picard preset")
+        .clone();
+    in_place.id = "in-place".to_owned();
+    in_place.name = "In place".to_owned();
+    in_place.organization.naming_script_id = "in-place".to_owned();
+    in_place.organization.multi_disc_naming_script_id = None;
+    settings.profiles.push(in_place);
+    let settings = library
+        .settings
+        .store()
+        .save_blocking(settings)
+        .expect("settings saved");
+
+    let management = Management::new(&library);
+    let request =
+        |profile: &str, kind: SelectionKind, ids: Vec<String>, key: &str| PreviewRequest {
+            selection: Selection {
+                kind,
+                ids,
+                catalog_filter: None,
+            },
+            profile_id: profile.to_owned(),
+            expected_settings_revision: lm::settings_revision(&settings),
+            expected_policy_revision: library.core.policy_revision().expect("policy revision"),
+            idempotency_key: Some(key.to_owned()),
+            target_root_id: None,
+            overrides: None,
+            include_organized: false,
+        };
+
+    // The tie was decided as a best guess: its files wait, and say why.
+    let guessed = management
+        .create_preview(
+            request(
+                lm::PICARD_ORGANIZER_PROFILE_ID,
+                SelectionKind::Albums,
+                vec![album.clone()],
+                "preview-guess",
+            ),
+            "admin",
+        )
+        .expect("preview queued");
+    assert!(management_step(&library).await, "planning runs");
+    let page = management
+        .items(&guessed.job_id, -1, 100, &ItemFilter::default())
+        .expect("items page");
+    let reason = page.items[0].facts.reason.clone().expect("a reason");
+    assert_eq!(reason.code, "UNCONFIRMED_MATCH");
+    assert!(!reason.action.is_empty());
+    crate::common::library::operations(&library)
+        .confirm_match(&album, shown_revision(&library, &album), "admin")
+        .expect("match confirmed");
+
+    // One picked file moves its whole album; the case-only rename is the
+    // file itself, not a collision.
+    let in_place_job = management_run(
+        &library,
+        request(
+            "in-place",
+            SelectionKind::Tracks,
+            vec![track.clone()],
+            "preview-in-place",
+        ),
+    )
+    .await;
+    let detail = management.detail(&in_place_job).expect("detail");
+    assert_eq!(detail.summary.selected_item_count, Some(1));
+    assert_eq!(detail.summary.item_count, 2, "the whole album is planned");
+    assert!(music.join("incoming/Management Track.flac").exists());
+    assert!(music.join("incoming/Second Song.flac").exists());
+    assert!(!first.exists() && !second.exists());
+    let renamed = music.join("incoming/Management Track.flac");
+    let tagged = read_fields(track_file(&renamed)).expect("fields read");
+
+    // The Picard-style profile moves the album; its sidecars come along.
+    let handle = management
+        .create_preview(
+            request(
+                lm::PICARD_ORGANIZER_PROFILE_ID,
+                SelectionKind::Albums,
+                vec![album.clone()],
+                "preview-picard",
+            ),
+            "admin",
+        )
+        .expect("preview queued");
+    assert!(management_step(&library).await, "planning runs");
+    let detail = management.detail(&handle.job_id).expect("detail");
+    assert!(detail.ready_for_confirmation, "{:?}", detail.stale_reasons);
+    let page = management
+        .items(&handle.job_id, -1, 100, &ItemFilter::default())
+        .expect("items page");
+    let item = page
+        .items
+        .iter()
+        .find(|item| item.source_rel == "incoming/Management Track.flac")
+        .expect("planned file");
+    assert!(item.eligibility.writes(), "{:?}", item.facts.reason);
+    let dest = item.dest_rel.clone().expect("destination planned");
+    let dest_dir = std::path::Path::new(&dest)
+        .parent()
+        .expect("destination folder")
+        .to_path_buf();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| item.diff.sidecars.len())
+            .sum::<usize>(),
+        2,
+        "cover and log are planned"
+    );
+    let wrong = management.apply(
+        &handle.job_id,
+        ApplyRequest {
+            preview_token: "not-the-token".to_owned(),
+            expected_row_revision: detail.job.row_revision,
+            idempotency_key: "apply-1".to_owned(),
+            confirmation: true,
+        },
+        "admin",
+    );
+    assert!(wrong.is_err());
+    management
+        .apply(
+            &handle.job_id,
+            ApplyRequest {
+                preview_token: handle.preview_token.clone(),
+                expected_row_revision: detail.job.row_revision,
+                idempotency_key: "apply-1".to_owned(),
+                confirmation: true,
+            },
+            "admin",
+        )
+        .expect("apply queued");
+    assert!(management_step(&library).await, "apply runs");
+    let applied = management.detail(&handle.job_id).expect("detail");
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    assert!(!renamed.exists(), "the source moved");
+    assert!(music.join(&dest).exists(), "the file sits at its new path");
+    assert!(music.join(&dest_dir).join("cover.jpg").exists());
+    assert!(music.join(&dest_dir).join("rip.log").exists());
+    assert!(!music.join("incoming/cover.jpg").exists());
+    let results = management
+        .results(&handle.job_id, -1, 100, None)
+        .expect("results");
+    assert!(
+        results
+            .items
+            .iter()
+            .all(|item| item.work_state == ResultState::Succeeded)
+    );
+    assert!(applied.undo_available_count >= 1);
+
+    // Undo puts files, tags and sidecars back; a second undo is refused.
+    let undo = management
+        .undo_preview(&handle.job_id, applied.job.row_revision, "undo-1", "admin")
+        .expect("undo preview queued");
+    assert!(management_step(&library).await, "undo planning runs");
+    let undo_detail = management.detail(&undo.job_id).expect("undo detail");
+    assert!(undo_detail.ready_for_confirmation);
+    management
+        .apply(
+            &undo.job_id,
+            ApplyRequest {
+                preview_token: undo.preview_token.clone(),
+                expected_row_revision: undo_detail.job.row_revision,
+                idempotency_key: "undo-apply-1".to_owned(),
+                confirmation: true,
+            },
+            "admin",
+        )
+        .expect("undo queued");
+    assert!(management_step(&library).await, "undo runs");
+    let undone = management.detail(&undo.job_id).expect("detail");
+    assert_eq!(undone.job.state.as_str(), "succeeded");
+    assert_eq!(
+        read_fields(track_file(&renamed)).expect("restored file reads"),
+        tagged,
+        "undo puts every tag back"
+    );
+    assert_eq!(
+        std::fs::read(music.join("incoming/cover.jpg")).expect("cover back"),
+        b"cover bytes"
+    );
+    assert!(music.join("incoming/rip.log").exists());
+    let source = management.detail(&handle.job_id).expect("detail");
+    assert!(
+        management
+            .undo_preview(&handle.job_id, source.job.row_revision, "undo-2", "admin")
+            .is_err(),
+        "an undone run cannot be undone twice"
+    );
+    let (history, _) = management
+        .history(Default::default())
+        .expect("history reads");
+    assert_eq!(history.len(), 4);
+}
+
+/// Run repair turns until the job leaves `queued` and `running`.
+/// `path` is the job's own address; the job is read from its list.
+async fn settle_repair(app: &TestApp, headers: &[(&str, &str)], path: &str) -> Value {
+    let (list, id) = path.rsplit_once('/').expect("job path");
+    app.until("the repair job settles", || async {
+        let (status, body) = app.call_through_busy("GET", list, headers, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let job = body["items"]
+            .as_array()?
+            .iter()
+            .find(|job| job["id"] == json!(id))?
+            .clone();
+        (!matches!(job["state"].as_str(), Some("queued" | "running"))).then_some(job)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn library_journey_identity_repair_and_preparation() {
+    let rig = Rig::start("lib-repairs").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-r/01.flac", "flac_full_01.flac");
+    plant(&music, "album-r/02.flac", "flac_full_02.flac");
+    // Identification waits until the journey has scripted MusicBrainz for
+    // the album the scan finds.
+    let paused_at = rig.pause_identification().await;
+    let run_id = app.add_library_folder("music", &music).await;
+    let run_path = format!("/api/v3/library/scan/runs/{run_id}");
+    let track_id = {
+        rig.scan_store
+            .track_at("music", "album-r/01.flac")
+            .unwrap()
+            .expect("track indexed")
+    };
+    let album = track_album(app, &headers, &track_id).await;
+    let release = tagged_release(&rig.identify_store, &album);
+    let scripted = &rig.identify;
+    scripted.set_recall(RecallResult {
+        releases: vec![release.clone()],
+        ..RecallResult::default()
+    });
+    rig.resume_identification(paused_at).await;
+    rig.identified(&album, 1).await;
+
+    // Scan diagnostics: a redacted download, never a full path.
+    let (status, body) = app
+        .call("GET", &format!("{run_path}/diagnostics"), &headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["format"], json!("droppedneedle-library-diagnostic-v2"));
+    assert!(!body.to_string().contains(&*music.to_string_lossy()));
+    let (status, _) = app
+        .call(
+            "GET",
+            "/api/v3/library/scan/runs/nope/diagnostics",
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A recheck while the match holds: one album, valid, nothing to apply.
+    let (_, body) = app
+        .call(
+            "GET",
+            "/api/v3/library/identity-repairs/estimate",
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(body["identity_count"], json!(1), "{body}");
+    let create = json!({"idempotency_key": "repair-1"});
+    let (status, job) = app
+        .call(
+            "POST",
+            "/api/v3/library/identity-repairs",
+            &headers,
+            Some(create.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let (_, again) = app
+        .call(
+            "POST",
+            "/api/v3/library/identity-repairs",
+            &headers,
+            Some(create),
+        )
+        .await;
+    assert_eq!(again["id"], job["id"], "same key, same job");
+    let job_path = format!(
+        "/api/v3/library/identity-repairs/{}",
+        job["id"].as_str().expect("id")
+    );
+    let ready = settle_repair(app, &headers, &job_path).await;
+    assert_eq!(ready["state"], json!("ready"), "{ready}");
+    assert_eq!(
+        ready["repair_summary"]["counts_by_finding"]["valid"],
+        json!(1)
+    );
+    let findings_path = format!("{job_path}/findings");
+    let (_, findings) = app.call("GET", &findings_path, &headers, None).await;
+    let item = &findings["items"][0];
+    assert_eq!(item["reason_code"], json!("CURRENT_IDENTITY_PASSES"));
+    assert!(item["reason"]["action"].is_string(), "{findings}");
+
+    // MusicBrainz now lists other recordings on the release: no file fits
+    // it any more, so the recheck offers to detach the match.
+    let mut moved = release.clone();
+    for (index, track) in moved.tracks.iter_mut().enumerate() {
+        track.recording_id = format!("00000000-0000-4000-8000-00000000000{index}");
+        track.title = format!("Something else {index}");
+        track.length_ms = Some(999_000);
+    }
+    scripted.set_recall(RecallResult {
+        releases: vec![moved],
+        ..RecallResult::default()
+    });
+    let (_, job) = app
+        .call(
+            "POST",
+            "/api/v3/library/identity-repairs",
+            &headers,
+            Some(json!({"idempotency_key": "repair-2"})),
+        )
+        .await;
+    let job_path = format!(
+        "/api/v3/library/identity-repairs/{}",
+        job["id"].as_str().expect("id")
+    );
+    let ready = settle_repair(app, &headers, &job_path).await;
+    assert_eq!(
+        ready["repair_summary"]["estimated_apply_changes"],
+        json!(1),
+        "{ready}"
+    );
+    let apply = format!("{job_path}/apply");
+    let revision = ready["row_revision"].clone();
+    let unconfirmed = json!({"expected_row_revision": revision, "confirmation": false});
+    let (status, _) = app.call("POST", &apply, &headers, Some(unconfirmed)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let stale = json!({"expected_row_revision": 0, "confirmation": true});
+    let (status, _) = app.call("POST", &apply, &headers, Some(stale)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let confirmed = json!({"expected_row_revision": revision, "confirmation": true});
+    let (status, body) = app.call("POST", &apply, &headers, Some(confirmed)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let done = settle_repair(app, &headers, &job_path).await;
+    assert_eq!(done["state"], json!("succeeded"), "{done}");
+    assert_eq!(done["succeeded_count"], json!(1));
+    assert!(rig.identify_store.album_identity(&album).unwrap().is_none());
+    let (_, findings) = app
+        .call("GET", &format!("{job_path}/findings"), &headers, None)
+        .await;
+    assert_eq!(findings["items"][0]["apply_result"], json!("DETACHED"));
+
+    // The detach is undone from the album, like an edition change.
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{album}/edition/undo"),
+            &headers,
+            Some(json!({
+                "expected_identity_revision": edition_revision(app, &headers, &album).await,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let restored = rig
+        .identify_store
+        .album_identity(&album)
+        .unwrap()
+        .expect("restored");
+    assert_eq!(restored.release_mbid.as_deref(), Some(release.id.as_str()));
+
+    // Preparation: the album has its exact release, so the report is
+    // ready or offers to place the files. Dismissing it changes nothing.
+    scripted.set_recall(RecallResult {
+        releases: vec![release.clone()],
+        ..RecallResult::default()
+    });
+    let (_, estimate) = app
+        .call(
+            "GET",
+            "/api/v3/library/management/identity-preparations/estimate?root_id=music",
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(estimate["album_count"], json!(1), "{estimate}");
+    assert_eq!(estimate["selected_root_count"], json!(1));
+    let (_, job) = app
+        .call(
+            "POST",
+            "/api/v3/library/management/identity-preparations",
+            &headers,
+            Some(json!({"idempotency_key": "prep-1"})),
+        )
+        .await;
+    let prep_path = format!(
+        "/api/v3/library/management/identity-preparations/{}",
+        job["id"].as_str().expect("id")
+    );
+    let as_preparation = job_path.replace("identity-repairs", "management/identity-preparations");
+    let (status, _) = app
+        .call("GET", &format!("{as_preparation}/findings"), &headers, None)
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a repair is not a preparation"
+    );
+    let ready = settle_repair(app, &headers, &prep_path).await;
+    assert_eq!(ready["state"], json!("ready"), "{ready}");
+    let (_, findings) = app
+        .call("GET", &format!("{prep_path}/findings"), &headers, None)
+        .await;
+    let code = findings["items"][0]["finding_code"]
+        .as_str()
+        .expect("finding");
+    assert!(matches!(code, "ready" | "mapping_ready"), "{findings}");
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("{prep_path}/discard"),
+            &headers,
+            Some(json!({"expected_row_revision": ready["row_revision"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["terminal_code"],
+        json!("IDENTITY_PREPARATION_DISCARDED")
+    );
+    let (_, list) = app
+        .call(
+            "GET",
+            "/api/v3/library/management/identity-preparations?limit=5",
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(list["items"].as_array().map(Vec::len), Some(1), "{list}");
+
+    // Automatic edition acceptance: with the profile switch on, an album
+    // without an exact edition gets the one edition that clearly fits,
+    // as an unconfirmed automatic match with its undo.
+    {
+        use droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile;
+        let page = "/api/v3/settings/library-management";
+        let (status, saved) = app.call("GET", page, &headers, None).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let mut settings = saved.clone();
+        settings
+            .as_object_mut()
+            .expect("settings")
+            .remove("settings_revision");
+        let mut profile = LibraryManagementProfile {
+            id: "7c0f2f52-3a41-4d0e-9c57-2b1f4c6a8e10".to_owned(),
+            name: "Auto".to_owned(),
+            ..LibraryManagementProfile::default()
+        };
+        profile.identity.automatic_edition_acceptance_enabled = true;
+        settings["profiles"]
+            .as_array_mut()
+            .expect("profiles")
+            .push(serde_json::to_value(profile).expect("profile serializes"));
+        settings["default_profile_id"] = json!("7c0f2f52-3a41-4d0e-9c57-2b1f4c6a8e10");
+        let (status, body) = app
+            .call(
+                "PUT",
+                page,
+                &headers,
+                Some(json!({
+                    "settings": settings,
+                    "expected_settings_revision": saved["settings_revision"],
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        app.seed_with(
+            "DELETE FROM local_track_external_identities WHERE local_track_id IN \
+             (SELECT id FROM local_tracks WHERE local_album_id = ?1)",
+            [&album],
+        )
+        .await;
+        app.seed_with(
+            "DELETE FROM local_album_external_identities WHERE local_album_id = ?1",
+            [&album],
+        )
+        .await;
+        app.seed_with(
+            "INSERT OR REPLACE INTO library_album_match_state (local_album_id, state, \
+             reason_code, candidates_json, updated_at) \
+             VALUES (?1, 'unmatched', 'NO_CANDIDATE', '[]', 1.0)",
+            [&album],
+        )
+        .await;
+    }
+    let match_state = || -> Option<String> {
+        use rusqlite::OptionalExtension as _;
+        droppedneedle_kernel::db::open_connection(&app.config.library_db_path)
+            .expect("db opens")
+            .query_row(
+                "SELECT state || ':' || reason_code FROM library_album_match_state \
+                 WHERE local_album_id = ?1",
+                [&album],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("match state")
+    };
+    // An album a person took the match off is left alone: the report
+    // still suggests the edition, held by the gate.
+    let held_by_person = |item: &Value, why: &str| {
+        assert_eq!(
+            item["finding_code"],
+            json!("exact_release_suggested"),
+            "{why}: {item}"
+        );
+        assert_eq!(
+            item["suggested_edition"]["auto_gate"],
+            json!("PERSON_DECLINED"),
+            "{why}"
+        );
+        assert!(
+            rig.identify_store.album_identity(&album).unwrap().is_none(),
+            "{why}: no edition is given"
+        );
+    };
+    app.seed_with(
+        "UPDATE library_album_match_state SET reason_code = 'DETACHED_BY_PERSON' \
+         WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+    let (detached_path, item) = prepare_identities(app, &headers, "prep-detached").await;
+    held_by_person(&item, "detached");
+    assert_eq!(
+        match_state().as_deref(),
+        Some("unmatched:DETACHED_BY_PERSON")
+    );
+    discard_preparation(app, &headers, &detached_path).await;
+    app.seed_with(
+        "UPDATE library_album_match_state SET reason_code = 'NO_CANDIDATE' \
+         WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+
+    let (auto_path, item) = prepare_identities(app, &headers, "prep-auto").await;
+    assert_eq!(
+        item["apply_result"],
+        json!("EDITION_AUTO_ACCEPTED"),
+        "{item}"
+    );
+    assert_eq!(item["suggested_edition"]["auto_gate"], json!("AUTO_ACCEPT"));
+    let accepted = rig
+        .identify_store
+        .album_identity(&album)
+        .unwrap()
+        .expect("accepted");
+    assert_eq!(accepted.release_mbid.as_deref(), Some(release.id.as_str()));
+    // A confident acceptance is applied as confirmed: no flag remains.
+    assert_eq!(match_state(), None);
+    let undo = &item["automatic_undo"];
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{album}/undo-automatic-edition"),
+            &headers,
+            Some(json!({
+                "expected_album_revision": undo["expected_album_revision"],
+                "expected_identity_revision": undo["expected_identity_revision"],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(rig.identify_store.album_identity(&album).unwrap().is_none());
+    // The undo leaves no match, so the album is marked undone.
+    assert_eq!(
+        match_state().as_deref(),
+        Some("unmatched:AUTOMATIC_EDITION_UNDONE")
+    );
+
+    // The undo stays undone: the next preparation does not accept again.
+    discard_preparation(app, &headers, &auto_path).await;
+    let (_, item) = prepare_identities(app, &headers, "prep-after-undo").await;
+    held_by_person(&item, "undone");
+    assert_eq!(
+        match_state().as_deref(),
+        Some("unmatched:AUTOMATIC_EDITION_UNDONE")
+    );
+    rig.stop().await;
+}
+
+/// Run a Prepare identities report to ready; its path and first finding.
+async fn prepare_identities(app: &TestApp, headers: &[(&str, &str)], key: &str) -> (String, Value) {
+    let (_, job) = app
+        .call(
+            "POST",
+            "/api/v3/library/management/identity-preparations",
+            headers,
+            Some(json!({"idempotency_key": key})),
+        )
+        .await;
+    let path = format!(
+        "/api/v3/library/management/identity-preparations/{}",
+        job["id"].as_str().expect("id")
+    );
+    let ready = settle_repair(app, headers, &path).await;
+    assert_eq!(ready["state"], json!("ready"), "{ready}");
+    let (_, findings) = app
+        .call("GET", &format!("{path}/findings"), headers, None)
+        .await;
+    (path, findings["items"][0].clone())
+}
+
+/// Dismiss a Prepare identities report, so another can start.
+async fn discard_preparation(app: &TestApp, headers: &[(&str, &str)], path: &str) {
+    let job = settle_repair(app, headers, path).await;
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("{path}/discard"),
+            headers,
+            Some(json!({"expected_row_revision": job["row_revision"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Library Management tools end to end, every write through the
+/// publisher:
+/// - the tag editor shows a file's tags; a saved edit writes the file and
+///   keeps the value, and its undo puts the tag back despite the kept
+///   value it saved;
+/// - a reset that changes no tag only drops the kept value;
+/// - a baseline restore puts the file back to its original, and the
+///   purge then drops the originals after a typed confirmation;
+/// - the journal reports nothing needing attention;
+/// - a dry run, confirmed, turns automatic management on: a queued album
+///   is then managed without asking, and looked at again it is left
+///   alone because it is already managed.
+#[tokio::test]
+async fn library_management_tools_journey() {
+    use droppedneedle_library::management::activation::{
+        ActivationConfirm, ActivationProof, ActivationRequest,
+    };
+    use droppedneedle_library::management::models::{Selection, SelectionKind, TagEditMode};
+    use droppedneedle_library::management::restore::{PurgeRequest, RestoreRequest};
+    use droppedneedle_library::management::service::Management;
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::management::tag_edit::TagEditRequest;
+    use droppedneedle_library::tags::{TagField, read_fields};
+
+    use droppedneedle_library::management::enrich::{Cover, LyricsFound};
+    use droppedneedle_library::test_support::ScriptedEnrichment;
+    let cover = {
+        let mut bytes = Vec::new();
+        image::RgbImage::from_pixel(8, 8, image::Rgb([200, 30, 30]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("png");
+        bytes
+    };
+    let synced = "[00:01.00]Plain words\n".to_owned();
+    let (scratch, library, music) = bare_library_with(
+        "lib-management-tools",
+        Some(Arc::new(ScriptedEnrichment {
+            listenbrainz: None,
+            lyrics: Some(LyricsFound {
+                plain: Some("Plain words".to_owned()),
+                synced: Some(synced.clone()),
+            }),
+            cover: Some(Cover {
+                bytes: cover.clone(),
+                mime: "image/png".to_owned(),
+            }),
+            ..Default::default()
+        })),
+    )
+    .await;
+    let file = plant(&music, "incoming/tool track.flac", "management_full.flac");
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "incoming/tool track.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    scratch
+        .identify
+        .set_recall(ambiguous_recall(&library.identify_store, &album));
+    assert_eq!(library.identification.identify_tick().await, 1);
+    library
+        .scan_store
+        .db()
+        .run_sql(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('admin', 'Admin', 'admin', 0)",
+        )
+        .expect("admin row");
+    crate::common::library::operations(&library)
+        .confirm_match(&album, shown_revision(&library, &album), "admin")
+        .expect("match confirmed");
+    // No MusicBrainz credits are scripted here, so the profile writes none.
+    let mut settings = lm::initial_settings();
+    for profile in &mut settings.profiles {
+        for field in &mut profile.metadata.fields {
+            if droppedneedle_library::management::enrich::CREDIT_FIELDS
+                .iter()
+                .any(|(name, _)| *name == field.field)
+            {
+                field.mode = droppedneedle_kernel::runtime_config::sections::FieldMode::Disabled;
+            }
+        }
+    }
+    library
+        .settings
+        .store()
+        .save_blocking(settings)
+        .expect("settings saved");
+    // The settings page reads them first, which stores them normalized.
+    lm::service::LibraryManagementService::new(Arc::new(library.settings.store().clone()))
+        .get_settings()
+        .expect("settings normalized");
+    let original = read_fields(track_file(&file)).expect("original tags");
+    let title = |path: &std::path::Path| {
+        read_fields(track_file(path)).expect("tags read")[&TagField::Title].clone()
+    };
+    let management = Management::new(&library);
+    let policy = library.core.policy_revision().expect("policy revision");
+    let revision = || {
+        lm::settings_revision(
+            &library
+                .settings
+                .store()
+                .get::<droppedneedle_kernel::runtime_config::sections::LibraryManagement>()
+                .expect("settings read"),
+        )
+    };
+    let overrides = |_: &LibrarySetup| -> i64 {
+        droppedneedle_kernel::db::open_connection(&scratch.to_path_buf().join("app.db"))
+            .expect("db opens")
+            .query_row(
+                "SELECT COUNT(*) FROM library_management_overrides",
+                [],
+                |row| row.get(0),
+            )
+            .expect("overrides counted")
+    };
+
+    // Art, lyrics, ReplayGain and a scrub land through the publisher and
+    // all come off again with the run's undo.
+    {
+        use droppedneedle_kernel::runtime_config::sections::{LibraryManagement, ReplayGainMode};
+        use droppedneedle_library::tags::save::read_document;
+        let db = || {
+            droppedneedle_kernel::db::open_connection(&scratch.to_path_buf().join("app.db"))
+                .expect("db")
+        };
+        droppedneedle_library::tags::save_tags(
+            &file,
+            &[droppedneedle_library::tags::TagEdit::native(
+                "vorbis:MOOD",
+                vec!["Calm".to_owned()],
+            )],
+        )
+        .expect("custom tag planted");
+        rescan(&library).await;
+        let before = read_document(track_file(&file)).expect("tags before");
+        let stored: LibraryManagement = library.settings.store().get().expect("settings");
+        let mut enriched = stored.clone();
+        for profile in enriched
+            .profiles
+            .iter_mut()
+            .filter(|profile| profile.id == lm::PICARD_ORGANIZER_PROFILE_ID)
+        {
+            profile.enrichment.lyrics.enabled = true;
+            profile.enrichment.lyrics.write_plain = true;
+            profile.enrichment.lyrics.write_synced = true;
+            profile.enrichment.replaygain.enabled = true;
+            profile.enrichment.replaygain.mode = ReplayGainMode::Replace;
+            profile.enrichment.replaygain.album_aware = true;
+            profile.artwork.embedded_enabled = true;
+            profile.artwork.external_enabled = true;
+            profile.metadata.scrub_unmanaged_tags = true;
+        }
+        library
+            .settings
+            .store()
+            .save_blocking(enriched)
+            .expect("profile saved");
+        let normalize = || {
+            lm::service::LibraryManagementService::new(Arc::new(library.settings.store().clone()))
+                .get_settings()
+                .expect("settings normalized");
+        };
+        normalize();
+        let run = management
+            .create_preview(
+                droppedneedle_library::management::service::PreviewRequest {
+                    selection: Selection {
+                        kind: SelectionKind::Albums,
+                        ids: vec![album.clone()],
+                        catalog_filter: None,
+                    },
+                    profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                    expected_settings_revision: revision(),
+                    expected_policy_revision: policy.clone(),
+                    idempotency_key: Some("parity".to_owned()),
+                    target_root_id: None,
+                    overrides: None,
+                    include_organized: false,
+                },
+                "admin",
+            )
+            .expect("parity preview");
+        assert!(management_step(&library).await, "parity planning runs");
+        let planned = management
+            .items(&run.job_id, -1, 10, &Default::default())
+            .expect("parity items")
+            .items;
+        let item = planned.first().expect("one file");
+        assert!(item.eligibility.writes(), "{:?}", item.facts);
+        assert!(
+            item.diff
+                .scrubbed_raw_tags
+                .iter()
+                .any(|tag| tag.key == "vorbis:MOOD"),
+            "the preview lists the scrub"
+        );
+        let art = item
+            .desired
+            .artwork
+            .iter()
+            .find(|choice| choice.output_kind == "external_art")
+            .expect("a cover file is planned");
+        let (shown, mime) = management
+            .preview_artwork(&run.job_id, item.ordinal, &art.blob_sha256)
+            .expect("the preview serves its artwork");
+        assert_eq!((shown, mime.as_str()), (cover.clone(), "image/png"));
+        let applied = management_apply(&library, &run).await;
+        assert_eq!(applied.job.state.as_str(), "succeeded");
+        let rel: String = db()
+            .query_row(
+                "SELECT relative_path FROM local_tracks WHERE id = ?1",
+                [&track],
+                |row| row.get(0),
+            )
+            .expect("managed path");
+        let managed = music.join(&rel);
+        let after = read_document(track_file(&managed)).expect("tags after");
+        assert!(!after.native.contains_key("vorbis:MOOD"), "scrubbed");
+        assert_eq!(
+            after.values.get(&TagField::Lyrics),
+            Some(&vec!["Plain words".to_owned()])
+        );
+        // The fixtures are digital silence: ReplayGain says so rather than
+        // writing a made-up gain.
+        assert!(
+            item.facts
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("silent")),
+            "{:?}",
+            item.facts.warnings
+        );
+        assert!(!after.values.contains_key(&TagField::ReplayGainTrackGain));
+        let front = after
+            .pictures
+            .iter()
+            .find(|picture| picture.kind == 3)
+            .expect("front cover embedded");
+        assert!(image::load_from_memory(&front.data).is_ok());
+        let lrc = managed.with_extension("lrc");
+        assert_eq!(std::fs::read_to_string(&lrc).expect("lrc written"), synced);
+        let cover_file = managed.parent().expect("album folder").join("cover.png");
+        assert_eq!(std::fs::read(&cover_file).expect("cover written"), cover);
+
+        let undo = management
+            .undo_preview(
+                &run.job_id,
+                applied.job.row_revision,
+                "undo-parity",
+                "admin",
+            )
+            .expect("undo preview");
+        assert!(management_step(&library).await, "undo planning runs");
+        let undone = management_apply(&library, &undo).await;
+        assert_eq!(undone.job.state.as_str(), "succeeded");
+        let restored = read_document(track_file(&file)).expect("tags restored");
+        assert_eq!(
+            restored.native.get("vorbis:MOOD"),
+            Some(&vec!["Calm".to_owned()]),
+            "the scrubbed tag is back"
+        );
+        assert_eq!(restored.values, before.values, "every field as it was");
+        assert_eq!(
+            restored
+                .pictures
+                .iter()
+                .map(|picture| &picture.data)
+                .collect::<Vec<_>>(),
+            before
+                .pictures
+                .iter()
+                .map(|picture| &picture.data)
+                .collect::<Vec<_>>(),
+            "the pictures as they were"
+        );
+        assert!(!lrc.exists(), "the lyrics file is gone");
+        assert!(!cover_file.exists(), "the cover file is gone");
+        library
+            .settings
+            .store()
+            .save_blocking(stored)
+            .expect("profile back");
+        normalize();
+    }
+
+    // The editor shows the file; a saved edit writes it and keeps it.
+    let editor = management.tag_editor(&track).expect("tag editor");
+    assert!(editor.accepted_identity, "{:?}", editor.identity_reason);
+    assert!(
+        editor
+            .fields
+            .iter()
+            .any(|field| field.field_name == "title")
+    );
+    let edit = |mode: TagEditMode, value: &str, key: &str| TagEditRequest {
+        local_track_id: track.clone(),
+        mode,
+        expected_settings_revision: revision(),
+        expected_policy_revision: policy.clone(),
+        fields: vec![("title".to_owned(), serde_json::json!(value))],
+        idempotency_key: Some(key.to_owned()),
+    };
+    let saved = management
+        .create_tag_edit(
+            edit(TagEditMode::SaveOverride, "Edited Title", "edit-1"),
+            "admin",
+        )
+        .expect("edit preview");
+    assert!(management_step(&library).await, "edit planning runs");
+    let applied = management_apply(&library, &saved).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    assert_eq!(title(&file), vec!["Edited Title".to_owned()]);
+    assert_eq!(overrides(&library), 1, "the edit is kept");
+
+    // Its undo is not blocked by the value the edit itself kept.
+    let undo = management
+        .undo_preview(
+            &saved.job_id,
+            applied.job.row_revision,
+            "undo-edit",
+            "admin",
+        )
+        .expect("undo preview");
+    assert!(management_step(&library).await, "undo planning runs");
+    let undone = management_apply(&library, &undo).await;
+    assert_eq!(undone.job.state.as_str(), "succeeded");
+    assert_eq!(title(&file), original[&TagField::Title]);
+    assert_eq!(overrides(&library), 0, "the undo drops the kept value too");
+
+    // Keeping the value the file already has writes nothing but keeps it;
+    // a reset that changes no tag only drops it again.
+    let current = original[&TagField::Title].join("; ");
+    let keep = management
+        .create_tag_edit(
+            edit(TagEditMode::SaveOverride, &current, "edit-keep"),
+            "admin",
+        )
+        .expect("keep preview");
+    assert!(management_step(&library).await, "keep planning runs");
+    let kept = management_apply(&library, &keep).await;
+    assert_eq!(kept.job.terminal_code.as_deref(), Some("TAG_EDIT_SAVED"));
+    assert_eq!(overrides(&library), 1, "the value is kept");
+    let reset = management
+        .create_tag_edit(edit(TagEditMode::ResetCanonical, "", "edit-reset"), "admin")
+        .expect("reset preview");
+    assert!(management_step(&library).await, "reset planning runs");
+    let reset = management_apply(&library, &reset).await;
+    assert_eq!(reset.job.state.as_str(), "succeeded");
+    assert_eq!(overrides(&library), 0, "the kept value is gone");
+
+    use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
+    let switch = |on: bool| {
+        library
+            .settings
+            .store()
+            .update_secret_blocking::<TypedLibrary, String, _>(move |stored| {
+                let mut settings = stored.into_inner();
+                settings.enabled = on;
+                Ok(settings)
+            })
+            .expect("library switch saved");
+        library.core.refresh_registry();
+    };
+    fn refused_while_off<T: std::fmt::Debug>(
+        result: Result<T, droppedneedle_library::management::models::ManagementError>,
+    ) {
+        match result {
+            Err(droppedneedle_library::management::models::ManagementError::Conflict(message)) => {
+                assert!(message.contains("switched off"), "{message}");
+            }
+            other => panic!("expected the library-off refusal, got {other:?}"),
+        }
+    }
+
+    // Write once, then back to the original. The apply, queued before the
+    // library is switched off, writes nothing while it is off and
+    // finishes once it is back on.
+    let once = management
+        .create_tag_edit(edit(TagEditMode::WriteOnce, "Once", "edit-once"), "admin")
+        .expect("write-once preview");
+    assert!(management_step(&library).await, "write-once planning runs");
+    let queued = management
+        .apply(
+            &once.job_id,
+            droppedneedle_library::management::service::ApplyRequest {
+                preview_token: once.preview_token.clone(),
+                expected_row_revision: management
+                    .detail(&once.job_id)
+                    .expect("detail")
+                    .job
+                    .row_revision,
+                idempotency_key: "apply-once".to_owned(),
+                confirmation: true,
+            },
+            "admin",
+        )
+        .expect("apply queued");
+    assert_eq!(queued.state.as_str(), "queued");
+    switch(false);
+    assert!(
+        !management_step(&library).await,
+        "a queued apply waits while the library is off"
+    );
+    assert_eq!(title(&file), original[&TagField::Title]);
+    switch(true);
+    while management_step(&library).await {}
+    assert_eq!(
+        management
+            .detail(&once.job_id)
+            .expect("detail")
+            .job
+            .state
+            .as_str(),
+        "succeeded"
+    );
+    assert_eq!(title(&file), vec!["Once".to_owned()]);
+    let restore = management
+        .create_restore_preview(
+            RestoreRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![album.clone()],
+                    catalog_filter: None,
+                },
+                expected_settings_revision: revision(),
+                expected_policy_revision: policy.clone(),
+                idempotency_key: "restore-1".to_owned(),
+            },
+            "admin",
+        )
+        .expect("restore preview");
+    assert!(management_step(&library).await, "restore planning runs");
+    let restored = management_apply(&library, &restore).await;
+    assert_eq!(restored.job.state.as_str(), "succeeded");
+    assert_eq!(read_fields(track_file(&file)).expect("restored"), original);
+
+    // The purge drops the originals only with the typed confirmation.
+    let impact = management.purge_impact().expect("purge impact");
+    assert_eq!(impact.baseline_count, 1);
+    let purge = |phrase: &str, key: &str| PurgeRequest {
+        impact_token: impact.impact_token.clone(),
+        typed_confirmation: phrase.to_owned(),
+        idempotency_key: key.to_owned(),
+    };
+    assert!(management.purge(purge("yes", "purge-0"), "admin").is_err());
+    let purged = management
+        .purge(purge("CONFIRM", "purge-1"), "admin")
+        .expect("purged");
+    assert_eq!(purged.purged_baseline_count, 1);
+    assert_eq!(management.purge_impact().expect("impact").baseline_count, 0);
+    assert_eq!(
+        management
+            .recovery_diagnostics()
+            .expect("diagnostics")
+            .needs_attention_count,
+        0
+    );
+
+    // With the library switched off, a preview, an apply and an undo are
+    // refused as a scan is (409 CONFLICT), and nothing is written.
+    let album_preview = |key: &str| droppedneedle_library::management::service::PreviewRequest {
+        selection: Selection {
+            kind: SelectionKind::Albums,
+            ids: vec![album.clone()],
+            catalog_filter: None,
+        },
+        profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+        expected_settings_revision: revision(),
+        expected_policy_revision: policy.clone(),
+        idempotency_key: Some(key.to_owned()),
+        target_root_id: None,
+        overrides: None,
+        include_organized: false,
+    };
+    let ready = management
+        .create_preview(album_preview("before-off"), "admin")
+        .expect("preview while on");
+    assert!(management_step(&library).await, "planning runs");
+    let ready_revision = management
+        .detail(&ready.job_id)
+        .expect("detail")
+        .job
+        .row_revision;
+    switch(false);
+    refused_while_off(management.create_preview(album_preview("while-off"), "admin"));
+    refused_while_off(management.apply(
+        &ready.job_id,
+        droppedneedle_library::management::service::ApplyRequest {
+            preview_token: ready.preview_token.clone(),
+            expected_row_revision: ready_revision,
+            idempotency_key: "apply-while-off".to_owned(),
+            confirmation: true,
+        },
+        "admin",
+    ));
+    let once_revision = management
+        .detail(&once.job_id)
+        .expect("detail")
+        .job
+        .row_revision;
+    refused_while_off(management.undo_preview(
+        &once.job_id,
+        once_revision,
+        "undo-while-off",
+        "admin",
+    ));
+    assert!(!management_step(&library).await, "nothing was queued");
+    assert_eq!(
+        management
+            .detail(&ready.job_id)
+            .expect("detail")
+            .job
+            .state
+            .as_str(),
+        "ready"
+    );
+    assert_eq!(read_fields(track_file(&file)).expect("tags"), original);
+    switch(true);
+    management
+        .discard(&ready.job_id, ready_revision)
+        .expect("preview discarded");
+
+    // A confirmed dry run turns automatic management on for the folder.
+    let mut proposed = library
+        .settings
+        .store()
+        .get::<droppedneedle_kernel::runtime_config::sections::LibraryManagement>()
+        .expect("settings read");
+    let assignment = proposed
+        .root_assignments
+        .iter_mut()
+        .find(|assignment| assignment.root_id == "music");
+    match assignment {
+        Some(assignment) => {
+            assignment.enabled = true;
+            assignment.automatic_scan_discovered = true;
+        }
+        None => proposed.root_assignments.push(
+            droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment {
+                root_id: "music".to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                enabled: true,
+                automatic_scan_discovered: true,
+                ..Default::default()
+            },
+        ),
+    }
+    let dry_run = management
+        .create_activation(
+            ActivationRequest {
+                root_id: "music".to_owned(),
+                settings: proposed.clone(),
+                expected_settings_revision: revision(),
+                expected_policy_revision: policy.clone(),
+                idempotency_key: Some("dry-run".to_owned()),
+            },
+            "admin",
+        )
+        .expect("dry run");
+    assert!(management_step(&library).await, "dry run planning runs");
+    assert!(
+        management
+            .activation_detail(&dry_run.job_id)
+            .expect("dry run detail")
+            .ready_for_confirmation
+    );
+    // A dry run proves settings; it is never applied.
+    assert!(management.reissue(&dry_run.job_id, "admin").is_err());
+    let refused = management.apply(
+        &dry_run.job_id,
+        droppedneedle_library::management::service::ApplyRequest {
+            preview_token: dry_run.preview_token.clone(),
+            expected_row_revision: management
+                .detail(&dry_run.job_id)
+                .expect("detail")
+                .job
+                .row_revision,
+            idempotency_key: "apply-dry-run".to_owned(),
+            confirmation: true,
+        },
+        "admin",
+    );
+    assert!(refused.is_err(), "an activation preview cannot be applied");
+    management
+        .confirm_activation(
+            ActivationConfirm {
+                settings: proposed,
+                proofs: vec![ActivationProof {
+                    root_id: "music".to_owned(),
+                    job_id: dry_run.job_id.clone(),
+                    preview_token: dry_run.preview_token.clone(),
+                }],
+                expected_settings_revision: revision(),
+                confirmation: true,
+            },
+            "admin",
+        )
+        .expect("activation confirmed");
+    let proved = management.detail(&dry_run.job_id).expect("detail").job;
+    assert_eq!(
+        (proved.state.as_str(), proved.terminal_code.as_deref()),
+        ("succeeded", Some("ACTIVATION_CONFIRMED")),
+        "a confirmed dry run is done"
+    );
+
+    // While the library is switched off the worker plans nothing; the
+    // album waits and is managed on the first look after it is back on.
+    switch(false);
+    library.identification.queue_automatic_management(&album);
+    assert!(!automatic_next(&library).await, "no look while off");
+    assert!(!management_step(&library).await, "nothing was planned");
+    switch(true);
+
+    // The album is then managed without asking: moved by the profile.
+    library.identification.queue_automatic_management(&album);
+    assert!(automatic_next(&library).await);
+    assert!(management_step(&library).await, "automatic planning runs");
+    assert!(management_step(&library).await, "automatic apply runs");
+    assert!(!file.exists(), "the profile moved the file");
+    let (history, _) = management.history(Default::default()).expect("history");
+    let automatic = history
+        .iter()
+        .find(|item| item.origin == "scan_discovered")
+        .expect("an automatic run");
+    assert_eq!(automatic.mode, "automatic_apply");
+    assert_eq!(automatic.job.state.as_str(), "succeeded");
+
+    // Looked at again, the album is already managed: nothing new runs.
+    library.identification.queue_automatic_management(&album);
+    assert!(automatic_next(&library).await);
+    let (again, _) = management.history(Default::default()).expect("history");
+    assert_eq!(again.len(), history.len());
+
+    // A new match revision (a new edition) is managed again.
+    let db = || {
+        droppedneedle_kernel::db::open_connection(&scratch.to_path_buf().join("app.db"))
+            .expect("db")
+    };
+    db().execute(
+        "UPDATE local_album_external_identities SET row_revision = row_revision + 1 \
+         WHERE local_album_id = ?1",
+        [&album],
+    )
+    .expect("identity bumped");
+    library.identification.queue_automatic_management(&album);
+    assert!(automatic_next(&library).await);
+    let (renewed, _) = management.history(Default::default()).expect("history");
+    assert_eq!(
+        renewed.len(),
+        history.len() + 1,
+        "a new edition is managed again"
+    );
+    assert!(management_step(&library).await, "re-planning runs");
+    management_step(&library).await;
+
+    // A second copy lands where the managed file sits: the clash is
+    // settled by replacing the file in the way through the publisher: it
+    // is set aside under the journal and recycled after the commit.
+    let managed_rel: String = db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&track],
+            |row| row.get(0),
+        )
+        .expect("managed track path");
+    let second = plant(&music, "second/tool track.flac", "management_full.flac");
+    rescan(&library).await;
+    let second_track = library
+        .scan_store
+        .track_at("music", "second/tool track.flac")
+        .unwrap()
+        .expect("second copy indexed");
+    let second_album = library
+        .scan_store
+        .album_for_track(&second_track)
+        .unwrap()
+        .expect("second album");
+    scratch
+        .identify
+        .set_recall(ambiguous_recall(&library.identify_store, &second_album));
+    library.identification.identify_tick().await;
+    crate::common::library::operations(&library)
+        .confirm_match(
+            &second_album,
+            shown_revision(&library, &second_album),
+            "admin",
+        )
+        .expect("second match confirmed");
+    let settings_now = revision();
+    let clash = management
+        .create_preview(
+            droppedneedle_library::management::service::PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![second_album.clone()],
+                    catalog_filter: None,
+                },
+                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                expected_settings_revision: settings_now.clone(),
+                expected_policy_revision: policy.clone(),
+                idempotency_key: Some("clash".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+            },
+            "admin",
+        )
+        .expect("clash preview");
+    assert!(management_step(&library).await, "clash planning runs");
+    let blocked = management
+        .items(&clash.job_id, -1, 10, &Default::default())
+        .expect("clash items")
+        .items
+        .into_iter()
+        .find(|item| {
+            item.eligibility == droppedneedle_library::management::models::Eligibility::Blocked
+        })
+        .expect("the copy is blocked by the clash");
+    let source = management.detail(&clash.job_id).expect("clash detail");
+    let replace_request = |key: &str| {
+        droppedneedle_library::management::duplicates::DuplicateRequest {
+        intent: droppedneedle_library::management::models::DuplicateIntent {
+            source_job_id: clash.job_id.clone(),
+            source_plan_item_ordinal: blocked.ordinal,
+            collision_kind: droppedneedle_library::management::models::CollisionKind::SamePathDifferentContent,
+            existing_root_id: "music".to_owned(),
+            existing_relative_path: managed_rel.clone(),
+            existing_local_track_id: None,
+            action: droppedneedle_library::management::models::DuplicateAction::RecycleExistingKeepIncoming,
+            alternate_relative_path: None,
+        },
+        expected_source_row_revision: source.job.row_revision,
+        expected_settings_revision: settings_now.clone(),
+        expected_policy_revision: policy.clone(),
+        idempotency_key: key.to_owned(),
+    }
+    };
+    let apply_request = |handle: &droppedneedle_library::management::models::PreviewHandle| {
+        droppedneedle_library::management::service::ApplyRequest {
+            preview_token: handle.preview_token.clone(),
+            expected_row_revision: management
+                .detail(&handle.job_id)
+                .expect("detail")
+                .job
+                .row_revision,
+            idempotency_key: format!("apply-{}", handle.job_id),
+            confirmation: true,
+        }
+    };
+    let stop = |job_id: &str| {
+        crate::common::library::operations(&library)
+            .control(
+                job_id,
+                droppedneedle_library::jobs::models::Control::Stop,
+                management.detail(job_id).expect("detail").job.row_revision,
+                None,
+            )
+            .expect("stopped while queued")
+    };
+    let resolve = management
+        .create_duplicate_preview(replace_request("resolve-clash"), "admin")
+        .expect("duplicate preview");
+    assert!(management_step(&library).await, "duplicate planning runs");
+    let before_apply = std::fs::read(music.join(&managed_rel)).expect("existing bytes");
+    let planned = management
+        .items(&resolve.job_id, -1, 10, &Default::default())
+        .expect("resolve items")
+        .items;
+    assert!(
+        planned.iter().any(|item| item
+            .facts
+            .warnings
+            .iter()
+            .any(|warning| warning.contains(".recycle"))),
+        "the preview names the recycle bin"
+    );
+
+    // A stop before the worker starts touches nothing.
+    management
+        .apply(&resolve.job_id, apply_request(&resolve), "admin")
+        .expect("resolution queued");
+    assert_eq!(stop(&resolve.job_id).state.as_str(), "stopped");
+    management_step(&library).await;
+    library.publishing.publish_tick().expect("maintenance runs");
+    assert_eq!(
+        std::fs::read(music.join(&managed_rel)).expect("bytes in place"),
+        before_apply,
+        "a stopped resolution leaves the file in the way where it was"
+    );
+    assert!(second.exists(), "the new copy stays where it was");
+    assert!(walk_files(&music.join(".recycle")).is_empty());
+
+    // The process dies right after the file in the way was set aside and
+    // the new copy renamed into place, before the catalog commit. The
+    // publish journal holds both files; the album waits for recovery.
+    let resolve = management
+        .create_duplicate_preview(replace_request("resolve-clash-again"), "admin")
+        .expect("second duplicate preview");
+    assert!(
+        management_step(&library).await,
+        "duplicate planning runs again"
+    );
+    library.publishing.arm_publish_crash(Some(
+        droppedneedle_library::publish::CrashPoint::AfterFirstRename,
+    ));
+    management
+        .apply(&resolve.job_id, apply_request(&resolve), "admin")
+        .expect("resolution queued");
+    management_step(&library).await;
+    library.publishing.arm_publish_crash(None);
+    assert_eq!(
+        management
+            .detail(&resolve.job_id)
+            .expect("detail")
+            .job
+            .state
+            .as_str(),
+        "queued",
+        "the album waits for recovery instead of failing"
+    );
+    assert!(
+        walk_files(&music.join(".recycle")).is_empty(),
+        "nothing reaches the recycle bin before the commit"
+    );
+    assert_eq!(
+        walk_files(&music)
+            .iter()
+            .filter(|path| std::fs::read(path).ok().as_deref() == Some(before_apply.as_slice()))
+            .count(),
+        1,
+        "the file in the way is kept, set aside"
+    );
+    // A stop while it waits does not strand it: the journal owns the
+    // files, and recovery settles the publish either way.
+    assert_eq!(stop(&resolve.job_id).state.as_str(), "stopped");
+    library.publishing.publish_tick().expect("recovery runs");
+    let holder: (String, String) = db()
+        .query_row(
+            "SELECT id, availability FROM local_tracks WHERE root_id = 'music' \
+             AND relative_path = ?1",
+            [&managed_rel],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the path is listed");
+    assert_eq!(
+        holder,
+        (second_track.clone(), "indexed".to_owned()),
+        "recovery finished the publish: the new copy holds the path"
+    );
+    assert!(!second.exists(), "the new copy moved into place");
+    let recycled = walk_files(&music.join(".recycle"));
+    let in_bin: Vec<&PathBuf> = recycled
+        .iter()
+        .filter(|path| std::fs::read(path).ok().as_deref() == Some(before_apply.as_slice()))
+        .collect();
+    assert_eq!(
+        in_bin.len(),
+        1,
+        "the file in the way is in the recycle bin, once"
+    );
+    let named: String = db()
+        .query_row(
+            "SELECT recycle_to FROM library_publish_replacements WHERE recycled_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the bin path is recorded");
+    assert_eq!(
+        PathBuf::from(&named),
+        *in_bin[0],
+        "the journal names the bin path"
+    );
+    let retired: (String, String) = db()
+        .query_row(
+            "SELECT availability, file_path FROM local_tracks WHERE id = ?1",
+            [&track],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("replaced track kept");
+    assert_eq!(retired, ("missing".to_owned(), named.clone()));
+    assert!(
+        management
+            .detail(&resolve.job_id)
+            .expect("detail")
+            .undo_available_count
+            > 0,
+        "an album recovery finished after the stop can still be undone"
+    );
+}
+
+/// A custom edition (files sealed under a release group, no release) is
+/// managed from its manifest, writes no release ids, and waits once its
+/// files no longer match what was sealed.
+#[tokio::test]
+async fn library_management_custom_edition_journey() {
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::service::{Management, PreviewRequest};
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::tags::{TagField, read_fields};
+
+    let (scratch, library, music) = bare_library("lib-management-custom").await;
+    let file = plant(&music, "custom/sealed track.flac", "management_full.flac");
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "custom/sealed track.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    scratch
+        .identify
+        .set_recall(ambiguous_recall(&library.identify_store, &album));
+    assert_eq!(library.identification.identify_tick().await, 1);
+    library
+        .scan_store
+        .db()
+        .run_sql(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('admin', 'Admin', 'admin', 0)",
+        )
+        .expect("admin row");
+    crate::common::library::operations(&library)
+        .confirm_match(&album, shown_revision(&library, &album), "admin")
+        .expect("match confirmed");
+    library
+        .settings
+        .store()
+        .save_blocking(lm::initial_settings())
+        .expect("settings saved");
+    lm::service::LibraryManagementService::new(Arc::new(library.settings.store().clone()))
+        .get_settings()
+        .expect("settings normalized");
+    // Seal the album as a custom edition: its release is let go, and the
+    // manifest records the files as they are.
+    let db = || {
+        droppedneedle_kernel::db::open_connection(&scratch.to_path_buf().join("app.db"))
+            .expect("db")
+    };
+    let release_id_before =
+        read_fields(track_file(&file)).expect("tags")[&TagField::MusicBrainzReleaseId].clone();
+    db().execute_batch(&format!(
+        "UPDATE local_album_external_identities SET release_mbid = NULL, \
+         row_revision = row_revision + 1 WHERE local_album_id = '{album}'; \
+         UPDATE local_track_external_identities SET release_mbid = NULL, \
+         release_track_mbid = NULL WHERE local_track_id = '{track}'; \
+         INSERT INTO library_custom_edition_manifests (id, local_album_id, version, \
+         release_group_mbid, album_title, album_artist_name, artist_mbid, album_metadata_json, \
+         source_album_revision, input_revision, content_hash, sealed_by_user_id, sealed_at) \
+         VALUES ('manifest-1', '{album}', 1, 'group-1', 'Sealed Album', 'Sealed Artist', NULL, \
+         '{{\"year\": 2001}}', 1, 'input', 'hash', 'admin', 0); \
+         INSERT INTO library_custom_edition_tracks (manifest_id, ordinal, local_track_id, \
+         source_track_revision, stat_revision, tag_revision, title, artist_name, album_title, \
+         album_artist_name, disc_number, track_number) VALUES ('manifest-1', 0, '{track}', 1, \
+         's', 't', 'Sealed Title', 'Sealed Artist', 'Sealed Album', 'Sealed Artist', 1, 1); \
+         INSERT INTO library_custom_edition_active (local_album_id, manifest_id, activated_at) \
+         VALUES ('{album}', 'manifest-1', 0);"
+    ))
+    .expect("custom edition sealed");
+    let management = Management::new(&library);
+    let revision = lm::settings_revision(
+        &library
+            .settings
+            .store()
+            .get::<droppedneedle_kernel::runtime_config::sections::LibraryManagement>()
+            .expect("settings read"),
+    );
+    let preview = |key: &str| PreviewRequest {
+        selection: Selection {
+            kind: SelectionKind::Albums,
+            ids: vec![album.clone()],
+            catalog_filter: None,
+        },
+        profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+        expected_settings_revision: revision.clone(),
+        expected_policy_revision: library.core.policy_revision().expect("policy revision"),
+        idempotency_key: Some(key.to_owned()),
+        target_root_id: None,
+        overrides: None,
+        include_organized: false,
+    };
+    let handle = management
+        .create_preview(preview("custom-1"), "admin")
+        .expect("custom preview");
+    assert!(management_step(&library).await, "custom planning runs");
+    let applied = management_apply(&library, &handle).await;
+    assert_eq!(
+        applied.job.state.as_str(),
+        "succeeded",
+        "{:?}",
+        applied.job.terminal_code
+    );
+    let rel: String = db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&track],
+            |row| row.get(0),
+        )
+        .expect("managed path");
+    let fields = read_fields(track_file(&music.join(&rel))).expect("managed tags");
+    assert_eq!(fields[&TagField::Title], vec!["Sealed Title".to_owned()]);
+    assert_eq!(fields[&TagField::Album], vec!["Sealed Album".to_owned()]);
+    assert_eq!(
+        fields[&TagField::MusicBrainzReleaseId],
+        release_id_before,
+        "no release id is written for a custom edition"
+    );
+
+    // A file added since the seal: the album waits for a new seal.
+    plant(&music, "custom/added track.flac", "management_full.flac");
+    rescan(&library).await;
+    let extra = library
+        .scan_store
+        .track_at("music", "custom/added track.flac")
+        .unwrap()
+        .expect("added track indexed");
+    db().execute(
+        "UPDATE local_tracks SET local_album_id = ?1 WHERE id = ?2",
+        [&album, &extra],
+    )
+    .expect("added to the album");
+    let handle = management
+        .create_preview(preview("custom-2"), "admin")
+        .expect("second preview");
+    assert!(management_step(&library).await, "second planning runs");
+    let items = management
+        .items(&handle.job_id, -1, 10, &Default::default())
+        .expect("items")
+        .items;
+    assert!(
+        items.iter().all(|item| item
+            .reason()
+            .is_some_and(|reason| reason.code == "RELEASE_NOT_SELECTED")),
+        "a stale manifest blocks the album"
+    );
+}
+
+/// Embedded art on an M4A file with a scrub on: the cover lands once and
+/// a second run leaves the pictures alone (MP4 stores no picture types),
+/// and the scrub keeps composer, work ids and ISRC while it removes an
+/// unmanaged tag.
+#[tokio::test]
+async fn library_management_artwork_journey() {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+    use droppedneedle_library::management::enrich::Cover;
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::service::{Management, PreviewRequest};
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::tags::save::read_document;
+    use droppedneedle_library::tags::{TagEdit, TagField};
+    use droppedneedle_library::test_support::ScriptedEnrichment;
+
+    let cover = {
+        let mut bytes = Vec::new();
+        image::RgbImage::from_pixel(8, 8, image::Rgb([30, 30, 200]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("png");
+        bytes
+    };
+    let (scratch, library, music) = bare_library_with(
+        "lib-management-artwork",
+        Some(Arc::new(ScriptedEnrichment {
+            listenbrainz: None,
+            lyrics: None,
+            cover: Some(Cover {
+                bytes: cover,
+                mime: "image/png".to_owned(),
+            }),
+            ..Default::default()
+        })),
+    )
+    .await;
+    let file = plant(&music, "art/cover track.m4a", "management_full.m4a");
+    droppedneedle_library::tags::save_tags(
+        &file,
+        &[
+            TagEdit::native("mp4:\u{a9}wrt", vec!["Ada Composer".to_owned()]),
+            TagEdit::native(
+                "mp4:----:MusicBrainz Work Id",
+                vec!["c0ffee00-0000-4000-8000-00000000f001".to_owned()],
+            ),
+            TagEdit::native("mp4:----:MOOD", vec!["Calm".to_owned()]),
+            TagEdit::new(TagField::Isrc, vec!["GBAYE0601498".to_owned()]),
+        ],
+    )
+    .expect("tags planted");
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "art/cover track.m4a")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    scratch
+        .identify
+        .set_recall(ambiguous_recall(&library.identify_store, &album));
+    assert_eq!(library.identification.identify_tick().await, 1);
+    library
+        .scan_store
+        .db()
+        .run_sql(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('admin', 'Admin', 'admin', 0)",
+        )
+        .expect("admin row");
+    crate::common::library::operations(&library)
+        .confirm_match(&album, shown_revision(&library, &album), "admin")
+        .expect("match confirmed");
+    let mut settings = lm::initial_settings();
+    for profile in settings
+        .profiles
+        .iter_mut()
+        .filter(|profile| profile.id == lm::PICARD_ORGANIZER_PROFILE_ID)
+    {
+        profile.artwork.embedded_enabled = true;
+        profile.artwork.external_enabled = true;
+        profile.metadata.scrub_unmanaged_tags = true;
+    }
+    library
+        .settings
+        .store()
+        .save_blocking(settings)
+        .expect("settings saved");
+    let original = read_document(track_file(&file)).expect("original tags");
+    lm::service::LibraryManagementService::new(Arc::new(library.settings.store().clone()))
+        .get_settings()
+        .expect("settings normalized");
+    let db = || {
+        droppedneedle_kernel::db::open_connection(&scratch.to_path_buf().join("app.db"))
+            .expect("db")
+    };
+    let management = Management::new(&library);
+    let preview = |key: &str| PreviewRequest {
+        selection: Selection {
+            kind: SelectionKind::Albums,
+            ids: vec![album.clone()],
+            catalog_filter: None,
+        },
+        profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+        expected_settings_revision: lm::settings_revision(
+            &library
+                .settings
+                .store()
+                .get::<LibraryManagement>()
+                .expect("settings read"),
+        ),
+        expected_policy_revision: library.core.policy_revision().expect("policy revision"),
+        idempotency_key: Some(key.to_owned()),
+        target_root_id: None,
+        overrides: None,
+        include_organized: false,
+    };
+    let managed_path = || {
+        let rel: String = db()
+            .query_row(
+                "SELECT relative_path FROM local_tracks WHERE id = ?1",
+                [&track],
+                |row| row.get(0),
+            )
+            .expect("managed path");
+        music.join(rel)
+    };
+    let managed_doc = || read_document(track_file(&managed_path())).expect("managed tags");
+
+    let first = management
+        .create_preview(preview("art-1"), "admin")
+        .expect("first preview");
+    assert!(management_step(&library).await, "first planning runs");
+    let items = management
+        .items(&first.job_id, -1, 10, &Default::default())
+        .expect("items")
+        .items;
+    let item = items.first().expect("one file");
+    assert!(item.eligibility.writes(), "{:?}", item.facts);
+    assert!(item.diff.artwork_changed, "the cover is embedded");
+    let scrubbed: Vec<&str> = item
+        .diff
+        .scrubbed_raw_tags
+        .iter()
+        .map(|tag| tag.key.as_str())
+        .collect();
+    assert!(scrubbed.contains(&"mp4:----:MOOD"), "{scrubbed:?}");
+    assert!(
+        scrubbed
+            .iter()
+            .all(|key| !key.contains("\u{a9}wrt") && !key.contains("MusicBrainz")),
+        "composer and MusicBrainz ids are never scrubbed: {scrubbed:?}"
+    );
+    let applied = management_apply(&library, &first).await;
+    assert_eq!(
+        applied.job.state.as_str(),
+        "succeeded",
+        "{:?}",
+        applied.job.terminal_code
+    );
+    let after = managed_doc();
+    assert_eq!(after.pictures.len(), 1, "one cover, nothing piled up");
+    assert_eq!(after.pictures[0].kind, 3);
+    assert!(!after.native.contains_key("mp4:----:MOOD"), "scrubbed");
+    // Composer and work id are fields now: read back from the file's
+    // own atoms, not listed as native items.
+    assert_eq!(
+        after.values.get(&TagField::Composer),
+        Some(&vec!["Ada Composer".to_owned()]),
+        "composer kept"
+    );
+    assert_eq!(
+        after.values.get(&TagField::MusicBrainzWorkId),
+        Some(&vec!["c0ffee00-0000-4000-8000-00000000f001".to_owned()]),
+        "work id kept"
+    );
+    assert!(
+        !after.native.contains_key("mp4:\u{a9}wrt"),
+        "composer is a field, not a native item"
+    );
+    assert_eq!(
+        after.values.get(&TagField::Isrc),
+        Some(&vec!["GBAYE0601498".to_owned()]),
+        "ISRC kept"
+    );
+
+    // Run it again: the cover is already there, so the pictures stay as
+    // they are (no remove and re-embed, no second copy).
+    let second = management
+        .create_preview(preview("art-2"), "admin")
+        .expect("second preview");
+    assert!(management_step(&library).await, "second planning runs");
+    let items = management
+        .items(&second.job_id, -1, 10, &Default::default())
+        .expect("items")
+        .items;
+    let item = items.first().expect("one file");
+    assert!(
+        !item.diff.artwork_changed,
+        "{:?}",
+        item.diff.field_mutations
+    );
+    assert!(
+        item.diff
+            .field_mutations
+            .iter()
+            .all(|mutation| mutation.name != "pictures"),
+        "{:?}",
+        item.diff.field_mutations
+    );
+    assert!(item.diff.scrubbed_raw_tags.is_empty());
+    assert!(item.diff.generated.is_empty(), "the cover file is there");
+
+    // Restoring the originals takes the generated cover file away too.
+    let cover_file = managed_path()
+        .parent()
+        .expect("album folder")
+        .join("cover.png");
+    assert!(cover_file.exists(), "the cover file was written");
+    let restore = management
+        .create_restore_preview(
+            droppedneedle_library::management::restore::RestoreRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![album.clone()],
+                    catalog_filter: None,
+                },
+                expected_settings_revision: lm::settings_revision(
+                    &library
+                        .settings
+                        .store()
+                        .get::<LibraryManagement>()
+                        .expect("settings read"),
+                ),
+                expected_policy_revision: library.core.policy_revision().expect("policy revision"),
+                idempotency_key: "art-restore".to_owned(),
+            },
+            "admin",
+        )
+        .expect("restore preview");
+    assert!(management_step(&library).await, "restore planning runs");
+    let restored = management_apply(&library, &restore).await;
+    assert_eq!(
+        restored.job.state.as_str(),
+        "succeeded",
+        "{:?}",
+        restored.job.terminal_code
+    );
+    assert!(!cover_file.exists(), "the generated cover is gone");
+    let back = read_document(track_file(&file)).expect("restored tags");
+    assert_eq!(back.native, original.native, "the scrubbed tag is back");
+    assert_eq!(
+        back.pictures
+            .iter()
+            .map(|picture| &picture.data)
+            .collect::<Vec<_>>(),
+        original
+            .pictures
+            .iter()
+            .map(|picture| &picture.data)
+            .collect::<Vec<_>>(),
+        "the pictures as they were"
+    );
+}
