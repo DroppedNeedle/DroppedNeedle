@@ -142,7 +142,7 @@ COPY frontend/src/lib/stores/customCssRules.json ./frontend/src/lib/stores/custo
 
 # Only the binaries stay in this layer, which keeps the build cache small. A
 # profile's output folder is target/<profile name>. Each binary links the
-# whole server, and two fat-LTO links at once run the 16 GB arm64 runner out
+# whole server, and two LTO links at once can run the 16 GB arm64 runner out
 # of memory: the tool links first, then the second command, with the same
 # features as the first, only links the server.
 RUN --mount=type=cache,id=droppedneedle-sccache,target=/sccache,sharing=locked \
