@@ -124,6 +124,7 @@ impl NzbgetClient {
     /// redirect, for NZB links, and `public_http`, which also resolves only
     /// public addresses once a grab has come from the internet. `base_url`
     /// is NZBGet's origin (`/jsonrpc` is appended per call).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         http: Client,
         nzb_http: Client,
