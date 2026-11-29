@@ -18,8 +18,8 @@ and the callback addresses and settings to change first are under
 - **Free Music.** v2 had its own download client for Creative Commons and
   public-domain music from the Internet Archive. v3 has none. Its settings
   tab and its downloads list are gone. Music it already downloaded stays in
-  your library. If Free Music was your only source, set up slskd, Usenet or
-  a plugin source.
+  your library. If Free Music was your only source, set up slskd, Usenet,
+  Deemix or a plugin source.
 - **v2 plugins.** v2 plugins do not load in v3. Only plugins written for
   plugin API version 2 are accepted, and a manifest with `api_version` 0
   or 1 is refused. Port yours first ("Porting a v2 plugin" in
