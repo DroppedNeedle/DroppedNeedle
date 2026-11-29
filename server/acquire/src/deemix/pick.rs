@@ -4,8 +4,8 @@
 //! fetches, in this order:
 //!
 //! 1. by ISRC: the Deezer track's ISRC is one of the target track's, the
-//!    lengths agree within 10 s (or one is unknown), and the position or the
-//!    title agrees (every same-position pair is made before any by title);
+//!    lengths agree (or one is unknown), and the position or the title
+//!    agrees (every same-position pair is made before any by title);
 //! 2. by position: same disc and position, lengths within 3 s, the title
 //!    fits;
 //! 3. with a length missing: same disc and position, the title fits.
@@ -40,6 +40,12 @@ const POSITION_LENGTH_SECONDS: f64 = 3.0;
 /// Lengths of an ISRC pair agree within this: the ISRC already says it is
 /// the recording, so the length only catches a wrong cut.
 const ISRC_LENGTH_SECONDS: f64 = 10.0;
+
+/// The same for an ISRC pair at its own place, where the position backs
+/// the ISRC up. MusicBrainz and Deezer can time one recording over 10 s
+/// apart (silence or a hidden track kept or cut); the landing's matcher
+/// still places a track at this gap.
+const ISRC_IN_PLACE_LENGTH_SECONDS: f64 = 30.0;
 
 /// Lengths this close count toward the score.
 const EXACT_LENGTH_SECONDS: f64 = 1.0;
@@ -297,6 +303,11 @@ fn pair(album_title: &str, expected: &[ExpectedTrack], tracks: &[Track]) -> Vec<
             if pairs.iter().any(|pair| pair.target == target) {
                 continue;
             }
+            let bound = if at_position {
+                ISRC_IN_PLACE_LENGTH_SECONDS
+            } else {
+                ISRC_LENGTH_SECONDS
+            };
             let chosen = tracks.iter().enumerate().find(|(index, deezer)| {
                 let same_recording = deezer_keys[*index]
                     .as_ref()
@@ -308,7 +319,7 @@ fn pair(album_title: &str, expected: &[ExpectedTrack], tracks: &[Track]) -> Vec<
                 };
                 !taken[*index]
                     && same_recording
-                    && length_gap(track, deezer).is_none_or(|gap| gap <= ISRC_LENGTH_SECONDS)
+                    && length_gap(track, deezer).is_none_or(|gap| gap <= bound)
                     && placed
             });
             if let Some((deezer, _)) = chosen {
@@ -918,6 +929,15 @@ mod tests {
                 (1, 3, Some(220), Some("GBAAA0000003"), "Three", ""),
             ],
         );
+        let one_disc_long = built(
+            "Album",
+            "Artist",
+            &[
+                (1, 1, Some(200), None, "One", ""),
+                (1, 2, Some(210), None, "Two", ""),
+                (1, 3, Some(231), Some("GBAAA0000003"), "Three", ""),
+            ],
+        );
 
         // One recording at two places. The track at the second place holds
         // the ISRC; the first carries another, so only its title and length
@@ -984,9 +1004,21 @@ mod tests {
                 Ok(10),
             ),
             (
-                "ISRC pair 11 s off",
+                "ISRC pair at its place 11 s off",
                 rainbows_release(11.0, true, Mode::Pin),
                 &rainbows,
+                Ok(10),
+            ),
+            (
+                "ISRC pair at its place 31 s off",
+                rainbows_release(31.0, true, Mode::Pin),
+                &rainbows,
+                Err(Misfit::TargetTrackUnpaired),
+            ),
+            (
+                "ISRC pair by title 11 s off",
+                discs_target.clone(),
+                &one_disc_long,
                 Err(Misfit::TargetTrackUnpaired),
             ),
             (
