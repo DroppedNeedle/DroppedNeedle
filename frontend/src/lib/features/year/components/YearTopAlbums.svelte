@@ -95,8 +95,11 @@
 	}
 	.yr-albums__item.is-big {
 		flex-direction: column;
+		align-items: stretch;
 	}
 	.yr-albums__rank {
+		flex: none;
+		width: 1.75rem;
 		font-family: var(--font-display);
 		font-size: 1.25rem;
 		line-height: 1;
@@ -105,6 +108,7 @@
 		font-synthesis: none;
 	}
 	.yr-albums__item.is-big .yr-albums__rank {
+		width: auto;
 		font-size: 2.75rem;
 	}
 </style>

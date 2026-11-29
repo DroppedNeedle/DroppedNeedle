@@ -1,4 +1,5 @@
 import { page } from 'vitest/browser';
+import '../../../app.css';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
@@ -141,6 +142,12 @@ describe('a year in review', () => {
 			.toBeVisible();
 		await expect.element(page.getByText('First: Artist 4, 3 FEB')).toBeVisible();
 		await expect.element(page.getByText('Album 1 · 41 plays')).toBeVisible();
+		// The month table is for screen readers: its caption must not print on the page.
+		const monthTable = page.getByRole('table', { name: 'Plays by month' });
+		await expect.element(monthTable).toBeInTheDocument();
+		const hidden = monthTable.element().closest('.sr-only')?.getBoundingClientRect();
+		expect(hidden?.width).toBeLessThanOrEqual(1);
+		expect(hidden?.height).toBeLessThanOrEqual(1);
 		await expect.element(page.getByRole('cell', { name: '1 JAN 00:14' })).toBeInTheDocument();
 		await expect.element(page.getByRole('link', { name: '2026', exact: true })).toBeVisible();
 	});

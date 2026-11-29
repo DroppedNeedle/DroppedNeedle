@@ -111,7 +111,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4.5rem;
-		max-width: 80rem;
+		width: 100%;
+		max-width: 112rem;
+		margin-inline: auto;
 		padding: 2rem 1rem 4rem;
 	}
 	@media (min-width: 640px) {

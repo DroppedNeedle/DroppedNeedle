@@ -1,8 +1,9 @@
 <!--
-	The year by month: twelve bars, the busiest filled in the action colour
-	and the months still to come drawn as outlines, then the album on
-	repeat in the busiest month. The bars are a picture; a table under them
-	gives a screen reader the same numbers.
+	The year by month: twelve bars on a baseline, the busiest filled in the
+	action colour with its count over it and the months still to come a
+	dotted stub, then the album on repeat in the busiest month. The bars are
+	a picture; a table under them gives a screen reader the same numbers.
+	A table ignores sr-only's size, so a wrapper hides it.
 -->
 <script lang="ts">
 	import type { YearReview } from '$lib/features/year/queries/year.svelte';
@@ -43,26 +44,32 @@
 						class="yr-months__bar"
 						class:is-busiest={bar.busiest}
 						class:is-ahead={bar.ahead}
-						style:height={bar.ahead ? '100%' : bar.height}
-					></div>
+						style:height={bar.ahead ? undefined : bar.height}
+					>
+						{#if bar.busiest}<span class="yr-months__count">{count(bar.plays)}</span>{/if}
+					</div>
 				</div>
-				<span class="yr-months__label">{monthName(bar.month).slice(0, 1)}</span>
+				<span class="yr-months__label" class:is-ahead={bar.ahead}>
+					{monthName(bar.month).slice(0, 1)}
+				</span>
 			</div>
 		{/each}
 	</div>
-	<table class="sr-only">
-		<caption>Plays by month</caption>
-		<thead>
-			<tr><th scope="col">Month</th><th scope="col">Plays</th></tr>
-		</thead>
-		<tbody>
-			{#each bars as bar (bar.month)}
-				{#if !bar.ahead}
-					<tr><th scope="row">{monthName(bar.month)}</th><td>{count(bar.plays)}</td></tr>
-				{/if}
-			{/each}
-		</tbody>
-	</table>
+	<div class="sr-only">
+		<table>
+			<caption>Plays by month</caption>
+			<thead>
+				<tr><th scope="col">Month</th><th scope="col">Plays</th></tr>
+			</thead>
+			<tbody>
+				{#each bars as bar (bar.month)}
+					{#if !bar.ahead}
+						<tr><th scope="row">{monthName(bar.month)}</th><td>{count(bar.plays)}</td></tr>
+					{/if}
+				{/each}
+			</tbody>
+		</table>
+	</div>
 
 	{#if busiest?.album}
 		{@const album = busiest.album}
@@ -115,8 +122,10 @@
 		display: flex;
 		flex: 1;
 		align-items: flex-end;
+		border-bottom: 1px solid var(--dn-edge);
 	}
 	.yr-months__bar {
+		position: relative;
 		width: 100%;
 		border-radius: 2px 2px 0 0;
 		background-color: var(--dn-line);
@@ -125,8 +134,22 @@
 		background-color: var(--dn-action);
 	}
 	.yr-months__bar.is-ahead {
-		border: 1px dashed var(--dn-edge);
+		height: 0.375rem;
+		border-top: 2px dotted var(--dn-edge);
 		background-color: transparent;
+	}
+	.yr-months__count {
+		position: absolute;
+		bottom: 100%;
+		left: 0;
+		right: 0;
+		padding-bottom: 0.25rem;
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-weight: 700;
+		text-align: center;
+		color: var(--dn-title);
+		font-variant-numeric: tabular-nums;
 	}
 	.yr-months__label {
 		font-family: var(--font-mono);
@@ -134,6 +157,9 @@
 		font-weight: 600;
 		text-align: center;
 		color: var(--dn-muted);
+	}
+	.yr-months__label.is-ahead {
+		opacity: 0.45;
 	}
 
 	.yr-months__repeat {
