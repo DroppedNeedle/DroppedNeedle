@@ -3,11 +3,11 @@
 //! gives them.
 //!
 //! The ring is one more layer of the one subscriber ([`super::observability`]),
-//! under its own WARN filter, so it fills whatever `LOG_LEVEL` says. Repeats
-//! of one callsite with the same message and `cause` within ten minutes fold
-//! into one entry. Each entry also keeps, from the moment it is written, the
-//! redacted form a support bundle may carry, so the bundle never depends on
-//! a later filter.
+//! under its own WARN filter (audio decoders at ERROR, as in the log), so it
+//! fills whatever `LOG_LEVEL` says. Repeats of one callsite with the same
+//! message and `cause` within ten minutes fold into one entry. Each entry
+//! also keeps, from the moment it is written, the redacted form a support
+//! bundle may carry, so the bundle never depends on a later filter.
 //!
 //! Limits: 500 entries and 1 MiB held, counted by the bytes of the raw and
 //! redacted forms together; each value cut at 256 bytes on a character
@@ -26,7 +26,7 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id};
 use tracing::{Event, Level, Subscriber, callsite::Identifier};
 use tracing_subscriber::Layer;
-use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
@@ -189,9 +189,14 @@ impl RecentProblems {
     }
 
     /// The ring as one more layer of the one subscriber, under a WARN
-    /// filter of its own, so it fills whatever the log's level is.
+    /// filter of its own, so it fills whatever the log's level is. Audio
+    /// decoders count only at error, as in the log.
     pub fn layer(&self) -> crate::observability::ExtraLayer {
-        self.clone().with_filter(LevelFilter::WARN).boxed()
+        let filter = crate::config::QUIET_DECODERS.iter().fold(
+            Targets::new().with_default(LevelFilter::WARN),
+            |filter, target| filter.with_target(*target, LevelFilter::ERROR),
+        );
+        self.clone().with_filter(filter).boxed()
     }
 
     /// Bytes held now.
@@ -547,6 +552,24 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].message, "kept");
         assert_eq!(entries[0].level, ProblemLevel::Warn);
+    }
+
+    #[test]
+    fn decoder_warnings_stay_out_as_they_do_in_the_log() {
+        let ring = RecentProblems::new();
+        let subscriber = tracing_subscriber::registry().with(ring.layer());
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "symphonia_bundle_flac::parser", "expected 10 frames but only read 9");
+            tracing::warn!(target: "lofty::probe", "estimated the bitrate");
+            tracing::error!(target: "symphonia_core::probe", "decoder broke");
+            tracing::warn!("kept");
+        });
+        let messages: Vec<String> = ring
+            .entries(None)
+            .into_iter()
+            .map(|entry| entry.message)
+            .collect();
+        assert_eq!(messages, ["kept", "decoder broke"]);
     }
 
     #[test]
