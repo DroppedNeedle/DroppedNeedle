@@ -2736,6 +2736,9 @@ fn left_at(
         )
 }
 
+/// An `(old_album_id, new_album_id)` pair waiting for [`carry_one`].
+pub(super) type AlbumPair = (String, String);
+
 /// The half of an album retagged in a first sitting, while the rest still
 /// holds the old album, is left the way the old album is until the second
 /// sitting joins the two: it takes the old album's taken-over mark, and,
@@ -2766,7 +2769,7 @@ fn left_at(
 pub(super) fn carry_pairs(
     conn: &Connection,
     run_id: &str,
-) -> rusqlite::Result<(Vec<(String, String)>, Vec<(String, String)>)> {
+) -> rusqlite::Result<(Vec<AlbumPair>, Vec<AlbumPair>)> {
     let recorded = |old: &str, new: &str| -> rusqlite::Result<bool> {
         Ok(conn
             .prepare_cached(crate::scan::sql::CARRY_ALREADY_RECORDED.text())?
