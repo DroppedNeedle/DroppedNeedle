@@ -43,7 +43,6 @@ use rusqlite::{Connection, Transaction, params};
 
 use super::continuation::Pair;
 use super::release_join::{Verdict, judge};
-use crate::catalog_revision::bump_catalog;
 use crate::identify::sqlite::{release_chosen, stored_release};
 use crate::identity;
 use crate::management::{automatic, takeover};
@@ -126,57 +125,67 @@ impl Edition {
     }
 }
 
-/// Place every file a scan filed onto an album with an edition and that
-/// its own ids put on one of the edition's tracks, each album in a
-/// savepoint of the caller's transaction. A store error in one album rolls
-/// that album back with one warning; the next run end tries again. Call it
-/// after the run end's joins and before the continuation, which then
-/// carries what people made onto the placed rows.
-pub(crate) fn place_scanned(tx: &Transaction<'_>, now: f64) -> rusqlite::Result<()> {
-    let mut albums: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+/// The albums a run end weighs for a placement: each album with at least
+/// one candidate row, as [`CANDIDATES`] lists them.
+pub(crate) fn placement_candidate_albums(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut albums: BTreeSet<String> = BTreeSet::new();
+    let mut statement = conn.prepare_cached(CANDIDATES.text())?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    for album in rows {
+        albums.insert(album?);
+    }
+    Ok(albums.into_iter().collect())
+}
+
+/// Place the files a scan filed onto `album` whose own ids put them on one
+/// of its edition's tracks, in a savepoint of the caller's transaction. A
+/// store error in the album rolls it back with one warning; the next run
+/// end tries again. A run stopped by its progress handler is answered as
+/// an error so the pass stops. Answers whether anything was placed.
+pub(crate) fn place_album_scanned(
+    tx: &Transaction<'_>,
+    album: &str,
+    now: f64,
+) -> rusqlite::Result<bool> {
+    let mut candidates = Vec::new();
     {
-        let mut statement = tx.prepare_cached(CANDIDATES.text())?;
-        let rows = statement.query_map([], |row| {
+        let mut statement =
+            tx.prepare_cached(crate::corrections::sql::CANDIDATES_OF_ALBUM.text())?;
+        let rows = statement.query_map(params![album], |row| {
             let row = crate::corrections::sql::PlacementCandidate::read(row)?;
-            Ok((
-                row.local_album_id,
-                Candidate {
-                    id: row.id,
-                    release_track: row.release_track,
-                    recording: row.recording,
-                    release: row.release,
-                    disc: row.disc_number,
-                    track: row.track_number,
-                    imported_at: row.imported_at.map(crate::clock::at_secs),
-                    album_title: row.album_title_folded,
-                    album_artist: row.album_artist,
-                },
-            ))
+            Ok(Candidate {
+                id: row.id,
+                release_track: row.release_track,
+                recording: row.recording,
+                release: row.release,
+                disc: row.disc_number,
+                track: row.track_number,
+                imported_at: row.imported_at.map(crate::clock::at_secs),
+                album_title: row.album_title_folded,
+                album_artist: row.album_artist,
+            })
         })?;
         for row in rows {
-            let (album, candidate) = row?;
-            albums.entry(album).or_default().push(candidate);
+            candidates.push(row?);
         }
     }
-    let mut placed_any = false;
-    for (album, candidates) in &albums {
-        match savepoint(tx, "place_scanned", || {
-            place_album(tx, album, candidates, now)
-        })? {
-            Ok(placed) => placed_any |= placed,
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    album_id = album.as_str(),
-                    "scanned files not placed on the album's edition; the next run end tries again"
-                );
-            }
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    match savepoint(tx, "place_scanned", || {
+        place_album(tx, album, &candidates, now)
+    })? {
+        Ok(placed) => Ok(placed),
+        Err(error) if crate::scan::sqlite_store::is_interrupted(&error) => Err(error),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                album_id = album,
+                "scanned files not placed on the album's edition; the next run end tries again"
+            );
+            Ok(false)
         }
     }
-    if placed_any {
-        bump_catalog(tx)?;
-    }
-    Ok(())
 }
 
 /// Place one album's candidates; whether anything was placed.

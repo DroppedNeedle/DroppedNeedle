@@ -1018,6 +1018,9 @@ pub(crate) fn settle_holders(
         settle(tx, &rows, now_ms)
     })?;
     if let Err(error) = settled {
+        if crate::scan::sqlite_store::is_interrupted(&error) {
+            return Err(error);
+        }
         tracing::warn!(%error, "the app's artist links could not be settled; a later pass tries again");
     }
     Ok(())

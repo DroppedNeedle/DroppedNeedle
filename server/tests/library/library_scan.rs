@@ -2915,14 +2915,23 @@ struct RegroupRig {
 
 impl RegroupRig {
     fn new(name: &str) -> Self {
+        Self::with_limits(name, LaneLimits::patient(), Arc::new(SystemClock))
+    }
+
+    /// A rig whose writer lane runs on `limits`, dating its runs by `clock`.
+    fn with_limits(
+        name: &str,
+        limits: LaneLimits,
+        clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
+    ) -> Self {
         let scratch = ScratchDir::new(name);
         let root = scratch.join("music");
         std::fs::create_dir_all(&root).expect("root");
         let db = scratch.join("app.db");
         migrated_db(&db);
         let store = Arc::new(SqliteScanStore::new(
-            droppedneedle_kernel::db::Db::open_for_tests(&db).expect("database opens"),
-            Arc::new(SystemClock),
+            droppedneedle_kernel::db::Db::open_for_tests_with(&db, limits).expect("database opens"),
+            Arc::clone(&clock),
         ));
         let reader = Arc::new(RetagReader {
             albums: std::sync::Mutex::default(),
@@ -2947,7 +2956,7 @@ impl RegroupRig {
             BlockingPool::new(4),
             Arc::clone(&reader),
             Arc::new(StaticResolver::new(registry)),
-            Arc::new(SystemClock),
+            clock,
             ScanEventPublisher::new(Arc::new(|_| {})),
             WorkWakeups::new(),
         );
@@ -13770,4 +13779,439 @@ async fn confirm_deleted_sub_mount_succeeds_while_parent_root_trips_mass_missing
     assert_eq!(remaining[0].relative_path, ".");
     assert_eq!(remaining[0].missing_count, Some(35));
     assert_eq!(remaining[0].guard_total_count, Some(40));
+}
+
+// ---------------------------------------------------------------------------
+// End passes whose work is cut into chunks off the writer lane.
+// ---------------------------------------------------------------------------
+
+/// The end pass a scan still owes, by name, or `None` once none is left.
+fn owed_pass(rig: &RegroupRig, run_id: &str) -> Option<String> {
+    rig.text(&format!(
+        "SELECT next_end_pass FROM library_scan_runs WHERE id = '{run_id}'"
+    ))
+}
+
+/// A `spin` table of `rows` rows: a trigger counting three of them costs
+/// about what one album's slower write costs.
+fn spin(rig: &RegroupRig, rows: usize) {
+    rig.run(&format!(
+        "CREATE TABLE spin (v INTEGER); \
+         INSERT INTO spin WITH RECURSIVE n(i) AS \
+         (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows}) SELECT i FROM n;"
+    ));
+}
+
+/// Six hands-off albums replaced in one scan, under a budget one pass's six
+/// holds outlast: the run's end still marks every replacement and owes no
+/// pass afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn hold_replacements_chunks_past_the_write_budget() {
+    let limits = LaneLimits {
+        background: Budget {
+            warn: Duration::from_millis(100),
+            abort: Duration::from_millis(250),
+        },
+        ..LaneLimits::default()
+    };
+    let mut rig = RegroupRig::with_limits("scan-end-hold-chunks", limits, Arc::new(SystemClock));
+    let mut olds = Vec::new();
+    for n in 0..6 {
+        olds.push(rig.plant(&format!("o{n}"), 3, &format!("Old {n}"), None));
+    }
+    rig.plant("filler", 3, "Filler", None);
+    rig.scan().await;
+    for files in &olds {
+        let album = rig.album_of(&files[0]);
+        rig.run(&keep(&album, Hands::Unmanaged));
+    }
+    let mut landed = Vec::new();
+    for (n, files) in olds.iter().enumerate() {
+        landed.push(rig.move_into(files, &format!("n{n}"), "", &format!("New {n}"), None));
+    }
+    spin(&rig, 220);
+    rig.run(
+        "CREATE TRIGGER slow_takeover BEFORE INSERT ON library_album_takeovers \
+         WHEN NEW.cause = 'replaced_hands_off' \
+         BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;",
+    );
+
+    let run = rig.scan_to_its_end().await;
+    assert_eq!(run.state.scan_state(), ScanState::Completed);
+    let new: Vec<String> = landed.iter().map(|files| rig.album_of(&files[0])).collect();
+    assert_eq!(rig.held(), {
+        let mut held = new.clone();
+        held.sort();
+        held
+    });
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM library_scan_held_scopes"),
+        0
+    );
+    assert_eq!(
+        rig.count(
+            "SELECT COUNT(*) FROM library_scan_failures WHERE failure_code = 'MASS_MISSING_GUARD'"
+        ),
+        0
+    );
+    assert_eq!(owed_pass(&rig, &run.id), None, "every pass settled");
+}
+
+/// Seven first halves of retagged albums under a budget one pass's seven
+/// carries outlast: six carry in bounded chunks, the seventh times out on
+/// its own, and the pass is put off. Once the wait is over and the slow
+/// write is gone, the retry carries the seventh only: no audit row is
+/// duplicated, and an exclusion a person lifted on a carried album is not
+/// put back.
+#[tokio::test(flavor = "multi_thread")]
+async fn carry_to_first_half_chunks_without_duplicating_audit_rows() {
+    let limits = LaneLimits {
+        background: Budget {
+            warn: Duration::from_millis(100),
+            abort: Duration::from_millis(250),
+        },
+        ..LaneLimits::default()
+    };
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
+    let mut rig = RegroupRig::with_limits("scan-end-carry-chunks", limits, clock.clone());
+    let mut olds = Vec::new();
+    for n in 0..7 {
+        olds.push(rig.plant(&format!("o{n}"), 4, &format!("Before {n}"), None));
+    }
+    rig.plant("filler", 3, "Filler", None);
+    rig.scan().await;
+    let mut albums = Vec::new();
+    for files in &olds {
+        let album = rig.album_of(&files[0]);
+        rig.run(&keep(&album, Hands::Unmanaged));
+        albums.push(album);
+    }
+    // The pass walks the old albums by id: the slow one is the last, so
+    // every other pair commits before its own turn times out.
+    let slow = albums
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.cmp(b))
+        .map(|(n, _)| n)
+        .expect("an album");
+    let mut landed = Vec::new();
+    for (n, files) in olds.iter().enumerate() {
+        let half = files[..2].to_vec();
+        rig.tag(&half, &format!("After {n}"));
+        landed.push(half);
+    }
+    spin(&rig, 220);
+    rig.run(&format!(
+        "CREATE TABLE spin_slow (v INTEGER); \
+         INSERT INTO spin_slow WITH RECURSIVE n(i) AS \
+         (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) SELECT i FROM n; \
+         CREATE TRIGGER slow_carry BEFORE INSERT ON library_catalog_actions \
+         WHEN NEW.action_kind = 'retag_first_half' \
+         BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END; \
+         CREATE TRIGGER slow_carry_last BEFORE INSERT ON library_catalog_actions \
+         WHEN NEW.action_kind = 'retag_first_half' AND EXISTS (SELECT 1 FROM local_albums \
+           WHERE id = NEW.local_album_id AND title = 'After {slow}') \
+         BEGIN SELECT (SELECT COUNT(*) FROM spin_slow a, spin_slow b, spin_slow c); END;"
+    ));
+
+    let run = rig.scan_to_its_end().await;
+    assert_eq!(run.state.scan_state(), ScanState::Completed);
+    let carried: Vec<String> = {
+        let total = rig.count(
+            "SELECT COUNT(*) FROM library_catalog_actions WHERE action_kind = 'retag_first_half'",
+        );
+        (0..total)
+            .map(|n| {
+                rig.text(&format!(
+                    "SELECT local_album_id FROM library_catalog_actions \
+                     WHERE action_kind = 'retag_first_half' ORDER BY local_album_id LIMIT 1 OFFSET {n}"
+                ))
+                .expect("a carried album")
+            })
+            .collect()
+    };
+    assert_eq!(
+        carried.len(),
+        6,
+        "six carried before the slow one: owed {:?}, pairs {}, moves {}, held {}, guard {}",
+        owed_pass(&rig, &run.id),
+        rig.count("SELECT COUNT(*) FROM library_retag_pairs"),
+        rig.count("SELECT COUNT(*) FROM library_scan_album_moves"),
+        rig.count("SELECT COUNT(*) FROM library_scan_held_scopes"),
+        rig.count(
+            "SELECT COUNT(*) FROM library_scan_failures WHERE failure_code = 'MASS_MISSING_GUARD'"
+        ),
+    );
+    assert_eq!(
+        owed_pass(&rig, &run.id).as_deref(),
+        Some("scan_end_carry_to_first_half"),
+        "the seventh waits"
+    );
+
+    // A person lifts one carried album's exclusion while the pass waits:
+    // the retry must not apply it again from the old album.
+    let lifted = carried[0].clone();
+    rig.run(&format!(
+        "DELETE FROM library_management_exclusions WHERE local_album_id = '{lifted}'"
+    ));
+    let lifted_at = || {
+        rig.count(&format!(
+            "SELECT COUNT(*) FROM library_management_exclusions WHERE local_album_id = '{lifted}'"
+        ))
+    };
+    assert_eq!(lifted_at(), 0);
+
+    rig.run("DROP TRIGGER slow_carry; DROP TRIGGER slow_carry_last;");
+    clock.advance(61_000);
+    rig.coordinator
+        .run_once(&HashMap::from([("music".to_owned(), rig.root.clone())]))
+        .await;
+    assert_eq!(owed_pass(&rig, &run.id), None, "the retry settles the run");
+    let new: Vec<String> = landed.iter().map(|files| rig.album_of(&files[0])).collect();
+    for album in &new {
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_catalog_actions \
+                 WHERE action_kind = 'retag_first_half' AND local_album_id = '{album}'"
+            )),
+            1,
+            "{album} has one audit row"
+        );
+    }
+    assert_eq!(lifted_at(), 0, "the lifted exclusion stays lifted");
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM library_retag_pairs"),
+        0,
+        "no store error is left"
+    );
+}
+
+/// The library-wide joins of one run end, under a budget all of them
+/// together outlast: six albums replaced on their edition and six pairs of
+/// split copies, each joining in its own bounded chunk.
+#[tokio::test(flavor = "multi_thread")]
+async fn library_wide_joins_chunk_past_the_write_budget() {
+    let limits = LaneLimits {
+        background: Budget {
+            warn: Duration::from_millis(100),
+            abort: Duration::from_millis(250),
+        },
+        ..LaneLimits::default()
+    };
+    let mut rig = RegroupRig::with_limits("scan-end-join-chunks", limits, Arc::new(SystemClock));
+    rig.plant("filler", 1, "Filler", None);
+    rig.scan().await;
+    let run = rig.runs().pop().expect("a scan ran");
+    // The run that judges the replaced rows: old rows missing inside it,
+    // new rows read after it, and a walk of another folder only.
+    rig.run(&format!(
+        "UPDATE library_scan_runs SET started_at = 1000, terminal_at = 2000, \
+         next_end_pass = 'scan_end_join_replaced', end_pass_waits_used = 0, \
+         end_pass_retry_at = NULL WHERE id = '{run}'; \
+         UPDATE library_scan_run_scopes SET relative_path = 'filler' WHERE run_id = '{run}';"
+    ));
+    rig.run(&join_fixture_sql());
+    spin(&rig, 220);
+    rig.run(
+        "CREATE TRIGGER slow_alias BEFORE INSERT ON local_album_aliases \
+         WHEN NEW.kind = 'merged_album' \
+         BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;",
+    );
+
+    rig.coordinator
+        .run_once(&HashMap::from([("music".to_owned(), rig.root.clone())]))
+        .await;
+    for n in 0..6 {
+        assert_eq!(
+            rig.text(&format!(
+                "SELECT retired_into_album_id FROM local_albums WHERE id = 'ro{n}'"
+            ))
+            .as_deref(),
+            Some(format!("rn{n}").as_str()),
+            "replaced album {n}"
+        );
+        assert_eq!(
+            rig.text(&format!(
+                "SELECT retired_into_album_id FROM local_albums WHERE id = 'cb{n}'"
+            ))
+            .as_deref(),
+            Some(format!("ca{n}").as_str()),
+            "split copy {n}"
+        );
+    }
+    assert_eq!(owed_pass(&rig, &run), None, "every pass settled");
+}
+
+/// The rows the join brief judges: six albums whose files another album
+/// replaced on their accepted release, and six releases split over two
+/// copies. Written as the rows a scan would leave, so no file is read.
+fn join_fixture_sql() -> String {
+    let mut sql = String::from(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+         updated_at) VALUES ('artist', 'Artist', 'artist', 'person', 0, 0);",
+    );
+    for n in 0..6 {
+        sql.push_str(&format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_name, album_artist_name_folded, album_artist_id, grouping_source, \
+             created_at, updated_at) VALUES \
+             ('ro{n}', 'music', 'ro{n}', 'Replaced Old {n}', 'replaced old {n}', 'Artist', \
+             'artist', 'artist', 'automatic', 10, 10), \
+             ('rn{n}', 'music', 'rn{n}', 'Replaced New {n}', 'replaced new {n}', 'Artist', \
+             'artist', 'artist', 'automatic', 20, 20); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+             ('ro{n}', 'musicbrainz', 'rg-r{n}', 'rel-r{n}', 'automatic', 0), \
+             ('rn{n}', 'musicbrainz', 'rg-r{n}', 'rel-r{n}', 'automatic', 0); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, disc_number, track_number, file_format, \
+             availability, missing_at, ingest_source, imported_at, membership_source) VALUES \
+             ('to{n}', 'ro{n}', 'music', '/m/ro{n}/a.flac', 'ro{n}/a.flac', 'h-ro{n}', 1, 1, \
+             's-ro{n}', 'O', 'o', 'Replaced Old {n}', 'replaced old {n}', 1, 1, 'flac', \
+             'missing', 1500, 'scan', 500, 'automatic'), \
+             ('tn{n}', 'rn{n}', 'music', '/m/rn{n}/a.flac', 'rn{n}/a.flac', 'h-rn{n}', 1, 1, \
+             's-rn{n}', 'N', 'n', 'Replaced New {n}', 'replaced new {n}', 1, 1, 'flac', \
+             'indexed', NULL, 'scan', 2500, 'automatic'); \
+             INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, medium_position, \
+             release_track_position, decision_source, selected_at) VALUES \
+             ('to{n}', 'musicbrainz', 'rec-ro{n}', 'rel-r{n}', 'rt-r{n}', 1, 1, 'automatic', 0), \
+             ('tn{n}', 'musicbrainz', 'rec-rn{n}', 'rel-r{n}', 'rt-r{n}', 1, 1, 'automatic', 0);"
+        ));
+        sql.push_str(&format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_name, album_artist_name_folded, album_artist_id, grouping_source, \
+             created_at, updated_at) VALUES \
+             ('ca{n}', 'music', 'ca{n}', 'Copies A {n}', 'copies a {n}', 'Artist', 'artist', \
+             'artist', 'automatic', 30, 30), \
+             ('cb{n}', 'music', 'cb{n}', 'Copies B {n}', 'copies b {n}', 'Artist', 'artist', \
+             'artist', 'automatic', 40, 40); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+             ('ca{n}', 'musicbrainz', 'rg-c{n}', 'rel-c{n}', 'automatic', 0), \
+             ('cb{n}', 'musicbrainz', 'rg-c{n}', 'rel-c{n}', 'automatic', 0); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, disc_number, track_number, file_format, \
+             ingest_source, imported_at, membership_source) VALUES \
+             ('ta{n}', 'ca{n}', 'music', '/m/ca{n}/a.flac', 'ca{n}/a.flac', 'h-ca{n}', 1, 1, \
+             's-ca{n}', 'A', 'a', 'Copies A {n}', 'copies a {n}', 1, 1, 'flac', 'scan', 500, \
+             'automatic'), \
+             ('tb{n}', 'cb{n}', 'music', '/m/cb{n}/a.flac', 'cb{n}/a.flac', 'h-cb{n}', 1, 1, \
+             's-cb{n}', 'B', 'b', 'Copies B {n}', 'copies b {n}', 1, 2, 'flac', 'scan', 500, \
+             'automatic'); \
+             INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, medium_position, \
+             release_track_position, decision_source, selected_at) VALUES \
+             ('ta{n}', 'musicbrainz', 'rec-ca{n}', 'rel-c{n}', 'rt-ca{n}', 1, 1, 'automatic', 0), \
+             ('tb{n}', 'musicbrainz', 'rec-cb{n}', 'rel-c{n}', 'rt-cb{n}', 1, 2, 'automatic', 0);"
+        ));
+    }
+    sql
+}
+
+/// A hold whose rows a clean scan lets go remembers them in bounded chunks;
+/// a store error while they are remembered lifts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_scopes_chunks_remember_and_keeps_holds_on_judge_error() {
+    let limits = LaneLimits {
+        background: Budget {
+            warn: Duration::from_millis(100),
+            abort: Duration::from_millis(250),
+        },
+        ..LaneLimits::default()
+    };
+
+    // The hold lifts, and remembering its six rows outlasts the budget as
+    // one turn.
+    let mut rig = RegroupRig::with_limits("scan-end-held-remember", limits, Arc::new(SystemClock));
+    rig.plant("Album", 6, "Held Album", None);
+    rig.scan().await;
+    rig.run(
+        "INSERT INTO library_scan_held_scopes (root_id, relative_path, held_at, \
+         missing_count, indexed_count) VALUES ('music', 'Album', 0, 1, 6);",
+    );
+    spin(&rig, 220);
+    rig.run(
+        "CREATE TRIGGER slow_remember BEFORE INSERT ON library_scan_unjudged_tracks \
+         BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;",
+    );
+    let run = rig.scan_to_its_end().await;
+    assert_eq!(run.state.scan_state(), ScanState::Completed);
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM library_scan_held_scopes"),
+        0,
+        "the hold lifts: owed {:?}, remembered {}, guard {}",
+        owed_pass(&rig, &run.id),
+        rig.count("SELECT COUNT(*) FROM library_scan_unjudged_tracks"),
+        rig.count(
+            "SELECT COUNT(*) FROM library_scan_failures WHERE failure_code = 'MASS_MISSING_GUARD'"
+        ),
+    );
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM library_scan_unjudged_tracks"),
+        6,
+        "every row is remembered"
+    );
+    assert_eq!(owed_pass(&rig, &run.id), None, "every pass settled");
+
+    // A store error while the held replacement is marked leaves the hold
+    // in place: nothing is lifted or woken.
+    let mut rig = RegroupRig::with_limits("scan-end-held-judge", limits, Arc::new(SystemClock));
+    let held = rig.plant("a", 1, "Held B", None);
+    rig.scan().await;
+    let new = rig.album_of(&held[0]);
+    let old = "old-held";
+    rig.run(&format!(
+        "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) \
+         VALUES ('u1', 'U', 'user', 1); \
+         INSERT INTO library_scan_held_scopes (root_id, relative_path, held_at, \
+         missing_count, indexed_count) VALUES ('music', 'a', 0, 1, 1); \
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_name, album_artist_name_folded, album_artist_id, grouping_source, \
+         created_at, updated_at) VALUES ('{old}', 'music', '{old}', 'Held Old', \
+         'held old', 'Artist', 'artist', (SELECT album_artist_id FROM local_albums \
+         WHERE id = '{new}'), 'automatic', 1, 1); \
+         INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('{old}', 'musicbrainz', 'rg-held', 'rel-held', 'automatic', 0); \
+         INSERT INTO library_management_exclusions (local_album_id, reason, \
+         excluded_by_user_id, excluded_at) VALUES ('{old}', 'by hand', 'u1', 1); \
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+         path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+         album_title, album_title_folded, disc_number, track_number, file_format, \
+         availability, missing_at, ingest_source, imported_at, membership_source) VALUES \
+         ('old-row', '{old}', 'music', '/m/a/gone.flac', 'a/gone.flac', 'h-old', 1, 1, \
+         's-old', 'Gone', 'gone', 'Held Old', 'held old', 1, 1, 'flac', 'missing', 1, \
+         'scan', 0, 'automatic'); \
+         INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) \
+         SELECT '{new}', 'musicbrainz', 'rg-held', 'rel-held', 'automatic', 0 \
+         WHERE NOT EXISTS (SELECT 1 FROM local_album_external_identities \
+           WHERE local_album_id = '{new}'); \
+         INSERT INTO local_track_external_identities (local_track_id, provider, \
+         recording_mbid, release_mbid, release_track_mbid, medium_position, \
+         release_track_position, decision_source, selected_at) \
+         SELECT id, 'musicbrainz', 'rec-held', 'rel-held', 'rt-held', 1, 1, 'automatic', 0 \
+         FROM local_tracks WHERE local_album_id = '{new}'; \
+         INSERT INTO local_track_external_identities (local_track_id, provider, \
+         recording_mbid, release_mbid, release_track_mbid, medium_position, \
+         release_track_position, decision_source, selected_at) \
+         VALUES ('old-row', 'musicbrainz', 'rec-old', 'rel-held', 'rt-held', 1, 1, \
+         'automatic', 0); \
+         CREATE TRIGGER refuse_mark BEFORE INSERT ON library_album_takeovers \
+         WHEN NEW.cause = 'retag_followed' \
+         BEGIN SELECT RAISE(ABORT, 'refused for the test'); END;"
+    ));
+    let run = rig.scan_to_its_end().await;
+    assert_eq!(run.state.scan_state(), ScanState::Completed);
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM library_scan_held_scopes"),
+        1,
+        "the hold stays"
+    );
+    assert_eq!(owed_pass(&rig, &run.id), None, "the pass moved on");
 }

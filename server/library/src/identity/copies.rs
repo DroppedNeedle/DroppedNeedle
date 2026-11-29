@@ -92,23 +92,22 @@ pub fn copy_on_release(
     Ok(None)
 }
 
-/// Each release at least two live copies with an accepted match name,
-/// with those copies in the order the library shows a copy: a person's
-/// choice first, then the oldest.
-pub(crate) fn split_copies(conn: &Connection) -> rusqlite::Result<Vec<(String, Vec<String>)>> {
-    let releases: Vec<String> = conn
-        .prepare_cached(sql::SPLIT_RELEASES.text())?
+/// Every release at least two live copies with an accepted match name.
+pub(crate) fn split_releases(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(sql::SPLIT_RELEASES.text())?
         .query_map(params![PROVIDER], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut split = Vec::with_capacity(releases.len());
-    for release in releases {
-        let copies = conn
-            .prepare_cached(sql::SPLIT_COPIES.text())?
-            .query_map(params![release, PROVIDER], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        split.push((release, copies));
-    }
-    Ok(split)
+        .collect()
+}
+
+/// The copies of `release` ([`split_releases`]), in the order the library
+/// shows a copy: a person's choice first, then the oldest.
+pub(crate) fn split_copies_for_release(
+    conn: &Connection,
+    release: &str,
+) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(sql::SPLIT_COPIES.text())?
+        .query_map(params![release, PROVIDER], |row| row.get(0))?
+        .collect()
 }
 
 /// Whether `copy` could not join `survivor` on `release` (lowered): a file

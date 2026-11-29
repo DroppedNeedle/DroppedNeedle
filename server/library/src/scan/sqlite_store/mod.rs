@@ -164,7 +164,11 @@ impl SqliteScanStore {
     }
 
     /// [`Self::write_chunked`] with `chunk_rows` items a turn, for chunks
-    /// whose items each cost more than a row.
+    /// whose items each cost more than a row. A turn that runs past the
+    /// lane's budget is tried again in narrower chunks from the same item,
+    /// so a large album's share of the work lands in pieces rather than
+    /// losing every earlier chunk; only a single item that runs out of time
+    /// fails the whole write.
     fn write_chunked_by<T>(
         &self,
         stop: &RunStop,
@@ -175,6 +179,7 @@ impl SqliteScanStore {
     ) -> Result<usize, ScanStoreError> {
         let mut done = 0usize;
         let mut counted = 0usize;
+        let mut width = chunk_rows.max(1);
         let mut backoff = Backoff::new();
         loop {
             // One count per chunk the closure finished; a chunk that then
@@ -183,7 +188,7 @@ impl SqliteScanStore {
             let written = self.db.write_chunked_blocking(
                 name,
                 &items[done..],
-                chunk_rows,
+                width,
                 stop.flag(),
                 |rows: &[T], tx| -> Result<(), ScanStoreError> {
                     counts.push(chunk(rows, tx)?);
@@ -191,7 +196,7 @@ impl SqliteScanStore {
                 },
             );
             let committed =
-                |rows: usize| -> usize { counts.iter().take(rows.div_ceil(chunk_rows)).sum() };
+                |rows: usize| -> usize { counts.iter().take(rows.div_ceil(width)).sum() };
             match written {
                 Ok(_) => return Ok(counted + counts.iter().sum::<usize>()),
                 Err(ChunkedError::Cancelled { .. }) => return Err(ScanStoreError::Stopped),
@@ -202,6 +207,21 @@ impl SqliteScanStore {
                     counted += committed(rows);
                     done += rows;
                     backoff.pause(stop, name)?;
+                }
+                Err(ChunkedError::Failed {
+                    rows,
+                    error: error @ ScanStoreError::TxTimeout { .. },
+                }) => {
+                    counted += committed(rows);
+                    done += rows;
+                    // Shrink from what the failing chunk actually held: a
+                    // short tail must not be tried again at the same size.
+                    let tried = width.min(items.len().saturating_sub(done));
+                    if tried > 1 {
+                        width = (tried / 5).max(1);
+                    } else {
+                        return Err(error);
+                    }
                 }
                 Err(ChunkedError::Failed { error, .. }) => return Err(error),
             }
@@ -232,6 +252,13 @@ pub(crate) fn scratch_store() -> (
 fn normalize_key(raw: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     raw.nfc().collect()
+}
+
+/// Whether a statement was stopped by the run's progress handler. The
+/// lane has aborted the transaction, so a pass must stop at once rather
+/// than log the abort as a store failure and go on.
+pub(crate) fn is_interrupted(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
 }
 
 fn sha256_hex(value: &str) -> String {

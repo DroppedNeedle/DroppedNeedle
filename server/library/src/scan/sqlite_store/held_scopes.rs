@@ -13,7 +13,7 @@
 //! held: a retag that keeps them keeps their records too, which the
 //! takeover checks see.
 //!
-//! Each run end first judges the held albums ([`mark_replacements`]): one
+//! Each run end first judges the held albums ([`judge_album`]): one
 //! that holds the same edition's tracks as an album whose files went since
 //! the hold began is left unmanaged at once where the retag join would
 //! leave it so, without waiting for the folder. A folder whose files were
@@ -43,85 +43,22 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use crate::corrections::continuation::accepted_release;
 use crate::corrections::retag_merge::album_has_record;
 use crate::identify::sqlite::{match_chosen, release_chosen};
-use crate::management::automatic;
 use crate::management::takeover::{self, Cause};
 use crate::scan::sql::HeldRows;
-use droppedneedle_kernel::db::savepoint;
-
-/// Judge the held albums and remember the ones the lift lets go, lift the
-/// holds run `run_id` settled, record the folders it held back, then wake
-/// the albums parked on a lifted hold. Part of the run-end transaction.
-/// When the judging fails, nothing is remembered, lifted or woken at this
-/// run end.
-pub(super) fn settle(tx: &Transaction<'_>, run_id: &str, now: f64) -> rusqlite::Result<()> {
-    let judged = mark_replacements(tx, run_id, now)?;
-    let lifted = if judged {
-        tx.execute(
-            crate::scan::sql::LIFT_SETTLED_HOLDS.text(),
-            params![run_id, crate::clock::ms(now)],
-        )?
-    } else {
-        0
-    };
-    let settled = tx.execute(
-        crate::scan::sql::SETTLE.text(),
-        params![run_id, crate::clock::ms(now)],
-    )?;
-    if lifted > 0 || settled > 0 {
-        super::bump_scan_stream(tx)?;
-    }
-    if lifted > 0 {
-        automatic::wake(tx, Some(automatic::SCAN_HELD_BACK), now)?;
-        tracing::info!(
-            run_id,
-            folders = lifted,
-            "scan found held-back folders as expected; their new files may be managed again"
-        );
-    }
-    Ok(())
-}
-
-/// Leave a held album unmanaged where it replaced an album the retag join
-/// would leave it unmanaged after, then remember the held rows the lift
-/// lets go ([`remember`]), in a savepoint of the caller's transaction.
-/// Returns whether it judged: a store error rolls the savepoint back with
-/// one warning, and the next run end judges again.
-///
-/// An album B with held rows, live, with no takeover mark and no record of
-/// any of its files, replaces an album A when:
-///
-/// 1. both are matched to the same accepted exact release;
-/// 2. a held row of B and a row of A that is neither an alias nor excluded
-///    name the same MusicBrainz release track;
-/// 3. that row of A went since the hold began: marked missing since then,
-///    by a scan or a person, or still indexed and walked past by this run.
-///
-/// B is then marked as [`step_back`] says. `files_changed` wins when B
-/// replaced several albums. Nothing is joined, marked missing or written,
-/// and no hold is lifted here.
-fn mark_replacements(tx: &Transaction<'_>, run_id: &str, now: f64) -> rusqlite::Result<bool> {
-    match savepoint(tx, "mark_replacements", || {
-        judge(tx, run_id, now).and_then(|()| remember(tx, run_id, now))
-    })? {
-        Ok(()) => Ok(true),
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                run_id,
-                "new albums in held folders were not judged; the folders stay held"
-            );
-            Ok(false)
-        }
-    }
-}
 
 /// Each new album with the old albums it may have replaced, and the held
 /// rows paired with each old album.
-type Found = BTreeMap<String, BTreeMap<String, Vec<String>>>;
+pub(super) type Found = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 
-fn replacements(tx: &Transaction<'_>, source: HeldRows, key: &str) -> rusqlite::Result<Found> {
+/// The new albums under the holds run `run_id` ends, with the old albums
+/// they may have replaced and the held rows paired with each.
+pub(super) fn holding_replacements(conn: &Connection, run_id: &str) -> rusqlite::Result<Found> {
+    replacements(conn, HeldRows::UnderHolds, run_id)
+}
+
+fn replacements(conn: &Connection, source: HeldRows, key: &str) -> rusqlite::Result<Found> {
     let mut found = Found::new();
-    let mut statement = tx.prepare_cached(&crate::scan::sql::replacements_sql(source))?;
+    let mut statement = conn.prepare_cached(&crate::scan::sql::replacements_sql(source))?;
     let rows = statement.query_map(params![key], |row| {
         let row = crate::scan::sql::ReplacementRow::read(row)?;
         Ok((row.new_album_id, row.old_album_id, row.track_id))
@@ -138,23 +75,43 @@ fn replacements(tx: &Transaction<'_>, source: HeldRows, key: &str) -> rusqlite::
     Ok(found)
 }
 
-fn judge(tx: &Transaction<'_>, run_id: &str, now: f64) -> rusqlite::Result<()> {
-    for (album, olds) in &replacements(tx, HeldRows::UnderHolds, run_id)? {
-        if takeover::is_marked(tx, album)? || album_has_record(tx, album)? {
-            continue;
-        }
-        let Some(release) = accepted_release(tx, album)? else {
-            continue;
-        };
-        if let Some((cause, replaced)) = mark_replaced(tx, album, &release, olds, now)? {
-            tracing::info!(
-                run_id,
-                album_id = album.as_str(),
-                replaced = ?replaced,
-                cause = cause.as_str(),
-                "new album in a held folder left unmanaged as a retag of the album it replaced"
-            );
-        }
+/// Leave `album` unmanaged where its held rows replaced one of `olds`. A
+/// run end judges each album the holds find in a turn of its own, in a
+/// savepoint; when judging fails it lifts nothing and wakes nothing.
+///
+/// An album B with held rows, live, with no takeover mark and no record of
+/// any of its files, replaces an album A when:
+///
+/// 1. both are matched to the same accepted exact release;
+/// 2. a held row of B and a row of A that is neither an alias nor excluded
+///    name the same MusicBrainz release track;
+/// 3. that row of A went since the hold began: marked missing since then,
+///    by a scan or a person, or still indexed and walked past by this run.
+///
+/// B is then marked as [`step_back`] says. `files_changed` wins when B
+/// replaced several albums. Nothing is joined, marked missing or written,
+/// and no hold is lifted here.
+pub(super) fn judge_album(
+    tx: &Transaction<'_>,
+    run_id: &str,
+    album: &str,
+    olds: &BTreeMap<String, Vec<String>>,
+    now: f64,
+) -> rusqlite::Result<()> {
+    if takeover::is_marked(tx, album)? || album_has_record(tx, album)? {
+        return Ok(());
+    }
+    let Some(release) = accepted_release(tx, album)? else {
+        return Ok(());
+    };
+    if let Some((cause, replaced)) = mark_replaced(tx, album, &release, olds, now)? {
+        tracing::info!(
+            run_id,
+            album_id = album,
+            replaced = ?replaced,
+            cause = cause.as_str(),
+            "new album in a held folder left unmanaged as a retag of the album it replaced"
+        );
     }
     Ok(())
 }
@@ -216,33 +173,62 @@ fn step_back(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<Option
     Ok(None)
 }
 
+/// The held rows the holds run `?1` lifts let go, of every live album, with
+/// each row's earliest hold: `(album, track, held_at)`.
+pub(super) fn let_go_rows(
+    conn: &Connection,
+    run_id: &str,
+    now: f64,
+) -> rusqlite::Result<Vec<(String, String, i64)>> {
+    let mut statement = conn.prepare_cached(crate::scan::sql::ROWS_LET_GO.text())?;
+    let rows = statement.query_map(params![run_id, crate::clock::ms(now)], |row| {
+        let row = crate::scan::sql::LetGoRow::read(row)?;
+        Ok((row.local_album_id, row.id, row.first_held_at))
+    })?;
+    rows.collect()
+}
+
 /// Remember the held rows the holds run `?1` lifts let go, of every live
 /// album with no takeover mark and no record of any of its files, so the
 /// album is judged before it is first written. A track under several holds,
-/// or remembered already, keeps the earliest start.
-fn remember(tx: &Transaction<'_>, run_id: &str, now: f64) -> rusqlite::Result<()> {
-    let mut albums: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
-    {
-        let mut statement = tx.prepare_cached(crate::scan::sql::ROWS_LET_GO.text())?;
-        let rows = statement.query_map(params![run_id, crate::clock::ms(now)], |row| {
-            let row = crate::scan::sql::LetGoRow::read(row)?;
-            Ok((row.local_album_id, row.id, row.first_held_at))
-        })?;
-        for row in rows {
-            let (album, track, held_at) = row?;
-            albums.entry(album).or_default().push((track, held_at));
-        }
-    }
+/// or remembered already, keeps the earliest start. Each entry is
+/// `(album, track, held_at)` ([`let_go_rows`]).
+pub(super) fn remember_entries(
+    tx: &Transaction<'_>,
+    entries: &[(String, String, i64)],
+) -> rusqlite::Result<()> {
     let mut insert = tx.prepare_cached(crate::scan::sql::REMEMBER.text())?;
-    for (album, tracks) in &albums {
-        if takeover::is_marked(tx, album)? || album_has_record(tx, album)? {
-            continue;
-        }
-        for (track, held_at) in tracks {
+    let mut open: BTreeMap<&str, bool> = BTreeMap::new();
+    for (album, track, held_at) in entries {
+        let allowed = match open.get(album.as_str()) {
+            Some(allowed) => *allowed,
+            None => {
+                let allowed = !takeover::is_marked(tx, album)? && !album_has_record(tx, album)?;
+                open.insert(album.as_str(), allowed);
+                allowed
+            }
+        };
+        if allowed {
             insert.execute(params![track, held_at])?;
         }
     }
     Ok(())
+}
+
+/// The `(root, path)` keys of the held folders the holds run `?1` lets go,
+/// for the caller to delete in the turn that lifts them. `now` is the run's
+/// end, for a run with no start.
+pub(super) fn settled_hold_keys(
+    conn: &Connection,
+    run_id: &str,
+    now: f64,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut statement = conn.prepare_cached(crate::scan::sql::SETTLED_HOLD_KEYS.text())?;
+    let rows = statement.query_map(params![run_id, crate::clock::ms(now)], |row| {
+        let row = crate::scan::sql::ConfirmedScopeRow::read(row)?;
+        Ok((row.root_id, row.relative_path))
+    })?;
+    rows.collect()
 }
 
 /// Whether a lifted hold let some of the album's files go before the album
@@ -253,7 +239,7 @@ pub(crate) fn remembered(conn: &Connection, album_id: &str) -> rusqlite::Result<
 }
 
 /// Judge an album a lifted hold let go before automatic management first
-/// writes it, as a run end judges a held album ([`mark_replacements`]),
+/// writes it, as a run end judges a held album ([`judge_album`]),
 /// then forget its remembered rows whatever is decided. Returns whether it
 /// was marked taken over.
 ///

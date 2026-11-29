@@ -33,19 +33,15 @@
 use std::collections::BTreeMap;
 
 use super::artists::{self, Credit, Own, upsert_artist};
-use super::hands_off::hold_replacements;
-use super::held_scopes;
 use super::retag_pairs::{self, RetagPairReason, RetagPairState};
 use super::*;
 use crate::catalog_actions::ActionKind;
 use crate::catalog_actions::CatalogAction;
 use crate::catalog_actions::record_action;
 use crate::catalog_revision::bump_catalog;
-use crate::corrections::artist_convergence::{converge_artists, record_move};
-use crate::corrections::continuation::{Pair, Scope, continue_tracks};
-use crate::corrections::copy_join::join_copies;
-use crate::corrections::placement::place_scanned;
-use crate::corrections::release_join::{Verdict, join_replaced, judge};
+use crate::corrections::artist_convergence::record_move;
+use crate::corrections::continuation::Pair;
+use crate::corrections::release_join::{Verdict, judge};
 use crate::corrections::retag_merge::{JoinCause, MergeOutcome, album_has_record, merge_retagged};
 use crate::identify::artist_links::{mark_stale, placeholder};
 use crate::identify::queue::offer_again;
@@ -2163,25 +2159,9 @@ fn released_by(tx: &Connection, run_id: &str, album_id: &str) -> rusqlite::Resul
 }
 
 /// One pass of what a run settles once it has ended: its name, which is
-/// also its lane turns' name, and the work.
+/// also its lane turns' name. `SqliteScanStore::end_pass` knows its work.
 pub(super) struct EndPass {
     pub(super) name: EndPassName,
-    pub(super) work: EndWork,
-}
-
-/// How a pass's work is cut into lane turns. Each takes the run and the
-/// time it ended.
-pub(super) enum EndWork {
-    /// One turn, answering how many albums it offered for identification.
-    Whole(fn(&rusqlite::Transaction<'_>, &str, f64) -> rusqlite::Result<i64>),
-    /// One album the run moved tracks off at a time, a chunk of albums a
-    /// turn, then `tidy` in a turn of its own. Each album is a complete
-    /// change and safe to run twice, so a stop resumes by running the pass
-    /// again.
-    ByAlbum {
-        each: fn(&Connection, &str, &str, f64) -> rusqlite::Result<()>,
-        tidy: fn(&Connection, &str, f64) -> rusqlite::Result<()>,
-    },
 }
 
 /// Albums the run moved tracks off that are still live.
@@ -2197,79 +2177,63 @@ pub(super) fn albums_left(conn: &Connection, run_id: &str) -> rusqlite::Result<V
 /// run from ending; `SqliteScanStore::settle_ended_runs` runs them. In
 /// order:
 ///
-/// 1. albums retagged across scans ([`join_across_scans`]);
+/// 1. albums retagged across scans (`join_across_scans_album`);
 /// 2. the half of an album retagged in a first sitting takes the old
 ///    album's "leave unmanaged", its taken-over mark and the stamp
-///    ([`carry_to_first_half`]);
+///    (`carry_run_pair`);
 /// 3. albums whose files were replaced by another album's on the same
-///    edition are joined to it ([`join_replaced`]), and copies of one
-///    edition with no track in common join into one ([`join_copies`]);
+///    edition are joined to it (`join_replaced_album`), and copies of one
+///    edition with no track in common join into one
+///    (`join_copies_for_release`);
 /// 4. the tracks that left an album are kept on record past the run
 ///    ([`keep_departures_of`], [`tidy_departures`]);
 /// 5. files filed onto an album with an edition are placed on its tracks
-///    by their own ids ([`place_scanned`]);
+///    by their own ids (`place_album_scanned`);
 /// 6. missing tracks continue into the tracks that took their place
-///    ([`continue_tracks`]);
+///    (`continue_albums`, `sweep_aliases`);
 /// 7. missing tracks continue into a file moved to another folder that an
-///    earlier scan read first ([`continue_moved`]);
+///    earlier scan read first (`moved_track_pair`, `continue_moved_chunk`);
 /// 8. artist rows MusicBrainz proves to be one artist are merged, and a
 ///    row a retag emptied follows its credits where the rule allows
-///    ([`converge_artists`]);
+///    (`converge_ids`, `follow_waiting_rows`, `join_namesakes_of`);
 /// 9. new files that took the place of a hands-off album's are left
-///    alone ([`hold_replacements`]);
-/// 10. the albums the run held back are offered ([`offer_held_back`]);
+///    alone (`settle_replacement`);
+/// 10. the albums the run held back are offered (`offer_held_back_album`);
 /// 11. the folders the mass-missing guard held back are recorded, and
-///     those the run walked as expected are let go ([`held_scopes::settle`]).
+///     those the run walked as expected are let go (`held_scopes`).
 pub(super) const END_PASSES: [EndPass; 11] = [
     EndPass {
         name: EndPassName::JoinAcrossScans,
-        work: EndWork::Whole(join_across_scans),
     },
     EndPass {
         name: EndPassName::CarryToFirstHalf,
-        work: EndWork::Whole(|tx, run_id, now| carry_to_first_half(tx, run_id, now).map(|()| 0)),
     },
     EndPass {
         name: EndPassName::JoinReplaced,
-        work: EndWork::Whole(|tx, _, now| {
-            join_replaced(tx, Scope::Library, now)?;
-            join_copies(tx, now).map(|()| 0)
-        }),
     },
     EndPass {
         name: EndPassName::KeepDepartures,
-        work: EndWork::ByAlbum {
-            each: keep_departures_of,
-            tidy: tidy_departures,
-        },
     },
     EndPass {
         name: EndPassName::PlaceScanned,
-        work: EndWork::Whole(|tx, _, now| place_scanned(tx, now).map(|()| 0)),
     },
     EndPass {
         name: EndPassName::ContinueTracks,
-        work: EndWork::Whole(|tx, _, now| continue_tracks(tx, Scope::Library, now).map(|()| 0)),
     },
     EndPass {
         name: EndPassName::ContinueMoved,
-        work: EndWork::Whole(|tx, _, now| continue_moved(tx, now).map(|()| 0)),
     },
     EndPass {
         name: EndPassName::ConvergeArtists,
-        work: EndWork::Whole(|tx, _, now| converge_artists(tx, now).map(|()| 0)),
     },
     EndPass {
         name: EndPassName::HoldReplacements,
-        work: EndWork::Whole(|tx, run_id, now| hold_replacements(tx, run_id, now).map(|()| 0)),
     },
     EndPass {
         name: EndPassName::OfferHeldBack,
-        work: EndWork::Whole(|tx, run_id, now| offer_held_back(tx, run_id, now)),
     },
     EndPass {
         name: EndPassName::HeldScopes,
-        work: EndWork::Whole(|tx, run_id, now| held_scopes::settle(tx, run_id, now).map(|()| 0)),
     },
 ];
 
@@ -2319,14 +2283,14 @@ fn moved_rows(conn: &Connection, sql: &str, id: &str) -> rusqlite::Result<Vec<Mo
     Ok(rows)
 }
 
-/// Continue a gone track into the file it moved to, when a scan read the
-/// new folder before the old one: the file came back as a new row N, and
-/// a later scan marked the old row O missing (the one gone judgment,
-/// `walked_past!`). O continues into N when
+/// The gone track IDs of a run end's moved-track pass
+/// ([`moved_track_pair`]): rows missing since the oldest run on record, not
+/// an alias and not a file the publisher replaced, that the whole rule
+/// pairs with exactly one moved file. Only matched IDs enter the write
+/// list, so pure deletions produce no chunks. Reads only.
 ///
-/// - O is missing since the oldest run on record began, is not an alias
-///   and is not a file the publisher replaced (those stay as the publish
-///   left them);
+/// The rule, for a gone track O and the file it may have moved to N:
+///
 /// - N is the file [`find_moved_track`] would have continued O into had it
 ///   read N after O went ([`MOVED_MATCH`], lengths compared without a
 ///   recording id);
@@ -2335,88 +2299,90 @@ fn moved_rows(conn: &Connection, sql: &str, id: &str) -> rusqlite::Result<Vec<Mo
 /// - nobody dismissed the pair of their albums;
 /// - the run history shows a move, not two copies ([`judge`]); a pair
 ///   that waits is looked at again at the next run end.
-///
-/// O's track credits then become N's, recording each credit that moved as
-/// a retag does, and O continues into N ([`continuation::continue_moved`]):
-/// what people made on it moves and its id opens N. Track and album
-/// identity stay on O. A store error rolls the pass back with one warning;
-/// the next run end tries again.
-///
-/// [`continuation::continue_moved`]: crate::corrections::continuation::continue_moved
-fn continue_moved(tx: &rusqlite::Transaction<'_>, now: f64) -> rusqlite::Result<()> {
-    match savepoint(tx, "scan_end_continue_moved", || {
-        continue_moved_pass(tx, now)
-    })? {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                "moved tracks not continued; the next run end tries again"
-            );
-            Ok(())
-        }
-    }
-}
-
-fn continue_moved_pass(tx: &rusqlite::Transaction<'_>, now: f64) -> rusqlite::Result<()> {
+pub(super) fn moved_track_candidates(conn: &Connection, now: f64) -> rusqlite::Result<Vec<String>> {
     let replaced = format!("{HIDDEN_PREFIX}replaced/");
-    let olds: Vec<String> = tx
+    let olds: Vec<String> = conn
         .prepare_cached(crate::scan::sql::RECENTLY_MISSING_TRACKS.text())?
         .query_map(params![replaced], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    if olds.is_empty() {
-        return Ok(());
+    let mut matched = Vec::new();
+    for old in olds {
+        if moved_track_match(conn, &old, now)?.is_some() {
+            matched.push(old);
+        }
     }
+    Ok(matched)
+}
+
+/// Whether the rule in [`moved_track_candidates`] pairs gone track `old`
+/// with the file it moved to. Reads only.
+fn moved_track_match(conn: &Connection, old: &str, now: f64) -> rusqlite::Result<Option<Pair>> {
     let into = crate::scan::sql::MOVED_PAIRS_OF_GONE_TRACK.text();
     let from = crate::scan::sql::MOVED_PAIRS_OF_NEW_TRACK.text();
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    for old in olds {
-        let mut matched = moved_rows(tx, into, &old)?;
-        let (Some(pair), true) = (matched.pop(), matched.is_empty()) else {
-            continue;
-        };
-        if moved_rows(tx, from, &pair.new)?.len() != 1 {
-            continue;
-        }
-        let dismissed: bool = tx
-            .prepare_cached(crate::scan::sql::RETAG_PAIR_IN_STATE.text())?
-            .query_row(
-                params![
-                    pair.old_album,
-                    pair.new_album,
-                    RetagPairState::Dismissed.as_str()
-                ],
-                |row| row.get(0),
-            )?;
-        if dismissed {
-            continue;
-        }
-        let judged = Pair {
-            old: pair.old,
-            old_album: pair.old_album,
-            new: pair.new,
-            new_album: pair.new_album,
-        };
-        if !matches!(judge(tx, &judged, now)?, Verdict::Replaced) {
-            continue;
-        }
-        let before = credit_rows(tx, CreditSide::Track, &judged.old)?;
-        let after = credit_rows(tx, CreditSide::Track, &judged.new)?;
-        if before != after {
-            tx.prepare_cached(crate::scan::sql::DROP_TRACK_CREDITS.text())?
-                .execute(params![judged.old])?;
-            tx.prepare_cached(crate::scan::sql::COPY_TRACK_CREDITS.text())?
-                .execute(params![judged.old, judged.new])?;
-            mark_stale(tx, &judged.old_album)?;
-            record_moves(tx, CreditSide::Track, &judged.old, &before, &after, now)?;
-        }
-        pairs.push((judged.old, judged.new));
+    let mut matched = moved_rows(conn, into, old)?;
+    let (Some(pair), true) = (matched.pop(), matched.is_empty()) else {
+        return Ok(None);
+    };
+    if moved_rows(conn, from, &pair.new)?.len() != 1 {
+        return Ok(None);
     }
-    if pairs.is_empty() {
-        return Ok(());
+    let dismissed: bool = conn
+        .prepare_cached(crate::scan::sql::RETAG_PAIR_IN_STATE.text())?
+        .query_row(
+            params![
+                pair.old_album,
+                pair.new_album,
+                RetagPairState::Dismissed.as_str()
+            ],
+            |row| row.get(0),
+        )?;
+    if dismissed {
+        return Ok(None);
     }
-    crate::corrections::continuation::continue_moved(tx, &pairs, now)?;
-    bump_catalog(tx).map(|_| ())
+    let judged = Pair {
+        old: pair.old,
+        new: pair.new,
+        old_album: pair.old_album,
+        new_album: pair.new_album,
+    };
+    // A concurrent write may have aliased the row, restored its file or
+    // excluded it since discovery: only a pair that still continues counts.
+    if !crate::corrections::continuation::continues(conn, &judged.old, &judged.new)? {
+        return Ok(None);
+    }
+    if !matches!(judge(conn, &judged, now)?, Verdict::Replaced) {
+        return Ok(None);
+    }
+    Ok(Some(judged))
+}
+
+/// O's track credits become N's when [`moved_track_candidates`]'s rule
+/// pairs them, recording each credit that moved as a retag does; answers
+/// the pair. The rule is checked again on the write's own state, so a pair
+/// that changed since discovery writes nothing. O continues into N in
+/// [`continuation::continue_moved_chunk`]: what people made on it moves and
+/// its id opens N. Track and album identity stay on O.
+///
+/// [`continuation::continue_moved_chunk`]: crate::corrections::continuation::continue_moved_chunk
+pub(super) fn moved_track_pair(
+    tx: &rusqlite::Transaction<'_>,
+    old: &str,
+    now: f64,
+) -> rusqlite::Result<Option<(String, String)>> {
+    let Some(judged) = moved_track_match(tx, old, now)? else {
+        return Ok(None);
+    };
+    let before = credit_rows(tx, CreditSide::Track, &judged.old)?;
+    let after = credit_rows(tx, CreditSide::Track, &judged.new)?;
+    if before != after {
+        tx.prepare_cached(crate::scan::sql::DROP_TRACK_CREDITS.text())?
+            .execute(params![judged.old])?;
+        tx.prepare_cached(crate::scan::sql::COPY_TRACK_CREDITS.text())?
+            .execute(params![judged.old, judged.new])?;
+        mark_stale(tx, &judged.old_album)?;
+        record_moves(tx, CreditSide::Track, &judged.old, &before, &after, now)?;
+    }
+    Ok(Some((judged.old, judged.new)))
 }
 
 /// A track that left an album, by an earlier run (a departure on record)
@@ -2578,78 +2544,88 @@ fn retired(tx: &Connection, album_id: &str) -> rusqlite::Result<bool> {
 ///   one track taken out and the rest renamed later. Otherwise nothing.
 ///
 /// Returns how many albums the merges offered for identification.
-fn join_across_scans(
+/// The albums a run's end weighs for a retag join ([`join_across_scans_album`]):
+/// every album a departure on record or a move of the run names, that is not
+/// retired and that no track row holds (`holds!`) but rows locked to it.
+pub(super) fn join_across_scans_albums(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(crate::scan::sql::ALBUMS_NO_ROW_HOLDS.text())?
+        .query_map(params![run_id], |row| row.get(0))?
+        .collect()
+}
+
+/// Decide one album a run's end weighs for a retag join
+/// ([`join_across_scans_albums`]), with the rule above. Returns how many
+/// albums its merges offered for identification.
+pub(super) fn join_across_scans_album(
     tx: &rusqlite::Transaction<'_>,
     run_id: &str,
+    album_id: &str,
     now: f64,
 ) -> rusqlite::Result<i64> {
-    let albums: Vec<String> = tx
-        .prepare_cached(crate::scan::sql::ALBUMS_NO_ROW_HOLDS.text())?
-        .query_map(params![run_id], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
     let mut offered = 0;
-    for album_id in &albums {
-        if retired(tx, album_id)? {
-            continue;
-        }
-        let pieces = pieces(tx, run_id, album_id, now)?;
-        let (target, merge) = match pieces.len() {
-            0 => continue,
-            1 => {
-                let Some((piece, tracks)) = pieces.iter().next() else {
-                    continue;
-                };
-                let Some(locked) = locked_rows_following(tx, run_id, album_id, piece)? else {
-                    continue;
-                };
-                let stayed: i64 = tx
-                    .prepare_cached(crate::scan::sql::JOIN_ACROSS_SCANS.text())?
-                    .query_row(params![album_id], |row| row.get(0))?;
-                let following = locked.len() as i64;
-                if waits_for_the_rest(
-                    tx,
-                    album_id,
-                    tracks.len() as i64 + following,
-                    stayed - following,
-                    &locked,
-                    now,
-                )? {
-                    continue;
-                }
-                (piece.clone(), true)
+    if retired(tx, album_id)? {
+        return Ok(0);
+    }
+    let pieces = pieces(tx, run_id, album_id, now)?;
+    let (target, merge) = match pieces.len() {
+        0 => return Ok(0),
+        1 => {
+            let Some((piece, tracks)) = pieces.iter().next() else {
+                return Ok(0);
+            };
+            let Some(locked) = locked_rows_following(tx, run_id, album_id, piece)? else {
+                return Ok(0);
+            };
+            let stayed: i64 = tx
+                .prepare_cached(crate::scan::sql::JOIN_ACROSS_SCANS.text())?
+                .query_row(params![album_id], |row| row.get(0))?;
+            let following = locked.len() as i64;
+            if waits_for_the_rest(
+                tx,
+                album_id,
+                tracks.len() as i64 + following,
+                stayed - following,
+                &locked,
+                now,
+            )? {
+                return Ok(0);
             }
-            // Rows locked to the album hold it unless it went whole to one piece.
-            _ if held(tx, run_id, album_id)? => continue,
-            _ => {
-                let mut left_now = pieces
-                    .iter()
-                    .filter(|(_, tracks)| tracks.iter().any(|track| track.this_run))
-                    .map(|(piece, _)| piece);
-                match (left_now.next(), left_now.next()) {
-                    (Some(piece), None) => (piece.clone(), false),
-                    _ => continue,
-                }
-            }
-        };
-        if !merge {
-            if tried(tx, album_id, &target)? {
-                RetagPair {
-                    old: album_id,
-                    new: &target,
-                    now,
-                }
-                .leave_apart(tx, RetagPairReason::TracksElsewhere, None)?;
-            }
-            continue;
+            (piece.clone(), true)
         }
-        if join_one(tx, album_id, &target, now, &mut offered)? {
-            let tracks: Vec<&str> = pieces
-                .values()
-                .flatten()
-                .map(|track| track.track_id.as_str())
-                .collect();
-            join_passed_through(tx, run_id, album_id, &target, &tracks, now, &mut offered)?;
+        // Rows locked to the album hold it unless it went whole to one piece.
+        _ if held(tx, run_id, album_id)? => return Ok(0),
+        _ => {
+            let mut left_now = pieces
+                .iter()
+                .filter(|(_, tracks)| tracks.iter().any(|track| track.this_run))
+                .map(|(piece, _)| piece);
+            match (left_now.next(), left_now.next()) {
+                (Some(piece), None) => (piece.clone(), false),
+                _ => return Ok(0),
+            }
         }
+    };
+    if !merge {
+        if tried(tx, album_id, &target)? {
+            RetagPair {
+                old: album_id,
+                new: &target,
+                now,
+            }
+            .leave_apart(tx, RetagPairReason::TracksElsewhere, None)?;
+        }
+        return Ok(0);
+    }
+    if join_one(tx, album_id, &target, now, &mut offered)? {
+        let tracks: Vec<&str> = pieces
+            .values()
+            .flatten()
+            .map(|track| track.track_id.as_str())
+            .collect();
+        join_passed_through(tx, run_id, album_id, &target, &tracks, now, &mut offered)?;
     }
     Ok(offered)
 }
@@ -2780,13 +2756,26 @@ fn left_at(
 /// A store error is recorded as a pair (`store_error`) and said once; the
 /// end of each later run tries the pair again while the old album is still
 /// held, and removes the pair when it lands. Once the old album is no
-/// longer held, the merge decides the stamp instead.
-fn carry_to_first_half(
-    tx: &rusqlite::Transaction<'_>,
+/// longer held, the merge decides the stamp instead. [`carry_one`] does
+/// one pair's work, so a pair already recorded is never applied twice.
+///
+/// [`carry_pairs`] lists the pairs still to settle: the store-error pairs
+/// still waiting, then this run's moves. Pairs already recorded in
+/// `library_catalog_actions` are left out, so a retry after a partial pass
+/// settles only what is left.
+pub(super) fn carry_pairs(
+    conn: &Connection,
     run_id: &str,
-    now: f64,
-) -> rusqlite::Result<()> {
-    let failed: Vec<(String, String)> = tx
+) -> rusqlite::Result<(Vec<(String, String)>, Vec<(String, String)>)> {
+    let recorded = |old: &str, new: &str| -> rusqlite::Result<bool> {
+        Ok(conn
+            .prepare_cached(crate::scan::sql::CARRY_ALREADY_RECORDED.text())?
+            .query_row(params![old, new], |row| row.get::<_, i64>(0))
+            .optional()?
+            .is_some())
+    };
+    let mut failed = Vec::new();
+    for row in conn
         .prepare_cached(crate::scan::sql::CHAINED_RETAG_PAIRS.text())?
         .query_map(
             params![
@@ -2798,63 +2787,114 @@ fn carry_to_first_half(
                 Ok((row.old_album_id, row.new_album_id))
             },
         )?
-        .collect::<rusqlite::Result<_>>()?;
-    for (old, new) in &failed {
-        if held(tx, run_id, old)? && carry_in_savepoint(tx, old, new, now)?.is_none() {
-            tx.execute(crate::scan::sql::DROP_RETAG_PAIR.text(), params![old, new])?;
+    {
+        let (old, new) = row?;
+        if !recorded(&old, &new)? {
+            failed.push((old, new));
         }
     }
-    let pairs: Vec<(String, String)> = tx
+    let mut pairs = Vec::new();
+    for row in conn
         .prepare_cached(crate::scan::sql::RUN_ALBUM_MOVES.text())?
         .query_map(params![run_id], |row| {
             let row = crate::scan::sql::AlbumMove::read(row)?;
             Ok((row.previous_album_id, row.local_album_id))
         })?
-        .collect::<rusqlite::Result<_>>()?;
-    for (old, new) in &pairs {
-        if !holds_only_its_retag(tx, run_id, new, old)? {
-            continue;
+    {
+        let (old, new) = row?;
+        if !recorded(&old, &new)? {
+            pairs.push((old, new));
         }
-        if let Some(error) = carry_in_savepoint(tx, old, new, now)?
-            && retag_pairs::record(
-                tx,
-                old,
-                new,
-                RetagPairReason::StoreError,
-                (now * 1000.0) as i64,
-            )?
-        {
-            tracing::warn!(
-                album_id = old.as_str(),
-                target = new.as_str(),
-                %error,
-                "first half of a retagged album not yet left as the old album was; \
-                 tried again when a scan ends"
-            );
-        }
+    }
+    Ok((failed, pairs))
+}
+
+/// Retry one failed first half ([`carry_pairs`]): while the old album is
+/// still held, give the new one what the old one had, and drop the pair
+/// once it lands.
+pub(super) fn carry_failed_pair(
+    tx: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    old: &str,
+    new: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
+    if held(tx, run_id, old)? && carry_in_savepoint(tx, old, new, now)?.is_none() {
+        tx.execute(crate::scan::sql::DROP_RETAG_PAIR.text(), params![old, new])?;
+    }
+    Ok(())
+}
+
+/// Settle one of this run's moves ([`carry_pairs`]): the receiving half
+/// takes what the old album had, and a store error is recorded to try again
+/// at the end of a later run.
+pub(super) fn carry_run_pair(
+    tx: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    old: &str,
+    new: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
+    if !holds_only_its_retag(tx, run_id, new, old)? {
+        return Ok(());
+    }
+    if let Some(error) = carry_in_savepoint(tx, old, new, now)?
+        && retag_pairs::record(
+            tx,
+            old,
+            new,
+            RetagPairReason::StoreError,
+            (now * 1000.0) as i64,
+        )?
+    {
+        tracing::warn!(
+            album_id = old,
+            target = new,
+            %error,
+            "first half of a retagged album not yet left as the old album was; \
+             tried again when a scan ends"
+        );
     }
     Ok(())
 }
 
 /// [`carry_one`] in a savepoint: the store's error, with nothing written,
-/// or `None` when it landed.
+/// or `None` when it landed. A run stopped by its progress handler is
+/// answered as an error, since the lane has aborted the transaction and
+/// the pass must stop.
 fn carry_in_savepoint(
     tx: &rusqlite::Transaction<'_>,
     old: &str,
     new: &str,
     now: f64,
 ) -> rusqlite::Result<Option<rusqlite::Error>> {
-    Ok(savepoint(tx, "first_half", || carry_one(tx, old, new, now))?.err())
+    Ok(
+        match savepoint(tx, "first_half", || carry_one(tx, old, new, now))? {
+            Ok(()) => None,
+            Err(error) if super::is_interrupted(&error) => return Err(error),
+            Err(error) => Some(error),
+        },
+    )
 }
 
-/// Give `new` what [`carry_to_first_half`] says, with one audit action for
-/// what it took.
+/// Give `new` what [`carry_pairs`] says, with one audit action for what it
+/// took. A pair already recorded there is left as it is, so a retry after
+/// a partial pass neither repeats the audit row nor puts back an exclusion
+/// a person lifted since.
 fn carry_one(
     tx: &rusqlite::Transaction<'_>,
     old: &str,
     new: &str,
     now: f64,
 ) -> rusqlite::Result<()> {
+    let recorded: bool = tx
+        .prepare_cached(crate::scan::sql::CARRY_ALREADY_RECORDED.text())?
+        .query_row(params![old, new], |row| row.get::<_, i64>(0))
+        .optional()?
+        .is_some();
+    if recorded {
+        return Ok(());
+    }
     let chosen_there = match_chosen(tx, new)?;
     let excluded =
         !chosen_there && tx.execute(crate::scan::sql::CARRY_ONE.text(), params![old, new])? > 0;
@@ -2892,7 +2932,7 @@ fn carry_one(
 /// told now: a track that went into an album with tracks of its own has
 /// changed albums and never counts for the album it left again, and once
 /// it moves on, the next scan can no longer see that it did.
-fn keep_departures_of(
+pub(super) fn keep_departures_of(
     tx: &Connection,
     run_id: &str,
     album_id: &str,
@@ -2916,7 +2956,7 @@ fn keep_departures_of(
 /// run moved takes this run as the time it arrived where it is. Then, in
 /// one statement, drop the rows whose track is back on the album it left,
 /// and those of an album merged into another.
-fn tidy_departures(tx: &Connection, run_id: &str, now: f64) -> rusqlite::Result<()> {
+pub(super) fn tidy_departures(tx: &Connection, run_id: &str, now: f64) -> rusqlite::Result<()> {
     tx.prepare_cached(crate::scan::sql::STAMP_DEPARTURE_ARRIVALS.text())?
         .execute(params![run_id, crate::clock::ms(now)])?;
     tx.prepare_cached(crate::scan::sql::DROP_RETURNED_DEPARTURES.text())?
@@ -2924,23 +2964,28 @@ fn tidy_departures(tx: &Connection, run_id: &str, now: f64) -> rusqlite::Result<
     Ok(())
 }
 
-/// Offer the albums a run was still holding back when it ended, however
-/// it ended: the retag was partial, the run stopped half way through it,
-/// or a person emptied the old album by hand in between. Every album that
-/// took a track from another in this run is offered; one offered already
-/// is not queued twice. Returns how many were queued.
-fn offer_held_back(conn: &Connection, run_id: &str, now: f64) -> rusqlite::Result<i64> {
-    let albums: Vec<String> = conn
-        .prepare_cached(crate::scan::sql::OFFER_HELD_BACK.text())?
+/// The albums a run was still holding back when it ended, however it
+/// ended: the retag was partial, the run stopped half way through it, or a
+/// person emptied the old album by hand in between. Every album that took
+/// a track from another in this run is listed; [`offer_held_back_album`]
+/// offers each.
+pub(super) fn offer_held_back_albums(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(crate::scan::sql::OFFER_HELD_BACK.text())?
         .query_map(params![run_id], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut enqueued = 0i64;
-    for album_id in &albums {
-        if offer_album(conn, album_id, (now * 1000.0) as i64)? {
-            enqueued += 1;
-        }
-    }
-    Ok(enqueued)
+        .collect()
+}
+
+/// Offer one album [`offer_held_back_albums`] names; an album offered
+/// already is not queued twice. Answers whether it was queued.
+pub(super) fn offer_held_back_album(
+    tx: &rusqlite::Transaction<'_>,
+    album_id: &str,
+    now: f64,
+) -> rusqlite::Result<bool> {
+    offer_album(tx, album_id, (now * 1000.0) as i64)
 }
 
 /// Inventory and counter part of a window: specific marks for the rows
