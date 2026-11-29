@@ -162,6 +162,10 @@ impl DownloadWorker {
             tracing::info!(task_id = %task.id, attempt = handled, "resuming an interrupted enqueue");
         }
         let mut every_source_refused = true;
+        // The shortest wait a source asked for: a paced or unavailable
+        // source sets it, and the task's next try waits it out instead of
+        // the flat backoff.
+        let mut wait: Option<f64> = None;
         // A track's reason from the album path becomes the task's outcome
         // when nothing can serve it.
         let mut reason: Option<Reason> = None;
@@ -209,7 +213,25 @@ impl DownloadWorker {
                                 reason = Some(*refused);
                             }
                         }
-                        _ => every_source_refused = false,
+                        // A paced source named how long to wait; one that
+                        // did not, and an unavailable one, fall back to
+                        // the flat backoff.
+                        SourceError::Paced { retry_after, .. } => {
+                            every_source_refused = false;
+                            let seconds = retry_after.map_or(ENQUEUE_BACKOFF_SECONDS, |seconds| {
+                                (seconds as f64).clamp(1.0, 86_400.0)
+                            });
+                            wait = Some(wait.map_or(seconds, |current| current.min(seconds)));
+                        }
+                        SourceError::Unavailable(_) => {
+                            every_source_refused = false;
+                            wait = Some(wait.map_or(ENQUEUE_BACKOFF_SECONDS, |current| {
+                                current.min(ENQUEUE_BACKOFF_SECONDS)
+                            }));
+                        }
+                        // Handled above; a local fault never says the
+                        // release is gone.
+                        SourceError::LocalFault(_) => every_source_refused = false,
                     }
                     tracing::warn!(
                         task_id = %task.id,
@@ -226,7 +248,10 @@ impl DownloadWorker {
             self.fail_unserved(task, &attempts, now, reason).await;
             return false;
         }
-        self.backoff(&task.id, now);
+        match wait {
+            Some(seconds) => self.wait_until(&task.id, now + seconds),
+            None => self.backoff(&task.id, now),
+        }
         false
     }
 

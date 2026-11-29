@@ -130,6 +130,16 @@ pub enum SourceError {
     /// The client endpoint is unreachable or refused auth.
     #[error("download client unavailable: {0}")]
     Unavailable(String),
+    /// The source is at a cap or asked us to slow down: the release is
+    /// fine, so nothing is held against it. `detail` is the text the log
+    /// keeps; `retry_after` is the wait the source named, when it said.
+    #[error("download client paced: {detail}")]
+    Paced {
+        /// Log text.
+        detail: String,
+        /// Seconds until the source takes requests again.
+        retry_after: Option<u64>,
+    },
     /// A local/environment fault: disk, mount, or permissions.
     #[error("local fault: {0}")]
     LocalFault(String),

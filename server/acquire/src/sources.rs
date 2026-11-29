@@ -25,6 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
@@ -91,9 +92,12 @@ fn sab_error(error: SabnzbdError) -> SourceError {
         | SabnzbdError::NzbTooLarge => {
             SourceError::rejected(Reason::DownloadFailed, error.to_string())
         }
+        SabnzbdError::NzbPaced { retry_after } => SourceError::Paced {
+            detail: error.to_string(),
+            retry_after,
+        },
         SabnzbdError::Api(_)
         | SabnzbdError::NzbRefused { .. }
-        | SabnzbdError::NzbPaced { .. }
         | SabnzbdError::AmbiguousIdentity
         | SabnzbdError::HostNotWhitelisted => SourceError::Unavailable(error.to_string()),
     }
@@ -108,10 +112,13 @@ fn nzbget_error(error: NzbgetError) -> SourceError {
         | NzbgetError::NzbTooLarge => {
             SourceError::rejected(Reason::DownloadFailed, error.to_string())
         }
-        NzbgetError::Api(_)
-        | NzbgetError::NzbRefused { .. }
-        | NzbgetError::NzbPaced { .. }
-        | NzbgetError::AmbiguousIdentity => SourceError::Unavailable(error.to_string()),
+        NzbgetError::NzbPaced { retry_after } => SourceError::Paced {
+            detail: error.to_string(),
+            retry_after,
+        },
+        NzbgetError::Api(_) | NzbgetError::NzbRefused { .. } | NzbgetError::AmbiguousIdentity => {
+            SourceError::Unavailable(error.to_string())
+        }
     }
 }
 
@@ -622,19 +629,20 @@ impl UsenetSource {
         refusal
     }
 
-    /// The best release for a task that is neither blocklisted nor already
-    /// tried by it. Usenet has no folder search, so a single track is
-    /// fetched as part of an album release; only when every album release
-    /// is used up does the walk go on to releases found for the track
-    /// alone, with the reason recorded. Nothing to take answers why:
-    /// [`Reason::NothingAllowed`] when the settings refused what was listed.
+    /// The best releases for a task that are neither blocklisted nor
+    /// already tried, in preference order. Usenet has no folder search, so
+    /// a single track is fetched as part of an album release; only when
+    /// every album release is used up does the walk go on to releases
+    /// found for the track alone, with the reason recorded. Nothing to
+    /// take answers why: [`Reason::NothingAllowed`] when the settings
+    /// refused what was listed.
     async fn pick(
         &self,
         task: &TaskRow,
         target: &SearchTarget,
         blocked: &Blocklist,
         tried: &HashSet<String>,
-    ) -> Result<IndexerResult, Reason> {
+    ) -> Result<Vec<IndexerResult>, Reason> {
         let usable = |hit: &IndexerResult| {
             let identity = usenet_identity(&hit.usenet.title, hit.usenet.size_bytes);
             !blocked.blocks(&identity) && !tried.contains(&identity)
@@ -645,8 +653,9 @@ impl UsenetSource {
             (Vec::new(), Vec::new())
         };
         let album_count = albums.len();
-        if let Some(pick) = albums.into_iter().find(usable) {
-            return Ok(pick);
+        let albums: Vec<IndexerResult> = albums.into_iter().filter(usable).collect();
+        if !albums.is_empty() {
+            return Ok(albums);
         }
         let miss = |refused: &[IndexerResult]| {
             if refused.iter().any(usable) {
@@ -665,16 +674,25 @@ impl UsenetSource {
             })
             .await;
         refused.extend(more_refused);
-        let Some(lone) = found.into_iter().find(usable) else {
+        let found: Vec<IndexerResult> = found.into_iter().filter(usable).collect();
+        if found.is_empty() {
             return Err(miss(&refused));
-        };
+        }
         let reason = match (track.no_album, album_count) {
             (Some(reason), _) => reason,
             (None, 0) => TrackReason::NoAlbumRelease,
             (None, _) => TrackReason::AlbumReleasesExhausted,
         };
         self.targets.record_lone_track(task, reason);
-        Ok(lone)
+        Ok(found)
+    }
+
+    /// The shortest grab wait any configured indexer asks for right now.
+    fn indexer_wait(&self) -> Option<Duration> {
+        self.indexers
+            .iter()
+            .filter_map(|indexer| indexer.grab_wait())
+            .min()
     }
 }
 
@@ -798,7 +816,7 @@ impl UsenetSource {
                 return Ok(SourceHandle {
                     job_name,
                     nzo_id,
-                    pinned: matches!(pin, Some(Pin::Release { .. })),
+                    pinned: matches!(&pin, Some(Pin::Release { .. })),
                     ..SourceHandle::new(SourceTag::Usenet)
                 });
             }
@@ -813,53 +831,102 @@ impl UsenetSource {
         }
         let target = resolve_target(&self.targets, &task).await?;
         let blocked = blocklist(&self.journal, &SourceTag::Usenet).await?;
-        let pinned_pick = matches!(pin, Some(Pin::Release { .. }));
-        let pick = match pin {
-            // The release a person picked, found again by its identity (even
-            // outside the download settings: they judged it): the NZB link
-            // is never stored.
-            Some(Pin::Release { identity }) => self
-                .unblocked_albums(&target, &blocked, RequestPriority::BackgroundSync)
-                .await
-                .into_iter()
-                .find(|hit| usenet_identity(&hit.usenet.title, hit.usenet.size_bytes) == identity)
-                .ok_or_else(|| {
-                    SourceError::rejected(
-                        Reason::NoSource,
-                        "The Usenet release you picked is no longer listed by your indexers.",
-                    )
-                })?,
-            _ => {
-                let tried = tried_releases(&self.journal, task_id, &SourceTag::Usenet).await?;
-                self.pick(&task, &target, &automatic, &tried)
-                    .await
-                    .map_err(|reason| {
-                        SourceError::rejected(
-                            reason,
-                            format!("usenet has no candidate {candidate_index} for {task_id}"),
-                        )
-                    })?
-            }
-        };
         let category = self
             .category
             .as_deref()
             .filter(|cat| !cat.is_empty() && *cat != "*");
+        // The release a person picked, found again by its identity (even
+        // outside the download settings: they judged it): the NZB link is
+        // never stored. A paced grab waits for that release; another one is
+        // never fetched behind the person's back.
+        if let Some(Pin::Release { identity }) = &pin {
+            let found = self
+                .unblocked_albums(&target, &blocked, RequestPriority::BackgroundSync)
+                .await
+                .into_iter()
+                .find(|hit| usenet_identity(&hit.usenet.title, hit.usenet.size_bytes) == *identity);
+            let Some(pick) = found else {
+                // A capped indexer lists nothing, the picked release
+                // included: wait for its cap rather than call it gone.
+                if let Some(wait) = self.indexer_wait() {
+                    return Err(SourceError::Paced {
+                        detail: format!(
+                            "the picked usenet release waits at its indexer's grab cap for {task_id}"
+                        ),
+                        retry_after: Some(wait.as_secs()),
+                    });
+                }
+                return Err(SourceError::rejected(
+                    Reason::NoSource,
+                    "The Usenet release you picked is no longer listed by your indexers.",
+                ));
+            };
+            let handle = self
+                .add_release(adds, &task, &job_name, &pick, category)
+                .await
+                .map_err(usenet_error)?;
+            return Ok(SourceHandle {
+                job_name: handle.job_name,
+                nzo_id: handle.nzo_id,
+                release_identity: usenet_identity(&pick.usenet.title, pick.usenet.size_bytes),
+                pinned: true,
+                ..SourceHandle::new(SourceTag::Usenet)
+            });
+        }
+        let tried = tried_releases(&self.journal, task_id, &SourceTag::Usenet).await?;
+        let hits = match self.pick(&task, &target, &automatic, &tried).await {
+            Ok(hits) => hits,
+            Err(reason) => {
+                // A capped indexer may hold the release; wait it out instead
+                // of failing the task as having no source.
+                if let Some(wait) = self.indexer_wait() {
+                    return Err(SourceError::Paced {
+                        detail: format!("usenet indexers are at their grab caps for {task_id}"),
+                        retry_after: Some(wait.as_secs()),
+                    });
+                }
+                return Err(SourceError::rejected(
+                    reason,
+                    format!("usenet has no candidate {candidate_index} for {task_id}"),
+                ));
+            }
+        };
+        let mut pacing = Pacing::default();
+        if let Some(handle) = self
+            .enqueue_hits(&task, &job_name, category, hits, &mut pacing)
+            .await?
+        {
+            return Ok(handle);
+        }
+        // Every eligible release was on an indexer that is pacing grabs.
+        Err(SourceError::Paced {
+            detail: format!("usenet indexers are pacing grabs for {task_id}"),
+            retry_after: pacing.shortest,
+        })
+    }
+
+    /// Add one release through the client new jobs go to.
+    async fn add_release(
+        &self,
+        adds: &super::usenet::queue::UsenetQueue,
+        task: &TaskRow,
+        job_name: &str,
+        hit: &IndexerResult,
+        category: Option<&str>,
+    ) -> Result<super::usenet::sabnzbd::TaskHandle, UsenetError> {
         let indexer_client = self
             .indexers
             .iter()
-            .find_map(|indexer| indexer.grab_client(&pick.usenet.indexer_id));
+            .find_map(|indexer| indexer.grab_client(&hit.usenet.indexer_id));
         let grab = match &indexer_client {
             Some(client) => NzbGrab::Indexer(client),
             None => NzbGrab::Direct,
         };
-        // Worker-built job name: the counter keeps failover
-        // attempts distinct on the client and matches the orphan shape.
-        let handle = if task.download_type == "track" {
+        if task.download_type == "track" {
             adds.enqueue_track(
-                task_id,
-                &job_name,
-                Some(pick.usenet.nzb_url.as_str()),
+                task.id.as_str(),
+                job_name,
+                Some(hit.usenet.nzb_url.as_str()),
                 grab,
                 category,
                 None,
@@ -868,9 +935,9 @@ impl UsenetSource {
             .await
         } else {
             adds.enqueue_album_as(
-                task_id,
-                &job_name,
-                Some(pick.usenet.nzb_url.as_str()),
+                task.id.as_str(),
+                job_name,
+                Some(hit.usenet.nzb_url.as_str()),
                 grab,
                 category,
                 None,
@@ -878,14 +945,54 @@ impl UsenetSource {
             )
             .await
         }
-        .map_err(usenet_error)?;
-        Ok(SourceHandle {
-            job_name: handle.job_name,
-            nzo_id: handle.nzo_id,
-            release_identity: usenet_identity(&pick.usenet.title, pick.usenet.size_bytes),
-            pinned: pinned_pick,
-            ..SourceHandle::new(SourceTag::Usenet)
-        })
+    }
+
+    /// Enqueue the first release that can be grabbed now. A release whose
+    /// indexer is at its cap or resting is left for another indexer's; a
+    /// grab the indexer paces moves on the same way. `None` when every
+    /// release was paced, with `pacing` naming the wait.
+    async fn enqueue_hits(
+        &self,
+        task: &TaskRow,
+        job_name: &str,
+        category: Option<&str>,
+        hits: Vec<IndexerResult>,
+        pacing: &mut Pacing,
+    ) -> Result<Option<SourceHandle>, SourceError> {
+        let adds = self.clients.adds();
+        for hit in hits {
+            let indexer_id = hit.usenet.indexer_id.clone();
+            if pacing.indexers.contains(&indexer_id) {
+                continue;
+            }
+            if let Some(client) = self
+                .indexers
+                .iter()
+                .find_map(|indexer| indexer.grab_client(&indexer_id))
+                && let Some(wait) = client.grab_wait()
+            {
+                pacing.note(&indexer_id, Some(wait.as_secs()));
+                continue;
+            }
+            match self.add_release(adds, task, job_name, &hit, category).await {
+                Ok(handle) => {
+                    return Ok(Some(SourceHandle {
+                        job_name: handle.job_name,
+                        nzo_id: handle.nzo_id,
+                        release_identity: usenet_identity(&hit.usenet.title, hit.usenet.size_bytes),
+                        ..SourceHandle::new(SourceTag::Usenet)
+                    }));
+                }
+                Err(UsenetError::Sabnzbd(SabnzbdError::NzbPaced { retry_after })) => {
+                    pacing.note(&indexer_id, retry_after);
+                }
+                Err(UsenetError::Nzbget(NzbgetError::NzbPaced { retry_after })) => {
+                    pacing.note(&indexer_id, retry_after);
+                }
+                Err(error) => return Err(usenet_error(error)),
+            }
+        }
+        Ok(None)
     }
 
     async fn progress(&self, handle: &SourceHandle) -> Result<TransferProgress, SourceError> {
@@ -949,6 +1056,24 @@ impl UsenetSource {
             .abort(&queue_handle)
             .await
             .map_err(usenet_error)
+    }
+}
+
+/// The indexers one enqueue walk found pacing grabs, and the shortest wait
+/// any of them named.
+#[derive(Default)]
+struct Pacing {
+    indexers: HashSet<String>,
+    shortest: Option<u64>,
+}
+
+impl Pacing {
+    /// Record that `indexer_id` is pacing, for `wait` when it said.
+    fn note(&mut self, indexer_id: &str, wait: Option<u64>) {
+        if let Some(wait) = wait {
+            self.shortest = Some(self.shortest.map_or(wait, |current| current.min(wait)));
+        }
+        self.indexers.insert(indexer_id.to_owned());
     }
 }
 

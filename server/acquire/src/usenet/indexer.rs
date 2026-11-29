@@ -48,6 +48,12 @@ pub trait Indexer: Send + Sync {
     fn grab_client(&self, _indexer_id: &str) -> Option<NewznabClient> {
         None
     }
+
+    /// How long this seam's grabs are paced for, when an indexer under it
+    /// is at its cap or resting. Read-only: asking calls nothing.
+    fn grab_wait(&self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 /// Every enabled plugin indexer whose target is Usenet.

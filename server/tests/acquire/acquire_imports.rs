@@ -35,8 +35,12 @@ use droppedneedle_auth::users::roles::{Role, SessionKind};
 use droppedneedle_catalog::collections::db::CollectionsDb;
 use droppedneedle_catalog::collections::models::PlaylistTrack;
 use droppedneedle_catalog::collections::store::PlaylistStore;
+use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
-use droppedneedle_kernel::jobs::queue::{Handlers, JobQueue, State, start_runners};
+use droppedneedle_kernel::jobs::BoxFuture;
+use droppedneedle_kernel::jobs::queue::{
+    Handlers, JobCtx, JobHandler, JobQueue, Outcome, State, start_runners,
+};
 use droppedneedle_kernel::runtime_config::Secret;
 use droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings as SpotifySection;
 use droppedneedle_kernel::runtime_config::secret_sections::{
@@ -49,13 +53,13 @@ use droppedneedle_providers::spotify::TokenGrant;
 use droppedneedle_providers::{ProviderEndpoints, Providers, RequestPriority, ReqwestWire};
 use droppedneedle_testkit::imports::{
     LIDARR_KEY, LIDARR_MBID_ALL, LIDARR_MBID_NONE, MockRecorder, SPOTIFY_LIKED_DEFAULT,
-    SPOTIFY_PLAYLIST_NO_TRACK_ID, SPOTIFY_PLAYLIST_NOT_JOINED, SPOTIFY_TOKEN, serve_lidarr,
-    serve_spotify,
+    SPOTIFY_PLAYLIST_NO_TRACK_ID, SPOTIFY_PLAYLIST_NOT_JOINED, SPOTIFY_REFRESH, SPOTIFY_SCOPES,
+    SPOTIFY_TOKEN, SPOTIFY_USER_ID, serve_lidarr, serve_spotify,
 };
 use droppedneedle_testkit::musicbrainz::MockMusicBrainz;
 use droppedneedle_testkit::slskd::{MOCK_API_KEY, MockSlskd};
 use imports::handlers::ImportsDeps;
-use imports::jobs::{SPEC, SpotifyImportJobs, SpotifyImports};
+use imports::jobs::{KIND, RATE_LIMITED, SPEC, SpotifyImportJobs, SpotifyImports, import_job_key};
 use imports::lidarr::LidarrClient;
 use imports::models::{LidarrConnectionSettings, SpotifySettings};
 use imports::spotify::{ImportedTrack, SpotifyImportService};
@@ -2351,4 +2355,286 @@ fn import_secrets_never_logged() {
     };
     let debug = format!("{grant:?}");
     assert!(!debug.contains("SUPERSECRET"), "{debug}");
+}
+
+/// The Spotify playlist the import tests below pull.
+const IMPORT_SPOTIFY_PLAYLIST: &str = "sp-playlist-1";
+
+/// Link `user_id` to the mock Spotify with the app settings saved, without
+/// going through the OAuth routes.
+async fn link_user_for_import(auth: &AuthRig, user_id: &str) {
+    ConfigSpotifySettings::new(auth.platform.settings.clone())
+        .save(&SpotifySettings {
+            client_id: "test-client".to_owned(),
+            client_secret: "test-secret".to_owned(),
+            enabled: true,
+            spotify_redirect_origin: String::new(),
+        })
+        .await
+        .expect("spotify app saves");
+    let db = AcquireDb::new(auth.platform.db.clone(), auth.platform.clock.clone());
+    SqliteSpotifyLinks::new(db, auth.platform.crypto.clone())
+        .upsert(
+            user_id,
+            &SpotifyConnection {
+                access_token: SPOTIFY_TOKEN.to_owned(),
+                refresh_token: SPOTIFY_REFRESH.to_owned(),
+                expires_at_unix: auth.clock().now_unix() + 3_600,
+                username: "Mock Listener".to_owned(),
+                spotify_user_id: SPOTIFY_USER_ID.to_owned(),
+                scopes: SPOTIFY_SCOPES.to_owned(),
+            },
+        )
+        .await
+        .expect("link saves");
+}
+
+/// One import service over its own provider set, so a run that met a 429
+/// does not leave the next run waiting out that rate row's rest.
+fn spotify_import_service(
+    auth: &AuthRig,
+    api_base: &str,
+    accounts_base: &str,
+    cover_cdn: Option<&str>,
+) -> Arc<SpotifyImportService> {
+    let platform = &auth.platform;
+    let db = AcquireDb::new(platform.db.clone(), platform.clock.clone());
+    let playlists = PlaylistStore::new(CollectionsDb::new(
+        platform.db.clone(),
+        platform.clock.clone(),
+    ));
+    let providers = providers_at(platform, api_base, accounts_base, cover_cdn);
+    let resolver = Arc::new(AlbumResolver::new(&providers, platform.settings.live()));
+    let client = SpotifyClient::new(&providers);
+    let queue = JobQueue::new(platform.db.clone(), platform.clock.clone());
+    let syncs = droppedneedle_acquire::spotify_sync::store::SyncStore::new(
+        platform.db.clone(),
+        platform.clock.clone(),
+        queue,
+    );
+    Arc::new(SpotifyImportService::new(
+        client,
+        Arc::new(ConfigSpotifySettings::new(platform.settings.clone())),
+        Arc::new(SqliteSpotifyLinks::new(db.clone(), platform.crypto.clone())),
+        Arc::new(CollectionsPlaylistBridge::new(playlists, db)),
+        resolver,
+        syncs,
+    ))
+}
+
+/// Gives each run of one import job a handler over a fresh provider set.
+struct FreshImports {
+    runs: Vec<Arc<SpotifyImportJobs>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl JobHandler for FreshImports {
+    fn run(&self, job: JobCtx) -> BoxFuture<'static, Outcome> {
+        let at = self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .min(self.runs.len().saturating_sub(1));
+        Arc::clone(&self.runs[at]).run(job)
+    }
+}
+
+/// Queue the import of [`IMPORT_SPOTIFY_PLAYLIST`] with `runs` handlers,
+/// one per run, and start their runner.
+async fn queue_fresh_import(
+    auth: &AuthRig,
+    user_id: &str,
+    api_base: &str,
+    accounts_base: &str,
+    cover_cdn: Option<&str>,
+    runs: usize,
+) -> (JobQueue, SpotifyImports, PlaylistStore, String) {
+    let playlists = PlaylistStore::new(CollectionsDb::new(
+        auth.platform.db.clone(),
+        auth.platform.clock.clone(),
+    ));
+    let first = spotify_import_service(auth, api_base, accounts_base, cover_cdn);
+    let playlist_id = first
+        .ensure_playlist_record(user_id, IMPORT_SPOTIFY_PLAYLIST, "Neon Nights")
+        .await
+        .expect("playlist record");
+    let mut handlers = Vec::with_capacity(runs);
+    for at in 0..runs {
+        let service = if at == 0 {
+            Arc::clone(&first)
+        } else {
+            spotify_import_service(auth, api_base, accounts_base, cover_cdn)
+        };
+        handlers.push(Arc::new(SpotifyImportJobs::new(
+            service,
+            auth.platform.events.clone(),
+        )));
+    }
+    let queue = JobQueue::new(auth.platform.db.clone(), auth.platform.clock.clone());
+    start_runners(
+        &queue,
+        &auth.platform.supervisor,
+        Handlers::default().with(
+            SPEC,
+            Arc::new(FreshImports {
+                runs: handlers,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        ),
+    )
+    .expect("import runner starts");
+    let imports = SpotifyImports::new(auth.platform.db.clone(), queue.clone());
+    imports
+        .start(user_id, IMPORT_SPOTIFY_PLAYLIST, &playlist_id)
+        .await
+        .expect("import queues");
+    (queue, imports, playlists, playlist_id)
+}
+
+/// A 429 on the playlist's songs leaves the job queued for the wait
+/// Spotify named; once past it the same import finishes and writes its
+/// rows.
+#[tokio::test]
+async fn spotify_import_job_retries_on_rate_limit_and_finishes() {
+    let (auth, _admin_id, user_id) = seed_rig().await;
+    let (api, accounts, covers, recorder) = serve_spotify().await.expect("mock serves");
+    let _musicbrainz = serve_musicbrainz(&auth).await;
+    link_user_for_import(&auth, &user_id).await;
+    recorder.limit_playlist_items(1, 60);
+    let (queue, imports, playlists, playlist_id) = queue_fresh_import(
+        &auth,
+        &user_id,
+        &api.base_url,
+        &accounts.base_url,
+        Some(&covers.base_url),
+        2,
+    )
+    .await;
+    let key = import_job_key(&user_id, IMPORT_SPOTIFY_PLAYLIST);
+
+    let queued = after_commits(&auth.platform.db, "the import is paced", || {
+        let queue = queue.clone();
+        let key = key.clone();
+        async move {
+            queue
+                .latest(KIND, &key)
+                .await
+                .expect("job reads")
+                .filter(|row| row.state == State::Queued && row.attempts == 1)
+        }
+    })
+    .await;
+    let now = auth.clock().now_ms();
+    assert_eq!(
+        queued.last_error.as_deref(),
+        Some(RATE_LIMITED),
+        "the job says Spotify limited it"
+    );
+    assert_eq!(
+        queued.not_before_at,
+        now + 60_000,
+        "the job waits the retry-after Spotify named"
+    );
+    assert_eq!(
+        imports
+            .state(&user_id, IMPORT_SPOTIFY_PLAYLIST)
+            .await
+            .expect("state reads"),
+        Some(ImportState::Running),
+        "the import is still queued"
+    );
+
+    auth.clock().advance(60_001);
+    queue.wake();
+    let done = after_commits(&auth.platform.db, "the import finishes", || {
+        let imports = imports.clone();
+        let user_id = user_id.clone();
+        async move {
+            match imports
+                .state(&user_id, IMPORT_SPOTIFY_PLAYLIST)
+                .await
+                .expect("state reads")
+            {
+                Some(ImportState::Running) | None => None,
+                Some(done) => Some(done),
+            }
+        }
+    })
+    .await;
+    assert_eq!(done, ImportState::Done);
+    assert_eq!(
+        playlist_rows(&playlists, &user_id, &playlist_id)
+            .await
+            .len(),
+        2,
+        "the retried import writes its songs"
+    );
+}
+
+/// Three 429s in a row spend every attempt and leave the job failed as
+/// rate limited, not as an unknown error.
+#[tokio::test]
+async fn spotify_import_job_exhausts_attempts_on_rate_limits() {
+    let (auth, _admin_id, user_id) = seed_rig().await;
+    let (api, accounts, covers, recorder) = serve_spotify().await.expect("mock serves");
+    let _musicbrainz = serve_musicbrainz(&auth).await;
+    link_user_for_import(&auth, &user_id).await;
+    recorder.limit_playlist_items(3, 60);
+    let (queue, imports, _playlists, _playlist_id) = queue_fresh_import(
+        &auth,
+        &user_id,
+        &api.base_url,
+        &accounts.base_url,
+        Some(&covers.base_url),
+        3,
+    )
+    .await;
+    let key = import_job_key(&user_id, IMPORT_SPOTIFY_PLAYLIST);
+
+    for attempt in 1..=3u32 {
+        if attempt > 1 {
+            auth.clock().advance(60_001);
+            queue.wake();
+        }
+        let row = after_commits(&auth.platform.db, "the import spends its attempt", || {
+            let queue = queue.clone();
+            let key = key.clone();
+            async move {
+                queue
+                    .latest(KIND, &key)
+                    .await
+                    .expect("job reads")
+                    .filter(|row| {
+                        (row.state == State::Queued && row.attempts == attempt)
+                            || (row.state == State::Failed && row.attempts == attempt)
+                    })
+            }
+        })
+        .await;
+        assert_eq!(
+            row.last_error.as_deref(),
+            Some(RATE_LIMITED),
+            "attempt {attempt}"
+        );
+        if attempt < 3 {
+            assert_eq!(row.state, State::Queued, "attempt {attempt}");
+            assert_eq!(
+                row.not_before_at,
+                auth.clock().now_ms() + 60_000,
+                "attempt {attempt} waits the retry-after"
+            );
+        } else {
+            assert_eq!(row.state, State::Failed, "the last attempt fails");
+        }
+    }
+
+    assert_eq!(
+        imports
+            .state(&user_id, IMPORT_SPOTIFY_PLAYLIST)
+            .await
+            .expect("state reads"),
+        Some(ImportState::Error {
+            reason: ImportFailureReason::RateLimited
+        }),
+        "exhausted rate limits read as rate limited"
+    );
 }

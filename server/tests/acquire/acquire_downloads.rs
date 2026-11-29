@@ -2190,3 +2190,279 @@ fn a_live_attempts_handle_is_rewritten_only_at_its_revision() {
         "a settled attempt is not rewritten"
     );
 }
+
+/// A worker over the saved SABnzbd client and Newznab indexers, on a
+/// clock the test drives.
+async fn worker_with_newznab(
+    platform: &droppedneedle_kernel::platform::Platform,
+    journal: Arc<Journal>,
+    clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
+    settings: &droppedneedle_kernel::runtime_config::ConfigStore,
+    dir: &std::path::Path,
+) -> Arc<droppedneedle_acquire::downloads::worker::DownloadWorker> {
+    use crate::common::acquire::FixedAlbums;
+    use crate::common::bundles::{closed_catalog, idle_host};
+    use droppedneedle_acquire::clients::LiveClients;
+    use droppedneedle_acquire::downloads::worker::{DownloadWorker, WorkerPorts, WorkerSettings};
+    use droppedneedle_acquire::landing::LandingService;
+    use droppedneedle_acquire::landing::library::LibraryLanding;
+    use droppedneedle_acquire::readiness::SourceReadiness;
+    use droppedneedle_acquire::target::Targets;
+    use droppedneedle_acquire::wiring::ClientLives;
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
+
+    let (library, _) = crate::common::library::library_at(platform);
+    let targets = Arc::new(Targets::new(
+        journal.clone(),
+        Arc::new(FixedAlbums::default()),
+        closed_catalog(&platform.db).await,
+    ));
+    let plugins = idle_host(platform, library.core.clone());
+    let http = HttpClientFactory::new().expect("http");
+    let newznab = Providers::unpaced_on(
+        Arc::new(ReqwestWire::new(&http)),
+        Arc::clone(&clock),
+        ProviderEndpoints::closed(),
+    )
+    .newznab;
+    let clients = Arc::new(LiveClients::new(
+        http.no_redirect().clone(),
+        http.same_host_redirects().clone(),
+        http.public_no_redirect().clone(),
+        newznab,
+        ClientLives::new(settings),
+        dir.join("slskd"),
+        journal.clone(),
+        targets.clone(),
+        plugins.clone(),
+        droppedneedle_acquire::test_support::deemix_wiring(settings, clock, &Providers::closed())
+            .expect("deemix wiring"),
+    ));
+    let landing = Arc::new(LandingService::new(
+        journal.clone(),
+        Arc::new(LibraryLanding::new(
+            &library,
+            library.imports.releases.clone(),
+        )),
+        settings.live(),
+        dir.join("held"),
+        settings.live(),
+        settings.live(),
+    ));
+    let worker_settings = Arc::new(WorkerSettings::new(settings, clients));
+    Arc::new(DownloadWorker::new(
+        journal,
+        worker_settings.clone(),
+        SourceReadiness::new(worker_settings),
+        platform.events.clone(),
+        Default::default(),
+        WorkerPorts {
+            landing,
+            plugins,
+            targets,
+        },
+    ))
+}
+
+/// A grab the indexer's daily cap refuses carries its wait into the
+/// task's backoff: the task stays queued and tries again after that wait,
+/// not after the flat enqueue backoff.
+#[tokio::test]
+async fn nzb_paced_retry_after_sets_task_backoff() {
+    use axum::Router;
+    use axum::http::{StatusCode, header};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use droppedneedle_acquire::downloads::state::TaskStatus;
+    use droppedneedle_kernel::db::Db;
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        DownloadClients, NewznabIndexer as ConfigIndexer, SabnzbdConnection,
+    };
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_testkit::usenet::{SabnzbdMock, serve_loopback};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const NOW: i64 = 1_700_000_000;
+    const WAIT: u64 = 120;
+    const NZB: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file subject="dummy"></file></nzb>"#;
+    const CAPS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<caps><server appversion="1.0" version="0.1" title="Test" strapline="Test"/>
+<limits max="100" default="100"/>
+<searching><search available="yes" supportedParams="q"/><audio-search available="no" supportedParams=""/></searching>
+<categories><category id="3000" name="Audio"><subcat id="3040" name="Lossless"/></category></categories></caps>"#;
+
+    let clock = Arc::new(ManualClock::at(NOW * 1000));
+    let db = AcquireDb::new(
+        Db::scratch("paced-backoff").expect("scratch db"),
+        clock.clone(),
+    );
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    journal
+        .run("test.seed", |store| {
+            store.insert_task(&new_task("t-paced"), NOW as f64)
+        })
+        .await
+        .expect("task inserts");
+    let platform = crate::common::TestPlatform::on(db.db(), &dir)
+        .clock(Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>)
+        .build()
+        .await;
+    let settings = platform.settings.clone();
+
+    // The search answer says the grab cap is spent, freeing in WAIT
+    // seconds: the grab is refused before it is sent.
+    let oldest = time::OffsetDateTime::from_unix_timestamp(NOW - 86_400 + WAIT as i64)
+        .expect("stamp")
+        .format(&time::format_description::well_known::Rfc2822)
+        .expect("rfc2822");
+    let body = Arc::new(Mutex::new(String::new()));
+    let listed = Arc::clone(&body);
+    let grabs = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::clone(&grabs);
+    let router = Router::new()
+        .route(
+            "/api",
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    std::collections::HashMap<String, String>,
+                >| {
+                    let caps = params.get("t").is_some_and(|kind| kind == "caps");
+                    let body = if caps {
+                        CAPS.to_owned()
+                    } else {
+                        listed.lock().map(|body| body.clone()).unwrap_or_default()
+                    };
+                    async move {
+                        let content_type = if caps {
+                            "application/xml"
+                        } else {
+                            "application/rss+xml"
+                        };
+                        ([(header::CONTENT_TYPE, content_type)], body)
+                    }
+                },
+            ),
+        )
+        .route(
+            "/getnzb/paced.nzb",
+            get(move || {
+                sent.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/x-nzb")],
+                        NZB,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let (indexer_base, _indexer_server) = serve_loopback(router).await.expect("feed serves");
+    if let Ok(mut body) = body.lock() {
+        *body = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+ <channel>
+  <newznab:apilimits apiCurrent="1" apiMax="100" grabCurrent="1" grabMax="1" grabOldestTime="{oldest}"/>
+  <item>
+   <title>Portishead - Dummy (1994) [FLAC]</title>
+   <guid>dummy-flac</guid>
+   <enclosure url="{indexer_base}/getnzb/paced.nzb" length="314572800" type="application/x-nzb"/>
+   <newznab:attr name="category" value="3040"/>
+   <newznab:attr name="size" value="314572800"/>
+   <newznab:attr name="files" value="12"/>
+  </item>
+ </channel>
+</rss>"#
+        );
+    }
+
+    let sab = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab serves");
+    std::fs::create_dir_all(dir.join("sab")).expect("mount");
+    settings
+        .save_secret_blocking(DownloadClients {
+            sabnzbd: SabnzbdConnection {
+                enabled: true,
+                url: sab_base,
+                api_key: "SABKEY".into(),
+                downloads_mount: dir.join("sab").display().to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("download clients save");
+    settings
+        .save_indexer_blocking(ConfigIndexer {
+            name: "Paced".to_owned(),
+            url: format!("{indexer_base}/api"),
+            api_key: "NZKEY".into(),
+            categories: vec![3040],
+            enabled: true,
+            ..Default::default()
+        })
+        .expect("indexer saves");
+    crate::common::acquire::review_off_in(&settings);
+
+    let worker = worker_with_newznab(
+        &platform,
+        journal.clone(),
+        Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>,
+        &settings,
+        &dir,
+    )
+    .await;
+
+    let status = || {
+        let journal = journal.clone();
+        async move {
+            journal
+                .read_task("t-paced")
+                .await
+                .expect("task reads")
+                .expect("task exists")
+                .status
+        }
+    };
+    let attempts = || {
+        let journal = journal.clone();
+        async move {
+            journal
+                .read_attempts("t-paced")
+                .await
+                .expect("attempts read")
+        }
+    };
+
+    worker.run_once(1).await;
+    assert_eq!(status().await, TaskStatus::Queued, "the task stays queued");
+    assert!(attempts().await.is_empty(), "no client job is journaled");
+    assert_eq!(
+        grabs.load(Ordering::SeqCst),
+        0,
+        "the capped grab is not sent"
+    );
+
+    clock.advance(119_000);
+    worker.run_once(2).await;
+    assert!(
+        attempts().await.is_empty(),
+        "the task waits the hundred twenty seconds the indexer named"
+    );
+    assert_eq!(grabs.load(Ordering::SeqCst), 0);
+
+    clock.advance(2_000);
+    worker.run_once(3).await;
+    assert_eq!(
+        status().await,
+        TaskStatus::Downloading,
+        "the task starts once the wait ends"
+    );
+    assert_eq!(attempts().await.len(), 1, "one client job is journaled");
+    assert_eq!(grabs.load(Ordering::SeqCst), 1, "the grab is sent");
+}
