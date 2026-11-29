@@ -120,6 +120,7 @@ impl TasteJobs {
         complete: impl FnOnce(&Transaction) -> Result<(), JobError> + Send + 'static,
     ) -> Result<(), TasteError> {
         let settings = QueueSettings::read(&self.advanced).ok_or(TasteError::Settings)?;
+        let started = tokio::time::Instant::now();
         let forgets_at = self.forgets.of(user_id);
         let now_ms = self.clock.now_ms();
         let history = History::read(&self.db, user_id, now_ms)
@@ -183,6 +184,8 @@ impl TasteJobs {
             links_missing,
         };
         let build = assemble(&history, &tallies, &seed_ids, &links, now_ms, gaps);
+        let row = build.row.clone();
+        let groups = build.groups.len();
         let (due, user) = (Arc::clone(&self.due), user_id.to_owned());
         let complete = move |tx: &Transaction| {
             complete(tx)?;
@@ -199,7 +202,20 @@ impl TasteJobs {
         .await?;
         if kept == Kept::Dropped {
             tracing::debug!("a taste build outlived a forget or its account; nothing kept");
+            return Ok(());
         }
+        tracing::info!(
+            user = %user_id,
+            seconds = started.elapsed().as_secs_f64(),
+            plays_counted = row.plays_counted,
+            imported_listens_counted = row.imported_listens_counted,
+            artists_played = row.artists_played,
+            seeds = row.seeds,
+            groups,
+            incomplete = row.incomplete,
+            links_missing,
+            "discover taste built"
+        );
         Ok(())
     }
 }
