@@ -69,8 +69,9 @@ pub struct SetupBody {
 pub struct SetupStatusBody {
     /// True when no users exist yet and setup must run.
     pub setup_required: bool,
-    /// True when setup also needs the code from the server log: the server
-    /// was started fresh from v2 and no account exists yet.
+    /// True when setup also needs the code from the server log: a v2 backup
+    /// is kept and no account exists yet, whether this server started fresh
+    /// or was upgraded with settings and no users.
     pub code_required: bool,
 }
 

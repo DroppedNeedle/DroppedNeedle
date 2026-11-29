@@ -28,6 +28,7 @@ use droppedneedle_auth::compat_auth::subsonic::{
 };
 use droppedneedle_auth::passwords::Passwords;
 use droppedneedle_auth::prod::ProdAuth;
+use droppedneedle_auth::session::one_time_code::OneTimeCode;
 use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_auth::wiring::AuthSetup;
 use droppedneedle_kernel::config::AppConfig;
@@ -63,6 +64,7 @@ pub(crate) struct E2e {
     lastfm: String,
     plex_tv: String,
     crypto: Arc<Crypto>,
+    setup_code: Option<OneTimeCode>,
     db_path: std::path::PathBuf,
     _scratch: crate::common::ScratchDir,
 }
@@ -143,6 +145,7 @@ impl E2e {
             lastfm: "http://127.0.0.1:9/".to_owned(),
             plex_tv: "http://127.0.0.1:9/plex".to_owned(),
             crypto: Arc::clone(&platform.crypto),
+            setup_code: None,
             platform,
             db_path: dir.join("app.db"),
             _scratch: scratch,
@@ -164,6 +167,13 @@ impl E2e {
     /// Point the Last.fm client at a local mock.
     pub(crate) fn with_lastfm(mut self, lastfm: String) -> Self {
         self.lastfm = lastfm;
+        self
+    }
+
+    /// Start with the first-admin setup code set, as a boot that keeps a
+    /// v2 backup and has no account yet.
+    pub(crate) fn with_setup_code(mut self, code: OneTimeCode) -> Self {
+        self.setup_code = Some(code);
         self
     }
 
@@ -206,7 +216,7 @@ impl E2e {
                 ),
             ),
             droppedneedle::bootstrap::sign_in_links(p),
-            None,
+            self.setup_code.clone(),
         )
     }
 

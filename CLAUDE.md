@@ -228,7 +228,8 @@ Run from the repo root. `make help` lists every target.
   `droppedneedle-tool recovery-code <user>`, start it again. No route is the
   only way back in.
 - While a v2 backup is kept and no account exists, first-admin setup needs
-  the code from the server log.
+  the code from the server log, and federated sign-ins refuse to create the
+  first admin until setup runs.
 
 **Database**
 - One SQLite file, WAL mode, local filesystem, opened only in

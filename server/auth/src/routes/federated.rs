@@ -52,6 +52,9 @@ pub const OIDC_BAD_CODE: &str = "Invalid or expired code";
 pub const PLEX_DENIED: &str = "Access denied";
 /// Plex link/connect start without a configured server, v2 message verbatim.
 pub const PLEX_NOT_CONFIGURED: &str = "Plex is not configured by the administrator";
+/// The 403 message a federated sign-in gets while first-admin setup still
+/// needs the code from the server log.
+pub const SETUP_CODE_REQUIRED: &str = "Finish first-admin setup with the code from the server log";
 
 /// Which sign-in methods are switched on (v2 `GET /auth/providers`).
 #[utoipa::path(
@@ -129,6 +132,7 @@ fn oidc_state_cookie_path(base_path: &str) -> String {
     path = "/api/v3/auth/oidc/authorize",
     responses(
         (status = 200, description = "Browser URL for this login", body = OidcAuthorizeBody),
+        (status = 403, description = "First-admin setup must run first"),
         (status = 503, description = "OIDC not configured or unreachable")
     )
 )]
@@ -159,6 +163,10 @@ pub async fn oidc_authorize_handler(
             insert_no_store(response.headers_mut());
             Ok(response)
         }
+        Err(FederatedError::SetupRequired) => Err(AuthRouteError::Forbidden {
+            message: SETUP_CODE_REQUIRED.to_owned(),
+        }
+        .into()),
         Err(error) => Err(federated_unavailable(&error).into()),
     }
 }
@@ -175,11 +183,19 @@ pub enum OidcFailure {
     Failed,
     /// The provider could not be reached or is not set up.
     Unavailable,
+    /// The sign-in would create the first admin while setup's code is
+    /// still required.
+    SetupRequired,
 }
 
 impl OidcFailure {
     /// Every code, in the order the API document lists them.
-    pub const ALL: [Self; 3] = [Self::Cancelled, Self::Failed, Self::Unavailable];
+    pub const ALL: [Self; 4] = [
+        Self::Cancelled,
+        Self::Failed,
+        Self::Unavailable,
+        Self::SetupRequired,
+    ];
 
     /// The `reason` value in the sign-in page address.
     pub fn code(self) -> &'static str {
@@ -187,6 +203,7 @@ impl OidcFailure {
             Self::Cancelled => "cancelled",
             Self::Failed => "failed",
             Self::Unavailable => "unavailable",
+            Self::SetupRequired => "setup_required",
         }
     }
 
@@ -266,6 +283,9 @@ pub async fn oidc_callback_handler(
         Err(FederatedError::Authentication(cause)) => {
             tracing::debug!(%cause, "oidc callback rejected");
             oidc_failure_redirect(&state.base_path, OidcFailure::Failed)
+        }
+        Err(FederatedError::SetupRequired) => {
+            oidc_failure_redirect(&state.base_path, OidcFailure::SetupRequired)
         }
         Err(
             error @ (FederatedError::ProviderUnavailable(_)
@@ -399,6 +419,7 @@ impl JellyfinRouteState {
     responses(
         (status = 200, description = "Authenticated user; token only in Bearer mode", body = inline(AuthSessionBody)),
         (status = 401, description = "Invalid credentials"),
+        (status = 403, description = "First-admin setup must run first"),
         (status = 429, description = "Too many attempts for this client or username"),
         (status = 503, description = "Jellyfin unavailable")
     )
@@ -441,6 +462,10 @@ pub async fn jellyfin_login_handler(
             tracing::debug!(%cause, "jellyfin login rejected");
             Err(AuthRouteError::unauthorized(JELLYFIN_INVALID).into())
         }
+        Err(FederatedError::SetupRequired) => Err(AuthRouteError::Forbidden {
+            message: SETUP_CODE_REQUIRED.to_owned(),
+        }
+        .into()),
         Err(error) => Err(federated_unavailable(&error).into()),
     }
 }
@@ -497,6 +522,10 @@ async fn start_rendered(
         }
         .into()),
         Err(PlexStartDenied::Forbidden) => Err(RoleRequired::Admin.into()),
+        Err(PlexStartDenied::SetupRequired) => Err(AuthRouteError::Forbidden {
+            message: SETUP_CODE_REQUIRED.to_owned(),
+        }
+        .into()),
         // No caller credential is at fault here: the IdP is down, the
         // server lookup failed, or login is switched off.
         Err(PlexStartDenied::StartFailed(error)) => Err(federated_unavailable(&error).into()),
@@ -514,6 +543,7 @@ async fn start_rendered(
     path = "/api/v3/auth/plex/start",
     responses(
         (status = 200, description = "Fresh PIN, browser URL and poll secret", body = PlexStartBody),
+        (status = 403, description = "First-admin setup must run first"),
         (status = 503, description = "Plex login is off, or Plex is unreachable")
     )
 )]
@@ -572,7 +602,7 @@ pub async fn plex_start_connect_handler(
     request_body = PlexLoginPollBody,
     responses(
         (status = 200, description = "Pending flag, or the user once authorized", body = PlexLoginPollResult),
-        (status = 403, description = "Access denied"),
+        (status = 403, description = "Access denied, or first-admin setup must run first"),
         (status = 503, description = "Plex unreachable")
     )
 )]
@@ -627,6 +657,10 @@ pub async fn plex_poll_login_handler(
             }
             .into())
         }
+        Err(FederatedError::SetupRequired) => Err(AuthRouteError::Forbidden {
+            message: SETUP_CODE_REQUIRED.to_owned(),
+        }
+        .into()),
         Err(error) => Err(federated_unavailable(&error).into()),
     }
 }
@@ -736,6 +770,9 @@ fn federated_unavailable(error: &FederatedError) -> AuthRouteError {
             AuthRouteError::unavailable(error)
         }
         FederatedError::Authentication(_) => AuthRouteError::unavailable(error),
+        FederatedError::SetupRequired => AuthRouteError::Forbidden {
+            message: SETUP_CODE_REQUIRED.to_owned(),
+        },
         FederatedError::Busy => AuthRouteError::busy(error),
         FederatedError::StoreUnavailable(_)
         | FederatedError::UsernameTaken

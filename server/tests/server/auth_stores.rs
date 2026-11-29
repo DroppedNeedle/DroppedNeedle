@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering;
 
 use axum::http::StatusCode;
 use droppedneedle_auth::compat_auth::subsonic::md5_hex;
+use droppedneedle_auth::federated::FederatedError;
 use droppedneedle_auth::federated::users::{FederatedProfile, find_or_create_federated_user};
 use droppedneedle_auth::prod::{
     OWASP_M_COST_KIB, OWASP_P_COST, OWASP_T_COST, Passwords, StoredPassword, Verdict,
@@ -682,6 +683,69 @@ async fn federated_tokens_are_sealed_at_rest() {
     );
     assert!(raw.starts_with("v3:") && !raw.contains("canary"), "{raw}");
     assert_eq!(fx.deps.crypto.decrypt(&raw).unwrap(), profile.token_json);
+}
+
+fn federated_profile(uid: &str) -> FederatedProfile {
+    FederatedProfile {
+        provider_uid: uid.to_owned(),
+        display_name: format!("User {uid}"),
+        email: None,
+        email_verified: false,
+        avatar_url: None,
+        token_json: "{}".to_owned(),
+    }
+}
+
+/// While the boot setup code is required, a federated sign-in must not
+/// become the first admin: the create refuses and leaves no rows.
+#[tokio::test]
+async fn federated_first_admin_is_refused_while_setup_code_is_required() {
+    let fx = fixture("federated-setup-code").await;
+    let gated = fx
+        .auth
+        .federated
+        .clone()
+        .with_first_admin_setup_required(true);
+    let profile = federated_profile("sub-1");
+    assert_eq!(
+        find_or_create_federated_user(&gated, "oidc", &profile).await,
+        Err(FederatedError::SetupRequired)
+    );
+    assert_eq!(count(&fx, "SELECT COUNT(*) FROM auth_users"), 0);
+    assert_eq!(count(&fx, "SELECT COUNT(*) FROM auth_providers"), 0);
+
+    fx.auth
+        .users
+        .insert(user_row("admin-1", "ada", Role::Admin))
+        .await
+        .unwrap();
+    let user = find_or_create_federated_user(&gated, "oidc", &profile)
+        .await
+        .expect("a later account is not the first admin");
+    assert_eq!(user.role, "user");
+}
+
+/// Four first sign-ins racing an empty database cannot create an admin
+/// while setup's code is required.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_federated_logins_cannot_bypass_setup_code() {
+    let fx = fixture("federated-setup-race").await;
+    let mut handles = Vec::new();
+    for n in 0..4 {
+        let store = fx
+            .auth
+            .federated
+            .clone()
+            .with_first_admin_setup_required(true);
+        handles.push(tokio::spawn(async move {
+            let profile = federated_profile(&format!("sub-{n}"));
+            find_or_create_federated_user(&store, "oidc", &profile).await
+        }));
+    }
+    for handle in handles {
+        assert_eq!(handle.await.unwrap(), Err(FederatedError::SetupRequired));
+    }
+    assert_eq!(count(&fx, "SELECT COUNT(*) FROM auth_users"), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

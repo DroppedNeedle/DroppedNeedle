@@ -129,6 +129,9 @@ pub enum PlexStartDenied {
     NotConfigured,
     /// Connect start with no signed-in caller.
     Forbidden,
+    /// The login would create the instance's first admin while first-admin
+    /// setup still asks for the code logged at boot.
+    SetupRequired,
     /// PIN creation or the server lookup failed, or login is switched off.
     StartFailed(FederatedError),
     /// [`MAX_PENDING_PINS`] sign-ins are already waiting.
@@ -289,6 +292,15 @@ impl PlexJourney {
                 if !self.client.login_enabled() {
                     return Err(PlexStartDenied::StartFailed(login_disabled()));
                 }
+                // Refuse before a PIN reaches plex.tv: while setup's code is
+                // required, this sign-in cannot become the first admin.
+                self.users
+                    .ensure_first_admin_allowed()
+                    .await
+                    .map_err(|error| match error {
+                        FederatedError::SetupRequired => PlexStartDenied::SetupRequired,
+                        error => PlexStartDenied::StartFailed(error),
+                    })?;
             }
             PlexPurpose::Link => match self.client.server_machine_id().await {
                 Ok(Some(_)) => {}
@@ -378,6 +390,9 @@ impl PlexJourney {
         if !self.client.login_enabled() {
             return Err(login_disabled());
         }
+        // An in-flight PIN cannot outrun setup's code either: refuse before
+        // the poll or the account read reaches plex.tv.
+        self.users.ensure_first_admin_allowed().await?;
         let Some(auth_token) = self.approved_token(claim, PlexPurpose::Login).await? else {
             return Ok(PlexPoll::Pending);
         };

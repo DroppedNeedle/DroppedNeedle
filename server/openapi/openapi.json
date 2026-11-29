@@ -3870,6 +3870,16 @@
               }
             }
           },
+          "403": {
+            "description": "First-admin setup must run first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many attempts for this client or username",
             "content": {
@@ -4033,6 +4043,16 @@
               }
             }
           },
+          "403": {
+            "description": "First-admin setup must run first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "503": {
             "description": "OIDC not configured or unreachable",
             "content": {
@@ -4087,7 +4107,7 @@
         ],
         "responses": {
           "302": {
-            "description": "Redirect to the SPA callback with the exchange code or, when sign-in fails, to the sign-in page at `/login?local&reason=<code>`, the code one of: cancelled, failed, unavailable"
+            "description": "Redirect to the SPA callback with the exchange code or, when sign-in fails, to the sign-in page at `/login?local&reason=<code>`, the code one of: cancelled, failed, unavailable, setup_required"
           },
           "503": {
             "description": "Server busy",
@@ -4378,7 +4398,7 @@
             }
           },
           "403": {
-            "description": "Access denied",
+            "description": "Access denied, or first-admin setup must run first",
             "content": {
               "application/json": {
                 "schema": {
@@ -4417,6 +4437,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PlexStartBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "First-admin setup must run first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -74197,7 +74227,7 @@
         "properties": {
           "code_required": {
             "type": "boolean",
-            "description": "True when setup also needs the code from the server log: the server\nwas started fresh from v2 and no account exists yet."
+            "description": "True when setup also needs the code from the server log: a v2 backup\nis kept and no account exists yet, whether this server started fresh\nor was upgraded with settings and no users."
           },
           "setup_required": {
             "type": "boolean",

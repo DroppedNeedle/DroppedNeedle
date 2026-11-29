@@ -4,16 +4,18 @@
 //! an existing `(provider, provider_uid)` binding refreshes its tokens and
 //! returns the linked user; otherwise a matching email links the provider
 //! to that user; otherwise a new user is created (admin when the instance
-//! is empty, `user` otherwise) with an auto-derived username so a local
-//! password can be set later without a choose-username step.
+//! is empty, `user` otherwise, unless first-admin setup still requires its
+//! code) with an auto-derived username so a local password can be set
+//! later without a choose-username step.
 //!
-//! Three rules tighten v2: an email links accounts (and is stored) only when
+//! Four rules tighten v2: an email links accounts (and is stored) only when
 //! the provider says it verified it, so nobody can claim an existing
 //! account by typing its address into an IdP profile; the store decides
 //! the first-user admin role inside the insert, so two first logins racing
-//! on an empty instance cannot both become admin; and a new user is written
+//! on an empty instance cannot both become admin; a new user is written
 //! together with its provider binding, so a crash between the two cannot
-//! leave an account the next sign-in would not find.
+//! leave an account the next sign-in would not find; and that same insert
+//! refuses to create the first admin while setup's code is required.
 
 use super::FederatedError;
 use crate::sqlite::FederatedUsers;
@@ -68,7 +70,9 @@ pub struct ProviderBinding {
 /// Fields for creating a user from a federated profile, with the provider
 /// binding written in the same transaction. The store picks the role:
 /// [`ROLE_ADMIN`] when the instance has no users at insert time, else
-/// [`ROLE_USER`].
+/// [`ROLE_USER`]; a first create refuses with
+/// [`FederatedError::SetupRequired`] while first-admin setup asks for the
+/// code logged at boot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewFederatedUser {
     /// `oidc`, `jellyfin`, or `plex`.

@@ -60,3 +60,39 @@ describe('signing in with Plex while requests are limited', () => {
 		}
 	});
 });
+
+describe('signing in with Plex while first-admin setup is required', () => {
+	const setupRequired = 'Finish first-admin setup with the code from the server log';
+
+	it('shows the server message when the start is refused', async () => {
+		fakeApi({
+			'GET /api/v3/auth/providers': providers,
+			'POST /api/v3/auth/plex/start': apiError(403, 'FORBIDDEN', setupRequired)
+		});
+		await renderWithQuery(Login, {});
+
+		await page.getByRole('button', { name: /plex/i }).last().click();
+
+		await expect.element(page.getByText(setupRequired)).toBeVisible();
+		await expect.element(page.getByText('Plex login unavailable')).not.toBeInTheDocument();
+	});
+
+	it('shows the server message when the poll is refused', async () => {
+		vi.stubGlobal('open', vi.fn());
+		fakeApi({
+			'GET /api/v3/auth/providers': providers,
+			'POST /api/v3/auth/plex/start': {
+				pin_id: 1,
+				pin_secret: 'secret',
+				authorize_url: 'https://plex.test/auth'
+			},
+			'POST /api/v3/auth/plex/poll/login': apiError(403, 'FORBIDDEN', setupRequired)
+		});
+		await renderWithQuery(Login, {});
+
+		await page.getByRole('button', { name: /plex/i }).last().click();
+
+		await expect.element(page.getByText(setupRequired)).toBeVisible({ timeout: 6000 });
+		await expect.element(page.getByText('Plex access denied')).not.toBeInTheDocument();
+	});
+});

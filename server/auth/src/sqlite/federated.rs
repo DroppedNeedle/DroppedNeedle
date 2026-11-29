@@ -28,6 +28,7 @@ pub struct FederatedUsers {
     db: AuthDb,
     crypto: Arc<Crypto>,
     ids: Arc<dyn IdGenerator>,
+    first_admin_requires_setup: bool,
 }
 
 impl std::fmt::Debug for FederatedUsers {
@@ -46,7 +47,16 @@ impl FederatedUsers {
             db: db.clone(),
             crypto,
             ids,
+            first_admin_requires_setup: false,
         }
+    }
+
+    /// Refuse the instance's first federated admin while first-admin setup
+    /// asks for the code logged at boot. Every other boot leaves it off, so
+    /// the check reads no row.
+    pub fn with_first_admin_setup_required(mut self, required: bool) -> Self {
+        self.first_admin_requires_setup = required;
+        self
     }
 }
 
@@ -136,10 +146,33 @@ impl FederatedUsers {
         self.one_user(sql::USER_BY_USERNAME, username).await
     }
 
+    /// Refuse a sign-in that would create the first admin while first-admin
+    /// setup asks for the code logged at boot. On a normal boot this reads
+    /// no row; while the rule holds it checks whether an account exists.
+    pub async fn ensure_first_admin_allowed(&self) -> Result<(), FederatedError> {
+        if !self.first_admin_requires_setup {
+            return Ok(());
+        }
+        let has_users = self
+            .read(|conn| {
+                Ok(conn
+                    .query_row(sql::ANY_USER.text(), [], |_| Ok(()))
+                    .optional()?
+                    .is_some())
+            })
+            .await?;
+        if !has_users {
+            return Err(FederatedError::SetupRequired);
+        }
+        Ok(())
+    }
+
     /// Insert a user and its provider binding in one transaction, making
-    /// the user admin when no user exists yet. Maps a uniqueness race (the
-    /// username, or the same provider account signing in twice at once) to
-    /// [`FederatedError::UsernameTaken`] so the caller looks again.
+    /// the user admin when no user exists yet, except that a first admin is
+    /// refused with [`FederatedError::SetupRequired`] while setup's code is
+    /// required. Maps a uniqueness race (the username, or the same provider
+    /// account signing in twice at once) to [`FederatedError::UsernameTaken`]
+    /// so the caller looks again.
     pub async fn create_user(&self, user: NewFederatedUser) -> Result<StoredUser, FederatedError> {
         let lane = self.db.lane();
         let id = self.ids.new_id();
@@ -150,6 +183,7 @@ impl FederatedUsers {
         let created = secs_to_ms(self.db.now_unix());
         let row = user.clone();
         let row_id = id.clone();
+        let first_admin_requires_setup = self.first_admin_requires_setup;
         let outcome = lane
             .write(Lane::Foreground, "auth.federated.create", move |tx| {
                 let has_users = tx
@@ -157,6 +191,12 @@ impl FederatedUsers {
                     .optional()
                     .map_err(op_error)?
                     .is_some();
+                // Refuse inside the transaction, so a sign-in racing setup
+                // can never create the admin setup's code protects. Nothing
+                // is written; the caller maps the empty outcome.
+                if !has_users && first_admin_requires_setup {
+                    return Ok(None);
+                }
                 let role = if has_users { ROLE_USER } else { ROLE_ADMIN };
                 tx.execute(
                     sql::INSERT_USER.text(),
@@ -185,11 +225,11 @@ impl FederatedUsers {
                     ],
                 )
                 .map_err(op_error)?;
-                Ok(role)
+                Ok(Some(role))
             })
             .await;
         match outcome {
-            Ok(role) => Ok(StoredUser {
+            Ok(Some(role)) => Ok(StoredUser {
                 id,
                 display_name: user.display_name,
                 role: role.to_owned(),
@@ -198,6 +238,7 @@ impl FederatedUsers {
                 username: user.username,
                 username_display: user.username_display,
             }),
+            Ok(None) => Err(FederatedError::SetupRequired),
             // Only a uniqueness conflict retries with a fresh username; any
             // other failure must surface, not spin the retry loop.
             Err(error) if is_write_conflict(&error) => Err(FederatedError::UsernameTaken),
