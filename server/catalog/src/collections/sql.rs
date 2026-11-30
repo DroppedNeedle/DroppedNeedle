@@ -398,6 +398,19 @@ droppedneedle_kernel::sql! {
          album_artist, album_kind, album_tracks) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
          ON CONFLICT (playlist_id, source_song_id) DO NOTHING";
+    /// Give entry `?1` the ISRC `?2` its source gives, while it has none:
+    /// entries written before playlists kept ISRCs have none.
+    pub(super) FILL_ENTRY_ISRC = "UPDATE catalog_playlist_tracks SET isrc = ?2 \
+         WHERE id = ?1 AND isrc IS NULL AND ?2 IS NOT NULL";
+    /// [`FILL_ENTRY_ISRC`] for the entry of playlist `?1`'s source song
+    /// `?2`, with ISRC `?3`.
+    pub(super) FILL_SOURCE_ISRC = "UPDATE catalog_playlist_tracks SET isrc = ?3 \
+         WHERE isrc IS NULL AND ?3 IS NOT NULL AND id = (SELECT entry_id \
+         FROM catalog_playlist_source_songs WHERE playlist_id = ?1 AND source_song_id = ?2)";
+    /// Playlist `?1`'s source song `?2`, not followed up, is looked for at
+    /// the next pass.
+    pub(super) LOOK_NOW = "UPDATE catalog_playlist_source_songs SET look_again_at = NULL \
+         WHERE playlist_id = ?1 AND source_song_id = ?2 AND followed_up_at IS NULL";
     /// Whether playlist `?1` took source song `?2` before.
     pub(super) SOURCE_SONG_SEEN = "SELECT 1 FROM catalog_playlist_source_songs \
          WHERE playlist_id = ?1 AND source_song_id = ?2";
