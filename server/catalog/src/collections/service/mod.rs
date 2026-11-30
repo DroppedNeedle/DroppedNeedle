@@ -7,6 +7,7 @@
 //! set of rows.
 
 mod favorites;
+mod folders;
 mod follows;
 mod play_marks;
 mod playlists;

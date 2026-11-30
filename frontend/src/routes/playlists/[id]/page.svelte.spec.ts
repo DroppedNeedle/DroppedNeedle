@@ -46,6 +46,16 @@ vi.mock('$lib/features/playlists/queries/PlaylistV3Queries.svelte', () => ({
 	})
 }));
 
+// The header's Move to folder dialog reads the caller's folders.
+vi.mock('$lib/features/playlists/queries/folders.svelte', () => ({
+	getPlaylistFoldersQuery: () => ({
+		data: { folders: [], placements: [] },
+		isLoading: false,
+		isError: false
+	}),
+	createMovePlaylistToFolderMutation: () => ({ mutateAsync: vi.fn(), isPending: false })
+}));
+
 vi.mock('$lib/features/playlists/queries/PlaylistV3Mutations.svelte', () => ({
 	createSetPlaylistVisibilityV3Mutation: () => ({ mutateAsync: mockShareMutate, isPending: false }),
 	createDeletePlaylistV3Mutation: () => ({ mutateAsync: mockDeleteMutate, isPending: false }),

@@ -502,6 +502,10 @@ export const EFFECTS = {
 	homeChanged: (): Sweep[] => [{ everyScope: [HomeQueryKeyFactory.feature] }],
 	/** The caller's playlist list. */
 	playlistListChanged: (userId: UserId): Sweep[] => [{ key: PlaylistQueryKeyFactory.list(userId) }],
+	/** The caller's playlist folders and where they filed their playlists. */
+	playlistFoldersChanged: (userId: UserId): Sweep[] => [
+		{ key: PlaylistQueryKeyFactory.folders(userId) }
+	],
 	/** The caller's lists on rotation: the switch, what waits, and the lists. */
 	playlistRotationChanged: (userId: UserId): Sweep[] => [
 		{ key: PlaylistQueryKeyFactory.rotation(userId) },
@@ -738,6 +742,7 @@ export const lidarrCandidatesChanged = fact('lidarrCandidatesChanged');
 export const anyFollowChanged = fact('anyFollowChanged');
 export const homeChanged = fact('homeChanged');
 export const playlistListChanged = fact('playlistListChanged');
+export const playlistFoldersChanged = fact('playlistFoldersChanged');
 export const playlistRotationChanged = fact('playlistRotationChanged');
 export const playlistChanged = fact('playlistChanged');
 export const playlistRequestStatesChanged = fact('playlistRequestStatesChanged');

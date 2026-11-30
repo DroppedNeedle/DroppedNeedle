@@ -3,12 +3,14 @@
 //! [`CollectionsDb`](super::db::CollectionsDb).
 
 pub mod favorites;
+pub mod folders;
 pub mod follows;
 pub mod play_marks;
 pub mod playlists;
 pub mod ratings;
 
 pub use favorites::FavoriteStore;
+pub use folders::FolderStore;
 pub use follows::FollowStore;
 pub use play_marks::PlayMarkStore;
 pub use playlists::PlaylistStore;
@@ -23,6 +25,8 @@ pub struct Stores {
     pub playlists: PlaylistStore,
     /// Favorites.
     pub favorites: FavoriteStore,
+    /// Each person's playlist folders.
+    pub folders: FolderStore,
     /// Follows and the new-release feed.
     pub follows: FollowStore,
     /// Star ratings.
@@ -37,6 +41,7 @@ impl Stores {
         Self {
             playlists: PlaylistStore::new(db.clone()),
             favorites: FavoriteStore::new(db.clone()),
+            folders: FolderStore::new(db.clone()),
             follows: FollowStore::new(db.clone()),
             ratings: RatingStore::new(db.clone()),
             play_marks: PlayMarkStore::new(db.clone()),

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import {
 		isRedactedPlaylist,
 		type PlaylistSummary,
@@ -12,11 +13,34 @@
 	import { createPlaylistV3Mutation } from '$lib/features/playlists/queries/PlaylistV3Mutations.svelte';
 	import { toPageList } from '$lib/features/playlists/queries/playlistV3Adapter';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { FileText, Plus, RefreshCw, Search, TriangleAlert, Upload } from 'lucide-svelte';
+	import {
+		ChevronRight,
+		FileText,
+		FolderPlus,
+		Plus,
+		RefreshCw,
+		Search,
+		TriangleAlert,
+		Upload
+	} from 'lucide-svelte';
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 	import MadeForYouShelf from '$lib/features/playlists/components/MadeForYouShelf.svelte';
 	import PlaylistImport from '$lib/features/playlists/components/PlaylistImport.svelte';
 	import PlaylistRow from '$lib/features/playlists/components/PlaylistRow.svelte';
+	import FolderRow from '$lib/features/playlists/components/FolderRow.svelte';
+	import {
+		createDeletePlaylistFolderMutation,
+		createPlaylistFolderMutation,
+		createUpdatePlaylistFolderMutation,
+		getPlaylistFoldersQuery
+	} from '$lib/features/playlists/queries/folders.svelte';
+	import {
+		childFolders,
+		filedAway,
+		filedIn,
+		trail
+	} from '$lib/features/playlists/state/folderTree';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import PlaylistRowSkeleton from '$lib/features/playlists/components/PlaylistRowSkeleton.svelte';
 	import RedactedPlaylistRow from '$lib/features/playlists/components/RedactedPlaylistRow.svelte';
 	import { isMadeForYou } from '$lib/features/playlists/components/madeForYou';
@@ -43,7 +67,61 @@
 	let madeForYou = $derived(summaries.filter(isMadeForYou));
 	let myPlaylists = $derived(summaries.filter((p) => p.is_owner && !isMadeForYou(p)));
 	let sharedPlaylists = $derived(summaries.filter((p) => !p.is_owner));
+	let sharedAtTop = $derived(sharedPlaylists.filter((p) => !away.has(p.id)));
 	let redactedPlaylists = $derived(items.filter(isRedactedPlaylist) as RedactedPlaylist[]);
+
+	// The person's own folders. `?folder=` names the one open; none is the top.
+	const foldersQuery = getPlaylistFoldersQuery(() => authStore.isAuthenticated);
+	const createFolder = createPlaylistFolderMutation();
+	const updateFolder = createUpdatePlaylistFolderMutation();
+	const deleteFolder = createDeletePlaylistFolderMutation();
+	let folders = $derived(foldersQuery.data?.folders ?? []);
+	let placements = $derived(foldersQuery.data?.placements ?? []);
+	let openId = $derived(page.url.searchParams.get('folder'));
+	let path = $derived(trail(folders, openId));
+	let openFolder = $derived(path.at(-1) ?? null);
+	let away = $derived(filedAway(placements));
+	let byId = $derived(new Map(summaries.map((p) => [p.id, p])));
+	let shownFolders = $derived(childFolders(folders, openFolder?.id ?? null));
+	let filedHere = $derived(
+		openFolder ? filedIn(placements, openFolder.id).flatMap((id) => byId.get(id) ?? []) : []
+	);
+	const itemCount = (id: string) =>
+		childFolders(folders, id).length + filedIn(placements, id).filter((p) => byId.has(p)).length;
+
+	function openAt(id: string | null) {
+		void goto(withBasePath(id ? `/playlists?folder=${encodeURIComponent(id)}` : '/playlists'));
+	}
+
+	// One name field for a new folder and for a rename.
+	let folderEdit = $state<{ id: string | null; name: string } | null>(null);
+	let folderBusy = $derived(createFolder.isPending || updateFolder.isPending);
+
+	async function saveFolder() {
+		const edit = folderEdit;
+		const name = edit?.name.trim();
+		if (!edit || !name || folderBusy) return;
+		try {
+			if (edit.id) await updateFolder.mutateAsync({ id: edit.id, name });
+			else await createFolder.mutateAsync({ name, parentId: openFolder?.id ?? null });
+			folderEdit = null;
+		} catch (_e) {
+			toastStore.show({ message: "Couldn't save the folder", type: 'error' });
+		}
+	}
+
+	let deleting = $state<{ id: string; name: string } | null>(null);
+	let deleteOpen = $state(false);
+
+	async function confirmDelete() {
+		if (!deleting) return;
+		try {
+			await deleteFolder.mutateAsync(deleting.id);
+			deleteOpen = false;
+		} catch (_e) {
+			toastStore.show({ message: "Couldn't delete the folder", type: 'error' });
+		}
+	}
 	let errorMessage = $derived(
 		query.isError
 			? query.error instanceof Error
@@ -62,9 +140,10 @@
 
 	let shownPlaylists = $derived.by(() => {
 		const needle = search.trim().toLocaleLowerCase();
+		// A search looks through every playlist; otherwise the top leaves filed ones out.
 		const found = needle
 			? myPlaylists.filter((p) => p.name.toLocaleLowerCase().includes(needle))
-			: [...myPlaylists];
+			: myPlaylists.filter((p) => !away.has(p.id));
 		return sort === 'name'
 			? found.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
 			: found.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
@@ -133,6 +212,14 @@
 				<Button variant="primary" size="display" icon={Plus} onclick={() => (showNewInput = true)}>
 					New playlist
 				</Button>
+				<Button
+					variant="outline"
+					size="display"
+					icon={FolderPlus}
+					onclick={() => (folderEdit = { id: null, name: '' })}
+				>
+					New folder
+				</Button>
 				<ContextMenu items={importItems} trigger="text" label="Import" textIcon={Upload} />
 			</div>
 		{/snippet}
@@ -165,6 +252,36 @@
 			</div>
 		{/if}
 
+		{#if folderEdit}
+			<div class="pl-new">
+				<Input
+					label={folderEdit.id ? 'Folder name' : 'New folder name'}
+					placeholder="Folder name..."
+					class="min-w-0 flex-1"
+					maxlength={200}
+					bind:value={folderEdit.name}
+					onkeydown={(e) => {
+						if (e.key === 'Enter') void saveFolder();
+						if (e.key === 'Escape') folderEdit = null;
+					}}
+				/>
+				<div class="flex gap-2">
+					<Button
+						variant="primary"
+						size="display-sm"
+						loading={folderBusy}
+						disabled={!folderEdit.name.trim()}
+						onclick={() => void saveFolder()}
+					>
+						{folderEdit.id ? 'Rename' : 'Create'}
+					</Button>
+					<Button variant="ghost" size="display-sm" onclick={() => (folderEdit = null)}>
+						Cancel
+					</Button>
+				</div>
+			</div>
+		{/if}
+
 		{#if query.isLoading}
 			<div class="pl-rows" aria-busy="true">
 				{#each Array(8) as _, i (`skeleton-${i}`)}
@@ -187,6 +304,47 @@
 					Retry
 				</Button>
 			</div>
+		{:else if openFolder}
+			<nav aria-label="Folder" class="pl-trail">
+				<button type="button" onclick={() => openAt(null)}>Playlists</button>
+				{#each path as step (step.id)}
+					<ChevronRight class="size-3.5 shrink-0" aria-hidden="true" />
+					{#if step.id === openFolder.id}
+						<span aria-current="page">{step.name}</span>
+					{:else}
+						<button type="button" onclick={() => openAt(step.id)}>{step.name}</button>
+					{/if}
+				{/each}
+			</nav>
+			<section aria-label={openFolder.name}>
+				<SectionHead title={openFolder.name}>
+					{#snippet chips()}
+						<span class="pl-count">{shownFolders.length + filedHere.length}</span>
+					{/snippet}
+				</SectionHead>
+				<div class="pl-rows">
+					{#each shownFolders as folder (folder.id)}
+						<FolderRow
+							name={folder.name}
+							count={itemCount(folder.id)}
+							onopen={() => openAt(folder.id)}
+							onrename={() => (folderEdit = { id: folder.id, name: folder.name })}
+							ondelete={() => {
+								deleting = { id: folder.id, name: folder.name };
+								deleteOpen = true;
+							}}
+						/>
+					{/each}
+					{#each filedHere as playlist (playlist.id)}
+						<PlaylistRow {playlist} />
+					{/each}
+					{#if shownFolders.length === 0 && filedHere.length === 0}
+						<p class="pl-none">
+							This folder is empty. Use Move to folder in a playlist's menu to file one here.
+						</p>
+					{/if}
+				</div>
+			</section>
 		{:else}
 			<MadeForYouShelf lists={madeForYou} />
 
@@ -245,24 +403,40 @@
 					</button>
 				{:else}
 					<div class="pl-rows">
+						{#if !search.trim()}
+							{#each shownFolders as folder (folder.id)}
+								<FolderRow
+									name={folder.name}
+									count={itemCount(folder.id)}
+									onopen={() => openAt(folder.id)}
+									onrename={() => (folderEdit = { id: folder.id, name: folder.name })}
+									ondelete={() => {
+										deleting = { id: folder.id, name: folder.name };
+										deleteOpen = true;
+									}}
+								/>
+							{/each}
+						{/if}
 						{#each shownPlaylists as playlist (playlist.id)}
 							<PlaylistRow {playlist} />
 						{:else}
-							<p class="pl-none">No playlist matches "{search.trim()}"</p>
+							{#if search.trim()}
+								<p class="pl-none">No playlist matches "{search.trim()}"</p>
+							{/if}
 						{/each}
 					</div>
 				{/if}
 			</section>
 
-			{#if sharedPlaylists.length > 0 || redactedPlaylists.length > 0}
+			{#if sharedAtTop.length > 0 || redactedPlaylists.length > 0}
 				<section aria-label="Shared with you">
 					<SectionHead title="Shared with you">
 						{#snippet chips()}
-							<span class="pl-count">{sharedPlaylists.length + redactedPlaylists.length}</span>
+							<span class="pl-count">{sharedAtTop.length + redactedPlaylists.length}</span>
 						{/snippet}
 					</SectionHead>
 					<div class="pl-rows">
-						{#each sharedPlaylists as playlist (playlist.id)}
+						{#each sharedAtTop as playlist (playlist.id)}
 							<PlaylistRow {playlist} />
 						{/each}
 						{#each redactedPlaylists as playlist (playlist.id)}
@@ -274,6 +448,18 @@
 		{/if}
 	</div>
 </div>
+
+<ConfirmDialog
+	bind:open={deleteOpen}
+	title="Delete folder"
+	message={deleting
+		? `Delete "${deleting.name}"? Its folders move up a level, and its playlists stay as they are.`
+		: ''}
+	confirmLabel="Delete"
+	tone="danger"
+	pending={deleteFolder.isPending}
+	onconfirm={() => void confirmDelete()}
+/>
 
 <style>
 	.pl-actions {
@@ -288,6 +474,26 @@
 		align-items: center;
 		gap: 0.75rem;
 		max-width: 44rem;
+	}
+
+	.pl-trail {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.375rem;
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--dn-muted);
+	}
+	.pl-trail button:hover {
+		color: var(--dn-title);
+		text-decoration: underline;
+	}
+	.pl-trail [aria-current] {
+		color: var(--color-base-content);
 	}
 
 	.pl-count {
