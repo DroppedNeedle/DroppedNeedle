@@ -110,6 +110,7 @@
 		"components/RecycleBinFolderAccept.svelte",
 		"components/RecycledRemovals.svelte",
 		"components/ScriptWorkbench.svelte",
+		"components/SingleAlbumOrganizeModal.svelte",
 		"queries/DuplicateQueries.svelte.ts",
 		"queries/LibraryActivityQueries.svelte.ts",
 		"queries/LibraryManagementMutations.svelte.ts",

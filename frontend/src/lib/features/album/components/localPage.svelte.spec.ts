@@ -426,3 +426,95 @@ describe('forgetting an empty local-only album', () => {
 			.not.toBeInTheDocument();
 	});
 });
+
+describe('organizing a single album from the local album menu', () => {
+	const signIn = (role: 'admin' | 'trusted') =>
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Someone',
+				role,
+				email: null,
+				avatar_url: null,
+				username: 'someone',
+				username_display: 'Someone'
+			})
+		);
+
+	it('shows Organize this album for admins on live albums and hides it for non-admins or keeps_own_tags', async () => {
+		signIn('admin');
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 }
+		});
+		const adminView = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
+			.toBeVisible();
+		adminView.unmount();
+
+		api.use({
+			'GET /api/v3/library/albums/{album_id}/edition': {
+				album_id: album.id,
+				candidates: [],
+				edition_kind: 'none',
+				files_by_itself: false,
+				keeps_own_tags: true,
+				identifying: false,
+				identity_revision: 0,
+				placing: null,
+				reason: { code: 'FOLDER_KEEPS_TAGS', message: 'Folder keeps its own tags.', action: '' },
+				release_mbid: null,
+				release_group_mbid: null,
+				state: 'unidentified',
+				undo_available: false,
+				writing: false,
+				disputed_tracks: [],
+				looks_wrong: false,
+				looks_wrong_count: 0
+			}
+		});
+		const keptView = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect
+			.element(page.getByText('Folder keeps its own tags', { exact: true }))
+			.toBeVisible();
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
+			.not.toBeInTheDocument();
+		keptView.unmount();
+
+		signIn('trusted');
+		api.use({
+			'GET /api/v3/library/albums/{album_id}/edition': {
+				album_id: album.id,
+				candidates: [],
+				edition_kind: 'none',
+				files_by_itself: false,
+				keeps_own_tags: false,
+				identifying: false,
+				identity_revision: 0,
+				placing: null,
+				reason: { code: 'UNIDENTIFIED', message: 'Not matched yet.', action: '' },
+				release_mbid: null,
+				release_group_mbid: null,
+				state: 'unidentified',
+				undo_available: false,
+				writing: false,
+				disputed_tracks: [],
+				looks_wrong: false,
+				looks_wrong_count: 0
+			}
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
+			.not.toBeInTheDocument();
+	});
+});

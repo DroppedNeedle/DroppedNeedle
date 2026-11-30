@@ -94,6 +94,8 @@
 		oncopychange?: (survivorAlbumId: string) => void;
 		/** Opens the manual Merge dialog for admins from a blocked-join callout. */
 		onmerge?: () => void;
+		/** Opens the single-album Organize modal for admins from Next steps on a manual folder. */
+		onorganizefiles?: (albumId: string) => void;
 	}
 
 	let {
@@ -105,7 +107,8 @@
 		backLabel = null,
 		onsettled,
 		oncopychange,
-		onmerge
+		onmerge,
+		onorganizefiles
 	}: Props = $props();
 
 	const userId = () => authStore.user?.id;
@@ -952,6 +955,13 @@
 								? () => {
 										finish();
 										onmerge();
+									}
+								: undefined}
+							onorganizefiles={onorganizefiles
+								? () => {
+										const targetId = copyId;
+										open = false;
+										onorganizefiles(targetId);
 									}
 								: undefined}
 						/>

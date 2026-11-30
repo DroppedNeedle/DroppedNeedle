@@ -136,15 +136,19 @@ export const createConfirmLibraryManagementActivationMutation = () =>
 		onError: showActionError('Could not activate file organization')
 	}));
 
-export const createLibraryManagementPreviewMutation = () =>
+export const createLibraryManagementPreviewMutation = (options?: { silent?: boolean }) =>
 	createAppMutation(() => ({
 		mutationFn: (
 			request: LibraryManagementPreviewCreateRequest
 		): Promise<LibraryManagementPreviewCreatedResponse> =>
 			api.v3.POST(v3('/api/v3/library/management/previews'), request),
-		effects: catalog,
-		onSuccess: showQueued('Organization preview queued'),
-		onError: showActionError('Could not queue the management preview')
+		effects: options?.silent ? () => [] : catalog,
+		onSuccess: () => {
+			if (!options?.silent) showQueued('Organization preview queued')();
+		},
+		onError: (error: Error) => {
+			if (!options?.silent) showActionError('Could not queue the management preview')(error);
+		}
 	}));
 
 export const createLibraryManagementTagEditPreviewMutation = () =>
@@ -156,7 +160,7 @@ export const createLibraryManagementTagEditPreviewMutation = () =>
 		onError: showActionError('Could not queue the tag edit preview')
 	}));
 
-export const createApplyLibraryManagementPreviewMutation = () =>
+export const createApplyLibraryManagementPreviewMutation = (options?: { silent?: boolean }) =>
 	createAppMutation(() => ({
 		mutationFn: async (input: {
 			jobId: string;
@@ -170,11 +174,13 @@ export const createApplyLibraryManagementPreviewMutation = () =>
 				}
 			),
 		effects: catalog,
-		onSuccess: showQueued('Organization work queued'),
+		onSuccess: () => {
+			if (!options?.silent) showQueued('Organization work queued')();
+		},
 		onError: (error: Error) => {
 			// The apply dialog replaces a refused token and tries once more.
 			if (error instanceof ApiError && error.code === 'PREVIEW_TOKEN_INVALID') return;
-			showActionError('Could not apply this management preview')(error);
+			if (!options?.silent) showActionError('Could not apply this management preview')(error);
 		}
 	}));
 

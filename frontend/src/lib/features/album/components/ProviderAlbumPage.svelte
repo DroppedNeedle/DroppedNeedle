@@ -35,6 +35,7 @@
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import { formatCopyLabel } from '$lib/features/library/components/edition/editionCopy';
 	import AlbumOrganizationDialog from '$lib/features/library-management/components/AlbumOrganizationDialog.svelte';
+	import SingleAlbumOrganizeModal from '$lib/features/library-management/components/SingleAlbumOrganizeModal.svelte';
 	import ManagementHoldSection from '$lib/features/library-management/components/ManagementHoldSection.svelte';
 	import RecycledRemovals from '$lib/features/library-management/components/RecycledRemovals.svelte';
 	import AlbumHistory from '$lib/features/library/components/AlbumHistory.svelte';
@@ -121,6 +122,13 @@
 	const canForgetEmpty = $derived(
 		Boolean(authStore.isAdmin && openCopyEmpty && localAlbumQuery.data?.can_forget)
 	);
+	const keepsOwnTags = $derived(albumState.editionStatus?.keeps_own_tags === true);
+	const canManageFiles = $derived(
+		Boolean(authStore.isAdmin && localAlbumId && !openCopyEmpty && !keepsOwnTags)
+	);
+	let organizeFilesOpen = $state(false);
+	let organizeFilesAlbumId = $state('');
+	let organizeFilesAlbumTitle = $state('');
 	let forgetDialogOpen = $state(false);
 	type OrganizationAction = 'split' | 'merge' | 'move' | 'reset';
 	let organizationMounted = $state(false);
@@ -143,6 +151,13 @@
 			await tick();
 		}
 		organization?.start(action);
+	}
+
+	function openSingleAlbumOrganize(targetAlbumId: string, title?: string): void {
+		if (!authStore.isAdmin || !targetAlbumId) return;
+		organizeFilesAlbumId = targetAlbumId;
+		organizeFilesAlbumTitle = title ?? albumState.album?.title ?? localAlbumQuery.data?.title ?? '';
+		organizeFilesOpen = true;
 	}
 
 	function handleOrganizationApplied(result: {
@@ -341,6 +356,9 @@
 			onforget={canForgetEmpty ? () => (forgetDialogOpen = true) : undefined}
 			onorganize={authStore.isAdmin && localAlbumQuery.data && !openCopyEmpty
 				? (action) => void startOrganization(action)
+				: undefined}
+			onmanagefiles={canManageFiles
+				? (targetId) => openSingleAlbumOrganize(targetId ?? localAlbumId, album.title)
 				: undefined}
 			oncopychange={handleCopyJoined}
 			editionPick={albumState.editionPick}
@@ -690,6 +708,14 @@
 		tracks={activeCopyTracks}
 		siblingCopies={displayedCopies}
 		onapplied={handleOrganizationApplied}
+	/>
+{/if}
+
+{#if authStore.isAdmin && organizeFilesAlbumId}
+	<SingleAlbumOrganizeModal
+		bind:open={organizeFilesOpen}
+		albumId={organizeFilesAlbumId}
+		albumTitle={organizeFilesAlbumTitle}
 	/>
 {/if}
 

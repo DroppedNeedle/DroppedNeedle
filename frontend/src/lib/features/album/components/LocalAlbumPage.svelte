@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { Check, Disc3, FileUp, FolderTree, Play, Trash2 } from 'lucide-svelte';
+	import { Check, Disc3, FileUp, FolderCog, FolderTree, Play, Trash2 } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import NoFilesBadge from '$lib/features/library/components/NoFilesBadge.svelte';
 	import LocalIdentityBadge from '$lib/features/library/components/LocalIdentityBadge.svelte';
@@ -12,6 +12,7 @@
 	import { editionSheet } from '$lib/features/library/components/edition/editionSheetState.svelte';
 	import FoundOnDiscover from '$lib/features/discover/components/FoundOnDiscover.svelte';
 	import AlbumOrganizationDialog from '$lib/features/library-management/components/AlbumOrganizationDialog.svelte';
+	import SingleAlbumOrganizeModal from '$lib/features/library-management/components/SingleAlbumOrganizeModal.svelte';
 	import LocalAlbumTrackList from '$lib/features/library/components/LocalAlbumTrackList.svelte';
 	import LocalFilesIcon from '$lib/media/icons/LocalFilesIcon.svelte';
 	import AlbumDownloadButton from './AlbumDownloadButton.svelte';
@@ -178,8 +179,24 @@
 	let organization = $state<{
 		start: (action: 'split' | 'merge' | 'move' | 'reset') => void;
 	} | null>(null);
+	let organizeFilesOpen = $state(false);
+	let organizeFilesAlbumId = $state('');
+	let organizeFilesAlbumTitle = $state('');
 	let removeDialogOpen = $state(false);
 	let forgetDialogOpen = $state(false);
+
+	const keepsOwnTags = $derived(
+		editionStatusQuery.data?.album_id === editionAlbumId &&
+			editionStatusQuery.data.keeps_own_tags === true
+	);
+	const canManageFiles = $derived(Boolean(authStore.isAdmin && hasFiles && !keepsOwnTags));
+
+	function openSingleAlbumOrganize(targetAlbumId: string, title?: string): void {
+		if (!authStore.isAdmin || !targetAlbumId) return;
+		organizeFilesAlbumId = targetAlbumId;
+		organizeFilesAlbumTitle = title ?? album?.title ?? '';
+		organizeFilesOpen = true;
+	}
 
 	// The hero's menu: Album organization's four actions and Remove for an
 	// album with files, for admins, and the MusicBrainz contribution for a
@@ -187,6 +204,13 @@
 	const menuItems = $derived.by(() => {
 		const items: MenuItem[] = [];
 		if (authStore.isAdmin) {
+			if (canManageFiles && album) {
+				items.push({
+					label: 'Organize this album...',
+					icon: FolderCog,
+					onclick: () => openSingleAlbumOrganize(album.id, album.title)
+				});
+			}
 			items.push(
 				{ label: 'Split album...', icon: FolderTree, onclick: () => organization?.start('split') },
 				{
@@ -330,7 +354,12 @@
 					/>
 				</div>
 				{#if hasFiles || editionSheet.open}
-					<EditionPlate copies={hasFiles ? [album] : []} />
+					<EditionPlate
+						copies={hasFiles ? [album] : []}
+						onorganizefiles={canManageFiles
+							? (targetId) => openSingleAlbumOrganize(targetId, album.title)
+							: undefined}
+					/>
 				{/if}
 				<FoundOnDiscover mbid={album.release_group_mbid} />
 			{/snippet}
@@ -453,6 +482,13 @@
 
 		{#if authStore.isAdmin}
 			<AlbumOrganizationDialog bind:this={organization} {album} {tracks} />
+			{#if organizeFilesAlbumId}
+				<SingleAlbumOrganizeModal
+					bind:open={organizeFilesOpen}
+					albumId={organizeFilesAlbumId}
+					albumTitle={organizeFilesAlbumTitle}
+				/>
+			{/if}
 		{/if}
 		{#if removeDialogOpen && album}
 			<DeleteAlbumModal
