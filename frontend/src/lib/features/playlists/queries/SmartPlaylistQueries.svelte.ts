@@ -56,13 +56,25 @@ export const getSmartTracksQuery = (getId: Getter<string>, getCursor: Getter<str
 export const createSaveSmartPlaylistMutation = () =>
 	createAppMutation(
 		() => ({
-			mutationFn: ({ id, input }: { id?: string; userId: string; input: SmartPlaylistInput }) =>
-				id
+			mutationFn: ({
+				id,
+				input,
+				userId
+			}: {
+				id?: string;
+				userId: string;
+				input: SmartPlaylistInput;
+			}) => {
+				if (userId !== authStore.user?.id) {
+					throw new Error('Your account changed before the playlist could be saved.');
+				}
+				return id
 					? api.v3.PUT(
 							v3('/api/v3/smart-playlists/{playlist_id}', { path: { playlist_id: id } }),
 							input
 						)
-					: api.v3.POST(v3('/api/v3/smart-playlists'), input),
+					: api.v3.POST(v3('/api/v3/smart-playlists'), input);
+			},
 			effects: (saved, variables) => [smartPlaylistChanged(variables.userId, saved.id)]
 		}),
 		useQueryClient()
