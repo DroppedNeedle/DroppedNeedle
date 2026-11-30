@@ -40765,7 +40765,7 @@
           },
           "password": {
             "type": "string",
-            "description": "Initial password, at least 12 chars."
+            "description": "Initial password (meets the configured minimum length)."
           },
           "role": {
             "oneOf": [
@@ -44199,7 +44199,8 @@
           "plex",
           "jellyfin",
           "oidc",
-          "oidc_auto_redirect"
+          "oidc_auto_redirect",
+          "min_password_length"
         ],
         "properties": {
           "jellyfin": {
@@ -44209,6 +44210,12 @@
           "local": {
             "type": "boolean",
             "description": "Username and password; false when `ALLOW_PASSWORD_LOGIN` is off."
+          },
+          "min_password_length": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minimum length (in characters) for new or changed local passwords.",
+            "minimum": 0
           },
           "oidc": {
             "type": "boolean",
@@ -57794,7 +57801,7 @@
         "properties": {
           "new_password": {
             "type": "string",
-            "description": "New password, at least 12 chars."
+            "description": "New password (meets the configured minimum length)."
           }
         }
       },
@@ -63929,7 +63936,7 @@
           },
           "new_password": {
             "type": "string",
-            "description": "New password, at least 12 chars."
+            "description": "New password (meets the configured minimum length)."
           }
         }
       },
@@ -63944,7 +63951,7 @@
         "properties": {
           "new_password": {
             "type": "string",
-            "description": "New password, at least 12 chars."
+            "description": "New password (meets the configured minimum length)."
           },
           "recovery_code": {
             "type": "string",
@@ -73802,6 +73809,13 @@
             ],
             "description": "Who may download library files.",
             "default": "everyone"
+          },
+          "min_password_length": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minimum length (in characters) for new or changed local passwords (4-64).",
+            "default": 8,
+            "minimum": 0
           }
         }
       },
@@ -74307,7 +74321,7 @@
           },
           "password": {
             "type": "string",
-            "description": "Initial password, at least 12 chars."
+            "description": "Initial password (meets the configured minimum length)."
           },
           "transport": {
             "$ref": "#/components/schemas/TransportDto",

@@ -3,6 +3,7 @@
 	import { ApiError } from '$lib/api/errors';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { createPasswordRecoveryResetMutation } from '$lib/features/auth/queries/AuthMutations.svelte';
+	import { getAuthProvidersQuery } from '$lib/features/auth/queries/AuthProvidersQuery.svelte';
 	import {
 		ArrowLeft,
 		Check,
@@ -21,6 +22,8 @@
 	import TextField from '$lib/ui/TextField.svelte';
 
 	const resetPassword = createPasswordRecoveryResetMutation();
+	const providersQuery = getAuthProvidersQuery();
+	const minPasswordLength = $derived(providersQuery.data?.min_password_length ?? 8);
 
 	let username = $state('');
 	let recoveryCode = $state('');
@@ -46,8 +49,8 @@
 			error = 'Passwords do not match';
 			return;
 		}
-		if (newPassword.length < 12) {
-			error = 'Password must be at least 12 characters';
+		if ([...newPassword].length < minPasswordLength) {
+			error = `Password must be at least ${minPasswordLength} characters`;
 			return;
 		}
 		if (new TextEncoder().encode(newPassword).length > 512) {
@@ -158,9 +161,10 @@
 								label="New password"
 								type={showPasswords ? 'text' : 'password'}
 								class="w-full"
+								placeholder={`Min. ${minPasswordLength} characters`}
 								bind:value={newPassword}
 								autocomplete="new-password"
-								minlength={12}
+								minlength={minPasswordLength}
 								required
 							/>
 						{/snippet}
@@ -172,9 +176,10 @@
 								label="Confirm password"
 								type={showPasswords ? 'text' : 'password'}
 								class="w-full"
+								placeholder={`Min. ${minPasswordLength} characters`}
 								bind:value={confirmPassword}
 								autocomplete="new-password"
-								minlength={12}
+								minlength={minPasswordLength}
 								required
 							/>
 						{/snippet}

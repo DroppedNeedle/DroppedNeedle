@@ -41,6 +41,8 @@ pub use roles::{Admin, Curator, Principal, Role, RoleRequired, SessionKind, User
 
 use crate::avatars::Avatars;
 use crate::sqlite::{AppPasswords, LastFmLinks, RecoveryCodes, Sessions, Users};
+use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::sections::{DEFAULT_MIN_PASSWORD_LEN, SecuritySettings};
 use droppedneedle_kernel::{clock::Clock, ids::IdGenerator, runtime_config::crypto::Crypto};
 use hibp::HibpScreen;
 use stores::{LastFmAuthClient, LastFmSwitch, UserDirectory};
@@ -64,6 +66,8 @@ pub struct UsersDeps {
     pub passwords: super::passwords::Passwords,
     /// Breach-corpus screening, switched by the live `security` section.
     pub screen: HibpScreen,
+    /// Live security settings (minimum password length).
+    pub security: Live<SecuritySettings>,
     /// Clock for issue/expiry stamps.
     pub clock: Arc<dyn Clock>,
     /// Fresh ids for rows.
@@ -99,6 +103,17 @@ impl UsersDeps {
                 message: PASSWORD_LOGIN_OFF.to_owned(),
             })
         }
+    }
+
+    /// Current minimum length for new or changed local passwords. Falls back to
+    /// the default if the security section cannot be read (`Live::read` logs
+    /// once per revision), so account recovery keeps working.
+    #[must_use]
+    pub fn min_password_length(&self) -> usize {
+        self.security
+            .read()
+            .map(|settings| settings.effective_min_password_length())
+            .unwrap_or(DEFAULT_MIN_PASSWORD_LEN as usize)
     }
 }
 

@@ -35,6 +35,10 @@ use crate::common::sources::workspace_sources;
 /// A row whose method nothing calls counts as unread.
 const READ_THROUGH: &[(&str, &str)] = &[
     ("security_settings.frame_ancestors", "framing_sources"),
+    (
+        "security_settings.min_password_length",
+        "effective_min_password_length",
+    ),
     ("app_connect.clients[].redirect_uris", "client"),
 ];
 

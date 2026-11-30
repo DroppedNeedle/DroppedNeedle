@@ -18,9 +18,11 @@
 		hasLocalPassword: boolean;
 		/** Password sign-in is on for the server; off, the password can't be changed or set. */
 		passwordLogin: boolean;
+		/** Minimum length (in characters) for new or changed passwords. */
+		minPasswordLength?: number;
 	}
 
-	let { profile, hasLocalPassword, passwordLogin }: Props = $props();
+	let { profile, hasLocalPassword, passwordLogin, minPasswordLength = 8 }: Props = $props();
 
 	const userId = authStore.user?.id ?? '';
 
@@ -53,6 +55,10 @@
 
 	async function submitPassword() {
 		passwordError = null;
+		if ([...newPassword].length < minPasswordLength) {
+			passwordError = `Password must be at least ${minPasswordLength} characters`;
+			return;
+		}
 		const done = hasLocalPassword ? 'Password updated' : 'Password set';
 		try {
 			if (hasLocalPassword) {
@@ -199,7 +205,7 @@
 					size="sm"
 					class="w-full max-w-sm"
 					autocomplete="new-password"
-					placeholder="New password (min 12 characters)"
+					placeholder={`New password (min ${minPasswordLength} characters)`}
 					bind:value={newPassword}
 				/>
 				{#if passwordError}

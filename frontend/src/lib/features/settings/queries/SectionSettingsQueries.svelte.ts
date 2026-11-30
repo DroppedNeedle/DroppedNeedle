@@ -10,6 +10,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { SettingsQueryKeyFactory } from './SettingsQueryKeyFactory';
 import {
 	anyArtistChanged,
+	authProvidersChanged,
 	concertsChanged,
 	createAppMutation,
 	importFolderChanged,
@@ -196,10 +197,13 @@ const plex = section<PlexSettings>(
 export const getPlexSettingsQuery = plex.query;
 export const createSavePlexSettingsMutation = plex.save;
 
+// Saving security settings may change the minimum password length
+// published by GET /api/v3/auth/providers.
 const security = section<SecuritySettings>(
 	'security',
 	(signal) => api.v3.GET(v3('/api/v3/settings/security'), { signal }),
-	(body) => api.v3.PUT(v3('/api/v3/settings/security'), body)
+	(body) => api.v3.PUT(v3('/api/v3/settings/security'), body),
+	() => [authProvidersChanged()]
 );
 export const getSecuritySettingsQuery = security.query;
 export const createSaveSecuritySettingsMutation = security.save;

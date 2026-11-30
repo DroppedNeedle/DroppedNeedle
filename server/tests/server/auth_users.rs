@@ -544,3 +544,303 @@ async fn import_creates_new_accounts_and_reports_known_emails() {
     assert_eq!(batch.conflicts, vec!["px-link".to_owned()]);
     assert_eq!(batch.skipped, vec!["px-unknown".to_owned()]);
 }
+
+#[tokio::test]
+async fn password_min_length_follows_security_settings_and_leaves_login_open() {
+    use droppedneedle_auth::session::store::SessionRecord;
+    use droppedneedle_auth::session::tokens;
+
+    let app = crate::common::TestApp::start("password-min-length").await;
+
+    // Default minimum is 8 characters, published on GET /api/v3/auth/providers.
+    let (status, providers) = app
+        .call_through_busy("GET", "/api/v3/auth/providers", &[], None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{providers}");
+    assert_eq!(providers["min_password_length"], json!(8));
+
+    // First-admin setup rejects 7 characters and accepts 8.
+    let (status, body) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/auth/setup",
+            &[],
+            Some(json!({
+                "username": "owner",
+                "password": "seven77",
+                "transport": "bearer",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"]["message"],
+        json!("Password must be at least 8 characters")
+    );
+
+    let (status, setup) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/auth/setup",
+            &[],
+            Some(json!({
+                "username": "owner",
+                "password": "eight888",
+                "transport": "bearer",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{setup}");
+    let admin_auth = format!("Bearer {}", setup["token"].as_str().unwrap());
+    let admin_headers = [("authorization", admin_auth.as_str())];
+
+    let save_security = |min_len: u32| {
+        let app = &app;
+        async move {
+            let (status, mut current) = app
+                .call_through_busy("GET", "/api/v3/settings/security", &admin_headers, None)
+                .await;
+            assert_eq!(status, StatusCode::OK, "{current}");
+            current["hibp_check"] = json!(false);
+            current["min_password_length"] = json!(min_len);
+            app.call_through_busy(
+                "PUT",
+                "/api/v3/settings/security",
+                &admin_headers,
+                Some(current),
+            )
+            .await
+        }
+    };
+
+    // Bounds 4..=64 are enforced on save.
+    for out_of_range in [3, 65] {
+        let (status, body) = save_security(out_of_range).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{out_of_range}: {body}");
+    }
+
+    // Lowering the minimum to 4 takes effect immediately across all flows.
+    let (status, saved) = save_security(4).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["min_password_length"], json!(4));
+
+    let (status, providers) = app
+        .call_through_busy("GET", "/api/v3/auth/providers", &[], None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{providers}");
+    assert_eq!(providers["min_password_length"], json!(4));
+
+    // Admin user creation: 3 chars rejected, 4 chars accepted.
+    let (status, body) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/admin/users",
+            &admin_headers,
+            Some(json!({"username": "molly", "password": "abc"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"]["message"],
+        json!("Password must be at least 4 characters")
+    );
+
+    let (status, created) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/admin/users",
+            &admin_headers,
+            Some(json!({"username": "molly", "password": "abcd"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let molly_id = created["id"].as_str().unwrap().to_owned();
+
+    // Sign in as molly and exercise password change (3 rejected, 4 accepted).
+    let (status, login) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/auth/login",
+            &[],
+            Some(json!({
+                "username": "molly",
+                "password": "abcd",
+                "transport": "bearer",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{login}");
+    let molly_auth = format!("Bearer {}", login["token"].as_str().unwrap());
+    let molly_headers = [("authorization", molly_auth.as_str())];
+
+    let (status, body) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/me/password",
+            &molly_headers,
+            Some(json!({"current_password": "abcd", "new_password": "xyz"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/me/password",
+            &molly_headers,
+            Some(json!({"current_password": "abcd", "new_password": "wxyz"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // First local password on an SSO account: 3 chars rejected, 4 chars accepted.
+    let sso_user = models::UserRecord {
+        id: "user-sso-minlen".to_owned(),
+        username: Some("ssouser".to_owned()),
+        username_display: Some("ssouser".to_owned()),
+        display_name: "SSO User".to_owned(),
+        email: None,
+        avatar_url: None,
+        role: Role::User,
+        created_at: TEST_NOW,
+        last_login_at: None,
+    };
+    app.state()
+        .auth
+        .users
+        .users
+        .insert(sso_user.clone())
+        .await
+        .unwrap();
+    let sso_raw_token = "raw-sso-minlen-token";
+    let now = app.state().auth.users.clock.now_unix();
+    app.state()
+        .auth
+        .users
+        .sessions
+        .seed(SessionRecord {
+            id: "sess-sso-minlen".to_owned(),
+            user_id: sso_user.id.clone(),
+            token_hash: tokens::hash_token(sso_raw_token),
+            kind: SessionKind::Standard,
+            label: None,
+            issued_at: now,
+            expires_at: tokens::expires_at(now),
+            last_seen_at: now,
+            revoked: false,
+            user_agent: None,
+        })
+        .await
+        .unwrap();
+    let sso_auth = format!("Bearer {sso_raw_token}");
+    let sso_headers = [("authorization", sso_auth.as_str())];
+
+    let (status, body) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/me/local-password",
+            &sso_headers,
+            Some(json!({"new_password": "123"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/me/local-password",
+            &sso_headers,
+            Some(json!({"new_password": "1234"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Recovery reset: 3 chars rejected (code not consumed), 4 chars accepted.
+    let (status, code_body) = app
+        .call_through_busy(
+            "POST",
+            &format!("/api/v3/admin/users/{molly_id}/recovery-code"),
+            &admin_headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{code_body}");
+    let recovery_code = code_body["recovery_code"].as_str().unwrap().to_owned();
+
+    let (status, body) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/auth/password-recovery/reset",
+            &[],
+            Some(json!({
+                "username": "molly",
+                "recovery_code": recovery_code,
+                "new_password": "qwe",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // 204 No Content carries an empty body, so retry busy answers on `raw`.
+    let (status, _, bytes) = crate::common::through_busy(|| {
+        app.raw(
+            "POST",
+            "/api/v3/auth/password-recovery/reset",
+            &[],
+            Some(json!({
+                "username": "molly",
+                "recovery_code": recovery_code,
+                "new_password": "qwer",
+            })),
+        )
+    })
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    // Raising the minimum to 16 rejects 12-char new passwords, while molly's
+    // existing 4-char password still signs in.
+    let (status, saved) = save_security(16).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["min_password_length"], json!(16));
+
+    let (status, providers) = app
+        .call_through_busy("GET", "/api/v3/auth/providers", &[], None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{providers}");
+    assert_eq!(providers["min_password_length"], json!(16));
+
+    let (status, body) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/admin/users",
+            &admin_headers,
+            Some(json!({"username": "dave", "password": "twelvechars1"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"]["message"],
+        json!("Password must be at least 16 characters")
+    );
+
+    let (status, body) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/auth/login",
+            &[],
+            Some(json!({
+                "username": "molly",
+                "password": "qwer",
+                "transport": "bearer",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    app.stop().await;
+}

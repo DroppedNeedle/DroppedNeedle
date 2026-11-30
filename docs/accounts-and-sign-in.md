@@ -25,6 +25,8 @@ Asking for an album a User's request already waits for joins that request. If it
 
 The first account is always admin. Later accounts are created by an admin or automatically on first Jellyfin, Plex, or OIDC sign-in (all start as User). Plex, Jellyfin and OIDC sign-in are switched on and off in the UI. Username and password sign-in is on unless the server is started with `ALLOW_PASSWORD_LOGIN=false` (see [Configuration](configuration.md)); then the sign-in page offers only the other methods, and passwords cannot be set, changed or recovered. First-admin setup and app passwords still work.
 
+Local passwords must be at least 8 characters by default. Admins can change the minimum length (4 to 64 characters) under Settings > Security; it applies when passwords are created, changed or reset, and existing shorter passwords keep working on sign-in.
+
 Deleting an account under Settings > Users also deletes its play history.
 
 Any signed-in user can see other users' display names, and nothing else about them, when sharing a playlist. Only names people chose are listed: someone shows up there once they save a display name under Profile, or when an admin typed one other than their username while making their account. A name that came from Jellyfin, Plex or single sign-on is never listed. Someone's private playlist shows to everyone else on the Playlists page under Shared with you as a locked row with its track count and its owner's display name if they chose one, never its name, cover or songs; **Only me** in Share says so. Shared and public playlists name their owner the same way in the web UI and in music apps.

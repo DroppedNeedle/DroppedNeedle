@@ -14,7 +14,9 @@ use droppedneedle_kernel::db::DurableLane;
 use droppedneedle_kernel::runtime_config::secret_sections::{
     JellyfinConnection, OidcConnection, PlexConnection,
 };
-use droppedneedle_kernel::runtime_config::sections::InternalState;
+use droppedneedle_kernel::runtime_config::sections::{
+    DEFAULT_MIN_PASSWORD_LEN, InternalState, SecuritySettings,
+};
 use droppedneedle_kernel::runtime_config::{ConfigError, ConfigStore, Live, UpdateError};
 
 /// Which sign-in methods the login page offers (v2 `AuthProvidersResponse`).
@@ -30,6 +32,8 @@ pub struct EnabledProviders {
     pub oidc: bool,
     /// The login page starts OIDC sign-on at once; only with `oidc` on.
     pub oidc_auto_redirect: bool,
+    /// Minimum length (in characters) for new or changed local passwords.
+    pub min_password_length: u32,
 }
 
 /// The sign-in sections, read live: an admin's change applies to the next
@@ -39,18 +43,20 @@ pub struct SignInSettings {
     plex: Live<PlexConnection>,
     jellyfin: Live<JellyfinConnection>,
     oidc: Live<OidcConnection>,
+    security: Live<SecuritySettings>,
     password_login: bool,
 }
 
 impl SignInSettings {
-    /// Handles on the Plex, Jellyfin and OIDC sections, with password
-    /// sign-in on.
+    /// Handles on the Plex, Jellyfin, OIDC and security sections, with
+    /// password sign-in on.
     #[must_use]
     pub fn new(store: &ConfigStore) -> Self {
         Self {
             plex: store.live(),
             jellyfin: store.live(),
             oidc: store.live(),
+            security: store.live(),
             password_login: true,
         }
     }
@@ -69,12 +75,18 @@ impl SignInSettings {
     pub fn enabled_providers(&self) -> EnabledProviders {
         let (oidc_config, auto_redirect) = self.oidc_settings();
         let oidc = oidc_config.is_usable();
+        let min_password_length = self
+            .security
+            .read()
+            .map(|section| section.effective_min_password_length() as u32)
+            .unwrap_or(DEFAULT_MIN_PASSWORD_LEN);
         EnabledProviders {
             local: self.password_login,
             plex: self.plex_login_enabled(),
             jellyfin: self.jellyfin_login_server().is_some(),
             oidc,
             oidc_auto_redirect: oidc && auto_redirect,
+            min_password_length,
         }
     }
 

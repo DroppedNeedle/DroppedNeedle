@@ -39,6 +39,7 @@
 	type PolicyMode = SecuritySettings['content_security_policy'];
 
 	const DEFAULTS: SecuritySettings = {
+		min_password_length: 8,
 		hibp_check: true,
 		hibp_local_path: '',
 		hsts_max_age: 0,
@@ -48,6 +49,12 @@
 		content_security_policy: 'enforce',
 		frame_ancestors: []
 	};
+
+	const MIN_PASSWORD_LENGTH_PRESETS = [6, 8, 12, 16];
+
+	function isValidMinPasswordLength(value: unknown): value is number {
+		return typeof value === 'number' && Number.isInteger(value) && value >= 4 && value <= 64;
+	}
 
 	const MAX_FRAMING_ADDRESSES = 8;
 
@@ -167,11 +174,57 @@
 							</div>
 							<div>
 								<h3 class="font-semibold">Password Security</h3>
-								<p class="text-xs text-muted">Controls applied when accounts are created.</p>
+								<p class="text-xs text-muted">Applied when passwords are created or changed.</p>
 							</div>
 						</div>
 					{/snippet}
 					<div class="mt-2 flex flex-col gap-4">
+						<Field
+							label="Minimum password length"
+							help="Between 4 and 64 characters. Existing passwords keep working."
+							error={isValidMinPasswordLength(draft.min_password_length)
+								? security.fieldError('min_password_length', 'Minimum password length')
+								: 'Must be a whole number between 4 and 64.'}
+						>
+							{#snippet children(control)}
+								<div class="flex gap-2 items-center flex-wrap">
+									<Input
+										{...control}
+										label="Minimum password length"
+										type="number"
+										min="4"
+										max="64"
+										step="1"
+										class="w-28"
+										bind:value={draft.min_password_length}
+									/>
+									<div class="flex gap-1 flex-wrap">
+										{#each MIN_PASSWORD_LENGTH_PRESETS as preset (preset)}
+											<Button
+												size="xs"
+												variant={draft.min_password_length === preset ? 'primary' : 'ghost'}
+												aria-pressed={draft.min_password_length === preset}
+												onclick={() => (draft.min_password_length = preset)}
+											>
+												{preset}
+											</Button>
+										{/each}
+									</div>
+								</div>
+							{/snippet}
+						</Field>
+
+						{#if isValidMinPasswordLength(draft.min_password_length) && draft.min_password_length < 8}
+							<div class="alert alert-warning alert-soft text-sm">
+								<CircleAlert class="h-4 w-4 shrink-0" />
+								<span>
+									Passwords under 8 characters are easier to guess. Keep this to private networks.
+								</span>
+							</div>
+						{/if}
+
+						<div class="divider my-1"></div>
+
 						<ToggleRow
 							label="Check passwords against Have I Been Pwned"
 							description="Rejects passwords found in known data breaches. Uses k-anonymity, only the first 5 characters of the password's SHA-1 hash are sent. The full password is never transmitted."
@@ -461,7 +514,8 @@
 					<div class="min-w-0 flex-1">
 						<SaveBar
 							{...security.bar}
-							disabled={draft.hsts_preload && !draft.hsts_include_subdomains}
+							disabled={!isValidMinPasswordLength(draft.min_password_length) ||
+								(draft.hsts_preload && !draft.hsts_include_subdomains)}
 						/>
 					</div>
 				</div>

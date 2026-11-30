@@ -81,6 +81,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	discoverPrefsChanged: [key(U, 'discover', 'prefs'), key(U, 'discover', 'week')],
 	artistDuplicatesChanged: [every('library', 'artist-reconciliation')],
 	usersChanged: [key(U, 'auth', 'admin-users')],
+	authProvidersChanged: [key('shared', 'auth', 'providers')],
 	userImportCandidatesChanged: [key(U, 'auth', 'import', 'job')],
 	userQuotaChanged: [key('admin', 'auth', 'user-quota', 'u')],
 	albumReread: [

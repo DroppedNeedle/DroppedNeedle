@@ -131,7 +131,7 @@ services:
 | MusicBrainz server (official or your own mirror) | Settings > MusicBrainz |
 | Database backups (admin) | Settings > Backups |
 | Users, roles, Jellyfin and Plex user import | Settings > Users |
-| Password breach checking, HSTS, the content-security policy, single sign-on (OIDC), who can download library files | Settings > Security |
+| Minimum password length, password breach checking, HSTS, the content-security policy, single sign-on (OIDC), who can download library files | Settings > Security |
 | Plugins | Settings > Plugins |
 | Library images, cache counts and clearing | Settings > Cache |
 | Wrapped API key ([Wrapped API](accounts-and-sign-in.md#wrapped-api)) | Settings > Wrapped API |

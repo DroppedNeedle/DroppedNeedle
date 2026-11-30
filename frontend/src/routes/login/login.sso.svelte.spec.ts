@@ -17,7 +17,8 @@ const straightToSso: RouteData<'GET /api/v3/auth/providers'> = {
 	plex: false,
 	jellyfin: false,
 	oidc: true,
-	oidc_auto_redirect: true
+	oidc_auto_redirect: true,
+	min_password_length: 8
 };
 
 // An address the page refuses to follow, so the test page never navigates.

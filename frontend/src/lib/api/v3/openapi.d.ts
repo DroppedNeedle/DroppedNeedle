@@ -11214,7 +11214,7 @@ export interface components {
             display_name?: string | null;
             /** @description Optional email. */
             email?: string | null;
-            /** @description Initial password, at least 12 chars. */
+            /** @description Initial password (meets the configured minimum length). */
             password: string;
             /** @description Defaults to `user`. */
             role?: null | components["schemas"]["Role"];
@@ -12784,6 +12784,11 @@ export interface components {
             jellyfin: boolean;
             /** @description Username and password; false when `ALLOW_PASSWORD_LOGIN` is off. */
             local: boolean;
+            /**
+             * Format: int32
+             * @description Minimum length (in characters) for new or changed local passwords.
+             */
+            min_password_length: number;
             /** @description OIDC sign-in is switched on with an issuer and client id. */
             oidc: boolean;
             /**
@@ -19254,7 +19259,7 @@ export interface components {
         };
         /** @description Set the first local password on an account without one. */
         LocalPasswordSet: {
-            /** @description New password, at least 12 chars. */
+            /** @description New password (meets the configured minimum length). */
             new_password: string;
         };
         LocalReleaseSnapshot: {
@@ -21817,12 +21822,12 @@ export interface components {
         PasswordChange: {
             /** @description Current password, proving ownership. */
             current_password: string;
-            /** @description New password, at least 12 chars. */
+            /** @description New password (meets the configured minimum length). */
             new_password: string;
         };
         /** @description Public password reset with a recovery code. */
         PasswordReset: {
-            /** @description New password, at least 12 chars. */
+            /** @description New password (meets the configured minimum length). */
             new_password: string;
             /** @description Recovery code from the admin (dashes and case ignored). */
             recovery_code: string;
@@ -26291,6 +26296,12 @@ export interface components {
              * @default everyone
              */
             library_download_access: components["schemas"]["DownloadAccess"];
+            /**
+             * Format: int32
+             * @description Minimum length (in characters) for new or changed local passwords (4-64).
+             * @default 8
+             */
+            min_password_length: number;
         };
         /** @description Server-wide year-in-review. */
         ServerWrappedResponse: {
@@ -26541,7 +26552,7 @@ export interface components {
             display_name?: string | null;
             /** @description Optional email. */
             email?: string | null;
-            /** @description Initial password, at least 12 chars. */
+            /** @description Initial password (meets the configured minimum length). */
             password: string;
             /** @description Credential handoff; defaults to cookie. */
             transport?: components["schemas"]["TransportDto"];
