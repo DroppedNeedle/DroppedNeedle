@@ -215,6 +215,59 @@ fn collect_links(
     }
 }
 
+/// Short edition summary (`1998 · US · CD` or `2018 · GB · 2×CD · 20th anniversary`)
+/// matching the edition sheet's facts line.
+pub(crate) fn format_edition_label(
+    date: Option<&str>,
+    country: Option<&str>,
+    formats: &[String],
+    disambiguation: Option<&str>,
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(year) = date.map(str::trim).and_then(|d| d.get(..4))
+        && year.bytes().all(|b| b.is_ascii_digit())
+    {
+        parts.push(year.to_owned());
+    }
+    if let Some(code) = country.map(str::trim).filter(|c| !c.is_empty()) {
+        let label = match code.to_ascii_uppercase().as_str() {
+            "XW" => "Worldwide",
+            "XE" => "Europe",
+            "XU" => "Unknown country",
+            _ => code,
+        };
+        parts.push(label.to_owned());
+    }
+    let mut runs: Vec<(&str, usize)> = Vec::new();
+    for format in formats.iter().map(|f| f.trim()).filter(|f| !f.is_empty()) {
+        if let Some((last, count)) = runs.last_mut()
+            && *last == format
+        {
+            *count += 1;
+        } else {
+            runs.push((format, 1));
+        }
+    }
+    if !runs.is_empty() {
+        let joined = runs
+            .into_iter()
+            .map(|(format, count)| {
+                if count > 1 {
+                    format!("{count}×{format}")
+                } else {
+                    format.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" + ");
+        parts.push(joined);
+    }
+    if let Some(note) = disambiguation.map(str::trim).filter(|n| !n.is_empty()) {
+        parts.push(note.to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// The edition an album page shows and why.
 struct Selection {
     selected: Option<String>,
@@ -366,6 +419,56 @@ impl Catalog {
                 (count > 0).then(|| (mbid.clone(), count))
             })
             .collect()
+    }
+
+    /// Short edition labels for releases whose group is already held in the
+    /// metadata cache (keyed by lowercased release MBID); never dials out.
+    pub async fn held_edition_labels(
+        &self,
+        group_and_releases: &[(String, String)],
+    ) -> HashMap<String, String> {
+        let mut group_mbids: Vec<String> = group_and_releases
+            .iter()
+            .map(|(group, _)| group.to_ascii_lowercase())
+            .collect();
+        group_mbids.sort_unstable();
+        group_mbids.dedup();
+        if group_mbids.is_empty() {
+            return HashMap::new();
+        }
+        let keys: Vec<CacheKey> = group_mbids
+            .iter()
+            .map(|mbid| self.group_key(mbid))
+            .collect();
+        let held: Vec<Option<Option<GroupDetail>>> = self.upstream().cache().peek_many(&keys).await;
+        let groups: HashMap<String, GroupDetail> = group_mbids
+            .into_iter()
+            .zip(held)
+            .filter_map(|(mbid, detail)| Some((mbid, detail.flatten()?)))
+            .collect();
+        let mut labels = HashMap::new();
+        for (group_mbid, release_mbid) in group_and_releases {
+            let release_key = release_mbid.to_ascii_lowercase();
+            let Some(group) = groups.get(&group_mbid.to_ascii_lowercase()) else {
+                continue;
+            };
+            let Some(release) = group
+                .releases
+                .iter()
+                .find(|release| release.id.eq_ignore_ascii_case(&release_key))
+            else {
+                continue;
+            };
+            if let Some(label) = format_edition_label(
+                release.date.as_deref(),
+                release.country.as_deref(),
+                &release.formats,
+                release.disambiguation.as_deref(),
+            ) {
+                labels.insert(release_key, label);
+            }
+        }
+        labels
     }
 
     /// The release-group MBID a route's album id names. A library album

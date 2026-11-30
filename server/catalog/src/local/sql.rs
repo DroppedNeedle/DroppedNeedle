@@ -1287,6 +1287,21 @@ droppedneedle_kernel::sql! {
     /// Some albums' held tracks and the release that may tell their
     /// edition's count.
     family ALBUM_EDITION_TRACKS = album_edition_tracks;
+    /// The first indexed track title of some albums, for distinguishing copies.
+    family ALBUM_SAMPLE_TRACKS = album_sample_tracks;
+    /// One album's first indexed track title.
+    pub(crate) row AlbumSampleTrackRow for family [album_sample_tracks] {
+        album_id: String,
+        sample_track_title: Option<String>,
+    }
+    /// The newest locally stored MusicBrainz release document for each asked
+    /// release MBID.
+    family STORED_RELEASE_DOCUMENTS = stored_release_documents;
+    /// One stored release document row.
+    pub(crate) row StoredReleaseDocumentRow for family [stored_release_documents] {
+        entity_id: String,
+        canonical_payload_json: String,
+    }
     /// The matched MusicBrainz ids of some artists.
     family PLAYER_ARTIST_IDS = player_artist_ids;
     /// The tag ids of some artists.
@@ -3056,6 +3071,33 @@ pub(crate) fn album_edition_tracks(ids: ListLen) -> String {
         named_group_guess!("a.id"),
         musicbrainz!("ae"),
         marks(ids)
+    )
+}
+
+/// For `ids` albums: each album's id and the title of its first indexed track
+/// by disc, track number and title.
+pub(crate) fn album_sample_tracks(ids: ListLen) -> String {
+    format!(
+        "SELECT a.id AS album_id, \
+         (SELECT t.title FROM local_tracks t WHERE {} \
+          ORDER BY COALESCE(t.disc_number, 0), COALESCE(t.track_number, 0), t.title, t.id LIMIT 1) \
+         AS sample_track_title \
+         FROM local_albums a WHERE a.id IN ({})",
+        album_track!("t", "a.id"),
+        marks(ids)
+    )
+}
+
+/// The newest locally stored MusicBrainz release documents for `release_mbids`
+/// (lowercased).
+pub(crate) fn stored_release_documents(release_mbids: ListLen) -> String {
+    format!(
+        "SELECT entity_id, canonical_payload_json \
+         FROM library_management_metadata_snapshots \
+         WHERE provider = 'musicbrainz' AND entity_kind = 'release' \
+         AND entity_id IN ({}) \
+         ORDER BY fetched_at DESC, id DESC",
+        marks(release_mbids)
     )
 }
 

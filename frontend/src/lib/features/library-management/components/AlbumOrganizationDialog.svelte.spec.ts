@@ -143,4 +143,29 @@ describe('AlbumOrganizationDialog', () => {
 		await expect.element(page.getByText(/local grouping changed after this preview/)).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Preview changes' })).toBeVisible();
 	});
+
+	it('pre-lists sibling copies with readable labels and pre-selects the only sibling on merge', async () => {
+		const sibling = {
+			...album,
+			id: 'album-2',
+			title: 'Stunt',
+			track_count: 1,
+			expected_track_count: 13,
+			format: 'flac',
+			edition_label: '1998 · US · CD',
+			sample_track_title: 'One Week'
+		};
+		const view = await render(AlbumOrganizationDialog, {
+			props: { album, tracks, siblingCopies: [album, sibling] }
+		} as unknown as Parameters<typeof render>[1]);
+
+		(view.component as unknown as { start: (action: 'merge') => void }).start('merge');
+
+		await expect.element(page.getByText('Other copies of this album')).toBeVisible();
+		const radio = page.getByRole('radio', {
+			name: /Stunt.*1\/13 tracks.*1998 · US · CD.*FLAC.*One Week/
+		});
+		await expect.element(radio).toBeVisible();
+		await expect.element(radio).toBeChecked();
+	});
 });

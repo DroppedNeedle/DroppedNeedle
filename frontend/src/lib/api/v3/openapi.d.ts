@@ -11723,6 +11723,12 @@ export interface components {
              */
             date_added?: number | null;
             /**
+             * @description Short edition summary (year, country, format, disambiguation) read from
+             *     locally cached release metadata when present; set on album detail and
+             *     copy listings only.
+             */
+            edition_label?: string | null;
+            /**
              * Format: int64
              * @description Tracks the album's edition has: the matched MusicBrainz release's
              *     tracklist while the catalog holds it, else the totals its files'
@@ -11750,6 +11756,11 @@ export interface components {
             release_group_mbid?: string | null;
             /** @description Linked MusicBrainz release, when an exact release is known. */
             release_mbid?: string | null;
+            /**
+             * @description First indexed track title (disc and track order), set on album detail
+             *     and copy listings so copies of the same album can be told apart.
+             */
+            sample_track_title?: string | null;
             /** @description Album title. */
             title: string;
             /**

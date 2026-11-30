@@ -5,7 +5,7 @@
 	page. Nothing here deletes or merges.
 -->
 <script lang="ts">
-	import { CopyCheck } from 'lucide-svelte';
+	import { CopyCheck, GitMerge } from 'lucide-svelte';
 
 	import {
 		getDuplicateAlbumsQuery,
@@ -15,8 +15,9 @@
 		type DuplicateGroup
 	} from '../queries/DuplicateQueries.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
-	import { formatBytes } from '$lib/utils/formatting';
-	import { albumHref } from '$lib/utils/entityRoutes';
+	import { authStore } from '$lib/stores/authStore.svelte';
+	import { formatBytes, isValidMbid } from '$lib/utils/formatting';
+	import { albumCopyHref, albumHref } from '$lib/utils/entityRoutes';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import CardTitle from '$lib/ui/CardTitle.svelte';
@@ -58,9 +59,28 @@
 		if (copy.evidence === 'file_tags') return 'Grouped by its tags';
 		return copy.decision_source ? `Matched, ${sourceLabels[copy.decision_source]}` : 'Matched';
 	}
+
+	function copyHref(group: DuplicateGroup, copy: DuplicateCopy): string {
+		if (copy.evidence === 'stored_match' && !copy.doubted && isValidMbid(group.id)) {
+			return albumCopyHref(group.id, copy.album_id);
+		}
+		return albumHref(copy.album_id);
+	}
+
+	function mergeHref(group: DuplicateGroup): string | null {
+		if (!isValidMbid(group.id) || group.copies.length < 2) return null;
+		const matched = group.copies.find((copy) => copy.evidence === 'stored_match' && !copy.doubted);
+		const target = matched ?? group.copies[0];
+		return albumCopyHref(group.id, target.album_id, { merge: '1' });
+	}
 </script>
 
-<PageShell title="Duplicates" subtitle="Albums you have more than once. Nothing here changes them.">
+<PageShell
+	title="Duplicates"
+	subtitle={authStore.isAdmin
+		? 'Albums you have more than once. Open any copy or merge copies on the album page.'
+		: 'Albums you have more than once. Nothing here changes them.'}
+>
 	<QueryBoundary query={duplicates} what="the duplicates list" isEmpty={() => groups.length === 0}>
 		{#snippet empty()}
 			<Card variant="bordered" padding="lg">
@@ -71,6 +91,7 @@
 		<ul class="flex flex-col gap-3" aria-label="Duplicate groups">
 			{#each groups as group (group.id)}
 				{@const most = mostTracks(group)}
+				{@const mergeUrl = authStore.isAdmin ? mergeHref(group) : null}
 				<li>
 					<Card
 						variant="bordered"
@@ -86,10 +107,15 @@
 										{group.artist} · {group.copies.length} copies
 									</p>
 								</div>
-								<div class="flex flex-wrap gap-2">
+								<div class="flex flex-wrap items-center gap-2">
 									{#each group.classes as kind (kind)}
 										<StatusChip tone={classTone(kind)}>{classLabels[kind]}</StatusChip>
 									{/each}
+									{#if mergeUrl}
+										<Button variant="outline" size="xs" icon={GitMerge} href={mergeUrl}>
+											Merge copies...
+										</Button>
+									{/if}
 								</div>
 							</div>
 						{/snippet}
@@ -99,7 +125,7 @@
 									<Card
 										variant="flat"
 										padding="sm"
-										href={albumHref(copy.album_id)}
+										href={copyHref(group, copy)}
 										aria-label={`Open ${copy.title}`}
 									>
 										<div class="flex min-w-0 items-start gap-3">

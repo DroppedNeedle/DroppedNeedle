@@ -41865,6 +41865,13 @@
             "format": "double",
             "description": "Import time, unix seconds."
           },
+          "edition_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Short edition summary (year, country, format, disambiguation) read from\nlocally cached release metadata when present; set on album detail and\ncopy listings only."
+          },
           "expected_track_count": {
             "type": [
               "integer",
@@ -41914,6 +41921,13 @@
               "null"
             ],
             "description": "Linked MusicBrainz release, when an exact release is known."
+          },
+          "sample_track_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "First indexed track title (disc and track order), set on album detail\nand copy listings so copies of the same album can be told apart."
           },
           "title": {
             "type": "string",

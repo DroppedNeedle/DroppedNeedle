@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
+	import { SvelteURLSearchParams } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { editionSheet } from '$lib/features/library/components/edition/editionSheetState.svelte';
@@ -58,8 +60,14 @@
 	$effect(() => {
 		if (localAlbum && shouldRedirect) {
 			void cacheCanonicalLibraryAlbumDetail(localAlbum);
-			// The query (`?edition=choose`) goes along to the album's page.
-			void goto(`${albumHref(providerAlbumId ?? data.albumId)}${page.url.search}`, {
+			// The query (`?edition=choose`) goes along to the album's page, and a
+			// live matched copy preserves its own id via `?copy=` so it opens itself.
+			const params = new SvelteURLSearchParams(untrack(() => page.url.search));
+			if (localAlbum.track_count > 0 && !params.has('copy')) {
+				params.set('copy', localAlbum.id);
+			}
+			const search = params.toString();
+			void goto(`${albumHref(providerAlbumId ?? data.albumId)}${search ? `?${search}` : ''}`, {
 				replaceState: true
 			});
 		}

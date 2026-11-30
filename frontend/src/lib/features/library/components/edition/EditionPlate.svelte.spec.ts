@@ -688,3 +688,82 @@ describe('when none of the editions is right', () => {
 			.toHaveTextContent('The album changed since this was shown. Look again.');
 	});
 });
+
+describe('multi-copy labels and immediate join in the edition sheet', () => {
+	it('distinguishes copies in the "Which copy?" dropdown by edition, track count, format, and sample track', async () => {
+		const copyOne = {
+			...copy,
+			id: 'local-1',
+			title: 'Stunt',
+			track_count: 1,
+			expected_track_count: 13,
+			format: 'flac',
+			edition_label: '1998 · US · CD',
+			sample_track_title: 'One Week'
+		} as AlbumView;
+		const copyTwo = {
+			...copy,
+			id: 'local-2',
+			title: 'Stunt',
+			track_count: 1,
+			expected_track_count: 16,
+			format: 'flac',
+			edition_label: '2018 · US · CD · 20th anniversary',
+			sample_track_title: 'Alcohol'
+		} as AlbumView;
+		render(EditionPlate, { copies: [copyOne, copyTwo], groupMbid: 'group-1' });
+		await plate().click();
+
+		const stuntSheet = page.getByRole('dialog', { name: 'Edition of Stunt' });
+		const select = stuntSheet.getByRole('combobox', { name: 'Which copy?' });
+		await expect.element(select).toBeVisible();
+		const options = [...select.element().querySelectorAll('option')].map((o) =>
+			o.textContent?.trim()
+		);
+		expect(options).toEqual([
+			'Stunt · 1/13 tracks · 1998 · US · CD · FLAC · One Week',
+			'Stunt · 1/16 tracks · 2018 · US · CD · 20th anniversary · FLAC · Alcohol'
+		]);
+	});
+
+	it('switches to the surviving copy and shows the join callout when choosing joins copies immediately', async () => {
+		const copyTwo = { ...copy, id: 'local-2', title: 'Night Shift' } as AlbumView;
+		const oncopychange = vi.fn();
+		h.plans['release-remaster'] = remasterPlan();
+		h.choose.mockResolvedValue({
+			album_id: 'local-1',
+			copy_join_blocked: null,
+			extra_track_ids: [],
+			joined_copy_count: 1,
+			joined_into_album_id: 'local-1',
+			missing_titles: [],
+			release_group_mbid: 'group-1',
+			release_mbid: 'release-remaster',
+			retag_files: [],
+			status: status({
+				album_id: 'local-1',
+				release_mbid: 'release-remaster',
+				state: 'chosen',
+				undo_available: false
+			})
+		});
+		render(EditionPlate, {
+			copies: [copyTwo, copy],
+			groupMbid: 'group-1',
+			oncopychange
+		});
+		await plate().click();
+		await sheet()
+			.getByRole('button', { name: /5th anniversary remaster/ })
+			.click();
+		await sheet().getByRole('button', { name: 'Use this edition' }).click();
+
+		await expect
+			.element(sheet().getByText('Joined with your other copy. Undo in Album history.'))
+			.toBeVisible();
+		await expect
+			.element(sheet().getByRole('button', { name: 'Undo this change' }))
+			.not.toBeInTheDocument();
+		expect(oncopychange).toHaveBeenCalledWith('local-1');
+	});
+});

@@ -4,6 +4,7 @@
 import { ApiError } from '$lib/api/errors';
 import type { components } from '$lib/api/v3/openapi';
 import { formatDuration } from '$lib/utils/formatting';
+import { trackCountLabel } from '$lib/utils/trackCount';
 
 type EditionStatus = components['schemas']['EditionStatusView'];
 type EditionPlan = components['schemas']['EditionPlanView'];
@@ -473,4 +474,49 @@ export function freeTrackLabel(track: {
 }): string {
 	const length = track.length_ms ? ` (${formatDuration(track.length_ms)})` : '';
 	return `${track.disc_number}.${track.position} ${track.title}${length}`;
+}
+
+export interface CopyLabelSource {
+	title: string;
+	track_count: number;
+	expected_track_count?: number | null;
+	edition_label?: string | null;
+	format?: string | null;
+	sample_track_title?: string | null;
+}
+
+/** Readable details for one library copy (everything after its title). */
+export function formatCopyMeta(copy: CopyLabelSource, editionFallback?: string | null): string {
+	const edition = copy.edition_label?.trim() || editionFallback?.trim() || null;
+	const format = copy.format?.trim() ? copy.format.trim().toUpperCase() : null;
+	const sample = copy.sample_track_title?.trim() || null;
+	return [trackCountLabel(copy.track_count, copy.expected_track_count), edition, format, sample]
+		.filter((part): part is string => Boolean(part))
+		.join(' · ');
+}
+
+/** Readable one-line label for one library copy, so two copies are distinguishable everywhere. */
+export function formatCopyLabel(copy: CopyLabelSource, editionFallback?: string | null): string {
+	const meta = formatCopyMeta(copy, editionFallback);
+	return meta ? `${copy.title} · ${meta}` : copy.title;
+}
+
+export type CopyJoinBlock = components['schemas']['CopyJoinBlock'];
+
+const COPY_JOIN_BLOCK_SENTENCES: Record<CopyJoinBlock, string> = {
+	overlapping_tracks:
+		'Your other copy on this edition holds some of the same tracks, so they stayed separate.',
+	unplaced_files:
+		'Your other copy on this edition still has unmatched files, so they stayed separate.',
+	grouped_by_hand: 'One of your copies was grouped by hand, so they stayed separate.',
+	kept_apart: 'These copies were kept apart before, so they were not joined automatically.',
+	hands_off_mismatch:
+		'One copy is left unmanaged while the other is managed, so they stayed separate.',
+	album_override: 'One copy has manual album-level tag edits, so they stayed separate.',
+	busy: 'Another library task is using your other copy right now, so they stayed separate.'
+};
+
+/** Concise explanation for why two copies on the same release did not join automatically. */
+export function copyJoinBlockSentence(reason: CopyJoinBlock): string {
+	return COPY_JOIN_BLOCK_SENTENCES[reason];
 }

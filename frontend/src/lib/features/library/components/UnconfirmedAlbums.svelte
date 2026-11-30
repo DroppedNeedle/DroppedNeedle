@@ -108,21 +108,30 @@
 				localId: item.album_id,
 				identityRevision: item.identity_revision
 			});
+			const joined = status.album_id !== item.album_id;
 			toastStore.show({
-				message: `Confirmed ${item.title}.`,
+				message: joined
+					? `Confirmed ${item.title} and joined with your other copy.`
+					: `Confirmed ${item.title}.`,
 				type: 'success',
 				duration: 8000,
-				action: {
-					label: 'Undo',
-					run: () =>
-						undo
-							.mutateAsync({
-								userId: userId(),
-								localId: item.album_id,
-								identityRevision: status.identity_revision
-							})
-							.catch((error: unknown) => failed(error, "The confirmation couldn't be undone."))
-				}
+				...(status.undo_available
+					? {
+							action: {
+								label: 'Undo',
+								run: () =>
+									undo
+										.mutateAsync({
+											userId: userId(),
+											localId: status.album_id,
+											identityRevision: status.identity_revision
+										})
+										.catch((error: unknown) =>
+											failed(error, "The confirmation couldn't be undone.")
+										)
+							}
+						}
+					: {})
 			});
 			void moveTo(next);
 		} catch (error) {

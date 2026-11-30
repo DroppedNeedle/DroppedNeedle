@@ -3,6 +3,7 @@ import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { useQueryClient } from '@tanstack/svelte-query';
 import type {
 	AlbumBasicInfo,
+	AlbumTracksInfo,
 	LocalAlbumMatch,
 	LocalTrackInfo,
 	LibraryStatusTrack,
@@ -38,7 +39,8 @@ import {
 	getAlbumEditionStatusQuery,
 	getEditionFetchQuery,
 	getEditionPlanQuery,
-	type EditionFetchTrackState
+	type EditionFetchTrackState,
+	type EditionPlan
 } from '$lib/features/library/queries/EditionQueries.svelte';
 import {
 	editionTrackRows,
@@ -90,7 +92,40 @@ export interface SourceCallbacks {
 	onAddAllToPlaylist: () => void;
 }
 
-export function createAlbumPageState(albumIdGetter: () => string) {
+/**
+ * Build an `AlbumTracksInfo` view from a copy's own `EditionPlan` when that
+ * copy's edition differs from the release group's default edition, avoiding any
+ * extra MusicBrainz request.
+ */
+function tracksInfoFromEditionPlan(plan: EditionPlan): AlbumTracksInfo {
+	const tracks = plan.tracks.map((track) => ({
+		disc_number: track.disc_number,
+		position: track.position,
+		title: track.title,
+		length: track.length_ms ?? null,
+		media_format: plan.edition.formats[track.disc_number - 1] ?? plan.edition.formats[0] ?? null,
+		recording_id: track.recording_mbid,
+		release_track_id: track.release_track_mbid
+	}));
+	const lengths = tracks
+		.map((track) => track.length)
+		.filter((length): length is number => typeof length === 'number' && length > 0);
+	return {
+		tracks,
+		total_tracks: tracks.length,
+		total_length: lengths.length > 0 ? lengths.reduce((sum, len) => sum + len, 0) : null,
+		selected_release_mbid: plan.release_mbid,
+		label: plan.edition.label ?? null,
+		country: plan.edition.country ?? null,
+		barcode: plan.edition.barcode ?? null,
+		pick_basis: 'owned'
+	};
+}
+
+export function createAlbumPageState(
+	albumIdGetter: () => string,
+	selectedCopyIdGetter: () => string = () => ''
+) {
 	const client = useQueryClient();
 	const userId = () => authStore.user?.id;
 	const integrationStatus = useIntegrationStatus();
@@ -106,17 +141,14 @@ export function createAlbumPageState(albumIdGetter: () => string) {
 	const settledTaskIds = new SvelteSet<string>();
 
 	const downloadClientConfigured = $derived(integrations.download_client);
+	const requestedCopyId = $derived(selectedCopyIdGetter().trim());
+	const targetLocalId = $derived(requestedCopyId || albumIdGetter());
 
 	const basicQuery = getAlbumBasicQuery(userId, albumIdGetter);
 	const album = $derived<AlbumBasicInfo | null>(basicQuery.data ?? null);
 	const primaryError = $derived(basicQuery.error instanceof ApiError ? basicQuery.error : null);
 	const error = $derived(basicQuery.isError && !album ? 'Error loading album' : null);
 	const tracksQuery = getAlbumTracksQuery(userId, albumIdGetter);
-	const tracksInfo = $derived(tracksQuery.data ?? null);
-	const tracksError = $derived(tracksQuery.isError && !tracksInfo);
-	const renderedTrackSections = $derived(
-		tracksInfo ? buildRenderedTrackSections(tracksInfo.tracks) : []
-	);
 
 	// The shelves and the Last.fm panel sit below the fold: each reads once
 	// its section has come near view, and again for each album it shows.
@@ -149,10 +181,11 @@ export function createAlbumPageState(albumIdGetter: () => string) {
 	const trackLinks = $derived(youtubeTrackLinksQuery.data ?? []);
 
 	// Jellyfin and the local library match on the id alone; Navidrome and Plex
-	// also take the title and artist, so they wait for the header.
+	// also take the title and artist, so they wait for the header. When a
+	// specific copy is selected (`?copy=`), local reads target that copy id.
 	const localMatchQuery = getLocalAlbumMatchQuery(
 		userId,
-		albumIdGetter,
+		() => targetLocalId,
 		() => integrations.localfiles
 	);
 	const jellyfinMatchQuery = getRemoteAlbumMatchQuery(userId, () => ({
@@ -185,7 +218,7 @@ export function createAlbumPageState(albumIdGetter: () => string) {
 	const refresh = createRefreshAlbumMutation();
 
 	// shared TanStack query so tag-edit/rescan mutations that invalidate album(mbid) refresh this overlay in place
-	const libraryStatusQuery = getLibraryAlbumStatusQuery(albumIdGetter);
+	const libraryStatusQuery = getLibraryAlbumStatusQuery(() => targetLocalId);
 	const libraryStatus = $derived<LibraryAlbumStatus | null>(libraryStatusQuery.data ?? null);
 
 	const downloadsQuery = getAlbumDownloadsQuery(albumIdGetter, () => downloadClientConfigured);
@@ -356,6 +389,25 @@ export function createAlbumPageState(albumIdGetter: () => string) {
 	const editionPlan = $derived(
 		localAlbumId && editionPlanQuery.data?.album_id === localAlbumId ? editionPlanQuery.data : null
 	);
+	// When the selected copy holds a different edition than the release group's
+	// default tracklist, build `tracksInfo` from its already-loaded edition plan
+	// so the tracklist, counts and header facts match that copy with zero extra
+	// MusicBrainz requests.
+	const tracksInfo = $derived.by<AlbumTracksInfo | null>(() => {
+		const base = tracksQuery.data ?? null;
+		if (
+			editionPlan &&
+			editionPlan.tracks.length > 0 &&
+			editionPlan.release_mbid !== base?.selected_release_mbid
+		) {
+			return tracksInfoFromEditionPlan(editionPlan);
+		}
+		return base;
+	});
+	const tracksError = $derived(tracksQuery.isError && !tracksInfo);
+	const renderedTrackSections = $derived(
+		tracksInfo ? buildRenderedTrackSections(tracksInfo.tracks) : []
+	);
 	const libraryTracksById = $derived(
 		new SvelteMap((libraryStatus?.tracks ?? []).map((track) => [track.id, track]))
 	);
@@ -450,12 +502,11 @@ export function createAlbumPageState(albumIdGetter: () => string) {
 
 	function handleDeleted(): void {
 		showDeleteModal = false;
-		const albumId = albumIdGetter();
-		if (album) setAlbum({ ...album, in_library: false, requested: false });
-		const localKey = AlbumMatchKeyFactory.local(userId(), albumId);
+		if (album && !requestedCopyId) setAlbum({ ...album, in_library: false, requested: false });
+		const localKey = AlbumMatchKeyFactory.local(userId(), targetLocalId);
 		void setQueryDataWithPersister<LocalAlbumMatch>(
 			localKey,
-			{ found: false, musicbrainz_id: albumId, tracks: [], total_size_bytes: 0 },
+			{ found: false, musicbrainz_id: targetLocalId, tracks: [], total_size_bytes: 0 },
 			undefined,
 			client
 		);

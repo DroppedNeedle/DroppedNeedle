@@ -68,6 +68,7 @@
 		failureSentence,
 		fitLine,
 		fitsNoFile,
+		formatCopyLabel,
 		planFit,
 		trulyMissing,
 		type EditionFactsLike
@@ -89,6 +90,10 @@
 		backLabel?: string | null;
 		/** A person settled the edition: confirmed it or chose one. */
 		onsettled?: () => void;
+		/** Fired when an immediate join retires the open copy into a surviving copy. */
+		oncopychange?: (survivorAlbumId: string) => void;
+		/** Opens the manual Merge dialog for admins from a blocked-join callout. */
+		onmerge?: () => void;
 	}
 
 	let {
@@ -98,7 +103,9 @@
 		onclose,
 		request,
 		backLabel = null,
-		onsettled
+		onsettled,
+		oncopychange,
+		onmerge
 	}: Props = $props();
 
 	const userId = () => authStore.user?.id;
@@ -246,10 +253,17 @@
 	const matchFile = createMatchEditionFileMutation();
 	const unmatchFile = createUnmatchEditionFileMutation();
 
-	// A new copy starts over on its own edition.
+	let skipCopyReset = false;
+
+	// A new copy starts over on its own edition, unless an immediate join
+	// switched copyId to the surviving copy while showing Next steps.
 	$effect(() => {
 		void copyId;
 		untrack(() => {
+			if (skipCopyReset) {
+				skipCopyReset = false;
+				return;
+			}
 			selected = null;
 			view = 'compare';
 			chosen = null;
@@ -544,6 +558,13 @@
 				releaseMbid: release,
 				identityRevision: status?.identity_revision ?? 0
 			});
+			const joinedInto = choice.album_id !== copyId ? choice.album_id : null;
+			if (joinedInto) {
+				skipCopyReset = true;
+				initialisedFor = joinedInto;
+				copyId = joinedInto;
+				oncopychange?.(joinedInto);
+			}
 			chosen = { name, release, choice, gaps };
 			tracks = null;
 			if (groupMbid && choice.release_group_mbid !== groupMbid) {
@@ -568,8 +589,24 @@
 	async function keepEdition(): Promise<void> {
 		actionError = null;
 		try {
-			await confirm.mutateAsync({ ...guarded(), localId: copyId, rgMbid: group || undefined });
-			toastStore.show({ message: `Confirmed ${copy?.title ?? 'this album'}.`, type: 'success' });
+			const confirmed = await confirm.mutateAsync({
+				...guarded(),
+				localId: copyId,
+				rgMbid: group || undefined
+			});
+			const joined = confirmed.album_id !== copyId;
+			if (joined) {
+				skipCopyReset = true;
+				initialisedFor = confirmed.album_id;
+				copyId = confirmed.album_id;
+				oncopychange?.(confirmed.album_id);
+			}
+			toastStore.show({
+				message: joined
+					? `Confirmed ${copy?.title ?? 'this album'} and joined with your other copy.`
+					: `Confirmed ${copy?.title ?? 'this album'}.`,
+				type: 'success'
+			});
 			onsettled?.();
 		} catch (error) {
 			actionError = failureSentence(error, "This edition couldn't be kept.");
@@ -735,12 +772,22 @@
 		onclose?.(movedTo);
 	}
 
+	function copyEditionFallback(releaseMbid: string | null | undefined): string | null {
+		if (!releaseMbid) return null;
+		const facts = factsOf(releaseMbid);
+		if (!facts) return null;
+		const summary = editionFactsLine({
+			date: facts.date,
+			country: facts.country,
+			formats: facts.formats
+		});
+		return [summary, facts.disambiguation?.trim()].filter(Boolean).join(' · ') || null;
+	}
+
 	const copyOptions = $derived(
 		copies.map((item) => ({
 			value: item.id,
-			label: [item.title, count(item.track_count, 'track', 'tracks'), item.format?.toUpperCase()]
-				.filter(Boolean)
-				.join(' · ')
+			label: formatCopyLabel(item, copyEditionFallback(item.release_mbid))
 		}))
 	);
 	const tracksGroup = $derived(chosen?.choice.release_group_mbid ?? group);
@@ -785,8 +832,13 @@
 			{#if copies.length > 1 || steppedBack || reasonShown}
 				<div class="flex flex-col gap-2 px-4 pt-3 md:px-6">
 					{#if copies.length > 1}
-						<div class="max-w-md">
-							<SelectField label="Which copy?" bind:value={copyId} options={copyOptions} />
+						<div class="max-w-2xl">
+							<SelectField
+								label="Which copy?"
+								bind:value={copyId}
+								options={copyOptions}
+								class="truncate pr-9"
+							/>
 						</div>
 					{/if}
 					{#if steppedBack}
@@ -896,6 +948,12 @@
 							{sourceReady}
 							{tracks}
 							onacquire={acquireTracks}
+							onmerge={onmerge
+								? () => {
+										finish();
+										onmerge();
+									}
+								: undefined}
 						/>
 					{:else if view === 'handedBack'}
 						<div class="flex flex-col items-start gap-3 text-sm" aria-live="polite">

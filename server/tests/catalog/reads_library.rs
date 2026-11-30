@@ -2238,3 +2238,93 @@ async fn genres_cache_hits_on_same_revision_and_refreshes_on_bump() {
     assert_eq!(artists.len(), 1);
     assert_eq!(artists[0].id, "a-live");
 }
+
+#[tokio::test]
+async fn album_detail_and_copies_carry_copy_hints_while_list_omits_them() {
+    use droppedneedle_kernel::db::Lane;
+
+    let fixture = sqlite_fixture().await;
+    let db = fixture.runtime.db();
+    let hash_zeros = "0".repeat(64);
+    let sha_r1 = "a".repeat(64);
+    let sha_r4 = "b".repeat(64);
+    let doc_r1 = serde_json::json!({
+        "id": "r1",
+        "title": "First Light",
+        "date": "1994-05-01",
+        "country": "US",
+        "disambiguation": null,
+        "media": [{ "position": 1, "format": "CD", "track_count": 2 }],
+        "tracks": []
+    })
+    .to_string();
+    let doc_r4 = serde_json::json!({
+        "id": "r4",
+        "title": "First Light (Deluxe)",
+        "date": "2014-05-01",
+        "country": "GB",
+        "disambiguation": "20th anniversary",
+        "media": [
+            { "position": 1, "format": "CD", "track_count": 1 },
+            { "position": 2, "format": "CD", "track_count": 1 }
+        ],
+        "tracks": []
+    })
+    .to_string();
+
+    db.write(Lane::Foreground, "test.copy_hints.seed", move |tx| {
+        tx.execute(
+            "UPDATE local_tracks SET availability = 'indexed', title = 'Bonus Song', title_folded = 'bonus song' WHERE id = 'tg4'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE local_album_external_identities SET release_mbid = 'r4' WHERE local_album_id = 'al4'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO library_management_metadata_snapshots \
+             (id, provider, entity_kind, entity_id, input_hash, canonical_payload_json, payload_sha256, fetched_at) \
+             VALUES ('snap-r1', 'musicbrainz', 'release', 'r1', ?1, ?2, ?3, 1000), \
+                    ('snap-r4', 'musicbrainz', 'release', 'r4', ?1, ?4, ?5, 2000)",
+            rusqlite::params![hash_zeros, doc_r1, sha_r1, doc_r4, sha_r4],
+        )?;
+        Ok::<_, droppedneedle_kernel::db::DbError>(())
+    })
+    .await
+    .expect("copy hints seed");
+
+    let beside = AuthRig::new("reads-library-copy-hints").await;
+    let router = app(deps(&beside, db, None), Some(ADA));
+
+    let (status, detail) = get(router.clone(), "/api/v3/library/albums/al1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["sample_track_title"], "Opener", "{detail}");
+    assert_eq!(detail["edition_label"], "1994 · US · CD", "{detail}");
+
+    let (status, copies) = get(router.clone(), "/api/v3/library/albums/al1/copies").await;
+    assert_eq!(status, StatusCode::OK);
+    let sibling = copies["items"]
+        .as_array()
+        .expect("copies items")
+        .iter()
+        .find(|item| item["id"] == "al4")
+        .expect("al4 returned as sibling copy");
+    assert_eq!(sibling["sample_track_title"], "Bonus Song", "{sibling}");
+    assert_eq!(
+        sibling["edition_label"], "2014 · GB · 2×CD · 20th anniversary",
+        "{sibling}"
+    );
+
+    let (status, list) = get(router, "/api/v3/library/albums").await;
+    assert_eq!(status, StatusCode::OK);
+    for item in list["items"].as_array().expect("list items") {
+        assert!(
+            item["sample_track_title"].is_null(),
+            "list_albums must not populate sample_track_title: {item}"
+        );
+        assert!(
+            item["edition_label"].is_null(),
+            "list_albums must not populate edition_label: {item}"
+        );
+    }
+}
