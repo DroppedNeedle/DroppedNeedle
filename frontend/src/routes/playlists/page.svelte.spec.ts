@@ -85,6 +85,7 @@ const LISTS: PlaylistListItemV3[] = [
 function routes(lists: PlaylistListItemV3[], spotifyLinked = false) {
 	return fakeApi({
 		'GET /api/v3/playlists': { playlists: lists },
+		'GET /api/v3/smart-playlists': [],
 		'GET /api/v3/me/connections': {
 			connections: spotifyLinked ? [{ service: 'spotify', enabled: true, username: 'me' }] : []
 		},
