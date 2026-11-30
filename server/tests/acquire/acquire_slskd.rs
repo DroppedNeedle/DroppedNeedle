@@ -1250,3 +1250,42 @@ async fn soulseek_counts_only_readable_files_as_audio() {
     let offered = source.search(&target).await.expect("search runs");
     assert!(offered.is_empty(), "an APE-only folder is never offered");
 }
+
+/// A slskd logged out of the Soulseek network answers, but every search
+/// finds nothing. That is slskd being away, not the music missing: a
+/// search that finds nothing answers unavailable, so the task waits
+/// instead of failing as "no source", and the status says why. Logged in,
+/// a search that finds nothing is just empty.
+#[tokio::test]
+async fn a_logged_out_slskd_is_away_not_empty() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let repo = repository(&mock);
+    mock.script_responses(Vec::new());
+    let found = repo
+        .search_album("Radiohead", "OK Computer", Some(1997))
+        .await
+        .expect("logged in, nothing found is an answer");
+    assert!(found.is_empty());
+    assert!(repo.health_check().await.ok);
+
+    mock.log_out(true);
+    let err = repo
+        .search_album("Radiohead", "OK Computer", Some(1997))
+        .await
+        .expect_err("logged out");
+    assert!(matches!(err, ClientError::Unavailable { .. }), "{err:?}");
+    let err = repo
+        .search_track("Radiohead", "Airbag", None)
+        .await
+        .expect_err("logged out");
+    assert!(matches!(err, ClientError::Unavailable { .. }), "{err:?}");
+    let health = repo.health_check().await;
+    assert!(!health.ok, "a logged-out slskd is not ready");
+    assert!(
+        health
+            .message
+            .contains("not logged in to the Soulseek network"),
+        "{}",
+        health.message
+    );
+}

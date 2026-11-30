@@ -12,7 +12,7 @@ DroppedNeedle drives a download client you run yourself: slskd, SABnzbd or NZBGe
 
 ## Download sources
 
-A download source is slskd, SABnzbd or NZBGet once it is turned on with a URL and its sign-in, Deemix once it is turned on with its URL, or an enabled plugin download client (see [PLUGINS.md](../PLUGINS.md)). It counts while it is down too: DroppedNeedle keeps retrying it, and the Download Client page shows it as not reachable. Requests, manual search, the health check and Home's "Configure Download Client" card all go by this one answer.
+A download source is slskd, SABnzbd or NZBGet once it is turned on with a URL and its sign-in, Deemix once it is turned on with its URL, or an enabled plugin download client (see [PLUGINS.md](../PLUGINS.md)). It counts while it is down too: DroppedNeedle keeps retrying it, and the Download Client page shows it as not reachable. slskd also counts as down while it is running but not logged in to the Soulseek network: every search would come back empty, so downloads wait for it rather than failing as "No download source had this release", and the page says it isn't logged in. Requests, manual search, the health check and Home's "Configure Download Client" card all go by this one answer.
 
 Request buttons show whether or not a download source is turned on. A request made while none is on is accepted and held. The Requests page shows it as "Waiting: no download source configured" (the Downloads page says "Download client not configured"), and it starts by itself as soon as an admin turns a source on or enables a plugin download client. From then on its card shows what the download is doing: searching, awaiting review or downloading.
 

@@ -198,3 +198,29 @@ pub struct SlskdDirectories {
 pub struct SlskdOptions {
     pub directories: SlskdDirectories,
 }
+
+/// The `server` block of `GET /api/v0/application`: whether slskd is
+/// logged in to the Soulseek network. Read against slskd 0.26.2
+/// (`Core/State.cs`, `ServerState`): `state` holds the client's flags
+/// ("Connected, LoggedIn"), `isLoggedIn` is worked out from them.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SlskdServerState {
+    /// The client's state flags.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// Whether it is logged in.
+    #[serde(default, rename = "isLoggedIn")]
+    pub is_logged_in: Option<bool>,
+}
+
+impl SlskdServerState {
+    /// Whether slskd says it is logged in; none when it does not say.
+    #[must_use]
+    pub fn logged_in(&self) -> Option<bool> {
+        self.is_logged_in.or_else(|| {
+            self.state
+                .as_deref()
+                .map(|state| state.split(',').any(|flag| flag.trim() == "LoggedIn"))
+        })
+    }
+}
