@@ -107,9 +107,11 @@ pub(crate) fn unmatched(entry: &ParsedEntry, reason: ImportUnmatchedReason) -> I
 
 /// Extended M3U: an `#EXTINF` line names the next path's artist and title,
 /// and an `#EXTALB:` line its album; a path-only file names neither. Other
-/// directives are skipped.
+/// directives are skipped. Most players write `<artist> - <title>`, some
+/// `<title> - <artist>`; which one a file uses is decided once for the
+/// whole file ([`title_first`]).
 fn parse_m3u(content: &str) -> Parsed {
-    let mut parsed = Parsed::default();
+    let mut read: Vec<(Option<&str>, &str, &str)> = Vec::new();
     let mut pending: Option<&str> = None;
     let mut album: Option<&str> = None;
     for raw in content.lines() {
@@ -128,18 +130,28 @@ fn parse_m3u(content: &str) -> Parsed {
         if line.starts_with('#') {
             continue;
         }
-        let extinf = pending.take();
-        let entry_album = album.take().unwrap_or_default();
+        read.push((pending.take(), album.take().unwrap_or_default(), line));
+    }
+    let swapped = title_first(&read);
+    let mut parsed = Parsed::default();
+    for (extinf, album, path) in read {
         parsed.take(|| {
             let (artist, title) = match extinf {
-                Some(rest) => extinf_names(rest),
-                None => (String::new(), path_title(line)),
+                Some(rest) => {
+                    let (left, right) = extinf_names(rest);
+                    if swapped && !left.is_empty() {
+                        (right, left)
+                    } else {
+                        (left, right)
+                    }
+                }
+                None => (String::new(), path_title(path)),
             };
             ParsedEntry {
                 title,
                 artist,
-                album: entry_album.to_owned(),
-                path: line.to_owned(),
+                album: album.to_owned(),
+                path: path.to_owned(),
                 track_number: None,
                 disc_number: None,
                 isrc: None,
@@ -149,8 +161,34 @@ fn parse_m3u(content: &str) -> Parsed {
     parsed
 }
 
-/// The artist and title of an `#EXTINF` tail:
-/// `<seconds>,<artist> - <title>`.
+/// Whether a file's `#EXTINF` labels read `<title> - <artist>`. Each entry
+/// whose file name holds one side of its label and not the other votes for
+/// that side being the title; the file is title first only when such
+/// votes are at least three and outnumber the others two to one, so an
+/// ordinary file, or one that can't tell, reads artist first.
+fn title_first(read: &[(Option<&str>, &str, &str)]) -> bool {
+    let (mut title_first, mut artist_first) = (0usize, 0usize);
+    for (extinf, _, path) in read {
+        let Some((left, right)) = extinf.map(extinf_names) else {
+            continue;
+        };
+        let name = fold_text(&path_title(path));
+        let (left, right) = (fold_text(&left), fold_text(&right));
+        if left.is_empty() || right.is_empty() {
+            continue;
+        }
+        match (name.contains(&left), name.contains(&right)) {
+            (true, false) => title_first += 1,
+            (false, true) => artist_first += 1,
+            _ => {}
+        }
+    }
+    title_first >= 3 && title_first >= artist_first.saturating_mul(2).max(1)
+}
+
+/// The two sides of an `#EXTINF` tail, `<seconds>,<left> - <right>`:
+/// artist and title unless the file is title first. A label with no
+/// ` - ` is a title alone, with the left side empty.
 fn extinf_names(rest: &str) -> (String, String) {
     let label = rest.split_once(',').map_or(rest, |(_, label)| label).trim();
     match label.split_once(" - ") {
