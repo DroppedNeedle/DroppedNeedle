@@ -54,10 +54,13 @@ pub use automatic::{
     fill_carried_edition, retract, seal_automatic,
 };
 pub use copies::{
-    COPIES_JOIN_UNDONE_REASON, COPIES_JOINED_REASON, JoinedCopy, ReleaseCopy, copy_join_undoable,
-    copy_on_release, undo_copy_join,
+    COPIES_JOIN_UNDONE_REASON, COPIES_JOINED_REASON, JoinedCopy, ReleaseCopy, SiblingCopy,
+    copy_join_undoable, copy_on_release, undo_copy_join,
 };
-pub(crate) use copies::{copies_overlap, record_copy, split_copies_for_release, split_releases};
+pub(crate) use copies::{
+    copies_share, has_unplaced_file, record_copy, sibling_copies_for_groups,
+    split_copies_for_release, split_releases,
+};
 pub use custom::{Custom, custom_edition};
 pub(crate) use fold::fold_legacy;
 pub use fold::{

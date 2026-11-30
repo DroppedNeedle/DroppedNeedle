@@ -14226,6 +14226,12 @@ export interface components {
          */
         Conversion: "on" | "off" | "unavailable";
         /**
+         * @description Why another live accepted copy on the same release was kept apart by a
+         *     safety guard.
+         * @enum {string}
+         */
+        CopyJoinBlock: "overlapping_tracks" | "unplaced_files" | "grouped_by_hand" | "kept_apart" | "hands_off_mismatch" | "album_override" | "busy";
+        /**
          * @description Which correction was applied.
          * @enum {string}
          */
@@ -15791,9 +15797,22 @@ export interface components {
         };
         /** @description What choosing an edition did. */
         EditionChoiceView: {
+            /**
+             * @description The surviving album id (may differ from the requested album when
+             *     copies joined immediately).
+             */
             album_id: string;
+            /** @description Why another live accepted copy on the same release stayed apart. */
+            copy_join_blocked?: null | components["schemas"]["CopyJoinBlock"];
             /** @description Files the edition has no track for. They keep their recording. */
             extra_track_ids: string[];
+            /** @description Number of copies merged into the survivor immediately. */
+            joined_copy_count: number;
+            /**
+             * @description Surviving album id when the requested album retired into another
+             *     copy immediately; absent when the requested album itself survived.
+             */
+            joined_into_album_id?: string | null;
             /** @description Titles of the edition's tracks no file holds. */
             missing_titles: string[];
             release_group_mbid: string;

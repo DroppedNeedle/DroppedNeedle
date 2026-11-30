@@ -22,6 +22,7 @@ use crate::catalog_actions::CatalogAction;
 use crate::catalog_actions::record_action;
 use crate::catalog_revision::bump_catalog;
 use crate::corrections::continuation::{Scope, continue_tracks};
+use crate::corrections::copy_join::{AlbumCopyJoin, CopyJoinBlock, join_copies_for_release};
 use crate::corrections::release_join::join_replaced;
 use crate::identify::models::PriorTrackIdentity;
 use crate::reviews::settle_reviews;
@@ -217,6 +218,9 @@ pub(super) fn drop_satellite(
 /// What a person's choice of an edition did.
 #[derive(Debug, Clone)]
 pub struct Chosen {
+    /// The surviving album id (may differ from the chosen album when it
+    /// joined into another live copy on the same release).
+    pub survivor_album_id: String,
     pub release_group_mbid: String,
     pub release_mbid: String,
     /// Files on a track of the edition: those placed now, then those a
@@ -226,6 +230,10 @@ pub struct Chosen {
     pub extra: Vec<String>,
     /// Release tracks a match by hand holds.
     pub held_by_hand: Vec<String>,
+    /// Number of copies merged into the survivor by the immediate join.
+    pub joined_copy_count: usize,
+    /// Why another live accepted copy on the same release stayed apart.
+    pub copy_join_blocked: Option<CopyJoinBlock>,
 }
 
 /// A person chooses the album's edition: the album row becomes theirs on
@@ -332,8 +340,14 @@ pub fn choose(
         },
         now,
     )?;
+    let join = if anyway {
+        AlbumCopyJoin::unchanged(album_id)
+    } else {
+        join_copies_for_release(tx, release, now)?.for_album(album_id)
+    };
     bump_catalog(tx)?;
     Ok(Chosen {
+        survivor_album_id: join.survivor_album_id,
         release_group_mbid: offer.release_group_mbid.clone(),
         release_mbid: release.to_owned(),
         placed: fit
@@ -344,32 +358,39 @@ pub fn choose(
             .collect(),
         extra: fit.extra,
         held_by_hand,
+        joined_copy_count: join.joined_copy_count,
+        copy_join_blocked: join.blocked,
     })
 }
 
 /// "Looks right": a person confirms the album's unconfirmed best guess.
 /// The guess becomes their choice, so it is protected like one, and file
-/// management treats it as confirmed.
+/// management treats it as confirmed. Returns the surviving album id
+/// after any immediate copy join.
 pub fn confirm(
     tx: &Transaction<'_>,
     album_id: &str,
     actor: &str,
     now: f64,
-) -> Result<(), IdentityError> {
+) -> Result<String, IdentityError> {
     let before = snapshot(tx, album_id)?;
-    if before
+    let Some(release) = before
         .identity
         .as_ref()
-        .is_none_or(|identity| identity.release_mbid.is_none())
-    {
+        .and_then(|identity| identity.release_mbid.clone())
+        .filter(|release| !release.trim().is_empty())
+    else {
         return Err(Refusal::NoMatchToConfirm.into());
-    }
+    };
     if before.flag_state() != Some("unconfirmed") {
         return Err(Refusal::NothingToConfirm.into());
     }
     make_persons(tx, album_id, &before, actor, now)?;
+    join_replaced(tx, Scope::Album(album_id), now)?;
+    continue_tracks(tx, Scope::Album(album_id), now)?;
+    let join = join_copies_for_release(tx, &release, now)?.for_album(album_id);
     bump_catalog(tx)?;
-    Ok(())
+    Ok(join.survivor_album_id)
 }
 
 /// The writes of a confirmation: the album row and its indexed track rows

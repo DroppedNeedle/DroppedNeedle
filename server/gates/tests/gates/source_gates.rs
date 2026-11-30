@@ -399,6 +399,10 @@ const IDENTITY_USES: &[(&str, &str)] = &[
         "carries a file's history onto the files a match placed; reads identity rows, writes none",
     ),
     (
+        "corrections::copy_join",
+        "joins copies of one edition after an accepted match lands; reads identity rows and merges through identity",
+    ),
+    (
         "corrections::release_join",
         "joins a replaced file to the one that took its place; reads identity rows, writes none",
     ),

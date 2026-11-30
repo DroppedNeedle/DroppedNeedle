@@ -6,6 +6,7 @@
 //! and weak matches become reviews with their distances; contradicting
 //! ids retract automatic identities.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -311,7 +312,47 @@ impl IdentifyService {
         // Every candidate's document stays on file: the identity's release
         // for tagging, the others because a curator may approve them.
         keep_releases(&self.deps.store, recall.releases.clone(), Lane::Background).await?;
-        let (ranking, decision) = self.ranked(&facts, &recall, scored, &held, &preferences);
+        let groups = sibling_groups(&recall.releases, named.as_deref());
+        let siblings = self
+            .deps
+            .store
+            .sibling_copies(&facts.local_album_id, &groups)?;
+        // Load any sibling release document not already recalled strictly
+        // from local SQLite (0 extra MusicBrainz network calls).
+        for sibling in &siblings {
+            if recall
+                .releases
+                .iter()
+                .any(|release| release.answers_to(&sibling.release_mbid))
+            {
+                continue;
+            }
+            let Some(mut stored) = self.deps.store.release(&sibling.release_mbid, None)? else {
+                continue;
+            };
+            if let Some(existing) = recall
+                .releases
+                .iter_mut()
+                .find(|release| release.answers_to(&stored.id))
+            {
+                for id in stored
+                    .old_ids
+                    .into_iter()
+                    .chain(std::iter::once(sibling.release_mbid.clone()))
+                {
+                    if !existing.answers_to(&id) {
+                        existing.old_ids.push(id);
+                    }
+                }
+            } else {
+                if !stored.answers_to(&sibling.release_mbid) {
+                    stored.old_ids.push(sibling.release_mbid.clone());
+                }
+                recall.releases.push(stored);
+            }
+        }
+        let (ranking, decision) =
+            self.ranked(&facts, &recall, scored, &held, &preferences, &siblings);
         // A release MusicBrainz refused may be the one the files are: with
         // it missing, matching nothing is not evidence, so the job waits as
         // for an outage instead of marking the album unmatched.
@@ -378,15 +419,26 @@ impl IdentifyService {
         else {
             return Ok(None);
         };
-        let (outcome, reason) = match written {
-            AutomaticOutcome::InputMoved => (IdentificationOutcome::Failed, "INPUT_MOVED"),
-            AutomaticOutcome::PersonsChoice => {
-                (IdentificationOutcome::Identified, CHOSEN_EDITION_KEPT)
-            }
-            AutomaticOutcome::Done => (IdentificationOutcome::Identified, CARRIED_EDITION_FOUND),
+        let (outcome, reason, survivor_album_id) = match written {
+            AutomaticOutcome::InputMoved => (
+                IdentificationOutcome::Failed,
+                "INPUT_MOVED",
+                job.local_album_id.clone(),
+            ),
+            AutomaticOutcome::PersonsChoice => (
+                IdentificationOutcome::Identified,
+                CHOSEN_EDITION_KEPT,
+                job.local_album_id.clone(),
+            ),
+            AutomaticOutcome::Done { survivor_album_id } => (
+                IdentificationOutcome::Identified,
+                CARRIED_EDITION_FOUND,
+                survivor_album_id,
+            ),
         };
         Ok(Some(AttemptReport {
             job,
+            survivor_album_id,
             outcome,
             reason_code: reason.to_owned(),
             review_id: None,
@@ -404,8 +456,10 @@ impl IdentifyService {
         if !self.deps.store.land(&job)? {
             return Ok(None);
         }
+        let survivor_album_id = job.local_album_id.clone();
         Ok(Some(AttemptReport {
             job,
+            survivor_album_id,
             outcome,
             reason_code: reason.to_owned(),
             review_id: None,
@@ -602,7 +656,34 @@ impl IdentifyService {
                 return None;
             }
         };
-        let (ranking, _) = self.ranked(facts, recall, Scored::default(), &held, &preferences);
+        let siblings = if recall.releases.len() > 1 {
+            let groups = sibling_groups(&recall.releases, recall.named_group.as_deref());
+            match self
+                .deps
+                .store
+                .sibling_copies(&facts.local_album_id, &groups)
+            {
+                Ok(siblings) => siblings,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        album = facts.local_album_id,
+                        "sibling copies unreadable; candidates not ranked"
+                    );
+                    return None;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let (ranking, _) = self.ranked(
+            facts,
+            recall,
+            Scored::default(),
+            &held,
+            &preferences,
+            &siblings,
+        );
         Some(ranking)
     }
 
@@ -668,6 +749,7 @@ impl IdentifyService {
         mut scored: Scored,
         held: &Held,
         preferences: &Preferences,
+        siblings: &[crate::identity::SiblingCopy],
     ) -> (Ranking, Decision) {
         let heard = heard_on_candidates(&recall.fingerprint_support, &recall.releases);
         let local = local_album(facts, &heard);
@@ -682,10 +764,13 @@ impl IdentifyService {
             .collect();
         let tagged = local.tagged_release();
         let named = recall.named_group.as_deref();
+        let sibling_copies = normalize_siblings(siblings, &recall.recording_aliases);
         let prefs = EditionPrefs {
             tagged: tagged.as_deref(),
             preferences: Some(preferences),
             named_group: named,
+            sibling_copies: &sibling_copies,
+            recording_aliases: Some(&recall.recording_aliases),
         };
         let in_group = |index: usize, group: &str| {
             recall.releases[index]
@@ -873,22 +958,31 @@ impl IdentifyService {
         };
         let report = |landed: Option<(AutomaticOutcome, IdentifyJob)>, reason: &str| {
             landed.map(|(written, job)| {
-                let (outcome, reason) = match written {
-                    AutomaticOutcome::InputMoved => (IdentificationOutcome::Failed, "INPUT_MOVED"),
-                    AutomaticOutcome::PersonsChoice if declined_meanwhile(&job) => {
-                        (IdentificationOutcome::KeptTagged, PERSON_DECLINED)
-                    }
+                let (outcome, reason, survivor_album_id) = match written {
+                    AutomaticOutcome::InputMoved => (
+                        IdentificationOutcome::Failed,
+                        "INPUT_MOVED",
+                        job.local_album_id.clone(),
+                    ),
+                    AutomaticOutcome::PersonsChoice if declined_meanwhile(&job) => (
+                        IdentificationOutcome::KeptTagged,
+                        PERSON_DECLINED,
+                        job.local_album_id.clone(),
+                    ),
                     AutomaticOutcome::PersonsChoice => {
                         tracing::info!(
                             album,
                             "a curator decided this album meanwhile; automatic seal skipped"
                         );
-                        (outcome, reason)
+                        (outcome, reason, job.local_album_id.clone())
                     }
-                    AutomaticOutcome::Done => (outcome, reason),
+                    AutomaticOutcome::Done { survivor_album_id } => {
+                        (outcome, reason, survivor_album_id)
+                    }
                 };
                 AttemptReport {
                     job,
+                    survivor_album_id,
                     outcome,
                     reason_code: reason.to_owned(),
                     review_id: None,
@@ -1286,10 +1380,61 @@ fn ruled_out(ranking: &Ranking, release: &str) -> bool {
 /// Closest candidates kept with an unsure match.
 const CLOSEST: usize = 5;
 
+/// Distinct non-empty lowercased release group ids present in `releases`
+/// plus `named`, in encounter order.
+fn sibling_groups(releases: &[Release], named: Option<&str>) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut groups: Vec<String> = Vec::new();
+    let mut push = |raw: &str| {
+        let group = raw.trim().to_ascii_lowercase();
+        if !group.is_empty() && seen.insert(group.clone()) {
+            groups.push(group);
+        }
+    };
+    if let Some(named) = named {
+        push(named);
+    }
+    for release in releases {
+        push(&release.release_group_id);
+    }
+    groups
+}
+
+/// Convert stored sibling copies for `matching::decide`, normalizing each
+/// held recording id through `aliases`.
+fn normalize_siblings(
+    siblings: &[crate::identity::SiblingCopy],
+    aliases: &HashMap<String, String>,
+) -> Vec<crate::matching::SiblingCopy> {
+    siblings
+        .iter()
+        .map(|sibling| {
+            let held_recordings = sibling
+                .held_recordings
+                .iter()
+                .map(|rec| {
+                    aliases
+                        .get(rec)
+                        .map(|mapped| mapped.trim().to_ascii_lowercase())
+                        .unwrap_or_else(|| rec.clone())
+                })
+                .collect();
+            crate::matching::SiblingCopy {
+                release_mbid: sibling.release_mbid.clone(),
+                held_tracks: sibling.held_tracks.clone(),
+                held_recordings,
+            }
+        })
+        .collect()
+}
+
 /// One attempt's report: where the job landed and why.
 #[derive(Debug, Clone)]
 pub struct AttemptReport {
     pub job: IdentifyJob,
+    /// Surviving album id after any immediate copy join (equals
+    /// `job.local_album_id` when no join occurred).
+    pub survivor_album_id: String,
     pub outcome: IdentificationOutcome,
     pub reason_code: String,
     pub review_id: Option<String>,

@@ -1,5 +1,6 @@
 //! What choosing or undoing an edition did, and an edition-finder page.
 
+use crate::corrections::CopyJoinBlock;
 use crate::identity::AutomaticUndone;
 
 /// The result of undoing an automatic edition.
@@ -22,6 +23,8 @@ pub struct PlacedFile {
 /// What choosing an edition did to one album.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditionChoice {
+    /// The surviving album id (may differ from the chosen album when it
+    /// joined into another live copy on the same release).
     pub local_album_id: String,
     pub release_group_mbid: String,
     pub release_mbid: String,
@@ -31,6 +34,13 @@ pub struct EditionChoice {
     pub extra_track_ids: Vec<String>,
     /// Titles of the edition's tracks no file holds.
     pub missing_titles: Vec<String>,
+    /// The surviving album id when the requested album retired into another
+    /// copy immediately; `None` when the requested album itself survived.
+    pub joined_into_album_id: Option<String>,
+    /// Number of copies merged into the survivor immediately.
+    pub joined_copy_count: usize,
+    /// Why another live accepted copy on the same release stayed apart.
+    pub copy_join_blocked: Option<CopyJoinBlock>,
 }
 
 /// One edition-finder page with the album's current identity marked.

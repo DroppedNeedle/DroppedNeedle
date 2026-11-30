@@ -22,11 +22,15 @@
 //! - Edition choice looks at the group's editions within
 //!   [`EDITION_COHORT`] (0.10, the consensus epsilon) of the best and
 //!   prefers the release the tags name, then one whose barcode or catalog
-//!   number the tags carry, then the closest full tracklist (missing tracks
-//!   count here), then the fewest contradicted tag hints (media, country,
-//!   disc count), then the closest exact track lengths, then the saved
-//!   edition preferences (the order without them: Official status,
-//!   earliest date, worldwide country), then MBID.
+//!   number the tags carry, then a live accepted complementary sibling
+//!   copy's release in the same release group, then the closest full
+//!   tracklist (missing tracks count here), then the fewest contradicted
+//!   tag hints (media, country, disc count), then the length grace band
+//!   (tied within [`EDITION_LENGTH_GRACE_SECS`] mean and
+//!   [`crate::matching::score::SAME_MASTER_SECS`] max per track), then the
+//!   saved edition preferences (the order without them: Official status,
+//!   earliest date, worldwide country), then raw exact track lengths, then
+//!   MBID.
 //! - A lone candidate (no other release group plausible) needs a
 //!   quorum: two tracks paired within 0.40, or a recording or
 //!   release-track MBID on any file. A complete close fit also passes:
@@ -93,7 +97,7 @@
 //! already on disk: holding part of an album is normal.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::model::{EditionHints, LocalAlbum, Release};
 use super::score::{ReleaseMatch, TrackPair, match_release_by_isrc};
@@ -105,6 +109,10 @@ pub const ACCEPT_TRACK: f64 = 0.40;
 pub const REVIEW_CEILING: f64 = 0.35;
 pub const GROUP_MARGIN: f64 = 0.05;
 pub const EDITION_COHORT: f64 = 0.10;
+/// Mean track-length variance within which pressings tie on the length
+/// grace band before saved edition preferences break the tie (typical CD
+/// DiscID/TOC variance).
+pub const EDITION_LENGTH_GRACE_SECS: f64 = 2.0;
 /// Every pair of a complete close fit is at most this far off.
 pub const COMPLETE_TRACK: f64 = 0.10;
 /// The full distance under which untagged files confirm a live release or
@@ -159,6 +167,15 @@ pub enum Verdict {
     AudioDisagrees(usize),
 }
 
+/// A live accepted copy in the same release group whose tracks and
+/// recordings a complementary partial copy can join onto the same edition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiblingCopy {
+    pub release_mbid: String,
+    pub held_tracks: HashSet<String>,
+    pub held_recordings: HashSet<String>,
+}
+
 /// Edition hints: the release the tags name, and the saved edition
 /// preferences for the last tie-break. A person's choice never reaches the
 /// matcher: a chosen album is not identified automatically.
@@ -169,6 +186,11 @@ pub struct EditionPrefs<'a> {
     pub preferences: Option<&'a Preferences>,
     /// The release group the files name, lowercase.
     pub named_group: Option<&'a str>,
+    /// Live accepted sibling copies in the same release group, in survivor
+    /// preference order (person's choice first, then oldest).
+    pub sibling_copies: &'a [SiblingCopy],
+    /// Merged recording MBIDs (retired -> canonical, lowercase).
+    pub recording_aliases: Option<&'a HashMap<String, String>>,
 }
 
 pub fn eligible(matched: &ReleaseMatch) -> bool {
@@ -203,13 +225,16 @@ pub fn decide(
 /// when it leaves a candidate standing; otherwise the first verdict and
 /// matches stand. `aliases` are the recording merges the first scoring
 /// used.
-pub fn decide_overruling_ids(
+pub fn decide_overruling_ids<'a>(
     local: &LocalAlbum,
     releases: &[Release],
     matches: &mut Vec<ReleaseMatch>,
-    aliases: &HashMap<String, String>,
-    prefs: EditionPrefs<'_>,
+    aliases: &'a HashMap<String, String>,
+    mut prefs: EditionPrefs<'a>,
 ) -> Verdict {
+    if prefs.recording_aliases.is_none() {
+        prefs.recording_aliases = Some(aliases);
+    }
     let verdict = decide(local, releases, matches, prefs);
     if verdict != Verdict::Contradictory || local.tracks.iter().all(|track| track.isrcs.is_empty())
     {
@@ -617,14 +642,119 @@ fn edition_order(
         .cmp(&named(left, prefs.tagged))
         .then_with(|| same_id(right, &local.hints).cmp(&same_id(left, &local.hints)))
         .then_with(|| {
+            complementary_sibling_rank(local, left, &matches[a], prefs).cmp(
+                &complementary_sibling_rank(local, right, &matches[b], prefs),
+            )
+        })
+        .then_with(|| {
             rounded(matches[a].album_distance()).cmp(&rounded(matches[b].album_distance()))
         })
         .then_with(|| hint_misses(left, &local.hints).cmp(&hint_misses(right, &local.hints)))
         .then_with(|| {
-            length_gap(local, left, &matches[a]).cmp(&length_gap(local, right, &matches[b]))
+            length_gap_band(local, left, &matches[a]).cmp(&length_gap_band(
+                local,
+                right,
+                &matches[b],
+            ))
         })
         .then(preferred)
+        .then_with(|| {
+            length_gap(local, left, &matches[a]).cmp(&length_gap(local, right, &matches[b]))
+        })
         .then_with(|| left.id.cmp(&right.id))
+}
+
+/// Normalize a recording MBID through `aliases` when present.
+fn canonical_recording(raw: &str, aliases: Option<&HashMap<String, String>>) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    aliases
+        .and_then(|map| map.get(&lower))
+        .map(|mapped| mapped.trim().to_ascii_lowercase())
+        .unwrap_or(lower)
+}
+
+/// Rank of the first live accepted sibling copy in `prefs.sibling_copies`
+/// that `release` complements cleanly (`0 < 1 < ... < usize::MAX`).
+///
+/// Qualifies only when the files fit `release` cleanly with no conflicts,
+/// no unmatched files, agreeing names, no contradicted tag hints or
+/// barcode/catalog/release ids, every known paired length within
+/// [`EDITION_LENGTH_GRACE_SECS`], and strictly disjoint release tracks
+/// and recordings from the sibling.
+fn complementary_sibling_rank(
+    local: &LocalAlbum,
+    release: &Release,
+    matched: &ReleaseMatch,
+    prefs: EditionPrefs<'_>,
+) -> usize {
+    if prefs.sibling_copies.is_empty()
+        || matched.pairs.is_empty()
+        || !matched.conflicts.is_empty()
+        || !matched.unmatched.is_empty()
+        || !matched.names_agree
+        || hint_misses(release, &local.hints) != 0
+        || id_stance(release, &local.hints) == IdStance::Contradicts
+        || prefs
+            .tagged
+            .is_some_and(|tagged| !release.answers_to(tagged))
+    {
+        return usize::MAX;
+    }
+    let lengths_fit = matched.pairs.iter().all(|pair| {
+        let Some(file_secs) = local.tracks.get(pair.local).and_then(|t| t.duration_secs) else {
+            return true;
+        };
+        let Some(track_ms) = release.tracks.get(pair.track).and_then(|t| t.length_ms) else {
+            return true;
+        };
+        (file_secs - track_ms as f64 / 1000.0).abs() <= EDITION_LENGTH_GRACE_SECS
+    });
+    if !lengths_fit {
+        return usize::MAX;
+    }
+    let matches_held_recording = |sibling: &SiblingCopy, raw: &str| -> bool {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        let canon = canonical_recording(&lower, prefs.recording_aliases);
+        sibling.held_recordings.contains(&lower)
+            || sibling.held_recordings.contains(&canon)
+            || prefs.recording_aliases.is_some_and(|aliases| {
+                sibling
+                    .held_recordings
+                    .iter()
+                    .any(|held| canonical_recording(held, Some(aliases)) == canon)
+            })
+    };
+    prefs
+        .sibling_copies
+        .iter()
+        .position(|sibling| {
+            release.answers_to(&sibling.release_mbid)
+                && matched.pairs.iter().all(|pair| {
+                    let Some(track) = release.tracks.get(pair.track) else {
+                        return false;
+                    };
+                    let track_id = track.id.trim().to_ascii_lowercase();
+                    if !track_id.is_empty() && sibling.held_tracks.contains(&track_id) {
+                        return false;
+                    }
+                    if matches_held_recording(sibling, &track.recording_id) {
+                        return false;
+                    }
+                    if let Some(embedded) = local
+                        .tracks
+                        .get(pair.local)
+                        .and_then(|file| file.recording_mbid.as_deref())
+                        && matches_held_recording(sibling, embedded)
+                    {
+                        return false;
+                    }
+                    true
+                })
+        })
+        .unwrap_or(usize::MAX)
 }
 
 /// The tags' barcode or catalog number names this release: as strong as
@@ -705,9 +835,36 @@ pub fn hint_misses(release: &Release, hints: &EditionHints) -> usize {
     usize::from(media) + usize::from(country) + usize::from(discs)
 }
 
+/// Grace-banded mean gap between the files' lengths and the release's
+/// track lengths, in tenths of a second. Pressings whose mean gap is
+/// within [`EDITION_LENGTH_GRACE_SECS`] and whose worst track is within
+/// [`crate::matching::score::SAME_MASTER_SECS`] tie at 0 so saved edition
+/// preferences decide; real duration differences (extended cuts,
+/// remasters) stay above 0.
+fn length_gap_band(local: &LocalAlbum, release: &Release, matched: &ReleaseMatch) -> u64 {
+    let gaps: Vec<f64> = matched
+        .pairs
+        .iter()
+        .filter_map(|pair| {
+            let file = local.tracks.get(pair.local)?.duration_secs?;
+            let track = release.tracks.get(pair.track)?.length_ms? as f64 / 1000.0;
+            Some((file - track).abs())
+        })
+        .collect();
+    if gaps.is_empty() {
+        return u64::MAX;
+    }
+    let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+    let max_gap = gaps.iter().copied().fold(0.0_f64, f64::max);
+    if mean <= EDITION_LENGTH_GRACE_SECS && max_gap <= crate::matching::score::SAME_MASTER_SECS {
+        return 0;
+    }
+    ((mean * 10.0).round() as u64).max(1)
+}
+
 /// Mean gap between the files' exact lengths and the release's track
-/// lengths, in tenths of a second, with no grace: what tells a remaster or
-/// a digital edition from the CD when the tracklists agree.
+/// lengths, in tenths of a second, with no grace: final tie-break after
+/// saved edition preferences when pressings tie.
 fn length_gap(local: &LocalAlbum, release: &Release, matched: &ReleaseMatch) -> u64 {
     let gaps: Vec<f64> = matched
         .pairs
@@ -1630,5 +1787,390 @@ mod tests {
         let mut files = local(4, 0, false);
         files.hints.catalog_number = EditionHints::catalog_key("[none]");
         assert_eq!(scored(&files, &[far, near]).0, Verdict::Identified(1));
+    }
+
+    fn pressing(id: &str, country: &str, count: usize, track_ms: u64) -> Release {
+        let mut release = release("group-a", "Night Shift", count.min(TITLES.len()));
+        release.id = id.to_owned();
+        release.status = Some("Official".to_owned());
+        release.country = Some(country.to_owned());
+        release.date = Some("2019-05-01".to_owned());
+        release.media = vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: count as u32,
+        }];
+        release.tracks = (0..count)
+            .map(|index| ReleaseTrack {
+                genres: Vec::new(),
+                id: format!("{id}-track-{index}"),
+                recording_id: format!("recording-{index}"),
+                title: TITLES
+                    .get(index)
+                    .copied()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Bonus Track {}", index + 1)),
+                artists: Vec::new(),
+                disc: 1,
+                position: index as u32 + 1,
+                absolute_position: index as u32 + 1,
+                length_ms: Some(track_ms),
+                isrcs: Vec::new(),
+            })
+            .collect();
+        release
+    }
+
+    /// Two identical-tracklist regional CD pressings differing by 0.5 s tie
+    /// on the length grace band and follow saved EditionPreferences (US
+    /// beats Europe/Canada). A large album with one track past
+    /// `SAME_MASTER_SECS` and a tiny mean (< 0.05 s) never rounds back down
+    /// to 0 and still loses to a pressing inside the grace band.
+    #[test]
+    fn regional_pressings_within_length_grace_follow_edition_preferences() {
+        let europe = pressing("rel-eu", "XE", 4, 200_000);
+        let canada = pressing("rel-ca", "CA", 4, 200_100);
+        let us = pressing("rel-us", "US", 4, 200_500);
+        let files = local(4, 0, false);
+        let releases = [europe, canada, us];
+        let matches: Vec<_> = releases
+            .iter()
+            .map(|release| match_release(&files, release, &HashMap::new()))
+            .collect();
+        let preferences = Preferences::default();
+        let verdict = decide(
+            &files,
+            &releases,
+            &matches,
+            EditionPrefs {
+                preferences: Some(&preferences),
+                ..EditionPrefs::default()
+            },
+        );
+        assert_eq!(verdict, Verdict::Identified(2));
+
+        // 65-track album: US has 64 exact tracks + 1 track off by 3.1 s
+        // (max_gap > 3.0 s, mean = 3.1 / 65 = 0.0477 s < 0.05 s). Must stay
+        // >= 1 and lose to EU whose tracks are all within 0.5 s grace.
+        let mut us_outlier = pressing("rel-us-65", "US", 65, 200_000);
+        us_outlier.tracks[0].length_ms = Some(203_100);
+        let eu_grace = pressing("rel-eu-65", "XE", 65, 200_500);
+        let large_files = LocalAlbum {
+            title: "Night Shift".to_owned(),
+            artist: "The Lanterns".to_owned(),
+            tracks: (0..65)
+                .map(|index| LocalTrack {
+                    id: format!("lt{index}"),
+                    title: TITLES
+                        .get(index)
+                        .copied()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Bonus Track {}", index + 1)),
+                    track_number: index as u32 + 1,
+                    disc_number: 1,
+                    duration_secs: Some(200.0),
+                    duration_measured: true,
+                    ..LocalTrack::default()
+                })
+                .collect(),
+            ..LocalAlbum::default()
+        };
+        let large_releases = [us_outlier, eu_grace];
+        let large_matches: Vec<_> = large_releases
+            .iter()
+            .map(|release| match_release(&large_files, release, &HashMap::new()))
+            .collect();
+        assert!(
+            length_gap_band(&large_files, &large_releases[0], &large_matches[0]) >= 1,
+            "outlier past SAME_MASTER_SECS with mean < 0.05 s must stay >= 1"
+        );
+        assert_eq!(
+            length_gap_band(&large_files, &large_releases[1], &large_matches[1]),
+            0
+        );
+        let large_verdict = decide(
+            &large_files,
+            &large_releases,
+            &large_matches,
+            EditionPrefs {
+                preferences: Some(&preferences),
+                ..EditionPrefs::default()
+            },
+        );
+        assert_eq!(large_verdict, Verdict::Identified(1));
+    }
+
+    /// A 12-track album with 11 exact tracks and 1 track off by 15 s
+    /// (extended cut/remaster) does not collapse into the grace band and
+    /// still picks the matching-master pressing over a preferred-country
+    /// remaster.
+    #[test]
+    fn a_single_long_track_does_not_collapse_into_the_length_grace_band() {
+        let mut us_remaster = pressing("rel-us-remaster", "US", 12, 200_000);
+        us_remaster.tracks[5].length_ms = Some(215_000);
+        let eu_original = pressing("rel-eu-original", "XE", 12, 200_000);
+        let mut files = LocalAlbum {
+            title: "Night Shift".to_owned(),
+            artist: "The Lanterns".to_owned(),
+            tracks: (0..12)
+                .map(|index| LocalTrack {
+                    id: format!("t{index}"),
+                    title: TITLES
+                        .get(index)
+                        .copied()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Bonus Track {}", index + 1)),
+                    track_number: index as u32 + 1,
+                    disc_number: 1,
+                    duration_secs: Some(200.0),
+                    duration_measured: true,
+                    ..LocalTrack::default()
+                })
+                .collect(),
+            ..LocalAlbum::default()
+        };
+        // Mean gap on US remaster is 15 / 12 = 1.25 s (<= 2.0 s), but track 6
+        // is off by 15 s (> 3.0 s SAME_MASTER_SECS), so EU original wins.
+        files.tracks[5].duration_secs = Some(200.0);
+        let releases = [us_remaster, eu_original];
+        let matches: Vec<_> = releases
+            .iter()
+            .map(|release| match_release(&files, release, &HashMap::new()))
+            .collect();
+        let preferences = Preferences::default();
+        let verdict = decide(
+            &files,
+            &releases,
+            &matches,
+            EditionPrefs {
+                preferences: Some(&preferences),
+                ..EditionPrefs::default()
+            },
+        );
+        assert_eq!(verdict, Verdict::Identified(1));
+    }
+
+    /// A complementary 1-track partial copy prefers its live accepted
+    /// sibling's edition (same track count or a 16-track Deluxe within the
+    /// edition cohort, including when track lengths are absent). An
+    /// overlapping copy (same track or aliased recording), or one with an
+    /// explicit release id, barcode, contradicting country tag, or > 2.0 s
+    /// length gap does not defer to the sibling.
+    #[test]
+    fn a_complementary_sibling_copy_prefers_its_siblings_edition() {
+        let preferences = Preferences::default();
+        let us_standard = pressing("rel-us", "US", 13, 200_000);
+        let ca_standard = pressing("rel-ca", "CA", 13, 200_000);
+        let mut ca_deluxe = pressing("rel-ca-deluxe", "CA", 16, 200_000);
+        ca_deluxe.disambiguation = Some("deluxe edition".to_owned());
+
+        let one_track_file = |index: usize, duration: Option<f64>| LocalAlbum {
+            title: "Night Shift".to_owned(),
+            artist: "The Lanterns".to_owned(),
+            tracks: vec![LocalTrack {
+                id: format!("f-{index}"),
+                title: TITLES[index].to_owned(),
+                track_number: index as u32 + 1,
+                disc_number: 1,
+                duration_secs: duration,
+                duration_measured: duration.is_some(),
+                recording_mbid: Some(format!("recording-{index}")),
+                ..LocalTrack::default()
+            }],
+            ..LocalAlbum::default()
+        };
+
+        let run_decide = |files: &LocalAlbum,
+                          releases: &[Release],
+                          siblings: &[SiblingCopy],
+                          aliases: &HashMap<String, String>| {
+            let matches: Vec<_> = releases
+                .iter()
+                .map(|release| match_release(files, release, aliases))
+                .collect();
+            let tagged = files.tagged_release();
+            decide(
+                files,
+                releases,
+                &matches,
+                EditionPrefs {
+                    tagged: tagged.as_deref(),
+                    preferences: Some(&preferences),
+                    sibling_copies: siblings,
+                    recording_aliases: Some(aliases),
+                    ..EditionPrefs::default()
+                },
+            )
+        };
+
+        // 1. Disjoint sibling on Canada standard beats US preference.
+        let sibling_ca = SiblingCopy {
+            release_mbid: "rel-ca".to_owned(),
+            held_tracks: HashSet::from(["rel-ca-track-0".to_owned()]),
+            held_recordings: HashSet::from(["recording-0".to_owned()]),
+        };
+        let track2 = one_track_file(1, Some(200.0));
+        assert_eq!(
+            run_decide(
+                &track2,
+                &[us_standard.clone(), ca_standard.clone()],
+                std::slice::from_ref(&sibling_ca),
+                &HashMap::new()
+            ),
+            Verdict::Identified(1),
+            "disjoint partial copy prefers sibling's pressing"
+        );
+
+        // 2. Disjoint sibling on 16-track Deluxe (same title + disambiguation,
+        // within EDITION_COHORT) still wins over 13-track US standard, even
+        // when track lengths are absent.
+        let sibling_deluxe = SiblingCopy {
+            release_mbid: "rel-ca-deluxe".to_owned(),
+            held_tracks: HashSet::from(["rel-ca-deluxe-track-0".to_owned()]),
+            held_recordings: HashSet::from(["recording-0".to_owned()]),
+        };
+        let track2_no_len = one_track_file(1, None);
+        let mut ca_deluxe_no_len = ca_deluxe.clone();
+        ca_deluxe_no_len.tracks[1].length_ms = None;
+        assert_eq!(
+            run_decide(
+                &track2_no_len,
+                &[us_standard.clone(), ca_deluxe_no_len],
+                std::slice::from_ref(&sibling_deluxe),
+                &HashMap::new()
+            ),
+            Verdict::Identified(1),
+            "disjoint partial copy prefers 16-track deluxe sibling even without lengths"
+        );
+
+        // 3. Overlapping copy (same track) does NOT defer to sibling.
+        let track1 = one_track_file(0, Some(200.0));
+        assert_eq!(
+            run_decide(
+                &track1,
+                &[us_standard.clone(), ca_standard.clone()],
+                std::slice::from_ref(&sibling_ca),
+                &HashMap::new()
+            ),
+            Verdict::Identified(0),
+            "overlapping track stays with edition preferences"
+        );
+
+        // 4. Overlapping via aliased recording does NOT defer to sibling.
+        let sibling_aliased = SiblingCopy {
+            release_mbid: "rel-ca".to_owned(),
+            held_tracks: HashSet::from(["rel-ca-track-99".to_owned()]),
+            held_recordings: HashSet::from(["recording-old-1".to_owned()]),
+        };
+        let aliases = HashMap::from([("recording-old-1".to_owned(), "recording-1".to_owned())]);
+        assert_eq!(
+            run_decide(
+                &track2,
+                &[us_standard.clone(), ca_standard.clone()],
+                std::slice::from_ref(&sibling_aliased),
+                &aliases
+            ),
+            Verdict::Identified(0),
+            "aliased recording overlap blocks sibling preference"
+        );
+
+        // 5. Explicit RELEASE_MBID tag beats sibling.
+        let mut pinned = track2.clone();
+        pinned.tracks[0].release_mbid = Some("rel-us".to_owned());
+        assert_eq!(
+            run_decide(
+                &pinned,
+                &[us_standard.clone(), ca_standard.clone()],
+                std::slice::from_ref(&sibling_ca),
+                &HashMap::new()
+            ),
+            Verdict::Identified(0),
+            "explicit release MBID beats sibling"
+        );
+
+        // 6. Explicit BARCODE tag beats sibling.
+        let mut us_barcode = us_standard.clone();
+        us_barcode.barcode = Some("012345678905".to_owned());
+        let mut with_barcode = track2.clone();
+        with_barcode.hints.barcode = EditionHints::barcode_key("012345678905");
+        assert_eq!(
+            run_decide(
+                &with_barcode,
+                &[us_barcode, ca_standard.clone()],
+                std::slice::from_ref(&sibling_ca),
+                &HashMap::new()
+            ),
+            Verdict::Identified(0),
+            "explicit barcode beats sibling"
+        );
+
+        // 7. Contradicting COUNTRY tag disqualifies sibling.
+        let mut with_country = track2.clone();
+        with_country.hints.country = Some("US".to_owned());
+        assert_eq!(
+            run_decide(
+                &with_country,
+                &[us_standard.clone(), ca_standard.clone()],
+                std::slice::from_ref(&sibling_ca),
+                &HashMap::new()
+            ),
+            Verdict::Identified(0),
+            "contradicting country hint disqualifies sibling"
+        );
+
+        // 8. Track length off by > 2.0 s disqualifies sibling.
+        let mut ca_longer = ca_standard.clone();
+        ca_longer.tracks[1].length_ms = Some(203_000);
+        assert_eq!(
+            run_decide(
+                &track2,
+                &[us_standard.clone(), ca_longer],
+                std::slice::from_ref(&sibling_ca),
+                &HashMap::new()
+            ),
+            Verdict::Identified(0),
+            "length difference > 2.0 s disqualifies sibling"
+        );
+
+        // 9. Contradicting BARCODE disqualifies sibling even when neither
+        // candidate matches the file's barcode.
+        let mut ca_other_barcode = ca_standard.clone();
+        ca_other_barcode.barcode = Some("999999999999".to_owned());
+        let mut unmatched_barcode = track2.clone();
+        unmatched_barcode.hints.barcode = EditionHints::barcode_key("111111111111");
+        assert_eq!(
+            run_decide(
+                &unmatched_barcode,
+                &[us_standard.clone(), ca_other_barcode],
+                std::slice::from_ref(&sibling_ca),
+                &HashMap::new()
+            ),
+            Verdict::Identified(0),
+            "contradicting barcode disqualifies sibling when neither candidate matches"
+        );
+
+        // 10. Contradicting tagged RELEASE_MBID disqualifies sibling even
+        // when neither candidate is the tagged release.
+        let both = [us_standard, ca_standard];
+        let both_matches: Vec<_> = both
+            .iter()
+            .map(|release| match_release(&track2, release, &HashMap::new()))
+            .collect();
+        assert_eq!(
+            decide(
+                &track2,
+                &both,
+                &both_matches,
+                EditionPrefs {
+                    tagged: Some("rel-other"),
+                    preferences: Some(&preferences),
+                    sibling_copies: std::slice::from_ref(&sibling_ca),
+                    ..EditionPrefs::default()
+                },
+            ),
+            Verdict::Identified(0),
+            "contradicting tagged release MBID disqualifies sibling"
+        );
     }
 }

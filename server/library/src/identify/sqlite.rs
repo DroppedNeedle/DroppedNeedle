@@ -284,7 +284,10 @@ impl SqliteIdentifyStore {
                         input_revision: &revision,
                         now: self.clock.now_secs(),
                     };
-                    Ok(identity::seal_automatic(tx, seal, inputs)? == AutomaticOutcome::Done)
+                    Ok(matches!(
+                        identity::seal_automatic(tx, seal, inputs)?,
+                        AutomaticOutcome::Done { .. }
+                    ))
                 })
             })
             .map(|sealed| self.landed(sealed))
@@ -446,6 +449,27 @@ impl SqliteIdentifyStore {
                     |row| row.get(0),
                 )?)
             })
+    }
+
+    /// Live accepted sibling copies in `groups` (excluding `local_album_id`)
+    /// with each copy's held release tracks and recordings. Both queries
+    /// share one read closure so the copy list and what each copy holds
+    /// agree on a single snapshot.
+    pub fn sibling_copies(
+        &self,
+        local_album_id: &str,
+        groups: &[String],
+    ) -> Result<Vec<crate::identity::SiblingCopy>, StoreError> {
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.db.read_blocking("identify.sibling_copies", |conn| {
+            Ok(crate::identity::sibling_copies_for_groups(
+                conn,
+                local_album_id,
+                groups,
+            )?)
+        })
     }
 
     /// True when the album carries the flag a person's decline left: they

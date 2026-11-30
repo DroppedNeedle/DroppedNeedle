@@ -13,6 +13,7 @@
 
 mod helpers;
 
+mod auto_edition_copy_join;
 mod credits_and_acoustid;
 mod editions_and_management;
 mod forget_empty_album;

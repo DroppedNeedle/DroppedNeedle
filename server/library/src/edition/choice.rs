@@ -196,13 +196,18 @@ pub fn choose(
         &candidate.unmatched_expected_track_ids,
         now,
     )?;
+    let joined_into_album_id =
+        (chosen.survivor_album_id != album_id).then(|| chosen.survivor_album_id.clone());
     Ok(EditionChoice {
-        local_album_id: album_id.to_owned(),
+        local_album_id: chosen.survivor_album_id,
         release_group_mbid: chosen.release_group_mbid,
         release_mbid: chosen.release_mbid,
         placed: placed_files(tx, &chosen.placed)?,
         extra_track_ids: chosen.extra,
         missing_titles: missing_titles(candidate, &chosen.held_by_hand),
+        joined_into_album_id,
+        joined_copy_count: chosen.joined_copy_count,
+        copy_join_blocked: chosen.copy_join_blocked,
     })
 }
 
@@ -237,13 +242,14 @@ pub fn hand_back(
     Ok(())
 }
 
-/// "Looks right" ([`identity::confirm`]).
+/// "Looks right" ([`identity::confirm`]). Returns the surviving album id
+/// after any immediate copy join.
 pub fn confirm(
     tx: &Transaction<'_>,
     album_id: &str,
     actor: &str,
     now: f64,
-) -> Result<(), OperationError> {
+) -> Result<String, OperationError> {
     Ok(identity::confirm(tx, album_id, actor, now)?)
 }
 

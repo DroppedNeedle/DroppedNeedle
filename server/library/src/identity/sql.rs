@@ -1408,6 +1408,16 @@ droppedneedle_kernel::sql! {
              WHERE e.provider = ?2 AND lower(trim(e.release_mbid)) = ?1 AND "
              + (owned_album!("b")) + " AND " + (accepted!("e")) + " \
              ORDER BY e.decision_source NOT IN " + PERSONS + ", b.created_at, b.id";
+    /// Live copies with an accepted match in release group `?1` (lowered,
+    /// provider `?2`) other than album `?3`, in the order `copy_of_group!`
+    /// reads them: a person's choice first, then the oldest.
+    pub(super) SIBLING_COPIES_FOR_GROUP = "SELECT b.id AS local_album_id, \
+             lower(trim(e.release_mbid)) AS release_mbid \
+             FROM local_album_external_identities e \
+             JOIN local_albums b ON b.id = e.local_album_id \
+             WHERE e.provider = ?2 AND lower(e.release_group_mbid) = ?1 AND b.id <> ?3 AND "
+             + (owned_album!("b")) + " AND " + (accepted!("e")) + " \
+             ORDER BY e.decision_source NOT IN " + PERSONS + ", b.created_at, b.id";
     /// Whether an indexed file of album `?1` and one of album `?2` share a
     /// release track or a recording (provider `?3`).
     pub(super) COPIES_SHARE = "SELECT EXISTS(SELECT 1 FROM local_tracks a \
@@ -1542,7 +1552,7 @@ droppedneedle_kernel::sql! {
         expected_post_album_revision: i64,
         expected_post_identity_revision: i64,
     }
-    pub(super) row ReleaseCopy for [COPIES_ON_RELEASE] {
+    pub(super) row ReleaseCopy for [COPIES_ON_RELEASE, SIBLING_COPIES_FOR_GROUP] {
         local_album_id: String,
         release_mbid: String,
     }

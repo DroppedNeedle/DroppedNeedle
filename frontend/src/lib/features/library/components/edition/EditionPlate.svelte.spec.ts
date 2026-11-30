@@ -431,7 +431,10 @@ describe('the edition sheet', () => {
 		} as EditionPlan;
 		h.choose.mockResolvedValue({
 			album_id: 'local-1',
+			copy_join_blocked: null,
 			extra_track_ids: [],
+			joined_copy_count: 0,
+			joined_into_album_id: null,
 			missing_titles: [],
 			release_group_mbid: 'group-1',
 			release_mbid: 'release-remaster',
@@ -474,7 +477,10 @@ describe('the edition sheet', () => {
 describe('making your copy the chosen edition', () => {
 	const chosenRemaster = {
 		album_id: 'local-1',
+		copy_join_blocked: null,
 		extra_track_ids: [],
+		joined_copy_count: 0,
+		joined_into_album_id: null,
 		missing_titles: ['Harbour Lights'],
 		release_group_mbid: 'group-1',
 		release_mbid: 'release-remaster',

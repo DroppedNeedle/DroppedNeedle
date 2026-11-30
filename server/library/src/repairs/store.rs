@@ -1012,23 +1012,23 @@ pub fn save_finding(
 /// Apply a suggestion that passed the automatic acceptance gate, if the
 /// album still looks the way it was checked (the identity command checks
 /// that inside its write) and no person has turned it down since. The
-/// finding becomes
-/// `exact_release_auto_accepted`; otherwise it stays a suggestion.
+/// finding becomes `exact_release_auto_accepted` and returns the surviving
+/// album id; otherwise it stays a suggestion and returns `None`.
 pub fn auto_accept(
     tx: &Transaction<'_>,
     job_id: &str,
     album_id: &str,
     verdict: &Verdict,
     now: f64,
-) -> Result<bool, OperationError> {
+) -> Result<Option<String>, OperationError> {
     let (Some(candidate), Some(guard)) = (
         verdict.payload.candidate.as_ref(),
         verdict.payload.guard.as_ref(),
     ) else {
-        return Ok(false);
+        return Ok(None);
     };
     if !verdict.payload.auto_accept {
-        return Ok(false);
+        return Ok(None);
     }
     // A person may have turned the album down while it was looked up; the
     // revisions the guard holds do not move for that.
@@ -1038,14 +1038,14 @@ pub fn auto_accept(
         |row| row.get(0),
     )?;
     if declined {
-        return Ok(false);
+        return Ok(None);
     }
     let expected = crate::identity::Expected {
         album_revision: guard.album_revision,
         input_revision: guard.input_revision.clone(),
         identity_revision: guard.identity_revision.clone(),
     };
-    let accepted = crate::edition::choice::accept_automatic(
+    let Some(survivor) = crate::edition::choice::accept_automatic(
         tx,
         album_id,
         candidate,
@@ -1053,10 +1053,10 @@ pub fn auto_accept(
         Some(job_id),
         Some(&expected),
         now,
-    )?;
-    if accepted.is_none() {
-        return Ok(false);
-    }
+    )?
+    else {
+        return Ok(None);
+    };
     tx.execute(
         crate::repairs::sql::AUTO_ACCEPT.text(),
         params![
@@ -1069,7 +1069,7 @@ pub fn auto_accept(
             FindingCode::ExactReleaseSuggested
         ],
     )?;
-    Ok(true)
+    Ok(Some(survivor))
 }
 
 /// Every album was checked: write the report summary and wait for Apply.
