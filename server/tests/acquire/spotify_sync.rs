@@ -260,6 +260,88 @@ fn song(n: u32) -> Value {
     )
 }
 
+/// Entries imported before playlists kept ISRCs get them from Spotify's
+/// songs: when sync first pairs them with the songs they are, and on a
+/// later read of a playlist paired before. Each song is then looked up by
+/// its ISRC at once, so its album is found.
+#[tokio::test]
+async fn old_entries_take_their_isrcs_and_find_their_albums() {
+    let rig = rig("spotify-sync-old-isrcs").await;
+    let ada = rig.app.login_user("ada").await;
+    rig.link(&ada, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    // Imported under other album ids, so nothing proven then is reused.
+    let imported = |n: u32| {
+        spotify_track(
+            &format!("sp-song-{n}"),
+            &format!("Song {n}"),
+            "Aurora Current",
+            (&format!("sp-then-{n}"), &format!("Album {n}")),
+            &format!("QZSYN26{n:05}"),
+        )
+    };
+    rig.spotify
+        .set_playlist("sp-older", "v1", vec![imported(1), imported(2)]);
+    let playlist_id = rig.import(&ada, "sp-older", 2).await;
+    rig.spotify
+        .set_playlist("sp-older", "v2", vec![song(1), song(2)]);
+    // As an import before ISRCs were kept left them: no ISRC, no album.
+    let forget = |also: &str| {
+        format!(
+            "UPDATE catalog_playlist_tracks SET isrc = NULL, album_id = NULL, \
+             recording_mbid = NULL WHERE playlist_id = '{playlist_id}'; {also}"
+        )
+    };
+    rig.app
+        .seed(forget(&format!(
+            "DELETE FROM catalog_playlist_source_songs WHERE playlist_id = '{playlist_id}'"
+        )))
+        .await;
+    let filed = || -> Vec<(Option<String>, Option<String>)> {
+        let db = rig.app.db();
+        let mut statement = db
+            .prepare(
+                "SELECT isrc, album_id FROM catalog_playlist_tracks \
+                 WHERE playlist_id = ?1 ORDER BY position",
+            )
+            .unwrap();
+        statement
+            .query_map([&playlist_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let found = || {
+        vec![
+            (Some("QZSYN2600001".to_owned()), Some(sync_group(1))),
+            (Some("QZSYN2600002".to_owned()), Some(sync_group(2))),
+        ]
+    };
+
+    let (status, body) = rig.switch(&ada, &playlist_id, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&playlist_id).map(|_| ())
+        })
+        .await;
+    assert_eq!(filed(), found(), "paired entries take their ISRCs");
+
+    // A playlist paired before this: its songs were looked for without
+    // ISRCs and wait for their next look.
+    rig.app
+        .seed(forget(&format!(
+            "UPDATE catalog_playlist_source_songs SET looks = 1, \
+             look_again_at = 9999999999999 WHERE playlist_id = '{playlist_id}'"
+        )))
+        .await;
+    rig.spotify
+        .set_playlist("sp-older", "v3", vec![song(1), song(2)]);
+    rig.pass(&ada, "sp-older", &playlist_id).await;
+    assert_eq!(filed(), found(), "a later read fills them and looks again");
+
+    rig.app.stop().await;
+}
+
 /// Turning sync on reads the playlist once. A pass at the same version
 /// asks Spotify one question and reads no songs; a new version adds the
 /// new song at the end, once. A song removed here is not added back, and
