@@ -223,3 +223,57 @@ async fn playlists_export_and_import_back() {
     assert_eq!(report["unmatched"].as_array().unwrap().len(), 9_999);
     assert_eq!(report["over_limit"], 2);
 }
+
+/// A player that writes `#EXTINF` labels as `<title> - <artist>`, with
+/// paths of another computer, still imports by name: the file names show
+/// the title comes first, so its songs match the library's. One line whose
+/// file name says nothing either way follows the file.
+#[tokio::test]
+async fn an_m3u_written_title_first_reads_its_names_the_right_way_round() {
+    let app = TestApp::start("playlist-files-title-first").await;
+    hold_album(&app).await;
+    let ada = app.login_user("ada").await;
+    let m3u = "#EXTM3U\n\
+        #EXTINF:305,Mysterons - Portishead\n\
+        W:\\Music\\Portishead\\Dummy\\01 Mysterons 1.m4a\n\
+        #EXTINF:254,=Sour Times - Portishead\n\
+        W:\\Music\\Portishead\\Dummy\\02 =Sour Times.m4a\n\
+        #EXTINF:200,Roads - Portishead\n\
+        W:\\Music\\Portishead\\Dummy\\10 Roads.m4a\n\
+        #EXTINF:240,Wandering Star - Portishead\n\
+        W:\\Music\\Portishead\\Dummy\\track09.m4a\n";
+    let (status, report) = import(&app, &ada, "m3u8", m3u).await;
+    assert_eq!(status, StatusCode::CREATED, "{report}");
+    assert_eq!(report["matched"], 2, "{report}");
+    let copy = report["playlist_id"].as_str().unwrap();
+    let detail = send(
+        &app,
+        &ada,
+        "GET",
+        &format!("/api/v3/playlists/{copy}"),
+        None,
+    )
+    .await;
+    let names: Vec<(String, String)> = detail["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|track| {
+            (
+                track["track_name"].as_str().unwrap().to_owned(),
+                track["artist_name"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let named = |title: &str| (title.to_owned(), "Portishead".to_owned());
+    assert_eq!(
+        names,
+        [
+            named("Mysterons"),
+            named("=Sour Times"),
+            named("Roads"),
+            named("Wandering Star")
+        ]
+    );
+    app.stop().await;
+}
