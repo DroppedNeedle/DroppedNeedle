@@ -16,7 +16,9 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::client::SlskdClient;
 use super::http::SlskdHttp;
-use super::models::{SlskdEnqueueResponse, SlskdTransfer, SlskdUserSearchResponse};
+use super::models::{
+    SlskdEnqueueResponse, SlskdServerState, SlskdTransfer, SlskdUserSearchResponse,
+};
 use super::policy::DownloadPolicy;
 use super::query::{album_query_ladder, track_query_ladder};
 use crate::client_error::{ClientError, Service};
@@ -26,6 +28,17 @@ use crate::landing::DownloadsFolder;
 /// the mount. Small: it is a settings-page check
 /// and a wrong mount makes each a full walk.
 const DIAGNOSIS_SAMPLE: usize = 3;
+
+/// What slskd's status says while it is not logged in to Soulseek.
+const NOT_LOGGED_IN: &str = "slskd is running but not logged in to the Soulseek network";
+
+/// Whether the `server` block of slskd's application status says it is
+/// logged in; none when the block is missing or doesn't say.
+fn logged_in(info: &serde_json::Map<String, serde_json::Value>) -> Option<bool> {
+    info.get("server")
+        .and_then(|server| serde_json::from_value::<SlskdServerState>(server.clone()).ok())
+        .and_then(|server| server.logged_in())
+}
 
 /// Correlation key for one enqueue: slskd returns no batch GUID, so the
 /// `(username, filenames)` pair is the task identity.
@@ -221,6 +234,13 @@ impl<T: SlskdHttp> SlskdRepository<T> {
                             .and_then(|value| value.as_str())
                             .map(str::to_owned)
                     });
+                if logged_in(&info) == Some(false) {
+                    return ServiceStatus {
+                        ok: false,
+                        version,
+                        message: NOT_LOGGED_IN.to_owned(),
+                    };
+                }
                 let message = version
                     .as_ref()
                     .map_or_else(|| "slskd".to_owned(), |v| format!("slskd {v}"));
@@ -247,7 +267,7 @@ impl<T: SlskdHttp> SlskdRepository<T> {
                 return Ok(results);
             }
         }
-        Ok(Vec::new())
+        self.nothing_found().await
     }
 
     /// Track acquisition search: like [`Self::search_album`] but every rung
@@ -264,6 +284,20 @@ impl<T: SlskdHttp> SlskdRepository<T> {
             if !results.is_empty() {
                 return Ok(results);
             }
+        }
+        self.nothing_found().await
+    }
+
+    /// No search found anything. A slskd logged out of the Soulseek
+    /// network finds nothing for every search, which says nothing about
+    /// the music, so that answers as slskd being away: the task waits
+    /// rather than failing.
+    async fn nothing_found(&self) -> Result<Vec<SearchResult>, ClientError> {
+        if logged_in(&self.client.health_check().await?) == Some(false) {
+            return Err(ClientError::Unavailable {
+                service: Service::Slskd,
+                detail: NOT_LOGGED_IN.to_owned(),
+            });
         }
         Ok(Vec::new())
     }
