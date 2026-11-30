@@ -12,6 +12,7 @@ import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore, type AuthUser } from '$lib/stores/authStore.svelte';
 import { MAX_CUSTOM_CSS } from '$lib/stores/customCss.svelte';
+import { sidebarStore } from '$lib/stores/sidebar.svelte';
 import { themeStore } from '$lib/stores/theme.svelte';
 import { toastStore } from '$lib/stores/toast';
 import AppearanceTestHarness from './AppearanceTestHarness.svelte';
@@ -62,6 +63,7 @@ function account(id: string): MyAppearance {
 		accounts.get(id) ?? {
 			theme: null,
 			custom_css: { text: '', enabled: true, saved_at: null },
+			sidebar_expanded: false,
 			site,
 			stored: false
 		}
@@ -77,6 +79,7 @@ function write(id: string, update: AppearanceUpdate): MyAppearance {
 			enabled: update.custom_css?.enabled ?? now.custom_css.enabled,
 			saved_at: 1
 		},
+		sidebar_expanded: update.sidebar_expanded ?? now.sidebar_expanded,
 		site,
 		stored: true
 	};
@@ -111,6 +114,7 @@ async function save(css: string): Promise<void> {
 
 beforeEach(() => {
 	localStorage.clear();
+	sidebarStore.show(false);
 	site = { css: '', allow_user_css: true };
 	accounts = new Map();
 	api = serve();
@@ -561,6 +565,250 @@ describe('account appearance', () => {
 				{ theme: 'midnight' },
 				{ custom_css: { text: sheet } }
 			]);
+		} finally {
+			release();
+		}
+	});
+
+	it('loads sidebar state from the account and saves toggles with an owner tag', async () => {
+		write('user-sb1', { sidebar_expanded: true });
+		signIn('user-sb1');
+		await mount();
+
+		await expect.poll(() => sidebarStore.expanded).toBe(true);
+		expect(localStorage.getItem('droppedneedle_sidebar_expanded')).toBe('true');
+		expect(localStorage.getItem('droppedneedle_sidebar_owner')).toBe(await tagOf('user-sb1'));
+		expect(JSON.stringify({ ...localStorage })).not.toContain('user-sb1');
+
+		await page.getByRole('checkbox', { name: 'Collapse sidebar' }).click();
+		expect(sidebarStore.expanded).toBe(false);
+		expect(localStorage.getItem('droppedneedle_sidebar_expanded')).toBe('false');
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/appearance').at(-1)?.body)
+			.toEqual({ sidebar_expanded: false });
+
+		await page.getByRole('checkbox', { name: 'Expand sidebar' }).click();
+		expect(sidebarStore.expanded).toBe(true);
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/appearance').at(-1)?.body)
+			.toEqual({ sidebar_expanded: true });
+
+		// Sign-out clears the reactive state and browser copy.
+		await clearUserSessionState();
+		flushSync();
+		expect(sidebarStore.expanded).toBe(false);
+		expect(localStorage.getItem('droppedneedle_sidebar_expanded')).toBeNull();
+		expect(localStorage.getItem('droppedneedle_sidebar_owner')).toBeNull();
+	});
+
+	it('skips a redundant PUT when toggled back to the in-flight sidebar state', async () => {
+		write('user-sb-drop', { sidebar_expanded: false });
+		signIn('user-sb-drop');
+		await mount();
+		await expect.poll(() => sidebarStore.expanded).toBe(false);
+
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = () => resolve();
+		});
+		let sent = 0;
+		api.use({
+			'PUT /api/v3/me/appearance': async ({ body }) => {
+				sent++;
+				if (sent === 1) await held;
+				return write('user-sb-drop', body as AppearanceUpdate);
+			}
+		});
+
+		try {
+			await page.getByRole('checkbox', { name: 'Expand sidebar' }).click();
+			await expect.poll(() => api.calls('PUT /api/v3/me/appearance').length).toBe(1);
+
+			// Toggle off and back on while `{ sidebar_expanded: true }` is still in flight.
+			await page.getByRole('checkbox', { name: 'Collapse sidebar' }).click();
+			await page.getByRole('checkbox', { name: 'Expand sidebar' }).click();
+			expect(sidebarStore.expanded).toBe(true);
+
+			release();
+			await expect
+				.poll(
+					() =>
+						queryClient.getQueryData<MyAppearance>(AppearanceQueryKeyFactory.mine('user-sb-drop'))
+							?.sidebar_expanded
+				)
+				.toBe(true);
+			expect(api.calls('PUT /api/v3/me/appearance').map((call) => call.body)).toEqual([
+				{ sidebar_expanded: true }
+			]);
+		} finally {
+			release();
+		}
+	});
+
+	it('shows an error toast when saving sidebar state fails and keeps the choice on screen', async () => {
+		write('user-sb-err', { sidebar_expanded: false });
+		signIn('user-sb-err');
+		await mount();
+		await expect.poll(() => sidebarStore.expanded).toBe(false);
+		api.use({ 'PUT /api/v3/me/appearance': () => apiError(500, 'INTERNAL_ERROR', 'Failed') });
+		toastStore.hide();
+
+		const errors: string[] = [];
+		const stop = toastStore.subscribe((toast) => {
+			if (toast?.type === 'error') errors.push(toast.message);
+		});
+		try {
+			await page.getByRole('checkbox', { name: 'Expand sidebar' }).click();
+			await expect.poll(() => errors).toEqual(['Sidebar state not saved to your account.']);
+			expect(sidebarStore.expanded).toBe(true);
+		} finally {
+			stop();
+		}
+	});
+
+	it('coalesces rapid sidebar clicks and serializes theme and sidebar saves together', async () => {
+		write('user-sb2', { theme: 'light', sidebar_expanded: false });
+		signIn('user-sb2');
+		await mount();
+		await expect.poll(() => themeStore.preference).toBe('light');
+		await expect.poll(() => sidebarStore.expanded).toBe(false);
+
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = () => resolve();
+		});
+		let sent = 0;
+		api.use({
+			'PUT /api/v3/me/appearance': async ({ body }) => {
+				sent++;
+				if (sent === 1) await held;
+				return write('user-sb2', body as AppearanceUpdate);
+			}
+		});
+
+		try {
+			// First click starts the in-flight PUT for theme; while it is held,
+			// rapid sidebar toggles + another theme click coalesce into one queued PUT.
+			await page.getByText('Midnight', { exact: true }).click();
+			await expect.poll(() => api.calls('PUT /api/v3/me/appearance').length).toBe(1);
+
+			await page.getByRole('checkbox', { name: 'Expand sidebar' }).click();
+			await page.getByRole('checkbox', { name: 'Collapse sidebar' }).click();
+			await page.getByRole('checkbox', { name: 'Expand sidebar' }).click();
+			await page.getByText('Dark', { exact: true }).click();
+			expect(api.calls('PUT /api/v3/me/appearance')).toHaveLength(1);
+			expect(sidebarStore.expanded).toBe(true);
+			expect(themeStore.preference).toBe('dark');
+
+			release();
+			await expect.poll(() => api.calls('PUT /api/v3/me/appearance').length).toBe(2);
+			expect(api.calls('PUT /api/v3/me/appearance').map((call) => call.body)).toEqual([
+				{ theme: 'midnight' },
+				{ sidebar_expanded: true, theme: 'dark' }
+			]);
+			await expect
+				.poll(() =>
+					queryClient.getQueryData<MyAppearance>(AppearanceQueryKeyFactory.mine('user-sb2'))
+				)
+				.toMatchObject({ theme: 'dark', sidebar_expanded: true });
+			expect(sidebarStore.expanded).toBe(true);
+			expect(themeStore.preference).toBe('dark');
+		} finally {
+			release();
+		}
+	});
+
+	it('does not let an in-flight GET overwrite a pending sidebar toggle', async () => {
+		write('user-sb3', { sidebar_expanded: false });
+		signIn('user-sb3');
+		await mount();
+		await expect.poll(() => sidebarStore.expanded).toBe(false);
+
+		const staleAnswer = account('user-sb3');
+		let releaseGet!: () => void;
+		const heldGet = new Promise<void>((resolve) => {
+			releaseGet = () => resolve();
+		});
+		let releasePut!: () => void;
+		const heldPut = new Promise<void>((resolve) => {
+			releasePut = () => resolve();
+		});
+		let gets = 0;
+		api.use({
+			'GET /api/v3/me/appearance': async () => {
+				gets++;
+				if (gets === 1) {
+					await heldGet;
+					return staleAnswer;
+				}
+				return account('user-sb3');
+			},
+			'PUT /api/v3/me/appearance': async ({ body }) => {
+				await heldPut;
+				return write('user-sb3', body as AppearanceUpdate);
+			}
+		});
+
+		try {
+			const before = api.calls('GET /api/v3/me/appearance').length;
+			void queryClient.refetchQueries({
+				queryKey: AppearanceQueryKeyFactory.mine('user-sb3'),
+				exact: true
+			});
+			await expect.poll(() => api.calls('GET /api/v3/me/appearance').length).toBe(before + 1);
+
+			await page.getByRole('checkbox', { name: 'Expand sidebar' }).click();
+			expect(sidebarStore.expanded).toBe(true);
+
+			// Stale GET finishes while the PUT is still in flight: sidebar stays expanded.
+			releaseGet();
+			await Promise.resolve();
+			expect(sidebarStore.expanded).toBe(true);
+
+			releasePut();
+			await expect
+				.poll(
+					() =>
+						queryClient.getQueryData<MyAppearance>(AppearanceQueryKeyFactory.mine('user-sb3'))
+							?.sidebar_expanded
+				)
+				.toBe(true);
+			expect(sidebarStore.expanded).toBe(true);
+		} finally {
+			releaseGet();
+			releasePut();
+		}
+	});
+
+	it('does not leak another account’s expanded sidebar before or after the account answers', async () => {
+		sidebarStore.set(true);
+		localStorage.setItem('droppedneedle_sidebar_owner', await tagOf('user-sb-old'));
+		const tagNew = await tagOf('user-sb-new');
+
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = () => resolve();
+		});
+		api.use({
+			'GET /api/v3/me/appearance': async () => {
+				await held;
+				return account('user-sb-new');
+			}
+		});
+
+		try {
+			await mount();
+			signIn('user-sb-new');
+
+			// Immediately collapses on screen before the account answers, without touching the old copy yet.
+			await expect.poll(() => sidebarStore.expanded).toBe(false);
+			expect(localStorage.getItem('droppedneedle_sidebar_expanded')).toBe('true');
+
+			// Once the account answers, the browser copy is updated and claimed for the new account.
+			release();
+			await expect.poll(() => localStorage.getItem('droppedneedle_sidebar_owner')).toBe(tagNew);
+			expect(localStorage.getItem('droppedneedle_sidebar_expanded')).toBe('false');
+			expect(sidebarStore.expanded).toBe(false);
 		} finally {
 			release();
 		}

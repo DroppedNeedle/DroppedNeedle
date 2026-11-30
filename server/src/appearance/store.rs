@@ -24,6 +24,8 @@ pub struct Stored {
     pub enabled: bool,
     /// When the CSS text last changed, unix milliseconds.
     pub css_saved_at: Option<i64>,
+    /// Whether the desktop sidebar stays expanded.
+    pub sidebar_expanded: bool,
 }
 
 impl Default for Stored {
@@ -33,6 +35,7 @@ impl Default for Stored {
             css: String::new(),
             enabled: true,
             css_saved_at: None,
+            sidebar_expanded: false,
         }
     }
 }
@@ -44,6 +47,7 @@ impl From<AppearanceRow> for Stored {
             css: row.custom_css,
             enabled: row.custom_css_enabled,
             css_saved_at: row.css_saved_at.map(|at| at.0),
+            sidebar_expanded: row.sidebar_expanded,
         }
     }
 }
@@ -57,6 +61,8 @@ pub struct Change {
     pub css: Option<String>,
     /// The "Use my CSS" switch.
     pub enabled: Option<bool>,
+    /// Whether the desktop sidebar stays expanded.
+    pub sidebar_expanded: Option<bool>,
 }
 
 /// What a write found.
@@ -138,6 +144,9 @@ impl AppearanceStore {
                 if let Some(enabled) = change.enabled {
                     next.enabled = enabled;
                 }
+                if let Some(sidebar_expanded) = change.sidebar_expanded {
+                    next.sidebar_expanded = sidebar_expanded;
+                }
                 if let Some(css) = change.css
                     && css != next.css
                 {
@@ -156,6 +165,7 @@ impl AppearanceStore {
                         next.css,
                         next.enabled,
                         next.css_saved_at.map(Millis),
+                        next.sidebar_expanded,
                         Millis(now)
                     ],
                 )?;

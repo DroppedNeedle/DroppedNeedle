@@ -4,7 +4,11 @@
 	import { beforeNavigate, afterNavigate } from '$app/navigation';
 	import { withoutBasePath } from '$lib/utils/basePath';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import { applyAppearance } from '$lib/features/profile/state/appearance.svelte';
+	import { sidebarStore } from '$lib/stores/sidebar.svelte';
+	import {
+		applyAppearance,
+		createSidebarSaver
+	} from '$lib/features/profile/state/appearance.svelte';
 	import { watchMusicBrainzSourceScope } from '$lib/queries/musicbrainz/sourceScope.svelte';
 	import { libraryStore } from '$lib/stores/library';
 	import { getIntegrationStatusQuery } from '$lib/features/home/queries/home.svelte';
@@ -82,6 +86,14 @@
 	let versionUpdateAvailable = $state(false);
 	let searchOpen = $state(false);
 	let moreOpen = $state(false);
+	// Desktop-only drawer binding: below md (768px) SidebarNav is hidden and
+	// DaisyUI's `.drawer-toggle:checked` locks root scrolling with no toggle to uncheck it.
+	const DESKTOP_SIDEBAR_QUERY = '(min-width: 768px)';
+	let isDesktopSidebar = $state(
+		browser && typeof window.matchMedia === 'function'
+			? window.matchMedia(DESKTOP_SIDEBAR_QUERY).matches
+			: false
+	);
 	// Settings runs as a fixed two-pane app surface: the tab rail and the content
 	// pane scroll, the document itself must not.
 	const isSettingsPane = $derived(currentPath.startsWith('/settings'));
@@ -94,8 +106,20 @@
 	provideAlbumCardAccess();
 	loadAdvancedSettings();
 	const viewer = $derived({ isAdmin: authStore.isAdmin, isCurator: authStore.isTrusted });
-	// The account's theme, the site's CSS and the person's own, swapped when the account changes.
+	// The account's theme, sidebar state, the site's CSS and the person's own, swapped when the account changes.
 	applyAppearance();
+	const saveSidebar = createSidebarSaver();
+
+	$effect(() => {
+		if (!browser || typeof window.matchMedia !== 'function') return;
+		const mq = window.matchMedia(DESKTOP_SIDEBAR_QUERY);
+		isDesktopSidebar = mq.matches;
+		const onChange = (event: MediaQueryListEvent) => {
+			isDesktopSidebar = event.matches;
+		};
+		mq.addEventListener('change', onChange);
+		return () => mq.removeEventListener('change', onChange);
+	});
 
 	const NAV_PROGRESS_DELAY_MS = 120;
 	const NAV_PROGRESS_MIN_VISIBLE_MS = 220;
@@ -369,7 +393,16 @@
 <VersionOverlays bind:updateAvailable={versionUpdateAvailable} />
 
 <div class="drawer md:drawer-open" data-part={part('shell')}>
-	<input id="main-drawer" type="checkbox" class="drawer-toggle" aria-label="Expand sidebar" />
+	<input
+		id="main-drawer"
+		type="checkbox"
+		class="drawer-toggle"
+		aria-label={sidebarStore.expanded ? 'Collapse sidebar' : 'Expand sidebar'}
+		checked={isDesktopSidebar && sidebarStore.expanded}
+		onchange={(event) => {
+			if (isDesktopSidebar) saveSidebar(event.currentTarget.checked);
+		}}
+	/>
 
 	<div
 		class="drawer-content flex min-w-0 flex-col isolate"

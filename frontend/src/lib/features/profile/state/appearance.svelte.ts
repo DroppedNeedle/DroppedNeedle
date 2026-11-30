@@ -19,6 +19,7 @@ import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { customCssStore } from '$lib/stores/customCss.svelte';
+import { setSidebarOwner, sidebarOwner, sidebarStore } from '$lib/stores/sidebar.svelte';
 import { setThemeOwner, THEME_STORAGE_KEY, themeOwner, themeStore } from '$lib/stores/theme.svelte';
 import { toastStore } from '$lib/stores/toast';
 
@@ -66,6 +67,11 @@ function ownsBrowserTheme(tag: string): boolean {
 	return owner === null || owner === tag;
 }
 
+// Whether this browser's sidebar copy belongs to the account with this tag.
+function ownsBrowserSidebar(tag: string): boolean {
+	return sidebarOwner() === tag;
+}
+
 function isRefusal(error: unknown): boolean {
 	return error instanceof ApiError && (error.status === 400 || error.status === 403);
 }
@@ -76,32 +82,80 @@ function claimThemeCopy(): void {
 	if (userId) setThemeOwner(ownerTag(userId));
 }
 
-// A theme save with no answer by then fails, so the saves behind it go on.
-const THEME_SAVE_TIMEOUT_MS = 15_000;
-
-type ThemeSend = (update: AppearanceUpdate) => Promise<unknown>;
-
-/** A theme choice to store on the account, and the account it was made for. */
-interface ThemeSave {
-	theme: ThemeChoice;
-	userId: string | undefined;
-	send: ThemeSend;
+/** Claim this browser's sidebar copy for the signed-in person. */
+function claimSidebarCopy(): void {
+	const userId = authStore.user?.id;
+	if (userId) setSidebarOwner(ownerTag(userId));
 }
 
-// Theme saves reach the account one at a time, in the order they were made.
-// `sending` is the save on its way; `waiting` is the newest choice made since,
-// which replaces any older choice still waiting.
-let sending: ThemeSave | null = null;
-let waiting: ThemeSave | null = null;
+// A quick appearance save with no answer by then fails, so the saves behind it go on.
+const QUICK_SAVE_TIMEOUT_MS = 15_000;
+
+type AppearanceSend = (update: AppearanceUpdate) => Promise<unknown>;
+
+interface QuickUpdate {
+	theme?: ThemeChoice;
+	sidebar_expanded?: boolean;
+}
+
+/** Quick appearance changes to store on the account, and the account they were made for. */
+interface PendingSave {
+	update: QuickUpdate;
+	userId: string | undefined;
+	send: AppearanceSend;
+}
+
+// Quick appearance saves (theme and sidebar) reach the account one at a time,
+// in order. `sending` is the save on its way; `waiting` merges the newest
+// choices made since, so concurrent theme + sidebar clicks never race or
+// overwrite each other in the persisted query cache.
+let sending: PendingSave | null = null;
+let waiting: PendingSave | null = null;
 
 /** Whether a theme choice of this account is on its way or waiting. */
 function themeSavePending(userId: string): boolean {
-	return sending?.userId === userId || waiting?.userId === userId;
+	return (
+		(sending?.userId === userId && sending.update.theme !== undefined) ||
+		(waiting?.userId === userId && waiting.update.theme !== undefined)
+	);
 }
 
-/** Whether the choice waiting is the same choice, for the same account, as `save`. */
-function isWaiting(save: ThemeSave): boolean {
-	return waiting !== null && waiting.theme === save.theme && waiting.userId === save.userId;
+/** Whether a sidebar toggle of this account is on its way or waiting. */
+function sidebarSavePending(userId: string): boolean {
+	return (
+		(sending?.userId === userId && sending.update.sidebar_expanded !== undefined) ||
+		(waiting?.userId === userId && waiting.update.sidebar_expanded !== undefined)
+	);
+}
+
+/** Drop fields already stored by `sent` so matching choices are not sent twice. */
+function dropAlreadyStored(sent: PendingSave): void {
+	if (!waiting || waiting.userId !== sent.userId) return;
+	const next: QuickUpdate = { ...waiting.update };
+	if (sent.update.theme !== undefined && next.theme === sent.update.theme) {
+		delete next.theme;
+	}
+	if (
+		sent.update.sidebar_expanded !== undefined &&
+		next.sidebar_expanded === sent.update.sidebar_expanded
+	) {
+		delete next.sidebar_expanded;
+	}
+	if (next.theme === undefined && next.sidebar_expanded === undefined) {
+		waiting = null;
+	} else {
+		waiting = { ...waiting, update: next };
+	}
+}
+
+function saveFailureMessage(update: QuickUpdate): string {
+	if (update.theme !== undefined && update.sidebar_expanded !== undefined) {
+		return 'Appearance not saved to your account.';
+	}
+	if (update.sidebar_expanded !== undefined) {
+		return 'Sidebar state not saved to your account.';
+	}
+	return 'Theme not saved to your account.';
 }
 
 async function sendWaiting(): Promise<void> {
@@ -113,15 +167,29 @@ async function sendWaiting(): Promise<void> {
 		sending = save;
 		let stored = false;
 		try {
-			await save.send({ theme: save.theme });
+			await save.send(save.update);
 			stored = true;
 		} catch {
-			toastStore.show({ message: 'Theme not saved to your account.', type: 'error' });
+			toastStore.show({ message: saveFailureMessage(save.update), type: 'error' });
 		}
 		sending = null;
-		// The account holds this choice already, so a copy of it waiting is not sent again.
-		if (stored && isWaiting(save)) waiting = null;
+		// The account holds these choices already, so copies waiting behind them are dropped.
+		if (stored) dropAlreadyStored(save);
 	}
+}
+
+function enqueueQuickSave(update: QuickUpdate, send: AppearanceSend): void {
+	const userId = authStore.user?.id;
+	if (waiting && waiting.userId === userId) {
+		waiting = {
+			update: { ...waiting.update, ...update },
+			userId,
+			send
+		};
+	} else {
+		waiting = { update, userId, send };
+	}
+	if (!sending) void sendWaiting();
 }
 
 /**
@@ -131,16 +199,25 @@ async function sendWaiting(): Promise<void> {
  * `next` on screen.
  */
 export function createThemeSaver(): (next: ThemeChoice) => void {
-	const save = createSaveAppearanceMutation(THEME_SAVE_TIMEOUT_MS);
+	const save = createSaveAppearanceMutation(QUICK_SAVE_TIMEOUT_MS);
 	return (next) => {
 		themeStore.set(next);
 		claimThemeCopy();
-		waiting = {
-			theme: next,
-			userId: authStore.user?.id,
-			send: (update) => save.mutateAsync(update)
-		};
-		if (!sending) void sendWaiting();
+		enqueueQuickSave({ theme: next }, (update) => save.mutateAsync(update));
+	};
+}
+
+/**
+ * The desktop sidebar saver for the component being set up. `saveSidebar(expanded)`
+ * updates the sidebar at once, claims this browser's copy and saves `expanded`
+ * to the account through the shared quick-save queue.
+ */
+export function createSidebarSaver(): (expanded: boolean) => void {
+	const save = createSaveAppearanceMutation(QUICK_SAVE_TIMEOUT_MS);
+	return (expanded) => {
+		sidebarStore.set(expanded);
+		claimSidebarCopy();
+		enqueueQuickSave({ sidebar_expanded: expanded }, (update) => save.mutateAsync(update));
 	};
 }
 
@@ -159,6 +236,14 @@ function applyTheme(theme: ThemeChoice | null, tag: string, userId: string): voi
 	} else if (readLocalTheme()) {
 		setThemeOwner(tag);
 	}
+}
+
+// The account's sidebar state wins once answered, unless a toggle by this
+// account is still pending.
+function applySidebar(expanded: boolean, tag: string, userId: string): void {
+	if (sidebarSavePending(userId)) return;
+	sidebarStore.set(expanded);
+	setSidebarOwner(tag);
 }
 
 /**
@@ -245,7 +330,9 @@ export function applyAppearance(): void {
 		const userId = authStore.user?.id;
 		if (!userId) return;
 		untrack(() => {
-			if (!ownsBrowserTheme(ownerTag(userId))) themeStore.show('dark');
+			const tag = ownerTag(userId);
+			if (!ownsBrowserTheme(tag)) themeStore.show('dark');
+			if (!ownsBrowserSidebar(tag)) sidebarStore.show(false);
 		});
 	});
 
@@ -268,6 +355,7 @@ export function applyAppearance(): void {
 			// account's copy. That copy is never moved to this account.
 			const browserTheme = ownsBrowserTheme(tag) ? readLocalTheme() : null;
 			applyTheme(appearance.theme ?? null, tag, userId);
+			applySidebar(Boolean(appearance.sidebar_expanded), tag, userId);
 			const fetched = takeFetchedAppearance();
 			if (
 				fetched &&

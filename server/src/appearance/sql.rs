@@ -5,15 +5,16 @@ use droppedneedle_kernel::db::time::Millis;
 
 droppedneedle_kernel::sql! {
     /// User `?1`'s appearance, when they saved one.
-    pub(super) APPEARANCE = "SELECT theme, custom_css, custom_css_enabled, css_saved_at \
-        FROM app_user_appearances WHERE user_id = ?1";
-    /// Save user `?1`'s appearance at `?6`.
+    pub(super) APPEARANCE = "SELECT theme, custom_css, custom_css_enabled, css_saved_at, \
+        sidebar_expanded FROM app_user_appearances WHERE user_id = ?1";
+    /// Save user `?1`'s appearance at `?7`.
     pub(super) PUT_APPEARANCE = "INSERT INTO app_user_appearances \
-        (user_id, theme, custom_css, custom_css_enabled, css_saved_at, updated_at) \
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+        (user_id, theme, custom_css, custom_css_enabled, css_saved_at, sidebar_expanded, updated_at) \
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
         ON CONFLICT (user_id) DO UPDATE SET theme = excluded.theme, \
         custom_css = excluded.custom_css, custom_css_enabled = excluded.custom_css_enabled, \
-        css_saved_at = excluded.css_saved_at, updated_at = excluded.updated_at";
+        css_saved_at = excluded.css_saved_at, sidebar_expanded = excluded.sidebar_expanded, \
+        updated_at = excluded.updated_at";
     /// Switch user `?1`'s CSS off at `?2`, keeping its text.
     pub(super) TURN_OFF_CSS = "UPDATE app_user_appearances \
         SET custom_css_enabled = 0, updated_at = ?2 WHERE user_id = ?1";
@@ -34,6 +35,7 @@ droppedneedle_kernel::sql! {
         custom_css: String,
         custom_css_enabled: bool,
         css_saved_at: Option<Millis>,
+        sidebar_expanded: bool,
     }
     /// One kept save of a person's CSS.
     pub(super) row CssSaveRow for [CSS_SAVES] {

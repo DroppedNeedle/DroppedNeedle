@@ -268,3 +268,129 @@ async fn an_admin_turns_off_one_users_css() {
     }
     app.stop().await;
 }
+
+/// Desktop sidebar expanded state defaults to false, saves via PUT without
+/// clobbering theme or custom CSS, still saves when site user CSS is off,
+/// rejects null with 400, and saves nothing when paired with refused CSS.
+#[tokio::test]
+async fn sidebar_expanded_saves_on_the_account_all_or_nothing() {
+    let app = TestApp::start("appearance-sidebar").await;
+    let admin = app.login_admin().await;
+    let ada = app.login_user("ada").await.authorization;
+
+    // Defaults to false before any row exists.
+    let (status, body) = call(&app, &ada, "GET", MINE, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sidebar_expanded"], json!(false));
+
+    // Rejects null with 400 and leaves the account untouched.
+    let (status, body) = call(
+        &app,
+        &ada,
+        "PUT",
+        MINE,
+        Some(json!({"sidebar_expanded": null})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "null sidebar: {body}");
+
+    // Pairing with refused CSS rejects the whole request and saves nothing.
+    let (status, body) = call(
+        &app,
+        &ada,
+        "PUT",
+        MINE,
+        Some(json!({
+            "sidebar_expanded": true,
+            "custom_css": {"text": "a { b: url(x); }"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_REFUSED"));
+    let (_, body) = call(&app, &ada, "GET", MINE, None).await;
+    assert_eq!(body["stored"], json!(false), "refused change saved: {body}");
+    assert_eq!(body["sidebar_expanded"], json!(false));
+
+    // Seed theme and custom CSS, then toggle sidebar_expanded and confirm
+    // theme and custom CSS stay intact.
+    let (status, body) = call(
+        &app,
+        &ada,
+        "PUT",
+        MINE,
+        Some(json!({
+            "theme": "midnight",
+            "custom_css": {"text": ":root { --a: 1px; }"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sidebar_expanded"], json!(false));
+
+    let (status, body) = call(
+        &app,
+        &ada,
+        "PUT",
+        MINE,
+        Some(json!({"sidebar_expanded": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sidebar_expanded"], json!(true));
+    assert_eq!(body["theme"], json!("midnight"));
+    assert_eq!(body["custom_css"]["text"], json!(":root { --a: 1px; }"));
+
+    // Updating theme alone keeps sidebar_expanded = true.
+    let (status, body) = call(&app, &ada, "PUT", MINE, Some(json!({"theme": "light"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sidebar_expanded"], json!(true));
+    assert_eq!(body["theme"], json!("light"));
+
+    // Turning off site allow_user_css still allows saving sidebar_expanded,
+    // while pairing it with new CSS rejects the whole request and saves nothing.
+    let (status, body) = call(
+        &app,
+        &admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": "", "allow_user_css": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = call(
+        &app,
+        &ada,
+        "PUT",
+        MINE,
+        Some(json!({
+            "sidebar_expanded": false,
+            "custom_css": {"text": "a {}"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
+    let (_, body) = call(&app, &ada, "GET", MINE, None).await;
+    assert_eq!(
+        body["sidebar_expanded"],
+        json!(true),
+        "turned-off CSS request still changed sidebar_expanded: {body}"
+    );
+
+    let (status, body) = call(
+        &app,
+        &ada,
+        "PUT",
+        MINE,
+        Some(json!({"sidebar_expanded": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sidebar_expanded"], json!(false));
+    assert_eq!(body["theme"], json!("light"));
+    assert_eq!(body["custom_css"]["text"], json!(":root { --a: 1px; }"));
+
+    app.stop().await;
+}
