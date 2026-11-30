@@ -12,9 +12,10 @@
 //! That check is made when the download lands. Whoever can write the
 //! client's folder could swap a folder there for a link after it, so the
 //! reads that move bytes out of the folder or remove a file or tree in it
-//! ([`open_beneath`], [`remove_beneath`], [`remove_dir_beneath`],
-//! [`remove_tree_beneath`]) open every component again with `O_NOFOLLOW`,
-//! one directory at a time, and never follow a link met on the way.
+//! ([`open_beneath`], [`remove_beneath`], [`remove_beneath_if_size`],
+//! [`remove_dir_beneath`], [`remove_tree_beneath`]) open every component
+//! again with `O_NOFOLLOW`, one directory at a time, and never follow a link
+//! met on the way.
 
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
@@ -307,6 +308,66 @@ pub fn remove_beneath_if_unchanged(
     }
 }
 
+/// Remove the regular file at `path`, beneath whichever of `folders` holds it,
+/// opening every component without following links and verifying that the entry
+/// is a regular file whose byte size matches `expected_size` when known.
+///
+/// Returns `Ok(true)` when the file was removed, `Ok(false)` when it is already
+/// gone (including a missing intermediate subfolder strictly below an existing
+/// root), is not a regular file (symlink, directory, FIFO), or has a different
+/// byte size. Fails closed on a missing or linked root, a linked ancestor, or
+/// a filesystem error (`EACCES`, `EROFS`). Blocking.
+pub fn remove_beneath_if_size(
+    folders: &[PathBuf],
+    path: &Path,
+    expected_size: Option<u64>,
+) -> io::Result<bool> {
+    let Some((dir, name)) = open_parent_beneath_if_present(folders, path)? else {
+        return Ok(false);
+    };
+
+    // SAFETY: an all-zero `stat` is a valid buffer for `fstatat` to fill.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `dir` is an open directory descriptor and `name` is a
+    // NUL-terminated string, both alive for the call.
+    let status = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if status != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::NotFound {
+            return Ok(false);
+        }
+        return Err(error);
+    }
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Ok(false);
+    }
+    if let Some(want) = expected_size
+        && u64::try_from(stat.st_size).ok() != Some(want)
+    {
+        return Ok(false);
+    }
+
+    // SAFETY: `dir` is an open directory descriptor and `name` is a
+    // NUL-terminated string, both alive for the call.
+    let status = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+    if status == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::NotFound {
+        Ok(false)
+    } else {
+        Err(error)
+    }
+}
+
 /// Remove the empty folder at `path`, beneath whichever of `folders`
 /// holds it, as [`remove_beneath`] removes a file. Blocking.
 pub fn remove_dir_beneath(folders: &[PathBuf], path: &Path) -> io::Result<()> {
@@ -322,6 +383,31 @@ const MAX_REMOVE_TREE_DEPTH: usize = 64;
 /// intermediate subfolder strictly below an existing root succeeds; a
 /// missing or linked root fails closed. Blocking.
 pub fn remove_tree_beneath(folders: &[PathBuf], path: &Path) -> io::Result<()> {
+    let Some((dir, name)) = open_parent_beneath_if_present(folders, path)? else {
+        return Ok(());
+    };
+
+    let target = match open_dir_nofollow(&dir, &name) {
+        Ok(target) => target,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    empty_dir(&target, 0)?;
+    drop(target);
+    unlink_at_ignore_missing(&dir, &name, libc::AT_REMOVEDIR)
+}
+
+/// Open the parent folder holding `path` beneath its holding root in `folders`
+/// with `O_NOFOLLOW` on every component from `/`.
+///
+/// A missing or linked root fails closed (`Err`), as does a symlink (`ELOOP`),
+/// non-directory (`ENOTDIR`), or permission error (`EACCES`) on any intermediate
+/// folder. A missing intermediate subfolder strictly below an existing root
+/// returns `Ok(None)`.
+fn open_parent_beneath_if_present(
+    folders: &[PathBuf],
+    path: &Path,
+) -> io::Result<Option<(OwnedFd, CString)>> {
     let refused = || io::Error::new(io::ErrorKind::InvalidInput, "not below its folder");
     let root = holder(folders, path)?;
     if !root.is_absolute() {
@@ -340,23 +426,16 @@ pub fn remove_tree_beneath(folders: &[PathBuf], path: &Path) -> io::Result<()> {
     }
 
     // Walk intermediate subfolders strictly below `root`: if one is already
-    // gone on a healthy mount, the job folder beneath it is gone too.
+    // gone on a healthy mount, the target beneath it is gone too.
     for part in parts {
         dir = match open_at(Some(&dir), &c_name(part)?, dir_flags | libc::O_NOFOLLOW) {
             Ok(next) => next,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
     }
 
-    let target = match open_dir_nofollow(&dir, &name) {
-        Ok(target) => target,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    empty_dir(&target, 0)?;
-    drop(target);
-    unlink_at_ignore_missing(&dir, &name, libc::AT_REMOVEDIR)
+    Ok(Some((dir, name)))
 }
 
 fn plain_names(path: &Path) -> Option<Vec<&OsStr>> {
@@ -753,5 +832,187 @@ mod tests {
         )
         .expect_err("missing mount root must fail closed");
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_beneath_if_size_deletes_matching_and_skips_mismatch() {
+        let scratch =
+            droppedneedle_kernel::test_support::ScratchDir::new("confine-size").expect("scratch");
+        let scratch = scratch.path().canonicalize().expect("scratch path");
+        let mount = scratch.join("downloads");
+        let album = mount.join("Album");
+        std::fs::create_dir_all(&album).expect("album");
+
+        let exact = album.join("01.flac");
+        let unknown = album.join("cover.jpg");
+        let mismatched = album.join("02.flac");
+        std::fs::write(&exact, b"123456").expect("exact");
+        std::fs::write(&unknown, b"img").expect("unknown");
+        std::fs::write(&mismatched, b"short").expect("mismatched");
+
+        assert!(
+            remove_beneath_if_size(&[mount.clone()], &exact, Some(6))
+                .expect("matching size removes"),
+            "matching size returns true"
+        );
+        assert!(!exact.exists(), "matching file removed");
+
+        assert!(
+            remove_beneath_if_size(&[mount.clone()], &unknown, None).expect("unknown size removes"),
+            "unknown size returns true"
+        );
+        assert!(!unknown.exists(), "unknown-size file removed");
+
+        assert!(
+            !remove_beneath_if_size(&[mount], &mismatched, Some(999))
+                .expect("mismatched size returns Ok(false)"),
+            "mismatched size returns false"
+        );
+        assert!(mismatched.is_file(), "mismatched file untouched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_beneath_if_size_refuses_symlinks_directories_and_escapes() {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("confine-size-refuse")
+            .expect("scratch");
+        let scratch = scratch.path().canonicalize().expect("scratch path");
+        let mount = scratch.join("downloads");
+        let outside = scratch.join("outside");
+        std::fs::create_dir_all(mount.join("subdir")).expect("subdir");
+        std::fs::create_dir_all(&outside).expect("outside");
+        std::fs::write(outside.join("secret.flac"), b"secret").expect("secret");
+        std::fs::write(mount.join("subdir/real.flac"), b"inside").expect("inside");
+        std::os::unix::fs::symlink(outside.join("secret.flac"), mount.join("link-out.flac"))
+            .expect("out link");
+        std::os::unix::fs::symlink(mount.join("subdir/real.flac"), mount.join("link-in.flac"))
+            .expect("in link");
+        std::os::unix::fs::symlink(&outside, mount.join("linked-dir")).expect("linked dir");
+
+        assert!(
+            !remove_beneath_if_size(&[mount.clone()], &mount.join("link-out.flac"), Some(6))
+                .expect("symlink returns Ok(false)"),
+            "symlink to outside is not removed"
+        );
+        assert!(
+            !remove_beneath_if_size(&[mount.clone()], &mount.join("link-out.flac"), None)
+                .expect("symlink with None size returns Ok(false)"),
+            "symlink with unknown size is not removed"
+        );
+        assert!(mount.join("link-out.flac").symlink_metadata().is_ok());
+        assert!(outside.join("secret.flac").is_file());
+
+        assert!(
+            !remove_beneath_if_size(&[mount.clone()], &mount.join("link-in.flac"), Some(6))
+                .expect("inside symlink returns Ok(false)"),
+            "symlink to inside is not removed"
+        );
+        assert!(mount.join("subdir/real.flac").is_file());
+
+        assert!(
+            !remove_beneath_if_size(&[mount.clone()], &mount.join("subdir"), None)
+                .expect("directory returns Ok(false)"),
+            "directory is not removed"
+        );
+        assert!(mount.join("subdir").is_dir());
+
+        let err = remove_beneath_if_size(
+            &[mount.clone()],
+            &mount.join("linked-dir/secret.flac"),
+            None,
+        )
+        .expect_err("linked ancestor fails closed");
+        assert!(
+            beneath::met_a_link(&err),
+            "expected link error, got: {err:?}"
+        );
+        assert!(outside.join("secret.flac").is_file());
+
+        let err = remove_beneath_if_size(&[mount.clone()], &mount, None)
+            .expect_err("mount root itself refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let err = remove_beneath_if_size(
+            &[mount.clone()],
+            &mount.join("subdir/../subdir/real.flac"),
+            None,
+        )
+        .expect_err("parent traversal refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let err = remove_beneath_if_size(&[mount], &outside.join("secret.flac"), None)
+            .expect_err("outside path refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_beneath_if_size_missing_vs_missing_root_and_permission_error() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct RestoreMode(PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("confine-size-faults")
+            .expect("scratch");
+        let scratch = scratch.path().canonicalize().expect("scratch path");
+        let mount = scratch.join("downloads");
+        let album = mount.join("Album");
+        std::fs::create_dir_all(&album).expect("album");
+
+        // Missing file and missing intermediate folder below an existing root are idempotent.
+        assert!(
+            !remove_beneath_if_size(&[mount.clone()], &album.join("gone.flac"), Some(10))
+                .expect("missing file is Ok(false)")
+        );
+        assert!(
+            !remove_beneath_if_size(
+                &[mount.clone()],
+                &mount.join("gone-album/01.flac"),
+                Some(10),
+            )
+            .expect("missing intermediate folder is Ok(false)")
+        );
+
+        // Missing mount root fails closed.
+        let missing_mount = scratch.join("missing-mount");
+        let err = remove_beneath_if_size(
+            &[missing_mount.clone()],
+            &missing_mount.join("Album/01.flac"),
+            Some(10),
+        )
+        .expect_err("missing mount root must fail closed");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        // Linked mount root fails closed.
+        let linked_mount = scratch.join("linked-mount");
+        std::os::unix::fs::symlink(&mount, &linked_mount).expect("linked mount");
+        let err = remove_beneath_if_size(
+            &[linked_mount.clone()],
+            &linked_mount.join("Album/01.flac"),
+            Some(10),
+        )
+        .expect_err("linked mount root must fail closed");
+        assert!(
+            beneath::met_a_link(&err),
+            "expected link error, got: {err:?}"
+        );
+
+        // Read-only parent directory fails closed with permission error.
+        let ro_file = album.join("locked.flac");
+        std::fs::write(&ro_file, b"locked").expect("locked file");
+        let _guard = RestoreMode(album.clone());
+        std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o555))
+            .expect("chmod 555");
+        let err = remove_beneath_if_size(&[mount], &ro_file, Some(6))
+            .expect_err("read-only folder must fail closed");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        drop(_guard);
+        assert!(ro_file.is_file(), "locked file stays");
     }
 }

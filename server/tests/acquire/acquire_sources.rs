@@ -2326,6 +2326,493 @@ async fn usenet_discard_handles_collision_suffix_refuses_foreign_and_client_gone
     );
 }
 
+fn slskd_source_for(
+    mock: &MockSlskd,
+    downloads: impl Into<droppedneedle_acquire::landing::DownloadsFolder>,
+    journal: Arc<Journal>,
+    targets: Arc<droppedneedle_acquire::target::Targets>,
+) -> SlskdSource {
+    let repo = SlskdRepository::new(
+        SlskdClient::new(ReqwestSlskdHttp::new(
+            reqwest::Client::new(),
+            &mock.base_url(),
+            MOCK_API_KEY,
+        )),
+        &mock.base_url(),
+        MOCK_API_KEY,
+        downloads,
+        DownloadPolicy {
+            search_timeout: Duration::from_secs(2),
+            completion_grace: Duration::from_secs(2),
+            poll_interval: Duration::from_millis(10),
+            ..DownloadPolicy::default()
+        },
+    );
+    SlskdSource::new(Arc::new(repo), journal, targets)
+}
+
+#[tokio::test]
+async fn slskd_discard_removes_enqueued_files_and_empty_folders_while_keeping_siblings() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-discard-ok");
+    let mount = dir.join("downloads");
+    let journal = journal_with_task("t-slskd-clean", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+
+    // Case 1: album with disc subfolder, leftover track and sidecars -> all removed + empty folders rmdir'd.
+    let disc_dir = mount.join("Dummy (1994)/Disc 1");
+    std::fs::create_dir_all(&disc_dir).expect("disc dir");
+    std::fs::write(disc_dir.join("01 Mysterons.flac"), b"flac-data").expect("track");
+    std::fs::write(disc_dir.join("cover.jpg"), b"jpg").expect("cover");
+    let track_remote = r"@@music\Dummy (1994)\Disc 1\01 Mysterons.flac".to_owned();
+    let cover_remote = r"@@music\Dummy (1994)\Disc 1\cover.jpg".to_owned();
+    mock.inject_transfer("peer", &track_remote, 9, "Completed, Succeeded", None, None);
+    mock.inject_transfer("peer", &cover_remote, 3, "Completed, Succeeded", None, None);
+
+    let source = slskd_source_for(&mock, mount.clone(), journal.clone(), targets.clone());
+    let handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![track_remote.clone(), cover_remote.clone()],
+        sizes: vec![9, 3],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    assert!(source.discard(&handle).await.expect("discard succeeds"));
+    assert!(!disc_dir.exists(), "empty disc folder removed");
+    assert!(
+        !mount.join("Dummy (1994)").exists(),
+        "empty parent album folder removed"
+    );
+    assert!(mount.is_dir(), "mount root stays");
+    let status = source.poll(&handle).await.expect("polls");
+    assert!(
+        status.succeeded_filenames.is_empty(),
+        "slskd history cleared"
+    );
+
+    // Case 2: sibling unrelated file + size-mismatched file stay untouched and keep folder non-empty.
+    let shared_dir = mount.join("Shared Album");
+    std::fs::create_dir_all(&shared_dir).expect("shared dir");
+    std::fs::write(shared_dir.join("01.flac"), b"good").expect("good");
+    std::fs::write(shared_dir.join("02.flac"), b"wrong-length").expect("mismatch");
+    std::fs::write(shared_dir.join("unrelated.txt"), b"keep me").expect("sibling");
+    let good_remote = r"@@music\Shared Album\01.flac".to_owned();
+    let mismatch_remote = r"@@music\Shared Album\02.flac".to_owned();
+    mock.inject_transfer("peer", &good_remote, 4, "Completed, Succeeded", None, None);
+    mock.inject_transfer(
+        "peer",
+        &mismatch_remote,
+        999,
+        "Completed, Succeeded",
+        None,
+        None,
+    );
+    let shared_handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![good_remote, mismatch_remote],
+        sizes: vec![4, 999],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    assert!(
+        source
+            .discard(&shared_handle)
+            .await
+            .expect("discard succeeds")
+    );
+    assert!(
+        !shared_dir.join("01.flac").exists(),
+        "matching file removed"
+    );
+    assert!(
+        shared_dir.join("02.flac").is_file(),
+        "size-mismatched file kept"
+    );
+    assert!(
+        shared_dir.join("unrelated.txt").is_file(),
+        "unrelated sibling kept"
+    );
+    assert!(shared_dir.is_dir(), "non-empty folder kept");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slskd_discard_fails_closed_without_clearing_history_on_mount_faults() {
+    use droppedneedle_acquire::downloads::SourceError;
+    use droppedneedle_acquire::landing::DownloadsFolder;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    struct RestoreMode(PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-discard-faults");
+    let journal = journal_with_task("t-slskd-fault", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+    let remote = r"@@music\Dummy\cover.jpg".to_owned();
+    mock.inject_transfer("peer", &remote, 3, "Completed, Succeeded", None, None);
+    let handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![remote.clone()],
+        sizes: vec![3],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+
+    // 1. Missing/offline mount fails closed without clearing slskd transfer records.
+    let offline = slskd_source_for(
+        &mock,
+        dir.join("missing-mount"),
+        journal.clone(),
+        targets.clone(),
+    );
+    let err = offline
+        .discard(&handle)
+        .await
+        .expect_err("offline mount must fail closed");
+    assert!(
+        matches!(err, SourceError::LocalFault(_)),
+        "expected LocalFault, got {err:?}"
+    );
+    let progress = offline.poll(&handle).await.expect("polls");
+    assert_eq!(
+        progress.succeeded_filenames,
+        vec![remote.clone()],
+        "slskd transfer record kept after offline mount fault"
+    );
+
+    // 2. Linked downloads subfolder fails closed without clearing slskd transfer records.
+    let root = dir.join("root");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&root).expect("root");
+    std::fs::create_dir_all(outside.join("Dummy")).expect("outside");
+    std::fs::write(outside.join("Dummy/cover.jpg"), b"jpg").expect("outside cover");
+    std::os::unix::fs::symlink(&outside, root.join("sub")).expect("linked sub");
+    let linked = slskd_source_for(
+        &mock,
+        DownloadsFolder::with_subpath(root, "sub"),
+        journal.clone(),
+        targets.clone(),
+    );
+    let err = linked
+        .discard(&handle)
+        .await
+        .expect_err("linked subfolder must fail closed");
+    assert!(
+        matches!(err, SourceError::LocalFault(_)),
+        "expected LocalFault, got {err:?}"
+    );
+    assert!(
+        outside.join("Dummy/cover.jpg").is_file(),
+        "linked target untouched"
+    );
+    let progress = linked.poll(&handle).await.expect("polls");
+    assert_eq!(
+        progress.succeeded_filenames,
+        vec![remote.clone()],
+        "slskd transfer record kept after linked subfolder fault"
+    );
+
+    // 3. Read-only folder fails closed without clearing slskd transfer records.
+    let mount = dir.join("downloads");
+    let album = mount.join("Dummy");
+    std::fs::create_dir_all(&album).expect("album");
+    std::fs::write(album.join("cover.jpg"), b"jpg").expect("cover");
+    let _guard = RestoreMode(album.clone());
+    std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o555)).expect("chmod 555");
+    let ro = slskd_source_for(&mock, mount, journal, targets);
+    let err = ro
+        .discard(&handle)
+        .await
+        .expect_err("read-only folder must fail closed");
+    assert!(
+        matches!(err, SourceError::LocalFault(_)),
+        "expected LocalFault, got {err:?}"
+    );
+    let progress = ro.poll(&handle).await.expect("polls");
+    assert_eq!(
+        progress.succeeded_filenames,
+        vec![remote],
+        "slskd transfer record kept after read-only fault"
+    );
+    drop(_guard);
+    assert!(album.join("cover.jpg").is_file(), "read-only file stays");
+}
+
+#[tokio::test]
+async fn slskd_discard_aborts_active_transfers_and_skips_disk_for_queued_only() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-discard-states");
+    let journal = journal_with_task("t-slskd-states", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+
+    // 1. Queued-only transfer skips disk cleanup completely (works even on missing mount).
+    let queued_remote = r"@@music\Dummy\01.flac".to_owned();
+    mock.inject_transfer_progress(
+        "peer",
+        &queued_remote,
+        100,
+        0,
+        "Queued, Remotely",
+        None,
+        None,
+    );
+    let offline_source = slskd_source_for(
+        &mock,
+        dir.join("missing-mount"),
+        journal.clone(),
+        targets.clone(),
+    );
+    let queued_handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![queued_remote.clone()],
+        sizes: vec![100],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    assert!(
+        offline_source
+            .discard(&queued_handle)
+            .await
+            .expect("queued-only discard skips missing mount")
+    );
+    let client = SlskdClient::new(ReqwestSlskdHttp::new(
+        reqwest::Client::new(),
+        &mock.base_url(),
+        MOCK_API_KEY,
+    ));
+    assert!(
+        client
+            .get_downloads("peer")
+            .await
+            .expect("downloads")
+            .is_empty(),
+        "queued transfer cleared in slskd"
+    );
+
+    // 2. Active transfer alongside a completed file: aborts active transfer, removes completed file, clears slskd.
+    let mount = dir.join("downloads");
+    let album = mount.join("Mixed");
+    std::fs::create_dir_all(&album).expect("album");
+    std::fs::write(album.join("01.flac"), b"done").expect("done file");
+    let done_remote = r"@@music\Mixed\01.flac".to_owned();
+    let active_remote = r"@@music\Mixed\02.flac".to_owned();
+    mock.inject_transfer("peer", &done_remote, 4, "Completed, Succeeded", None, None);
+    mock.inject_transfer_progress("peer", &active_remote, 100, 50, "InProgress", None, None);
+    let source = slskd_source_for(&mock, mount.clone(), journal.clone(), targets.clone());
+    let mixed_handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![done_remote, active_remote],
+        sizes: vec![4, 100],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    assert!(
+        source
+            .discard(&mixed_handle)
+            .await
+            .expect("mixed discard succeeds")
+    );
+    assert!(!album.join("01.flac").exists(), "completed file removed");
+    assert!(!album.exists(), "empty album folder removed");
+    assert!(
+        client
+            .get_downloads("peer")
+            .await
+            .expect("downloads")
+            .is_empty(),
+        "both active and completed transfers cleared in slskd"
+    );
+
+    // 3. Already-purged slskd history (matched_transfers == 0, e.g. 90-day expiry): still removes files on disk.
+    let expired_dir = mount.join("Expired");
+    std::fs::create_dir_all(&expired_dir).expect("expired dir");
+    std::fs::write(expired_dir.join("01.flac"), b"old!").expect("old file");
+    let expired_handle = SourceHandle {
+        username: "ghost".to_owned(),
+        filenames: vec![r"@@music\Expired\01.flac".to_owned()],
+        sizes: vec![4],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    assert!(
+        source
+            .discard(&expired_handle)
+            .await
+            .expect("expired discard succeeds")
+    );
+    assert!(
+        !expired_dir.exists(),
+        "expired file and empty folder removed"
+    );
+
+    // 4. Empty filenames handle skips disk without faulting on missing mount.
+    let empty_handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: Vec::new(),
+        sizes: Vec::new(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    assert!(
+        offline_source
+            .discard(&empty_handle)
+            .await
+            .expect("empty handle succeeds")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slskd_discard_protects_unrelated_copies_keeps_completed_on_abort_fault_and_preserves_peer_dir()
+ {
+    use droppedneedle_acquire::downloads::SourceError;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-discard-regression");
+    let mount = dir.join("downloads");
+    let journal = journal_with_task("t-slskd-reg", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+
+    // 1. Already-removed imported track in Dummy (1994)/01.flac must NOT delete a same-named,
+    // same-sized User Manual Copy/01.flac or flat 01.flac.
+    let imported_dir = mount.join("Dummy (1994)");
+    let manual_dir = mount.join("User Manual Copy");
+    std::fs::create_dir_all(&imported_dir).expect("imported dir");
+    std::fs::create_dir_all(&manual_dir).expect("manual dir");
+    std::fs::write(imported_dir.join("cover.jpg"), b"jpg").expect("leftover cover");
+    std::fs::write(manual_dir.join("01.flac"), b"same6b").expect("manual copy");
+    std::fs::write(mount.join("01.flac"), b"same6b").expect("flat copy");
+
+    let track_remote = r"@@music\Dummy (1994)\01.flac".to_owned();
+    let cover_remote = r"@@music\Dummy (1994)\cover.jpg".to_owned();
+    mock.inject_transfer("peer", &track_remote, 6, "Completed, Succeeded", None, None);
+    mock.inject_transfer("peer", &cover_remote, 3, "Completed, Succeeded", None, None);
+    let source = slskd_source_for(&mock, mount.clone(), journal.clone(), targets.clone());
+    let handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![track_remote, cover_remote],
+        sizes: vec![6, 3],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    assert!(source.discard(&handle).await.expect("discard succeeds"));
+    assert!(
+        !imported_dir.exists(),
+        "leftover cover and empty album folder removed"
+    );
+    assert!(
+        manual_dir.join("01.flac").is_file(),
+        "unrelated User Manual Copy/01.flac must never be deleted"
+    );
+    assert!(
+        mount.join("01.flac").is_file(),
+        "unrelated flat 01.flac must never be deleted"
+    );
+
+    // 2. Active + completed transfer on an offline mount: active transfer is aborted while the
+    // completed transfer record stays in slskd and discard returns Err(SourceError::LocalFault).
+    let done_remote = r"@@music\HalfDone\01.flac".to_owned();
+    let active_remote = r"@@music\HalfDone\02.flac".to_owned();
+    mock.inject_transfer("peer", &done_remote, 6, "Completed, Succeeded", None, None);
+    mock.inject_transfer_progress("peer", &active_remote, 100, 40, "InProgress", None, None);
+    let offline_source = slskd_source_for(
+        &mock,
+        dir.join("missing-mount"),
+        journal.clone(),
+        targets.clone(),
+    );
+    let mixed_handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![done_remote.clone(), active_remote.clone()],
+        sizes: vec![6, 100],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let err = offline_source
+        .discard(&mixed_handle)
+        .await
+        .expect_err("offline mount must fail closed");
+    assert!(
+        matches!(err, SourceError::LocalFault(_)),
+        "expected LocalFault, got {err:?}"
+    );
+    let client = SlskdClient::new(ReqwestSlskdHttp::new(
+        reqwest::Client::new(),
+        &mock.base_url(),
+        MOCK_API_KEY,
+    ));
+    let remaining = client.get_downloads("peer").await.expect("downloads");
+    let remaining_names: Vec<&str> = remaining.iter().map(|t| t.filename.as_str()).collect();
+    assert_eq!(
+        remaining_names,
+        vec![done_remote.as_str()],
+        "active transfer aborted while completed transfer record stays intact"
+    );
+
+    // 3. Sibling album under {mount}/alice/Album B/ preserves {mount}/alice/ while removing
+    // {mount}/alice/Album A/.
+    let alice_a = mount.join("alice/Album A");
+    let alice_b = mount.join("alice/Album B");
+    std::fs::create_dir_all(&alice_a).expect("alice album a");
+    std::fs::create_dir_all(&alice_b).expect("alice album b");
+    std::fs::write(alice_a.join("01.flac"), b"tracka").expect("track a");
+    std::fs::write(alice_b.join("01.flac"), b"trackb").expect("track b");
+    let alice_remote = r"@@music\Album A\01.flac".to_owned();
+    mock.inject_transfer(
+        "alice",
+        &alice_remote,
+        6,
+        "Completed, Succeeded",
+        None,
+        None,
+    );
+    let alice_handle = SourceHandle {
+        username: "alice".to_owned(),
+        filenames: vec![alice_remote],
+        sizes: vec![6],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    assert!(
+        source
+            .discard(&alice_handle)
+            .await
+            .expect("alice discard succeeds")
+    );
+    assert!(!alice_a.exists(), "alice/Album A removed");
+    assert!(mount.join("alice").is_dir(), "alice peer dir preserved");
+    assert!(
+        alice_b.join("01.flac").is_file(),
+        "sibling album under alice/Album B preserved"
+    );
+
+    // 4. Partial batch (01.flac succeeded, 02.flac errored) only cleans succeeded files and never
+    // removes an unrelated same-named file on disk for the errored entry.
+    let partial_dir = mount.join("Partial");
+    std::fs::create_dir_all(&partial_dir).expect("partial dir");
+    std::fs::write(partial_dir.join("01.flac"), b"good11").expect("good11");
+    std::fs::write(partial_dir.join("02.flac"), b"keep22").expect("keep22");
+    let partial_ok = r"@@music\Partial\01.flac".to_owned();
+    let partial_err = r"@@music\Partial\02.flac".to_owned();
+    mock.inject_transfer("peer", &partial_ok, 6, "Completed, Succeeded", None, None);
+    mock.inject_transfer("peer", &partial_err, 6, "Completed, Errored", None, None);
+    let partial_handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![partial_ok.clone(), partial_ok, partial_err],
+        sizes: vec![0, 6, 6],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    assert!(
+        source
+            .discard(&partial_handle)
+            .await
+            .expect("partial discard succeeds")
+    );
+    assert!(
+        !partial_dir.join("01.flac").exists(),
+        "succeeded file removed (dedup kept positive size)"
+    );
+    assert!(
+        partial_dir.join("02.flac").is_file(),
+        "errored file in partial batch is never hunted on disk"
+    );
+}
+
 /// Files under `dir`, recursively.
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("source folder reads") {

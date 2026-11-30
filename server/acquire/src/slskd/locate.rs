@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::landing::DownloadsFolder;
+use crate::landing::confine::{self, FolderFault, Place};
 
 /// Shared cap for all normalized fallback directory entries.
 const MAX_WALK_ENTRIES: usize = 10_000;
@@ -292,6 +293,221 @@ impl Locator {
         None
     }
 
+    /// Resolve an enqueued file inside the mounted slskd downloads directory
+    /// for post-settle deletion.
+    ///
+    /// Strictly fail-closed: never uses loose whole-mount name-only or fuzzy
+    /// walks, and surfaces non-`NotFound` filesystem errors (such as `EACCES`
+    /// or `EIO`) so an unreadable folder never looks already cleaned. Every
+    /// candidate must sit inside `self.downloads` via [`confine::place`] (no
+    /// symlinks anywhere below the root), be a regular file, and match `size`
+    /// whenever positive.
+    pub fn locate_for_removal(
+        &self,
+        username: &str,
+        remote_filename: &str,
+        size: Option<i64>,
+    ) -> std::io::Result<Option<PathBuf>> {
+        let parts: Vec<&str> = remote_filename
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect();
+        if parts.is_empty() || parts.contains(&"..") || parts.iter().any(|part| part.contains('\0'))
+        {
+            return Ok(None);
+        }
+        let mount = match self.downloads.resolve() {
+            Ok(real) => real,
+            Err(FolderFault::Unresolved) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "slskd downloads folder could not be resolved",
+                ));
+            }
+            Err(FolderFault::Link) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "slskd downloads subfolder is a symbolic link",
+                ));
+            }
+        };
+        let basename = parts[parts.len() - 1];
+        let normalised_basename = normalised_filename(basename);
+        let expected_size = size
+            .filter(|size| *size > 0)
+            .and_then(|size| u64::try_from(size).ok());
+        let mounts = [self.downloads.clone()];
+        let mut budget = EntryBudget::new(MAX_WALK_ENTRIES);
+
+        // 1. Parent + disc/sub folder `{mount}/{parts[len-3]}/{parts[len-2]}/{basename}`
+        // plus unique NFC alias in that folder (checked before leaf-only so
+        // `Box Set/Disc 1/01.flac` prefers `{mount}/Box Set/Disc 1/` over an
+        // unrelated `{mount}/Disc 1/`).
+        if parts.len() >= 3
+            && let Some(dir) = real_dir_beneath(
+                &mount
+                    .join(parts[parts.len() - 3])
+                    .join(parts[parts.len() - 2]),
+                &mounts,
+            )?
+        {
+            match find_removal_in_real_directory(
+                &dir,
+                basename,
+                &normalised_basename,
+                expected_size,
+                &mounts,
+                &mut budget,
+            )? {
+                RemovalLookup::Hit(path) => return Ok(Some(path)),
+                RemovalLookup::FailClosed => return Ok(None),
+                RemovalLookup::NotFound => {}
+            }
+        }
+
+        // 2. Exact leaf folder `{mount}/{parts[len-2]}/{basename}` plus unique
+        // NFC alias inside that exact folder only.
+        let exact_leaf = if parts.len() >= 2 {
+            real_dir_beneath(&mount.join(parts[parts.len() - 2]), &mounts)?
+        } else {
+            None
+        };
+        if let Some(leaf_dir) = &exact_leaf {
+            match find_removal_in_real_directory(
+                leaf_dir,
+                basename,
+                &normalised_basename,
+                expected_size,
+                &mounts,
+                &mut budget,
+            )? {
+                RemovalLookup::Hit(path) => return Ok(Some(path)),
+                RemovalLookup::FailClosed => return Ok(None),
+                RemovalLookup::NotFound => {}
+            }
+        }
+
+        // 3. Peer-scoped probes under `{mount}/{username}/` when `username` is
+        // a plain segment and a real directory beneath `mount`:
+        //   - direct `{mount}/{username}/{parts[len-3]}/{parts[len-2]}/{basename}`
+        //   - direct `{mount}/{username}/{parts[len-2]}/{basename}`
+        //   - bounded walk ONLY when `expected_size.is_some()` and (when
+        //     `parts.len() >= 2`) immediate parent matches `leaf` or its
+        //     sanitized/NFC form, unique across exact and NFC.
+        if is_plain_segment(username)
+            && let Some(user_root) = real_dir_beneath(&mount.join(username), &mounts)?
+        {
+            if parts.len() >= 3
+                && let Some(dir) = real_dir_beneath(
+                    &user_root
+                        .join(parts[parts.len() - 3])
+                        .join(parts[parts.len() - 2]),
+                    &mounts,
+                )?
+            {
+                match find_removal_in_real_directory(
+                    &dir,
+                    basename,
+                    &normalised_basename,
+                    expected_size,
+                    &mounts,
+                    &mut budget,
+                )? {
+                    RemovalLookup::Hit(path) => return Ok(Some(path)),
+                    RemovalLookup::FailClosed => return Ok(None),
+                    RemovalLookup::NotFound => {}
+                }
+            }
+            if parts.len() >= 2
+                && let Some(dir) =
+                    real_dir_beneath(&user_root.join(parts[parts.len() - 2]), &mounts)?
+            {
+                match find_removal_in_real_directory(
+                    &dir,
+                    basename,
+                    &normalised_basename,
+                    expected_size,
+                    &mounts,
+                    &mut budget,
+                )? {
+                    RemovalLookup::Hit(path) => return Ok(Some(path)),
+                    RemovalLookup::FailClosed => return Ok(None),
+                    RemovalLookup::NotFound => {}
+                }
+            }
+            if expected_size.is_some() {
+                let required_leaf = (parts.len() >= 2).then_some(parts[parts.len() - 2]);
+                match walk_removal_peer(
+                    &user_root,
+                    required_leaf,
+                    basename,
+                    &normalised_basename,
+                    expected_size,
+                    &mounts,
+                    &mut budget,
+                )? {
+                    RemovalLookup::Hit(path) => return Ok(Some(path)),
+                    RemovalLookup::FailClosed => return Ok(None),
+                    RemovalLookup::NotFound => {}
+                }
+            }
+        }
+
+        // 4. Flat layout `{mount}/{basename}` ONLY when `parts.len() == 1`.
+        if parts.len() == 1
+            && let Some(hit) =
+                check_removal_candidate(&mount.join(basename), expected_size, &mounts)?
+        {
+            return Ok(Some(hit));
+        }
+
+        // 5. Sanitized top-level folder scan `{mount}/{child}/{basename}` ONLY
+        // when `parts.len() >= 2`, `{mount}/{leaf}` does not exist as a real
+        // directory, `expected_size.is_some()`, `child` matches a sanitized or
+        // NFC form of `leaf`, and the hit is unique across the mount.
+        if parts.len() >= 2 && exact_leaf.is_none() && expected_size.is_some() {
+            let leaf = parts[parts.len() - 2];
+            let mut children: Vec<PathBuf> = Vec::new();
+            for entry in std::fs::read_dir(&mount)? {
+                children.push(entry?.path());
+            }
+            children.sort();
+            let mut matches: HashSet<PathBuf> = HashSet::new();
+            for child in children {
+                if !budget.take() {
+                    return Ok(None);
+                }
+                let Some(child_name) = child.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if !matches_sanitised_folder(child_name, leaf) {
+                    continue;
+                }
+                let meta = match std::fs::symlink_metadata(&child) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
+                };
+                if !meta.file_type().is_dir() {
+                    continue;
+                }
+                if let Some(hit) =
+                    check_removal_candidate(&child.join(basename), expected_size, &mounts)?
+                {
+                    matches.insert(hit);
+                    if matches.len() > 1 {
+                        return Ok(None);
+                    }
+                }
+            }
+            if matches.len() == 1 {
+                return Ok(matches.into_iter().next());
+            }
+        }
+
+        Ok(None)
+    }
+
     /// Find stranded partial bytes by exact basename (then NFC alias at
     /// most) inside the incomplete mount.
     ///
@@ -443,6 +659,213 @@ impl Locator {
 
 fn normalised_filename(value: &str) -> String {
     value.nfc().collect()
+}
+
+enum RemovalLookup {
+    Hit(PathBuf),
+    FailClosed,
+    NotFound,
+}
+
+fn is_plain_segment(value: &str) -> bool {
+    !value.is_empty() && value != "." && value != ".." && !value.contains(['/', '\\', '\0'])
+}
+
+fn is_illegal_dir_char(ch: char) -> bool {
+    matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control()
+}
+
+/// Whether an on-disk folder name matches a remote folder name directly,
+/// after NFC normalization, or after illegal-character sanitization
+/// (replacing `<>:"/\|?*` / ASCII control characters with `_` or removing
+/// them, optionally trimming trailing dots and spaces).
+fn matches_sanitised_folder(disk_name: &str, remote_leaf: &str) -> bool {
+    let disk_nfc = normalised_filename(disk_name);
+    let remote_nfc = normalised_filename(remote_leaf);
+    if disk_nfc.is_empty() || remote_nfc.is_empty() {
+        return false;
+    }
+    if disk_nfc == remote_nfc {
+        return true;
+    }
+    let replaced: String = remote_nfc
+        .chars()
+        .map(|ch| if is_illegal_dir_char(ch) { '_' } else { ch })
+        .collect();
+    let stripped: String = remote_nfc
+        .chars()
+        .filter(|ch| !is_illegal_dir_char(*ch))
+        .collect();
+    let matches_trimmed = |value: &str| {
+        let trimmed = value.trim_end_matches(['.', ' ']);
+        !trimmed.is_empty() && disk_nfc == trimmed
+    };
+    disk_nfc == replaced
+        || (!stripped.is_empty() && disk_nfc == stripped)
+        || matches_trimmed(&remote_nfc)
+        || matches_trimmed(&replaced)
+        || matches_trimmed(&stripped)
+}
+
+fn real_dir_beneath(
+    directory: &Path,
+    mounts: &[DownloadsFolder],
+) -> std::io::Result<Option<PathBuf>> {
+    let Place::Inside(real_dir) = confine::place(directory, mounts) else {
+        return Ok(None);
+    };
+    match std::fs::symlink_metadata(&real_dir) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(Some(real_dir)),
+        Ok(_) => Ok(None),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ENOTDIR) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn check_removal_candidate(
+    candidate: &Path,
+    expected_size: Option<u64>,
+    mounts: &[DownloadsFolder],
+) -> std::io::Result<Option<PathBuf>> {
+    let Place::Inside(resolved) = confine::place(candidate, mounts) else {
+        return Ok(None);
+    };
+    let meta = match std::fs::symlink_metadata(&resolved) {
+        Ok(meta) => meta,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ENOTDIR) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    if !meta.file_type().is_file() {
+        return Ok(None);
+    }
+    if let Some(want) = expected_size
+        && meta.len() != want
+    {
+        return Ok(None);
+    }
+    Ok(Some(resolved))
+}
+
+fn find_removal_in_real_directory(
+    real_dir: &Path,
+    basename: &str,
+    normalised_basename: &str,
+    expected_size: Option<u64>,
+    mounts: &[DownloadsFolder],
+    budget: &mut EntryBudget,
+) -> std::io::Result<RemovalLookup> {
+    if let Some(hit) = check_removal_candidate(&real_dir.join(basename), expected_size, mounts)? {
+        return Ok(RemovalLookup::Hit(hit));
+    }
+    let entries = match std::fs::read_dir(real_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RemovalLookup::NotFound);
+        }
+        Err(error) => return Err(error),
+    };
+    let mut matches: HashSet<PathBuf> = HashSet::new();
+    for entry in entries {
+        let entry = entry?;
+        if !budget.take() {
+            return Ok(RemovalLookup::FailClosed);
+        }
+        if normalised_filename(&entry.file_name().to_string_lossy()) != normalised_basename {
+            continue;
+        }
+        if let Some(hit) = check_removal_candidate(&entry.path(), expected_size, mounts)? {
+            matches.insert(hit);
+            if matches.len() > 1 {
+                return Ok(RemovalLookup::FailClosed);
+            }
+        }
+    }
+    Ok(match matches.into_iter().next() {
+        Some(hit) => RemovalLookup::Hit(hit),
+        None => RemovalLookup::NotFound,
+    })
+}
+
+fn walk_removal_peer(
+    user_root: &Path,
+    required_leaf: Option<&str>,
+    basename: &str,
+    normalised_basename: &str,
+    expected_size: Option<u64>,
+    mounts: &[DownloadsFolder],
+    budget: &mut EntryBudget,
+) -> std::io::Result<RemovalLookup> {
+    let mut stack = vec![user_root.to_path_buf()];
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut matches: HashSet<PathBuf> = HashSet::new();
+    while let Some(current) = stack.pop() {
+        if !seen_dirs.insert(current.clone()) {
+            continue;
+        }
+        let entries = match std::fs::read_dir(&current) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let parent_matches = match required_leaf {
+            None => true,
+            Some(leaf) => {
+                current != user_root
+                    && current
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|dir_name| matches_sanitised_folder(dir_name, leaf))
+            }
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !budget.take() {
+                return Ok(RemovalLookup::FailClosed);
+            }
+            let path = entry.path();
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.file_type().is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !parent_matches || !meta.file_type().is_file() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let name_matches = file_name == basename
+                || normalised_filename(&file_name.to_string_lossy()) == normalised_basename;
+            if !name_matches {
+                continue;
+            }
+            if let Some(hit) = check_removal_candidate(&path, expected_size, mounts)? {
+                matches.insert(hit);
+                if matches.len() > 1 {
+                    return Ok(RemovalLookup::FailClosed);
+                }
+            }
+        }
+    }
+    Ok(match matches.into_iter().next() {
+        Some(hit) => RemovalLookup::Hit(hit),
+        None => RemovalLookup::NotFound,
+    })
 }
 
 fn sorted_children(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -890,5 +1313,343 @@ fn walk_find_fuzzy(
     match matches.into_iter().next() {
         Some(hit) => AliasOutcome::Hit(hit),
         None => AliasOutcome::NotFound,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_for_removal_matches_exact_leaf_disc_peer_flat_and_unique_sanitized() {
+        let scratch =
+            droppedneedle_kernel::test_support::ScratchDir::new("locate-removal").expect("scratch");
+        let mount = scratch
+            .path()
+            .canonicalize()
+            .expect("scratch path")
+            .join("downloads");
+        std::fs::create_dir_all(mount.join("OK Computer")).expect("leaf dir");
+        std::fs::create_dir_all(mount.join("Box Set/Disc 1")).expect("disc dir");
+        std::fs::create_dir_all(mount.join("alice/nested/Vault")).expect("peer dir");
+        std::fs::create_dir_all(mount.join("alice/Direct Album")).expect("peer direct dir");
+        std::fs::create_dir_all(mount.join("Album_ Sanitised_")).expect("sanitized dir");
+        std::fs::create_dir_all(mount.join("Other Album")).expect("other dir");
+
+        let leaf_file = mount.join("OK Computer/01 Track.flac");
+        let nfc_file = mount.join("OK Computer/caf\u{e9}.flac");
+        let disc_file = mount.join("Box Set/Disc 1/01 Intro.flac");
+        let peer_nested_file = mount.join("alice/nested/Vault/buried.flac");
+        let peer_direct_file = mount.join("alice/Direct Album/01.flac");
+        let flat_file = mount.join("flat.flac");
+        let sanitized_file = mount.join("Album_ Sanitised_/cover.jpg");
+        let other_cover = mount.join("Other Album/cover.jpg");
+
+        std::fs::write(&leaf_file, b"leaf12").expect("leaf");
+        std::fs::write(&nfc_file, b"nfc123").expect("nfc");
+        std::fs::write(&disc_file, b"disc12").expect("disc");
+        std::fs::write(&peer_nested_file, b"peer12").expect("peer nested");
+        std::fs::write(&peer_direct_file, b"dir123").expect("peer direct");
+        std::fs::write(&flat_file, b"flat12").expect("flat");
+        std::fs::write(&sanitized_file, b"unique-cover-bytes").expect("sanitized");
+        std::fs::write(&other_cover, b"different-size").expect("other cover");
+
+        let locator = Locator::new(mount.clone(), None);
+
+        // Step 1: parent + disc subfolder when parts.len() >= 3.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Box Set\Disc 1\01 Intro.flac", Some(6))
+                .expect("locates"),
+            Some(disc_file)
+        );
+
+        // Step 2: exact leaf folder + NFC alias inside that exact folder.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\OK Computer\01 Track.flac", Some(6))
+                .expect("locates"),
+            Some(leaf_file.clone())
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\OK Computer\01 Track.flac", None)
+                .expect("locates"),
+            Some(leaf_file)
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", "@@music\\OK Computer\\cafe\u{301}.flac", Some(6))
+                .expect("locates"),
+            Some(nfc_file)
+        );
+
+        // Step 3: peer-scoped direct folder (works even with unknown size) and bounded nested walk
+        // requiring matching leaf folder + known size.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Direct Album\01.flac", None)
+                .expect("locates"),
+            Some(peer_direct_file)
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Vault\buried.flac", Some(6))
+                .expect("locates"),
+            Some(peer_nested_file)
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Unknown\buried.flac", Some(6))
+                .expect("locates"),
+            None,
+            "peer walk must not match nested folder whose name does not match leaf"
+        );
+
+        // Step 4: flat layout ONLY when parts.len() == 1.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", "flat.flac", None)
+                .expect("locates"),
+            Some(flat_file)
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Other\flat.flac", Some(6))
+                .expect("locates"),
+            None,
+            "nested remote filename must never match flat mount file even with known size"
+        );
+
+        // Step 5: sanitized top-level folder scan only when size is known, leaf dir missing, and
+        // child name matches sanitized/NFC leaf uniquely.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Album: Sanitised?\cover.jpg", Some(18))
+                .expect("locates"),
+            Some(sanitized_file)
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Album: Sanitised?\cover.jpg", None)
+                .expect("locates"),
+            None,
+            "sanitized top-level scan requires known byte size"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_for_removal_fails_closed_on_mismatch_ambiguity_symlinks_and_traversal() {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("locate-removal-fail")
+            .expect("scratch");
+        let base = scratch.path().canonicalize().expect("scratch path");
+        let mount = base.join("downloads");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(mount.join("Album")).expect("album");
+        std::fs::create_dir_all(mount.join("Album_ Sanitised_")).expect("sanitised a");
+        std::fs::create_dir_all(mount.join("Album Sanitised")).expect("sanitised b");
+        std::fs::create_dir_all(mount.join("bob/Sub1/Dup")).expect("bob sub1");
+        std::fs::create_dir_all(mount.join("bob/Sub2/Dup")).expect("bob sub2");
+        std::fs::create_dir_all(&outside).expect("outside");
+
+        std::fs::write(mount.join("Album/01.flac"), b"actual").expect("track");
+        std::fs::write(mount.join("Album/01. Track One.flac"), b"fuzzy!").expect("fuzzy");
+        std::fs::write(mount.join("Album_ Sanitised_/cover.jpg"), b"same-size").expect("cover a");
+        std::fs::write(mount.join("Album Sanitised/cover.jpg"), b"same-size").expect("cover b");
+        std::fs::write(mount.join("bob/Sub1/Dup/dup.flac"), b"1234").expect("dup1");
+        std::fs::write(mount.join("bob/Sub2/Dup/dup.flac"), b"1234").expect("dup2");
+        std::fs::write(mount.join("bob/Sub1/Dup/deep.flac"), b"deep").expect("deep");
+        std::fs::write(outside.join("secret.flac"), b"secret").expect("secret");
+
+        std::os::unix::fs::symlink(outside.join("secret.flac"), mount.join("Album/linked.flac"))
+            .expect("file link");
+        std::os::unix::fs::symlink(&outside, mount.join("LinkedDir")).expect("dir link");
+        std::os::unix::fs::symlink(&outside, mount.join("linked_peer")).expect("peer link");
+
+        let locator = Locator::new(mount.clone(), None);
+
+        // Size mismatch refused.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Album\01.flac", Some(999))
+                .expect("locates"),
+            None
+        );
+
+        // Ambiguous cover.jpg across two sanitized folders matching the same leaf refused.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Album: Sanitised?\cover.jpg", Some(9))
+                .expect("locates"),
+            None
+        );
+
+        // Ambiguous duplicate inside peer-scoped folder refused.
+        assert_eq!(
+            locator
+                .locate_for_removal("bob", r"@@music\Dup\dup.flac", Some(4))
+                .expect("locates"),
+            None
+        );
+
+        // No fuzzy fallback for removal.
+        assert_eq!(
+            locator
+                .locate_for_removal(
+                    "alice",
+                    r"@@music\Album\Artist - Album - 01 - Track One.flac",
+                    Some(6),
+                )
+                .expect("locates"),
+            None
+        );
+
+        // Symlinks (file, folder, peer dir) refused.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Album\linked.flac", Some(6))
+                .expect("locates"),
+            None
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\LinkedDir\secret.flac", Some(6))
+                .expect("locates"),
+            None
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("linked_peer", r"@@music\Missing\secret.flac", Some(6))
+                .expect("locates"),
+            None
+        );
+
+        // Traversal, empty name, NUL byte, and dot/slash usernames refused.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"..\..\outside\secret.flac", Some(6))
+                .expect("locates"),
+            None
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", "", Some(6))
+                .expect("locates"),
+            None
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", "@@music\\Album\\01\0.flac", Some(6))
+                .expect("locates"),
+            None
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal(".", r"@@music\Dup\deep.flac", Some(4))
+                .expect("locates"),
+            None,
+            "dot username must never find deeply nested files via peer walk"
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("..", r"@@music\Missing\secret.flac", Some(6))
+                .expect("locates"),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_for_removal_prevents_cross_folder_flat_and_peer_false_matches() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct RestoreMode(PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("locate-removal-strict")
+            .expect("scratch");
+        let mount = scratch
+            .path()
+            .canonicalize()
+            .expect("scratch path")
+            .join("downloads");
+        std::fs::create_dir_all(mount.join("Album")).expect("album");
+        std::fs::create_dir_all(mount.join("Other Album")).expect("other album");
+        std::fs::create_dir_all(mount.join("Album_ Sanitised_")).expect("sanitised");
+        std::fs::create_dir_all(mount.join("bob/Album B")).expect("bob other");
+        std::fs::create_dir_all(mount.join("Box Set/Disc 1")).expect("box disc");
+        std::fs::create_dir_all(mount.join("Disc 1")).expect("top disc");
+        std::fs::create_dir_all(mount.join("Locked")).expect("locked");
+
+        // Already-removed Album/01.flac must never match Other Album/01.flac or flat 01.flac.
+        std::fs::write(mount.join("Other Album/01.flac"), b"abcdef").expect("other track");
+        std::fs::write(mount.join("01.flac"), b"abcdef").expect("flat track");
+        std::fs::write(mount.join("Album_ Sanitised_/cover.jpg"), b"cover-123").expect("sanitised");
+        std::fs::write(mount.join("bob/Album B/cover.jpg"), b"same-cover").expect("bob cover");
+        let box_track = mount.join("Box Set/Disc 1/01.flac");
+        std::fs::write(&box_track, b"disc-1").expect("box track");
+        std::fs::write(mount.join("Disc 1/01.flac"), b"disc-1").expect("top disc track");
+        std::fs::write(mount.join("Locked/01.flac"), b"locked").expect("locked file");
+
+        let locator = Locator::new(mount.clone(), None);
+
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Album\01.flac", Some(6))
+                .expect("locates"),
+            None,
+            "missing file in existing Album must not match Other Album or flat 01.flac"
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Missing\01.flac", Some(6))
+                .expect("locates"),
+            None,
+            "missing folder must not match unrelated Other Album or flat 01.flac"
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Album: Sanitised?\cover.jpg", Some(9))
+                .expect("locates"),
+            Some(mount.join("Album_ Sanitised_/cover.jpg")),
+            "sanitised folder matching remote leaf still resolves"
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("bob", r"@@music\Album A\cover.jpg", None)
+                .expect("locates"),
+            None,
+            "peer walk with unknown size must not cross to bob/Album B"
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("bob", r"@@music\Album A\cover.jpg", Some(10))
+                .expect("locates"),
+            None,
+            "peer walk with known size must not cross to bob/Album B"
+        );
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Box Set\Disc 1\01.flac", Some(6))
+                .expect("locates"),
+            Some(box_track),
+            "Box Set/Disc 1 is preferred over unrelated top-level Disc 1"
+        );
+
+        // Unreadable (0o000) album folder fails closed with Err instead of returning Ok(None).
+        let locked = mount.join("Locked");
+        let _guard = RestoreMode(locked.clone());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+        let err = locator
+            .locate_for_removal("alice", r"@@music\Locked\01.flac", Some(6))
+            .expect_err("unreadable album folder must surface I/O error");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }
