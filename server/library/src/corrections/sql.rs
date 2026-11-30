@@ -191,6 +191,8 @@ droppedneedle_kernel::sql! {
              AND retired_into_album_id IS NULL)";
     pub(super) REGROUP = "UPDATE local_albums SET grouping_source = 'manual', grouping_locked = 1, \
              updated_at = ?2, row_revision = row_revision + 1 WHERE id = ?1";
+    pub(super) TOUCH_ALBUM = "UPDATE local_albums SET updated_at = ?2, \
+             row_revision = row_revision + 1 WHERE id = ?1";
     pub(super) ADD_SPLIT_ALBUM = "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
          album_artist_name, album_artist_name_folded, album_artist_id, album_artist_sort_name, \
          year, original_release_date, primary_genre, is_compilation, grouping_source, \

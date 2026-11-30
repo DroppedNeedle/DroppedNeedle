@@ -157,11 +157,12 @@ droppedneedle_kernel::sql! {
     /// Whether anyone marked album `?1`'s match as looking wrong.
     pub(super) LOOKS_WRONG = "SELECT EXISTS (SELECT 1 FROM library_album_looks_wrong \
          WHERE local_album_id = ?1)";
-    /// Whether a track of an album other than `?3` sits directly in folder
-    /// `?2` (empty, or ending in `/`) of library folder `?1`.
+    /// Whether an indexed track of an album other than `?3` sits directly in
+    /// folder `?2` (empty, or ending in `/`) of library folder `?1`.
     pub(super) FOLDER_SHARED = "SELECT EXISTS (SELECT 1 FROM local_tracks \
          WHERE root_id = ?1 AND relative_path >= ?2 AND relative_path < ?2 || char(1114111) \
          AND instr(substr(relative_path, length(?2) + 1), '/') = 0 \
+         AND +availability = 'indexed' \
          AND local_album_id IS NOT ?3)";
     pub(super) OVERRIDES = "SELECT id, row_revision, field_name, mode, value_json FROM library_management_overrides \
          WHERE local_album_id = ?1 OR local_track_id = ?2 \

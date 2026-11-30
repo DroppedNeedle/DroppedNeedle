@@ -897,10 +897,12 @@ Run from the repo root. `make help` lists every target.
   joins the album's copy on the album's edition.
 - Two live copies whose accepted match names the same release, sharing no
   release track or recording, every file of both placed on a release
-  track, neither grouped by hand, kept apart by a person or by an undo, or
-  hands-off unless both are, join immediately when an accepted edition is
-  chosen, confirmed, placed or automatically sealed (with a scan's end as
-  the backstop), the joined files locked to the album that keeps them.
+  track, neither grouped by hand (a manual merge locks its moved files
+  without marking the receiving album grouped by hand, unlike a split or
+  track move), kept apart by a person or by an undo, or hands-off unless
+  both are, join immediately when an accepted edition is chosen, confirmed,
+  placed or automatically sealed (with a scan's end as the backstop), the
+  joined files locked to the album that keeps them.
   Catalog only, listed in the album's history with an Undo that brings the
   copy, its files and its match back and keeps it apart; hearts, ratings,
   plays and playlist entries stay. A locked file whose tags now give the
