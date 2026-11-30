@@ -519,6 +519,32 @@ fn queue_handle(handle: &SourceHandle) -> super::usenet::sabnzbd::TaskHandle {
     }
 }
 
+/// Whether `dir_name` is a DroppedNeedle job folder matching `job_name`.
+///
+/// Matches `job_name` exactly or `<job_name>.<positive-digits>` (SABnzbd
+/// collision suffix), requiring a `droppedneedle-` prefix. When `job_name`
+/// is empty, falls back to the strict `droppedneedle-<32hex>-<n>` shape.
+fn matches_job_folder(dir_name: &str, job_name: &str) -> bool {
+    if job_name.is_empty() {
+        return super::downloads::orphans::job_name_parts(dir_name).is_some();
+    }
+    if !job_name.starts_with("droppedneedle-") || job_name == "droppedneedle-" {
+        return false;
+    }
+    if dir_name == job_name {
+        return true;
+    }
+    let Some(suffix) = dir_name
+        .strip_prefix(job_name)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+        && suffix.bytes().any(|b| b != b'0')
+}
+
 /// The Usenet download clients (SABnzbd and NZBGet) plus the indexers they
 /// fetch from, behind the fetch seam. New jobs go to one client; a job
 /// already sent is followed on the client that took it.
@@ -1044,6 +1070,99 @@ impl UsenetSource {
 
     async fn discard_records(&self, handle: &SourceHandle) -> Result<bool, SourceError> {
         let queue_handle = queue_handle(handle);
+        let seen = match self.clients.inspect_materialization(&queue_handle).await {
+            Ok(seen) => seen,
+            Err(UsenetError::ClientGone(name)) => {
+                tracing::info!(
+                    client = name,
+                    job = %handle.job_name,
+                    "client gone; nothing to discard"
+                );
+                return Ok(true);
+            }
+            Err(error) => return Err(usenet_error(error)),
+        };
+        if seen.state == "completed" {
+            if !seen.mount_healthy {
+                return Err(SourceError::LocalFault(format!(
+                    "downloads mount is unavailable for completed job {}",
+                    handle.job_name
+                )));
+            }
+            if seen.workspace_path.is_empty() {
+                tracing::warn!(
+                    job = %handle.job_name,
+                    remote_storage = %seen.remote_storage,
+                    "completed job has no resolved local folder; skipping local removal"
+                );
+            } else {
+                let workspace = PathBuf::from(&seen.workspace_path);
+                let basename = workspace.file_name().and_then(|name| name.to_str());
+                if basename.is_some_and(|name| matches_job_folder(name, &handle.job_name)) {
+                    let mounts: Vec<crate::landing::confine::DownloadsFolder> = self
+                        .clients
+                        .downloads_mounts(&queue_handle)
+                        .map_err(usenet_error)?
+                        .into_iter()
+                        .map(crate::landing::confine::DownloadsFolder::from)
+                        .collect();
+                    let job_name = handle.job_name.clone();
+                    let removed = tokio::task::spawn_blocking(move || {
+                        let folders: Vec<PathBuf> = mounts
+                            .iter()
+                            .filter_map(|mount| mount.resolve().ok())
+                            .collect();
+                        let resolved = match crate::landing::confine::place(&workspace, &mounts) {
+                            crate::landing::confine::Place::Inside(resolved) => resolved,
+                            crate::landing::confine::Place::Outside => {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    "completed job folder is outside the downloads mount or through a link",
+                                ));
+                            }
+                            crate::landing::confine::Place::Unknown => {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::NotFound,
+                                    "downloads mount could not be resolved",
+                                ));
+                            }
+                        };
+                        if !resolved
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| matches_job_folder(name, &job_name))
+                        {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                "resolved job folder name does not match",
+                            ));
+                        }
+                        crate::landing::confine::remove_tree_beneath(&folders, &resolved)
+                    })
+                    .await;
+                    match removed {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            return Err(SourceError::LocalFault(format!(
+                                "failed to remove completed job folder {}: {error}",
+                                seen.workspace_path
+                            )));
+                        }
+                        Err(error) => {
+                            return Err(SourceError::LocalFault(format!(
+                                "completed job folder removal task failed: {error}"
+                            )));
+                        }
+                    }
+                } else {
+                    tracing::warn!(
+                        job = %handle.job_name,
+                        path = %seen.workspace_path,
+                        "completed job folder name does not match; skipping local removal"
+                    );
+                }
+            }
+        }
         self.clients
             .discard_client_artifacts(&queue_handle)
             .await

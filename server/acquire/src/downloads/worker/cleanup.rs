@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::{DownloadWorker, Pass};
 use crate::downloads::recovery::{FAILOVER_CLAIM_LIMIT, FAILOVER_LEASE_SECONDS};
-use crate::downloads::sources::SourceHandle;
+use crate::downloads::sources::{OrphanOwnership, SourceHandle};
 use crate::downloads::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, StoreError};
 
@@ -125,6 +125,29 @@ impl DownloadWorker {
             tracing::warn!(attempt_id = %attempt.id, %error, "cancelled transfer abort failed");
             self.defer_cleanup(attempt, "abort_failed", now).await;
             return;
+        }
+        match self.ownership.bundles_settled(&attempt.task_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::info!(
+                    attempt_id = %attempt.id,
+                    task_id = %attempt.task_id,
+                    "cleanup deferred: publisher bundle not yet settled"
+                );
+                self.defer_cleanup(attempt, "bundles_unsettled", now).await;
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    attempt_id = %attempt.id,
+                    task_id = %attempt.task_id,
+                    %error,
+                    "cleanup deferred: publish ownership unreadable"
+                );
+                self.defer_cleanup(attempt, "ownership_unreadable", now)
+                    .await;
+                return;
+            }
         }
         match source.discard(&handle).await {
             Ok(_) => {

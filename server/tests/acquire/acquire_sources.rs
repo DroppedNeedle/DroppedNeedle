@@ -1983,6 +1983,349 @@ async fn paced_grabs_fall_over_and_pace_the_task_when_every_indexer_is_capped() 
     );
 }
 
+fn nzbget_queue(base: &str, mount: PathBuf) -> UsenetQueue {
+    UsenetQueue::Nzbget(Arc::new(NzbgetQueue::new(
+        NzbgetClient::new(
+            reqwest::Client::new(),
+            grab_http(),
+            public_grab_http(),
+            base,
+            "",
+            "",
+            2,
+            Duration::from_millis(1),
+        ),
+        base,
+        mount,
+        test_policy(),
+    )))
+}
+
+#[tokio::test]
+async fn usenet_discard_removes_completed_job_folder_in_category_for_sabnzbd_and_nzbget() {
+    let dir = ScratchDir::new("usenet-discard-ok");
+    let journal = journal_with_task("t-discard", "Portishead", "Dummy").await;
+
+    // SABnzbd: completed job inside a category subfolder with sidecars and nested folders.
+    let sab_mock = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab_mock.router()).await.expect("sab serves");
+    let sab_mount = dir.join("complete");
+    let sab_cat = sab_mount.join("music");
+    let sab_job_name = "droppedneedle-0123456789abcdef0123456789abcdef-0";
+    let sab_job = sab_cat.join(sab_job_name);
+    let sab_sibling = sab_cat.join("other-album");
+    std::fs::create_dir_all(sab_job.join("disc1")).expect("sab job tree");
+    std::fs::create_dir_all(&sab_sibling).expect("sab sibling");
+    std::fs::write(sab_job.join("cover.jpg"), b"jpg").expect("cover");
+    std::fs::write(sab_job.join("album.nfo"), b"nfo").expect("nfo");
+    std::fs::write(sab_job.join("disc1/01.flac"), b"flac").expect("track");
+    std::fs::write(sab_sibling.join("keep.flac"), b"keep").expect("sibling");
+    sab_mock.history_job(
+        "SABnzbd_nzo_done1",
+        sab_job_name,
+        "Completed",
+        &format!("/data/Downloads/complete/music/{sab_job_name}"),
+        1024,
+        "",
+    );
+    let sab_source = UsenetSource::new(
+        sab_queue(&sab_base, &dir).into(),
+        Vec::new(),
+        test_policy(),
+        journal.clone(),
+        None,
+        no_targets(&journal).await,
+    );
+    let sab_handle = SourceHandle {
+        job_name: sab_job_name.to_owned(),
+        nzo_id: "SABnzbd_nzo_done1".to_owned(),
+        ..SourceHandle::new(SourceTag::Usenet)
+    };
+    assert!(
+        sab_source
+            .discard(&sab_handle)
+            .await
+            .expect("sabnzbd discard succeeds")
+    );
+    assert!(!sab_job.exists(), "SABnzbd job folder removed");
+    assert!(sab_cat.is_dir(), "SABnzbd category folder stays");
+    assert!(
+        sab_sibling.join("keep.flac").is_file(),
+        "SABnzbd sibling stays"
+    );
+    assert!(
+        sab_mock.state().history_slots.is_empty(),
+        "SABnzbd history cleared"
+    );
+
+    // NZBGet: completed job inside a category subfolder with sidecars and nested folders.
+    let nzb_mock = NzbgetMock::new();
+    let (nzb_base, _nzb_server) = serve_loopback(nzb_mock.router())
+        .await
+        .expect("nzbget serves");
+    let nzb_mount = dir.join("nzbget");
+    let nzb_cat = nzb_mount.join("music");
+    let nzb_job_name = "droppedneedle-0123456789abcdef0123456789abcdef-1";
+    let nzb_job = nzb_cat.join(nzb_job_name);
+    let nzb_sibling = nzb_cat.join("other-album");
+    std::fs::create_dir_all(nzb_job.join("sub")).expect("nzb job tree");
+    std::fs::create_dir_all(&nzb_sibling).expect("nzb sibling");
+    std::fs::write(nzb_job.join("cover.jpg"), b"jpg").expect("cover");
+    std::fs::write(nzb_job.join("album.cue"), b"cue").expect("cue");
+    std::fs::write(nzb_job.join("sub/01.flac"), b"flac").expect("track");
+    std::fs::write(nzb_sibling.join("keep.flac"), b"keep").expect("sibling");
+    nzb_mock.history_job(
+        7,
+        nzb_job_name,
+        "SUCCESS/ALL",
+        &format!("/downloads/completed/music/{nzb_job_name}"),
+        1024,
+    );
+    let nzb_source = UsenetSource::new(
+        nzbget_queue(&nzb_base, nzb_mount).into(),
+        Vec::new(),
+        test_policy(),
+        journal.clone(),
+        None,
+        no_targets(&journal).await,
+    );
+    let nzb_handle = SourceHandle {
+        job_name: nzb_job_name.to_owned(),
+        nzo_id: "7".to_owned(),
+        ..SourceHandle::new(SourceTag::Usenet)
+    };
+    assert!(
+        nzb_source
+            .discard(&nzb_handle)
+            .await
+            .expect("nzbget discard succeeds")
+    );
+    assert!(!nzb_job.exists(), "NZBGet job folder removed");
+    assert!(nzb_cat.is_dir(), "NZBGet category folder stays");
+    assert!(
+        nzb_sibling.join("keep.flac").is_file(),
+        "NZBGet sibling stays"
+    );
+    assert!(
+        nzb_mock.state().history.is_empty(),
+        "NZBGet history cleared"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn usenet_discard_fails_closed_without_clearing_history_on_faults() {
+    use droppedneedle_acquire::downloads::SourceError;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    struct RestoreMode(PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let dir = ScratchDir::new("usenet-discard-faults");
+    let journal = journal_with_task("t-fault", "Portishead", "Dummy").await;
+    let sab_mock = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab_mock.router()).await.expect("sab serves");
+    let mount = dir.join("complete");
+    let cat = mount.join("music");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&cat).expect("category");
+    std::fs::create_dir_all(outside.join("secret")).expect("outside");
+    std::fs::write(outside.join("secret/keep.txt"), b"secret").expect("secret");
+
+    // 1. Symlink at the job folder: refused, outside untouched, history stays.
+    let sym_job = "droppedneedle-sym-0";
+    std::os::unix::fs::symlink(outside.join("secret"), cat.join(sym_job)).expect("symlink");
+    sab_mock.history_job(
+        "SABnzbd_nzo_sym",
+        sym_job,
+        "Completed",
+        &format!("/data/Downloads/complete/music/{sym_job}"),
+        128,
+        "",
+    );
+    let source = UsenetSource::new(
+        sab_queue(&sab_base, &dir).into(),
+        Vec::new(),
+        test_policy(),
+        journal.clone(),
+        None,
+        no_targets(&journal).await,
+    );
+    let sym_handle = SourceHandle {
+        job_name: sym_job.to_owned(),
+        nzo_id: "SABnzbd_nzo_sym".to_owned(),
+        ..SourceHandle::new(SourceTag::Usenet)
+    };
+    let err = source
+        .discard(&sym_handle)
+        .await
+        .expect_err("symlink job must fail closed");
+    assert!(
+        matches!(err, SourceError::LocalFault(_)),
+        "expected LocalFault, got {err:?}"
+    );
+    assert!(
+        outside.join("secret/keep.txt").is_file(),
+        "symlink target untouched"
+    );
+    assert_eq!(
+        sab_mock.state().history_slots.len(),
+        1,
+        "history kept after symlink fault"
+    );
+
+    // 2. Read-only job folder: removal fails with EACCES, history stays.
+    let ro_job = "droppedneedle-ro-0";
+    let ro_dir = cat.join(ro_job);
+    std::fs::create_dir_all(&ro_dir).expect("ro dir");
+    std::fs::write(ro_dir.join("cover.jpg"), b"jpg").expect("cover");
+    let _guard = RestoreMode(ro_dir.clone());
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).expect("chmod 555");
+    sab_mock.state().history_slots.clear();
+    sab_mock.history_job(
+        "SABnzbd_nzo_ro",
+        ro_job,
+        "Completed",
+        &format!("/data/Downloads/complete/music/{ro_job}"),
+        128,
+        "",
+    );
+    let ro_handle = SourceHandle {
+        job_name: ro_job.to_owned(),
+        nzo_id: "SABnzbd_nzo_ro".to_owned(),
+        ..SourceHandle::new(SourceTag::Usenet)
+    };
+    let err = source
+        .discard(&ro_handle)
+        .await
+        .expect_err("read-only folder must fail closed");
+    assert!(
+        matches!(err, SourceError::LocalFault(_)),
+        "expected LocalFault, got {err:?}"
+    );
+    assert!(ro_dir.join("cover.jpg").is_file(), "read-only file stays");
+    assert_eq!(
+        sab_mock.state().history_slots.len(),
+        1,
+        "history kept after read-only fault"
+    );
+    drop(_guard);
+
+    // 3. Offline / missing mount: refused without clearing history.
+    let missing_dir = ScratchDir::new("usenet-discard-offline");
+    let offline_source = UsenetSource::new(
+        sab_queue(&sab_base, &missing_dir).into(),
+        Vec::new(),
+        test_policy(),
+        journal.clone(),
+        None,
+        no_targets(&journal).await,
+    );
+    let err = offline_source
+        .discard(&ro_handle)
+        .await
+        .expect_err("offline mount must fail closed");
+    assert!(
+        matches!(err, SourceError::LocalFault(_)),
+        "expected LocalFault, got {err:?}"
+    );
+    assert_eq!(
+        sab_mock.state().history_slots.len(),
+        1,
+        "history kept when mount is unhealthy"
+    );
+}
+
+#[tokio::test]
+async fn usenet_discard_handles_collision_suffix_refuses_foreign_and_client_gone() {
+    let dir = ScratchDir::new("usenet-discard-names");
+    let journal = journal_with_task("t-names", "Portishead", "Dummy").await;
+    let sab_mock = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab_mock.router()).await.expect("sab serves");
+    let cat = dir.join("complete/music");
+    std::fs::create_dir_all(&cat).expect("category");
+
+    // 1. SABnzbd collision-suffixed folder (`<job>.2`) is removed.
+    let job_name = "droppedneedle-0123456789abcdef0123456789abcdef-0";
+    let suffixed = cat.join(format!("{job_name}.2"));
+    std::fs::create_dir_all(&suffixed).expect("suffixed folder");
+    std::fs::write(suffixed.join("cover.jpg"), b"jpg").expect("cover");
+    sab_mock.history_job(
+        "SABnzbd_nzo_col",
+        job_name,
+        "Completed",
+        &format!("/data/Downloads/complete/music/{job_name}.2"),
+        128,
+        "",
+    );
+    let source = UsenetSource::new(
+        sab_queue(&sab_base, &dir).into(),
+        Vec::new(),
+        test_policy(),
+        journal.clone(),
+        None,
+        no_targets(&journal).await,
+    );
+    let col_handle = SourceHandle {
+        job_name: job_name.to_owned(),
+        nzo_id: "SABnzbd_nzo_col".to_owned(),
+        ..SourceHandle::new(SourceTag::Usenet)
+    };
+    assert!(
+        source
+            .discard(&col_handle)
+            .await
+            .expect("discards suffixed")
+    );
+    assert!(!suffixed.exists(), "collision-suffixed job folder removed");
+    assert!(sab_mock.state().history_slots.is_empty());
+
+    // 2. Foreign folder name is left untouched on disk while history clears.
+    let foreign = cat.join("someone-elses-album");
+    std::fs::create_dir_all(&foreign).expect("foreign folder");
+    std::fs::write(foreign.join("01.flac"), b"flac").expect("foreign file");
+    sab_mock.history_job(
+        "SABnzbd_nzo_for",
+        "droppedneedle-foreign-0",
+        "Completed",
+        "/data/Downloads/complete/music/someone-elses-album",
+        128,
+        "",
+    );
+    let foreign_handle = SourceHandle {
+        job_name: "droppedneedle-foreign-0".to_owned(),
+        nzo_id: "SABnzbd_nzo_for".to_owned(),
+        ..SourceHandle::new(SourceTag::Usenet)
+    };
+    assert!(
+        source
+            .discard(&foreign_handle)
+            .await
+            .expect("foreign folder skips local remove")
+    );
+    assert!(
+        foreign.join("01.flac").is_file(),
+        "foreign folder must stay untouched"
+    );
+
+    // 3. ClientGone (NZBGet handle when only SABnzbd is configured) still returns Ok(true).
+    let gone_handle = SourceHandle {
+        job_name: "droppedneedle-gone-0".to_owned(),
+        nzo_id: "42".to_owned(),
+        ..SourceHandle::new(SourceTag::Usenet)
+    };
+    assert!(
+        source
+            .discard(&gone_handle)
+            .await
+            .expect("ClientGone returns Ok(true)")
+    );
+}
+
 /// Files under `dir`, recursively.
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("source folder reads") {

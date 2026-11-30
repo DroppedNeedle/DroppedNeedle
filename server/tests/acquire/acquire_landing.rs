@@ -9433,3 +9433,438 @@ async fn untagged_files_that_make_up_the_preferred_edition_read_no_listing() {
         "no listing or search is read"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn usenet_cleanup_orphan_pass_sweeps_category_subfolders_safely() {
+    use std::time::{Duration, SystemTime};
+
+    const TASK1: &str = "11111111111111111111111111111111";
+    const TASK2: &str = "22222222222222222222222222222222";
+    const TASK3: &str = "33333333333333333333333333333333";
+    const TASK4: &str = "44444444444444444444444444444444";
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let platform = TestPlatform::on(db.db(), &dir)
+        .settings(config)
+        .build()
+        .await;
+    let (library, _) = library_at(&platform);
+    let acquire = acquire_over(
+        &platform,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(Releases(Vec::new()))),
+        )),
+    );
+
+    let complete = dir.join("complete");
+    let outside = dir.join("outside");
+    let old = SystemTime::now() - Duration::from_secs(7 * 3600);
+    let age = |path: &Path| {
+        std::fs::File::open(path)
+            .and_then(|file| file.set_modified(old))
+            .expect("aged");
+    };
+
+    // 1. Aged DN job folder inside a category subfolder (`music`).
+    let music_cat = complete.join("music");
+    let job1 = music_cat.join(format!("droppedneedle-{TASK1}-0"));
+    std::fs::create_dir_all(job1.join("disc1")).expect("job1");
+    std::fs::write(job1.join("cover.jpg"), b"jpg").expect("cover");
+    std::fs::write(job1.join("disc1/01.flac"), b"flac").expect("track");
+    age(&job1);
+
+    // 2. Aged DN job folder inside a nested category subfolder (`audio/lossless`).
+    let nested_cat = complete.join("audio/lossless");
+    let job2 = nested_cat.join(format!("droppedneedle-{TASK2}-0"));
+    std::fs::create_dir_all(&job2).expect("job2");
+    std::fs::write(job2.join("album.nfo"), b"nfo").expect("nfo");
+    age(&job2);
+
+    // 3. Aged non-DN folder inside `music` must stay untouched.
+    let foreign = music_cat.join("someone-elses-album");
+    std::fs::create_dir_all(&foreign).expect("foreign");
+    std::fs::write(foreign.join("keep.flac"), b"keep").expect("foreign file");
+    age(&foreign);
+
+    // 4. Symlink named like a DN job inside `music` must never be followed or removed.
+    let outside_target = outside.join("target");
+    std::fs::create_dir_all(&outside_target).expect("outside target");
+    std::fs::write(outside_target.join("secret.flac"), b"secret").expect("secret");
+    let sym_job = music_cat.join(format!("droppedneedle-{TASK3}-0"));
+    std::os::unix::fs::symlink(&outside_target, &sym_job).expect("job symlink");
+
+    // 5. Symlinked category subfolder pointing outside must never be descended into.
+    let outside_cat = outside.join("linked_cat");
+    let outside_job = outside_cat.join(format!("droppedneedle-{TASK4}-0"));
+    std::fs::create_dir_all(&outside_job).expect("outside job");
+    std::fs::write(outside_job.join("keep.flac"), b"keep").expect("outside job file");
+    age(&outside_job);
+    std::os::unix::fs::symlink(&outside_cat, complete.join("linked-cat")).expect("cat symlink");
+
+    let (worker, _server) = sab_sweeper(&platform, &acquire, &complete).await;
+    worker.run_once(0).await;
+
+    assert!(!job1.exists(), "category-subfolder DN job folder swept");
+    assert!(
+        !job2.exists(),
+        "nested category-subfolder DN job folder swept"
+    );
+    assert!(music_cat.is_dir(), "category folder stays");
+    assert!(nested_cat.is_dir(), "nested category folder stays");
+    assert!(foreign.join("keep.flac").is_file(), "non-DN folder stays");
+    assert!(
+        sym_job.symlink_metadata().is_ok(),
+        "symlink named like DN job untouched"
+    );
+    assert!(
+        outside_target.join("secret.flac").is_file(),
+        "symlink target untouched"
+    );
+    assert!(
+        outside_job.join("keep.flac").is_file(),
+        "symlinked category never descended into"
+    );
+}
+
+#[tokio::test]
+async fn usenet_cleanup_defers_while_publish_bundle_is_unsettled() {
+    use droppedneedle_acquire::landing::ports::{ImportFile, ImportOrigin};
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        DownloadClients, SabnzbdConnection,
+    };
+    use droppedneedle_testkit::usenet::{SabnzbdMock, serve_loopback};
+
+    const TASK: &str = "55555555555555555555555555555555";
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u-ada", "Ada", "user").await.expect("user");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let platform = TestPlatform::on(db.db(), &dir)
+        .settings(config)
+        .build()
+        .await;
+    let (library, _) = library_at(&platform);
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).expect("music root");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            music.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+
+    let complete = dir.join("complete");
+    let job_name = format!("droppedneedle-{TASK}-0");
+    let folder = complete.join("music").join(&job_name);
+    let file = land_file(&folder, "01.flac", "flac_full_01.flac", "Mysterons", 1);
+    std::fs::write(folder.join("cover.jpg"), b"jpg").expect("cover");
+    let rel = release(
+        GOOD_RELEASE,
+        GOOD_GROUP,
+        &["Mysterons"],
+        &[length_ms(&file)],
+    );
+
+    let port: Arc<dyn LandingLibrary> = Arc::new(LibraryLanding::new(
+        &library,
+        every_priority(Arc::new(Releases(vec![rel.clone()]))),
+    ));
+    let acquire = acquire_over(&platform, &library, port.clone());
+    let receipt = port
+        .import(ImportRequest {
+            task_id: TASK.to_owned(),
+            origin: ImportOrigin::Download,
+            staging: None,
+            read_beneath: None,
+            release: rel,
+            join: None,
+            files: vec![ImportFile {
+                path: file,
+                track: 0,
+                replaces: Vec::new(),
+                set_aside: false,
+            }],
+            extras: Vec::new(),
+            actor: Some("u-ada".to_owned()),
+            sidecars: Vec::new(),
+        })
+        .await
+        .expect("import publishes");
+
+    let mock = SabnzbdMock::new();
+    mock.history_job(
+        "SABnzbd_nzo_bundle",
+        &job_name,
+        "Completed",
+        &format!("/data/Downloads/complete/music/{job_name}"),
+        1024,
+        "",
+    );
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    platform
+        .settings
+        .save_secret(DownloadClients {
+            sabnzbd: SabnzbdConnection {
+                enabled: true,
+                url: base,
+                api_key: "SABKEY".into(),
+                downloads_mount: complete.to_string_lossy().into_owned(),
+                ..SabnzbdConnection::default()
+            },
+            ..DownloadClients::default()
+        })
+        .await
+        .expect("sabnzbd saves");
+
+    let handle = serde_json::to_string(&SourceHandle {
+        job_name: job_name.clone(),
+        nzo_id: "SABnzbd_nzo_bundle".to_owned(),
+        ..SourceHandle::new(SourceTag::Usenet)
+    })
+    .expect("handle json");
+    let now = db.now_unix_f64();
+    acquire
+        .journal
+        .run("test.seed", move |store| {
+            store.insert_task(&new_task(TASK, GOOD_GROUP), now)?;
+            store.insert_attempt(
+                "bundle-a0",
+                TASK,
+                "usenet",
+                0,
+                &job_name,
+                &handle,
+                AttemptState::CleanupPending,
+                now,
+            )?;
+            store.transition_task(TASK, TaskStatus::Completed, now, None)
+        })
+        .await
+        .expect("seed");
+
+    // Mark the publish bundle unsettled (`committed` rather than `cleaned`).
+    let bundle = receipt.bundle_id.clone();
+    acquire
+        .db
+        .write("test.bundle_unsettled", move |tx| {
+            Ok(tx.execute(
+                "UPDATE library_publish_journal SET state = 'committed' WHERE bundle_id = ?1",
+                [bundle.as_str()],
+            )?)
+        })
+        .await
+        .expect("bundle unsettled");
+
+    // Pass 1 runs cleanup_pass (not orphan_pass).
+    acquire.worker.run_once(1).await;
+    assert!(
+        folder.is_dir(),
+        "job folder stays while bundle is unsettled"
+    );
+    assert_eq!(
+        mock.state().history_slots.len(),
+        1,
+        "SABnzbd history stays while bundle is unsettled"
+    );
+    let state: String = acquire.db.db().one(
+        "SELECT state FROM download_attempts WHERE id = 'bundle-a0'",
+        [],
+    );
+    assert_eq!(state, "cleanup_pending");
+
+    // Once the bundle is cleaned and retry is due, cleanup removes the folder and clears history.
+    let bundle = receipt.bundle_id.clone();
+    acquire
+        .db
+        .write("test.bundle_cleaned", move |tx| {
+            tx.execute(
+                "UPDATE library_publish_journal SET state = 'cleaned' WHERE bundle_id = ?1",
+                [bundle.as_str()],
+            )?;
+            tx.execute(
+                "UPDATE download_attempts SET next_retry_at = 0 WHERE id = 'bundle-a0'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("bundle cleaned");
+
+    acquire.worker.run_once(1).await;
+    assert!(!folder.exists(), "job folder removed once bundle settled");
+    assert!(complete.join("music").is_dir(), "category folder stays");
+    assert!(
+        mock.state().history_slots.is_empty(),
+        "SABnzbd history cleared once cleaned"
+    );
+    let state: String = acquire.db.db().one(
+        "SELECT state FROM download_attempts WHERE id = 'bundle-a0'",
+        [],
+    );
+    assert_eq!(state, "complete");
+}
+
+#[tokio::test]
+async fn usenet_cleanup_unheld_copy_failure_preserves_attempt() {
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        DownloadClients, SabnzbdConnection,
+    };
+    use droppedneedle_kernel::runtime_config::sections::{DownloadPolicy, recipe_for_range};
+    use droppedneedle_testkit::usenet::{SabnzbdMock, serve_loopback};
+
+    const TASK: &str = "66666666666666666666666666666666";
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u-ada", "Ada", "user").await.expect("user");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let platform = TestPlatform::on(db.db(), &dir)
+        .settings(config)
+        .build()
+        .await;
+    let (library, _) = library_at(&platform);
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).expect("music root");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            music.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+
+    // Lossy-only policy so the FLAC file triggers `Reason::FormatNotListed`.
+    platform
+        .settings
+        .save_blocking(DownloadPolicy {
+            quality_min: "low".to_owned(),
+            quality_max: "mp3_320".to_owned(),
+            quality_recipe: recipe_for_range("low", "mp3_320", &[]),
+            ..DownloadPolicy::default()
+        })
+        .expect("policy saves");
+
+    let complete = dir.join("complete");
+    let job_name = format!("droppedneedle-{TASK}-0");
+    let folder = complete.join("music").join(&job_name);
+    let file = land_file(&folder, "01.flac", "flac_full_01.flac", "Mysterons", 1);
+    let rel = release(
+        GOOD_RELEASE,
+        GOOD_GROUP,
+        &["Mysterons"],
+        &[length_ms(&file)],
+    );
+
+    let acquire = acquire_over(
+        &platform,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(Releases(vec![rel]))),
+        )),
+    );
+
+    // Block holding by placing a regular file where `held_dir` would be created.
+    let held_dir = acquire.held.folders().held.clone();
+    if held_dir.is_dir() {
+        std::fs::remove_dir_all(&held_dir).expect("remove held_dir");
+    }
+    if let Some(parent) = held_dir.parent() {
+        std::fs::create_dir_all(parent).expect("held parent");
+    }
+    std::fs::write(&held_dir, b"not a directory").expect("poison held_dir");
+
+    let mock = SabnzbdMock::new();
+    mock.history_job(
+        "SABnzbd_nzo_unheld",
+        &job_name,
+        "Completed",
+        &format!("/data/Downloads/complete/music/{job_name}"),
+        1024,
+        "",
+    );
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    platform
+        .settings
+        .save_secret(DownloadClients {
+            sabnzbd: SabnzbdConnection {
+                enabled: true,
+                url: base,
+                api_key: "SABKEY".into(),
+                downloads_mount: complete.to_string_lossy().into_owned(),
+                ..SabnzbdConnection::default()
+            },
+            ..DownloadClients::default()
+        })
+        .await
+        .expect("sabnzbd saves");
+
+    let handle = serde_json::to_string(&SourceHandle {
+        job_name: job_name.clone(),
+        nzo_id: "SABnzbd_nzo_unheld".to_owned(),
+        ..SourceHandle::new(SourceTag::Usenet)
+    })
+    .expect("handle json");
+    let now = db.now_unix_f64();
+    acquire
+        .journal
+        .run("test.seed", move |store| {
+            store.insert_task(&new_task(TASK, GOOD_GROUP), now)?;
+            store.transition_task(TASK, TaskStatus::Downloading, now, None)?;
+            store.insert_attempt(
+                "unheld-a0",
+                TASK,
+                "usenet",
+                0,
+                &job_name,
+                &handle,
+                AttemptState::InUse,
+                now,
+            )
+        })
+        .await
+        .expect("seed");
+
+    // Poll sees completion -> spawns landing -> hold copy fails -> attempt must be preserved.
+    acquire.worker.run_once(1).await;
+    acquire.worker.wait_for_landings().await;
+
+    let state: String = acquire.db.db().one(
+        "SELECT state FROM download_attempts WHERE id = 'unheld-a0'",
+        [],
+    );
+    assert_eq!(
+        state, "preserved",
+        "attempt must be preserved when copying into held_dir fails"
+    );
+
+    // Subsequent cleanup pass must not delete the preserved folder.
+    acquire.worker.run_once(2).await;
+    assert!(
+        folder.join("01.flac").is_file(),
+        "downloaded files stay on disk when held copy fails"
+    );
+    assert_eq!(
+        mock.state().history_slots.len(),
+        1,
+        "SABnzbd history stays while attempt is preserved"
+    );
+}

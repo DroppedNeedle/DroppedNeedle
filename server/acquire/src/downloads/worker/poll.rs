@@ -7,7 +7,9 @@ use std::sync::Arc;
 use super::{DownloadWorker, Pass, handled_count, live_attempt};
 use crate::downloads::quarantine::{QUARANTINE_TTL_SECONDS, QuarantineReason, failover_identities};
 use crate::downloads::source_tag::SourceTag;
-use crate::downloads::sources::{DownloadSource, SourceError, SourceHandle, TransferProgress};
+use crate::downloads::sources::{
+    DownloadSource, OrphanOwnership, SourceError, SourceHandle, TransferProgress,
+};
 use crate::downloads::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, TaskOutcome, TaskRow};
 use crate::downloads::watchdog::{PollSample, WatchdogOutcome};
@@ -539,10 +541,27 @@ impl DownloadWorker {
             self.quarantine_failed(task, attempt, handle, quarantine, outcome, now)
                 .await;
         }
-        let settled_state = match source.discard(handle).await {
-            Ok(_) => AttemptState::Complete,
+        let settled_state = match self.ownership.bundles_settled(&task.id).await {
+            Ok(true) => match source.discard(handle).await {
+                Ok(_) => AttemptState::Complete,
+                Err(error) => {
+                    tracing::warn!(task_id = %task.id, %error, "discard failed; cleanup will retry");
+                    AttemptState::CleanupPending
+                }
+            },
+            Ok(false) => {
+                tracing::info!(
+                    task_id = %task.id,
+                    "discard deferred during fail-over: publisher bundle not yet settled"
+                );
+                AttemptState::CleanupPending
+            }
             Err(error) => {
-                tracing::warn!(task_id = %task.id, %error, "discard failed; cleanup will retry");
+                tracing::warn!(
+                    task_id = %task.id,
+                    %error,
+                    "discard deferred during fail-over: publish ownership unreadable"
+                );
                 AttemptState::CleanupPending
             }
         };

@@ -1,12 +1,21 @@
 //! The orphan sweep: complete-dir debris with no owner is removed.
 
-use std::path::Path;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::{DownloadWorker, Pass};
 use crate::downloads::orphans::{OrphanDecision, OrphanEvidence, evaluate_orphan, job_name_parts};
 use crate::downloads::source_tag::SourceTag;
 use crate::downloads::sources::{OrphanOwnership, SourceHandle};
+use crate::landing::confine::{self, DownloadsFolder, Place};
+
+/// Deepest subfolder below a complete-dir root that the orphan sweep enters
+/// (for category subfolders such as `<mount>/music/droppedneedle-...`).
+const MAX_ORPHAN_DEPTH: usize = 3;
+
+/// Maximum directory entries examined per complete-dir root in one sweep.
+const MAX_ORPHAN_ENTRIES: usize = 4096;
 
 /// Pure removal gate: the folder must sit strictly under the walked
 /// root and must not be a symlink.
@@ -23,42 +32,64 @@ impl DownloadWorker {
         }
     }
 
-    /// Reconcile one complete dir.
+    /// Reconcile one complete dir, descending into non-DN category subfolders
+    /// up to [`MAX_ORPHAN_DEPTH`] without following links or entering matched
+    /// job folders.
     async fn orphan_root(&self, pass: &Pass, source_tag: &SourceTag, root: &Path) {
-        let mut entries = match tokio::fs::read_dir(root).await {
-            Ok(entries) => entries,
-            Err(error) => {
-                tracing::warn!(root = %root.display(), %error, "orphan sweep cannot read root");
-                return;
-            }
-        };
-        loop {
-            let entry = match entries.next_entry().await {
-                Ok(Some(entry)) => entry,
-                Ok(None) => break,
+        let mut pending: VecDeque<(PathBuf, usize)> = VecDeque::from([(root.to_path_buf(), 0)]);
+        let mut visited: usize = 0;
+
+        while let Some((dir, depth)) = pending.pop_front() {
+            let mut entries = match tokio::fs::read_dir(&dir).await {
+                Ok(entries) => entries,
                 Err(error) => {
-                    tracing::warn!(root = %root.display(), %error, "orphan sweep entry failed");
+                    tracing::warn!(dir = %dir.display(), %error, "orphan sweep cannot read folder");
                     continue;
                 }
             };
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let is_symlink = entry
-                .file_type()
-                .await
-                .map(|kind| kind.is_symlink())
-                .unwrap_or(true);
-            let Some((task_id, job_name)) = job_name_parts(&name) else {
-                continue;
-            };
-            let evidence = self
-                .orphan_evidence(pass, source_tag, &task_id, &job_name, &entry.path())
-                .await;
-            match evaluate_orphan(&name, is_symlink, evidence) {
-                OrphanDecision::Remove => {
-                    self.remove_orphan(pass, source_tag, &task_id, &job_name, root, &entry.path())
-                        .await;
+            loop {
+                if visited >= MAX_ORPHAN_ENTRIES {
+                    tracing::debug!(
+                        root = %root.display(),
+                        limit = MAX_ORPHAN_ENTRIES,
+                        "orphan sweep entry limit reached"
+                    );
+                    return;
                 }
-                OrphanDecision::Keep | OrphanDecision::Ignore => {}
+                let entry = match entries.next_entry().await {
+                    Ok(Some(entry)) => entry,
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(dir = %dir.display(), %error, "orphan sweep entry failed");
+                        continue;
+                    }
+                };
+                visited += 1;
+                let Ok(kind) = entry.file_type().await else {
+                    continue;
+                };
+                if kind.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let path = entry.path();
+                if let Some((task_id, job_name)) = job_name_parts(&name) {
+                    if !kind.is_dir() {
+                        continue;
+                    }
+                    let evidence = self
+                        .orphan_evidence(pass, source_tag, &task_id, &job_name, &path)
+                        .await;
+                    match evaluate_orphan(&name, false, evidence) {
+                        OrphanDecision::Remove => {
+                            self.remove_orphan(pass, source_tag, &task_id, &job_name, root, &path)
+                                .await;
+                        }
+                        OrphanDecision::Keep | OrphanDecision::Ignore => {}
+                    }
+                } else if kind.is_dir() && depth < MAX_ORPHAN_DEPTH {
+                    pending.push_back((path, depth + 1));
+                }
             }
         }
     }
@@ -96,7 +127,7 @@ impl DownloadWorker {
         let mount_healthy = source.mount_healthy(&handle).await?;
         let now_ms = u64::try_from(self.journal.db().clock().now_ms()).unwrap_or(0);
         let now = UNIX_EPOCH + Duration::from_millis(now_ms);
-        let age_seconds = tokio::fs::metadata(path)
+        let age_seconds = tokio::fs::symlink_metadata(path)
             .await
             .ok()
             .and_then(|meta| meta.modified().ok())
@@ -115,8 +146,8 @@ impl DownloadWorker {
 
     /// Discard client records, then remove the folder. A discard failure
     /// keeps the folder for the next sweep. Confinement is re-asserted
-    /// immediately before removal: the path must still sit under the
-    /// walked root and must not be a symlink.
+    /// immediately before removal through [`confine::remove_tree_beneath`]:
+    /// every component below the resolved root is opened with `O_NOFOLLOW`.
     async fn remove_orphan(
         &self,
         pass: &Pass,
@@ -145,10 +176,44 @@ impl DownloadWorker {
             tracing::warn!(task_id, %error, "orphan client discard failed; folder kept");
             return;
         }
-        if let Err(error) = tokio::fs::remove_dir_all(path).await {
-            tracing::warn!(task_id, %error, "orphan folder remove failed");
-        } else {
-            tracing::info!(task_id, path = %path.display(), "orphan folder removed");
+        let root_owned = root.to_path_buf();
+        let path_owned = path.to_path_buf();
+        let removed = tokio::task::spawn_blocking(move || {
+            let folder = DownloadsFolder::new(root_owned);
+            let real_root = folder.resolve().map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "orphan root could not be resolved",
+                )
+            })?;
+            let placed = match confine::place(&path_owned, &[folder]) {
+                Place::Inside(resolved) => resolved,
+                Place::Outside => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "orphan path is outside its root or through a link",
+                    ));
+                }
+                Place::Unknown => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "orphan root could not be resolved",
+                    ));
+                }
+            };
+            confine::remove_tree_beneath(&[real_root], &placed)
+        })
+        .await;
+        match removed {
+            Ok(Ok(())) => {
+                tracing::info!(task_id, path = %path.display(), "orphan folder removed");
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(task_id, path = %path.display(), %error, "orphan folder remove failed");
+            }
+            Err(error) => {
+                tracing::warn!(task_id, path = %path.display(), %error, "orphan folder remove task failed");
+            }
         }
     }
 }
