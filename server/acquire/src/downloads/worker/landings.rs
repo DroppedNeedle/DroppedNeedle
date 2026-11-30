@@ -266,8 +266,15 @@ impl DownloadWorker {
         let was_partial = matches!(origin, Origin::Reimport { was_partial: true });
         match report.result {
             LandingResult::Imported { complete: true } => {
-                self.settle(task, &attempt.id, TaskStatus::Completed, None, false, now)
-                    .await;
+                self.settle(
+                    task,
+                    &attempt.id,
+                    TaskStatus::Completed,
+                    None,
+                    report.files_unheld > 0,
+                    now,
+                )
+                .await;
             }
             LandingResult::Imported { complete: false } | LandingResult::Held { .. }
                 if report.local_only =>
@@ -276,7 +283,8 @@ impl DownloadWorker {
                 // taken, an upgrade waiting): the source did its job, so it
                 // is neither blocklisted nor replaced.
                 // A task that imported anything before stays partial.
-                self.settle_short(task, attempt, &report.result, now).await;
+                self.settle_short(task, attempt, &report.result, report.files_unheld > 0, now)
+                    .await;
             }
             LandingResult::Held {
                 code: Reason::AlbumVersionOnly,
@@ -285,12 +293,16 @@ impl DownloadWorker {
                 // Only the album's track was found for a single: other
                 // sources would offer the same, so the task stops here and
                 // the person decides. The source is not blamed.
-                self.settle_short(task, attempt, &report.result, now).await;
+                self.settle_short(task, attempt, &report.result, report.files_unheld > 0, now)
+                    .await;
             }
             LandingResult::Held {
                 code: Reason::FormatNotListed,
                 detail,
-            } if origin == Origin::Poll && (report.files_held > 0 || report.format_set_held) => {
+            } if origin == Origin::Poll
+                && report.files_unheld == 0
+                && (report.files_held > 0 || report.format_set_held) =>
+            {
                 // The album holds a copy, this one or an earlier one, so
                 // this source goes as a refused one does and the next one is
                 // tried. A copy that could not be held keeps its source.
@@ -310,12 +322,19 @@ impl DownloadWorker {
                 code: Reason::FormatNotListed,
                 ..
             } => {
-                // Nothing could be held: the files stay where they landed
-                // for a person, and the source with them.
-                self.settle_short(task, attempt, &report.result, now).await;
+                // Nothing could be held (or some files failed to copy): the
+                // files stay where they landed for a person, and the source
+                // with them.
+                let preserve =
+                    report.files_unheld > 0 || (report.files_held == 0 && !report.format_set_held);
+                self.settle_short(task, attempt, &report.result, preserve, now)
+                    .await;
             }
             LandingResult::Imported { complete: false } | LandingResult::Held { .. } => {
-                if origin == Origin::Poll && self.can_fail_over(task).await {
+                if origin == Origin::Poll
+                    && report.files_unheld == 0
+                    && self.can_fail_over(task).await
+                {
                     // A release that finished but did not deliver what
                     // was asked is blocklisted before the failover, so the
                     // next candidate is a different source; held rows stay.
@@ -335,7 +354,8 @@ impl DownloadWorker {
                     .await;
                     return;
                 }
-                self.settle_short(task, attempt, &report.result, now).await;
+                self.settle_short(task, attempt, &report.result, report.files_unheld > 0, now)
+                    .await;
             }
             LandingResult::Rejected(rejection) => match (rejection.disposition, origin) {
                 (Disposition::Permanent, Origin::Poll) => {
@@ -404,6 +424,7 @@ impl DownloadWorker {
         task: &TaskRow,
         attempt: &AttemptRow,
         result: &LandingResult,
+        preserve_attempt: bool,
         now: f64,
     ) {
         let held = match result {
@@ -437,7 +458,7 @@ impl DownloadWorker {
                         .as_ref()
                         .map(|(reason, text)| TaskOutcome::new(*reason, text)),
                     Some(&attempt_id),
-                    false,
+                    preserve_attempt,
                 )?;
                 Ok(status)
             })
