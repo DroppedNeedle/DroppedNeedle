@@ -1274,7 +1274,8 @@ impl PlaylistStore {
     }
 
     /// Move `playlist_id`'s entry `entry_id` (source song `song_id`) from
-    /// release group `from` to the artist's own album `to`, titled `title`,
+    /// release group `from` (none: an entry with no album yet) to the
+    /// artist's own album `to`, titled `title`,
     /// with `recording` when known, and keep that the sync moved it, in one
     /// write. An entry that has meanwhile gained a file or a source, or
     /// another album, is left alone. Answers whether it moved.
@@ -1283,7 +1284,7 @@ impl PlaylistStore {
         playlist_id: &str,
         song_id: &str,
         entry_id: &str,
-        (from, to): (&str, &str),
+        (from, to): (Option<&str>, &str),
         title: &str,
         recording: Option<&str>,
     ) -> Result<bool, StoreError> {
@@ -1292,7 +1293,7 @@ impl PlaylistStore {
             song_id.to_owned(),
             entry_id.to_owned(),
         );
-        let (from, to) = (from.to_ascii_lowercase(), to.to_ascii_lowercase());
+        let (from, to) = (from.map(str::to_ascii_lowercase), to.to_ascii_lowercase());
         let cover = entry_cover(&format!("/api/v3/covers/release-group/{to}?size=250"));
         let (title, recording) = (title.to_owned(), recording.map(str::to_ascii_lowercase));
         let now = self.db.now_ms();

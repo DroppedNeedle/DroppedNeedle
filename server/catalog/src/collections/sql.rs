@@ -498,12 +498,13 @@ droppedneedle_kernel::sql! {
     pub(super) OPEN_SOURCE_ENTRIES = "SELECT entry_id FROM catalog_playlist_source_songs \
          WHERE playlist_id = ?1 AND followed_up_at IS NULL AND entry_id IS NOT NULL \
          AND (look_again_at IS NULL OR look_again_at <= ?2)";
-    /// Give entry `?2` of playlist `?1`, still on release group `?3` with
-    /// no file and no source, the artist's own album `?4`: its cover `?5`,
+    /// Give entry `?2` of playlist `?1`, still on release group `?3` (or on
+    /// none, when `?3` is NULL) with no file and no source, the artist's own
+    /// album `?4`: its cover `?5`,
     /// its title `?6` and, when known, the recording `?7` on it.
     pub(super) MOVE_TO_OWN_ALBUM = "UPDATE catalog_playlist_tracks SET album_id = ?4, \
          cover_url = ?5, album_name = ?6, recording_mbid = ?7 \
-         WHERE id = ?2 AND playlist_id = ?1 AND lower(album_id) = ?3 AND source_type = '' \
+         WHERE id = ?2 AND playlist_id = ?1 AND lower(album_id) IS ?3 AND source_type = '' \
          AND library_file_id IS NULL";
     /// Playlist `?1`'s source song `?2` was moved off the source's filing.
     pub(super) PICK_OWN_ALBUM = "UPDATE catalog_playlist_source_songs \

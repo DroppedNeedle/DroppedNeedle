@@ -1480,6 +1480,55 @@ async fn a_moved_song_can_be_kept_on_spotifys_album() {
     rig.app.stop().await;
 }
 
+/// A compilation MusicBrainz does not list still sends its song to the
+/// artist's own album by the song's ISRC: nothing proves Spotify's album,
+/// but the rule for compilations does not need it.
+#[tokio::test]
+async fn a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album() {
+    let rig = rig("spotify-sync-unlisted-compilation").await;
+    let admin = admin(&rig).await;
+    let tess = rig.app.login_user("tess").await;
+    set_role(&rig, &admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let mut song = on_a_compilation();
+    song["album"]["id"] = json!("sp-road-hits");
+    song["album"]["name"] = json!("Road Trip Hits");
+    let playlist_id = synced(&rig, &tess, "sp-unlisted", vec![song]).await;
+    assert_eq!(
+        filing(&rig.app, &playlist_id),
+        (
+            Some(NIGHT_AT_THE_OPERA.to_owned()),
+            "A Night at the Opera".to_owned(),
+            Some("own_album".to_owned())
+        ),
+        "asked for on the artist's own album"
+    );
+    assert_eq!(
+        requests_of(&rig.app, &tess).0,
+        [format!("track:{ON_THE_ALBUM}")]
+    );
+
+    let (status, kept) = rig
+        .call(&tess, "POST", &keep_path(&rig.app, &playlist_id), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(
+        kept["album_id"],
+        Value::Null,
+        "nothing proves Spotify's album"
+    );
+    assert_eq!(
+        filing(&rig.app, &playlist_id),
+        (
+            None,
+            "Road Trip Hits".to_owned(),
+            Some("kept_spotify".to_owned())
+        ),
+        "kept on Spotify's album"
+    );
+    rig.app.stop().await;
+}
+
 /// `playlist_id`'s one entry, and the path that keeps it on Spotify's album.
 fn keep_path(app: &TestApp, playlist_id: &str) -> String {
     let entry: String = app
