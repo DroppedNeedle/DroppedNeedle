@@ -46,9 +46,13 @@
 		groupMbid?: string;
 		/** The edition a request gets, on the page of an album with no copies. */
 		request?: EditionRequestPick;
+		/** Fired when an immediate join retires the open copy into a surviving copy. */
+		oncopychange?: (survivorAlbumId: string) => void;
+		/** Opens the manual Merge dialog for admins from a blocked-join callout. */
+		onmerge?: () => void;
 	}
 
-	let { copies, groupMbid = '', request }: Props = $props();
+	let { copies, groupMbid = '', request, oncopychange, onmerge }: Props = $props();
 
 	const userId = () => authStore.user?.id;
 	const copy = $derived(copies[0]);
@@ -370,5 +374,7 @@
 		onclose={closed}
 		backLabel={back?.label ?? null}
 		onsettled={settled}
+		{oncopychange}
+		{onmerge}
 	/>
 {/if}

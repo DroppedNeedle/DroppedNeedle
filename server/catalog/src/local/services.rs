@@ -465,6 +465,96 @@ async fn album_views(
         .collect())
 }
 
+/// Subset of the stored `Release` JSON needed for a short edition label.
+#[derive(serde::Deserialize)]
+struct StoredReleaseLabelMeta {
+    date: Option<String>,
+    country: Option<String>,
+    disambiguation: Option<String>,
+    #[serde(default)]
+    media: Vec<StoredMediumFormat>,
+}
+
+#[derive(serde::Deserialize)]
+struct StoredMediumFormat {
+    format: Option<String>,
+}
+
+/// Populate `sample_track_title` and `edition_label` on a small set of album
+/// views (album detail and copy listings only; never bulk album lists). Reads
+/// strictly from local SQLite and the metadata cache with zero network calls.
+async fn attach_copy_hints(
+    deps: &LibraryDeps,
+    views: &mut [AlbumView],
+) -> Result<(), LibraryFailure> {
+    if views.is_empty() {
+        return Ok(());
+    }
+    let album_ids: Vec<String> = views.iter().map(|view| view.id.clone()).collect();
+    let sample_tracks = deps.catalog.album_sample_tracks(&album_ids).await?;
+
+    let mut release_mbids: Vec<String> = views
+        .iter()
+        .filter(|view| !view.guess_contradicted)
+        .filter_map(|view| view.release_mbid.as_deref())
+        .map(|mbid| mbid.trim().to_ascii_lowercase())
+        .filter(|mbid| !mbid.is_empty())
+        .collect();
+    release_mbids.sort_unstable();
+    release_mbids.dedup();
+
+    let mut edition_labels: HashMap<String, String> = HashMap::new();
+    if !release_mbids.is_empty() {
+        let docs = deps
+            .catalog
+            .stored_release_documents(&release_mbids)
+            .await?;
+        for (release_mbid, json) in docs {
+            if let Ok(meta) = serde_json::from_str::<StoredReleaseLabelMeta>(&json) {
+                let formats: Vec<String> = meta
+                    .media
+                    .into_iter()
+                    .filter_map(|medium| medium.format)
+                    .collect();
+                if let Some(label) = crate::metadata::album::format_edition_label(
+                    meta.date.as_deref(),
+                    meta.country.as_deref(),
+                    &formats,
+                    meta.disambiguation.as_deref(),
+                ) {
+                    edition_labels.insert(release_mbid, label);
+                }
+            }
+        }
+        let missing_pairs: Vec<(String, String)> = views
+            .iter()
+            .filter(|view| !view.guess_contradicted)
+            .filter_map(|view| {
+                let group = view.release_group_mbid.as_deref()?.trim();
+                let release = view.release_mbid.as_deref()?.trim().to_ascii_lowercase();
+                if group.is_empty() || release.is_empty() || edition_labels.contains_key(&release) {
+                    return None;
+                }
+                Some((group.to_owned(), release))
+            })
+            .collect();
+        if !missing_pairs.is_empty() {
+            edition_labels.extend(deps.releases.held_edition_labels(&missing_pairs).await);
+        }
+    }
+
+    for view in views {
+        view.sample_track_title = sample_tracks.get(&view.id).cloned();
+        if !view.guess_contradicted
+            && let Some(release_mbid) = view.release_mbid.as_deref()
+        {
+            let key = release_mbid.trim().to_ascii_lowercase();
+            view.edition_label = edition_labels.get(&key).cloned();
+        }
+    }
+    Ok(())
+}
+
 /// Favorite flags for one page of ids. Empty pages skip the store call.
 async fn favorites_for(
     deps: &LibraryDeps,
@@ -586,10 +676,11 @@ pub async fn get_album(
         .album_page_state(&record.id)
         .await?
         .ok_or(LibraryFailure::NotFound)?;
-    let album = album_views(deps, user_id, vec![record])
+    let mut album = album_views(deps, user_id, vec![record])
         .await?
         .pop()
         .ok_or(LibraryFailure::NotFound)?;
+    attach_copy_hints(deps, std::slice::from_mut(&mut album)).await?;
     Ok(AlbumDetailView {
         album,
         management_hold: hold.map(|hold| ManagementHoldView {
@@ -666,8 +757,10 @@ pub async fn album_copies(
     let album = album_record(deps, album_id).await?;
     let records = deps.catalog.album_copies(&album.id).await?;
     let total = records.len() as u64;
+    let mut items = album_views(deps, user_id, records).await?;
+    attach_copy_hints(deps, &mut items).await?;
     Ok(AlbumPage {
-        items: album_views(deps, user_id, records).await?,
+        items,
         total,
         next: None,
     })

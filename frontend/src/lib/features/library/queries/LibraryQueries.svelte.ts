@@ -97,8 +97,14 @@ const getLibraryAlbumsQueryOptions = (forUser: LibraryV3UserId, params: LibraryV
 			)
 	});
 
-export const getLibraryAlbumsQuery = (getParams: Getter<LibraryV3AlbumsParams>) =>
-	createQuery(() => getLibraryAlbumsQueryOptions(userId(), getParams()));
+export const getLibraryAlbumsQuery = (
+	getParams: Getter<LibraryV3AlbumsParams>,
+	getEnabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => ({
+		...getLibraryAlbumsQueryOptions(userId(), getParams()),
+		enabled: getEnabled()
+	}));
 
 type ArtistPage = components['schemas']['ArtistPage'];
 

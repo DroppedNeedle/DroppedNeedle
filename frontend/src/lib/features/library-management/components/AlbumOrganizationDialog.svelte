@@ -3,8 +3,9 @@
 	import Card from '$lib/ui/Card.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
-	import type { AlbumDetailView, TrackView } from '$lib/features/library/queries/types';
+	import type { AlbumDetailView, AlbumView, TrackView } from '$lib/features/library/queries/types';
 	import type { MembershipPreviewResponse } from '$lib/features/library-management/queries/LibraryOperationsTypes';
+	import { formatCopyMeta } from '$lib/features/library/components/edition/editionCopy';
 	import {
 		getLibraryAlbumDetailQuery,
 		getLibraryAlbumsQuery
@@ -19,8 +20,14 @@
 	interface Props {
 		album: AlbumDetailView;
 		tracks: TrackView[];
+		/** Other copies of the same release group, pre-listed above the search box. */
+		siblingCopies?: AlbumView[];
+		/** Optional target album id to pre-select when opening in merge/move mode. */
+		initialTargetId?: string | null;
+		/** Fired after a grouping change applies successfully. */
+		onapplied?: (result: { action: Action; targetAlbumId: string | null }) => void;
 	}
-	let { album, tracks }: Props = $props();
+	let { album, tracks, siblingCopies = [], initialTargetId = null, onapplied }: Props = $props();
 	let shown = $state(false);
 	let action = $state<Action>('split');
 	let selectedTrackIds = $state<string[]>([]);
@@ -31,14 +38,23 @@
 	let confirmed = $state(false);
 	let stalePreview = $state(false);
 	let previewResult = $state<MembershipPreviewResponse | null>(null);
-	const targetAlbums = getLibraryAlbumsQuery(() => ({
-		limit: 48,
-		sort: 'name',
-		order: 'asc',
-		...(targetSearch ? { q: targetSearch } : {})
-	}));
-	const sourceAlbum = getLibraryAlbumDetailQuery(() => album.id);
-	const targetAlbum = getLibraryAlbumDetailQuery(() => targetAlbumId ?? '');
+
+	const needsTarget = $derived(action === 'merge' || action === 'move');
+	const siblings = $derived(siblingCopies.filter((item) => item.id !== album.id));
+	const siblingIds = $derived(new Set(siblings.map((item) => item.id)));
+	const targetAlbums = getLibraryAlbumsQuery(
+		() => ({
+			limit: 48,
+			sort: 'name',
+			order: 'asc',
+			...(targetSearch ? { q: targetSearch } : {})
+		}),
+		() => shown && needsTarget && targetSearch.trim().length >= 2
+	);
+	const sourceAlbum = getLibraryAlbumDetailQuery(() => (shown ? album.id : ''));
+	const targetAlbum = getLibraryAlbumDetailQuery(() =>
+		shown && targetAlbumId ? targetAlbumId : ''
+	);
 	const splitPreview = createPreviewAlbumMembershipMutation('split');
 	const mergePreview = createPreviewAlbumMembershipMutation('merge');
 	const movePreview = createPreviewAlbumMembershipMutation('move');
@@ -67,12 +83,29 @@
 					: resetApply
 	);
 
+	function selectTarget(id: string): void {
+		targetAlbumId = id;
+		previewMutation.reset();
+		previewResult = null;
+	}
+
 	/** Opens the dialog on one of the four actions; the page's menu lists them. */
-	export function start(next: Action): void {
+	export function start(next: Action, preselectTargetId?: string | null): void {
 		action = next;
 		selectedTrackIds = next === 'reset' || next === 'merge' ? tracks.map((track) => track.id) : [];
 		targetSearch = '';
-		targetAlbumId = null;
+		const requested = preselectTargetId ?? initialTargetId;
+		if (next === 'merge' || next === 'move') {
+			if (requested && requested !== album.id) {
+				targetAlbumId = requested;
+			} else if (next === 'merge' && siblings.length === 1) {
+				targetAlbumId = siblings[0].id;
+			} else {
+				targetAlbumId = null;
+			}
+		} else {
+			targetAlbumId = null;
+		}
 		newTitle = '';
 		identityChoice = 'detach';
 		confirmed = false;
@@ -133,6 +166,8 @@
 
 	async function apply(): Promise<void> {
 		if (!previewResult || !confirmed) return;
+		const appliedAction = action;
+		const appliedTarget = targetAlbumId;
 		try {
 			await applyMutation.mutateAsync({
 				albumId: album.id,
@@ -140,6 +175,7 @@
 				previewToken: previewResult.preview_token
 			});
 			shown = false;
+			onapplied?.({ action: appliedAction, targetAlbumId: appliedTarget });
 		} catch {
 			confirmed = false;
 			stalePreview = true;
@@ -149,7 +185,6 @@
 		}
 	}
 
-	const needsTarget = $derived(action === 'merge' || action === 'move');
 	const previewError = $derived(
 		previewMutation.error instanceof Error && previewMutation.error.message
 			? previewMutation.error.message
@@ -198,6 +233,30 @@
 	{#if needsTarget}
 		<section class="mt-5" aria-labelledby="target-album-title">
 			<h3 id="target-album-title" class="font-semibold">Choose the other local album</h3>
+			{#if siblings.length > 0}
+				<div class="mt-2 rounded-box border border-base-content/10 p-2">
+					<p class="px-2 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">
+						Other copies of this album
+					</p>
+					{#each siblings as item (item.id)}
+						<label class="flex cursor-pointer items-center gap-3 rounded-lg p-2 hover:bg-base-200">
+							<input
+								type="radio"
+								name="target-local-album"
+								class="radio radio-sm"
+								checked={targetAlbumId === item.id}
+								onchange={() => selectTarget(item.id)}
+							/>
+							<span class="min-w-0">
+								<strong class="block truncate">{item.title}</strong>
+								<span class="block text-xs text-muted">
+									{formatCopyMeta(item)}
+								</span>
+							</span>
+						</label>
+					{/each}
+				</div>
+			{/if}
 			<Input
 				label="Search local albums"
 				class="mt-2 w-full"
@@ -206,22 +265,19 @@
 			/>
 			{#if targetSearch.trim().length >= 2}
 				<div class="mt-2 max-h-44 overflow-auto rounded-box border border-base-content/10 p-2">
-					{#each (targetAlbums.data?.items ?? []).filter((item) => item.id !== album.id) as item (item.id)}
+					{#each (targetAlbums.data?.items ?? []).filter((item) => item.id !== album.id && !siblingIds.has(item.id)) as item (item.id)}
 						<label class="flex cursor-pointer items-center gap-3 rounded-lg p-2 hover:bg-base-200">
 							<input
 								type="radio"
 								name="target-local-album"
 								class="radio radio-sm"
 								checked={targetAlbumId === item.id}
-								onchange={() => {
-									targetAlbumId = item.id;
-									previewMutation.reset();
-									previewResult = null;
-								}}
+								onchange={() => selectTarget(item.id)}
 							/>
-							<span>
-								<strong>{item.title}</strong><span class="block text-xs text-muted">
-									{item.artist_name}
+							<span class="min-w-0">
+								<strong class="block truncate">{item.title}</strong>
+								<span class="block text-xs text-muted">
+									{[item.artist_name, formatCopyMeta(item)].filter(Boolean).join(' · ')}
 								</span>
 							</span>
 						</label>

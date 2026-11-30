@@ -7,6 +7,7 @@
 <script lang="ts">
 	import { CircleCheck, Download, FolderInput, Tags, Undo2 } from 'lucide-svelte';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import type {
@@ -17,6 +18,7 @@
 	import EditionTracks, { type TracksOutcome } from './EditionTracks.svelte';
 	import TagWritePreview from './TagWritePreview.svelte';
 	import {
+		copyJoinBlockSentence,
 		filesPlacedSentence,
 		placingSentence,
 		tagsSentence,
@@ -43,6 +45,8 @@
 		sourceReady: boolean;
 		tracks: TracksOutcome | null;
 		onacquire: (replaceVersions: boolean) => Promise<void>;
+		/** Opens the manual Merge dialog for admins when an auto-join was blocked. */
+		onmerge?: () => void;
 	}
 
 	let {
@@ -58,7 +62,8 @@
 		gaps,
 		sourceReady,
 		tracks,
-		onacquire
+		onacquire,
+		onmerge
 	}: Props = $props();
 
 	const missing = $derived(plan ? trulyMissing(plan) : gaps.missing);
@@ -73,6 +78,7 @@
 				: filesPlacedSentence(choice.retag_files.length, choice.extra_track_ids.length)
 	);
 	const showTracks = $derived(Boolean(group && (tracks || missing > 0 || versions > 0)));
+	const canUndo = $derived((status ?? choice.status).undo_available);
 	const tags = $derived.by((): TagsMode => {
 		if (held) return 'held';
 		if (status?.files_by_itself) return status.writing || placing ? 'writing' : 'written';
@@ -107,10 +113,32 @@
 			<CircleCheck class="h-6 w-6 shrink-0 text-success" aria-hidden="true" />
 			<span>This is your edition now: {name}</span>
 		</h3>
-		<AsyncButton variant="ghost" size="sm" icon={Undo2} onclick={onundo}>
-			Undo this change
-		</AsyncButton>
+		{#if canUndo}
+			<AsyncButton variant="ghost" size="sm" icon={Undo2} onclick={onundo}>
+				Undo this change
+			</AsyncButton>
+		{/if}
 	</div>
+	{#if choice.joined_copy_count > 0}
+		<div class="alert alert-success text-sm" role="status">
+			<span>
+				{choice.joined_copy_count === 1
+					? 'Joined with your other copy. Undo in Album history.'
+					: `Joined with ${choice.joined_copy_count} other copies. Undo in Album history.`}
+			</span>
+		</div>
+	{/if}
+	{#if choice.copy_join_blocked}
+		<div
+			class="alert alert-info flex flex-wrap items-center justify-between gap-2 text-sm"
+			role="status"
+		>
+			<span>{copyJoinBlockSentence(choice.copy_join_blocked)}</span>
+			{#if authStore.isAdmin && onmerge && choice.copy_join_blocked !== 'busy'}
+				<Button variant="ghost" size="xs" onclick={onmerge}>Merge copies...</Button>
+			{/if}
+		</div>
+	{/if}
 	{#if error}
 		<p class="text-sm text-error" role="alert">{error}</p>
 	{/if}

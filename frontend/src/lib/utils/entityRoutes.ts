@@ -5,6 +5,19 @@ export function albumHref(id: string): string {
 	return withBasePath(`/album/${encodeURIComponent(id)}`);
 }
 
+/**
+ * Open a specific local copy on its release group's album page (`?copy=<copyId>`),
+ * with optional extra query parameters such as `{ merge: '1' }`.
+ */
+export function albumCopyHref(
+	releaseGroupMbid: string,
+	copyId: string,
+	extra?: Record<string, string>
+): string {
+	const params = new URLSearchParams({ copy: copyId, ...extra });
+	return `${albumHref(releaseGroupMbid)}?${params.toString()}`;
+}
+
 export function artistHref(id: string): string {
 	return withBasePath(`/artist/${encodeURIComponent(id)}`);
 }

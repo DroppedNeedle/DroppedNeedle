@@ -77,6 +77,13 @@ pub struct AlbumView {
     /// That contribution's state: `draft`, `ready`, `seeded`, `verifying`
     /// or `needs_review`.
     pub contribution_state: Option<String>,
+    /// First indexed track title (disc and track order), set on album detail
+    /// and copy listings so copies of the same album can be told apart.
+    pub sample_track_title: Option<String>,
+    /// Short edition summary (year, country, format, disambiguation) read from
+    /// locally cached release metadata when present; set on album detail and
+    /// copy listings only.
+    pub edition_label: Option<String>,
 }
 
 /// A library album with whether the caller favorited it and whether its
@@ -107,6 +114,8 @@ impl From<(AlbumRecord, bool, bool)> for AlbumView {
             favorite,
             contribution_id: album.contribution_id,
             contribution_state: album.contribution_state,
+            sample_track_title: None,
+            edition_label: None,
         }
     }
 }

@@ -1,9 +1,14 @@
 <script lang="ts">
+	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { GitMerge } from 'lucide-svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import BackButton from '$lib/ui/BackButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import LastFmAlbumEnrichmentComponent from '$lib/features/lastfm/components/LastFmAlbumEnrichment.svelte';
 	import DeleteAlbumModal from '$lib/features/album/components/DeleteAlbumModal.svelte';
 	import EmptyCopyNote from './EmptyCopyNote.svelte';
@@ -25,8 +30,11 @@
 	import AlbumDiscovery from './AlbumDiscovery.svelte';
 	import WhereToBuy from './WhereToBuy.svelte';
 	import AlbumPluginDetails from './AlbumPluginDetails.svelte';
-	import { albumHref } from '$lib/utils/entityRoutes';
-	import LibraryAlbumCard from '$lib/features/library/components/LibraryAlbumCard.svelte';
+	import { albumCopyHref, albumHref } from '$lib/utils/entityRoutes';
+	import { trackCountLabel } from '$lib/utils/trackCount';
+	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
+	import { formatCopyLabel } from '$lib/features/library/components/edition/editionCopy';
+	import AlbumOrganizationDialog from '$lib/features/library-management/components/AlbumOrganizationDialog.svelte';
 	import ManagementHoldSection from '$lib/features/library-management/components/ManagementHoldSection.svelte';
 	import RecycledRemovals from '$lib/features/library-management/components/RecycledRemovals.svelte';
 	import AlbumHistory from '$lib/features/library/components/AlbumHistory.svelte';
@@ -61,20 +69,32 @@
 
 	let { data, localAlbum }: Props = $props();
 
-	const albumState = createAlbumPageState(() => data.albumId);
+	const requestedCopyId = $derived(page.url.searchParams.get('copy')?.trim() || '');
+	const targetStatusId = $derived(requestedCopyId || data.albumId);
+	const albumState = createAlbumPageState(
+		() => data.albumId,
+		() => requestedCopyId
+	);
 	// The page is keyed by release group, but the library reads take local
-	// album ids: the album status names the local album holding the group,
-	// and its copies are the group's other local albums. A status that names
-	// no album found no local album.
-	const libraryStatusQuery = getLibraryAlbumStatusQuery(() => data.albumId);
+	// album ids: when `?copy=` names one copy, status targets that copy; else
+	// the group's status names the default local copy. A status that names no
+	// album found no local album.
+	const libraryStatusQuery = getLibraryAlbumStatusQuery(() => targetStatusId);
 	const localAlbumId = $derived.by(() => {
-		if (localAlbum) return localAlbum.id;
 		const statusAlbumId = libraryStatusQuery.data?.album_id;
+		if (requestedCopyId) {
+			if (statusAlbumId && statusAlbumId !== data.albumId) return statusAlbumId;
+			if (libraryStatusQuery.isSuccess) return '';
+			return requestedCopyId;
+		}
+		if (localAlbum) return localAlbum.id;
 		return statusAlbumId && statusAlbumId !== data.albumId ? statusAlbumId : '';
 	});
 	const localAlbumQuery = getLibraryAlbumDetailQuery(() => localAlbumId);
 	const localCopiesQuery = getLibraryAlbumCopiesQuery(() => localAlbumId);
 	const fallbackAlbum = $derived(localAlbum ?? localAlbumQuery.data ?? null);
+	// Active copy first so EditionPlate, EditionSheet and AlbumDownloadButton
+	// always act on the copy being viewed.
 	const localCopies = $derived(
 		albumState.libraryInLibrary && localAlbumQuery.data
 			? [localAlbumQuery.data, ...(localCopiesQuery.data?.items ?? [])].filter(
@@ -82,8 +102,18 @@
 				)
 			: []
 	);
+	// Stable order for the "Copies in your library" grid so switching copies
+	// does not reorder the cards.
+	const displayedCopies = $derived(
+		[...localCopies].sort(
+			(a, b) => (a.date_added ?? 0) - (b.date_added ?? 0) || a.id.localeCompare(b.id)
+		)
+	);
 	const liveSiblings = $derived(
 		(localCopiesQuery.data?.items ?? []).filter((copy) => copy.track_count > 0)
+	);
+	const activeCopyTracks = $derived(
+		(libraryStatusQuery.data?.tracks ?? []).filter((track) => track.album_id === localAlbumId)
 	);
 	const openCopyEmpty = $derived(
 		Boolean(localAlbumQuery.data && localAlbumQuery.data.track_count === 0)
@@ -92,6 +122,72 @@
 		Boolean(authStore.isAdmin && openCopyEmpty && localAlbumQuery.data?.can_forget)
 	);
 	let forgetDialogOpen = $state(false);
+	type OrganizationAction = 'split' | 'merge' | 'move' | 'reset';
+	let organizationMounted = $state(false);
+	let organization = $state<{
+		start: (action: OrganizationAction, preselectTargetId?: string | null) => void;
+	} | null>(null);
+
+	function openCopy(event: MouseEvent, href: string): void {
+		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+			return;
+		}
+		event.preventDefault();
+		void goto(href, { replaceState: false, noScroll: true });
+	}
+
+	async function startOrganization(action: OrganizationAction): Promise<void> {
+		if (!authStore.isAdmin || !localAlbumQuery.data) return;
+		if (!organizationMounted) {
+			organizationMounted = true;
+			await tick();
+		}
+		organization?.start(action);
+	}
+
+	function handleOrganizationApplied(result: {
+		action: OrganizationAction;
+		targetAlbumId: string | null;
+	}): void {
+		const groupMbid = albumState.album?.musicbrainz_id ?? data.albumId;
+		if (result.action === 'merge' && result.targetAlbumId) {
+			const nextHref =
+				liveSiblings.length <= 1
+					? albumHref(groupMbid)
+					: albumCopyHref(groupMbid, result.targetAlbumId);
+			void goto(nextHref, { replaceState: true, noScroll: true });
+		}
+	}
+
+	function handleCopyJoined(survivorId: string): void {
+		const groupMbid = albumState.album?.musicbrainz_id ?? data.albumId;
+		const nextHref =
+			localCopies.length <= 2 ? albumHref(groupMbid) : albumCopyHref(groupMbid, survivorId);
+		void goto(nextHref, { replaceState: true, noScroll: true });
+	}
+
+	function handleCopyDeleted(): void {
+		albumState.handleDeleted();
+		if (requestedCopyId) {
+			const groupMbid = albumState.album?.musicbrainz_id ?? data.albumId;
+			void goto(albumHref(groupMbid), { replaceState: true, noScroll: true });
+		}
+	}
+
+	// Links from Duplicates can open the album page straight into the Merge dialog
+	// (`?copy=<id>&merge=1`); strip the flag once opened so reloads stay clean.
+	let mergeParamHandled = '';
+	$effect(() => {
+		if (!authStore.isAdmin || !localAlbumQuery.data || !libraryStatusQuery.isSuccess) return;
+		if (page.url.searchParams.get('merge') !== '1') return;
+		const key = `${data.albumId}:${localAlbumQuery.data.id}`;
+		if (mergeParamHandled === key) return;
+		mergeParamHandled = key;
+		const nextUrl = new URL(untrack(() => page.url));
+		nextUrl.searchParams.delete('merge');
+		void goto(nextUrl, { replaceState: true, noScroll: true, keepFocus: true });
+		void startOrganization('merge');
+	});
 	// One ratings read for the local album and the files behind its rows,
 	// once the album status is in. Only a library album is rated.
 	const ratingsQuery = getRatingsQuery(() =>
@@ -161,7 +257,8 @@
 	$effect(() => {
 		const canonicalId = albumState.album?.musicbrainz_id;
 		if (canonicalId && canonicalId !== data.albumId) {
-			void goto(albumHref(canonicalId), { replaceState: true });
+			const search = untrack(() => page.url.search);
+			void goto(`${albumHref(canonicalId)}${search}`, { replaceState: true });
 		}
 	});
 </script>
@@ -238,9 +335,14 @@
 			editionCounts={albumState.editionCounts}
 			mbTrackCount={albumState.tracksInfo?.total_tracks ?? 0}
 			releaseGroupMbid={album.musicbrainz_id}
+			{localAlbumId}
 			{localCopies}
 			noLocalFiles={openCopyEmpty}
 			onforget={canForgetEmpty ? () => (forgetDialogOpen = true) : undefined}
+			onorganize={authStore.isAdmin && localAlbumQuery.data && !openCopyEmpty
+				? (action) => void startOrganization(action)
+				: undefined}
+			oncopychange={handleCopyJoined}
 			editionPick={albumState.editionPick}
 			downloadAllowed={albumState.downloadAllowed}
 			rating={ratingOf(ratingsQuery.data, 'album', localAlbumId)}
@@ -273,16 +375,86 @@
 				/>
 			{/if}
 
-			{#if localCopies.length > 1}
+			{#if displayedCopies.length > 1}
 				<Card variant="bordered" padding="md" as="section" aria-label="Copies in your library">
-					<h2 class="text-lg font-bold">Copies in your library</h2>
-					<p class="mt-1 max-w-2xl text-sm text-muted">
-						This MusicBrainz release matches more than one local album. Choose the copy you want to
-						open.
-					</p>
-					<div class="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-						{#each localCopies as localCopy (localCopy.id)}
-							<LibraryAlbumCard album={localCopy} />
+					<div class="flex flex-wrap items-start justify-between gap-3">
+						<div class="min-w-0">
+							<h2 class="text-lg font-bold">Copies in your library</h2>
+							<p class="mt-1 max-w-2xl text-sm text-muted">
+								This MusicBrainz release matches more than one local album. Choose the copy you want
+								to open.
+							</p>
+						</div>
+						{#if authStore.isAdmin && localAlbumQuery.data}
+							<Button
+								variant="outline"
+								size="sm"
+								icon={GitMerge}
+								onclick={() => void startOrganization('merge')}
+							>
+								Merge copies...
+							</Button>
+						{/if}
+					</div>
+					<div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+						{#each displayedCopies as localCopy (localCopy.id)}
+							{@const isActive = localCopy.id === localAlbumId}
+							{@const copyUrl = albumCopyHref(album.musicbrainz_id, localCopy.id)}
+							<Card
+								variant="flat"
+								padding="sm"
+								href={copyUrl}
+								data-sveltekit-noscroll
+								aria-current={isActive ? 'true' : undefined}
+								aria-label={formatCopyLabel(localCopy)}
+								class={isActive ? 'ring-2 ring-action' : ''}
+								onclick={(event) => openCopy(event, copyUrl)}
+							>
+								<div class="flex min-w-0 items-start gap-3">
+									<div class="size-16 shrink-0 overflow-hidden rounded-lg">
+										<AlbumImage
+											albumId={localCopy.id}
+											mbid={localCopy.release_group_mbid ?? album.musicbrainz_id}
+											available={localCopy.cover_available}
+											artMissing={localCopy.art_missing}
+											alt={localCopy.title}
+											size="full"
+											requestSize={250}
+											rounded="none"
+											className="h-full w-full"
+										/>
+									</div>
+									<div class="min-w-0 flex-1">
+										<div class="flex flex-wrap items-center gap-1.5">
+											<p class="truncate font-semibold">{localCopy.title}</p>
+											{#if isActive}
+												<StatusChip size="xs" tone="action">Viewing</StatusChip>
+											{/if}
+										</div>
+										<div
+											class="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted"
+										>
+											<span>
+												{trackCountLabel(localCopy.track_count, localCopy.expected_track_count)}
+											</span>
+											{#if localCopy.format}
+												<LibraryFormatBadge
+													format={localCopy.format}
+													bitrate={localCopy.bit_rate}
+												/>
+											{/if}
+										</div>
+										{#if localCopy.edition_label}
+											<p class="mt-1 truncate text-xs text-muted">{localCopy.edition_label}</p>
+										{/if}
+										{#if localCopy.sample_track_title}
+											<p class="mt-0.5 truncate text-xs text-muted">
+												{localCopy.sample_track_title}
+											</p>
+										{/if}
+									</div>
+								</div>
+							</Card>
 						{/each}
 					</div>
 				</Card>
@@ -502,10 +674,22 @@
 		albumTitle={albumState.album.title}
 		artistName={albumState.album.artist_name}
 		musicbrainzId={albumState.album.musicbrainz_id}
-		ondeleted={albumState.handleDeleted}
+		albumId={localAlbumId || undefined}
+		copyCount={localCopies.length || undefined}
+		ondeleted={handleCopyDeleted}
 		onclose={() => {
 			albumState.showDeleteModal = false;
 		}}
+	/>
+{/if}
+
+{#if organizationMounted && authStore.isAdmin && localAlbumQuery.data}
+	<AlbumOrganizationDialog
+		bind:this={organization}
+		album={localAlbumQuery.data}
+		tracks={activeCopyTracks}
+		siblingCopies={displayedCopies}
+		onapplied={handleOrganizationApplied}
 	/>
 {/if}
 

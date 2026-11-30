@@ -48,12 +48,15 @@ const choice = {
 	status: status()
 } as unknown as EditionChoice;
 
-function show(edition: EditionStatus) {
+function show(
+	edition: EditionStatus,
+	overrides: { choice?: Partial<EditionChoice>; onmerge?: () => void } = {}
+) {
 	return renderWithQuery(EditionNextSteps, {
 		name: '5th anniversary remaster',
 		status: edition,
 		plan: null,
-		choice,
+		choice: { ...choice, ...overrides.choice } as EditionChoice,
 		held: false,
 		error: null,
 		onundo: vi.fn(),
@@ -62,7 +65,8 @@ function show(edition: EditionStatus) {
 		gaps: { missing: 0, versions: 0 },
 		sourceReady: true,
 		tracks: null,
-		onacquire: vi.fn()
+		onacquire: vi.fn(),
+		...(overrides.onmerge ? { onmerge: overrides.onmerge } : {})
 	});
 }
 
@@ -92,5 +96,47 @@ describe('the Tags step of a new edition', () => {
 
 		await show(status());
 		await expect.element(page.getByRole('button', { name: 'Preview the new tags' })).toBeVisible();
+	});
+
+	it('hides Undo when undo_available is false and shows immediate-join callout', async () => {
+		fakeApi({});
+		await show(status({ undo_available: false }), {
+			choice: {
+				joined_copy_count: 1,
+				joined_into_album_id: 'local-0',
+				status: status({ undo_available: false })
+			}
+		});
+
+		await expect
+			.element(page.getByText('Joined with your other copy. Undo in Album history.'))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Undo this change' }))
+			.not.toBeInTheDocument();
+	});
+
+	it('explains copy_join_blocked and offers Merge copies to admins', async () => {
+		fakeApi({});
+		authStore.setUser(
+			toAuthUser({
+				id: 'admin-1',
+				display_name: 'Admin',
+				role: 'admin',
+				email: null,
+				avatar_url: null,
+				username: 'admin',
+				username_display: 'Admin'
+			})
+		);
+		const onmerge = vi.fn();
+		await show(status(), {
+			choice: { copy_join_blocked: 'overlapping_tracks' },
+			onmerge
+		});
+
+		await expect.element(page.getByText(/holds some of the same tracks/)).toBeVisible();
+		await page.getByRole('button', { name: 'Merge copies...' }).click();
+		expect(onmerge).toHaveBeenCalledOnce();
 	});
 });

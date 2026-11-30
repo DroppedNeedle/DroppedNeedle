@@ -1455,4 +1455,70 @@ impl LocalCatalog {
         }
         Ok((albums, artists, tracks))
     }
+
+    /// The first indexed track title for each of `ids` albums (by disc, track
+    /// number, then title). Albums with no indexed tracks are omitted.
+    pub async fn album_sample_tracks(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, String>, StoreError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let values = texts(ids);
+        let found = self
+            .read("library.albums.sample_tracks", move |conn| {
+                rows(
+                    conn,
+                    &sql::album_sample_tracks(ListLen::new(values.len())),
+                    &values,
+                    sql::AlbumSampleTrackRow::read,
+                )
+            })
+            .await?;
+        Ok(found
+            .into_iter()
+            .filter_map(|row| {
+                let title = row.sample_track_title?.trim().to_owned();
+                (!title.is_empty()).then_some((row.album_id, title))
+            })
+            .collect())
+    }
+
+    /// The newest stored MusicBrainz release document JSON per lowercased
+    /// release MBID, read strictly from local SQLite snapshots.
+    pub async fn stored_release_documents(
+        &self,
+        release_mbids: &[String],
+    ) -> Result<HashMap<String, String>, StoreError> {
+        if release_mbids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let lowered: Vec<String> = release_mbids
+            .iter()
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if lowered.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let values = texts(&lowered);
+        let found = self
+            .read("library.albums.release_documents", move |conn| {
+                rows(
+                    conn,
+                    &sql::stored_release_documents(ListLen::new(values.len())),
+                    &values,
+                    sql::StoredReleaseDocumentRow::read,
+                )
+            })
+            .await?;
+        let mut by_release = HashMap::new();
+        for row in found {
+            by_release
+                .entry(row.entity_id)
+                .or_insert(row.canonical_payload_json);
+        }
+        Ok(by_release)
+    }
 }

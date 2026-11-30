@@ -16,11 +16,16 @@
 		artistName: string;
 		/** The album's MusicBrainz id; a local-only album's id works too. */
 		musicbrainzId: string;
+		/** Specific local copy id to remove when viewing one copy on a multi-copy page. */
+		albumId?: string;
+		/** Total live copies of this album when known, for the multi-copy notice. */
+		copyCount?: number;
 		ondeleted: () => void | Promise<void>;
 		onclose: () => void;
 	}
 
-	let { albumTitle, artistName, musicbrainzId, ondeleted, onclose }: Props = $props();
+	let { albumTitle, artistName, musicbrainzId, albumId, copyCount, ondeleted, onclose }: Props =
+		$props();
 
 	let open = $state(true);
 	let removing = $state(false);
@@ -29,9 +34,10 @@
 	// Callers may know an album only by its release group: the status names the
 	// local album, whose detail gives the revisions the removal is checked
 	// against and what this dialog shows.
-	const status = getLibraryAlbumStatusQuery(() => musicbrainzId);
-	const detail = getLibraryAlbumDetailQuery(() =>
-		status.data?.in_library ? (status.data.album_id ?? '') : ''
+	const targetId = $derived(albumId || musicbrainzId);
+	const status = getLibraryAlbumStatusQuery(() => targetId);
+	const detail = getLibraryAlbumDetailQuery(
+		() => albumId || (status.data?.in_library ? (status.data.album_id ?? '') : '')
 	);
 	const client = useQueryClient();
 	const shownTitle = $derived(detail.data?.title ?? albumTitle);
@@ -42,7 +48,9 @@
 		const format = detail.data.format?.toUpperCase();
 		return `${format ? `${format}, ` : ''}${countOf(detail.data.track_count)}`;
 	});
-	const copies = $derived(new Set(status.data?.tracks.map((track) => track.album_id)).size);
+	const copies = $derived(
+		copyCount ?? new Set(status.data?.tracks.map((track) => track.album_id)).size
+	);
 	// How long the recycle bin keeps the files. Settings that cannot be read
 	// open with the starting values, so they say nothing here.
 	const settingsQuery = getLibraryManagementSettingsQuery(
