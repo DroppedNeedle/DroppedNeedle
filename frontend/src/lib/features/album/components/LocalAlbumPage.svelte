@@ -9,6 +9,7 @@
 	import AlbumHistory from '$lib/features/library/components/AlbumHistory.svelte';
 	import AlbumRetagPairs from '$lib/features/library-management/components/AlbumRetagPairs.svelte';
 	import EditionPlate from '$lib/features/library/components/edition/EditionPlate.svelte';
+	import { editionSheet } from '$lib/features/library/components/edition/editionSheetState.svelte';
 	import FoundOnDiscover from '$lib/features/discover/components/FoundOnDiscover.svelte';
 	import AlbumOrganizationDialog from '$lib/features/library-management/components/AlbumOrganizationDialog.svelte';
 	import LocalAlbumTrackList from '$lib/features/library/components/LocalAlbumTrackList.svelte';
@@ -91,18 +92,21 @@
 	const heart = createSetFavoriteMutation();
 
 	// The edition plan's word on single files, read under the plate's keys.
+	// A copy with no files has no edition to read: only its Put back and
+	// history stay on its page.
 	const userId = () => authStore.user?.id;
-	const editionStatusQuery = getAlbumEditionStatusQuery(userId, () => albumId);
+	const editionAlbumId = $derived(hasFiles ? albumId : '');
+	const editionStatusQuery = getAlbumEditionStatusQuery(userId, () => editionAlbumId);
 	const editionPlanQuery = getEditionPlanQuery(
 		userId,
-		() => albumId,
+		() => editionAlbumId,
 		() => null,
 		() =>
-			editionStatusQuery.data?.album_id === albumId &&
+			editionStatusQuery.data?.album_id === editionAlbumId &&
 			editionStatusQuery.data.edition_kind === 'release'
 	);
 	const editionPlan = $derived(
-		editionPlanQuery.data?.album_id === albumId ? editionPlanQuery.data : undefined
+		editionPlanQuery.data?.album_id === editionAlbumId ? editionPlanQuery.data : undefined
 	);
 	const fileNotes = $derived(editionPlan ? notesByFile(editionPlan) : undefined);
 	const editionNote = $derived(
@@ -301,7 +305,9 @@
 						showDescription
 					/>
 				</div>
-				<EditionPlate copies={[album]} />
+				{#if hasFiles || editionSheet.open}
+					<EditionPlate copies={hasFiles ? [album] : []} />
+				{/if}
 				<FoundOnDiscover mbid={album.release_group_mbid} />
 			{/snippet}
 

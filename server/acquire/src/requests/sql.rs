@@ -6,11 +6,15 @@
 //! their task finishes or their album reaches the library, linking rows to
 //! a new download, and the sweep that finds rows left behind.
 
+// `sql!` joins one token per part, so a part built by a definition macro
+// is written in parentheses.
+#![allow(unused_parens, clippy::double_parens)]
+
 use droppedneedle_kernel::db::statement::ListLen;
 
 use super::sqlite::HistoryOrder;
 use droppedneedle_library::identity::asked_groups;
-use droppedneedle_library::{owns_group, recording_mbid};
+use droppedneedle_library::{owned_album, owns_group, recording_mbid};
 
 droppedneedle_kernel::sql! {
     /// Settle the rows linked to one task (`?1`) as `?2`, stamping
@@ -494,10 +498,11 @@ droppedneedle_kernel::sql! {
          WHERE service = 'listenbrainz' AND enabled = 1 ORDER BY user_id";
     /// The copy of group `?1` a fetch for album `?2` is for: that album,
     /// followed to the album it was merged into, with the release it names.
+    /// A copy with no indexed files is no copy.
     pub(crate) PLANNED_COPY = "SELECT e.local_album_id, e.release_mbid \
          FROM local_album_external_identities e \
          JOIN local_albums b ON b.id = e.local_album_id \
-         WHERE b.retired_into_album_id IS NULL AND e.provider = 'musicbrainz' \
+         WHERE " + (owned_album!("b")) + " AND e.provider = 'musicbrainz' \
            AND lower(e.release_group_mbid) = ?1 AND trim(e.release_mbid) <> '' \
            AND e.local_album_id = (SELECT COALESCE(retired_into_album_id, id) \
              FROM local_albums WHERE id = ?2)";

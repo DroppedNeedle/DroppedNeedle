@@ -73,7 +73,11 @@
 	const localCopiesQuery = getLibraryAlbumCopiesQuery(() => localAlbumId);
 	const fallbackAlbum = $derived(localAlbum ?? localAlbumQuery.data ?? null);
 	const localCopies = $derived(
-		localAlbumQuery.data ? [localAlbumQuery.data, ...(localCopiesQuery.data?.items ?? [])] : []
+		state.libraryInLibrary && localAlbumQuery.data
+			? [localAlbumQuery.data, ...(localCopiesQuery.data?.items ?? [])].filter(
+					(copy) => copy.track_count > 0
+				)
+			: []
 	);
 	// One ratings read for the local album and the files behind its rows,
 	// once the album status is in. Only a library album is rated.

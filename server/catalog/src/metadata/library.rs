@@ -401,8 +401,8 @@ impl LocalCatalog {
 
     /// The library copy's edition (who chose it) and file count for one
     /// release group. Several copies read as one with files first, then a
-    /// chosen one, then the oldest. A copy without files holds no edition:
-    /// only a person's choice for it stands.
+    /// chosen one, then the oldest. A copy without files holds no edition
+    /// (its choice returns if its files are put back).
     pub async fn edition_evidence(
         &self,
         release_group_mbid: &str,

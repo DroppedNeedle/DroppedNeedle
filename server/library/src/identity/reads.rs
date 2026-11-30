@@ -340,8 +340,9 @@ pub fn local_twin(
 
 /// The copy of `release_group_mbid` the library shows, the album
 /// `copy_of_group!` opens, so a download joins the copy a person sees. The
-/// group matches ignoring ASCII case. `None` when no live album is a copy of
-/// the group. A copy owned through its files' tags has no release, and no
+/// group matches ignoring ASCII case. `None` when no live album with
+/// indexed files is a copy of the group, a copy whose files were removed
+/// included. A copy owned through its files' tags has no release, and no
 /// other copy's release stands in for it.
 pub fn copy_for_group(
     conn: &Connection,

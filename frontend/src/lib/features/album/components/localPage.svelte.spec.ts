@@ -130,6 +130,74 @@ describe('local album page track menu', () => {
 	});
 });
 
+describe('a local album with no files left', () => {
+	it('shows no files and reads no edition', async () => {
+		const editionRoute = 'GET /api/v3/library/albums/{album_id}/edition' as const;
+		const planRoute = 'GET /api/v3/library/albums/{album_id}/edition/plan' as const;
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Someone',
+				role: 'trusted',
+				email: null,
+				avatar_url: null,
+				username: 'someone',
+				username_display: 'Someone'
+			})
+		);
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0 },
+			'GET /api/v3/library/albums/{id}/tracks': { items: [], total: 0, offset: 0, limit: 100 },
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			[editionRoute]: {
+				album_id: album.id,
+				candidates: [],
+				edition_kind: 'release',
+				files_by_itself: true,
+				keeps_own_tags: false,
+				identifying: false,
+				identity_revision: 0,
+				placing: null,
+				reason: { code: 'CHOSEN', message: '', action: '' },
+				release_mbid: 'release-1',
+				release_group_mbid: 'group-1',
+				state: 'chosen',
+				undo_available: false,
+				writing: false,
+				disputed_tracks: [],
+				looks_wrong: false,
+				looks_wrong_count: 0
+			},
+			[planRoute]: {
+				album_id: album.id,
+				artist_name: album.artist_name,
+				title: album.title,
+				release_group_mbid: 'group-1',
+				release_mbid: 'release-1',
+				identity_revision: 0,
+				is_current: true,
+				same_album: true,
+				edition: { title: album.title, disc_count: 1, track_count: 0, formats: ['CD'] },
+				kept_count: 0,
+				missing_count: 0,
+				other_version_count: 0,
+				duplicate_count: 0,
+				extra_count: 0,
+				files: [],
+				tracks: []
+			}
+		});
+		const view = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByText('No files')).toBeVisible();
+		await vi.waitFor(() => expect(view.client.isFetching()).toBe(0));
+		await expect.element(page.getByRole('button', { name: /^Edition:/ })).not.toBeInTheDocument();
+		expect(api.calls(editionRoute)).toHaveLength(0);
+		expect(api.calls(planRoute)).toHaveLength(0);
+	});
+});
+
 describe('removing a local-only album', () => {
 	const statusRoute = 'GET /api/v3/library/albums/{id}/status' as const;
 	const removeRoute = 'DELETE /api/v3/library/albums/{id}' as const;
