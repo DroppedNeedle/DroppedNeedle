@@ -318,6 +318,26 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         self.remove_transfer_records(handle).await
     }
 
+    /// Cancel and remove only non-succeeded transfer records for one task,
+    /// stopping active transfers while keeping completed records intact until
+    /// local file cleanup finishes.
+    pub async fn abort_active(&self, handle: &TaskHandle) -> Result<bool, ClientError> {
+        let transfers = self.client.get_downloads(&handle.username).await?;
+        let matched = match_transfers(handle, &transfers);
+        let mut ok = true;
+        for transfer in &matched {
+            if is_completed_succeeded(transfer) {
+                continue;
+            }
+            ok = self
+                .client
+                .cancel_transfer(&handle.username, &transfer.id)
+                .await?
+                && ok;
+        }
+        Ok(ok)
+    }
+
     pub async fn discard_client_artifacts(&self, handle: &TaskHandle) -> Result<bool, ClientError> {
         self.remove_transfer_records(handle).await
     }
@@ -577,6 +597,14 @@ pub fn state_flags(state: &str) -> HashSet<String> {
         .filter(|flag| !flag.is_empty())
         .map(|flag| flag.to_lowercase())
         .collect()
+}
+
+fn is_completed_succeeded(transfer: &SlskdTransfer) -> bool {
+    let flags = state_flags(&transfer.state);
+    if !flags.contains("succeeded") {
+        return false;
+    }
+    transfer.size <= 0 || transfer.bytes_transferred >= transfer.size
 }
 
 /// Filenames slskd actually accepted.

@@ -454,6 +454,139 @@ impl SlskdSource {
     async fn discard_records(&self, handle: &SourceHandle) -> Result<bool, SourceError> {
         let repo_handle =
             super::slskd::repository::TaskHandle::new(&handle.username, handle.filenames.clone());
+        if handle.filenames.is_empty() {
+            return self
+                .repo
+                .discard_client_artifacts(&repo_handle)
+                .await
+                .map_err(client_error);
+        }
+
+        let status = self
+            .repo
+            .get_status(&repo_handle)
+            .await
+            .map_err(client_error)?;
+        if status.has_active_transfer {
+            self.repo
+                .abort_active(&repo_handle)
+                .await
+                .map_err(client_error)?;
+        }
+        if status.matched_transfers > 0 && status.succeeded_filenames.is_empty() {
+            return self
+                .repo
+                .discard_client_artifacts(&repo_handle)
+                .await
+                .map_err(client_error);
+        }
+
+        let downloads_folder = self.repo.downloads_folder().clone();
+        let username = handle.username.clone();
+        let succeeded_only = (status.matched_transfers > 0 && !status.has_active_transfer)
+            .then_some(status.succeeded_filenames.as_slice());
+        let files = slskd_cleanup_files(handle, succeeded_only);
+
+        let removed = tokio::task::spawn_blocking(move || -> Result<(), std::io::Error> {
+            let real_mount = match downloads_folder.resolve() {
+                Ok(real) => real,
+                Err(crate::landing::confine::FolderFault::Unresolved) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "slskd downloads folder could not be resolved",
+                    ));
+                }
+                Err(crate::landing::confine::FolderFault::Link) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "slskd downloads subfolder is a symbolic link",
+                    ));
+                }
+            };
+            let locator = super::slskd::Locator::new(downloads_folder.clone(), None);
+            let mounts = [downloads_folder];
+            let folders = [real_mount.clone()];
+            let mut parents: HashSet<PathBuf> = HashSet::new();
+
+            for (filename, size) in &files {
+                let Some(located) = locator.locate_for_removal(&username, filename, *size)? else {
+                    continue;
+                };
+                let crate::landing::confine::Place::Inside(resolved) =
+                    crate::landing::confine::place(&located, &mounts)
+                else {
+                    continue;
+                };
+                let expected_size = size.and_then(|bytes| u64::try_from(bytes).ok());
+                if crate::landing::confine::remove_beneath_if_size(
+                    &folders,
+                    &resolved,
+                    expected_size,
+                )? && let Some(parent) = resolved.parent()
+                {
+                    parents.insert(parent.to_path_buf());
+                }
+            }
+
+            let mut parent_dirs: Vec<PathBuf> = parents.into_iter().collect();
+            parent_dirs.sort_by(|left, right| {
+                right
+                    .components()
+                    .count()
+                    .cmp(&left.components().count())
+                    .then_with(|| left.cmp(right))
+            });
+            for parent in parent_dirs {
+                let mut current = parent;
+                for _ in 0..3 {
+                    if current == real_mount || !current.starts_with(&real_mount) {
+                        break;
+                    }
+                    match crate::landing::confine::remove_dir_beneath(&folders, &current) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                                || matches!(
+                                    error.raw_os_error(),
+                                    Some(libc::ENOTEMPTY | libc::EEXIST)
+                                ) =>
+                        {
+                            break;
+                        }
+                        Err(error) => {
+                            tracing::debug!(
+                                path = %current.display(),
+                                %error,
+                                "could not remove empty slskd parent folder"
+                            );
+                            break;
+                        }
+                    }
+                    let Some(next) = current.parent() else {
+                        break;
+                    };
+                    current = next.to_path_buf();
+                }
+            }
+            Ok(())
+        })
+        .await;
+
+        match removed {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                return Err(SourceError::LocalFault(format!(
+                    "failed to remove completed slskd files: {error}"
+                )));
+            }
+            Err(error) => {
+                return Err(SourceError::LocalFault(format!(
+                    "slskd file cleanup task failed: {error}"
+                )));
+            }
+        }
+
         self.repo
             .discard_client_artifacts(&repo_handle)
             .await
@@ -508,6 +641,61 @@ impl DownloadSource for SlskdSource {
     fn abort<'a>(&'a self, handle: &'a SourceHandle) -> BoxFuture<'a, Result<bool, SourceError>> {
         Box::pin(self.abort_job(handle))
     }
+}
+
+/// Build the deduplicated `(filename, positive_size)` list to clean up from
+/// disk for a slskd handle. When `succeeded_only` is provided (a non-active
+/// batch whose transfers are still present in slskd), only files confirmed as
+/// succeeded are kept so never-downloaded files in a partial batch are never
+/// hunted on disk.
+fn slskd_cleanup_files(
+    handle: &SourceHandle,
+    succeeded_only: Option<&[String]>,
+) -> Vec<(String, Option<i64>)> {
+    use unicode_normalization::UnicodeNormalization as _;
+
+    let exact_key = |value: &str| value.replace('\\', "/");
+    let nfc_key = |value: &str| exact_key(value).nfc().collect::<String>();
+
+    let mut deduped: Vec<(String, Option<i64>)> = Vec::new();
+    let mut index_by_name: HashMap<String, usize> = HashMap::new();
+    for (index, filename) in handle.filenames.iter().enumerate() {
+        let size = handle.sizes.get(index).copied().filter(|size| *size > 0);
+        if let Some(&existing) = index_by_name.get(filename) {
+            if deduped[existing].1.is_none() && size.is_some() {
+                deduped[existing].1 = size;
+            }
+        } else {
+            index_by_name.insert(filename.clone(), deduped.len());
+            deduped.push((filename.clone(), size));
+        }
+    }
+
+    let Some(succeeded) = succeeded_only else {
+        return deduped;
+    };
+    let succeeded_exact: HashSet<String> = succeeded.iter().map(|name| exact_key(name)).collect();
+    let mut succeeded_nfc: HashMap<String, HashSet<String>> = HashMap::new();
+    for name in succeeded {
+        let exact = exact_key(name);
+        succeeded_nfc
+            .entry(nfc_key(name))
+            .or_default()
+            .insert(exact);
+    }
+
+    deduped
+        .into_iter()
+        .filter(|(filename, _)| {
+            let exact = exact_key(filename);
+            if succeeded_exact.contains(&exact) {
+                return true;
+            }
+            succeeded_nfc
+                .get(&nfc_key(filename))
+                .is_some_and(|spellings| spellings.len() == 1)
+        })
+        .collect()
 }
 
 /// The queue's correlation handle for one journaled handle.
