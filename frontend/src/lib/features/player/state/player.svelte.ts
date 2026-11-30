@@ -977,6 +977,15 @@ function createPlayerStore() {
 		});
 	}
 
+	/** A pending handoff action belongs to the current occurrence, load and listener action. */
+	function capturePlaybackGuard(): () => boolean {
+		const occurrence = playId;
+		const load = recovery.generation;
+		const action = transportAction;
+		return () =>
+			occurrence === playId && load === recovery.generation && action === transportAction;
+	}
+
 	/** Prepare the incoming occurrence on a spare deck. The current queue stays usable on failure. */
 	async function receiveQueue(
 		items: QueueItem[],
@@ -987,7 +996,7 @@ function createPlayerStore() {
 	) {
 		const item = items[index];
 		if (!item || item.sourceType !== 'local' || signal.aborted) return false;
-		const original = recovery.generation;
+		const stillCurrent = capturePlaybackGuard();
 		transition.drop();
 		preloadFor = null;
 		const level = levelOf(
@@ -1003,7 +1012,7 @@ function createPlayerStore() {
 			let decodeFailed = false;
 			const discard = () => staged?.source.destroy();
 			try {
-				if (!isCurrent(original) || signal.aborted) return false;
+				if (!stillCurrent() || signal.aborted) return false;
 				staged = buildSource(item, convert, seconds);
 				const { source, format } = staged;
 				source.setVolume(0);
@@ -1016,15 +1025,15 @@ function createPlayerStore() {
 					url: staged.url,
 					format: item.format
 				});
-				if (!isCurrent(original) || signal.aborted) return false;
+				if (!stillCurrent() || signal.aborted) return false;
 				if (seconds > 0 && !format) source.seekTo(seconds);
 				const { factor } = await level;
-				if (!isCurrent(original) || signal.aborted) return false;
+				if (!stillCurrent() || signal.aborted) return false;
 				if (playing) {
 					if (!source.playConfirmed) return false;
 					await source.playConfirmed(signal);
 				}
-				if (!isCurrent(original) || signal.aborted) return false;
+				if (!stillCurrent() || signal.aborted) return false;
 				void session.end(progress);
 				radioSession.end();
 				playEnd = playEndFrom(playbackState, 'skipped');
@@ -1158,14 +1167,7 @@ function createPlayerStore() {
 		get playId() {
 			return playId;
 		},
-		/** A delayed pause belongs only to the original occurrence, load and listener action. */
-		capturePlaybackGuard(): () => boolean {
-			const occurrence = playId;
-			const load = recovery.generation;
-			const action = transportAction;
-			return () =>
-				occurrence === playId && load === recovery.generation && action === transportAction;
-		},
+		capturePlaybackGuard,
 		/** Why the last play ended, read when `playId` moves on or the player stops. */
 		get playEnd() {
 			return playEnd;

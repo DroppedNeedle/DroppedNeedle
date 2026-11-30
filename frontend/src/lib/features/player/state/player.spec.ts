@@ -494,6 +494,31 @@ describe('playerStore queue methods', () => {
 		expect(playingSource?.destroy).not.toHaveBeenCalled();
 	});
 
+	it('keeps the receiver queue if the listener presses play during a handoff load', async () => {
+		const original = makeItem({ trackSourceId: 'original' });
+		playerStore.playQueue([original]);
+		await vi.waitFor(() => expect(playerStore.currentSource).toBeTruthy());
+		const playingSource = playerStore.currentSource;
+		const create = vi.mocked(createPlaybackSource);
+		const factory = create.getMockImplementation()!;
+		let finishLoad!: () => void;
+		const load = new Promise<void>((resolve) => (finishLoad = resolve));
+		create.mockImplementationOnce((...args) => {
+			const staged = factory(...args);
+			vi.mocked(staged.load).mockReturnValueOnce(load);
+			return staged;
+		});
+
+		const incoming = makeItem({ trackSourceId: 'incoming' });
+		const pending = playerStore.receiveQueue([incoming], 0, 0, false, new AbortController().signal);
+		playerStore.play();
+		finishLoad();
+
+		expect(await pending).toBe(false);
+		expect(playerStore.currentQueueItem?.trackSourceId).toBe('original');
+		expect(playerStore.currentSource).toBe(playingSource);
+	});
+
 	it('restores a paused handoff at the selected occurrence without starting the audio', async () => {
 		const track = makeItem({ sourceType: 'local' });
 		const accepted = await playerStore.receiveQueue(
