@@ -518,6 +518,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0186_efficiency_indexes.sql",
         "e533d65d291d90201300d201f3b2f36beacfa61af633c52dd167db1821fd7054",
     ),
+    (
+        "0187_forget_empty_album_custom_editions.sql",
+        "3c16a93b9cebb4c2af6130c1bdd65d2f1fc74a715967cc95377170fa0a4b8d04",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -550,6 +554,72 @@ fn app_connect_upgrade_preserves_existing_sessions() {
         ),
         ["browser-hash", "phone-hash"]
     );
+}
+
+/// Upgrading through migration 187 drops the DELETE immutability triggers on
+/// custom edition manifests and tracks so empty albums can be forgotten, while
+/// keeping UPDATE immutability intact.
+#[test]
+fn forget_empty_album_custom_editions_allows_delete_keeps_update_immutable() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 187)
+        .unwrap();
+    let conn = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'Admin', 1);
+         INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+             album_artist_id, grouping_source, created_at, updated_at)
+             VALUES ('al1', 'r1', 'g1', 'Album', 'album', 'ar1', 'automatic', 1, 1);
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+             album_title, album_title_folded, file_format, ingest_source, imported_at,
+             membership_source, availability)
+             VALUES ('t1', 'al1', 'r1', '/music/a.flac', 'a.flac', 'h1', 1, 0, 's',
+                 'Track', 'track', 'Album', 'album', 'flac', 'scan', 1, 'automatic', 'missing');
+         INSERT INTO library_custom_edition_manifests (id, local_album_id, version,
+             release_group_mbid, album_title, album_artist_name, source_album_revision,
+             input_revision, content_hash, sealed_by_user_id, sealed_at)
+             VALUES ('m1', 'al1', 1, 'rg1', 'Album', 'Artist', 1, 'i', 'h', 'u1', 1);
+         INSERT INTO library_custom_edition_tracks (manifest_id, ordinal, local_track_id,
+             source_track_revision, stat_revision, tag_revision, title, artist_name,
+             album_title, album_artist_name, disc_number, track_number)
+             VALUES ('m1', 0, 't1', 1, 's', 't', 'Track', 'Artist', 'Album', 'Artist', 1, 1);",
+    )
+    .unwrap();
+    let conn = migrate(conn, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    for (statement, message) in [
+        (
+            "UPDATE library_custom_edition_manifests SET album_title = 'X'",
+            "custom edition manifests are immutable",
+        ),
+        (
+            "UPDATE library_custom_edition_tracks SET title = 'X'",
+            "custom edition tracks are immutable",
+        ),
+    ] {
+        let refused = conn.execute(statement, []).unwrap_err();
+        assert!(
+            refused.to_string().contains(message),
+            "{statement}: {refused}"
+        );
+    }
+    conn.execute(
+        "DELETE FROM library_custom_edition_tracks WHERE manifest_id = 'm1'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "DELETE FROM library_custom_edition_manifests WHERE id = 'm1'",
+        [],
+    )
+    .unwrap();
 }
 
 /// The files in `server/migrations/`, by name.
@@ -5964,15 +6034,7 @@ fn immutable_records_refuse_change() {
             "custom edition manifests are immutable",
         ),
         (
-            "DELETE FROM library_custom_edition_manifests",
-            "custom edition manifests are immutable",
-        ),
-        (
             "UPDATE library_custom_edition_tracks SET title = 'X'",
-            "custom edition tracks are immutable",
-        ),
-        (
-            "DELETE FROM library_custom_edition_tracks",
             "custom edition tracks are immutable",
         ),
         (

@@ -58,8 +58,8 @@ use super::player::{
 use super::stores::{AlbumSort, ArtistScope, ArtistSort, TrackSort};
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::{
-    all_owners, copy_of_group, match_flag_state, named_group_guess, not_yet_identified, owns_group,
-    recording_mbid,
+    album_can_forget, all_owners, copy_of_group, match_flag_state, named_group_guess,
+    not_yet_identified, owns_group, recording_mbid,
 };
 
 /// An album that has not been merged into another, over an album alias.
@@ -344,14 +344,22 @@ droppedneedle_kernel::sql! {
     /// One live album by id.
     pub(crate) ALBUM_BY_ID = "SELECT " + ALBUM_COLUMNS + " " + ALBUM_JOINS
         + " WHERE a.id = ? AND " + (live_album!("a")) + " GROUP BY a.id";
-    /// What only an album's own page shows: its revisions and its newest
-    /// pending identification review.
+    /// What only an album's own page shows: its revisions, its newest
+    /// pending identification review, and whether it can be forgotten.
     pub(crate) ALBUM_PAGE_STATE = "SELECT a.row_revision AS row_revision, \
         a.listing_revision AS listing_revision, \
         (SELECT r.id FROM library_identify_reviews r \
          WHERE r.local_album_id = a.id AND r.state = 'pending' \
-         ORDER BY r.created_at DESC, r.id LIMIT 1) AS pending_review_id \
+         ORDER BY r.created_at DESC, r.id LIMIT 1) AS pending_review_id, \
+        " + (album_can_forget!("a")) + " AS can_forget \
         FROM local_albums a WHERE a.id = ?";
+    /// Revisions, pending review and forget eligibility for one album page.
+    pub(crate) row AlbumPageStateRow for [ALBUM_PAGE_STATE] {
+        row_revision: i64,
+        listing_revision: i64,
+        pending_review_id: Option<String>,
+        can_forget: bool,
+    }
     /// Why library management leaves an album's files alone: a person's
     /// exclusion first, else the app's step back.
     pub(crate) MANAGEMENT_HOLD = "SELECT 'your_choice' AS kind, \

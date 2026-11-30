@@ -147,6 +147,8 @@ pub struct AlbumDetailView {
     pub listing_revision: i64,
     /// The album's pending identification review, if any.
     pub pending_review_id: Option<String>,
+    /// True when the album has no files and can be forgotten by an admin.
+    pub can_forget: bool,
 }
 
 /// One page of catalog albums.

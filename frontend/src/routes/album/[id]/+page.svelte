@@ -4,6 +4,7 @@
 	import { editionSheet } from '$lib/features/library/components/edition/editionSheetState.svelte';
 	import {
 		cacheCanonicalLibraryAlbumDetail,
+		getLibraryAlbumCopiesQuery,
 		getLibraryAlbumDetailQuery,
 		getLibraryAlbumStatusQuery
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
@@ -32,9 +33,27 @@
 		localAlbum && !localAlbum.guess_contradicted ? (localAlbum.release_group_mbid ?? null) : null
 	);
 	const matchedElsewhere = $derived(providerAlbumId !== null && providerAlbumId !== data.albumId);
+	// An empty duplicate stays open on its own page when another live copy of
+	// the same release group exists, instead of bouncing to the live copy.
+	const needsCopiesCheck = $derived(
+		Boolean(localAlbum && localAlbum.track_count === 0 && matchedElsewhere)
+	);
+	const copiesQuery = getLibraryAlbumCopiesQuery(() =>
+		needsCopiesCheck && localAlbum ? localAlbum.id : ''
+	);
+	const copiesSettled = $derived(
+		!needsCopiesCheck || copiesQuery.data !== undefined || copiesQuery.isError
+	);
+	const hasLiveSibling = $derived(
+		(copiesQuery.data?.items ?? []).some((copy) => copy.track_count > 0)
+	);
 	// An edition chosen in the sheet can match a local album to a release
 	// group; the page follows it there once the sheet is closed.
-	const shouldRedirect = $derived(matchedElsewhere && !editionSheet.open);
+	const shouldRedirect = $derived(
+		matchedElsewhere &&
+			!editionSheet.open &&
+			(!needsCopiesCheck || (copiesSettled && !hasLiveSibling))
+	);
 
 	$effect(() => {
 		if (localAlbum && shouldRedirect) {
@@ -47,7 +66,7 @@
 	});
 </script>
 
-{#if !statusSettled || localQuery.isLoading || shouldRedirect}
+{#if !statusSettled || localQuery.isLoading || (needsCopiesCheck && !copiesSettled) || shouldRedirect}
 	<AlbumHeroSkeleton tracks />
 {:else if localAlbum && (!providerAlbumId || matchedElsewhere)}
 	<LocalAlbumPage albumId={localAlbum.id} />

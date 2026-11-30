@@ -42,7 +42,8 @@ const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
 	favorite: false,
 	date_added: 1,
 	listing_revision: 1,
-	row_revision: 1
+	row_revision: 1,
+	can_forget: false
 };
 
 beforeEach(() => {

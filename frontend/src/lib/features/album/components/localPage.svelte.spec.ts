@@ -39,7 +39,8 @@ const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
 	favorite: false,
 	date_added: 1,
 	row_revision: 3,
-	listing_revision: 1
+	listing_revision: 1,
+	can_forget: false
 };
 
 const track: RouteData<'GET /api/v3/library/albums/{id}/tracks'>['items'][number] = {
@@ -338,5 +339,90 @@ describe('local album page with a pending review', () => {
 			}
 			view.unmount();
 		}
+	});
+});
+
+describe('forgetting an empty local-only album', () => {
+	const forgetRoute = 'POST /api/v3/library/albums/{id}/forget' as const;
+
+	const signIn = (role: 'admin' | 'user') =>
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Someone',
+				role,
+				email: null,
+				avatar_url: null,
+				username: 'someone',
+				username_display: 'Someone'
+			})
+		);
+
+	it('shows Forget album hero button and menu item for admin when can_forget is true, and navigates to library on confirm', async () => {
+		signIn('admin');
+		vi.mocked(goto).mockClear();
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0, can_forget: true },
+			'GET /api/v3/library/albums/{id}/tracks': { items: [], total: 0, offset: 0, limit: 100 },
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
+			[forgetRoute]: { id: album.id, forgotten_track_ids: ['local-track-1'] }
+		});
+
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		const heroButton = page.getByRole('button', { name: 'Forget album', exact: true });
+		await expect.element(heroButton).toBeVisible();
+
+		await page.getByLabelText('More album actions').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Forget album...' })).toBeVisible();
+		await page.getByRole('menuitem', { name: 'Forget album...' }).click();
+
+		await expect.element(page.getByRole('dialog')).toBeVisible();
+		await page.getByRole('dialog').getByRole('button', { name: 'Forget album' }).click();
+
+		await vi.waitFor(() => expect(api.calls(forgetRoute)).toHaveLength(1));
+		expect(api.calls(forgetRoute)[0].body).toEqual({
+			expected_revision: 3,
+			expected_listing_revision: 1
+		});
+		await vi.waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalled());
+		expect(vi.mocked(goto).mock.calls.at(-1)?.[0]).toMatch(/\/library$/);
+	});
+
+	it('hides Forget album for plain users and when can_forget is false', async () => {
+		signIn('user');
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0, can_forget: true },
+			'GET /api/v3/library/albums/{id}/tracks': { items: [], total: 0, offset: 0, limit: 100 }
+		});
+		const userView = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('No files')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Forget album', exact: true }))
+			.not.toBeInTheDocument();
+		await expect.element(page.getByLabelText('More album actions')).not.toBeInTheDocument();
+		userView.unmount();
+
+		signIn('admin');
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0, can_forget: false },
+			'GET /api/v3/library/albums/{id}/tracks': { items: [], total: 0, offset: 0, limit: 100 },
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 }
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('No files')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Forget album', exact: true }))
+			.not.toBeInTheDocument();
+		await page.getByLabelText('More album actions').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Split album...' })).toBeVisible();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Forget album...' }))
+			.not.toBeInTheDocument();
 	});
 });

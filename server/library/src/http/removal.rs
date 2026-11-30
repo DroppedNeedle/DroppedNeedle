@@ -27,6 +27,7 @@ use droppedneedle_auth::{Admin, Curator};
 pub fn routes() -> Routes<LibraryServices> {
     Routes::new()
         .admin(routes!(remove_album))
+        .admin(routes!(forget_album))
         .curator(routes!(remove_track))
         .admin(routes!(rescan_album))
         .admin(routes!(reenable_management))
@@ -179,6 +180,24 @@ pub struct RemovalResponse {
     pub removed_track_ids: Vec<String>,
 }
 
+/// Request body to forget an empty album: the revisions the page showed.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ForgetAlbumBody {
+    /// The album's `row_revision` as the person saw it.
+    pub expected_revision: i64,
+    /// The album's `listing_revision` as the person saw it.
+    pub expected_listing_revision: i64,
+}
+
+/// What forgetting an empty album removed from the catalog.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ForgetAlbumResponse {
+    /// The forgotten canonical local album id.
+    pub id: String,
+    /// Track ids deleted alongside the album and its retired predecessors.
+    pub forgotten_track_ids: Vec<String>,
+}
+
 /// The rescan request's answer.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AlbumRescanResponse {
@@ -276,6 +295,51 @@ pub async fn remove_album(
     Ok(Json(RemovalResponse {
         id: removed.id,
         removed_track_ids: removed.track_ids,
+    }))
+}
+
+/// Forget an empty album from the catalog without touching files on disk or
+/// play history. Refused while any indexed files, offered recycle-bin
+/// removals, unsettled file writes, live work, or another album's custom
+/// edition still reference it.
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/library/albums/{id}/forget",
+    params(
+        ("id" = String, Path, description = "The album's canonical local id"),
+    ),
+    request_body = ForgetAlbumBody,
+    responses(
+        (status = 200, description = "Empty album forgotten", body = ForgetAlbumResponse),
+        (status = 400, description = "Bad request body"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Album not found"),
+        (status = 409, description = "The album changed, still has files, has recycled files to put back, or is referenced by active work or another album's custom edition"),
+        (status = 503, description = "The server is busy; try again"),
+    )
+)]
+pub async fn forget_album(
+    State(mutations): State<Mutations>,
+    caller: Admin,
+    Path(album_id): Path<String>,
+    ValidJson(body): ValidJson<ForgetAlbumBody>,
+) -> Result<Json<ForgetAlbumResponse>, ApiError> {
+    let forgotten = blocking(move || {
+        mutations.forget_album_now(
+            &album_id,
+            SeenAlbum {
+                revision: body.expected_revision,
+                listing_revision: body.expected_listing_revision,
+            },
+            &caller,
+        )
+    })
+    .await?;
+    Ok(Json(ForgetAlbumResponse {
+        id: forgotten.id,
+        forgotten_track_ids: forgotten.track_ids,
     }))
 }
 

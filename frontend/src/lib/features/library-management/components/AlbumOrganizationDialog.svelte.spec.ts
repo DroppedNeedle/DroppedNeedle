@@ -26,6 +26,7 @@ const album: AlbumDetailView = {
 	date_added: 1,
 	row_revision: 5,
 	listing_revision: 1,
+	can_forget: false,
 	pending_review_id: null,
 	contribution_id: null,
 	contribution_state: null

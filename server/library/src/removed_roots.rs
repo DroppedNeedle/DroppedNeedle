@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use rusqlite::params;
 
+use crate::scan::watcher::WorkWakeups;
 use crate::sql;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::writer::Lane;
@@ -63,14 +64,21 @@ pub struct RemovedRootCleanup {
     db: Db,
     clock: Arc<dyn Clock>,
     library_settings: Live<TypedLibrary>,
+    wakeups: WorkWakeups,
 }
 
 impl RemovedRootCleanup {
-    pub fn new(db: Db, clock: Arc<dyn Clock>, library_settings: Live<TypedLibrary>) -> Self {
+    pub fn new(
+        db: Db,
+        clock: Arc<dyn Clock>,
+        library_settings: Live<TypedLibrary>,
+        wakeups: WorkWakeups,
+    ) -> Self {
         Self {
             db,
             clock,
             library_settings,
+            wakeups,
         }
     }
 
@@ -174,6 +182,9 @@ impl RemovedRootCleanup {
             }
         }
 
+        if total_marked > 0 {
+            self.wakeups.notify(crate::jobs::REPAIRS_WAKEUP);
+        }
         tracing::info!(
             root_id,
             marked_missing_count = total_marked,

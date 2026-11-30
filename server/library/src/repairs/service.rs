@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rusqlite::Transaction;
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::apply::apply_album;
 use super::classify;
@@ -40,6 +40,7 @@ use droppedneedle_kernel::jobs::CancellationToken;
 use droppedneedle_kernel::jobs::schedule::SplitMix64;
 use droppedneedle_kernel::page::TimeKey;
 use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
 use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
 use droppedneedle_providers::RequestPriority;
 
@@ -273,6 +274,7 @@ pub struct RepairWorker {
     /// checked; `None` until the first look after a server start.
     backfill_scan: Arc<Mutex<Option<Option<String>>>>,
     management: Live<LibraryManagement>,
+    library_settings: Live<TypedLibrary>,
     wakeups: WorkWakeups,
     /// The worker hands its job back between albums once this is
     /// cancelled, so a stopping server never waits out a whole job.
@@ -289,6 +291,7 @@ impl RepairWorker {
         identify: Arc<IdentifyService>,
         coordinator: Arc<ScanCoordinator>,
         management: Live<LibraryManagement>,
+        library_settings: Live<TypedLibrary>,
     ) -> Self {
         Self {
             db: repairs.db.clone(),
@@ -301,6 +304,7 @@ impl RepairWorker {
             plays_scan: Arc::new(Mutex::new(None)),
             backfill_scan: Arc::new(Mutex::new(None)),
             management,
+            library_settings,
             wakeups: repairs.wakeups.clone(),
             shutdown: None,
             clock: repairs.clock.clone(),
@@ -751,6 +755,90 @@ impl RepairWorker {
         profile.is_some_and(|profile| profile.identity.automatic_edition_acceptance_enabled)
     }
 
+    /// Forget up to 20 empty duplicate copies whose accepted release group is
+    /// held by another accepted live copy, once nothing of them can be put
+    /// back and their files have been missing for a day (or their root was
+    /// removed). Never acts as defaults if library settings cannot be read.
+    fn prune_empty_duplicates(&self) -> Result<(), OperationError> {
+        if self.must_yield() || self.scanning() {
+            return Ok(());
+        }
+        let Some(library) = self.library_settings.read() else {
+            return Ok(());
+        };
+        let root_ids: Vec<&str> = library
+            .library_roots
+            .iter()
+            .map(|root| root.id.as_str())
+            .collect();
+        let roots_json = serde_json::to_string(&root_ids)
+            .map_err(|error| OperationError::Store(error.to_string()))?;
+        let now = self.clock.now_secs();
+        let cutoff_ms = crate::clock::ms(now) - crate::clock::DAY_MS;
+        let candidates: Vec<String> =
+            self.db
+                .read_blocking("repairs.empty_duplicate_candidates", |conn| {
+                    let mut stmt =
+                        conn.prepare_cached(super::sql::EMPTY_DUPLICATE_CANDIDATES.text())?;
+                    let rows = stmt
+                        .query_map(params![&roots_json, cutoff_ms], |row| row.get(0))?
+                        .collect::<rusqlite::Result<Vec<String>>>()?;
+                    Ok::<_, OperationError>(rows)
+                })?;
+        for album_id in candidates {
+            if self.must_yield() || self.scanning() {
+                break;
+            }
+            let now = self.clock.now_secs();
+            let cutoff_ms = crate::clock::ms(now) - crate::clock::DAY_MS;
+            let outcome = self.db.write_blocking(
+                Lane::Background,
+                "repairs.prune_empty_duplicate",
+                |tx| {
+                    let target: Option<String> = tx
+                        .prepare_cached(super::sql::EMPTY_DUPLICATE_TARGET.text())?
+                        .query_row(params![&roots_json, cutoff_ms, &album_id], |row| row.get(0))
+                        .optional()?
+                        .flatten();
+                    let Some(target) = target else {
+                        return Ok::<_, OperationError>(None);
+                    };
+                    if crate::scan::sqlite_store::awaits_retag(tx, &album_id)?
+                        || crate::scan::sqlite_store::awaits_retag(tx, &target)?
+                    {
+                        return Ok(None);
+                    }
+                    match crate::removal::forget::forget_album_in_tx(
+                        tx, &album_id, None, "system", now,
+                    ) {
+                        Ok(forgotten) => Ok(Some(forgotten)),
+                        Err(
+                            crate::removal::MutationError::Conflict(_)
+                            | crate::removal::MutationError::NotFound(_),
+                        ) => Ok(None),
+                        Err(crate::removal::MutationError::Busy(cause)) => {
+                            Err(OperationError::Busy(cause))
+                        }
+                        Err(crate::removal::MutationError::Store(cause)) => {
+                            Err(OperationError::Store(cause))
+                        }
+                        Err(crate::removal::MutationError::Files(reason)) => {
+                            Err(OperationError::Store(reason.message.to_owned()))
+                        }
+                    }
+                },
+            )?;
+            if let Some(forgotten) = outcome {
+                tracing::info!(
+                    album_id = %forgotten.id,
+                    tracks = forgotten.track_ids.len(),
+                    "pruned empty duplicate album"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Requeue every repair job an earlier process left running, with its
     /// running work. The loop's first turn calls this. Blocking.
     pub fn recover_at_start(&self) -> Result<u64, OperationError> {
@@ -774,6 +862,7 @@ impl RepairWorker {
         self.queue_hygiene_after_scan()?;
         self.queue_hygiene_after_identification()?;
         self.queue_play_filing()?;
+        self.prune_empty_duplicates()?;
         let claimed = self
             .db
             .write_blocking(Lane::Background, "repairs.claim", |tx| {

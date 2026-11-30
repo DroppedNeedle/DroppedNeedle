@@ -20,7 +20,11 @@
 //! and what to do next. All functions here block; callers run them off
 //! the async workers.
 
+pub mod forget;
 pub mod recycle_bin;
+pub(crate) mod sql;
+
+pub use forget::ForgottenAlbum;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};

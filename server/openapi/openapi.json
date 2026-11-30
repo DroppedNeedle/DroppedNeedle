@@ -14042,6 +14042,115 @@
         ]
       }
     },
+    "/api/v3/library/albums/{id}/forget": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Forget an empty album from the catalog without touching files on disk or\nplay history. Refused while any indexed files, offered recycle-bin\nremovals, unsettled file writes, live work, or another album's custom\nedition still reference it.",
+        "operationId": "forget_album",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The album's canonical local id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForgetAlbumBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Empty album forgotten",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgetAlbumResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Album not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The album changed, still has files, has recycled files to put back, or is referenced by active work or another album's custom edition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/albums/{id}/status": {
       "get": {
         "tags": [
@@ -40866,9 +40975,14 @@
             "type": "object",
             "required": [
               "row_revision",
-              "listing_revision"
+              "listing_revision",
+              "can_forget"
             ],
             "properties": {
+              "can_forget": {
+                "type": "boolean",
+                "description": "True when the album has no files and can be forgotten by an admin."
+              },
               "listing_revision": {
                 "type": "integer",
                 "format": "int64",
@@ -52738,6 +52852,47 @@
               "$ref": "#/components/schemas/FollowedArtist"
             },
             "description": "Followed artists."
+          }
+        }
+      },
+      "ForgetAlbumBody": {
+        "type": "object",
+        "description": "Request body to forget an empty album: the revisions the page showed.",
+        "required": [
+          "expected_revision",
+          "expected_listing_revision"
+        ],
+        "properties": {
+          "expected_listing_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The album's `listing_revision` as the person saw it."
+          },
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The album's `row_revision` as the person saw it."
+          }
+        }
+      },
+      "ForgetAlbumResponse": {
+        "type": "object",
+        "description": "What forgetting an empty album removed from the catalog.",
+        "required": [
+          "id",
+          "forgotten_track_ids"
+        ],
+        "properties": {
+          "forgotten_track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Track ids deleted alongside the album and its retired predecessors."
+          },
+          "id": {
+            "type": "string",
+            "description": "The forgotten canonical local album id."
           }
         }
       },

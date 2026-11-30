@@ -65,6 +65,10 @@
 		editionCounts?: { kept: number; total: number } | null;
 		releaseGroupMbid?: string;
 		localCopies?: AlbumView[];
+		/** True when the open local copy has zero files, even when `localCopies` is filtered empty. */
+		noLocalFiles?: boolean;
+		/** Offered to admins in the `...` menu on an empty, forgettable local copy. */
+		onforget?: () => void;
 		/** The edition a request gets, for a curator on an album the library does not hold. */
 		editionPick?: EditionRequestPick | null;
 		downloadAllowed?: boolean;
@@ -112,6 +116,8 @@
 		editionCounts = null,
 		releaseGroupMbid = '',
 		localCopies = [],
+		noLocalFiles = false,
+		onforget,
 		editionPick = null,
 		downloadAllowed = true,
 		rating = 0,
@@ -265,6 +271,14 @@
 		if (canRemove) {
 			items.push({ label: 'Remove', icon: Trash2, className: 'text-error', onclick: ondelete });
 		}
+		if (onforget) {
+			items.push({
+				label: 'Forget album...',
+				icon: Trash2,
+				className: 'text-error',
+				onclick: onforget
+			});
+		}
 		return items;
 	});
 </script>
@@ -324,7 +338,7 @@
 	{/snippet}
 
 	{#snippet details()}
-		{#if localCopies.length > 0 && localCopies.every((copy) => copy.track_count === 0)}
+		{#if noLocalFiles || (localCopies.length > 0 && localCopies.every((copy) => copy.track_count === 0))}
 			<NoFilesBadge />
 		{/if}
 		{#if showPlate}
