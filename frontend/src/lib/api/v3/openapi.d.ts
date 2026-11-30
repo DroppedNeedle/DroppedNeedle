@@ -4057,6 +4057,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/albums/{id}/forget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Forget an empty album from the catalog without touching files on disk or
+         *     play history. Refused while any indexed files, offered recycle-bin
+         *     removals, unsettled file writes, live work, or another album's custom
+         *     edition still reference it.
+         */
+        post: operations["forget_album"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/albums/{id}/status": {
         parameters: {
             query?: never;
@@ -11310,6 +11332,8 @@ export interface components {
         };
         /** @description One catalog album with what its own page shows. */
         AlbumDetailView: components["schemas"]["AlbumView"] & {
+            /** @description True when the album has no files and can be forgotten by an admin. */
+            can_forget: boolean;
             /**
              * Format: int64
              * @description Moves when the album is renamed or a track joins or leaves it. A
@@ -16785,6 +16809,26 @@ export interface components {
         FollowedArtistListResponse: {
             /** @description Followed artists. */
             artists: components["schemas"]["FollowedArtist"][];
+        };
+        /** @description Request body to forget an empty album: the revisions the page showed. */
+        ForgetAlbumBody: {
+            /**
+             * Format: int64
+             * @description The album's `listing_revision` as the person saw it.
+             */
+            expected_listing_revision: number;
+            /**
+             * Format: int64
+             * @description The album's `row_revision` as the person saw it.
+             */
+            expected_revision: number;
+        };
+        /** @description What forgetting an empty album removed from the catalog. */
+        ForgetAlbumResponse: {
+            /** @description Track ids deleted alongside the album and its retired predecessors. */
+            forgotten_track_ids: string[];
+            /** @description The forgotten canonical local album id. */
+            id: string;
         };
         /**
          * @description Whether a list keeps the items in its `formats` or the ones in none.
@@ -39234,6 +39278,87 @@ export interface operations {
             };
             /** @description Unknown album id */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    forget_album: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The album's canonical local id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgetAlbumBody"];
+            };
+        };
+        responses: {
+            /** @description Empty album forgotten */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgetAlbumResponse"];
+                };
+            };
+            /** @description Bad request body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Album not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The album changed, still has files, has recycled files to put back, or is referenced by active work or another album's custom edition */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

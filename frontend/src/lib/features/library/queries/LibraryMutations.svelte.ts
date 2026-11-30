@@ -82,6 +82,25 @@ export function createRemoveLibraryAlbumMutation() {
 	}));
 }
 
+export function createForgetLibraryAlbumMutation() {
+	return createAppMutation(() => ({
+		mutationFn: ({
+			albumId,
+			expectedRevision,
+			expectedListingRevision
+		}: {
+			albumId: string;
+			expectedRevision: number;
+			expectedListingRevision: number;
+		}) =>
+			api.v3.POST(v3('/api/v3/library/albums/{id}/forget', { path: { id: albumId } }), {
+				expected_revision: expectedRevision,
+				expected_listing_revision: expectedListingRevision
+			}),
+		effects: () => [catalogChanged(authStore.user?.id)]
+	}));
+}
+
 // Re-invalidate the album status a few times after a rescan. The rescan endpoint
 // returns 202 and refreshes the rows on a background task with no completion event,
 // so a single immediate invalidation would only re-read the pre-rescan rows.

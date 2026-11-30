@@ -1649,4 +1649,32 @@ droppedneedle_kernel::sql! {
         expected_post_album_revision: i64,
         expected_post_identity_revision: i64,
     }
+    /// Highest match revision among the forgotten albums (`?1`, JSON array).
+    pub(super) FORGET_MAX_ALBUM_REVISION = "SELECT COALESCE(MAX(row_revision), 0) \
+             FROM local_album_external_identities \
+             WHERE local_album_id IN (SELECT value FROM json_each(?1))";
+    /// Clear active custom editions for the forgotten albums (`?1`, JSON array).
+    pub(super) FORGET_CUSTOM_EDITION_ACTIVE = "DELETE FROM library_custom_edition_active \
+             WHERE local_album_id IN (SELECT value FROM json_each(?1))";
+    /// Clear custom edition track snapshots owned by the forgotten albums (`?1`, JSON array).
+    pub(super) FORGET_CUSTOM_EDITION_TRACKS = "DELETE FROM library_custom_edition_tracks \
+             WHERE manifest_id IN (SELECT id FROM library_custom_edition_manifests \
+                 WHERE local_album_id IN (SELECT value FROM json_each(?1)))";
+    /// Clear custom edition manifests owned by the forgotten albums (`?1`, JSON array).
+    pub(super) FORGET_CUSTOM_EDITION_MANIFESTS = "DELETE FROM library_custom_edition_manifests \
+             WHERE local_album_id IN (SELECT value FROM json_each(?1))";
+    /// Clear external identities of the forgotten tracks (`?1`, JSON array).
+    pub(super) FORGET_TRACK_IDENTITIES = "DELETE FROM local_track_external_identities \
+             WHERE local_track_id IN (SELECT value FROM json_each(?1))";
+    /// Clear external identities of the forgotten albums (`?1`, JSON array).
+    pub(super) FORGET_ALBUM_IDENTITIES = "DELETE FROM local_album_external_identities \
+             WHERE local_album_id IN (SELECT value FROM json_each(?1))";
+    /// Detach any surviving album identities from forgotten identification attempts (`?1`, JSON array).
+    pub(super) FORGET_DETACH_ALBUM_ATTEMPTS = "UPDATE local_album_external_identities \
+             SET attempt_id = NULL \
+             WHERE attempt_id IN (SELECT value FROM json_each(?1))";
+    /// Detach any surviving track identities from forgotten identification attempts (`?1`, JSON array).
+    pub(super) FORGET_DETACH_TRACK_ATTEMPTS = "UPDATE local_track_external_identities \
+             SET attempt_id = NULL \
+             WHERE attempt_id IN (SELECT value FROM json_each(?1))";
 }

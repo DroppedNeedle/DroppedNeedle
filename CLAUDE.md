@@ -649,6 +649,18 @@ Run from the repo root. `make help` lists every target.
   list, count, Check albums and Copies read. A removed album leaves the
   lists at once and comes back through Put back; every album still opens
   by its id.
+- An admin may forget a live album with no indexed files once nothing of
+  it can still be put back from the recycle bin and no scan, unsettled
+  publish write, live work or surviving album's custom edition references
+  it, through `library/src/removal/forget.rs`: album hearts and ratings
+  move when both are accepted on the same release group as a live copy,
+  plays stay unlinked from the forgotten rows, playlist entries are
+  unlinked and keep their song details so they can link to a live copy,
+  disk is never touched, and the album and track rows are deleted. The
+  repairs loop prunes empty duplicate copies the same way when both are
+  accepted on the same release group, none of its tracks are excluded and
+  no retag is open, after a day missing or once its library folder was
+  removed.
 - Automatic work needs an enabled root, the matching trigger, an accepted
   exact MusicBrainz release or a custom edition a curator chose for the
   album where the folder's settings allow it, and a track mapping for every

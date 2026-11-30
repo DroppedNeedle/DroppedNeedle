@@ -55,6 +55,7 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::scan::sql::registered(),
         crate::scan::sqlite_store::sql::registered(),
         crate::identity::sql::registered(),
+        crate::removal::sql::registered(),
         crate::contrib::sql::registered(),
         crate::publish::sql::registered(),
         crate::catalog_revision::sql::registered(),

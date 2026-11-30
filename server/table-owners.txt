@@ -60,6 +60,23 @@
 # else:
 #   library_play_history          media     track, album and artist set
 #
+# When an admin or the repairs loop forgets an empty album
+# (library/src/removal/forget.rs), inside its own transaction:
+#   library_play_history          media     local_track_id and local_album_id
+#                                           cleared to NULL; plays stay
+#   catalog_playlist_tracks       catalog   local-only entries unlinked, hybrid
+#                                           entries drop 'local' and
+#                                           library_file_id, album_id rewritten
+#                                           to release_group_mbid (or NULL),
+#                                           forgotten local cover_url cleared
+#   catalog_user_favorites        catalog   album hearts moved to an accepted
+#                                           live sibling when one exists, else
+#                                           forgotten album/track rows deleted
+#   catalog_user_favorite_names   catalog   moved or deleted with their favorite
+#   catalog_user_ratings          catalog   album ratings moved to an accepted
+#                                           live sibling when one exists, else
+#                                           forgotten album/track rows deleted
+#
 # Kept by triggers (trg_user_album_plays_*), not by code: no code writes
 # library_user_album_plays. The database rewrites its rows inside the
 # transaction of every write to library_play_history,

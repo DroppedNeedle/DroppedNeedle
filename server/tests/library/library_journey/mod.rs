@@ -15,6 +15,7 @@ mod helpers;
 
 mod credits_and_acoustid;
 mod editions_and_management;
+mod forget_empty_album;
 mod hand_match_and_covers;
 mod hands_off_and_imports;
 mod removals_and_bin;

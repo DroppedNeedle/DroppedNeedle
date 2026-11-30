@@ -19,6 +19,8 @@
 	import AlbumHeroSkeleton from './AlbumHeroSkeleton.svelte';
 	import AlbumSourceBar from './AlbumSourceBar.svelte';
 	import DeleteAlbumModal from './DeleteAlbumModal.svelte';
+	import EmptyCopyNote from './EmptyCopyNote.svelte';
+	import ForgetAlbumModal from './ForgetAlbumModal.svelte';
 	import BackButton from '$lib/ui/BackButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -57,6 +59,7 @@
 		withPlayedFrom
 	} from '$lib/features/player/playback/queueHelpers';
 	import {
+		getLibraryAlbumCopiesQuery,
 		getLibraryAlbumDetailQuery,
 		getLibraryAlbumTracksQuery
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
@@ -64,7 +67,7 @@
 	import type { TrackView } from '$lib/features/library/queries/types';
 	import { createLibraryContributionMutation } from '$lib/features/library/queries/LibraryContributionMutations.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { artistHref } from '$lib/utils/entityRoutes';
+	import { artistHref, libraryAlbumHref } from '$lib/utils/entityRoutes';
 
 	interface Props {
 		albumId: string;
@@ -77,6 +80,13 @@
 	const tracks = $derived(tracksQuery.data?.items ?? []);
 	// The track count is over files in the library: none means nothing to play.
 	const hasFiles = $derived((album?.track_count ?? 0) > 0);
+	const copiesQuery = getLibraryAlbumCopiesQuery(() =>
+		album && !hasFiles && album.release_group_mbid && !album.guess_contradicted ? album.id : ''
+	);
+	const liveCopies = $derived(
+		(copiesQuery.data?.items ?? []).filter((copy) => copy.track_count > 0)
+	);
+	const canForget = $derived(Boolean(album && !hasFiles && album.can_forget && authStore.isAdmin));
 	// The download buttons follow the admin's "Library downloads" setting.
 	const downloadAccessQuery = getDownloadAccessQuery(() => authStore.user?.id);
 	const downloadAllowed = $derived(downloadAccessQuery.data?.allowed === true);
@@ -169,6 +179,7 @@
 		start: (action: 'split' | 'merge' | 'move' | 'reset') => void;
 	} | null>(null);
 	let removeDialogOpen = $state(false);
+	let forgetDialogOpen = $state(false);
 
 	// The hero's menu: Album organization's four actions and Remove for an
 	// album with files, for admins, and the MusicBrainz contribution for a
@@ -197,6 +208,13 @@
 					className: 'text-error',
 					onclick: () => (removeDialogOpen = true)
 				});
+			} else if (canForget) {
+				items.push({
+					label: 'Forget album...',
+					icon: Trash2,
+					className: 'text-error',
+					onclick: () => (forgetDialogOpen = true)
+				});
 			}
 		}
 		if (authStore.isTrusted && album?.identity_state === 'local_only') {
@@ -224,6 +242,12 @@
 		removeDialogOpen = false;
 		toastStore.show({ message: 'Removed from Library', type: 'success' });
 		await goto(withBasePath('/library'));
+	}
+
+	async function handleForgotten(): Promise<void> {
+		forgetDialogOpen = false;
+		toastStore.show({ message: 'Album forgotten', type: 'success' });
+		await goto(liveCopies[0] ? libraryAlbumHref(liveCopies[0]) : withBasePath('/library'));
 	}
 </script>
 
@@ -330,6 +354,10 @@
 						trackCount={tracks.length}
 						{downloadAllowed}
 					/>
+				{:else if canForget}
+					<Button variant="danger-outline" icon={Trash2} onclick={() => (forgetDialogOpen = true)}>
+						Forget album
+					</Button>
 				{/if}
 				{#if menuItems.length > 0}
 					<ContextMenu items={menuItems} trigger="button" label="More album actions" />
@@ -338,6 +366,14 @@
 		</AlbumHero>
 
 		<div class="dn-album-page space-y-8 pt-0">
+			{#if !hasFiles && liveCopies.length > 0}
+				<EmptyCopyNote
+					copies={liveCopies}
+					canForget={album.can_forget}
+					onforget={() => (forgetDialogOpen = true)}
+				/>
+			{/if}
+
 			<section class="space-y-3" aria-labelledby="local-tracks-title">
 				<h2 id="local-tracks-title" class="text-2xl text-base-content sm:text-3xl">Tracks</h2>
 				{#if tracksQuery.isLoading}
@@ -425,6 +461,18 @@
 				musicbrainzId={album.id}
 				ondeleted={handleRemoved}
 				onclose={() => (removeDialogOpen = false)}
+			/>
+		{/if}
+		{#if forgetDialogOpen && album}
+			<ForgetAlbumModal
+				albumId={album.id}
+				albumTitle={album.title}
+				artistName={album.artist_name}
+				expectedRevision={album.row_revision}
+				expectedListingRevision={album.listing_revision}
+				hasLiveCopy={liveCopies.length > 0}
+				onforgotten={handleForgotten}
+				onclose={() => (forgetDialogOpen = false)}
 			/>
 		{/if}
 		<AddToPlaylistModal bind:this={playlistModal} />

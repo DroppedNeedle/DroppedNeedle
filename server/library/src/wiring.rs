@@ -738,6 +738,7 @@ impl LibraryServices {
             setup.identify.clone(),
             setup.coordinator.clone(),
             setup.settings.management.clone(),
+            setup.settings.library.clone(),
         )
     }
 

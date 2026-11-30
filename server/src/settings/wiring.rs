@@ -102,7 +102,14 @@ impl SettingsSetup {
             policy: Arc::new(LibraryPolicyService::new(
                 service.clone(),
                 Arc::new(SqliteLibraryPolicyCatalog::new(platform.db.clone())),
-                RemovedRootCleanup::new(platform.db.clone(), platform.clock.clone(), store.live()),
+                RemovedRootCleanup::new(
+                    platform.db.clone(),
+                    platform.clock.clone(),
+                    store.live(),
+                    droppedneedle_library::scan::watcher::WorkWakeups::from_shared(
+                        platform.db.topic_wakeups(),
+                    ),
+                ),
             )),
             appearance: AppearanceSetup::build(platform, appearance, service.clone()),
             service,

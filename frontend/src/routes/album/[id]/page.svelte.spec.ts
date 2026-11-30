@@ -119,7 +119,8 @@ function localAlbum(): RouteData<'GET /api/v3/library/albums/{id}'> {
 		total_size_bytes: 4,
 		track_count: 4,
 		row_revision: 1,
-		listing_revision: 1
+		listing_revision: 1,
+		can_forget: false
 	};
 }
 
@@ -988,5 +989,228 @@ describe('the reads of a cold album page', () => {
 			.filter((call) => call.method === 'GET')
 			.map((call) => `${call.url.pathname}${call.url.search}`);
 		expect(reads.filter((read, i) => reads.indexOf(read) !== i)).toEqual([]);
+	});
+});
+
+describe('empty copies and forgetting an empty album', () => {
+	const forgetRoute = 'POST /api/v3/library/albums/{id}/forget' as const;
+	const liveCopyId = 'local-album-live';
+
+	function emptyCopy(overrides: Partial<RouteData<'GET /api/v3/library/albums/{id}'>> = {}) {
+		return {
+			...localAlbum(),
+			id: localAlbumId,
+			track_count: 0,
+			total_duration_seconds: 0,
+			total_size_bytes: 0,
+			format: null,
+			row_revision: 7,
+			listing_revision: 2,
+			can_forget: true,
+			...overrides
+		};
+	}
+
+	function liveCopy() {
+		return {
+			...localAlbum(),
+			id: liveCopyId,
+			track_count: 4,
+			format: 'flac',
+			can_forget: false
+		};
+	}
+
+	it('hides a 0-track copy from Copies in your library', async () => {
+		const secondLiveId = 'local-album-live-2';
+		status = (id) => ({
+			album_id: id === albumId ? liveCopyId : id,
+			in_library: true,
+			track_count: 4,
+			tracks: []
+		});
+		api.use({
+			'GET /api/v3/library/albums/{id}': ({ params }) =>
+				params.id === liveCopyId
+					? { ...liveCopy(), title: 'Daylight Hours (FLAC)' }
+					: params.id === localAlbumId
+						? emptyCopy({ title: 'Daylight Hours (Empty)' })
+						: apiError(404, 'NOT_FOUND', 'Unknown album'),
+			'GET /api/v3/library/albums/{id}/copies': {
+				items: [emptyCopy({ title: 'Daylight Hours (Empty)' })],
+				total: 1,
+				next: null
+			}
+		});
+
+		const firstView = await renderPage(albumId);
+		await expect.element(page.getByText('In Library').first()).toBeVisible();
+		await vi.waitFor(() => {
+			expect(api.calls('GET /api/v3/library/albums/{id}').length).toBeGreaterThanOrEqual(1);
+			expect(api.calls('GET /api/v3/library/albums/{id}/copies').length).toBeGreaterThanOrEqual(1);
+			expect(firstView.client.isFetching()).toBe(0);
+		});
+		await expect
+			.element(page.getByRole('region', { name: 'Copies in your library' }))
+			.not.toBeInTheDocument();
+		firstView.unmount();
+
+		// Positive case: 2 live copies + 1 empty copy renders only the 2 live copies.
+		api.use({
+			'GET /api/v3/library/albums/{id}/copies': {
+				items: [
+					{ ...liveCopy(), id: secondLiveId, title: 'Daylight Hours (MP3)', format: 'mp3' },
+					emptyCopy({ title: 'Daylight Hours (Empty)' })
+				],
+				total: 2,
+				next: null
+			}
+		});
+		const secondView = await renderPage(albumId);
+		const copiesSection = page.getByRole('region', { name: 'Copies in your library' });
+		await expect.element(copiesSection).toBeVisible();
+		await expect.element(copiesSection.getByText('Daylight Hours (FLAC)')).toBeVisible();
+		await expect.element(copiesSection.getByText('Daylight Hours (MP3)')).toBeVisible();
+		await expect.element(copiesSection.getByText('Daylight Hours (Empty)')).not.toBeInTheDocument();
+		secondView.unmount();
+	});
+
+	it('keeps an empty duplicate open by its local id with EmptyCopyNote and live copy link', async () => {
+		status = (id) => ({
+			album_id: id === localAlbumId ? localAlbumId : liveCopyId,
+			in_library: id !== localAlbumId,
+			track_count: id === localAlbumId ? 0 : 4,
+			tracks: []
+		});
+		api.use({
+			'GET /api/v3/library/albums/{id}': ({ params }) =>
+				params.id === localAlbumId
+					? emptyCopy()
+					: params.id === liveCopyId
+						? liveCopy()
+						: apiError(404, 'NOT_FOUND', 'Unknown album'),
+			'GET /api/v3/library/albums/{id}/tracks': { items: [], total: 0, offset: 0, limit: 100 },
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/{id}/copies': {
+				items: [liveCopy()],
+				total: 1,
+				next: null
+			},
+			[forgetRoute]: { id: localAlbumId, forgotten_track_ids: ['file-0'] }
+		});
+
+		await renderWithQuery(AlbumRoute, { data: { albumId: localAlbumId } });
+		await expect.element(page.getByText('This copy has no files')).toBeVisible();
+		const liveLink = page.getByRole('link', { name: /Open live copy \(FLAC · 4 tracks\)/ });
+		await expect.element(liveLink).toBeVisible();
+		await expect.element(liveLink).toHaveAttribute('href', `/album/${albumId}`);
+		expect(h.goto).not.toHaveBeenCalled();
+
+		const forgetBtn = page.getByRole('button', { name: 'Forget empty copy' });
+		await expect.element(forgetBtn).toBeVisible();
+		await forgetBtn.click();
+
+		const dialog = page.getByRole('dialog');
+		await expect
+			.element(dialog)
+			.toHaveTextContent('Any hearts or ratings on this copy move to your live copy.');
+		await dialog.getByRole('button', { name: 'Forget album' }).click();
+
+		await vi.waitFor(() => expect(api.calls(forgetRoute)).toHaveLength(1));
+		expect(api.calls(forgetRoute)[0].params.id).toBe(localAlbumId);
+		expect(api.calls(forgetRoute)[0].body).toEqual({
+			expected_revision: 7,
+			expected_listing_revision: 2
+		});
+		await vi.waitFor(() =>
+			expect(
+				h.goto.mock.calls.some(
+					([dest]) => typeof dest === 'string' && dest.endsWith(`/album/${albumId}`)
+				)
+			).toBe(true)
+		);
+	});
+
+	it('redirects a solo empty album to its release group where admin can forget it from the menu', async () => {
+		status = () => ({
+			album_id: localAlbumId,
+			in_library: false,
+			track_count: 0,
+			tracks: []
+		});
+		api.use({
+			'GET /api/v3/library/albums/{id}': ({ params }) =>
+				params.id === localAlbumId ? emptyCopy() : apiError(404, 'NOT_FOUND', 'Unknown album'),
+			'GET /api/v3/library/albums/{id}/copies': { items: [], total: 0, next: null },
+			[forgetRoute]: { id: localAlbumId, forgotten_track_ids: ['file-0'] }
+		});
+
+		const routeView = await renderWithQuery(AlbumRoute, { data: { albumId: localAlbumId } });
+		await vi.waitFor(() =>
+			expect(
+				h.goto.mock.calls.some(
+					([dest]) => typeof dest === 'string' && dest.endsWith(`/album/${albumId}`)
+				)
+			).toBe(true)
+		);
+		routeView.unmount();
+
+		const shown = vi.spyOn(toastStore, 'show');
+		const view = await renderPage(albumId);
+		try {
+			await expect.element(page.getByText('No files')).toBeVisible();
+			await page.getByLabelText('More album actions').click();
+			await page.getByRole('menuitem', { name: 'Forget album...' }).click();
+			await expect
+				.element(page.getByRole('dialog'))
+				.toHaveTextContent('Files on disk and play history are untouched.');
+			await page.getByRole('dialog').getByRole('button', { name: 'Forget album' }).click();
+
+			await vi.waitFor(() => expect(api.calls(forgetRoute)).toHaveLength(1));
+			expect(api.calls(forgetRoute)[0].params.id).toBe(localAlbumId);
+			expect(api.calls(forgetRoute)[0].body).toEqual({
+				expected_revision: 7,
+				expected_listing_revision: 2
+			});
+			expect(shown).toHaveBeenCalledWith(expect.objectContaining({ message: 'Album forgotten' }));
+		} finally {
+			shown.mockRestore();
+			view.unmount();
+		}
+	});
+
+	it('refetches album detail and shows the server message when forget is refused on stale revision', async () => {
+		status = () => ({
+			album_id: localAlbumId,
+			in_library: false,
+			track_count: 0,
+			tracks: []
+		});
+		let detailCalls = 0;
+		api.use({
+			'GET /api/v3/library/albums/{id}': ({ params }) => {
+				if (params.id !== localAlbumId) return apiError(404, 'NOT_FOUND', 'Unknown album');
+				detailCalls += 1;
+				return emptyCopy({ row_revision: detailCalls === 1 ? 7 : 8 });
+			},
+			'GET /api/v3/library/albums/{id}/copies': { items: [], total: 0, next: null },
+			[forgetRoute]: apiError(
+				409,
+				'STALE_REVISION',
+				'This album changed after you opened it, so nothing was removed.'
+			)
+		});
+
+		await renderPage(albumId);
+		await page.getByLabelText('More album actions').click();
+		await page.getByRole('menuitem', { name: 'Forget album...' }).click();
+		const beforeDetailCalls = detailCalls;
+		await page.getByRole('dialog').getByRole('button', { name: 'Forget album' }).click();
+
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent('This album changed after you opened it, so nothing was removed.');
+		await vi.waitFor(() => expect(detailCalls).toBeGreaterThan(beforeDetailCalls));
+		await expect.element(page.getByRole('dialog')).toBeVisible();
 	});
 });

@@ -253,6 +253,9 @@ pub struct AlbumPageState {
     pub listing_revision: i64,
     /// The newest pending identification review, if any.
     pub pending_review_id: Option<String>,
+    /// True when the album has no indexed files and nothing holds it back from
+    /// being forgotten.
+    pub can_forget: bool,
 }
 
 /// Why library management leaves an album's files alone.

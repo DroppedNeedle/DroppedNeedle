@@ -549,8 +549,8 @@ impl LocalCatalog {
         .await
     }
 
-    /// The album's revisions and pending review. None is absence, never
-    /// failure.
+    /// The album's revisions, pending review and forget eligibility. None is
+    /// absence, never failure.
     pub async fn album_page_state(
         &self,
         album_id: &str,
@@ -558,10 +558,12 @@ impl LocalCatalog {
         let values = vec![Value::Text(album_id.to_owned())];
         self.read("library.albums.page_state", move |conn| {
             first(conn, sql::ALBUM_PAGE_STATE.text(), &values, |row| {
+                let row = sql::AlbumPageStateRow::read(row)?;
                 Ok(AlbumPageState {
-                    row_revision: row.get("row_revision")?,
-                    listing_revision: row.get("listing_revision")?,
-                    pending_review_id: row.get("pending_review_id")?,
+                    row_revision: row.row_revision,
+                    listing_revision: row.listing_revision,
+                    pending_review_id: row.pending_review_id,
+                    can_forget: row.can_forget,
                 })
             })
         })

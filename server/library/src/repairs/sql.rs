@@ -344,6 +344,62 @@ droppedneedle_kernel::sql! {
              FROM catalog_user_ratings x WHERE x.item_kind = 'album' AND x.item_id = ?1 \
              AND EXISTS (SELECT 1 FROM catalog_user_ratings y WHERE y.user_id = x.user_id \
              AND y.item_kind = 'album' AND y.item_id = ?2) ORDER BY x.user_id";
+    /// Guards for auto-pruning an empty duplicate album `a`: satisfies
+    /// `album_can_forget!`, has no active contribution draft, no excluded
+    /// tracks in its closure, no open retag pair, and either its root was
+    /// removed (`?1`, JSON array of configured root ids) or none of its
+    /// missing tracks went missing after `?2` (cutoff_ms).
+    pub(super) fragment EMPTY_DUPLICATE_GUARD = "a.retired_into_album_id IS NULL \
+             AND +a.has_indexed_track = 0 \
+             AND " + (crate::album_can_forget!("a")) + " \
+             AND NOT EXISTS ( \
+                 SELECT 1 FROM library_contribution_drafts d \
+                 WHERE d.local_album_id = a.id \
+                 AND d.state IN ('draft','ready','seeded','verifying','needs_review') \
+             ) \
+             AND NOT EXISTS ( \
+                 WITH RECURSIVE ed_closure(id, hops) AS ( \
+                     SELECT a.id, 0 \
+                     UNION \
+                     SELECT edb.id, ed_closure.hops + 1 FROM local_albums edb \
+                     JOIN ed_closure ON edb.retired_into_album_id = ed_closure.id \
+                     WHERE ed_closure.hops < 8 \
+                 ) \
+                 SELECT 1 FROM local_tracks edt \
+                 WHERE edt.local_album_id IN (SELECT id FROM ed_closure) \
+                 AND edt.availability = 'excluded' \
+             ) \
+             AND NOT EXISTS ( \
+                 SELECT 1 FROM library_retag_pairs erp \
+                 WHERE erp.state = 'open' \
+                 AND (erp.old_album_id = a.id OR erp.new_album_id = a.id) \
+             ) \
+             AND ( \
+                 a.root_id NOT IN (SELECT value FROM json_each(?1)) \
+                 OR NOT EXISTS ( \
+                     WITH RECURSIVE ed_closure(id, hops) AS ( \
+                         SELECT a.id, 0 \
+                         UNION \
+                         SELECT edb.id, ed_closure.hops + 1 FROM local_albums edb \
+                         JOIN ed_closure ON edb.retired_into_album_id = ed_closure.id \
+                         WHERE ed_closure.hops < 8 \
+                     ) \
+                     SELECT 1 FROM local_tracks edt \
+                     WHERE edt.local_album_id IN (SELECT id FROM ed_closure) \
+                     AND edt.availability = 'missing' \
+                     AND (edt.missing_at IS NULL OR edt.missing_at > ?2) \
+                 ) \
+             )";
+    /// Up to 20 empty duplicate copies eligible for auto-pruning (`?1` =
+    /// configured root ids JSON array, `?2` = cutoff_ms).
+    pub(super) EMPTY_DUPLICATE_CANDIDATES = "SELECT a.id FROM local_albums a \
+             WHERE " + EMPTY_DUPLICATE_GUARD + " AND EXISTS (" + MARKS_TARGET + ") \
+             ORDER BY a.id LIMIT 20";
+    /// Re-verify candidate `?3` inside the prune transaction, returning its
+    /// accepted live sibling id (`?1` = configured root ids JSON array, `?2` =
+    /// cutoff_ms).
+    pub(super) EMPTY_DUPLICATE_TARGET = "SELECT (" + MARKS_TARGET + ") FROM local_albums a \
+             WHERE a.id = ?3 AND " + EMPTY_DUPLICATE_GUARD;
     pub(super) NEWEST_IDENTIFIED = "SELECT updated_at AS at_ms, id AS job_id FROM library_identify_jobs \
                  WHERE state IN " + IDENTIFY_FINISHED + " ORDER BY updated_at DESC, id DESC LIMIT 1";
     pub(super) IDENTIFIED_AFTER = "SELECT j.updated_at AS at_ms, j.id AS job_id, a.id AS album_id, \
