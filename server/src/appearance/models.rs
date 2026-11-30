@@ -12,6 +12,8 @@ pub struct MyAppearance {
     pub theme: Option<ThemeChoice>,
     /// The caller's own CSS.
     pub custom_css: MyCustomCss,
+    /// Whether the caller keeps the desktop sidebar expanded.
+    pub sidebar_expanded: bool,
     /// The site's CSS and whether the caller's own applies.
     pub site: SiteAppearance,
     /// False while the caller has saved nothing to their account.
@@ -49,6 +51,10 @@ pub struct AppearanceUpdate {
     #[serde(default, deserialize_with = "present")]
     #[schema(nullable = false)]
     pub custom_css: Option<CustomCssUpdate>,
+    /// Whether the desktop sidebar stays expanded.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    pub sidebar_expanded: Option<bool>,
 }
 
 /// A change to a person's own CSS. A field left out keeps its value.

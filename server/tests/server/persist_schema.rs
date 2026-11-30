@@ -522,6 +522,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0187_forget_empty_album_custom_editions.sql",
         "3c16a93b9cebb4c2af6130c1bdd65d2f1fc74a715967cc95377170fa0a4b8d04",
     ),
+    (
+        "0188_sidebar_expanded.sql",
+        "43ea5ee54d6c654600eed93d64bee7320f53f2c16698c59df5eaecc69b4acb7f",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -7877,6 +7881,87 @@ fn efficiency_indexes_upgrade_adds_targeted_and_drops_redundant() {
         assert!(
             !indexes.iter().any(|name| name == dropped),
             "expected redundant index {dropped} to be dropped by 0186"
+        );
+    }
+}
+
+/// 0188 adds `sidebar_expanded` to `app_user_appearances`, defaulting existing
+/// rows to 0 (collapsed), allowing 0 and 1, and refusing values outside 0/1.
+#[test]
+fn sidebar_expanded_upgrade_defaults_existing_rows_and_checks_bounds() {
+    let dir = ScratchDir::new("sidebar-expanded-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 188)
+        .expect("migration 0188 must be registered");
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 187);
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'Ada', 1);
+             INSERT INTO app_user_appearances
+                 (user_id, theme, custom_css, custom_css_enabled, updated_at)
+             VALUES ('u1', 'dark', 'a {}', 1, 10);",
+        )
+        .unwrap();
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 188);
+
+    let row: (Option<String>, String, i64, i64) = connection
+        .query_row(
+            "SELECT theme, custom_css, custom_css_enabled, sidebar_expanded \
+             FROM app_user_appearances WHERE user_id = 'u1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (Some("dark".to_owned()), "a {}".to_owned(), 1, 0));
+
+    connection
+        .execute(
+            "UPDATE app_user_appearances SET sidebar_expanded = 1 WHERE user_id = 'u1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT sidebar_expanded FROM app_user_appearances WHERE user_id = 'u1'"
+        ),
+        1
+    );
+    connection
+        .execute(
+            "UPDATE app_user_appearances SET sidebar_expanded = 0 WHERE user_id = 'u1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT sidebar_expanded FROM app_user_appearances WHERE user_id = 'u1'"
+        ),
+        0
+    );
+
+    for bad in [-1_i64, 2] {
+        let err = connection
+            .execute(
+                "UPDATE app_user_appearances SET sidebar_expanded = ?1 WHERE user_id = 'u1'",
+                [bad],
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("CHECK constraint failed"),
+            "sidebar_expanded = {bad}: {err}"
         );
     }
 }

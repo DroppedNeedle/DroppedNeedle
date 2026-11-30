@@ -6348,11 +6348,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read your own theme and custom CSS, with the site's CSS. */
+        /** Read your own theme, desktop sidebar state and custom CSS, with the site's CSS. */
         get: operations["get_my_appearance"];
         /**
-         * Save your own theme or custom CSS. A field left out keeps its value,
-         *     and a change any part of which is refused saves nothing.
+         * Save your own theme, desktop sidebar state or custom CSS. A field left out
+         *     keeps its value, and a change any part of which is refused saves nothing.
          */
         put: operations["put_my_appearance"];
         post?: never;
@@ -12043,6 +12043,8 @@ export interface components {
         AppearanceUpdate: {
             /** @description The caller's own CSS. */
             custom_css?: components["schemas"]["CustomCssUpdate"];
+            /** @description Whether the desktop sidebar stays expanded. */
+            sidebar_expanded?: boolean;
             /** @description The theme to use. */
             theme?: components["schemas"]["ThemeChoice"];
         };
@@ -20425,6 +20427,8 @@ export interface components {
         MyAppearance: {
             /** @description The caller's own CSS. */
             custom_css: components["schemas"]["MyCustomCss"];
+            /** @description Whether the caller keeps the desktop sidebar expanded. */
+            sidebar_expanded: boolean;
             /** @description The site's CSS and whether the caller's own applies. */
             site: components["schemas"]["SiteAppearance"];
             /** @description False while the caller has saved nothing to their account. */

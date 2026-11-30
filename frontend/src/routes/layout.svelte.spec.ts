@@ -201,12 +201,16 @@ vi.mock('$lib/shell/lazyComponentLoaders', () => ({
 }));
 
 import Layout from './+layout.svelte';
+import type { components } from '$lib/api/v3/openapi';
+import { queryClient } from '$lib/queries/QueryClient';
 import { nowPlayingStore } from '$lib/features/player/state/nowPlayingSessions.svelte';
 import { nowPlayingReporter } from '$lib/features/player/state/nowPlayingReporter.svelte';
 import { authStore, type AuthUser } from '$lib/stores/authStore.svelte';
+import { sidebarStore } from '$lib/stores/sidebar.svelte';
 import { discographyDownloadStore } from '$lib/features/downloads/state/discographyDownload.svelte';
 import { batchDownloadStore } from '$lib/features/downloads/state/batchDownloadStatus.svelte';
 import { resetPlaylistModal } from '$lib/features/playlists/state/playlistModal.svelte';
+import { fakeApi } from '$lib/test/api';
 
 type IntegrationState = {
 	download_client: boolean;
@@ -243,6 +247,9 @@ async function renderLayout() {
 describe('+layout.svelte sidebar', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		localStorage.clear();
+		sidebarStore.show(false);
+		queryClient.clear();
 		routeState.pathname = '/';
 		shellModuleState.shellFailures = 0;
 		shellModuleState.playlistFailures = 0;
@@ -297,6 +304,152 @@ describe('+layout.svelte sidebar', () => {
 		await expect
 			.element(page.getByRole('link', { name: 'Library Management' }))
 			.not.toBeInTheDocument();
+	});
+
+	it('reflects the account sidebar state and saves toggles on #main-drawer', async () => {
+		await page.viewport(1280, 800);
+		type MyAppearance = components['schemas']['MyAppearance'];
+		type AppearanceUpdate = components['schemas']['AppearanceUpdate'];
+		let appearance: MyAppearance = {
+			theme: 'dark',
+			custom_css: { text: '', enabled: true, saved_at: null },
+			sidebar_expanded: true,
+			site: { css: '', allow_user_css: true },
+			stored: true
+		};
+		const api = fakeApi({
+			'GET /api/v3/me/appearance': () => appearance,
+			'PUT /api/v3/me/appearance': ({ body }) => {
+				const update = body as AppearanceUpdate;
+				appearance = {
+					...appearance,
+					theme: update.theme ?? appearance.theme,
+					sidebar_expanded: update.sidebar_expanded ?? appearance.sidebar_expanded
+				};
+				return appearance;
+			},
+			'GET /api/v3/system/health': { degraded: [] },
+			'GET /api/v3/version': { version: '3.2.0', build_date: '' },
+			'GET /api/v3/version/check-update': {
+				check_failed: false,
+				comparison_failed: false,
+				current_version: '3.2.0',
+				latest_version: '3.2.0',
+				update_available: false
+			},
+			'GET /api/v3/version/releases': [],
+			'GET /api/v3/download/access': { allowed: false },
+			'GET /api/v3/library/activity': { items: [], revisions: {}, work_items: [] },
+			'GET /api/v3/library/stats': {
+				check_count: 0,
+				favorite_albums: 0,
+				favorite_artists: 0,
+				favorite_tracks: 0,
+				format_breakdown: {},
+				guess_count: 0,
+				local_only_count: 0,
+				looks_wrong_count: 0,
+				not_found_count: 0,
+				review_count: 0,
+				total_albums: 0,
+				total_artists: 0,
+				total_size_bytes: 0,
+				total_tracks: 0
+			},
+			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
+			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
+			'GET /api/v3/me/section-prefs': { pages: {} }
+		});
+		authStore.setUser({ ...testUser('user'), id: 'user-shell-sidebar' });
+		await renderLayout();
+
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Collapse sidebar', includeHidden: true }))
+			.toBeChecked();
+		const collapseButton = page.getByTitle('Collapse sidebar');
+		await expect.element(collapseButton).toBeVisible();
+
+		await collapseButton.click();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/appearance').at(-1)?.body)
+			.toEqual({ sidebar_expanded: false });
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Expand sidebar', includeHidden: true }))
+			.not.toBeChecked();
+
+		await page.getByTitle('Expand sidebar').click();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/me/appearance').at(-1)?.body)
+			.toEqual({ sidebar_expanded: true });
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Collapse sidebar', includeHidden: true }))
+			.toBeChecked();
+	});
+
+	it('leaves #main-drawer unchecked on narrow viewports so mobile scrolling is not locked', async () => {
+		type MyAppearance = components['schemas']['MyAppearance'];
+		const appearance: MyAppearance = {
+			theme: 'dark',
+			custom_css: { text: '', enabled: true, saved_at: null },
+			sidebar_expanded: true,
+			site: { css: '', allow_user_css: true },
+			stored: true
+		};
+		const api = fakeApi({
+			'GET /api/v3/me/appearance': () => appearance,
+			'PUT /api/v3/me/appearance': () => appearance,
+			'GET /api/v3/system/health': { degraded: [] },
+			'GET /api/v3/version': { version: '3.2.0', build_date: '' },
+			'GET /api/v3/version/check-update': {
+				check_failed: false,
+				comparison_failed: false,
+				current_version: '3.2.0',
+				latest_version: '3.2.0',
+				update_available: false
+			},
+			'GET /api/v3/version/releases': [],
+			'GET /api/v3/download/access': { allowed: false },
+			'GET /api/v3/library/activity': { items: [], revisions: {}, work_items: [] },
+			'GET /api/v3/library/stats': {
+				check_count: 0,
+				favorite_albums: 0,
+				favorite_artists: 0,
+				favorite_tracks: 0,
+				format_breakdown: {},
+				guess_count: 0,
+				local_only_count: 0,
+				looks_wrong_count: 0,
+				not_found_count: 0,
+				review_count: 0,
+				total_albums: 0,
+				total_artists: 0,
+				total_size_bytes: 0,
+				total_tracks: 0
+			},
+			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
+			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
+			'GET /api/v3/me/section-prefs': { pages: {} }
+		});
+		try {
+			await page.viewport(390, 844);
+			authStore.setUser({ ...testUser('user'), id: 'user-mobile-sidebar' });
+			await renderLayout();
+			await expect.element(page.getByTestId('page-content')).toBeVisible();
+
+			await expect.poll(() => sidebarStore.expanded).toBe(true);
+			await expect
+				.element(page.getByRole('checkbox', { name: 'Collapse sidebar', includeHidden: true }))
+				.not.toBeChecked();
+			expect(getComputedStyle(document.documentElement).overflow).not.toBe('hidden');
+
+			await page.viewport(1280, 800);
+			await expect
+				.element(page.getByRole('checkbox', { name: 'Collapse sidebar', includeHidden: true }))
+				.toBeChecked();
+			expect(api.calls('PUT /api/v3/me/appearance')).toEqual([]);
+		} finally {
+			await page.viewport(1280, 800);
+		}
 	});
 });
 

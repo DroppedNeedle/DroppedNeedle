@@ -81,6 +81,7 @@ pub fn view(stored: Option<Stored>, site: SiteAppearance) -> MyAppearance {
             enabled: stored.enabled,
             saved_at: stored.css_saved_at,
         },
+        sidebar_expanded: stored.sidebar_expanded,
         site,
         stored: present,
     }
@@ -106,7 +107,8 @@ fn js_trim(text: &str) -> &str {
 /// `update` as a checked change, or why it is refused. Every part is
 /// checked before anything is written, so a refused part saves nothing.
 /// With the site's switch off, a change may still clear the text, switch
-/// the CSS off or set the theme, but not set text or switch it on.
+/// the CSS off, set the theme or toggle the sidebar, but not set text or
+/// switch it on.
 fn checked(
     update: AppearanceUpdate,
     site: &SiteAppearance,
@@ -132,6 +134,7 @@ fn checked(
         theme: update.theme,
         css: text,
         enabled: css.enabled,
+        sidebar_expanded: update.sidebar_expanded,
     })
 }
 

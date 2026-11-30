@@ -1,9 +1,10 @@
-//! Appearance: each person's theme and custom CSS, kept on the account so
-//! they follow the person to every device, and the site's own CSS.
+//! Appearance: each person's theme, desktop sidebar state and custom CSS, kept
+//! on the account so they follow the person to every device, and the site's
+//! own CSS.
 //!
 //! - A person's row is in `app_user_appearances`; no row means the
-//!   defaults (no theme chosen, no CSS, CSS switched on). Each save that
-//!   changes the CSS to something not empty is kept in
+//!   defaults (no theme chosen, sidebar collapsed, no CSS, CSS switched on).
+//!   Each save that changes the CSS to something not empty is kept in
 //!   `app_custom_css_saves`, the newest ten per person.
 //! - The site CSS and the switch that lets people add their own are the
 //!   `appearance` settings section. It controls none of the work a section

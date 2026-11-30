@@ -11,6 +11,7 @@
 	import { part } from '$lib/ui/parts';
 	import SidebarServices from '$lib/shell/SidebarServices.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { sidebarStore } from '$lib/stores/sidebar.svelte';
 	import { logout } from '$lib/utils/logout';
 	import NavIcon from './NavIcon.svelte';
 	import NavItemBadge from './NavItemBadge.svelte';
@@ -145,7 +146,7 @@
 				as="label"
 				for="main-drawer"
 				icon={PanelLeft}
-				label="Toggle sidebar"
+				label={sidebarStore.expanded ? 'Collapse sidebar' : 'Expand sidebar'}
 				class="drawer-button is-drawer-open:rotate-y-180"
 			/>
 			<IconButton icon={LogOut} label="Log out" onclick={() => void logout()} />

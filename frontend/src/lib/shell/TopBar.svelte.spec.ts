@@ -18,6 +18,7 @@ describe('TopBar theme toggle', () => {
 			'PUT /api/v3/me/appearance': ({ body }) => ({
 				theme: (body as { theme: 'dark' | 'light' | 'midnight' }).theme,
 				custom_css: { text: '', enabled: true, saved_at: null },
+				sidebar_expanded: false,
 				site: { css: '', allow_user_css: true },
 				stored: true
 			})

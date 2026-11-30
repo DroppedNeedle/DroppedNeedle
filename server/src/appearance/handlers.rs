@@ -51,7 +51,7 @@ impl From<AppearanceError> for ApiError {
     }
 }
 
-/// Read your own theme and custom CSS, with the site's CSS.
+/// Read your own theme, desktop sidebar state and custom CSS, with the site's CSS.
 #[utoipa::path(
     get,
     tag = "users",
@@ -68,8 +68,8 @@ pub async fn get_my_appearance(
         .map_err(ApiError::from)
 }
 
-/// Save your own theme or custom CSS. A field left out keeps its value,
-/// and a change any part of which is refused saves nothing.
+/// Save your own theme, desktop sidebar state or custom CSS. A field left out
+/// keeps its value, and a change any part of which is refused saves nothing.
 #[utoipa::path(
     put,
     tag = "users",

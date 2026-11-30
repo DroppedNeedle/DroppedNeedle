@@ -24893,7 +24893,7 @@
         "tags": [
           "users"
         ],
-        "summary": "Read your own theme and custom CSS, with the site's CSS.",
+        "summary": "Read your own theme, desktop sidebar state and custom CSS, with the site's CSS.",
         "operationId": "get_my_appearance",
         "responses": {
           "200": {
@@ -24919,7 +24919,7 @@
         "tags": [
           "users"
         ],
-        "summary": "Save your own theme or custom CSS. A field left out keeps its value,\nand a change any part of which is refused saves nothing.",
+        "summary": "Save your own theme, desktop sidebar state or custom CSS. A field left out\nkeeps its value, and a change any part of which is refused saves nothing.",
         "operationId": "put_my_appearance",
         "requestBody": {
           "content": {
@@ -42462,6 +42462,10 @@
           "custom_css": {
             "$ref": "#/components/schemas/CustomCssUpdate",
             "description": "The caller's own CSS."
+          },
+          "sidebar_expanded": {
+            "type": "boolean",
+            "description": "Whether the desktop sidebar stays expanded."
           },
           "theme": {
             "$ref": "#/components/schemas/ThemeChoice",
@@ -60680,6 +60684,7 @@
         "description": "Everything the browser needs to paint the caller's pages.",
         "required": [
           "custom_css",
+          "sidebar_expanded",
           "site",
           "stored"
         ],
@@ -60687,6 +60692,10 @@
           "custom_css": {
             "$ref": "#/components/schemas/MyCustomCss",
             "description": "The caller's own CSS."
+          },
+          "sidebar_expanded": {
+            "type": "boolean",
+            "description": "Whether the caller keeps the desktop sidebar expanded."
           },
           "site": {
             "$ref": "#/components/schemas/SiteAppearance",

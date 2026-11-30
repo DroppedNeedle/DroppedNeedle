@@ -61,19 +61,21 @@ export const getMyCssSavesQuery = (enabled: () => boolean = () => true) =>
 
 async function keepAnswer(userId: string | undefined, answer: MyAppearance): Promise<void> {
 	if (!userId || authStore.user?.id !== userId) return;
-	const { theme, custom_css, site, stored } = answer;
+	const { theme, custom_css, sidebar_expanded, site, stored } = answer;
 	await setQueryDataWithPersister(AppearanceQueryKeyFactory.mine(userId), {
 		theme,
 		custom_css,
+		sidebar_expanded,
 		site,
 		stored
 	});
 }
 
 /**
- * Save the caller's theme or CSS. Send only the fields that changed. A save
- * first cancels the account's answer still on its way, so that answer cannot
- * land after the save. `timeoutMs` sets a deadline for the request.
+ * Save the caller's theme, desktop sidebar state or CSS. Send only the fields
+ * that changed. A save first cancels the account's answer still on its way, so
+ * that answer cannot land after the save. `timeoutMs` sets a deadline for the
+ * request.
  */
 export const createSaveAppearanceMutation = (timeoutMs?: number) => {
 	const client = useQueryClient();

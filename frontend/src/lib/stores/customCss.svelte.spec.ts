@@ -21,6 +21,7 @@ function appearance(own: string, site: string, allowUserCss = true): MyAppearanc
 	return {
 		theme: null,
 		custom_css: { text: own, enabled: true, saved_at: 1 },
+		sidebar_expanded: false,
 		site: { css: site, allow_user_css: allowUserCss },
 		stored: true
 	};

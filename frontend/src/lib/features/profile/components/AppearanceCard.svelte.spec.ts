@@ -42,6 +42,7 @@ beforeEach(async () => {
 	stored = {
 		theme: 'dark',
 		custom_css: { text: '', enabled: true, saved_at: null },
+		sidebar_expanded: false,
 		site: { css: '', allow_user_css: true },
 		stored: true
 	};
