@@ -1800,3 +1800,228 @@ async fn store_faults_render_fixed_500_envelopes() {
         assert!(!raw.contains("table"), "{raw}");
     }
 }
+
+/// Folders are each person's own. A person files any playlist they may
+/// read, theirs or another's, and nobody else sees their folders or can
+/// use them: another's folder and a playlist they may not read are not
+/// found. A folder can't go inside itself; deleting one moves its folders
+/// up a level and touches no playlist. A placement of a playlist that
+/// stops being readable is no longer shown.
+#[tokio::test]
+async fn playlist_folders_are_each_persons_own() {
+    let rig = Rig::open().await;
+    let app = rig.app();
+    let make = |name: &'static str, who: Identity| {
+        let app = app.clone();
+        async move {
+            let (_, made) = call(
+                &app,
+                Method::POST,
+                "/api/v3/playlists",
+                Some(who),
+                Some(json!({"name": name})),
+            )
+            .await;
+            made["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let road = make("Road Trip", ADA).await;
+    let bobs = make("Bob's Mix", BOB).await;
+    let folder = |made: &Value, name: &str| -> String {
+        made["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|folder| folder["name"] == name)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (status, made) = call(
+        &app,
+        Method::POST,
+        "/api/v3/playlist-folders",
+        Some(ADA),
+        Some(json!({"name": " Trips "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let trips = folder(&made, "Trips");
+    let (_, made) = call(
+        &app,
+        Method::POST,
+        "/api/v3/playlist-folders",
+        Some(ADA),
+        Some(json!({"name": "Summer", "parent_id": trips})),
+    )
+    .await;
+    let summer = folder(&made, "Summer");
+    let (status, filed) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/v3/playlists/{road}/folder"),
+        Some(ADA),
+        Some(json!({"folder_id": summer})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{filed}");
+    assert_eq!(
+        filed["placements"],
+        json!([{"playlist_id": road, "folder_id": summer, "sort_order": 1}])
+    );
+    // A playlist sits in one folder: filing it in another moves it.
+    let (status, moved) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/v3/playlists/{road}/folder"),
+        Some(ADA),
+        Some(json!({"folder_id": trips})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(
+        moved["placements"],
+        json!([{"playlist_id": road, "folder_id": trips, "sort_order": 2}])
+    );
+    let (status, filed) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/v3/playlists/{road}/folder"),
+        Some(ADA),
+        Some(json!({"folder_id": summer})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{filed}");
+
+    let (_, theirs) = call(
+        &app,
+        Method::GET,
+        "/api/v3/playlist-folders",
+        Some(BOB),
+        None,
+    )
+    .await;
+    assert_eq!(
+        theirs,
+        json!({"folders": [], "placements": []}),
+        "unseen by others"
+    );
+    for (method, uri, body) in [
+        (
+            Method::PATCH,
+            format!("/api/v3/playlist-folders/{trips}"),
+            Some(json!({"name": "Mine"})),
+        ),
+        (
+            Method::DELETE,
+            format!("/api/v3/playlist-folders/{trips}"),
+            None,
+        ),
+        (
+            Method::PUT,
+            format!("/api/v3/playlists/{bobs}/folder"),
+            Some(json!({"folder_id": trips})),
+        ),
+        (
+            Method::PUT,
+            format!("/api/v3/playlists/{road}/folder"),
+            Some(json!({"folder_id": null})),
+        ),
+        (
+            Method::POST,
+            "/api/v3/playlist-folders".to_owned(),
+            Some(json!({"name": "In", "parent_id": trips})),
+        ),
+    ] {
+        let (status, _) = call(&app, method.clone(), &uri, Some(BOB), body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+
+    let (status, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v3/playlist-folders/{trips}"),
+        Some(ADA),
+        Some(json!({"parent_id": summer})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "not inside itself");
+
+    call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v3/playlists/{bobs}/visibility"),
+        Some(BOB),
+        Some(json!({"is_public": true})),
+    )
+    .await;
+    let (status, _) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/v3/playlists/{bobs}/folder"),
+        Some(ADA),
+        Some(json!({"folder_id": trips})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "another's public playlist files");
+
+    let (status, left) = call(
+        &app,
+        Method::DELETE,
+        &format!("/api/v3/playlist-folders/{trips}"),
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{left}");
+    assert_eq!(
+        left["folders"],
+        json!([{"id": summer, "name": "Summer", "parent_id": null, "sort_order": 1}]),
+        "its folder moves up a level"
+    );
+    assert_eq!(
+        left["placements"],
+        json!([{"playlist_id": road, "folder_id": summer, "sort_order": 1}]),
+        "the playlist filed only there shows at the top"
+    );
+    let (status, _) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v3/playlists/{bobs}"),
+        Some(BOB),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "no playlist is touched");
+
+    call(
+        &app,
+        Method::PUT,
+        &format!("/api/v3/playlists/{bobs}/folder"),
+        Some(ADA),
+        Some(json!({"folder_id": summer})),
+    )
+    .await;
+    call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v3/playlists/{bobs}/visibility"),
+        Some(BOB),
+        Some(json!({"is_public": false})),
+    )
+    .await;
+    let (_, now) = call(
+        &app,
+        Method::GET,
+        "/api/v3/playlist-folders",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(
+        now["placements"],
+        json!([{"playlist_id": road, "folder_id": summer, "sort_order": 1}]),
+        "a playlist she may no longer read is not shown"
+    );
+}

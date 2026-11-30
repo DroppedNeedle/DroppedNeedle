@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 216);
+    assert_eq!(table_names(&connection).len(), 218);
     assert_eq!(
         scalar(
             &connection,
@@ -557,6 +557,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0196_year_review_include_listens.sql",
         "72f4f70d88b621b2f021d43d58c7522098aa4341fd158cfee815ba10b4bd9055",
+    ),
+    (
+        "0197_playlist_folders.sql",
+        "407775a5441e7d64ba7ca1294e86e4c0e60e5600ea75ad5d485b92f720828eac",
     ),
 ];
 
@@ -5781,6 +5785,11 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_mixes", "user_id", "auth_users", "CASCADE"),
     ("catalog_new_release_seen_marks", "user_id", "auth_users", "CASCADE"),
     ("catalog_playlist_covers", "playlist_id", "catalog_playlists", "CASCADE"),
+    ("catalog_playlist_folders", "parent_id", "catalog_playlist_folders", "CASCADE"),
+    ("catalog_playlist_folders", "user_id", "auth_users", "CASCADE"),
+    ("catalog_playlist_placements", "folder_id", "catalog_playlist_folders", "CASCADE"),
+    ("catalog_playlist_placements", "playlist_id", "catalog_playlists", "CASCADE"),
+    ("catalog_playlist_placements", "user_id", "auth_users", "CASCADE"),
     ("catalog_playlist_members", "playlist_id", "catalog_playlists", "CASCADE"),
     ("catalog_playlist_members", "user_id", "auth_users", "CASCADE"),
     ("catalog_playlist_source_songs", "entry_id", "catalog_playlist_tracks", "SET NULL"),
@@ -9074,4 +9083,42 @@ fn year_review_include_listens_upgrade_keeps_the_rows() {
             .is_err(),
         "values outside 0/1 are refused"
     );
+}
+
+/// 0197 adds each person's playlist folders and placements, empty, and
+/// changes nothing else: every playlist shows at the top as before.
+#[test]
+fn playlist_folders_upgrade_adds_empty_tables() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 197)
+        .unwrap();
+    let dir = ScratchDir::new("playlist-folders");
+    let path = dir.join("app.db");
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(
+        scalar(&connection, "PRAGMA user_version"),
+        MIGRATIONS[at - 1].version
+    );
+    let before_schema = schema_rows(&connection);
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 197);
+    let mut after = schema_rows(&connection);
+    after.retain(|(_, _, table, _)| {
+        table != "catalog_playlist_folders" && table != "catalog_playlist_placements"
+    });
+    assert_eq!(after, before_schema, "nothing else changes");
+    for table in ["catalog_playlist_folders", "catalog_playlist_placements"] {
+        assert_eq!(
+            scalar(&connection, &format!("SELECT COUNT(*) FROM {table}")),
+            0
+        );
+    }
 }

@@ -22,5 +22,7 @@ export const PlaylistQueryKeyFactory = {
 	sync: (userId: PlaylistV3UserId, id: string) =>
 		[...PlaylistQueryKeyFactory.root(userId), 'sync', id] as const,
 	rotation: (userId: PlaylistV3UserId) =>
-		[...PlaylistQueryKeyFactory.root(userId), 'rotation'] as const
+		[...PlaylistQueryKeyFactory.root(userId), 'rotation'] as const,
+	folders: (userId: PlaylistV3UserId) =>
+		[...PlaylistQueryKeyFactory.root(userId), 'folders'] as const
 };
