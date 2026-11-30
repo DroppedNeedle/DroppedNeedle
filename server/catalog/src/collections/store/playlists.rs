@@ -313,6 +313,10 @@ fn seed_source_songs<'a>(
             Some(at) => {
                 let named = unclaimed.remove(at);
                 insert_source_song(tx, playlist_id, song, &named.entry_id, now)?;
+                tx.execute(
+                    sql::FILL_ENTRY_ISRC.text(),
+                    params![named.entry_id, song.entry.isrc],
+                )?;
                 seeded += 1;
             }
             None => new.push(song),
@@ -2231,8 +2235,10 @@ impl OwnedPlaylists<'_> {
     /// a repeated write adds nothing and a song removed by hand is never
     /// added back. A playlist that has taken no song yet (one imported
     /// before its songs were kept) first pairs its entries with the songs
-    /// they already are ([`seed_source_songs`]). The source gives each song
-    /// once.
+    /// they already are ([`seed_source_songs`]). An entry written before
+    /// entries kept ISRCs takes its song's ISRC, when pairing or on a later
+    /// read, and a song that gains one is looked for again at the next
+    /// pass. The source gives each song once.
     pub async fn append_from_source(
         &self,
         playlist_id: &str,
@@ -2267,6 +2273,14 @@ impl OwnedPlaylists<'_> {
                         .optional()?;
                     if seen.is_none() {
                         new.push(song);
+                    } else if tx.execute(
+                        sql::FILL_SOURCE_ISRC.text(),
+                        params![playlist_id, song.song_id, song.entry.isrc],
+                    )? > 0
+                    {
+                        // A song taken before its ISRC was kept: look for
+                        // its album again now that it can be proven.
+                        tx.execute(sql::LOOK_NOW.text(), params![playlist_id, song.song_id])?;
                     }
                 }
                 if new.is_empty() {
