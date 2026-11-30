@@ -956,6 +956,9 @@ export function createAlbumPageState(
 		get editionRows() {
 			return editionRows;
 		},
+		get editionStatus() {
+			return editionStatusQuery.data?.album_id === localAlbumId ? editionStatusQuery.data : null;
+		},
 		get editionCounts() {
 			return editionCounts;
 		},

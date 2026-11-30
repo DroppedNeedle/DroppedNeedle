@@ -50,7 +50,11 @@ const choice = {
 
 function show(
 	edition: EditionStatus,
-	overrides: { choice?: Partial<EditionChoice>; onmerge?: () => void } = {}
+	overrides: {
+		choice?: Partial<EditionChoice>;
+		onmerge?: () => void;
+		onorganizefiles?: () => void;
+	} = {}
 ) {
 	return renderWithQuery(EditionNextSteps, {
 		name: '5th anniversary remaster',
@@ -66,7 +70,8 @@ function show(
 		sourceReady: true,
 		tracks: null,
 		onacquire: vi.fn(),
-		...(overrides.onmerge ? { onmerge: overrides.onmerge } : {})
+		...(overrides.onmerge ? { onmerge: overrides.onmerge } : {}),
+		...(overrides.onorganizefiles ? { onorganizefiles: overrides.onorganizefiles } : {})
 	});
 }
 
@@ -138,5 +143,47 @@ describe('the Tags step of a new edition', () => {
 		await expect.element(page.getByText(/holds some of the same tracks/)).toBeVisible();
 		await page.getByRole('button', { name: 'Merge copies...' }).click();
 		expect(onmerge).toHaveBeenCalledOnce();
+	});
+
+	it('offers Organize files & folders to admins on manual folders, even with no retag files, and hides it otherwise', async () => {
+		fakeApi({});
+		const onorganizefiles = vi.fn();
+
+		// Trusted (non-admin) never sees it
+		const trustedView = await show(status(), { onorganizefiles });
+		await expect
+			.element(page.getByRole('button', { name: 'Organize files & folders...' }))
+			.not.toBeInTheDocument();
+		trustedView.unmount();
+
+		// Admin on keeps_own_tags folder does not see it
+		authStore.setUser(
+			toAuthUser({
+				id: 'admin-1',
+				display_name: 'Admin',
+				role: 'admin',
+				email: null,
+				avatar_url: null,
+				username: 'admin',
+				username_display: 'Admin'
+			})
+		);
+		const keptView = await show(status({ keeps_own_tags: true }), { onorganizefiles });
+		await expect
+			.element(page.getByRole('button', { name: 'Organize files & folders...' }))
+			.not.toBeInTheDocument();
+		keptView.unmount();
+
+		// Admin on manual folder with retag_files sees it and triggers callback
+		const manualView = await show(status(), { onorganizefiles });
+		await page.getByRole('button', { name: 'Organize files & folders...' }).click();
+		expect(onorganizefiles).toHaveBeenCalledTimes(1);
+		manualView.unmount();
+
+		// Admin on manual folder with 0 retag_files still sees the existing sentence + button
+		await show(status(), { choice: { retag_files: [] }, onorganizefiles });
+		await expect.element(page.getByText(/still carry their old tags/)).toBeVisible();
+		await page.getByRole('button', { name: 'Organize files & folders...' }).click();
+		expect(onorganizefiles).toHaveBeenCalledTimes(2);
 	});
 });

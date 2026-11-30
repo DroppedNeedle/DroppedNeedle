@@ -1500,4 +1500,85 @@ describe('per-copy album switcher and admin merge', () => {
 			).toBe(true)
 		);
 	});
+
+	it('shows Organize this album to admins on a live copy and hides it for keeps_own_tags or non-admins', async () => {
+		setupTwoCopies();
+		pageUrl = new URL(`http://localhost/album/${albumId}`);
+		const adminView = await renderPage(albumId);
+
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
+			.toBeVisible();
+		adminView.unmount();
+
+		api.use({
+			'GET /api/v3/library/albums/{album_id}/edition': ({ params }) => ({
+				album_id: params.album_id,
+				candidates: [],
+				edition_kind: 'none',
+				files_by_itself: false,
+				keeps_own_tags: true,
+				identifying: false,
+				identity_revision: 0,
+				placing: null,
+				reason: { code: 'FOLDER_KEEPS_TAGS', message: 'Folder keeps its own tags.', action: '' },
+				release_mbid: null,
+				release_group_mbid: albumId,
+				state: 'unidentified',
+				undo_available: false,
+				writing: false,
+				disputed_tracks: [],
+				looks_wrong: false,
+				looks_wrong_count: 0
+			})
+		});
+		const keptView = await renderPage(albumId);
+		await expect
+			.element(page.getByText('Folder keeps its own tags', { exact: true }))
+			.toBeVisible();
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
+			.not.toBeInTheDocument();
+		keptView.unmount();
+
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-2',
+				display_name: 'Trusted',
+				role: 'trusted',
+				email: null,
+				avatar_url: null,
+				username: 'trusted',
+				username_display: 'Trusted'
+			})
+		);
+		api.use({
+			'GET /api/v3/library/albums/{album_id}/edition': ({ params }) => ({
+				album_id: params.album_id,
+				candidates: [],
+				edition_kind: 'none',
+				files_by_itself: false,
+				keeps_own_tags: false,
+				identifying: false,
+				identity_revision: 0,
+				placing: null,
+				reason: { code: 'UNIDENTIFIED', message: 'Not matched yet.', action: '' },
+				release_mbid: null,
+				release_group_mbid: albumId,
+				state: 'unidentified',
+				undo_available: false,
+				writing: false,
+				disputed_tracks: [],
+				looks_wrong: false,
+				looks_wrong_count: 0
+			})
+		});
+		await renderPage(albumId);
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
+			.not.toBeInTheDocument();
+	});
 });

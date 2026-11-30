@@ -10,6 +10,7 @@
 		Check,
 		Clock,
 		Disc3,
+		FolderCog,
 		FolderSync,
 		FolderTree,
 		Play,
@@ -74,6 +75,8 @@
 		onforget?: () => void;
 		/** Offered to admins in the `...` menu when a live local copy is open. */
 		onorganize?: (action: 'split' | 'merge' | 'move' | 'reset') => void;
+		/** Offered to admins in the `...` menu and Edition sheet to organize files & tags. */
+		onmanagefiles?: (albumId?: string) => void;
 		/** Fired when an immediate join in the edition sheet switches to a surviving copy. */
 		oncopychange?: (survivorAlbumId: string) => void;
 		/** The edition a request gets, for a curator on an album the library does not hold. */
@@ -127,6 +130,7 @@
 		noLocalFiles = false,
 		onforget,
 		onorganize,
+		onmanagefiles,
 		oncopychange,
 		editionPick = null,
 		downloadAllowed = true,
@@ -269,6 +273,13 @@
 				disabled: rescan.isPending,
 				onclick: () => void handleRescan()
 			});
+			if (onmanagefiles) {
+				items.push({
+					label: 'Organize this album...',
+					icon: FolderCog,
+					onclick: () => onmanagefiles()
+				});
+			}
 			if (onorganize) {
 				items.push(
 					{
@@ -382,6 +393,7 @@
 				request={editionPick ?? undefined}
 				{oncopychange}
 				onmerge={onorganize && localCopies.length > 1 ? () => onorganize('merge') : undefined}
+				onorganizefiles={onmanagefiles ? (targetId) => onmanagefiles(targetId) : undefined}
 			/>
 		{/if}
 		{#if unlinkedCopies.length > 0}

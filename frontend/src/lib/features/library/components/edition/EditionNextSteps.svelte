@@ -5,7 +5,7 @@
 	the download of its missing tracks.
 -->
 <script lang="ts">
-	import { CircleCheck, Download, FolderInput, Tags, Undo2 } from 'lucide-svelte';
+	import { CircleCheck, Download, FolderCog, FolderInput, Tags, Undo2 } from 'lucide-svelte';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -47,6 +47,8 @@
 		onacquire: (replaceVersions: boolean) => Promise<void>;
 		/** Opens the manual Merge dialog for admins when an auto-join was blocked. */
 		onmerge?: () => void;
+		/** Opens the single-album Organize modal for admins on a manual folder. */
+		onorganizefiles?: () => void;
 	}
 
 	let {
@@ -63,7 +65,8 @@
 		sourceReady,
 		tracks,
 		onacquire,
-		onmerge
+		onmerge,
+		onorganizefiles
 	}: Props = $props();
 
 	const missing = $derived(plan ? trulyMissing(plan) : gaps.missing);
@@ -167,6 +170,19 @@
 							placingSentenceId="edition-files-sentence"
 						/>
 					{/key}
+					{#if authStore.isAdmin && onorganizefiles}
+						<div class="pt-1">
+							<Button
+								variant="outline"
+								size="sm"
+								icon={FolderCog}
+								disabled={Boolean(placing)}
+								onclick={onorganizefiles}
+							>
+								Organize files & folders...
+							</Button>
+						</div>
+					{/if}
 				{:else if tags === 'written'}
 					<span>
 						Tags and file names are written. {#if authStore.isAdmin}Undo that from <a
@@ -178,6 +194,19 @@
 					</span>
 				{:else}
 					<span>{tagsSentence(tags)}</span>
+					{#if tags === 'manual' && authStore.isAdmin && onorganizefiles}
+						<div class="pt-1">
+							<Button
+								variant="outline"
+								size="sm"
+								icon={FolderCog}
+								disabled={Boolean(placing)}
+								onclick={onorganizefiles}
+							>
+								Organize files & folders...
+							</Button>
+						</div>
+					{/if}
 				{/if}
 			</div>
 		</li>
