@@ -4279,7 +4279,9 @@ async fn a_new_guess_never_takes_an_earlier_guess_revision() {
     );
 
     for refused in [
-        operations.confirm_match("album-1", earlier, "curator-1"),
+        operations
+            .confirm_match("album-1", earlier, "curator-1")
+            .map(|_| ()),
         operations.undo_edition_choice("album-1", earlier, "curator-1", None),
     ] {
         assert!(
@@ -5104,7 +5106,7 @@ async fn person_commands_leave_what_their_rule_says() {
                 .chain(rig.identity_tables(album))
                 .collect(),
             vec![
-                "Ok(())".to_owned(),
+                format!("Ok({album:?})"),
                 format!("album {GROUP_A} {RELEASE_A1} {after}"),
                 format!("choice undo {undo}"),
             ],

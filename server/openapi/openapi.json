@@ -47222,6 +47222,19 @@
           "unavailable"
         ]
       },
+      "CopyJoinBlock": {
+        "type": "string",
+        "description": "Why another live accepted copy on the same release was kept apart by a\nsafety guard.",
+        "enum": [
+          "overlapping_tracks",
+          "unplaced_files",
+          "grouped_by_hand",
+          "kept_apart",
+          "hands_off_mismatch",
+          "album_override",
+          "busy"
+        ]
+      },
       "CorrectionKind": {
         "type": "string",
         "description": "Which correction was applied.",
@@ -50690,11 +50703,24 @@
           "retag_files",
           "extra_track_ids",
           "missing_titles",
-          "status"
+          "status",
+          "joined_copy_count"
         ],
         "properties": {
           "album_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The surviving album id (may differ from the requested album when\ncopies joined immediately)."
+          },
+          "copy_join_blocked": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CopyJoinBlock"
+              }
+            ],
+            "description": "Why another live accepted copy on the same release stayed apart."
           },
           "extra_track_ids": {
             "type": "array",
@@ -50702,6 +50728,18 @@
               "type": "string"
             },
             "description": "Files the edition has no track for. They keep their recording."
+          },
+          "joined_copy_count": {
+            "type": "integer",
+            "description": "Number of copies merged into the survivor immediately.",
+            "minimum": 0
+          },
+          "joined_into_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Surviving album id when the requested album retired into another\ncopy immediately; absent when the requested album itself survived."
           },
           "missing_titles": {
             "type": "array",

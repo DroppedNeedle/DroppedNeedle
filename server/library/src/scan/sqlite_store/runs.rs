@@ -582,7 +582,7 @@ impl SqliteScanStore {
                 if !releases.is_empty() {
                     self.write_chunked_by(stop, name, &releases, albums, |chunk, tx| {
                         for release in chunk {
-                            crate::corrections::copy_join::join_copies_for_release(
+                            let _ = crate::corrections::copy_join::join_copies_for_release(
                                 tx, release, now,
                             )?;
                         }

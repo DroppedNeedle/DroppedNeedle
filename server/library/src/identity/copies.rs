@@ -7,6 +7,8 @@
 //! row, and [`undo_copy_join`] brings that back. No file is read or
 //! written by either.
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -110,26 +112,106 @@ pub(crate) fn split_copies_for_release(
         .collect()
 }
 
-/// Whether `copy` could not join `survivor` on `release` (lowered): a file
-/// of either is not placed on a track of the release, or the two hold a
-/// release track or a recording in common on their indexed files. Files in
-/// the recycle bin are not counted.
-pub(crate) fn copies_overlap(
+/// A live accepted sibling copy in the same release group, with the
+/// release tracks and recordings its indexed files hold (all lowercase).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiblingCopy {
+    pub release_mbid: String,
+    pub held_tracks: HashSet<String>,
+    pub held_recordings: HashSet<String>,
+}
+
+/// Cap on distinct sibling releases inspected per release group during
+/// identification.
+const MAX_SIBLING_RELEASES_PER_GROUP: usize = 3;
+
+/// Live accepted sibling copies (excluding `album_id`) across `groups`,
+/// ordered per group as `copy_of_group!` ranks them (a person's choice
+/// first, then the oldest) and capped at the first 3 distinct sibling
+/// releases per group. The caller reads this inside one read closure so
+/// the copy list and each copy's held tracks/recordings agree on one
+/// snapshot.
+pub(crate) fn sibling_copies_for_groups(
+    conn: &Connection,
+    album_id: &str,
+    groups: &[String],
+) -> rusqlite::Result<Vec<SiblingCopy>> {
+    let mut seen_groups: HashSet<String> = HashSet::new();
+    let mut out: Vec<SiblingCopy> = Vec::new();
+    let non_empty = |value: &str| {
+        let value = value.trim().to_ascii_lowercase();
+        (!value.is_empty()).then_some(value)
+    };
+    for raw_group in groups {
+        let Some(group) = non_empty(raw_group) else {
+            continue;
+        };
+        if !seen_groups.insert(group.clone()) {
+            continue;
+        }
+        let copies: Vec<sql::ReleaseCopy> = conn
+            .prepare_cached(sql::SIBLING_COPIES_FOR_GROUP.text())?
+            .query_map(params![group, PROVIDER, album_id], sql::ReleaseCopy::read)?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut group_releases: Vec<String> = Vec::new();
+        for copy in copies {
+            let Some(release_mbid) = non_empty(&copy.release_mbid) else {
+                continue;
+            };
+            let pos = if let Some(existing) = out
+                .iter()
+                .position(|seen| seen.release_mbid == release_mbid)
+            {
+                existing
+            } else {
+                if group_releases.len() >= MAX_SIBLING_RELEASES_PER_GROUP {
+                    continue;
+                }
+                group_releases.push(release_mbid.clone());
+                out.push(SiblingCopy {
+                    release_mbid,
+                    held_tracks: HashSet::new(),
+                    held_recordings: HashSet::new(),
+                });
+                out.len() - 1
+            };
+            let holds = conn
+                .prepare_cached(sql::COPY_HOLDS.text())?
+                .query_map(params![copy.local_album_id, PROVIDER], sql::CopyHolds::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for held in holds {
+                if let Some(track) = held.release_track.as_deref().and_then(non_empty) {
+                    out[pos].held_tracks.insert(track);
+                }
+                if let Some(recording) = held.recording.as_deref().and_then(non_empty) {
+                    out[pos].held_recordings.insert(recording);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether an indexed file of `survivor` and one of `copy` share a
+/// release track or a recording. Files in the recycle bin are not counted.
+pub(crate) fn copies_share(
     conn: &Connection,
     survivor: &str,
     copy: &str,
-    release: &str,
 ) -> rusqlite::Result<bool> {
-    for album in [survivor, copy] {
-        let unplaced: bool = conn
-            .prepare_cached(sql::HAS_UNPLACED_FILE.text())?
-            .query_row(params![album, PROVIDER, release], |row| row.get(0))?;
-        if unplaced {
-            return Ok(true);
-        }
-    }
     conn.prepare_cached(sql::COPIES_SHARE.text())?
         .query_row(params![survivor, copy, PROVIDER], |row| row.get(0))
+}
+
+/// Whether an indexed file of `album` is not placed on a track of
+/// `release` (lowered). Files in the recycle bin are not counted.
+pub(crate) fn has_unplaced_file(
+    conn: &Connection,
+    album: &str,
+    release: &str,
+) -> rusqlite::Result<bool> {
+    conn.prepare_cached(sql::HAS_UNPLACED_FILE.text())?
+        .query_row(params![album, PROVIDER, release], |row| row.get(0))
 }
 
 /// What the join of a copy into another drops or moves, kept as its audit

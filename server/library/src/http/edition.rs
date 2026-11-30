@@ -50,6 +50,7 @@ use super::blocking;
 use super::error::refused;
 use super::models::PenaltyView;
 use super::operations::ReasonView;
+use crate::corrections::CopyJoinBlock;
 use crate::edition::models::EditionChoice;
 use crate::edition::plan::FileFate;
 use crate::edition::plan::PlanReading;
@@ -303,6 +304,8 @@ pub struct RetagFileView {
 /// What choosing an edition did.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct EditionChoiceView {
+    /// The surviving album id (may differ from the requested album when
+    /// copies joined immediately).
     pub album_id: String,
     pub release_group_mbid: String,
     pub release_mbid: String,
@@ -315,6 +318,13 @@ pub struct EditionChoiceView {
     pub missing_titles: Vec<String>,
     /// The album's edition as it now stands.
     pub status: EditionStatusView,
+    /// Surviving album id when the requested album retired into another
+    /// copy immediately; absent when the requested album itself survived.
+    pub joined_into_album_id: Option<String>,
+    /// Number of copies merged into the survivor immediately.
+    pub joined_copy_count: usize,
+    /// Why another live accepted copy on the same release stayed apart.
+    pub copy_join_blocked: Option<CopyJoinBlock>,
 }
 
 /// Which edition to plan.
@@ -702,7 +712,7 @@ pub async fn choose_edition(
             body.use_anyway,
         )
         .await?;
-    let status = status_of(&services, &album_id, caller.user_id()).await?;
+    let status = status_of(&services, &choice.local_album_id, caller.user_id()).await?;
     Ok(Json(EditionChoiceView {
         album_id: choice.local_album_id,
         release_group_mbid: choice.release_group_mbid,
@@ -719,6 +729,9 @@ pub async fn choose_edition(
         extra_track_ids: choice.extra_track_ids,
         missing_titles: choice.missing_titles,
         status,
+        joined_into_album_id: choice.joined_into_album_id,
+        joined_copy_count: choice.joined_copy_count,
+        copy_join_blocked: choice.copy_join_blocked,
     }))
 }
 
@@ -777,9 +790,9 @@ pub async fn confirm_edition(
     let ops = services.operations.clone();
     let (album, user) = (album_id.clone(), caller.user_id().to_owned());
     let expected = body.expected_identity_revision;
-    blocking(move || ops.confirm_match(&album, expected, &user)).await?;
+    let survivor = blocking(move || ops.confirm_match(&album, expected, &user)).await?;
     Ok(Json(
-        status_of(&services, &album_id, caller.user_id()).await?,
+        status_of(&services, &survivor, caller.user_id()).await?,
     ))
 }
 

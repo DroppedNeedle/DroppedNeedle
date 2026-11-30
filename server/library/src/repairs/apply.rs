@@ -28,8 +28,8 @@ pub const DETACH_REASON: &str = "IDENTITY_FAILED_RECHECK";
 /// Why Apply left an album whose finding does not decode.
 const FINDING_UNREADABLE: &str = "FINDING_UNREADABLE";
 
-/// Apply the finding for one claimed album and close its work item. True
-/// when that accepted an edition for the album.
+/// Apply the finding for one claimed album and close its work item. Returns
+/// the surviving album id when that accepted an edition for the album.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_album(
     tx: &Transaction<'_>,
@@ -39,7 +39,7 @@ pub fn apply_album(
     album_id: &str,
     actor: Option<&str>,
     now: f64,
-) -> Result<bool, OperationError> {
+) -> Result<Option<String>, OperationError> {
     let finding = match store::open_finding(tx, job_id, album_id)? {
         Some(Ok(finding)) => Some(finding),
         // Logged where it was read; the finding stays open.
@@ -54,7 +54,7 @@ pub fn apply_album(
                 None,
                 now,
             )?;
-            return Ok(false);
+            return Ok(None);
         }
         None => None,
     };
@@ -64,9 +64,12 @@ pub fn apply_album(
         }
         _ => None,
     };
-    let accepted = outcome == Some(ApplyResult::EditionAccepted);
+    let accepted = outcome.as_ref().and_then(|(result, survivor)| {
+        (*result == ApplyResult::EditionAccepted)
+            .then(|| survivor.clone().unwrap_or_else(|| album_id.to_owned()))
+    });
     match (finding, outcome) {
-        (Some(finding), Some(result)) => {
+        (Some(finding), Some((result, _))) => {
             store::settle_finding(tx, &finding.id, FindingState::Applied, result, now)?;
             store::finish_work(
                 tx,
@@ -108,7 +111,7 @@ fn apply_finding(
     finding: &OpenFinding,
     actor: Option<&str>,
     now: f64,
-) -> Result<Option<ApplyResult>, OperationError> {
+) -> Result<Option<(ApplyResult, Option<String>)>, OperationError> {
     match finding.finding_code {
         FindingCode::SafeDetach => {
             let detached = crate::identity::remove(
@@ -126,15 +129,20 @@ fn apply_finding(
             if detached.is_some() {
                 queue_retry(tx, album_id, actor, crate::clock::ms(now))?;
             }
-            Ok(detached.map(|_| ApplyResult::Detached))
+            Ok(detached.map(|_| (ApplyResult::Detached, None)))
         }
-        FindingCode::MappingReady => place(tx, job_id, album_id, finding, actor, now),
+        FindingCode::MappingReady => {
+            Ok(place(tx, job_id, album_id, finding, actor, now)?.map(|res| (res, None)))
+        }
         FindingCode::ExactReleaseSuggested => {
             let Some(candidate) = finding.payload.candidate.as_ref() else {
                 return Ok(None);
             };
             match choice::choose(tx, album_id, candidate, actor, false, now) {
-                Ok(_) => Ok(Some(ApplyResult::EditionAccepted)),
+                Ok(chosen) => Ok(Some((
+                    ApplyResult::EditionAccepted,
+                    Some(chosen.local_album_id),
+                ))),
                 // The edition no longer fits the files: leave the album.
                 Err(OperationError::Invalid(_) | OperationError::NotFound(_)) => Ok(None),
                 Err(other) => Err(other),

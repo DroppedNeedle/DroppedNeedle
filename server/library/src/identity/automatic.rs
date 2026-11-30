@@ -19,6 +19,7 @@ use crate::catalog_actions::CatalogAction;
 use crate::catalog_actions::record_action;
 use crate::catalog_revision::bump_catalog;
 use crate::corrections::continuation::{Scope, continue_tracks};
+use crate::corrections::copy_join::join_copies_for_release;
 use crate::corrections::release_join::join_replaced;
 use crate::identify::models::{AutomaticSeal, MatchFlag, PriorAlbumIdentity, PriorTrackIdentity};
 use crate::identify::queue::{album_input_revision, offer_album};
@@ -33,10 +34,11 @@ pub struct Inputs<'a> {
 }
 
 /// How an automatic command ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutomaticOutcome {
-    /// The album holds what the command decided.
-    Done,
+    /// The album holds what the command decided, or joined into
+    /// `survivor_album_id`.
+    Done { survivor_album_id: String },
     /// A person's choice holds the album: nothing was written.
     PersonsChoice,
     /// The album's files changed since its facts were read: nothing was
@@ -162,8 +164,16 @@ pub fn seal_automatic(
     }
     join_replaced(tx, Scope::Album(album), now)?;
     continue_tracks(tx, Scope::Album(album), now)?;
+    let survivor_album_id = match (seal.flag.as_ref(), seal.release_mbid.as_deref()) {
+        (None, Some(release)) => {
+            join_copies_for_release(tx, release, now)?
+                .for_album(album)
+                .survivor_album_id
+        }
+        _ => album.to_owned(),
+    };
     bump_if_changed(tx, before)?;
-    Ok(AutomaticOutcome::Done)
+    Ok(AutomaticOutcome::Done { survivor_album_id })
 }
 
 /// Settle an album identification found no match for. When the new
@@ -204,7 +214,9 @@ pub fn retract(
         write_match_flag(tx, album_id, Some(flag), inputs.now)?;
     }
     bump_if_changed(tx, before)?;
-    Ok(AutomaticOutcome::Done)
+    Ok(AutomaticOutcome::Done {
+        survivor_album_id: album_id.to_owned(),
+    })
 }
 
 /// Give a match v2 carried over with release group `group` and no edition
@@ -249,7 +261,9 @@ pub fn fill_carried_edition(
         inputs.now,
     )?;
     bump_catalog(tx)?;
-    Ok(AutomaticOutcome::Done)
+    Ok(AutomaticOutcome::Done {
+        survivor_album_id: album.to_owned(),
+    })
 }
 
 /// The reason a carried match's found edition is recorded and shown with.
@@ -376,7 +390,7 @@ fn still_as_checked(
 /// album row that already names the edition keeps its revision and the
 /// live automatic-edition undo, and an album that already reads exactly as
 /// the edition would leave it is not written at all: `None` too. Returns
-/// the audit row id.
+/// the surviving album id after any immediate copy join.
 pub fn accept_automatic(
     tx: &Transaction<'_>,
     album_id: &str,
@@ -493,8 +507,13 @@ pub fn accept_automatic(
     if !persons_kept {
         keep_choice_undo(tx, album_id, &replaced, &action, false, now)?;
     }
+    join_replaced(tx, Scope::Album(album_id), now)?;
+    continue_tracks(tx, Scope::Album(album_id), now)?;
+    let survivor = join_copies_for_release(tx, accepted.release_mbid, now)?
+        .for_album(album_id)
+        .survivor_album_id;
     bump_if_changed(tx, before)?;
-    Ok(Some(action))
+    Ok(Some(survivor))
 }
 
 /// Whether the album's files changed since `inputs` were read. When they

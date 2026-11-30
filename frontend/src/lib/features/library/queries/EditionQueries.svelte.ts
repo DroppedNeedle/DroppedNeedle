@@ -441,7 +441,19 @@ export function createChooseAlbumEditionMutation() {
 				}
 			);
 		},
-		effects: (choice, variables) => editionScope(variables, choice.release_group_mbid)
+		effects: (choice, variables) => {
+			const effects = editionScope(variables, choice.release_group_mbid);
+			if (choice.joined_into_album_id || choice.joined_copy_count > 0) {
+				const survivorId = choice.joined_into_album_id ?? choice.album_id;
+				if (survivorId !== variables.localId) {
+					effects.push(
+						...editionScope({ ...variables, localId: survivorId }, choice.release_group_mbid)
+					);
+				}
+				effects.push(catalogChanged(variables.userId));
+			}
+			return effects;
+		}
 	}));
 }
 
@@ -492,7 +504,18 @@ export function createConfirmAlbumEditionMutation() {
 					expected_identity_revision: identityRevision
 				}
 			),
-		effects: (_d, variables) => editionScope(variables)
+		effects: (status, variables) => {
+			const effects = [
+				...editionScope(variables, status.release_group_mbid),
+				catalogChanged(variables.userId)
+			];
+			if (status.album_id !== variables.localId) {
+				effects.push(
+					...editionScope({ ...variables, localId: status.album_id }, status.release_group_mbid)
+				);
+			}
+			return effects;
+		}
 	}));
 }
 

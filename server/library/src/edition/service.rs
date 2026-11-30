@@ -90,6 +90,7 @@ impl Operations {
                 ops.db
                     .write_blocking(Lane::Foreground, "operations.choose_edition", |tx| {
                         choice::guard_revision(tx, &album, expected_identity_revision)?;
+                        looks_wrong::clear(tx, &album)?;
                         let chosen = choice::choose(
                             tx,
                             &album,
@@ -98,10 +99,9 @@ impl Operations {
                             use_anyway,
                             ops.clock.now_secs(),
                         )?;
-                        looks_wrong::clear(tx, &album)?;
                         Ok::<_, OperationError>(chosen)
                     })?;
-            ops.store.link_after_command(&album);
+            ops.store.link_after_command(&chosen.local_album_id);
             Ok::<_, OperationError>(chosen)
         })
         .await
@@ -481,21 +481,23 @@ impl Operations {
     }
 
     /// "Looks right": confirm the album's unconfirmed match, decided on
-    /// the album's `expected_identity_revision`. Blocking.
+    /// the album's `expected_identity_revision`. Returns the surviving
+    /// album id after any immediate copy join. Blocking.
     pub fn confirm_match(
         &self,
         album_id: &str,
         expected_identity_revision: i64,
         actor: &str,
-    ) -> Result<(), OperationError> {
-        self.db
-            .write_blocking(Lane::Foreground, "operations.confirm_match", |tx| {
-                choice::guard_revision(tx, album_id, expected_identity_revision)?;
-                choice::confirm(tx, album_id, actor, self.clock.now_secs())?;
-                Ok::<_, OperationError>(looks_wrong::clear(tx, album_id)?)
-            })?;
-        self.store.link_after_command(album_id);
-        Ok(())
+    ) -> Result<String, OperationError> {
+        let survivor =
+            self.db
+                .write_blocking(Lane::Foreground, "operations.confirm_match", |tx| {
+                    choice::guard_revision(tx, album_id, expected_identity_revision)?;
+                    looks_wrong::clear(tx, album_id)?;
+                    choice::confirm(tx, album_id, actor, self.clock.now_secs())
+                })?;
+        self.store.link_after_command(&survivor);
+        Ok(survivor)
     }
 
     /// Take back the album's last edition change, decided on the album's

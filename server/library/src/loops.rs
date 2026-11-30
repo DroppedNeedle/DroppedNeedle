@@ -419,11 +419,11 @@ impl Identification {
                         // before automatic management plans the album.
                         if let Err(error) = self
                             .identify_store
-                            .link_and_merge_album_artists(&report.job.local_album_id)
+                            .link_and_merge_album_artists(&report.survivor_album_id)
                         {
                             tracing::warn!(
                                 %error,
-                                album_id = report.job.local_album_id,
+                                album_id = report.survivor_album_id,
                                 "the album's artist links could not be worked out; a later sweep tries again"
                             );
                         }
@@ -440,7 +440,7 @@ impl Identification {
                                 | super::identify::models::IdentificationOutcome::EditionUncertain
                         ) {
                             let identification = self.clone();
-                            let album = report.job.local_album_id.clone();
+                            let album = report.survivor_album_id.clone();
                             let queued = tokio::task::spawn_blocking(move || {
                                 identification.queue_automatic_management(&album);
                             })

@@ -20,6 +20,7 @@ use super::reads::indexed_track_ids;
 use super::sql;
 use super::{IdentityError, PROVIDER, Refusal, TrackRow, upsert_track_identity};
 use crate::corrections::continuation::{Scope, continue_tracks};
+use crate::corrections::copy_join::join_copies_for_release;
 use crate::corrections::release_join::join_replaced;
 
 /// Why an album waits in the remap queue (the `origin` column).
@@ -312,6 +313,7 @@ pub fn place_choice(
     crate::management::automatic::queue(tx, album_id, now)?;
     join_replaced(tx, Scope::Album(album_id), now)?;
     continue_tracks(tx, Scope::Album(album_id), now)?;
+    let _ = join_copies_for_release(tx, &release, now)?;
     let Fit { placed, extra, .. } = fitted;
     tracing::info!(
         album = album_id,
@@ -430,6 +432,9 @@ pub fn place_files(
     }
     join_replaced(tx, Scope::Album(album_id), now)?;
     continue_tracks(tx, Scope::Album(album_id), now)?;
+    if unseen.is_empty() {
+        let _ = join_copies_for_release(tx, &release, now)?;
+    }
     tracing::info!(
         album = album_id,
         placed = placed.len(),

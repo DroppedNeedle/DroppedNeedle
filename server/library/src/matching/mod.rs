@@ -12,7 +12,8 @@
 //! preferences ([`decide`], which documents the numbers).
 
 pub use decide::{
-    EditionPrefs, ReviewReason, Verdict, decide, decide_overruling_ids, should_fingerprint,
+    EDITION_LENGTH_GRACE_SECS, EditionPrefs, ReviewReason, SiblingCopy, Verdict, decide,
+    decide_overruling_ids, should_fingerprint,
 };
 pub use distance::{Distance, PenaltyShare};
 use droppedneedle_providers::musicbrainz::is_valid_mbid;

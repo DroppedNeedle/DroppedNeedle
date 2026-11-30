@@ -898,13 +898,20 @@ Run from the repo root. `make help` lists every target.
 - Two live copies whose accepted match names the same release, sharing no
   release track or recording, every file of both placed on a release
   track, neither grouped by hand, kept apart by a person or by an undo, or
-  hands-off unless both are, join at a scan's end, the joined files locked
-  to the album that keeps them. Catalog only, listed in the album's
-  history with an Undo that brings the copy, its files and its match back
-  and keeps it apart; hearts, ratings, plays and playlist entries stay.
-  A locked file whose tags now give the key its album's other files were
-  retagged to counts as retagged with them: it stays on its album, and
-  the album follows the retag.
+  hands-off unless both are, join immediately when an accepted edition is
+  chosen, confirmed, placed or automatically sealed (with a scan's end as
+  the backstop), the joined files locked to the album that keeps them.
+  Catalog only, listed in the album's history with an Undo that brings the
+  copy, its files and its match back and keeps it apart; hearts, ratings,
+  plays and playlist entries stay. A locked file whose tags now give the
+  key its album's other files were retagged to counts as retagged with
+  them: it stays on its album, and the album follows the retag.
+- Edition tie-breaking within the cohort prefers a complementary live
+  accepted sibling copy in the same release group (loaded strictly from
+  local SQLite, 0 extra MusicBrainz calls) when the files fit cleanly with
+  no overlapping tracks or recordings, no contradicting tags and every
+  known track length within 2 s, and applies a 2 s mean track-length grace
+  band (max 3 s per track) before saved edition preferences.
 - A file whose release id names a release, but whose recording and track
   ids are on none of its tracks, is matched by its ISRC when a track of
   that release carries it, the title fits, and the length is within 10 s

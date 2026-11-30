@@ -993,7 +993,7 @@ impl RepairWorker {
                         self.db
                             .write_blocking(Lane::Background, "repairs.apply_album", |tx| {
                                 if !jobs::holds(tx, &job.id, worker)? {
-                                    return Ok(false);
+                                    return Ok(None);
                                 }
                                 apply_album(
                                     tx,
@@ -1005,8 +1005,8 @@ impl RepairWorker {
                                     self.clock.now_secs(),
                                 )
                             })?;
-                    if accepted {
-                        self.store.link_after_command(&album_id);
+                    if let Some(survivor) = accepted {
+                        self.store.link_after_command(&survivor);
                     }
                 }
                 (purpose, Phase::DryRun) => match self.check(purpose, &album_id).await? {
@@ -1016,7 +1016,7 @@ impl RepairWorker {
                             "repairs.save_finding",
                             |tx| {
                                 if !jobs::holds(tx, &job.id, worker)? {
-                                    return Ok(false);
+                                    return Ok(None);
                                 }
                                 let now = self.clock.now_secs();
                                 store::save_finding(
@@ -1032,8 +1032,8 @@ impl RepairWorker {
                                 store::auto_accept(tx, &job.id, &album_id, &verdict, now)
                             },
                         )?;
-                        if accepted {
-                            self.store.link_after_command(&album_id);
+                        if let Some(survivor) = accepted {
+                            self.store.link_after_command(&survivor);
                         }
                     }
                     Checked::Deferred => {
