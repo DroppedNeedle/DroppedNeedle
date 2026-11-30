@@ -235,27 +235,40 @@ impl SpotifySync {
                                 }
                             }
                         };
-                        let Some(group) = found else {
-                            self.playlists
-                                .look_again(
-                                    playlist_id,
-                                    &song.song_id,
-                                    next_look(now, song.looks + 1),
-                                )
-                                .await?;
-                            continue;
-                        };
-                        if let Some(source) = &song.album.source_id {
-                            placed.insert(source.clone(), group.clone());
+                        match found {
+                            Some(group) => {
+                                if let Some(source) = &song.album.source_id {
+                                    placed.insert(source.clone(), group.clone());
+                                }
+                                self.playlists
+                                    .set_entries_album(
+                                        playlist_id,
+                                        &group,
+                                        vec![(song.entry_id.clone(), None)],
+                                    )
+                                    .await?;
+                                group
+                            }
+                            // Kept out of `placed`: the compilation's other
+                            // songs are other artists'.
+                            None => match self.own_album_unproven(playlist_id, song).await? {
+                                Look::Found(group) => group,
+                                Look::Down => {
+                                    musicbrainz_down = true;
+                                    continue;
+                                }
+                                Look::Nothing => {
+                                    self.playlists
+                                        .look_again(
+                                            playlist_id,
+                                            &song.song_id,
+                                            next_look(now, song.looks + 1),
+                                        )
+                                        .await?;
+                                    continue;
+                                }
+                            },
                         }
-                        self.playlists
-                            .set_entries_album(
-                                playlist_id,
-                                &group,
-                                vec![(song.entry_id.clone(), None)],
-                            )
-                            .await?;
-                        group
                     }
                 };
                 if !granted {
@@ -441,12 +454,59 @@ impl SpotifySync {
                 playlist_id,
                 &song.song_id,
                 &song.entry_id,
-                (&group, &own.group),
+                (Some(&group), &own.group),
                 &own.title,
                 own.recording.as_deref(),
             )
             .await?;
         Ok(Owned::Group(if moved { own.group } else { group }))
+    }
+
+    /// The artist's own album of a song on a Spotify compilation nothing
+    /// proves, by the song's ISRC ([`pick_own_group`]'s rule, which needs
+    /// only Spotify's filing), moved onto its entry as the rule moves a
+    /// proven compilation's song. Nothing when the rule does not move it,
+    /// a person kept it on Spotify's album, or it has no ISRC.
+    ///
+    /// [`pick_own_group`]: crate::imports::spotify_albums::pick_own_group
+    async fn own_album_unproven(
+        &self,
+        playlist_id: &str,
+        song: &OpenSourceSong,
+    ) -> Result<Look, WalkStop> {
+        let Some(isrc) = song.isrc.as_deref().filter(|_| song.pick.is_none()) else {
+            return Ok(Look::Nothing);
+        };
+        let own = match self.resolver.own_group(&spotify_filing(song), isrc).await {
+            Ok(Some(own)) => own,
+            Ok(None) => return Ok(Look::Nothing),
+            Err(error)
+                if error.is_retriable() || matches!(error, ProviderError::NotConfigured { .. }) =>
+            {
+                tracing::warn!(%error, "spotify sync stopped checking compilations this pass");
+                return Ok(Look::Down);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "spotify sync could not check a compilation's song");
+                return Ok(Look::Nothing);
+            }
+        };
+        let moved = self
+            .playlists
+            .move_to_own_album(
+                playlist_id,
+                &song.song_id,
+                &song.entry_id,
+                (None, &own.group),
+                &own.title,
+                own.recording.as_deref(),
+            )
+            .await?;
+        Ok(if moved {
+            Look::Found(own.group)
+        } else {
+            Look::Nothing
+        })
     }
 
     /// The ISRCs and recordings among `songs` a library track carries.
