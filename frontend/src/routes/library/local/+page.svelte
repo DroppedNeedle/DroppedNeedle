@@ -237,6 +237,22 @@
 		];
 	}
 
+	// A shelf tile drags the same album payload as search, so the deck and
+	// Up Next take it. Dragging the tile's link bubbles here too.
+	function onAlbumDragStart(e: DragEvent, album: AlbumCardV3) {
+		if (!e.dataTransfer) return;
+		const spin: SpinAlbum = {
+			id: album.id,
+			title: album.title,
+			artist_name: album.artist_name,
+			release_group_mbid: album.release_group_mbid,
+			year: album.year,
+			art_missing: album.art_missing
+		};
+		e.dataTransfer.setData('application/x-crate-album', JSON.stringify(spin));
+		e.dataTransfer.effectAllowed = 'copy';
+	}
+
 	async function fetchBatch(): Promise<QueueItem[]> {
 		try {
 			const res = await fetchLocalSuggestionBatchV3();
@@ -383,6 +399,10 @@
 		{#snippet albumTile(album: AlbumCardV3)}
 			<div
 				class="w-36 shrink-0 sm:w-40 lg:w-44"
+				draggable="true"
+				role="group"
+				aria-label="{album.title} by {album.artist_name}"
+				ondragstart={(e) => onAlbumDragStart(e, album)}
 				use:menuTrigger={{
 					open: (at) => (albumMenu = { ...at, album }),
 					close: () => (albumMenu = null)
