@@ -961,3 +961,33 @@ async fn play_never_streams_through_a_folder_swapped_for_a_link() {
     let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
     assert!(body.is_err(), "the swapped folder is refused at the read");
 }
+
+/// A leftover a person moves out of the import folder (into another
+/// folder, or away) leaves the held list by itself: the next pass finds
+/// its files absent and resolves them, with nothing pressed.
+#[tokio::test]
+async fn a_leftover_moved_out_of_the_folder_leaves_the_list() {
+    let rig = Rig::new().await;
+    let odd = leftover(&rig.import);
+    rig.pass_after_quiet().await;
+    let held = |rig: &Rig| {
+        let held = rig.acquire.held.clone();
+        async move {
+            held.list(&admin(), None, None, false)
+                .await
+                .expect("held list")
+                .into_iter()
+                .filter(|entry| entry.origin == EntryOrigin::ImportFolder)
+                .count()
+        }
+    };
+    assert_eq!(held(&rig).await, 1, "the leftover is listed");
+
+    let away = ScratchDir::new("moved-away");
+    std::fs::rename(rig.import.join("Odds"), away.join("Odds")).expect("moved away");
+    assert!(!odd.exists());
+
+    rig.pass_after_quiet().await;
+    rig.acquire.held.tend().await;
+    assert_eq!(held(&rig).await, 0, "files no longer there are not listed");
+}
