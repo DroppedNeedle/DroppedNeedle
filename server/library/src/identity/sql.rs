@@ -689,14 +689,16 @@ droppedneedle_kernel::sql! {
     /// library shows and acquisition follows, the one album
     /// [`copy_of_group!`] opens, with its row on the group. An album owned
     /// through its files' tags holds no such row: its release and source
-    /// read NULL, and no other copy's release stands in.
+    /// read NULL, and no other copy's release stands in. A copy with no
+    /// indexed files is no copy here: [`copy_of_group!`] ranks those with
+    /// files first, and an album whose files were removed keeps no claim.
     pub(super) COPY_SHOWN = "SELECT b.id AS local_album_id, e.release_mbid, e.decision_source, \
              (SELECT COUNT(*) FROM local_tracks t WHERE t.local_album_id = b.id \
               AND t.availability = 'indexed') AS file_count \
              FROM local_albums b LEFT JOIN local_album_external_identities e \
              ON e.local_album_id = b.id AND e.provider = ?2 \
              AND lower(e.release_group_mbid) = ?1 AND NOT " + (named_group_guess!("b.id")) + " \
-             WHERE b.id = (" + (copy_of_group!("= ?1")) + ")";
+             WHERE b.id = (" + (copy_of_group!("= ?1")) + ") AND b.has_indexed_track = 1";
     /// Whether any album owns release group `?1` (lowered).
     pub(super) GROUP_OWNED = "SELECT EXISTS (" + (owns_group!("= ?1")) + ")";
     /// Whether an indexed track is recording `?1` (lowered) on proof: its

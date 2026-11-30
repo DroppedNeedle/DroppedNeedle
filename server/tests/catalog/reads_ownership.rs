@@ -7,9 +7,9 @@
 use std::collections::HashSet;
 
 use crate::common::ScratchDir;
-use droppedneedle_acquire::edition::{chosen_edition, library_holds};
+use droppedneedle_acquire::edition::{EditionBasis, chosen_edition, library_holds};
 use droppedneedle_catalog::discover::ownership;
-use droppedneedle_catalog::metadata::library::LocalCatalog;
+use droppedneedle_catalog::metadata::library::{EditionEvidence, LocalCatalog};
 use droppedneedle_kernel::db::DbRuntime;
 
 /// An MBID-shaped release group or release id.
@@ -356,6 +356,71 @@ async fn a_download_pins_no_release_when_the_page_opens_a_tag_only_copy() {
     assert_eq!(said.pinned, None, "{said:?}");
 }
 
+// An album with no indexed files, such as one removed to the recycle bin,
+// pins no edition and holds no evidence for the catalog. Its manual choice
+// takes effect again once its files are put back.
+#[tokio::test]
+async fn a_removed_album_with_a_manual_edition_pins_nothing_and_holds_no_evidence() {
+    let (g, rel) = (group(1), release(1));
+    let world = world(
+        album("al-removed", Some((&g, &rel)), None, &[Some(&g)])
+            + "UPDATE local_album_external_identities SET decision_source = 'manual' \
+               WHERE local_album_id = 'al-removed';",
+    )
+    .await;
+    let db = world.runtime.db();
+    let catalog = LocalCatalog::new(db.clone());
+    let removed = "UPDATE local_tracks SET availability = 'missing' \
+                   WHERE local_album_id = 'al-removed';";
+    db.write(
+        droppedneedle_kernel::db::Lane::Foreground,
+        "ownership remove",
+        |tx| {
+            tx.execute_batch(removed)
+                .map_err(droppedneedle_kernel::db::DbError::from)
+        },
+    )
+    .await
+    .expect("removal runs");
+    assert_eq!(
+        chosen_edition(db, &g).await.expect("edition"),
+        None,
+        "a removed album pins nothing"
+    );
+    assert_eq!(
+        catalog.edition_evidence(&g).await.expect("evidence"),
+        EditionEvidence::default(),
+        "a removed album holds no evidence"
+    );
+
+    let back = "UPDATE local_tracks SET availability = 'indexed' \
+                WHERE local_album_id = 'al-removed';";
+    db.write(
+        droppedneedle_kernel::db::Lane::Foreground,
+        "ownership put back",
+        |tx| {
+            tx.execute_batch(back)
+                .map_err(droppedneedle_kernel::db::DbError::from)
+        },
+    )
+    .await
+    .expect("put back runs");
+    let pinned = chosen_edition(db, &g).await.expect("edition");
+    assert_eq!(
+        pinned.map(|edition| (edition.release_mbid, edition.basis)),
+        Some((rel.clone(), EditionBasis::Manual)),
+        "the choice returns with the files"
+    );
+    assert_eq!(
+        catalog
+            .edition_evidence(&g)
+            .await
+            .expect("evidence")
+            .chosen_release,
+        Some(rel)
+    );
+}
+
 // One file naming another group leaves the album owning neither.
 #[tokio::test]
 async fn one_stray_tag_owns_nothing() {
@@ -431,6 +496,11 @@ async fn acquisition_and_the_catalog_agree_on_every_kind_of_album() {
                 "group {n} opens: {said:?}"
             );
             owned.push(n);
+        } else {
+            assert_eq!(
+                said.pinned, None,
+                "unowned group {n} pins no edition: {said:?}"
+            );
         }
     }
     assert_eq!(owned, vec![1, 2, 8, 9, 11]);

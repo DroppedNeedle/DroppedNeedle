@@ -381,6 +381,73 @@ async fn library_journey_choose_edition() {
     rig.stop().await;
 }
 
+/// An album whose files are all removed, such as one in the recycle bin,
+/// is no copy acquisition may plan for: the edition plan asks for the
+/// album as a whole instead of failing on the empty copy.
+#[tokio::test]
+async fn album_for_group_ignores_a_removed_album_with_no_indexed_files() {
+    use droppedneedle_library::edition::port::EditionPlans;
+
+    let (_scratch, library, music) = bare_library_at(
+        "lib-edition-removed",
+        None,
+        std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+    )
+    .await;
+    plant(&music, "removed/01.flac", "flac_full_01.flac");
+    plant(&music, "removed/02.flac", "flac_full_02.flac");
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "removed/01.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    let fit = tagged_release(&library.identify_store, &album);
+    _scratch.identify.set_recall(RecallResult {
+        releases: vec![fit],
+        ..RecallResult::default()
+    });
+    assert_eq!(library.identification.identify_tick().await, 1);
+    let group = library
+        .identify_store
+        .album_identity(&album)
+        .expect("identity reads")
+        .expect("identity row")
+        .release_group_mbid
+        .expect("the release group");
+    let operations = crate::common::library::operations(&library);
+    assert_eq!(
+        operations.album_for_group(&group).await.expect("album"),
+        Some(album.clone()),
+        "the copy with files is the one acquisition plans for"
+    );
+
+    library
+        .scan_store
+        .db()
+        .run_sql(&format!(
+            "UPDATE local_tracks SET availability = 'missing' WHERE local_album_id = '{album}'"
+        ))
+        .expect("removal runs");
+    assert_eq!(
+        operations.album_for_group(&group).await.expect("album"),
+        None,
+        "a removed album is no copy"
+    );
+    assert_eq!(
+        EditionPlans::group_plan(&operations, None, &group)
+            .await
+            .expect("plan"),
+        None,
+        "the plan asks for the album as a whole"
+    );
+}
+
 /// A custom edition sealed directly on the album: refused when the
 /// release's title contradicts the files or the album moved since it was
 /// read; sealed with one audit row; undone back to the release, the

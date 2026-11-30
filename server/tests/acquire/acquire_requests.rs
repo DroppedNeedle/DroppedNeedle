@@ -2496,6 +2496,12 @@ async fn a_fetch_joins_the_copy_the_album_page_shows() {
            album_artist_id, grouping_source, created_at, updated_at)
            VALUES ('al1', 'r1', 'g', 'T', 't', 'ar1', 'automatic', 0, 0);
          UPDATE local_albums SET album_artist_name = 'A' WHERE id = 'al1';
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+           path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+           album_title, album_title_folded, file_format, bit_rate, ingest_source, imported_at,
+           membership_source)
+           VALUES ('t1', 'al1', 'r1', '/m/1.flac', '1.flac', 'h1', 1, 0, 's', 'T', 't', 'T',
+             't', 'flac', NULL, 'scan', 0, 'automatic');
          INSERT INTO local_album_external_identities (local_album_id, provider,
            release_group_mbid, release_mbid, decision_source, selected_at)
            VALUES ('al1', 'musicbrainz', '{MBID_A}', 'rel-x', 'automatic', 0);"
@@ -2521,6 +2527,99 @@ async fn a_fetch_joins_the_copy_the_album_page_shows() {
             replace: Vec::new(),
         }),
         "{case}"
+    );
+}
+
+// A removed album (no indexed files) neither pins a new request to its old
+// edition nor takes the files an edition fetch gets.
+#[tokio::test]
+async fn a_removed_album_does_not_pin_a_new_request_or_planned_copy() {
+    async fn seed_removed(db: &AcquireDb) {
+        let group = MBID_A.to_owned();
+        db.write("test.seed_removed", move |tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                   updated_at) VALUES ('ar1', 'A', 'a', 'person', 0, 0);
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                   album_artist_name, album_artist_name_folded, album_artist_id, grouping_source,
+                   created_at, updated_at)
+                   VALUES ('al1', 'r1', 'g', 'T', 't', 'A', 'a', 'ar1', 'automatic', 0, 0);
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                   path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                   album_title, album_title_folded, file_format, bit_rate, ingest_source,
+                   imported_at, membership_source)
+                   VALUES ('t1', 'al1', 'r1', '/m/1.flac', '1.flac', 'h1', 1, 0, 's', 'T', 't',
+                     'T', 't', 'flac', NULL, 'scan', 0, 'automatic');
+                 INSERT INTO local_album_external_identities (local_album_id, provider,
+                   release_group_mbid, release_mbid, decision_source, selected_at, row_revision)
+                   VALUES ('al1', 'musicbrainz', '{group}', 'release-old', 'manual', 0, 1);
+                 UPDATE local_tracks SET availability = 'missing' WHERE local_album_id = 'al1';"
+            ))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    // No edition asked: the removed copy's old release does not stand in.
+    let (state, db, dispatch) = setup().await;
+    seed_removed(&db).await;
+    let (status, body) = ask(&state, ADMIN, MBID_A).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let calls = dispatch.take_calls().await;
+    assert_eq!(calls.len(), 1, "{body}");
+    assert_eq!(
+        calls[0].release_mbid, None,
+        "a removed album pins no release: {body}"
+    );
+
+    // An edition the page asked for is kept: the removed copy does not
+    // overwrite it.
+    const ASKED: &str = "44444444-4444-4444-8444-444444444444";
+    let (state, db, dispatch) = setup().await;
+    seed_removed(&db).await;
+    let (status, body) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(ADMIN),
+        Some(json!({
+            "musicbrainz_id": MBID_A,
+            "artist": "Artist",
+            "album": "Album",
+            "release_mbid": ASKED,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let calls = dispatch.take_calls().await;
+    assert_eq!(calls.len(), 1, "{body}");
+    assert_eq!(calls[0].release_mbid.as_deref(), Some(ASKED), "{body}");
+
+    // "Get missing tracks" for the group opens no planned copy.
+    let (state, db, dispatch) = setup().await;
+    seed_removed(&db).await;
+    let uri = format!("/api/v3/albums/{MBID_A}/edition/acquire");
+    let (status, body) = call(&state, Method::POST, &uri, Some(ADMIN), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let calls = dispatch.take_calls().await;
+    assert_eq!(calls.len(), 1, "{body}");
+    assert_eq!(
+        calls[0].planned_album, None,
+        "the removed copy takes no files: {body}"
+    );
+
+    // Nor when the page names the removed copy by id.
+    let (state, db, dispatch) = setup().await;
+    seed_removed(&db).await;
+    let uri = format!("/api/v3/albums/{MBID_A}/edition/acquire?album_id=al1");
+    let (status, body) = call(&state, Method::POST, &uri, Some(ADMIN), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let calls = dispatch.take_calls().await;
+    assert_eq!(calls.len(), 1, "{body}");
+    assert_eq!(
+        calls[0].planned_album, None,
+        "the removed copy takes no files: {body}"
     );
 }
 

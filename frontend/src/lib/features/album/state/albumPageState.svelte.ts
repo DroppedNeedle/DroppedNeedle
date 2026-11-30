@@ -336,9 +336,11 @@ export function createAlbumPageState(albumIdGetter: () => string) {
 
 	// The local album that holds this release group, and its current edition's
 	// plan: the same reads, under the same keys, as the edition plate, so the
-	// track rows, the counts and the plate never disagree.
+	// track rows, the counts and the plate never disagree. A removed copy is
+	// no copy here: its empty edition reads would fail and only its Put back
+	// and history stay on its page.
 	const localAlbumId = $derived(
-		libraryStatus?.album_id && libraryStatus.album_id !== albumIdGetter()
+		libraryInLibrary && libraryStatus?.album_id && libraryStatus.album_id !== albumIdGetter()
 			? libraryStatus.album_id
 			: ''
 	);

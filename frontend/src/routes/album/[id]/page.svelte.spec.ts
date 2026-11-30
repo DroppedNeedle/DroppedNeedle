@@ -602,6 +602,67 @@ describe('choosing the edition to request', () => {
 		await vi.waitFor(() => expect(api.calls(requestRoute)).toHaveLength(1));
 		expect(api.calls(requestRoute)[0].body).not.toHaveProperty('release_mbid', expect.anything());
 	});
+
+	it('picks the edition of an album removed to the recycle bin', async () => {
+		const editionRoute = 'GET /api/v3/library/albums/{album_id}/edition' as const;
+		const planRoute = 'GET /api/v3/library/albums/{album_id}/edition/plan' as const;
+		const removalsRoute = 'GET /api/v3/library/albums/{album_id}/removals' as const;
+		editions();
+		// The copy was removed: the status names it but holds no files.
+		status = (id) =>
+			id === albumId
+				? { album_id: localAlbumId, in_library: false, track_count: 0, tracks: [] }
+				: notHeld(id);
+		api.use({
+			'GET /api/v3/library/albums/{id}': ({ params }) =>
+				params.id === localAlbumId
+					? { ...localAlbum(), track_count: 0 }
+					: apiError(404, 'NOT_FOUND', 'Unknown album'),
+			'GET /api/v3/albums/{album_id}/basic': ({ params }) => ({
+				...basic(params.album_id),
+				in_library: false
+			})
+		});
+		plan = {
+			album_id: localAlbumId,
+			artist_name: 'Lumen',
+			title: 'Daylight Hours',
+			release_group_mbid: albumId,
+			release_mbid: 'release-remaster',
+			identity_revision: 0,
+			is_current: true,
+			same_album: true,
+			edition: { title: 'Daylight Hours', disc_count: 1, track_count: 4, formats: ['CD'] },
+			kept_count: 0,
+			missing_count: 4,
+			other_version_count: 0,
+			duplicate_count: 0,
+			extra_count: 0,
+			files: [],
+			tracks: []
+		};
+		const view = await renderPage();
+		await vi.waitFor(() =>
+			expect(
+				api.calls('GET /api/v3/library/albums/{id}').some((call) => call.params.id === localAlbumId)
+			).toBe(true)
+		);
+		await vi.waitFor(() => expect(view.client.isFetching()).toBe(0));
+
+		await expect.element(page.getByRole('button', { name: /^To get: Remaster\./ })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: /^Edition:/ })).not.toBeInTheDocument();
+		expect(api.calls(planRoute)).toHaveLength(0);
+		expect(api.calls(editionRoute)).toHaveLength(0);
+
+		await page.getByRole('button', { name: /^To get: Remaster\./ }).click();
+		const sheet = page.getByRole('dialog');
+		await expect.element(sheet.getByRole('button', { name: /Deluxe/ })).toBeVisible();
+		await expect.element(sheet.getByText('Yours now')).not.toBeInTheDocument();
+
+		window.scrollTo(0, document.body.scrollHeight);
+		await vi.waitFor(() => expect(api.calls(removalsRoute).length).toBeGreaterThan(0));
+		expect(api.calls(removalsRoute)[0].params.album_id).toBe(localAlbumId);
+	});
 });
 
 describe('a copy the library holds under the same name', () => {
