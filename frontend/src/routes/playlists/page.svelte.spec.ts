@@ -97,6 +97,7 @@ function routes(
 	return fakeApi({
 		'GET /api/v3/playlists': { playlists: lists },
 		'GET /api/v3/playlist-folders': folders,
+		'GET /api/v3/smart-playlists': [],
 		'GET /api/v3/me/connections': {
 			connections: spotifyLinked ? [{ service: 'spotify', enabled: true, username: 'me' }] : []
 		},
