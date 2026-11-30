@@ -1243,6 +1243,55 @@ fn plan_pictures(
     Ok(())
 }
 
+/// The folder part of `rel`, normalized with forward slashes and no trailing
+/// slash, so folder keys match across separators.
+fn normalized_parent(rel: &str) -> String {
+    Path::new(rel)
+        .parent()
+        .map(|parent| {
+            parent
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_owned()
+        })
+        .unwrap_or_default()
+}
+
+fn folder_collision_key(root: &str, rel: &str) -> crate::publish::CollisionKey {
+    collision_key(root, &normalized_parent(rel))
+}
+
+/// Whether another live indexed album already has a track directly in `folder`
+/// under `root`. Fails closed (`true`) when the catalog cannot be read.
+fn folder_shared(
+    ctx: &PlanContext<'_>,
+    root: &str,
+    folder: &str,
+    album_id: &str,
+    rel: &str,
+) -> bool {
+    let prefix = if folder.is_empty() {
+        String::new()
+    } else {
+        format!("{folder}/")
+    };
+    ctx.parts
+        .db
+        .read_blocking("management.cover_folder_shared", |conn| {
+            conn.query_row(
+                crate::management::sql::FOLDER_SHARED.text(),
+                params![root, prefix, album_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(ManagementError::from)
+        })
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, folder = rel, "folder's albums unreadable; its cover is kept");
+            true
+        })
+}
+
 /// The album's cover file next to its tracks (external artwork):
 /// written only where no cover file the profile recognises already sits,
 /// in the folder the album ends up in or the one it comes from. With the
@@ -1264,14 +1313,9 @@ fn cover_file(
     let Some(cover) = &extras.cover else {
         return Ok(None);
     };
-    let folder_of = |rel: &str| {
-        Path::new(rel)
-            .parent()
-            .map(|parent| parent.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default()
-    };
-    let dest_folder = folder_of(dest_rel);
-    let stays = dest_root == track.root_id && dest_folder == folder_of(&track.relative_path);
+    let dest_folder = normalized_parent(dest_rel);
+    let source_folder = normalized_parent(&track.relative_path);
+    let stays = dest_root == track.root_id && dest_folder == source_folder;
     let covers = if extras.edition_cover && stays {
         cover_names(ctx, dest_root, &dest_folder)
     } else {
@@ -1312,9 +1356,7 @@ fn cover_file(
                 })
             })
     };
-    if has_cover(dest_root, &dest_folder)
-        || has_cover(&track.root_id, &folder_of(&track.relative_path))
-    {
+    if has_cover(dest_root, &dest_folder) || has_cover(&track.root_id, &source_folder) {
         return Ok(None);
     }
     let extension = cover_extension(&rendered.mime);
@@ -1323,6 +1365,12 @@ fn cover_file(
     } else {
         format!("{dest_folder}/cover.{extension}")
     };
+    if folder_shared(ctx, dest_root, &dest_folder, &item.album_id, &rel) {
+        item.facts.warnings.push(format!(
+            "{rel} sits in a folder shared with another album, so no cover is written."
+        ));
+        return Ok(None);
+    }
     let output = generated_output(ctx, dest_root, &rel, OutputKind::Artwork, &rendered.bytes)?;
     item.desired.artwork.push(ArtworkChoice {
         output_kind: "external_art".to_owned(),
@@ -1398,27 +1446,7 @@ fn replace_cover(
     } else {
         format!("{folder}/{name}")
     };
-    let prefix = if folder.is_empty() {
-        String::new()
-    } else {
-        format!("{folder}/")
-    };
-    let shared = ctx
-        .parts
-        .db
-        .read_blocking("management.cover_folder_shared", |conn| {
-            conn.query_row(
-                crate::management::sql::FOLDER_SHARED.text(),
-                params![root, prefix, item.album_id],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(ManagementError::from)
-        })
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, folder = rel, "folder's albums unreadable; its cover is kept");
-            true
-        });
-    if shared {
+    if folder_shared(ctx, root, folder, &item.album_id, &rel) {
         item.facts.warnings.push(format!(
             "{rel} sits in a folder shared with another album, so it is kept."
         ));
@@ -1499,6 +1527,55 @@ fn cover_extension(mime: &str) -> &'static str {
     }
 }
 
+/// Drop generated outputs from `item` for which `reason` returns `Some(warning)`,
+/// keeping byte estimates, diff, external artwork choices, warnings, eligibility,
+/// and `desired.plan` consistent.
+fn drop_generated_outputs(
+    item: &mut PlannedItem,
+    mut reason: impl FnMut(&crate::publish::GeneratedOutput) -> Option<String>,
+) {
+    let Some(plan) = item.desired.plan.as_mut() else {
+        return;
+    };
+    let mut dropped = Vec::new();
+    let mut kept = Vec::with_capacity(plan.outputs.len());
+    for output in std::mem::take(&mut plan.outputs) {
+        if let Some(warning) = reason(&output) {
+            dropped.push((output, warning));
+        } else {
+            kept.push(output);
+        }
+    }
+    plan.outputs = kept;
+    if dropped.is_empty() {
+        return;
+    }
+    for (output, warning) in dropped {
+        plan.staged_bytes_estimate = plan.staged_bytes_estimate.saturating_sub(output.size);
+        item.estimated_bytes = item.estimated_bytes.saturating_sub(output.size);
+        let kind = output.kind.as_str();
+        item.diff.generated.retain(|file| {
+            !(file.kind == kind && file.destination_relative_path == output.dest_rel)
+        });
+        if output.kind == OutputKind::Artwork {
+            item.desired.artwork.retain(|art| {
+                !(art.output_kind == "external_art"
+                    && art.destination_relative_path.as_deref() == Some(output.dest_rel.as_str()))
+            });
+        }
+        if !warning.is_empty() && !item.facts.warnings.contains(&warning) {
+            item.facts.warnings.push(warning);
+        }
+    }
+    if item.eligibility == Eligibility::Eligible {
+        item.eligibility = Eligibility::Warning;
+    }
+    if !item.diff.changes_anything() {
+        item.desired.plan = None;
+        item.estimated_bytes = 0;
+    }
+}
+
 /// Drop generated files that would land where a sidecar moving with the
 /// album lands: the album's own file wins.
 fn drop_shadowed_outputs(items: &mut [PlannedItem]) {
@@ -1506,29 +1583,157 @@ fn drop_shadowed_outputs(items: &mut [PlannedItem]) {
         .iter()
         .filter_map(|item| item.desired.plan.as_ref())
         .flat_map(|plan| plan.sidecars.iter())
-        .map(|sidecar| crate::publish::collision_key(&sidecar.dest_root, &sidecar.dest_rel))
+        .map(|sidecar| collision_key(&sidecar.dest_root, &sidecar.dest_rel))
         .collect();
     for item in items.iter_mut() {
-        let Some(plan) = item.desired.plan.as_mut() else {
+        drop_generated_outputs(item, |output| {
+            taken
+                .contains(&collision_key(&output.dest_root, &output.dest_rel))
+                .then(|| {
+                    "The album's own file moves to where a generated file would go, so it is kept."
+                        .to_owned()
+                })
+        });
+    }
+}
+
+/// Destination paths and cover folders already claimed by earlier writable
+/// albums in a multi-album preview, keyed with [`collision_key`] to match
+/// [`CollisionGate`]'s NFC and case-fold rules.
+#[derive(Debug, Default)]
+pub(super) struct ClaimedDestinations {
+    paths: HashSet<crate::publish::CollisionKey>,
+    cover_folders: HashSet<crate::publish::CollisionKey>,
+}
+
+/// True when a sidecar filename is a cover file (`cover.*` or matching one of
+/// the profile's `local_file_patterns`).
+fn sidecar_is_cover(dest_rel: &str, cover_patterns: &[Vec<char>]) -> bool {
+    let filename = Path::new(dest_rel)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let folded: Vec<char> = caseless::default_case_fold_str(filename).chars().collect();
+    folded.starts_with(&['c', 'o', 'v', 'e', 'r', '.'])
+        || cover_patterns.iter().any(|pattern| glob(pattern, &folded))
+}
+
+/// Reconcile one album's planned items against destinations already claimed by
+/// earlier writable albums in the same preview, and catch intra-album duplicate
+/// generated outputs.
+pub(super) fn resolve_preview_collisions(
+    claimed: &mut ClaimedDestinations,
+    local_file_patterns: &[String],
+    items: &mut [PlannedItem],
+) {
+    if items.iter().any(|item| !item.eligibility.writes()) {
+        return;
+    }
+    // Check audio and moved sidecars against already-claimed paths first.
+    let mut blocked = false;
+    for item in items.iter_mut() {
+        let Some(plan) = item.desired.plan.as_ref() else {
             continue;
         };
-        let before = plan.outputs.len();
-        plan.outputs.retain(|output| {
-            !taken.contains(&crate::publish::collision_key(
-                &output.dest_root,
-                &output.dest_rel,
-            ))
-        });
-        if plan.outputs.len() != before {
-            item.diff.generated.retain(|file| {
-                plan.outputs
-                    .iter()
-                    .any(|output| output.dest_rel == file.destination_relative_path)
+        if claimed
+            .paths
+            .contains(&collision_key(&plan.dest_root, &plan.dest_rel))
+        {
+            item.block(reasons::position_collision());
+            blocked = true;
+            continue;
+        }
+        if plan.sidecars.iter().any(|sidecar| {
+            claimed
+                .paths
+                .contains(&collision_key(&sidecar.dest_root, &sidecar.dest_rel))
+        }) {
+            item.block(reasons::sidecar_collision());
+            blocked = true;
+        }
+    }
+    if blocked {
+        for item in items
+            .iter_mut()
+            .filter(|item| item.eligibility.writes() && item.diff.changes_anything())
+        {
+            item.block(reasons::bundle_blocked());
+        }
+        return;
+    }
+
+    let cover_patterns: Vec<Vec<char>> = local_file_patterns
+        .iter()
+        .map(|pattern| caseless::default_case_fold_str(pattern).chars().collect())
+        .collect();
+
+    // Drop cross-album and intra-album duplicate generated outputs.
+    let mut bundle_output_paths = HashSet::new();
+    let mut bundle_cover_folders: HashSet<crate::publish::CollisionKey> = items
+        .iter()
+        .filter_map(|item| item.desired.plan.as_ref())
+        .flat_map(|plan| plan.sidecars.iter())
+        .filter(|sidecar| sidecar_is_cover(&sidecar.dest_rel, &cover_patterns))
+        .map(|sidecar| folder_collision_key(&sidecar.dest_root, &sidecar.dest_rel))
+        .collect();
+    for item in items.iter_mut() {
+        drop_generated_outputs(item, |output| {
+            let path_key = collision_key(&output.dest_root, &output.dest_rel);
+            let folder_key = (output.kind == OutputKind::Artwork)
+                .then(|| folder_collision_key(&output.dest_root, &output.dest_rel));
+            let path_taken =
+                claimed.paths.contains(&path_key) || bundle_output_paths.contains(&path_key);
+            let cover_folder_taken = folder_key.as_ref().is_some_and(|key| {
+                claimed.cover_folders.contains(key) || bundle_cover_folders.contains(key)
             });
-            item.facts.warnings.push(
-                "The album's own file moves to where a generated file would go, so it is kept."
-                    .to_owned(),
-            );
+            if path_taken || cover_folder_taken {
+                let warning = match output.kind {
+                    OutputKind::Artwork => format!(
+                        "{} is already provided by another album in this preview, so this duplicate cover is skipped.",
+                        output.dest_rel
+                    ),
+                    OutputKind::Lyrics => format!(
+                        "{} is already planned by another file in this preview, so this duplicate lyrics file is skipped.",
+                        output.dest_rel
+                    ),
+                };
+                return Some(warning);
+            }
+            bundle_output_paths.insert(path_key);
+            if let Some(key) = folder_key {
+                bundle_cover_folders.insert(key);
+            }
+            None
+        });
+    }
+
+    // Commit surviving claims so later albums in this preview see them.
+    for item in items.iter() {
+        let Some(plan) = item.desired.plan.as_ref() else {
+            continue;
+        };
+        claimed
+            .paths
+            .insert(collision_key(&plan.dest_root, &plan.dest_rel));
+        for sidecar in &plan.sidecars {
+            claimed
+                .paths
+                .insert(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
+            if sidecar_is_cover(&sidecar.dest_rel, &cover_patterns) {
+                claimed
+                    .cover_folders
+                    .insert(folder_collision_key(&sidecar.dest_root, &sidecar.dest_rel));
+            }
+        }
+        for output in &plan.outputs {
+            claimed
+                .paths
+                .insert(collision_key(&output.dest_root, &output.dest_rel));
+            if output.kind == OutputKind::Artwork {
+                claimed
+                    .cover_folders
+                    .insert(folder_collision_key(&output.dest_root, &output.dest_rel));
+            }
         }
     }
 }
@@ -2276,16 +2481,18 @@ fn check_collisions(ctx: &PlanContext<'_>, items: &mut [PlannedItem]) {
             item.block(reasons::position_collision());
             continue;
         }
-        if plan.kind == PlanKind::SamePath {
+        if plan.kind == PlanKind::SamePath && plan.outputs.is_empty() {
             continue;
         }
         // Nothing is placed where a folder or path rule leaves files out.
-        let excluded = ctx.registry.resolve(&plan.dest_root).is_none_or(|root| {
-            root.policy_for(&root.path.join(&plan.dest_rel)) == EffectivePolicy::Excluded
-        });
-        if excluded {
-            item.block(reasons::root_read_only());
-            continue;
+        if plan.kind != PlanKind::SamePath {
+            let excluded = ctx.registry.resolve(&plan.dest_root).is_none_or(|root| {
+                root.policy_for(&root.path.join(&plan.dest_rel)) == EffectivePolicy::Excluded
+            });
+            if excluded {
+                item.block(reasons::root_read_only());
+                continue;
+            }
         }
         let single = PlanBundle {
             id: String::new(),
@@ -2301,12 +2508,13 @@ fn check_collisions(ctx: &PlanContext<'_>, items: &mut [PlannedItem]) {
         match CollisionGate::check_bundle(ctx.sandbox, &single) {
             Ok(()) => {}
             Err(PublishError::Collision(_)) => {
-                let identical = ctx
-                    .sandbox
-                    .resolve_no_symlink(&plan.dest_root, &plan.dest_rel)
-                    .is_ok_and(|path| {
-                        crate::publish::paths::holds(&path, &plan.fingerprint.sha256)
-                    });
+                let identical = plan.kind != PlanKind::SamePath
+                    && ctx
+                        .sandbox
+                        .resolve_no_symlink(&plan.dest_root, &plan.dest_rel)
+                        .is_ok_and(|path| {
+                            crate::publish::paths::holds(&path, &plan.fingerprint.sha256)
+                        });
                 item.block(reasons::path_collision(identical));
             }
             Err(error) => item.block(path_reason(&error)),

@@ -510,12 +510,19 @@ pub(super) fn regroup(
             live_sources.push(id.clone());
         }
     }
-    for album in live_sources.iter().chain(std::iter::once(&dest.id)) {
+    let now_ms = crate::clock::ms(now);
+    for album in &live_sources {
         tx.execute(
             crate::corrections::sql::REGROUP.text(),
-            params![album, crate::clock::ms(now)],
+            params![album, now_ms],
         )?;
     }
+    let dest_sql = if kind == MembershipKind::Merge {
+        crate::corrections::sql::TOUCH_ALBUM.text()
+    } else {
+        crate::corrections::sql::REGROUP.text()
+    };
+    tx.execute(dest_sql, params![&dest.id, now_ms])?;
     let settled = edition::settle(
         tx,
         &Settle {

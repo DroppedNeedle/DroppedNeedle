@@ -1701,6 +1701,7 @@ impl Management {
             expected_root: snapshot.target_root_id.as_deref(),
         };
         let mut applied_scripts = AppliedScripts::default();
+        let mut claimed = planner::ClaimedDestinations::default();
         let mut summary = Summary::default();
         let mut ordinal = 0;
         for (bundle_ordinal, scope) in albums.iter().enumerate() {
@@ -1770,6 +1771,11 @@ impl Management {
             if held {
                 self.hold_changed(&scope.album_id, &snapshot.job.id, &mut items, &before)?;
             }
+            planner::resolve_preview_collisions(
+                &mut claimed,
+                &pinned.profile.artwork.local_file_patterns,
+                &mut items,
+            );
             // An album this plan leaves exactly as it is counts as organized
             // from now on, so files already right (organized before, by v2
             // or by another tool) are read once, not by every wide preview.
