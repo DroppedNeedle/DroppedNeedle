@@ -59001,6 +59001,12 @@
               "null"
             ]
           },
+          "local_artist_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "local_track_id": {
             "type": [
               "string",
@@ -62737,6 +62743,12 @@
                   "format": "int64"
                 },
                 "local_album_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "local_artist_id": {
                   "type": [
                     "string",
                     "null"

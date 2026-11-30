@@ -16,6 +16,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
+	import { albumHref, artistHref } from '$lib/utils/entityRoutes';
 	import type { ManagementListScope } from '$lib/features/library-management/queries/types';
 	import type { ManagementAuditDossier, ManagementAuditEntry } from './LibraryManagementAuditTypes';
 	import {
@@ -221,6 +222,7 @@
 					{#each visibleDossiers as dossier (dossier.bundleOrdinal)}
 						{@const collapsed = collapsedBundles.has(dossier.bundleOrdinal)}
 						{@const top = topReason(dossier)}
+						{@const albumLinkId = dossier.albumId ?? dossier.albumMbid}
 						<article
 							class="management-dossier"
 							aria-labelledby={`dossier-${dossier.bundleOrdinal}`}
@@ -259,10 +261,24 @@
 										id={`dossier-${dossier.bundleOrdinal}`}
 										class="truncate font-display text-lg font-semibold"
 									>
-										{dossier.title}
+										{#if albumLinkId}<a
+												href={albumHref(albumLinkId)}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="management-dossier-link"
+											>
+												{dossier.title}
+											</a>{:else}{dossier.title}{/if}
 									</h3>
 									<p class="truncate text-sm text-muted">
-										{dossier.artist} · {#if dossier.entries.length < originalEntryCount(dossier)}{dossier.entries.length.toLocaleString()}
+										{#if dossier.artistId}<a
+												href={artistHref(dossier.artistId)}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="management-dossier-link"
+											>
+												{dossier.artist}
+											</a>{:else}{dossier.artist}{/if} · {#if dossier.entries.length < originalEntryCount(dossier)}{dossier.entries.length.toLocaleString()}
 											of {originalEntryCount(dossier).toLocaleString()}
 										{:else}{dossier.entries.length.toLocaleString()}{/if}
 										{incomplete ? 'loaded ' : ''}{originalEntryCount(dossier) === 1
@@ -502,6 +518,24 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
+	}
+
+	.management-dossier-link {
+		border-radius: 0.25rem;
+		color: inherit;
+		text-decoration: none;
+		transition: color 140ms ease;
+	}
+
+	.management-dossier-link:hover {
+		color: var(--color-primary);
+		text-decoration: underline;
+		text-underline-offset: 0.16em;
+	}
+
+	.management-dossier-link:focus-visible {
+		outline: 2px solid var(--color-primary);
+		outline-offset: -1px;
 	}
 
 	.management-dossier-stats {

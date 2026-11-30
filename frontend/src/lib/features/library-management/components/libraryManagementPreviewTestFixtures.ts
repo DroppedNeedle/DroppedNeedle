@@ -136,6 +136,7 @@ export const collisionItem = {
 	ordinal: 0,
 	bundle_ordinal: 0,
 	local_album_id: 'album-1',
+	local_artist_id: 'artist-1',
 	local_track_id: 'track-1',
 	source_root_id: 'root-1',
 	source_relative_path: 'Incoming/track.flac',

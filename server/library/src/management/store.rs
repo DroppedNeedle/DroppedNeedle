@@ -364,6 +364,7 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlannedItem> {
         ordinal: row.ordinal,
         bundle_ordinal: row.bundle_ordinal,
         album_id: row.local_album_id.unwrap_or_default(),
+        artist_id: row.local_artist_id,
         album_revision: row.expected_album_revision.unwrap_or(0),
         track_id: row.local_track_id,
         source_root: row.expected_root_id,

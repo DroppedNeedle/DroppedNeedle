@@ -19734,6 +19734,7 @@ export interface components {
             /** Format: int64 */
             estimated_temporary_bytes: number;
             local_album_id?: string | null;
+            local_artist_id?: string | null;
             local_track_id?: string | null;
             /** Format: int64 */
             ordinal: number;
@@ -21410,6 +21411,7 @@ export interface components {
                 /** Format: int64 */
                 estimated_temporary_bytes: number;
                 local_album_id?: string | null;
+                local_artist_id?: string | null;
                 local_track_id?: string | null;
                 /** Format: int64 */
                 ordinal: number;

@@ -460,6 +460,7 @@ pub struct PlannedItem {
     pub ordinal: i64,
     pub bundle_ordinal: i64,
     pub album_id: String,
+    pub artist_id: Option<String>,
     pub album_revision: i64,
     pub track_id: Option<String>,
     pub source_root: String,

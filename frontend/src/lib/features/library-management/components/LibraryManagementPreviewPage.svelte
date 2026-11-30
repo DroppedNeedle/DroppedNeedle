@@ -62,6 +62,7 @@
 	import LibraryManagementPlanInspector from './LibraryManagementPlanInspector.svelte';
 	import {
 		groupManagementAuditEntries,
+		managementPlanArtistId,
 		type ManagementAuditEntry,
 		type ManagementAuditTone
 	} from './LibraryManagementAuditTypes';
@@ -201,6 +202,7 @@
 			albumTitle: managementPlanAlbum(item),
 			albumArtist: managementPlanAlbumArtist(item),
 			albumId: item.local_album_id ?? null,
+			artistId: managementPlanArtistId(item),
 			albumMbid: managementDesiredField(item, 'musicbrainz_release_group_id'),
 			albumArtworkVersion: managementAlbumArtworkVersion(item),
 			format: managementAudioFormat(item),

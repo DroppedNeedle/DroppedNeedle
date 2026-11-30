@@ -180,4 +180,120 @@ describe('LibraryManagementOperationPage', () => {
 			.element(page.getByText(/2 files have an available original baseline/))
 			.toBeVisible();
 	});
+
+	it('links release album and artist headers in operation results and renders plain text when ids are absent', async () => {
+		h.operation = {
+			data: operation({
+				state: 'succeeded',
+				phase: 'complete',
+				summary: {
+					item_count: 2,
+					bundle_count: 2,
+					eligible_count: 2,
+					warning_count: 0,
+					blocked_count: 0,
+					stale_count: 0,
+					no_change_count: 0
+				}
+			}),
+			isLoading: false,
+			isError: false
+		};
+		h.results = {
+			...h.results,
+			data: {
+				pages: [
+					{
+						items: [
+							{
+								plan: {
+									ordinal: 0,
+									bundle_ordinal: 0,
+									local_album_id: 'album-9',
+									local_artist_id: 'artist-9',
+									local_track_id: 'track-9',
+									source_root_id: 'root-1',
+									source_relative_path: 'In/01.flac',
+									destination_root_id: 'root-1',
+									destination_relative_path: 'Out/01.flac',
+									eligibility: 'eligible',
+									reason_code: null,
+									estimated_temporary_bytes: 512,
+									desired_document: {
+										fields: [
+											{ name: 'title', value: 'Applied Track' },
+											{ name: 'artist', value: ['Applied Artist'] },
+											{ name: 'album', value: 'Applied Album' }
+										]
+									},
+									artwork_choices: [],
+									diff: { tags_changed: true, path_changed: true, field_mutations: [] },
+									capability: { audio_format: 'flac', blockers: [], warnings: [] },
+									collisions: []
+								},
+								work_state: 'succeeded',
+								failure_code: null,
+								result: {},
+								journal_states: ['cleaned']
+							},
+							{
+								plan: {
+									ordinal: 1,
+									bundle_ordinal: 1,
+									local_album_id: null,
+									local_artist_id: null,
+									local_track_id: 'track-10',
+									source_root_id: 'root-1',
+									source_relative_path: 'In/02.flac',
+									destination_root_id: 'root-1',
+									destination_relative_path: 'Out/02.flac',
+									eligibility: 'eligible',
+									reason_code: null,
+									estimated_temporary_bytes: 512,
+									desired_document: {
+										fields: [
+											{ name: 'title', value: 'Historical Track' },
+											{ name: 'artist', value: ['Historical Artist'] },
+											{ name: 'album', value: 'Historical Album' }
+										]
+									},
+									artwork_choices: [],
+									diff: { tags_changed: true, path_changed: false, field_mutations: [] },
+									capability: { audio_format: 'flac', blockers: [], warnings: [] },
+									collisions: []
+								},
+								work_state: 'succeeded',
+								failure_code: null,
+								result: {},
+								journal_states: ['cleaned']
+							}
+						],
+						next_cursor: null
+					}
+				]
+			}
+		};
+
+		await render(LibraryManagementOperationPage, { jobId: 'job-1' });
+
+		const albumLink = page.getByRole('link', { name: 'Applied Album', exact: true });
+		await expect.element(albumLink).toHaveAttribute('href', '/album/album-9');
+		await expect.element(albumLink).toHaveAttribute('target', '_blank');
+		await expect.element(albumLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+		const artistLink = page.getByRole('link', { name: 'Applied Artist', exact: true });
+		await expect.element(artistLink).toHaveAttribute('href', '/artist/artist-9');
+		await expect.element(artistLink).toHaveAttribute('target', '_blank');
+		await expect.element(artistLink).toHaveAttribute('rel', 'noopener noreferrer');
+		await expect.element(artistLink).not.toHaveTextContent('1 file');
+		await expect.element(page.getByText('Applied Artist · 1 file', { exact: true })).toBeVisible();
+
+		await expect.element(page.getByRole('heading', { name: 'Historical Album' })).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Historical Album' }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'Historical Artist' }))
+			.not.toBeInTheDocument();
+	});
 });
