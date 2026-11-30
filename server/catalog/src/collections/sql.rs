@@ -631,6 +631,80 @@ droppedneedle_kernel::sql! {
          ON CONFLICT DO UPDATE SET can_edit = excluded.can_edit";
     /// Take user `?2` off playlist `?1`.
     pub(super) LEAVE = "DELETE FROM catalog_playlist_members WHERE playlist_id = ?1 AND user_id = ?2";
+    /// User `?1`'s playlist folders, in their order: placed first by
+    /// `sort_order`, then by name.
+    pub(super) FOLDERS = "SELECT id, name, parent_id, sort_order FROM catalog_playlist_folders \
+         WHERE user_id = ?1 ORDER BY sort_order IS NULL, sort_order, name, id";
+    /// One playlist folder.
+    pub(super) row FolderColumns for [FOLDERS] {
+        id: String,
+        name: String,
+        parent_id: Option<String>,
+        sort_order: Option<i64>,
+    }
+    /// User `?1`'s placements of the playlists they may still read: a
+    /// placement of one they can no longer read is not shown.
+    pub(super) PLACEMENTS = "SELECT pl.playlist_id AS playlist_id, pl.folder_id AS folder_id, \
+         pl.sort_order AS sort_order FROM catalog_playlist_placements pl \
+         JOIN catalog_playlists p ON p.id = pl.playlist_id \
+         WHERE pl.user_id = ?1 AND " + READABLE + " \
+         ORDER BY pl.sort_order IS NULL, pl.sort_order, pl.placed_at, pl.playlist_id";
+    /// One placement of a playlist in a folder, or at the top.
+    pub(super) row PlacementColumns for [PLACEMENTS] {
+        playlist_id: String,
+        folder_id: Option<String>,
+        sort_order: Option<i64>,
+    }
+    /// Whether folder `?2` is user `?1`'s.
+    pub(super) OWN_FOLDER = "SELECT EXISTS (SELECT 1 FROM catalog_playlist_folders \
+         WHERE id = ?2 AND user_id = ?1)";
+    /// Whether user `?1` may read playlist `?2`.
+    pub(super) READABLE_PLAYLIST = "SELECT EXISTS (SELECT 1 FROM catalog_playlists p \
+         WHERE p.id = ?2 AND " + READABLE + ")";
+    /// One past the highest `sort_order` among user `?1`'s items in folder
+    /// `?2` (the top when NULL), folders and placements alike.
+    pub(super) NEXT_SORT_ORDER = "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM ( \
+         SELECT sort_order FROM catalog_playlist_folders WHERE user_id = ?1 AND parent_id IS ?2 \
+         UNION ALL SELECT sort_order FROM catalog_playlist_placements \
+         WHERE user_id = ?1 AND folder_id IS ?2)";
+    /// Make folder `?1` for user `?2`, in folder `?3` (the top when NULL),
+    /// named `?4`, at `?5` among its siblings, made at `?6`, milliseconds.
+    pub(super) INSERT_FOLDER = "INSERT INTO catalog_playlist_folders \
+         (id, user_id, parent_id, name, sort_order, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+    /// Rename user `?1`'s folder `?2` to `?3`.
+    pub(super) RENAME_FOLDER = "UPDATE catalog_playlist_folders SET name = ?3 \
+         WHERE id = ?2 AND user_id = ?1";
+    /// Move user `?1`'s folder `?2` into folder `?3` (the top when NULL).
+    pub(super) MOVE_FOLDER = "UPDATE catalog_playlist_folders SET parent_id = ?3 \
+         WHERE id = ?2 AND user_id = ?1";
+    /// Set user `?1`'s folder `?2` at `?3` among its siblings.
+    pub(super) SORT_FOLDER = "UPDATE catalog_playlist_folders SET sort_order = ?3 \
+         WHERE id = ?2 AND user_id = ?1";
+    /// Whether folder `?1` is folder `?2` or one of the folders holding it:
+    /// moving `?1` into `?2` would put it inside itself.
+    pub(super) FOLDER_HOLDS = "WITH RECURSIVE up(id) AS (SELECT ?2 \
+         UNION SELECT f.parent_id FROM catalog_playlist_folders f JOIN up ON f.id = up.id \
+         WHERE f.parent_id IS NOT NULL) SELECT EXISTS (SELECT 1 FROM up WHERE id = ?1)";
+    /// Give user `?1`'s folder `?2`'s child folders its own parent.
+    pub(super) LIFT_CHILD_FOLDERS = "UPDATE catalog_playlist_folders SET parent_id = \
+         (SELECT parent_id FROM catalog_playlist_folders WHERE id = ?2) \
+         WHERE parent_id = ?2 AND user_id = ?1";
+    /// Delete user `?1`'s folder `?2`; its placements go with it.
+    pub(super) DELETE_FOLDER = "DELETE FROM catalog_playlist_folders WHERE id = ?2 AND user_id = ?1";
+    /// Place user `?1`'s playlist `?2` in folder `?3` (the top when NULL) at
+    /// `?4`, placed at `?5`, milliseconds. A playlist sits in one place, so
+    /// one placed elsewhere moves there.
+    pub(super) PLACE = "INSERT INTO catalog_playlist_placements \
+         (user_id, playlist_id, folder_id, sort_order, placed_at) VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT (user_id, playlist_id) DO UPDATE SET folder_id = excluded.folder_id, \
+         sort_order = excluded.sort_order, placed_at = excluded.placed_at";
+    /// The place of user `?1`'s playlist `?2` in folder `?3`, when it is
+    /// there.
+    pub(super) OWN_PLACEMENT = "SELECT sort_order FROM catalog_playlist_placements \
+         WHERE user_id = ?1 AND playlist_id = ?2 AND folder_id IS ?3";
+    /// Take user `?1`'s playlist `?2` out of every folder.
+    pub(super) UNPLACE_ALL = "DELETE FROM catalog_playlist_placements \
+         WHERE user_id = ?1 AND playlist_id = ?2";
     /// Store or replace one playlist's uploaded cover.
     pub(super) UPSERT_COVER = "INSERT INTO catalog_playlist_covers (playlist_id, content_type, image, \
          updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (playlist_id) DO UPDATE SET \

@@ -27949,6 +27949,256 @@
         ]
       }
     },
+    "/api/v3/playlist-folders": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "The caller's playlist folders and where they filed their playlists.",
+        "operationId": "list_folders_handler",
+        "responses": {
+          "200": {
+            "description": "Folders and placements",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaylistFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Make a playlist folder.",
+        "operationId": "create_folder_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFolderBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Folders and placements now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaylistFoldersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown parent folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/playlist-folders/{folder_id}": {
+      "delete": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Delete a playlist folder. Its folders move up a level; no playlist is\ntouched.",
+        "operationId": "delete_folder_handler",
+        "parameters": [
+          {
+            "name": "folder_id",
+            "in": "path",
+            "description": "Folder id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Folders and placements now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaylistFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Rename, move or reorder a playlist folder.",
+        "operationId": "update_folder_handler",
+        "parameters": [
+          {
+            "name": "folder_id",
+            "in": "path",
+            "description": "Folder id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateFolderBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Folders and placements now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaylistFoldersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, or nothing to change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown folder or parent folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The move would put the folder inside itself",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/playlists": {
       "get": {
         "tags": [
@@ -28660,6 +28910,75 @@
           },
           "404": {
             "description": "Unknown playlist id, or one the caller may not read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/playlists/{playlist_id}/folder": {
+      "put": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "File a playlist the caller may read in one of their folders, or at the\ntop, out of any other folder.",
+        "operationId": "move_playlist_handler",
+        "parameters": [
+          {
+            "name": "playlist_id",
+            "in": "path",
+            "description": "Playlist id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MovePlaylistBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Folders and placements now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaylistFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown playlist or folder",
             "content": {
               "application/json": {
                 "schema": {
@@ -49103,6 +49422,26 @@
           }
         }
       },
+      "CreateFolderBody": {
+        "type": "object",
+        "description": "New folder body.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Name."
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder to make it in; none for the top."
+          }
+        }
+      },
       "CreatePlaylistBody": {
         "type": "object",
         "description": "Create-playlist body.",
@@ -63022,6 +63361,19 @@
           "stat_error"
         ]
       },
+      "MovePlaylistBody": {
+        "type": "object",
+        "description": "File a playlist in one folder, out of any others.",
+        "properties": {
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder; none for the top."
+          }
+        }
+      },
       "MultiDiscNamingMode": {
         "type": "string",
         "description": "Multi-disc naming mode for a root override.",
@@ -67984,6 +68336,63 @@
           "queued"
         ]
       },
+      "PlaylistFolder": {
+        "type": "object",
+        "description": "One of a person's playlist folders.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Folder id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder it sits in; none at the top."
+          },
+          "sort_order": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its place among its parent's items, as the person set it; none\nsorts after the rest, by name."
+          }
+        }
+      },
+      "PlaylistFoldersResponse": {
+        "type": "object",
+        "description": "A person's playlist folders and where they filed their playlists. A\nplaylist with no placement shows at the top.",
+        "required": [
+          "folders",
+          "placements"
+        ],
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlaylistFolder"
+            },
+            "description": "Every folder, flat: `parent_id` builds the tree."
+          },
+          "placements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlaylistPlacement"
+            },
+            "description": "Every placement of a playlist they may still read."
+          }
+        }
+      },
       "PlaylistImportState": {
         "oneOf": [
           {
@@ -68102,6 +68511,34 @@
           "user_id": {
             "type": "string",
             "description": "User id."
+          }
+        }
+      },
+      "PlaylistPlacement": {
+        "type": "object",
+        "description": "Where a person filed one playlist: in a folder, or at the top.",
+        "required": [
+          "playlist_id"
+        ],
+        "properties": {
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder; none at the top."
+          },
+          "playlist_id": {
+            "type": "string",
+            "description": "Playlist id."
+          },
+          "sort_order": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its place among the folder's items."
           }
         }
       },
@@ -81394,6 +81831,34 @@
           "update_available": {
             "type": "boolean",
             "description": "True when a newer release exists (or a dev build failed comparison)."
+          }
+        }
+      },
+      "UpdateFolderBody": {
+        "type": "object",
+        "description": "Folder change body: each field given changes, at least one.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "New name."
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder to move it into; an empty string moves it to the top."
+          },
+          "sort_order": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "New place among its parent's items."
           }
         }
       },

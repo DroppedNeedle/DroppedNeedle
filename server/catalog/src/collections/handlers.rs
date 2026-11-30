@@ -20,17 +20,19 @@ use super::{
     http::{HttpResult, playlist_private},
     models::{
         AddTracksBody, AddTracksResponse, CheckTracksBody, CheckTracksResponse, CoverUploadBody,
-        CoverUploadResponse, CreatePlaylistBody, ExportFormat, ExportQuery, FavoriteStatusResponse,
-        FollowStatusResponse, FollowedArtistListResponse, ImportPlaylistBody,
-        ImportPlaylistResponse, MembersBody, MembersResponse, NewReleaseListResponse,
-        PlaylistDetail, PlaylistListResponse, PlaylistSummary, PlaylistTrack, RatingLookupBody,
-        RatingLookupResponse, RatingStatusResponse, RecentReleasesQuery, RemoveTracksBody,
-        RemoveTracksResponse, ReorderBody, ReorderResponse, ResolveSourcesResponse,
-        RotationPinBody, RotationStatus, RotationSwitchBody, SetFavoriteBody, SetRatingBody,
-        StatusResponse, UnseenCountResponse, UpdatePlaylistBody, UpdateTrackBody, VisibilityBody,
+        CoverUploadResponse, CreateFolderBody, CreatePlaylistBody, ExportFormat, ExportQuery,
+        FavoriteStatusResponse, FollowStatusResponse, FollowedArtistListResponse,
+        ImportPlaylistBody, ImportPlaylistResponse, MembersBody, MembersResponse, MovePlaylistBody,
+        NewReleaseListResponse, PlaylistDetail, PlaylistFoldersResponse, PlaylistListResponse,
+        PlaylistSummary, PlaylistTrack, RatingLookupBody, RatingLookupResponse,
+        RatingStatusResponse, RecentReleasesQuery, RemoveTracksBody, RemoveTracksResponse,
+        ReorderBody, ReorderResponse, ResolveSourcesResponse, RotationPinBody, RotationStatus,
+        RotationSwitchBody, SetFavoriteBody, SetRatingBody, StatusResponse, UnseenCountResponse,
+        UpdateFolderBody, UpdatePlaylistBody, UpdateTrackBody, VisibilityBody,
     },
     service::CollectionsService,
     state::CollectionsState,
+    store::folders::FolderChange,
 };
 
 /// A plain "ok" receipt.
@@ -938,4 +940,135 @@ pub async fn copy_rotation_handler(
         .copy_rotation(caller.user_id(), &playlist_id)
         .await?;
     Ok((StatusCode::CREATED, Json(copy)))
+}
+
+/// The caller's playlist folders and where they filed their playlists.
+#[utoipa::path(
+    get,
+    path = "/api/v3/playlist-folders",
+    tag = "collections",
+    responses(
+        (status = 200, description = "Folders and placements", body = PlaylistFoldersResponse),
+        (status = 401, description = "Not authenticated"),
+    )
+)]
+pub async fn list_folders_handler(
+    State(state): State<CollectionsState>,
+    User(caller): User,
+) -> HttpResult<Json<PlaylistFoldersResponse>> {
+    Ok(Json(
+        CollectionsService::new(&state)
+            .folders(caller.user_id())
+            .await?,
+    ))
+}
+
+/// Make a playlist folder.
+#[utoipa::path(
+    post,
+    path = "/api/v3/playlist-folders",
+    tag = "collections",
+    request_body = CreateFolderBody,
+    responses(
+        (status = 200, description = "Folders and placements now", body = PlaylistFoldersResponse),
+        (status = 400, description = "Bad name"),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Unknown parent folder"),
+    )
+)]
+pub async fn create_folder_handler(
+    State(state): State<CollectionsState>,
+    User(caller): User,
+    ValidJson(body): ValidJson<CreateFolderBody>,
+) -> HttpResult<Json<PlaylistFoldersResponse>> {
+    Ok(Json(
+        CollectionsService::new(&state)
+            .create_folder(caller.user_id(), &body.name, body.parent_id)
+            .await?,
+    ))
+}
+
+/// Rename, move or reorder a playlist folder.
+#[utoipa::path(
+    patch,
+    path = "/api/v3/playlist-folders/{folder_id}",
+    tag = "collections",
+    params(("folder_id" = String, Path, description = "Folder id")),
+    request_body = UpdateFolderBody,
+    responses(
+        (status = 200, description = "Folders and placements now", body = PlaylistFoldersResponse),
+        (status = 400, description = "Bad name, or nothing to change"),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Unknown folder or parent folder"),
+        (status = 409, description = "The move would put the folder inside itself"),
+    )
+)]
+pub async fn update_folder_handler(
+    State(state): State<CollectionsState>,
+    User(caller): User,
+    Path(folder_id): Path<String>,
+    ValidJson(body): ValidJson<UpdateFolderBody>,
+) -> HttpResult<Json<PlaylistFoldersResponse>> {
+    let service = CollectionsService::new(&state);
+    let change = FolderChange {
+        name: body.name,
+        parent: body
+            .parent_id
+            .map(|parent| Some(parent).filter(|parent| !parent.is_empty())),
+        sort_order: body.sort_order,
+    };
+    service
+        .update_folder(caller.user_id(), &folder_id, change)
+        .await?;
+    Ok(Json(service.folders(caller.user_id()).await?))
+}
+
+/// Delete a playlist folder. Its folders move up a level; no playlist is
+/// touched.
+#[utoipa::path(
+    delete,
+    path = "/api/v3/playlist-folders/{folder_id}",
+    tag = "collections",
+    params(("folder_id" = String, Path, description = "Folder id")),
+    responses(
+        (status = 200, description = "Folders and placements now", body = PlaylistFoldersResponse),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Unknown folder"),
+    )
+)]
+pub async fn delete_folder_handler(
+    State(state): State<CollectionsState>,
+    User(caller): User,
+    Path(folder_id): Path<String>,
+) -> HttpResult<Json<PlaylistFoldersResponse>> {
+    let service = CollectionsService::new(&state);
+    service.delete_folder(caller.user_id(), &folder_id).await?;
+    Ok(Json(service.folders(caller.user_id()).await?))
+}
+
+/// File a playlist the caller may read in one of their folders, or at the
+/// top, out of any other folder.
+#[utoipa::path(
+    put,
+    path = "/api/v3/playlists/{playlist_id}/folder",
+    tag = "collections",
+    params(("playlist_id" = String, Path, description = "Playlist id")),
+    request_body = MovePlaylistBody,
+    responses(
+        (status = 200, description = "Folders and placements now", body = PlaylistFoldersResponse),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Unknown playlist or folder"),
+    )
+)]
+pub async fn move_playlist_handler(
+    State(state): State<CollectionsState>,
+    User(caller): User,
+    Path(playlist_id): Path<String>,
+    ValidJson(body): ValidJson<MovePlaylistBody>,
+) -> HttpResult<Json<PlaylistFoldersResponse>> {
+    Ok(Json(
+        CollectionsService::new(&state)
+            .move_playlist(caller.user_id(), &playlist_id, body.folder_id)
+            .await?,
+    ))
 }

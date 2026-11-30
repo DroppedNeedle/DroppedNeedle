@@ -252,6 +252,13 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
     ),
     (
         Owned::Playlist,
+        "PUT",
+        "/api/v3/playlists/{playlist_id}/folder",
+        404,
+        404,
+    ),
+    (
+        Owned::Playlist,
         "GET",
         "/api/v3/playlists/{playlist_id}/members",
         404,
@@ -738,6 +745,16 @@ const EXACT_EXEMPTIONS: &[(&str, &str, &str)] = &[
         "removes only the caller's own membership (reads_collections checks it)",
     ),
     (
+        "PATCH",
+        "/api/v3/playlist-folders/{folder_id}",
+        "changes only the caller's own folders; another's is not found (reads_collections checks it)",
+    ),
+    (
+        "DELETE",
+        "/api/v3/playlist-folders/{folder_id}",
+        "deletes only the caller's own folders; another's is not found (reads_collections checks it)",
+    ),
+    (
         "POST",
         "/api/v3/albums/{album_id}/edition/acquire",
         "acquires a shared catalog album for the library",
@@ -1049,6 +1066,7 @@ fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
             Some(json!({"source_type": "local"}))
         }
         ("PUT", "/api/v3/playlists/{playlist_id}/members") => Some(json!({"user_ids": []})),
+        ("PUT", "/api/v3/playlists/{playlist_id}/folder") => Some(json!({"folder_id": null})),
         ("PUT", "/api/v3/playlists/{playlist_id}/sync") => Some(json!({"enabled": true})),
         ("PUT", "/api/v3/playlists/{playlist_id}/rotation") => Some(json!({"pinned": true})),
         ("PATCH", "/api/v3/playlists/{playlist_id}/visibility") => {

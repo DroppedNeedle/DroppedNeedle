@@ -198,6 +198,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	anyFollowChanged: [every('following')],
 	homeChanged: [every('home')],
 	playlistListChanged: [key(U, 'playlists', 'list')],
+	playlistFoldersChanged: [key(U, 'playlists', 'folders')],
 	playlistRotationChanged: [key(U, 'playlists', 'rotation'), key(U, 'playlists', 'list')],
 	playlistChanged: [key(U, 'playlists', 'detail', 'job'), key(U, 'playlists', 'members', 'job')],
 	pluginsChanged: [every('plugins')],

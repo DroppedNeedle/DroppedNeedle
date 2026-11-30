@@ -209,7 +209,9 @@ catalog_mixes
 catalog_new_release_seen_marks
 catalog_page_generations
 catalog_playlist_covers
+catalog_playlist_folders
 catalog_playlist_members
+catalog_playlist_placements
 catalog_playlist_source_songs
 catalog_playlist_tracks
 catalog_playlists
