@@ -444,10 +444,11 @@ droppedneedle_kernel::sql! {
      s.profile_snapshot_json, s.preview_created_at, s.preview_expires_at, \
      s.target_root_id, s.linked_operation_job_id, s.intent_json, s.summary_json, \
      j.idempotency_key, j.lease_expires_at, j.heartbeat_at, j.id, s.proposed_settings_revision";
-    pub(super) fragment ITEM_COLUMNS = "ordinal, bundle_ordinal, local_album_id, local_track_id, \
-     expected_album_revision, expected_root_id, expected_relative_path, destination_root_id, \
-     destination_relative_path, eligibility, estimated_temporary_bytes, expected_file_fingerprint, \
-     desired_document_json, diff_json, capability_json, reason_code";
+    pub(super) fragment ITEM_COLUMNS = "i.ordinal, i.bundle_ordinal, i.local_album_id, i.local_track_id, \
+     a.album_artist_id AS local_artist_id, \
+     i.expected_album_revision, i.expected_root_id, i.expected_relative_path, i.destination_root_id, \
+     i.destination_relative_path, i.eligibility, i.estimated_temporary_bytes, i.expected_file_fingerprint, \
+     i.desired_document_json, i.diff_json, i.capability_json, i.reason_code";
     pub(super) TRACK_ALBUMS = "SELECT a.id AS album_id, a.row_revision AS album_revision, t.id AS track_id FROM local_tracks t \
          JOIN local_albums a ON a.id = t.local_album_id \
          WHERE t.id IN (SELECT value FROM json_each(?1)) AND t.availability = 'indexed' \
@@ -456,33 +457,35 @@ droppedneedle_kernel::sql! {
          JOIN library_operation_jobs j ON j.id = s.job_id WHERE s.job_id = ?1 AND j.kind = ?2";
     /// A planned file that is written and changes something, as
     /// `ItemDiff::changes_anything` on a file that `Eligibility::writes`.
-    pub(super) fragment ITEM_CHANGES = "(eligibility IN ('eligible', 'warning') AND \
-     (COALESCE(json_extract(diff_json, '$.tags_changed'), 0) = 1 \
-      OR COALESCE(json_extract(diff_json, '$.path_changed'), 0) = 1 \
-      OR COALESCE(json_extract(diff_json, '$.artwork_changed'), 0) = 1 \
-      OR COALESCE(json_array_length(diff_json, '$.sidecars'), 0) > 0 \
-      OR COALESCE(json_array_length(diff_json, '$.generated'), 0) > 0))";
-    pub(super) ITEMS_PAGE = "SELECT " + ITEM_COLUMNS + " FROM library_management_plan_items WHERE job_id = ?1 \
-         AND ordinal > ?2 AND (?3 IS NULL OR eligibility = ?3) \
-         AND (?4 IS NULL OR reason_code = ?4) AND (?5 IS NULL OR expected_root_id = ?5) \
-         AND (?6 IS NULL OR local_album_id = ?6) \
-         AND (?7 IS NULL OR json_extract(capability_json, '$.audio_format') = ?7) \
-         AND (?8 IS NULL OR (eligibility IN ('eligible', 'warning') AND ( \
-           (?8 = 'tags' AND COALESCE(json_extract(diff_json, '$.tags_changed'), 0) = 1) \
-           OR (?8 = 'path' AND COALESCE(json_extract(diff_json, '$.path_changed'), 0) = 1) \
-           OR (?8 = 'sidecars' AND COALESCE(json_array_length(diff_json, '$.sidecars'), 0) > 0) \
-           OR (?8 = 'artwork' AND (COALESCE(json_extract(diff_json, '$.artwork_changed'), 0) = 1 \
-               OR EXISTS (SELECT 1 FROM json_each(diff_json, '$.generated') g \
+    pub(super) fragment ITEM_CHANGES = "(i.eligibility IN ('eligible', 'warning') AND \
+     (COALESCE(json_extract(i.diff_json, '$.tags_changed'), 0) = 1 \
+      OR COALESCE(json_extract(i.diff_json, '$.path_changed'), 0) = 1 \
+      OR COALESCE(json_extract(i.diff_json, '$.artwork_changed'), 0) = 1 \
+      OR COALESCE(json_array_length(i.diff_json, '$.sidecars'), 0) > 0 \
+      OR COALESCE(json_array_length(i.diff_json, '$.generated'), 0) > 0))";
+    pub(super) ITEMS_PAGE = "SELECT " + ITEM_COLUMNS + " FROM library_management_plan_items i \
+         LEFT JOIN local_albums a ON a.id = i.local_album_id \
+         WHERE i.job_id = ?1 \
+         AND i.ordinal > ?2 AND (?3 IS NULL OR i.eligibility = ?3) \
+         AND (?4 IS NULL OR i.reason_code = ?4) AND (?5 IS NULL OR i.expected_root_id = ?5) \
+         AND (?6 IS NULL OR i.local_album_id = ?6) \
+         AND (?7 IS NULL OR json_extract(i.capability_json, '$.audio_format') = ?7) \
+         AND (?8 IS NULL OR (i.eligibility IN ('eligible', 'warning') AND ( \
+           (?8 = 'tags' AND COALESCE(json_extract(i.diff_json, '$.tags_changed'), 0) = 1) \
+           OR (?8 = 'path' AND COALESCE(json_extract(i.diff_json, '$.path_changed'), 0) = 1) \
+           OR (?8 = 'sidecars' AND COALESCE(json_array_length(i.diff_json, '$.sidecars'), 0) > 0) \
+           OR (?8 = 'artwork' AND (COALESCE(json_extract(i.diff_json, '$.artwork_changed'), 0) = 1 \
+               OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.generated') g \
                  WHERE json_extract(g.value, '$.kind') = 'artwork'))) \
            OR (?8 = 'no_change' AND NOT " + ITEM_CHANGES + ")))) \
          AND (?10 IS NULL OR (?10 = 'changing') = " + ITEM_CHANGES + ") \
-         AND (?11 IS NULL OR EXISTS (SELECT 1 FROM local_albums a \
-           WHERE a.id = library_management_plan_items.local_album_id \
+         AND (?11 IS NULL OR (a.id IS NOT NULL \
            AND (a.album_artist_id = ?11 OR EXISTS (SELECT 1 FROM local_album_artists x \
              WHERE x.local_album_id = a.id AND x.local_artist_id = ?11)))) \
-         ORDER BY ordinal LIMIT ?9";
-    pub(super) BUNDLE_ITEMS = "SELECT " + ITEM_COLUMNS + " FROM library_management_plan_items \
-         WHERE job_id = ?1 AND bundle_ordinal = ?2 ORDER BY ordinal";
+         ORDER BY i.ordinal LIMIT ?9";
+    pub(super) BUNDLE_ITEMS = "SELECT " + ITEM_COLUMNS + " FROM library_management_plan_items i \
+         LEFT JOIN local_albums a ON a.id = i.local_album_id \
+         WHERE i.job_id = ?1 AND i.bundle_ordinal = ?2 ORDER BY i.ordinal";
     pub(super) HISTORY = "SELECT " + SNAPSHOT_COLUMNS + " FROM library_management_job_snapshots s \
          JOIN library_operation_jobs j ON j.id = s.job_id WHERE j.kind = ?1 \
          AND (?2 IS NULL OR s.origin = ?2) AND (?3 IS NULL OR s.target_root_id = ?3 \
@@ -731,6 +734,7 @@ droppedneedle_kernel::sql! {
         bundle_ordinal: i64,
         local_album_id: Option<String>,
         local_track_id: Option<String>,
+        local_artist_id: Option<String>,
         expected_album_revision: Option<i64>,
         expected_root_id: String,
         expected_relative_path: String,

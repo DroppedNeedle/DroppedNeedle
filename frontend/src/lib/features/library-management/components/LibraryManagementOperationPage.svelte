@@ -50,6 +50,7 @@
 	import OperationJobStrip from './OperationJobStrip.svelte';
 	import {
 		groupManagementAuditEntries,
+		managementPlanArtistId,
 		type ManagementAuditEntry,
 		type ManagementAuditTone
 	} from './LibraryManagementAuditTypes';
@@ -292,6 +293,7 @@
 			albumTitle: managementPlanAlbum(item.plan),
 			albumArtist: managementPlanAlbumArtist(item.plan),
 			albumId: item.plan.local_album_id ?? null,
+			artistId: managementPlanArtistId(item.plan),
 			albumMbid: managementDesiredField(item.plan, 'musicbrainz_release_group_id'),
 			albumArtworkVersion: managementAlbumArtworkVersion(item.plan),
 			format: managementAudioFormat(item.plan),

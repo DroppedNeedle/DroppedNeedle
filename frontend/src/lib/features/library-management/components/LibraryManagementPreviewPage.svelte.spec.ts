@@ -250,4 +250,79 @@ describe('LibraryManagementPreviewPage', () => {
 		await expect.element(page.getByText('Lossy representation')).not.toBeInTheDocument();
 		await expect.element(page.getByText('Preserved / local override')).not.toBeInTheDocument();
 	});
+
+	it('links release album and artist headers in a new tab, keeping file counts outside the artist link', async () => {
+		h.items = {
+			...h.items,
+			data: {
+				pages: [
+					{
+						items: [
+							collisionItem,
+							{
+								...collisionItem,
+								ordinal: 1,
+								bundle_ordinal: 1,
+								local_album_id: null,
+								local_artist_id: null,
+								desired_document: {
+									fields: [
+										{ name: 'title', value: 'Unlinked Track' },
+										{ name: 'artist', value: ['Unlinked Artist'] },
+										{ name: 'album', value: 'Unlinked Album' }
+									]
+								}
+							},
+							{
+								...collisionItem,
+								ordinal: 2,
+								bundle_ordinal: 2,
+								local_album_id: null,
+								local_artist_id: null,
+								desired_document: {
+									fields: [
+										{ name: 'title', value: 'Fallback Track' },
+										{ name: 'album_artist', value: 'Fallback Artist' },
+										{ name: 'album', value: 'Fallback Album' },
+										{ name: 'musicbrainz_release_group_id', value: 'rg-mbid-1' },
+										{
+											name: 'musicbrainz_album_artist_id',
+											value: ['artist-mbid-1', 'artist-mbid-2']
+										}
+									]
+								}
+							}
+						],
+						next_cursor: null
+					}
+				]
+			}
+		};
+		await render(LibraryManagementPreviewPage, { jobId: 'preview-1' });
+
+		const albumLink = page.getByRole('link', { name: 'Album', exact: true });
+		await expect.element(albumLink).toHaveAttribute('href', '/album/album-1');
+		await expect.element(albumLink).toHaveAttribute('target', '_blank');
+		await expect.element(albumLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+		const artistLink = page.getByRole('link', { name: 'Artist', exact: true });
+		await expect.element(artistLink).toHaveAttribute('href', '/artist/artist-1');
+		await expect.element(artistLink).toHaveAttribute('target', '_blank');
+		await expect.element(artistLink).toHaveAttribute('rel', 'noopener noreferrer');
+		await expect.element(artistLink).not.toHaveTextContent('1 file');
+		await expect.element(page.getByText('Artist · 1 file', { exact: true })).toBeVisible();
+
+		await expect.element(page.getByRole('heading', { name: 'Unlinked Album' })).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Unlinked Album' }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'Unlinked Artist' }))
+			.not.toBeInTheDocument();
+
+		const fallbackAlbumLink = page.getByRole('link', { name: 'Fallback Album', exact: true });
+		await expect.element(fallbackAlbumLink).toHaveAttribute('href', '/album/rg-mbid-1');
+		const fallbackArtistLink = page.getByRole('link', { name: 'Fallback Artist', exact: true });
+		await expect.element(fallbackArtistLink).toHaveAttribute('href', '/artist/artist-mbid-1');
+	});
 });

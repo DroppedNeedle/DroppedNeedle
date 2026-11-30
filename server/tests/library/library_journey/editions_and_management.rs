@@ -5011,3 +5011,202 @@ async fn library_management_artwork_journey() {
         "the pictures as they were"
     );
 }
+
+/// Management preview items include `local_artist_id` from `local_albums`
+/// for both blocked and eligible items, and filtering by `artist_id` keeps
+/// working alongside the join.
+#[tokio::test]
+async fn management_preview_items_include_local_artist_id() {
+    use crate::common::auth::{test_principal, with_test_principal};
+    use axum::body::Body;
+    use axum::http::Request;
+    use droppedneedle_auth::users::roles::{Role, SessionKind};
+    use droppedneedle_library::management::settings as lm;
+    use tower::ServiceExt as _;
+
+    let (scratch, library, music) = bare_library("lib-mgmt-artist-links").await;
+    plant(&music, "incoming/track.flac", "management_full.flac");
+    add_music_root(&library, &music).await;
+    let track = library
+        .scan_store
+        .track_at("music", "incoming/track.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = library
+        .scan_store
+        .album_for_track(&track)
+        .unwrap()
+        .expect("album");
+    let album_for_query = album.clone();
+    let expected_artist_id: String = library
+        .scan_store
+        .db()
+        .read("test.album_artist_id", move |conn| {
+            conn.query_row(
+                "SELECT album_artist_id FROM local_albums WHERE id = ?1",
+                rusqlite::params![album_for_query],
+                |row| row.get(0),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .await
+        .expect("album artist id");
+    scratch
+        .identify
+        .set_recall(ambiguous_recall(&library.identify_store, &album));
+    assert_eq!(library.identification.identify_tick().await, 1);
+    library
+        .scan_store
+        .db()
+        .run_sql(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('admin', 'Admin', 'admin', 0)",
+        )
+        .expect("admin row");
+
+    let shown = library
+        .management_settings
+        .get_settings()
+        .expect("settings read");
+    let revision = shown.settings_revision;
+    let policy = library.core.policy_revision().expect("policy revision");
+    let services = crate::common::library::services(&library);
+    let app = with_test_principal(
+        droppedneedle_library::http::management::routes()
+            .with_state(services)
+            .into_router(),
+        test_principal("admin", Role::Admin, "sess-admin", SessionKind::Standard),
+    );
+    let call = |method: &'static str, uri: String, body: Option<Value>| {
+        let mut builder = Request::builder().method(method).uri(uri);
+        let body = match body {
+            Some(value) => {
+                builder = builder.header("content-type", "application/json");
+                Body::from(value.to_string())
+            }
+            None => Body::empty(),
+        };
+        let request = builder.body(body).expect("request builds");
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.expect("router answers");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body reads");
+            let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, json)
+        }
+    };
+
+    // Blocked item (unconfirmed match) still exposes local_artist_id.
+    let (status, blocked_preview) = call(
+        "POST",
+        "/api/v3/library/management/previews".to_owned(),
+        Some(json!({
+            "selection": {"kind": "albums", "ids": [album]},
+            "profile_id": lm::PICARD_ORGANIZER_PROFILE_ID,
+            "expected_settings_revision": revision,
+            "expected_policy_revision": policy,
+            "idempotency_key": "blocked-artist-id",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{blocked_preview}");
+    assert!(management_step(&library).await, "blocked planning runs");
+    let blocked_job = blocked_preview["job_id"].as_str().expect("blocked job");
+    let (status, blocked_page) = call(
+        "GET",
+        format!("/api/v3/library/management/previews/{blocked_job}/items"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{blocked_page}");
+    let blocked_item = &blocked_page["items"][0];
+    assert_eq!(
+        blocked_item["eligibility"],
+        json!("blocked"),
+        "{blocked_page}"
+    );
+    assert_eq!(
+        blocked_item["local_album_id"],
+        json!(album),
+        "{blocked_page}"
+    );
+    assert_eq!(
+        blocked_item["local_artist_id"],
+        json!(expected_artist_id),
+        "{blocked_page}"
+    );
+
+    // Confirm the edition so the next preview plans an eligible item.
+    crate::common::library::operations(&library)
+        .confirm_match(&album, shown_revision(&library, &album), "admin")
+        .expect("match confirmed");
+    let (status, eligible_preview) = call(
+        "POST",
+        "/api/v3/library/management/previews".to_owned(),
+        Some(json!({
+            "selection": {"kind": "albums", "ids": [album]},
+            "profile_id": lm::PICARD_ORGANIZER_PROFILE_ID,
+            "expected_settings_revision": revision,
+            "expected_policy_revision": policy,
+            "idempotency_key": "eligible-artist-id",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{eligible_preview}");
+    assert!(management_step(&library).await, "eligible planning runs");
+    let eligible_job = eligible_preview["job_id"].as_str().expect("eligible job");
+    let (status, eligible_page) = call(
+        "GET",
+        format!("/api/v3/library/management/previews/{eligible_job}/items"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{eligible_page}");
+    let eligible_item = &eligible_page["items"][0];
+    assert!(
+        matches!(
+            eligible_item["eligibility"].as_str(),
+            Some("eligible" | "warning")
+        ),
+        "{eligible_page}"
+    );
+    assert_eq!(
+        eligible_item["local_album_id"],
+        json!(album),
+        "{eligible_page}"
+    );
+    assert_eq!(
+        eligible_item["local_artist_id"],
+        json!(expected_artist_id),
+        "{eligible_page}"
+    );
+
+    // Filtering by artist_id works with the joined local_albums row.
+    let (status, filtered) = call(
+        "GET",
+        format!(
+            "/api/v3/library/management/previews/{eligible_job}/items?artist_id={expected_artist_id}"
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{filtered}");
+    assert_eq!(
+        filtered["items"].as_array().map(Vec::len),
+        Some(1),
+        "{filtered}"
+    );
+    let (status, empty) = call(
+        "GET",
+        format!(
+            "/api/v3/library/management/previews/{eligible_job}/items?artist_id=missing-artist"
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(empty["items"].as_array().map(Vec::len), Some(0), "{empty}");
+}

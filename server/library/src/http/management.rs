@@ -272,6 +272,7 @@ pub struct ManagementPlanItemView {
     /// The album this file is planned with; albums apply as a whole.
     pub bundle_ordinal: i64,
     pub local_album_id: Option<String>,
+    pub local_artist_id: Option<String>,
     pub local_track_id: Option<String>,
     pub source_root_id: Option<String>,
     pub source_relative_path: Option<String>,
@@ -312,6 +313,7 @@ impl From<PlannedItem> for ManagementPlanItemView {
             ordinal: item.ordinal,
             bundle_ordinal: item.bundle_ordinal,
             local_album_id: (!item.album_id.is_empty()).then_some(item.album_id),
+            local_artist_id: item.artist_id.filter(|id| !id.is_empty()),
             local_track_id: item.track_id,
             source_root_id: Some(item.source_root),
             source_relative_path: Some(item.source_rel),

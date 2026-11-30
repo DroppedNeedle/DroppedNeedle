@@ -678,6 +678,7 @@ mod tests {
             ordinal: 0,
             bundle_ordinal: 0,
             album_id: "album".to_owned(),
+            artist_id: None,
             album_revision: 1,
             track_id: Some("track".to_owned()),
             source_root: "music".to_owned(),

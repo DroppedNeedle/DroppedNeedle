@@ -415,6 +415,7 @@ fn base_item(
         ordinal,
         bundle_ordinal,
         album_id: scope.album_id.clone(),
+        artist_id: None,
         album_revision: scope.album_revision,
         track_id: Some(track.id.clone()),
         source_root: track.root_id.clone(),
