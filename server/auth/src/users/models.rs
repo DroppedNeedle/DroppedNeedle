@@ -190,14 +190,14 @@ pub struct EmailUpdate {
 pub struct PasswordChange {
     /// Current password, proving ownership.
     pub current_password: String,
-    /// New password, at least 12 chars.
+    /// New password (meets the configured minimum length).
     pub new_password: String,
 }
 
 /// Set the first local password on an account without one.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct LocalPasswordSet {
-    /// New password, at least 12 chars.
+    /// New password (meets the configured minimum length).
     pub new_password: String,
 }
 
@@ -269,7 +269,7 @@ pub struct DeviceSessionResponse {
 pub struct AdminUserCreate {
     /// Login username, 3-32 chars.
     pub username: String,
-    /// Initial password, at least 12 chars.
+    /// Initial password (meets the configured minimum length).
     pub password: String,
     /// Display name; defaults to the username casing.
     pub display_name: Option<String>,
@@ -311,7 +311,7 @@ pub struct PasswordReset {
     pub username: String,
     /// Recovery code from the admin (dashes and case ignored).
     pub recovery_code: String,
-    /// New password, at least 12 chars.
+    /// New password (meets the configured minimum length).
     pub new_password: String,
 }
 

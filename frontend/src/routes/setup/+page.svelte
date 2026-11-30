@@ -5,6 +5,7 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { ApiError } from '$lib/api/errors';
 	import { createSetupMutation } from '$lib/features/auth/queries/AuthMutations.svelte';
+	import { getAuthProvidersQuery } from '$lib/features/auth/queries/AuthProvidersQuery.svelte';
 	import { toAuthUser } from '$lib/features/auth/queries/types';
 	import ServerLogHint from '$lib/features/auth/components/ServerLogHint.svelte';
 	import { ShieldCheck } from 'lucide-svelte';
@@ -26,6 +27,8 @@
 	let error = $state<string | null>(null);
 
 	const setup = createSetupMutation();
+	const providersQuery = getAuthProvidersQuery();
+	const minPasswordLength = $derived(providersQuery.data?.min_password_length ?? 8);
 
 	async function handleSetup() {
 		error = null;
@@ -33,8 +36,8 @@
 			error = 'Passwords do not match';
 			return;
 		}
-		if (password.length < 12) {
-			error = 'Password must be at least 12 characters';
+		if ([...password].length < minPasswordLength) {
+			error = `Password must be at least ${minPasswordLength} characters`;
 			return;
 		}
 		try {
@@ -117,7 +120,7 @@
 
 			<PasswordField
 				label="Password"
-				placeholder="Min. 12 characters"
+				placeholder={`Min. ${minPasswordLength} characters`}
 				required
 				autocomplete="new-password"
 				bind:value={password}

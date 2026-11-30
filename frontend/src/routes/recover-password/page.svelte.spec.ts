@@ -1,28 +1,21 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
+import { describe, expect, it } from 'vitest';
 import { AUTH_FREE_PATHS } from '$lib/constants';
-
-const h = vi.hoisted(() => ({
-	mutate: vi.fn().mockResolvedValue(undefined),
-	reset: vi.fn()
-}));
-
-vi.mock('$lib/features/auth/queries/AuthMutations.svelte', () => ({
-	createPasswordRecoveryResetMutation: () => ({
-		mutateAsync: h.mutate,
-		reset: h.reset,
-		isPending: false
-	})
-}));
+import { fakeApi, type RouteData } from '$lib/test/api';
+import { renderWithQuery } from '$lib/test/render';
 
 import RecoveryPage from './+page.svelte';
 
-beforeEach(() => {
-	h.mutate.mockReset();
-	h.mutate.mockResolvedValue(undefined);
-	h.reset.mockReset();
-});
+function providers(min_password_length = 8): RouteData<'GET /api/v3/auth/providers'> {
+	return {
+		local: true,
+		plex: false,
+		jellyfin: false,
+		oidc: false,
+		oidc_auto_redirect: false,
+		min_password_length
+	};
+}
 
 describe('password recovery page', () => {
 	it('is available without an authenticated session', () => {
@@ -30,7 +23,8 @@ describe('password recovery page', () => {
 	});
 
 	it('explains both kinds of recovery and builds a safe host command from the username', async () => {
-		await render(RecoveryPage);
+		fakeApi({ 'GET /api/v3/auth/providers': providers() });
+		await renderWithQuery(RecoveryPage, {});
 		await expect
 			.element(page.getByRole('heading', { name: 'Recover your local account' }))
 			.toBeVisible();
@@ -51,24 +45,31 @@ describe('password recovery page', () => {
 	});
 
 	it('submits the username, recovery code, and new password', async () => {
-		await render(RecoveryPage);
+		const api = fakeApi({
+			'GET /api/v3/auth/providers': providers(),
+			'POST /api/v3/auth/password-recovery/reset': undefined
+		});
+		await renderWithQuery(RecoveryPage, {});
 		await page.getByLabelText('Username').fill('Alice');
 		await page.getByLabelText('Recovery code').fill('AAAA-BBBB-CCCC-DDDD-EEEE');
 		await page.getByLabelText('New password').fill('a new secure password');
 		await page.getByLabelText('Confirm password').fill('a new secure password');
 		await page.getByRole('button', { name: 'Reset password' }).click();
 
-		expect(h.mutate).toHaveBeenCalledWith({
+		await expect.element(page.getByRole('heading', { name: 'Password changed' })).toBeVisible();
+		expect(api.calls('POST /api/v3/auth/password-recovery/reset')[0]?.body).toEqual({
 			username: 'Alice',
 			recovery_code: 'AAAA-BBBB-CCCC-DDDD-EEEE',
 			new_password: 'a new secure password'
 		});
-		expect(h.reset).toHaveBeenCalledOnce();
-		await expect.element(page.getByRole('heading', { name: 'Password changed' })).toBeVisible();
 	});
 
 	it('refuses mismatched or over-long passwords before calling the server', async () => {
-		await render(RecoveryPage);
+		const api = fakeApi({
+			'GET /api/v3/auth/providers': providers(),
+			'POST /api/v3/auth/password-recovery/reset': undefined
+		});
+		await renderWithQuery(RecoveryPage, {});
 		await page.getByLabelText('Username').fill('Alice');
 		await page.getByLabelText('Recovery code').fill('AAAA-BBBB-CCCC-DDDD-EEEE');
 		for (const [password, confirm, alert] of [
@@ -81,6 +82,32 @@ describe('password recovery page', () => {
 
 			await expect.element(page.getByRole('alert')).toHaveTextContent(alert);
 		}
-		expect(h.mutate).not.toHaveBeenCalled();
+		expect(api.calls('POST /api/v3/auth/password-recovery/reset')).toHaveLength(0);
+	});
+
+	it('applies the server minimum password length to the fields and validation', async () => {
+		const api = fakeApi({
+			'GET /api/v3/auth/providers': providers(14),
+			'POST /api/v3/auth/password-recovery/reset': undefined
+		});
+		await renderWithQuery(RecoveryPage, {});
+
+		const newPasswordInput = page.getByLabelText('New password');
+		await expect.element(newPasswordInput).toHaveAttribute('minlength', '14');
+		await expect.element(newPasswordInput).toHaveAttribute('placeholder', 'Min. 14 characters');
+
+		await page.getByLabelText('Username').fill('Alice');
+		await page.getByLabelText('Recovery code').fill('AAAA-BBBB-CCCC-DDDD-EEEE');
+		await newPasswordInput.fill('tencharsss');
+		await page.getByLabelText('Confirm password').fill('tencharsss');
+		await page.getByRole('button', { name: 'Reset password' }).click();
+		expect(api.calls('POST /api/v3/auth/password-recovery/reset')).toHaveLength(0);
+
+		await newPasswordInput.fill('fourteencharss');
+		await page.getByLabelText('Confirm password').fill('fourteencharss');
+		await page.getByRole('button', { name: 'Reset password' }).click();
+
+		await expect.element(page.getByRole('heading', { name: 'Password changed' })).toBeVisible();
+		expect(api.calls('POST /api/v3/auth/password-recovery/reset')).toHaveLength(1);
 	});
 });

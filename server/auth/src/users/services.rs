@@ -27,8 +27,6 @@ use crate::sqlite::{RecoveryCodes, Users};
 // Validation and crypto helpers
 // ---------------------------------------------------------------------------
 
-/// Minimum password length, kept from v2.
-pub const MIN_PASSWORD_LEN: usize = 12;
 /// Maximum password size. v2 capped at 72 UTF-8 bytes (a bcrypt ceiling);
 /// v3 hashes with Argon2id, so the cap only bounds abuse.
 pub const MAX_PASSWORD_BYTES: usize = 512;
@@ -116,11 +114,11 @@ pub fn validate_display_name(raw: &str) -> Result<String, UsersError> {
     Ok(name.to_owned())
 }
 
-/// Validate a password: at least 12 chars, at most 512 UTF-8 bytes.
-pub fn validate_password(raw: &str) -> Result<(), UsersError> {
-    if raw.chars().count() < MIN_PASSWORD_LEN {
+/// Validate a password: at least `min_len` chars, at most 512 UTF-8 bytes.
+pub fn validate_password(raw: &str, min_len: usize) -> Result<(), UsersError> {
+    if raw.chars().count() < min_len {
         return Err(UsersError::InvalidInput {
-            message: "Password must be at least 12 characters".to_owned(),
+            message: format!("Password must be at least {min_len} characters"),
         });
     }
     if raw.len() > MAX_PASSWORD_BYTES {
@@ -358,7 +356,7 @@ pub async fn change_password(
             message: "Current password is incorrect".to_owned(),
         });
     }
-    validate_password(new_password)?;
+    validate_password(new_password, deps.min_password_length())?;
     screen_password(deps, new_password).await?;
     let hash = hash_password(deps, new_password).await?;
     // One write: the new hash lands and every other session of the account
@@ -407,7 +405,7 @@ pub async fn set_local_password(
             message: "Choose a username first".to_owned(),
         });
     }
-    validate_password(new_password)?;
+    validate_password(new_password, deps.min_password_length())?;
     screen_password(deps, new_password).await?;
     let hash = hash_password(deps, new_password).await?;
     deps.users
@@ -717,7 +715,7 @@ async fn create_local_user(
     setup: Option<SetupSession>,
 ) -> Result<UserResponse, UsersError> {
     let (lower, display) = validate_username(username)?;
-    validate_password(password)?;
+    validate_password(password, deps.min_password_length())?;
     screen_password(deps, password).await?;
     let normalized_email = normalize_email(email)?;
     if deps
@@ -1043,7 +1041,7 @@ pub async fn admin_mint_recovery_code(
 /// pending codes in the same transaction.
 pub async fn reset_password(deps: &UsersDeps, body: &PasswordReset) -> Result<(), UsersError> {
     deps.require_password_login()?;
-    validate_password(&body.new_password)?;
+    validate_password(&body.new_password, deps.min_password_length())?;
     let canonical = canonicalize_recovery_code(&body.recovery_code);
     let now = clock_now(deps);
     let found = deps

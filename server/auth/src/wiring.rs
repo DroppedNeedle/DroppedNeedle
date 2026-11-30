@@ -128,6 +128,7 @@ impl AuthSetup {
             platform.http.same_host_redirects().clone(),
             config_store.clone(),
         );
+        let security: Live<SecuritySettings> = config_store.live();
         let users = UsersDeps {
             users: auth.users.clone(),
             sessions: auth.sessions.clone(),
@@ -138,8 +139,9 @@ impl AuthSetup {
             passwords: auth.passwords.clone(),
             screen: HibpScreen::new(
                 Arc::new(PwnedPasswordsHttp(providers.hibp.clone())),
-                config_store.live(),
+                security.clone(),
             ),
+            security: security.clone(),
             clock: clock.clone(),
             ids: ids.clone(),
             crypto: crypto.clone(),
@@ -214,7 +216,7 @@ impl AuthSetup {
             plex,
             app_connect,
             sign_in,
-            security: config_store.live(),
+            security,
         }
     }
 }

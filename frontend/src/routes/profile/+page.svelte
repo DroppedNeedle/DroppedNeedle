@@ -68,6 +68,7 @@
 	// Password sign-in can be turned off for the server (ALLOW_PASSWORD_LOGIN).
 	const providersQuery = getAuthProvidersQuery();
 	const passwordLogin = $derived(providersQuery.data?.local ?? true);
+	const minPasswordLength = $derived(providersQuery.data?.min_password_length ?? 8);
 	const navidromeConnection = getRemoteConnectionQuery(() => 'navidrome');
 	const jellyfinConnection = getRemoteConnectionQuery(() => 'jellyfin');
 	const plexConnection = getRemoteConnectionQuery(() => 'plex');
@@ -326,7 +327,7 @@
 						</span>
 						{#if profile.email}<span class="normal-case tracking-normal">{profile.email}</span>{/if}
 					{/snippet}
-					<AccountCard {profile} {hasLocalPassword} {passwordLogin} />
+					<AccountCard {profile} {hasLocalPassword} {passwordLogin} {minPasswordLength} />
 				</ProfileSection>
 
 				<ProfileSection

@@ -83,6 +83,7 @@
 	// With password sign-in off, recovery codes are refused and new accounts sign in by email.
 	const providersQuery = getAuthProvidersQuery();
 	const passwordLogin = $derived(providersQuery.data?.local ?? true);
+	const minPasswordLength = $derived(providersQuery.data?.min_password_length ?? 8);
 
 	const createRecoveryCode = createPasswordRecoveryCodeMutation();
 	let recoveryUser = $state<UserRecord | null>(null);
@@ -193,8 +194,8 @@
 	async function handleCreateUser() {
 		createError = null;
 		createSuccess = null;
-		if (newPassword.length < 12) {
-			createError = 'Password must be at least 12 characters';
+		if ([...newPassword].length < minPasswordLength) {
+			createError = `Password must be at least ${minPasswordLength} characters`;
 			return;
 		}
 		creating = true;
@@ -408,7 +409,7 @@
 										class="join-item w-full"
 										autocomplete="new-password"
 										required
-										placeholder="Min. 12 chars"
+										placeholder={`Min. ${minPasswordLength} chars`}
 										bind:value={newPassword}
 									/>
 									<IconButton

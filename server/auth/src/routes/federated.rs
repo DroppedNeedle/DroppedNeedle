@@ -71,6 +71,7 @@ pub async fn providers_handler(State(settings): State<SignInSettings>) -> Json<A
         jellyfin: providers.jellyfin,
         oidc: providers.oidc,
         oidc_auto_redirect: providers.oidc_auto_redirect,
+        min_password_length: providers.min_password_length,
     })
 }
 

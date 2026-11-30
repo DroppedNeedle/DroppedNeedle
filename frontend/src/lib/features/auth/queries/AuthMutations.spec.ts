@@ -125,7 +125,8 @@ describe('auth calls', () => {
 			plex: false,
 			jellyfin: false,
 			oidc: false,
-			oidc_auto_redirect: false
+			oidc_auto_redirect: false,
+			min_password_length: 8
 		});
 		getAuthProvidersQuery();
 		const factory = mockCreateQuery.mock.calls[

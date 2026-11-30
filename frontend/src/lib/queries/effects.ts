@@ -225,6 +225,8 @@ export const EFFECTS = {
 	],
 	/** The admin's list of accounts. */
 	usersChanged: (userId: UserId): Sweep[] => [{ key: AuthQueryKeyFactory.adminUsers(userId) }],
+	/** Sign-in providers and password policy (`GET /api/v3/auth/providers`). */
+	authProvidersChanged: (): Sweep[] => [{ key: AuthQueryKeyFactory.providers() }],
 	/** Accounts a media server offers for import. */
 	userImportCandidatesChanged: (userId: UserId, provider: string): Sweep[] => [
 		{ key: AuthQueryKeyFactory.importCandidates(userId, provider) }
@@ -649,6 +651,7 @@ export const pickHeard = fact('pickHeard');
 export const discoverPrefsChanged = fact('discoverPrefsChanged');
 export const artistDuplicatesChanged = fact('artistDuplicatesChanged');
 export const usersChanged = fact('usersChanged');
+export const authProvidersChanged = fact('authProvidersChanged');
 export const userImportCandidatesChanged = fact('userImportCandidatesChanged');
 export const userQuotaChanged = fact('userQuotaChanged');
 export const albumReread = fact('albumReread');

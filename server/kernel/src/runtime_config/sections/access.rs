@@ -52,10 +52,19 @@ pub enum ContentSecurityPolicyMode {
     Off,
 }
 
+/// Default minimum length (in characters) for new or changed local passwords.
+pub const DEFAULT_MIN_PASSWORD_LEN: u32 = 8;
+/// Lowest minimum password length an admin may set.
+pub const MIN_PASSWORD_LEN_FLOOR: u32 = 4;
+/// Highest minimum password length an admin may set.
+pub const MIN_PASSWORD_LEN_CEILING: u32 = 64;
+
 /// Security posture settings (no secrets; the HIBP path is a local file).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct SecuritySettings {
+    /// Minimum length (in characters) for new or changed local passwords (4-64).
+    pub min_password_length: u32,
     /// Check passwords against Have-I-Been-Pwned.
     pub hibp_check: bool,
     /// Local HIBP file; used instead of the API when present.
@@ -79,6 +88,7 @@ pub struct SecuritySettings {
 impl Default for SecuritySettings {
     fn default() -> Self {
         Self {
+            min_password_length: DEFAULT_MIN_PASSWORD_LEN,
             hibp_check: true,
             hibp_local_path: String::new(),
             hsts_max_age: 0,
@@ -155,6 +165,14 @@ impl SecuritySettings {
     pub fn download_allowed(&self, role: &str) -> bool {
         self.library_download_access.admits(role)
     }
+
+    /// Minimum password length clamped to the allowed bounds, so a hand-edited
+    /// row can never drop below the floor or exceed the ceiling.
+    #[must_use]
+    pub fn effective_min_password_length(&self) -> usize {
+        self.min_password_length
+            .clamp(MIN_PASSWORD_LEN_FLOOR, MIN_PASSWORD_LEN_CEILING) as usize
+    }
 }
 
 /// Who may frame a page the app itself shows in a frame (the plugin panel
@@ -182,6 +200,13 @@ impl Section for SecuritySettings {
     const KEY: &'static str = "security_settings";
 
     fn validate(&self) -> Result<(), ConfigError> {
+        check_range(
+            Self::KEY,
+            "min_password_length",
+            self.min_password_length,
+            MIN_PASSWORD_LEN_FLOOR,
+            MIN_PASSWORD_LEN_CEILING,
+        )?;
         check_range(
             Self::KEY,
             "hsts_max_age",
@@ -707,5 +732,33 @@ mod tests {
             .map(|c| c.client_id.as_str())
             .collect();
         assert_eq!(ids, ["good", "a0", "a1", "a2", "a3", "a4", "a5", "a6"]);
+    }
+
+    #[test]
+    fn security_settings_min_password_length_defaults_and_clamps() {
+        let from_empty: SecuritySettings =
+            serde_json::from_str("{}").expect("empty security_settings deserializes");
+        assert_eq!(from_empty.min_password_length, DEFAULT_MIN_PASSWORD_LEN);
+        assert_eq!(from_empty.effective_min_password_length(), 8);
+
+        for (stored, expected) in [(0, 4), (3, 4), (4, 4), (8, 8), (64, 64), (999, 64)] {
+            let settings = SecuritySettings {
+                min_password_length: stored,
+                ..SecuritySettings::default()
+            };
+            assert_eq!(
+                settings.effective_min_password_length(),
+                expected,
+                "stored={stored}"
+            );
+        }
+
+        for (candidate, ok) in [(3, false), (4, true), (64, true), (65, false)] {
+            let settings = SecuritySettings {
+                min_password_length: candidate,
+                ..SecuritySettings::default()
+            };
+            assert_eq!(settings.validate().is_ok(), ok, "candidate={candidate}");
+        }
     }
 }

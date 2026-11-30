@@ -11,7 +11,8 @@ const providers = {
 	plex: true,
 	jellyfin: false,
 	oidc: false,
-	oidc_auto_redirect: false
+	oidc_auto_redirect: false,
+	min_password_length: 8
 };
 
 describe('signing in with Plex while requests are limited', () => {
