@@ -28,7 +28,8 @@ use droppedneedle_providers::RequestPriority;
 
 use super::HeldFolders;
 use super::store::{
-    Entry, EntryOrigin, FileState, HeldFile, HeldRoot, HeldRows, Pairing, local_only_reason,
+    Entry, EntryOrigin, EntryState, FileState, HeldFile, HeldRoot, HeldRows, Pairing,
+    local_only_reason,
 };
 use crate::db::AcquireDb;
 use crate::dispatch::DispatchOrigin;
@@ -1696,8 +1697,80 @@ impl HeldService {
     pub async fn tend(&self) -> usize {
         self.finish_cut_off().await;
         let expired = self.expire_due().await;
+        self.forget_vanished().await;
         self.retry_due().await;
         expired
+    }
+
+    /// Import-folder files a person moved away or deleted leave the list,
+    /// as an action on them would: each held file of an entry waiting for a
+    /// person is looked for beneath the import folder, and one the
+    /// filesystem says is absent is resolved as discarded. A folder that
+    /// cannot be used, a file that cannot be checked or an entry a person
+    /// is acting on is left as it is.
+    async fn forget_vanished(&self) {
+        let entries = match self
+            .read("held.import_folder_entries", |rows| {
+                rows.list(None, true, None, None)
+            })
+            .await
+        {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(%error, "held import-folder entries unreadable; the check waits");
+                return;
+            }
+        };
+        for entry in entries.into_iter().filter(|entry| {
+            entry.origin == EntryOrigin::ImportFolder && entry.state == EntryState::Held
+        }) {
+            let folder = match self.import_folder_now(&entry).await {
+                Ok(Ok(folder)) => folder,
+                // No longer the import folder, or not usable now: its
+                // leftovers stay as they are.
+                Ok(Err(_)) => continue,
+                Err(error) => {
+                    tracing::warn!(entry_id = entry.id, %error, "held entry's import folder unreadable");
+                    continue;
+                }
+            };
+            let mut gone = Vec::new();
+            for file in entry
+                .files
+                .iter()
+                .filter(|file| file.root == HeldRoot::Import)
+            {
+                let Some(path) = super::below(&folder, &file.path) else {
+                    continue;
+                };
+                match tokio::fs::symlink_metadata(&path).await {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        gone.push(file.id)
+                    }
+                    Err(error) => {
+                        tracing::warn!(file_id = file.id, %error, "held file could not be checked");
+                    }
+                }
+            }
+            if gone.is_empty() {
+                continue;
+            }
+            let (entry_id, now) = (entry.id, self.now());
+            if let Err(error) = self
+                .write("held.vanished", move |rows, _| {
+                    if !rows.claim(entry_id)? {
+                        return Ok(0);
+                    }
+                    let moved = rows.resolve(entry_id, &gone, FileState::Discarded, now)?;
+                    rows.release(entry_id, now)?;
+                    Ok(moved)
+                })
+                .await
+            {
+                tracing::warn!(entry_id, %error, "vanished import-folder files stay listed");
+            }
+        }
     }
 
     /// Retry each due entry's files held for a library reason, exactly as
