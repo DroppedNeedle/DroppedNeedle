@@ -345,11 +345,11 @@ Run from the repo root. `make help` lists every target.
   scrobble or statistic reads it.
 - A person's ListenBrainz history lives in `media_imported_listens`, written
   only by `media/src/history/`: from an export ZIP they upload or, with a
-  ListenBrainz link, one asked for through ListenBrainz's export API
-  (`export.rs`), then kept current by `listens.sync`, each listen once by
-  its time and names. An imported listen is never a play: nothing writes
-  `library_play_history` from it, no play count, scrobble or statistic reads
-  it, and a listen in the same second as one of their plays here is not
+  ListenBrainz link and their opt-in, one asked for through ListenBrainz's
+  export API (`export.rs`), then kept current by `listens.sync`, each listen
+  once by its time and names. An imported listen is never a play: nothing
+  writes `library_play_history` from it, no play count, scrobble or statistic
+  reads it, and a listen in the same second as one of their plays here is not
   kept. Every import write checks the person's `media_history_imports` row
   still reads the same file, so a forget stops an import already under way.
 - "Forget my history" (`catalog/src/discover/forget.rs`) deletes a person's
@@ -1073,10 +1073,11 @@ Run from the repo root. `make help` lists every target.
   than the taste build or ordered at another depth than the person's is
   never dealt from; for someone unseen in seven days it is rebuilt only by
   their visit, and an incomplete one counts as final (`not_checked`). A
-  linked person's first set waits for their history import, at most six
-  hours from their first Discover visit. A kept set is a record: nothing
-  rebuilds or changes it, a pick's state is read from requests, the
-  library, Later and feedback, and a new set day counts from the next week.
+  linked person's first set waits while their history import is in flight,
+  at most six hours from their first Discover visit while it runs. A kept set
+  is a record: nothing rebuilds or changes it, a pick's state is read from
+  requests, the library, Later and feedback, and a new set day counts from
+  the next week.
   A set that cannot be built leaves last week's, and the week answer says
   why.
 - A Discover build never drops a section that was good: a section whose own
