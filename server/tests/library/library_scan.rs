@@ -13811,18 +13811,52 @@ fn spin(rig: &RegroupRig, rows: usize) {
     ));
 }
 
+/// Calibrate `spin` sizes and a background write budget for the host running
+/// the test: one `spin` trigger fits comfortably (`<= abort / 4`), six
+/// together outlast `abort` (`>= 1.5 * abort`), and one `slow_rows` trigger
+/// (`8x` one spin) outlasts `abort` on its own.
+fn chunk_spin_budget() -> (usize, usize, LaneLimits) {
+    let conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+    let mut rows = 100_usize;
+    let one = loop {
+        conn.execute_batch(&format!(
+            "DROP TABLE IF EXISTS spin; \
+             CREATE TABLE spin (v INTEGER); \
+             INSERT INTO spin WITH RECURSIVE n(i) AS \
+             (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows}) SELECT i FROM n;"
+        ))
+        .expect("spin table");
+        let start = std::time::Instant::now();
+        let _: i64 = conn
+            .query_row("SELECT COUNT(*) FROM spin a, spin b, spin c", [], |row| {
+                row.get(0)
+            })
+            .expect("spin count");
+        let elapsed = start.elapsed();
+        if elapsed >= Duration::from_millis(60) || rows >= 280 {
+            break elapsed;
+        }
+        rows += 20;
+    };
+    let abort = (one * 4).max(Duration::from_millis(120));
+    let slow_rows = rows * 2;
+    let limits = LaneLimits {
+        background: Budget {
+            warn: abort / 2,
+            abort,
+        },
+        watch_tick: Duration::from_millis(10),
+        ..LaneLimits::default()
+    };
+    (rows, slow_rows, limits)
+}
+
 /// Six hands-off albums replaced in one scan, under a budget one pass's six
 /// holds outlast: the run's end still marks every replacement and owes no
 /// pass afterwards.
 #[tokio::test(flavor = "multi_thread")]
 async fn hold_replacements_chunks_past_the_write_budget() {
-    let limits = LaneLimits {
-        background: Budget {
-            warn: Duration::from_millis(100),
-            abort: Duration::from_millis(250),
-        },
-        ..LaneLimits::default()
-    };
+    let (spin_rows, _, limits) = chunk_spin_budget();
     let mut rig = RegroupRig::with_limits("scan-end-hold-chunks", limits, Arc::new(SystemClock));
     let mut olds = Vec::new();
     for n in 0..6 {
@@ -13838,7 +13872,7 @@ async fn hold_replacements_chunks_past_the_write_budget() {
     for (n, files) in olds.iter().enumerate() {
         landed.push(rig.move_into(files, &format!("n{n}"), "", &format!("New {n}"), None));
     }
-    spin(&rig, 220);
+    spin(&rig, spin_rows);
     rig.run(
         "CREATE TRIGGER slow_takeover BEFORE INSERT ON library_album_takeovers \
          WHEN NEW.cause = 'replaced_hands_off' \
@@ -13874,13 +13908,7 @@ async fn hold_replacements_chunks_past_the_write_budget() {
 /// put back.
 #[tokio::test(flavor = "multi_thread")]
 async fn carry_to_first_half_chunks_without_duplicating_audit_rows() {
-    let limits = LaneLimits {
-        background: Budget {
-            warn: Duration::from_millis(100),
-            abort: Duration::from_millis(250),
-        },
-        ..LaneLimits::default()
-    };
+    let (spin_rows, slow_rows, limits) = chunk_spin_budget();
     let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
         1_800_000_000_000,
     ));
@@ -13911,11 +13939,11 @@ async fn carry_to_first_half_chunks_without_duplicating_audit_rows() {
         rig.tag(&half, &format!("After {n}"));
         landed.push(half);
     }
-    spin(&rig, 220);
+    spin(&rig, spin_rows);
     rig.run(&format!(
         "CREATE TABLE spin_slow (v INTEGER); \
          INSERT INTO spin_slow WITH RECURSIVE n(i) AS \
-         (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) SELECT i FROM n; \
+         (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {slow_rows}) SELECT i FROM n; \
          CREATE TRIGGER slow_carry BEFORE INSERT ON library_catalog_actions \
          WHEN NEW.action_kind = 'retag_first_half' \
          BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END; \
@@ -14002,13 +14030,7 @@ async fn carry_to_first_half_chunks_without_duplicating_audit_rows() {
 /// split copies, each joining in its own bounded chunk.
 #[tokio::test(flavor = "multi_thread")]
 async fn library_wide_joins_chunk_past_the_write_budget() {
-    let limits = LaneLimits {
-        background: Budget {
-            warn: Duration::from_millis(100),
-            abort: Duration::from_millis(250),
-        },
-        ..LaneLimits::default()
-    };
+    let (spin_rows, _, limits) = chunk_spin_budget();
     let mut rig = RegroupRig::with_limits("scan-end-join-chunks", limits, Arc::new(SystemClock));
     rig.plant("filler", 1, "Filler", None);
     rig.scan().await;
@@ -14022,7 +14044,7 @@ async fn library_wide_joins_chunk_past_the_write_budget() {
          UPDATE library_scan_run_scopes SET relative_path = 'filler' WHERE run_id = '{run}';"
     ));
     rig.run(&join_fixture_sql());
-    spin(&rig, 220);
+    spin(&rig, spin_rows);
     rig.run(
         "CREATE TRIGGER slow_alias BEFORE INSERT ON local_album_aliases \
          WHEN NEW.kind = 'merged_album' \
@@ -14126,13 +14148,7 @@ fn join_fixture_sql() -> String {
 /// a store error while they are remembered lifts nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn held_scopes_chunks_remember_and_keeps_holds_on_judge_error() {
-    let limits = LaneLimits {
-        background: Budget {
-            warn: Duration::from_millis(100),
-            abort: Duration::from_millis(250),
-        },
-        ..LaneLimits::default()
-    };
+    let (spin_rows, _, limits) = chunk_spin_budget();
 
     // The hold lifts, and remembering its six rows outlasts the budget as
     // one turn.
@@ -14143,7 +14159,7 @@ async fn held_scopes_chunks_remember_and_keeps_holds_on_judge_error() {
         "INSERT INTO library_scan_held_scopes (root_id, relative_path, held_at, \
          missing_count, indexed_count) VALUES ('music', 'Album', 0, 1, 6);",
     );
-    spin(&rig, 220);
+    spin(&rig, spin_rows);
     rig.run(
         "CREATE TRIGGER slow_remember BEFORE INSERT ON library_scan_unjudged_tracks \
          BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;",

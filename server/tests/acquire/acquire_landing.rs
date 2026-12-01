@@ -7522,6 +7522,10 @@ async fn a_single_found_only_on_its_album_is_held_then_taken_from_the_album() {
     );
     assert_eq!(history.items[0].album_version_only, Some(true));
 
+    // Let the held task's pending slskd file cleanup settle before placing the
+    // file for the follow-up download so cleanup cannot race with its landing.
+    worker.run_once(1).await;
+
     // "Get it from the album": the same track, now imported as the song.
     if !downloads.join("Dummy/04 - Glory Box.flac").is_file() {
         place();
