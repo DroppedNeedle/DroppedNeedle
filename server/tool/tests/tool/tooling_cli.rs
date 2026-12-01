@@ -47,23 +47,17 @@ pub(crate) fn scratch_dir(tag: &str) -> crate::common::ScratchDir {
     crate::common::ScratchDir::new(tag)
 }
 
-/// The compiled tool binary under test: Cargo's per-test variable when
-/// present, else the binary beside the test executable's target dir.
+/// The compiled tool binary under test: the runner's variable when set
+/// (nextest, `cargo test`), else the path Cargo compiled in. Not a path
+/// beside the test executable: Rust 1.100's build-dir layout moved test
+/// executables out of `target/<profile>/deps`.
 pub(crate) fn tool() -> PathBuf {
-    for var in [
-        "CARGO_BIN_EXE_droppedneedle_tool",
-        "CARGO_BIN_EXE_droppedneedle-tool",
-    ] {
-        if let Ok(path) = std::env::var(var) {
-            return PathBuf::from(path);
-        }
-    }
-    std::env::current_exe()
-        .expect("test exe path")
-        .parent()
-        .and_then(|deps| deps.parent())
-        .expect("target dir")
-        .join("droppedneedle-tool")
+    std::env::var_os("NEXTEST_BIN_EXE_droppedneedle-tool")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_droppedneedle-tool"))
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_BIN_EXE_droppedneedle-tool")),
+            PathBuf::from,
+        )
 }
 
 fn passphrase_file(dir: &std::path::Path, passphrase: &str) -> PathBuf {
