@@ -1137,6 +1137,12 @@ async fn a_busy_edition_read_defers_the_dispatch_until_the_edition_reads() {
              INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
                album_artist_id, grouping_source, created_at, updated_at)
                VALUES ('al1', 'r1', 'g', 'T', 't', 'ar1', 'automatic', 0, 0);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+               album_title, album_title_folded, file_format, bit_rate, ingest_source,
+               imported_at, membership_source, availability)
+               VALUES ('tr1', 'al1', 'r1', 'a.mp3', 'a.mp3', 'h', 1, 0, 's', 'T', 't', 'T', 't',
+                 'mp3', 320, 'scan', 0, 'automatic', 'indexed');
              INSERT INTO local_album_external_identities (local_album_id, provider,
                release_group_mbid, release_mbid, decision_source, selected_at, row_revision)
                VALUES ('al1', 'musicbrainz', 'rg-1', 'rel-chosen', 'manual', 5, 1);",

@@ -58,6 +58,7 @@ fn shared_folder_profile(profile: &mut LibraryManagementProfile) {
 /// Plant one FLAC file in `folder/name` with clean tags and confirm a custom
 /// single-track release on it so the naming script puts it under
 /// `artist/album_title/track_number ...`.
+#[allow(clippy::too_many_arguments)]
 async fn plant_and_confirm_single_track(
     managed: &ManagedLibrary,
     folder: &str,

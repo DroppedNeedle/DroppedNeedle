@@ -712,7 +712,7 @@ mod tests {
         std::fs::write(job.join("disc1/extra/notes.log"), b"log").expect("log");
         std::fs::write(sibling.join("keep.flac"), b"keep").expect("sibling file");
 
-        remove_tree_beneath(&[mount.clone()], &job).expect("removes nested tree");
+        remove_tree_beneath(std::slice::from_ref(&mount), &job).expect("removes nested tree");
         assert!(!job.exists(), "job folder removed");
         assert!(category.is_dir(), "category folder untouched");
         assert!(sibling.join("keep.flac").is_file(), "sibling untouched");
@@ -769,7 +769,7 @@ mod tests {
             .expect("linked job");
         std::os::unix::fs::symlink(&outside, mount.join("linked-cat")).expect("linked cat");
 
-        let err = remove_tree_beneath(&[mount.clone()], &mount.join("linked-job"))
+        let err = remove_tree_beneath(std::slice::from_ref(&mount), &mount.join("linked-job"))
             .expect_err("symlink target refused");
         assert!(
             beneath::met_a_link(&err),
@@ -778,25 +778,28 @@ mod tests {
         assert!(outside.join("victim/keep.txt").is_file());
         assert!(mount.join("linked-job").symlink_metadata().is_ok());
 
-        let err = remove_tree_beneath(&[mount.clone()], &mount.join("linked-cat/victim"))
-            .expect_err("symlink ancestor refused");
+        let err = remove_tree_beneath(
+            std::slice::from_ref(&mount),
+            &mount.join("linked-cat/victim"),
+        )
+        .expect_err("symlink ancestor refused");
         assert!(
             beneath::met_a_link(&err),
             "expected link error, got: {err:?}"
         );
         assert!(outside.join("victim/keep.txt").is_file());
 
-        let err = remove_tree_beneath(&[mount.clone()], &mount.join("plain.txt"))
+        let err = remove_tree_beneath(std::slice::from_ref(&mount), &mount.join("plain.txt"))
             .expect_err("non-directory refused");
         assert_eq!(err.raw_os_error(), Some(libc::ENOTDIR));
         assert!(mount.join("plain.txt").is_file());
 
-        let err =
-            remove_tree_beneath(&[mount.clone()], &mount).expect_err("mount root itself refused");
+        let err = remove_tree_beneath(std::slice::from_ref(&mount), &mount)
+            .expect_err("mount root itself refused");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert!(mount.join("real/keep.txt").is_file());
 
-        let err = remove_tree_beneath(&[mount.clone()], &mount.join("real/../real"))
+        let err = remove_tree_beneath(std::slice::from_ref(&mount), &mount.join("real/../real"))
             .expect_err("parent traversal refused");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert!(mount.join("real/keep.txt").is_file());
@@ -819,7 +822,7 @@ mod tests {
 
         // Missing intermediate category subfolder below an existing mount root succeeds.
         remove_tree_beneath(
-            &[mount.clone()],
+            std::slice::from_ref(&mount),
             &mount.join("missing-category/droppedneedle-job"),
         )
         .expect("missing intermediate subfolder below mount root is idempotent");
@@ -827,7 +830,7 @@ mod tests {
         // Missing mount root itself fails closed with NotFound.
         let missing_mount = scratch.join("missing-mount");
         let err = remove_tree_beneath(
-            &[missing_mount.clone()],
+            std::slice::from_ref(&missing_mount),
             &missing_mount.join("music/droppedneedle-job"),
         )
         .expect_err("missing mount root must fail closed");
@@ -852,14 +855,15 @@ mod tests {
         std::fs::write(&mismatched, b"short").expect("mismatched");
 
         assert!(
-            remove_beneath_if_size(&[mount.clone()], &exact, Some(6))
+            remove_beneath_if_size(std::slice::from_ref(&mount), &exact, Some(6))
                 .expect("matching size removes"),
             "matching size returns true"
         );
         assert!(!exact.exists(), "matching file removed");
 
         assert!(
-            remove_beneath_if_size(&[mount.clone()], &unknown, None).expect("unknown size removes"),
+            remove_beneath_if_size(std::slice::from_ref(&mount), &unknown, None)
+                .expect("unknown size removes"),
             "unknown size returns true"
         );
         assert!(!unknown.exists(), "unknown-size file removed");
@@ -891,34 +895,46 @@ mod tests {
         std::os::unix::fs::symlink(&outside, mount.join("linked-dir")).expect("linked dir");
 
         assert!(
-            !remove_beneath_if_size(&[mount.clone()], &mount.join("link-out.flac"), Some(6))
-                .expect("symlink returns Ok(false)"),
+            !remove_beneath_if_size(
+                std::slice::from_ref(&mount),
+                &mount.join("link-out.flac"),
+                Some(6)
+            )
+            .expect("symlink returns Ok(false)"),
             "symlink to outside is not removed"
         );
         assert!(
-            !remove_beneath_if_size(&[mount.clone()], &mount.join("link-out.flac"), None)
-                .expect("symlink with None size returns Ok(false)"),
+            !remove_beneath_if_size(
+                std::slice::from_ref(&mount),
+                &mount.join("link-out.flac"),
+                None
+            )
+            .expect("symlink with None size returns Ok(false)"),
             "symlink with unknown size is not removed"
         );
         assert!(mount.join("link-out.flac").symlink_metadata().is_ok());
         assert!(outside.join("secret.flac").is_file());
 
         assert!(
-            !remove_beneath_if_size(&[mount.clone()], &mount.join("link-in.flac"), Some(6))
-                .expect("inside symlink returns Ok(false)"),
+            !remove_beneath_if_size(
+                std::slice::from_ref(&mount),
+                &mount.join("link-in.flac"),
+                Some(6)
+            )
+            .expect("inside symlink returns Ok(false)"),
             "symlink to inside is not removed"
         );
         assert!(mount.join("subdir/real.flac").is_file());
 
         assert!(
-            !remove_beneath_if_size(&[mount.clone()], &mount.join("subdir"), None)
+            !remove_beneath_if_size(std::slice::from_ref(&mount), &mount.join("subdir"), None)
                 .expect("directory returns Ok(false)"),
             "directory is not removed"
         );
         assert!(mount.join("subdir").is_dir());
 
         let err = remove_beneath_if_size(
-            &[mount.clone()],
+            std::slice::from_ref(&mount),
             &mount.join("linked-dir/secret.flac"),
             None,
         )
@@ -929,12 +945,12 @@ mod tests {
         );
         assert!(outside.join("secret.flac").is_file());
 
-        let err = remove_beneath_if_size(&[mount.clone()], &mount, None)
+        let err = remove_beneath_if_size(std::slice::from_ref(&mount), &mount, None)
             .expect_err("mount root itself refused");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 
         let err = remove_beneath_if_size(
-            &[mount.clone()],
+            std::slice::from_ref(&mount),
             &mount.join("subdir/../subdir/real.flac"),
             None,
         )
@@ -967,12 +983,16 @@ mod tests {
 
         // Missing file and missing intermediate folder below an existing root are idempotent.
         assert!(
-            !remove_beneath_if_size(&[mount.clone()], &album.join("gone.flac"), Some(10))
-                .expect("missing file is Ok(false)")
+            !remove_beneath_if_size(
+                std::slice::from_ref(&mount),
+                &album.join("gone.flac"),
+                Some(10)
+            )
+            .expect("missing file is Ok(false)")
         );
         assert!(
             !remove_beneath_if_size(
-                &[mount.clone()],
+                std::slice::from_ref(&mount),
                 &mount.join("gone-album/01.flac"),
                 Some(10),
             )
@@ -982,7 +1002,7 @@ mod tests {
         // Missing mount root fails closed.
         let missing_mount = scratch.join("missing-mount");
         let err = remove_beneath_if_size(
-            &[missing_mount.clone()],
+            std::slice::from_ref(&missing_mount),
             &missing_mount.join("Album/01.flac"),
             Some(10),
         )
@@ -993,7 +1013,7 @@ mod tests {
         let linked_mount = scratch.join("linked-mount");
         std::os::unix::fs::symlink(&mount, &linked_mount).expect("linked mount");
         let err = remove_beneath_if_size(
-            &[linked_mount.clone()],
+            std::slice::from_ref(&linked_mount),
             &linked_mount.join("Album/01.flac"),
             Some(10),
         )

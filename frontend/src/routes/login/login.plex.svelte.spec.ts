@@ -93,7 +93,7 @@ describe('signing in with Plex while first-admin setup is required', () => {
 
 		await page.getByRole('button', { name: /plex/i }).last().click();
 
-		await expect.element(page.getByText(setupRequired)).toBeVisible({ timeout: 6000 });
+		await expect.element(page.getByText(setupRequired), { timeout: 6000 }).toBeVisible();
 		await expect.element(page.getByText('Plex access denied')).not.toBeInTheDocument();
 	});
 });

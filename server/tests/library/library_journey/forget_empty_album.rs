@@ -170,27 +170,37 @@ async fn manual_forget_empty_album_deletes_rows_preserves_plays_and_unlinks_play
     assert_eq!(play_album, None);
     assert_eq!(play_artist.as_deref(), Some("ar1"));
 
-    let (src, lib_file, src_id, avail, alb_id, cover): (
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = db
+    struct PlaylistTrackRow {
+        source_type: String,
+        library_file_id: Option<String>,
+        track_source_id: Option<String>,
+        available_sources: Option<String>,
+        album_id: Option<String>,
+        cover_url: Option<String>,
+    }
+    let local_row = db
         .query_row(
             "SELECT source_type, library_file_id, track_source_id, available_sources, album_id, cover_url \
              FROM catalog_playlist_tracks WHERE id = 'pt-local'",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| {
+                Ok(PlaylistTrackRow {
+                    source_type: r.get(0)?,
+                    library_file_id: r.get(1)?,
+                    track_source_id: r.get(2)?,
+                    available_sources: r.get(3)?,
+                    album_id: r.get(4)?,
+                    cover_url: r.get(5)?,
+                })
+            },
         )
         .expect("local playlist row");
-    assert_eq!(src, "");
-    assert_eq!(lib_file, None);
-    assert_eq!(src_id, None);
-    assert_eq!(avail.as_deref(), Some("[]"));
-    assert_eq!(alb_id.as_deref(), Some(RG_1));
-    assert_eq!(cover, None);
+    assert_eq!(local_row.source_type, "");
+    assert_eq!(local_row.library_file_id, None);
+    assert_eq!(local_row.track_source_id, None);
+    assert_eq!(local_row.available_sources.as_deref(), Some("[]"));
+    assert_eq!(local_row.album_id.as_deref(), Some(RG_1));
+    assert_eq!(local_row.cover_url, None);
 
     let (h_src, h_lib_file, h_avail, h_alb, h_cover): (
         String,

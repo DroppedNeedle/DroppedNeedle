@@ -92,8 +92,18 @@ fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
             ..LaneLimits::default()
         };
         let db = Db::open_for_tests_with(&path, limits).expect("database opens");
-        let store = SqliteScanStore::new(db, Arc::new(droppedneedle_kernel::clock::SystemClock));
-        (dir, store)
+        let store = SqliteScanStore::new(
+            db.clone(),
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
+        );
+        (dir, db, store)
+    };
+    let read_column = |db: &Db, sql: &str| -> Vec<String> {
+        let sql = sql.to_owned();
+        db.read_blocking("test.read", move |conn| {
+            Ok::<_, droppedneedle_kernel::db::DbError>(column::<String>(conn, &sql))
+        })
+        .expect("read")
     };
     let run_sql = |store: &SqliteScanStore, sql: &str| {
         store
@@ -104,7 +114,7 @@ fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
             .expect("fixture")
     };
     let items: Vec<String> = (0..8).map(|n| format!("i{n}")).collect();
-    let (_dir, store) = make_store("chunk-shrink");
+    let (_dir, db, store) = make_store("chunk-shrink");
     // A count over three 280-row tables costs about 150 ms here, so two of
     // them outlast the 250 ms budget and one fits inside it.
     run_sql(
@@ -116,8 +126,6 @@ fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
          CREATE TRIGGER slow_two BEFORE INSERT ON hits WHEN NEW.item IN ('i2', 'i3') \
          BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;",
     );
-    let conn = droppedneedle_kernel::db::open_connection(&_dir.path().join("app.db"))
-        .expect("side connection opens");
     let done = store
         .write_chunked_by(&RunStop::never(), "chunk_shrink", &items, 2, |chunk, tx| {
             for item in chunk {
@@ -127,18 +135,22 @@ fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
         })
         .expect("the write lands after shrinking");
     assert_eq!(done, items.len());
-    let mut hits: Vec<String> = column(&conn, "SELECT item FROM hits");
+    let mut hits = read_column(&db, "SELECT item FROM hits");
     hits.sort();
     assert_eq!(hits, items, "every item lands");
-    assert_eq!(
-        column::<i64>(&conn, "SELECT COUNT(*) FROM hits WHERE item = 'i0'"),
-        [1],
-        "the first chunk is not run twice"
-    );
+    let first_count = db
+        .read_blocking("test.read", |conn| {
+            Ok::<_, droppedneedle_kernel::db::DbError>(column::<i64>(
+                conn,
+                "SELECT COUNT(*) FROM hits WHERE item = 'i0'",
+            ))
+        })
+        .expect("read");
+    assert_eq!(first_count, [1], "the first chunk is not run twice");
 
     // One item that cannot fit the budget even alone fails the write, and
     // the items before it stay committed.
-    let (_dir2, store) = make_store("chunk-shrink-stuck");
+    let (_dir2, db2, store) = make_store("chunk-shrink-stuck");
     run_sql(
         &store,
         "CREATE TABLE hits (item TEXT NOT NULL); \
@@ -148,8 +160,6 @@ fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
          CREATE TRIGGER slow_five BEFORE INSERT ON hits WHEN NEW.item = 'i5' \
          BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;",
     );
-    let conn = droppedneedle_kernel::db::open_connection(&_dir2.path().join("app.db"))
-        .expect("side connection opens");
     let stuck = store.write_chunked_by(
         &RunStop::never(),
         "chunk_shrink_stuck",
@@ -166,7 +176,7 @@ fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
         matches!(stuck, Err(ScanStoreError::TxTimeout { .. })),
         "a single item out of time fails the write: {stuck:?}"
     );
-    let mut landed: Vec<String> = column(&conn, "SELECT item FROM hits");
+    let mut landed = read_column(&db2, "SELECT item FROM hits");
     landed.sort();
     assert_eq!(landed, items[..5], "the committed prefix stays");
 }
