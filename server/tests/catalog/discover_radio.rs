@@ -944,3 +944,117 @@ async fn turning_sound_analysis_on_brings_the_bench_to_a_built_page() {
     let page = settled_page(&app).await;
     assert!(bench(&page).0.is_some(), "{page}");
 }
+
+/// Genre radio tops up seeds from MusicBrainz `tag_artists` rather than
+/// Last.fm `lastfm_tag_artists`.
+#[tokio::test]
+async fn genre_radio_tops_up_seeds_from_musicbrainz_tag_artists_not_lastfm() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use droppedneedle_catalog::discover::listening::ArtistRow;
+
+    let rig = AuthRig::new("radio-genre-mb").await;
+    plant(&rig, vec![planted(SEED, 0, 0.0)]).await;
+    let script = Arc::new(crate::discover_queue::Script {
+        tag_artists: vec![ArtistRow {
+            name: "artist-0".to_owned(),
+            mbid: Some(mbid(0)),
+            listen_count: None,
+        }],
+        ..Default::default()
+    });
+    let dir = crate::common::ScratchDir::new("radio-genre-mb");
+    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |network| {
+        *network = Arc::clone(&script) as Arc<_>
+    }));
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v3/discover/radio/plan",
+        Some(json!({"seed_type": "genre", "seed_id": "shoegaze", "mode": "library", "count": 5})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        script.tag_artists_reads.load(Ordering::SeqCst),
+        1,
+        "genre radio must top up from MusicBrainz tag_artists"
+    );
+    assert_eq!(
+        script.lastfm_tag_artists_reads.load(Ordering::SeqCst),
+        0,
+        "genre radio must not call Last.fm tag_artists"
+    );
+    let tracks = body["tracks"].as_array().expect("tracks");
+    assert_eq!(
+        tracks.len(),
+        1,
+        "MusicBrainz tag artist seed must resolve to its library track: {body}"
+    );
+    assert_eq!(tracks[0]["local_file_id"], SEED);
+}
+
+/// `ListeningData::loved` caches answers under the 6-hour `STATS` policy
+/// rather than the 15-minute `ACTIVITY` policy, protecting the daily
+/// MetaBrainz budget across repeated visits.
+#[tokio::test]
+async fn listening_data_loved_uses_six_hour_stats_cache_ttl() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use droppedneedle_catalog::discover::facts::KeptFacts;
+    use droppedneedle_catalog::discover::listening::{Ask, ListeningData, LovedTrack};
+    use droppedneedle_kernel::db::cache::CacheDb;
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_providers::ProviderCacheStore;
+
+    let rig = AuthRig::new("loved-stats-ttl").await;
+    let clock = Arc::new(ManualClock::at(1_790_000_000_000));
+    let cache = ProviderCacheStore::new(CacheDb::scratch(), clock.clone());
+    let script = Arc::new(crate::discover_queue::Script {
+        loved: vec![LovedTrack {
+            name: "Creep".to_owned(),
+            artist_name: "Radiohead".to_owned(),
+            artist_mbid: None,
+            album_name: Some("Pablo Honey".to_owned()),
+            recording_mbid: None,
+            image_url: None,
+        }],
+        ..Default::default()
+    });
+    let listening = ListeningData::new(
+        Arc::clone(&script) as Arc<_>,
+        cache,
+        KeptFacts::new(rig.platform.db.clone(), clock.clone()),
+    );
+
+    let first = listening
+        .loved("listener", 10, &Ask::person())
+        .await
+        .expect("first loved read");
+    assert_eq!(first.len(), 1);
+    assert_eq!(script.loved_reads.load(Ordering::SeqCst), 1);
+
+    // 20 minutes later (past old 15m ACTIVITY TTL): must still serve from cache.
+    clock.advance(20 * 60 * 1_000);
+    let second = listening
+        .loved("listener", 10, &Ask::person())
+        .await
+        .expect("cached loved read at 20m");
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        script.loved_reads.load(Ordering::SeqCst),
+        1,
+        "loved() must stay cached past 15m under 6h STATS policy"
+    );
+
+    // 6 hours + 1 second later: cache expires and re-fetches.
+    clock.advance((6 * 3_600 + 1) * 1_000);
+    let third = listening
+        .loved("listener", 10, &Ask::person())
+        .await
+        .expect("refreshed loved read after 6h");
+    assert_eq!(third.len(), 1);
+    assert_eq!(script.loved_reads.load(Ordering::SeqCst), 2);
+}

@@ -2833,6 +2833,1253 @@ async fn background_artist_images_skips_live_audiodb_on_shared_key() {
     );
 }
 
+/// `GET /api/v3/albums/{album_id}/about` returns Wikipedia summary, canonical
+/// `source_url`, and merged case-insensitively deduplicated MB + LB tags with
+/// zero Last.fm calls and zero TheAudioDB calls (both for Wikidata QID
+/// sitelinks and for direct Wikipedia URLs).
+#[tokio::test]
+async fn album_about_returns_wikipedia_summary_and_merged_tags_without_lastfm_or_audiodb() {
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use droppedneedle_providers::{
+        ProviderEndpoints, RequestPriority, audiodb, lastfm, listenbrainz, musicbrainz, wikidata,
+    };
+
+    let wire = Arc::new(ScriptedWire::new());
+    // Album 1: Wikidata relation only -> resolves sitelink -> Wikipedia extract + canonical URL.
+    let rg_wikidata = json!({
+        "id": OK_COMPUTER,
+        "title": "OK Computer",
+        "first-release-date": "1997-05-21",
+        "primary-type": "Album",
+        "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+        "releases": [],
+        "tags": [
+            {"name": "Alternative Rock", "count": 20},
+            {"name": "art rock", "count": 15},
+            {"name": "alternative rock", "count": 5},
+            {"name": "90s", "count": 8}
+        ],
+        "relations": [
+            {"type": "wikidata", "type-id": "rel-wd", "url": {"resource": "https://www.wikidata.org/wiki/Q207807"}}
+        ]
+    })
+    .to_string();
+    wire.answer(
+        &format!("{}/release-group/{OK_COMPUTER}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        rg_wikidata,
+    );
+    wire.answer(
+        &format!(
+            "{}/wiki/Special:EntityData/Q207807.json",
+            wikidata::WIKIDATA_BASE
+        ),
+        200,
+        &[],
+        json!({
+            "entities": {
+                "Q207807": {
+                    "id": "Q207807",
+                    "sitelinks": {
+                        "enwiki": { "title": "OK Computer" }
+                    },
+                    "claims": {}
+                }
+            }
+        })
+        .to_string(),
+    );
+    wire.answer(
+        "https://en.wikipedia.org/w/api.php",
+        200,
+        &[],
+        json!({
+            "query": {
+                "pages": {
+                    "123": {
+                        "pageid": 123,
+                        "title": "OK Computer",
+                        "extract": "OK Computer is the third studio album by the English rock band Radiohead."
+                    }
+                }
+            }
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!(
+            "{}/1/metadata/release_group/",
+            listenbrainz::DEFAULT_BASE_URL
+        ),
+        200,
+        &[],
+        json!({
+            OK_COMPUTER: {
+                "tag": {
+                    "artist": [],
+                    "release_group": [
+                        {"tag": "alternative rock", "count": 40, "genre_mbid": "g-alt"},
+                        {"tag": "electronic", "count": 12, "genre_mbid": "g-elec"},
+                        {"tag": "british", "count": 9, "genre_mbid": null}
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    );
+
+    // Album 2: direct Wikipedia URL relation.
+    let rg_direct = json!({
+        "id": KID_A,
+        "title": "Kid A",
+        "first-release-date": "2000-10-02",
+        "primary-type": "Album",
+        "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+        "releases": [],
+        "tags": [{"name": "electronic", "count": 30}],
+        "relations": [
+            {"type": "wikipedia", "type-id": "rel-wp", "url": {"resource": "https://en.wikipedia.org/wiki/Kid_A"}}
+        ]
+    })
+    .to_string();
+    wire.answer(
+        &format!("{}/release-group/{KID_A}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        rg_direct,
+    );
+    wire.answer(
+        "https://en.wikipedia.org/w/api.php",
+        200,
+        &[],
+        json!({
+            "query": {
+                "pages": {
+                    "456": {
+                        "pageid": 456,
+                        "title": "Kid A",
+                        "extract": "Kid A is the fourth studio album by the English rock band Radiohead."
+                    }
+                }
+            }
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!(
+            "{}/1/metadata/release_group/",
+            listenbrainz::DEFAULT_BASE_URL
+        ),
+        200,
+        &[],
+        "{}",
+    );
+
+    let providers = Arc::new(Providers::unpaced_at(
+        wire.clone(),
+        ProviderEndpoints {
+            musicbrainz: musicbrainz::MB_API_BASE.to_owned(),
+            listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
+            wikidata: wikidata::WIKIDATA_BASE.to_owned(),
+            wikipedia: wikidata::WIKIPEDIA_PATTERN.to_owned(),
+            audiodb: audiodb::DEFAULT_BASE_URL.to_owned(),
+            lastfm: lastfm::DEFAULT_BASE_URL.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let dir = crate::common::ScratchDir::new("reads-catalog-album-about");
+    crate::common::migrated_db(&dir.join("app.db"));
+    let rig = AuthRig::new("reads-catalog-album-about").await;
+    rig.seed_user("ada", Role::User).await;
+    rig.sign_in(USER, TOKEN).await;
+    let catalog = catalog_on(
+        Upstream::new(
+            providers,
+            Arc::new(TestSettings {
+                mb_url: musicbrainz::MB_API_BASE.to_owned(),
+            }),
+            rig.deps.clone(),
+            crate::common::listening_store(&rig.platform),
+        ),
+        &dir,
+    );
+    let app = with_test_principal(
+        metadata::routes()
+            .with_state(CatalogDeps { catalog })
+            .into_router(),
+        test_principal(USER, Role::User, "sess-about", SessionKind::Standard),
+    );
+
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v3/albums/{OK_COMPUTER}/about"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["summary"],
+        "OK Computer is the third studio album by the English rock band Radiohead."
+    );
+    assert_eq!(
+        body["source_url"],
+        "https://en.wikipedia.org/wiki/OK_Computer"
+    );
+    let tags: Vec<&str> = body["tags"]
+        .as_array()
+        .expect("tags array")
+        .iter()
+        .map(|v| v.as_str().expect("tag string"))
+        .collect();
+    assert_eq!(
+        tags,
+        vec![
+            "alternative rock",
+            "electronic",
+            "art rock",
+            "90s",
+            "british"
+        ]
+    );
+
+    let (status2, body2) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v3/albums/{KID_A}/about"),
+        None,
+    )
+    .await;
+    assert_eq!(status2, StatusCode::OK, "{body2}");
+    assert_eq!(
+        body2["summary"],
+        "Kid A is the fourth studio album by the English rock band Radiohead."
+    );
+    assert_eq!(body2["source_url"], "https://en.wikipedia.org/wiki/Kid_A");
+    assert_eq!(body2["tags"], json!(["electronic"]));
+
+    let sent = wire.sent();
+    assert!(
+        sent.iter().all(|req| !req.url.as_str().contains("lastfm")
+            && !req.url.as_str().contains("audioscrobbler")),
+        "album about must make zero Last.fm calls"
+    );
+    assert!(
+        sent.iter()
+            .all(|req| !req.url.as_str().contains("theaudiodb.com")),
+        "album about must make zero AudioDB calls"
+    );
+    let _ = RequestPriority::UserInitiated;
+}
+
+/// `GET /api/v3/albums/{album_id}/about` returns empty fields gracefully when
+/// MusicBrainz has no `url-rels` or tags, and omits `source_url` whenever
+/// Wikipedia returns no summary.
+#[tokio::test]
+async fn album_about_returns_empty_when_musicbrainz_has_no_wiki_or_tags() {
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use droppedneedle_providers::{ProviderEndpoints, listenbrainz, musicbrainz, wikidata};
+
+    let wire = Arc::new(ScriptedWire::new());
+    let rg_bare = json!({
+        "id": LIVE,
+        "title": "Bare Album",
+        "primary-type": "Album",
+        "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+        "releases": [],
+        "tags": [],
+        "relations": []
+    })
+    .to_string();
+    wire.answer(
+        &format!("{}/release-group/{LIVE}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        rg_bare,
+    );
+    wire.answer(
+        &format!(
+            "{}/1/metadata/release_group/",
+            listenbrainz::DEFAULT_BASE_URL
+        ),
+        200,
+        &[],
+        "{}",
+    );
+    // Album with a wiki link whose Wikipedia page is missing -> source_url must be None.
+    let rg_missing_wiki = json!({
+        "id": DUMMY_GROUP,
+        "title": "Missing Wiki",
+        "primary-type": "Album",
+        "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+        "releases": [],
+        "tags": [],
+        "relations": [
+            {"type": "wikipedia", "type-id": "rel-wp", "url": {"resource": "https://en.wikipedia.org/wiki/Nonexistent_Album"}}
+        ]
+    })
+    .to_string();
+    wire.answer(
+        &format!("{}/release-group/{DUMMY_GROUP}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        rg_missing_wiki,
+    );
+    wire.answer(
+        "https://en.wikipedia.org/w/api.php",
+        200,
+        &[],
+        json!({"query": {"pages": {"-1": {"missing": ""}}}}).to_string(),
+    );
+
+    let providers = Arc::new(Providers::unpaced_at(
+        wire.clone(),
+        ProviderEndpoints {
+            musicbrainz: musicbrainz::MB_API_BASE.to_owned(),
+            listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
+            wikidata: wikidata::WIKIDATA_BASE.to_owned(),
+            wikipedia: wikidata::WIKIPEDIA_PATTERN.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let dir = crate::common::ScratchDir::new("reads-catalog-album-about-empty");
+    crate::common::migrated_db(&dir.join("app.db"));
+    let rig = AuthRig::new("reads-catalog-album-about-empty").await;
+    let catalog = catalog_on(
+        Upstream::new(
+            providers,
+            Arc::new(TestSettings {
+                mb_url: musicbrainz::MB_API_BASE.to_owned(),
+            }),
+            rig.deps.clone(),
+            crate::common::listening_store(&rig.platform),
+        ),
+        &dir,
+    );
+
+    let bare = catalog.album_about(LIVE).await.expect("bare album about");
+    assert_eq!(bare.summary, None);
+    assert_eq!(bare.source_url, None);
+    assert!(bare.tags.is_empty());
+
+    let missing_wiki = catalog
+        .album_about(DUMMY_GROUP)
+        .await
+        .expect("missing wiki about");
+    assert_eq!(missing_wiki.summary, None);
+    assert_eq!(
+        missing_wiki.source_url, None,
+        "source_url must be None when summary is None"
+    );
+}
+
+/// Artist `TopAlbums` with NO ListenBrainz token and NO Last.fm key:
+/// - ranks normal artists via anonymous `POST /1/popularity/release-group`,
+/// - ranks prolific artists (>100 release groups) from page 0 without caching
+///   the partial page permanently,
+/// - falls back to unfiltered release groups for compilation/soundtrack-only
+///   artists whose discography `gate::may_offer` empties.
+#[tokio::test]
+async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_compilation_fallbacks()
+{
+    use droppedneedle_kernel::runtime_config::sections::ListenSource;
+    use droppedneedle_providers::executor::Method as ProviderMethod;
+    use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
+    use droppedneedle_providers::{ProviderEndpoints, RequestPriority, listenbrainz, musicbrainz};
+
+    let normal_artist = ARTIST;
+    let prolific_artist = "11111111-2222-4333-8444-555555555555";
+    let comp_artist = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+    let rg_a = "aaaaaaaa-0000-4000-8000-000000000001";
+    let rg_b = "aaaaaaaa-0000-4000-8000-000000000002";
+    let rg_p1 = "bbbbbbbb-0000-4000-8000-000000000001";
+    let rg_p2 = "bbbbbbbb-0000-4000-8000-000000000002";
+    let rg_c1 = "cccccccc-0000-4000-8000-000000000001";
+    let rg_c2 = "cccccccc-0000-4000-8000-000000000002";
+
+    let mb_url = musicbrainz::MB_API_BASE.to_owned();
+    let lb_pop_url = format!(
+        "{}/1/popularity/release-group",
+        listenbrainz::DEFAULT_BASE_URL
+    );
+
+    // 1. Normal keyless artist: ranked by anonymous popularity counts.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        &format!("{mb_url}/release-group"),
+        200,
+        &[],
+        json!({
+            "release-group-count": 2,
+            "release-groups": [
+                {
+                    "id": rg_a,
+                    "title": "Less Popular",
+                    "primary-type": "Album",
+                    "secondary-types": [],
+                    "first-release-date": "2020-01-01",
+                    "artist-credit": [{"name": "Radiohead", "artist": {"id": normal_artist, "name": "Radiohead"}}]
+                },
+                {
+                    "id": rg_b,
+                    "title": "Most Popular",
+                    "primary-type": "Album",
+                    "secondary-types": [],
+                    "first-release-date": "1997-05-21",
+                    "artist-credit": [{"name": "Radiohead", "artist": {"id": normal_artist, "name": "Radiohead"}}]
+                }
+            ]
+        })
+        .to_string(),
+    );
+    wire.on(
+        ProviderMethod::Post,
+        &lb_pop_url,
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: json!([
+                {"release_group_mbid": rg_a, "total_listen_count": 100, "total_user_count": 20},
+                {"release_group_mbid": rg_b, "total_listen_count": 9000, "total_user_count": 500}
+            ])
+            .to_string()
+            .into_bytes(),
+        },
+    );
+    let dir = crate::common::ScratchDir::new("reads-catalog-keyless-albums-normal");
+    crate::common::migrated_db(&dir.join("app.db"));
+    let rig = AuthRig::new("reads-catalog-keyless-albums-normal").await;
+    let catalog = catalog_on(
+        Upstream::new(
+            Arc::new(Providers::unpaced_at(
+                wire.clone(),
+                ProviderEndpoints {
+                    musicbrainz: mb_url.clone(),
+                    listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
+                    ..ProviderEndpoints::closed()
+                },
+            )),
+            Arc::new(TestSettings {
+                mb_url: mb_url.clone(),
+            }),
+            rig.deps.clone(),
+            crate::common::listening_store(&rig.platform),
+        ),
+        &dir,
+    );
+
+    let normal = catalog
+        .top_albums(
+            "unlinked-user",
+            normal_artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("normal keyless top albums");
+    assert_eq!(normal.source, ListenSource::Listenbrainz);
+    assert!(normal.needs_account.is_empty(), "{normal:?}");
+    let normal_titles: Vec<&str> = normal.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(normal_titles, ["Most Popular", "Less Popular"]);
+    assert!(
+        wire.sent()
+            .iter()
+            .filter(|s| s.url.as_str().contains("popularity/release-group"))
+            .all(|s| s
+                .headers
+                .iter()
+                .all(|(k, _)| !k.eq_ignore_ascii_case("authorization"))),
+        "keyless top albums must send no Authorization header"
+    );
+
+    // 2. Prolific artist (>100 release groups): returns ranked page-0 albums and
+    // does NOT cache the partial page permanently under the section cache key.
+    let wire_p = Arc::new(ScriptedWire::new());
+    wire_p.answer(
+        &format!("{mb_url}/release-group"),
+        200,
+        &[],
+        json!({
+            "release-group-count": 150,
+            "release-groups": [
+                {
+                    "id": rg_p1,
+                    "title": "Page Zero Older",
+                    "primary-type": "Album",
+                    "secondary-types": [],
+                    "first-release-date": "1970-01-01",
+                    "artist-credit": [{"name": "Prolific", "artist": {"id": prolific_artist, "name": "Prolific"}}]
+                },
+                {
+                    "id": rg_p2,
+                    "title": "Page Zero Hit",
+                    "primary-type": "Album",
+                    "secondary-types": [],
+                    "first-release-date": "1975-01-01",
+                    "artist-credit": [{"name": "Prolific", "artist": {"id": prolific_artist, "name": "Prolific"}}]
+                }
+            ]
+        })
+        .to_string(),
+    );
+    wire_p.on(
+        ProviderMethod::Post,
+        &lb_pop_url,
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: json!([
+                {"release_group_mbid": rg_p1, "total_listen_count": 50, "total_user_count": 10},
+                {"release_group_mbid": rg_p2, "total_listen_count": 5000, "total_user_count": 300}
+            ])
+            .to_string()
+            .into_bytes(),
+        },
+    );
+    let providers_p = Arc::new(Providers::unpaced_at(
+        wire_p.clone(),
+        ProviderEndpoints {
+            musicbrainz: mb_url.clone(),
+            listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let dir_p = crate::common::ScratchDir::new("reads-catalog-keyless-albums-prolific");
+    crate::common::migrated_db(&dir_p.join("app.db"));
+    let rig_p = AuthRig::new("reads-catalog-keyless-albums-prolific").await;
+    let upstream_p = Upstream::new(
+        providers_p.clone(),
+        Arc::new(TestSettings {
+            mb_url: mb_url.clone(),
+        }),
+        rig_p.deps.clone(),
+        crate::common::listening_store(&rig_p.platform),
+    );
+    let (_, mb_ns) = upstream_p.musicbrainz(RequestPriority::UserInitiated);
+    let catalog_p = catalog_on(upstream_p, &dir_p);
+
+    let prolific = catalog_p
+        .top_albums(
+            "unlinked-user",
+            prolific_artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("prolific keyless top albums");
+    assert!(prolific.needs_account.is_empty());
+    let prolific_titles: Vec<&str> = prolific.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(prolific_titles, ["Page Zero Hit", "Page Zero Older"]);
+    // Partial page-0 result must NOT be stored under either the linked or
+    // keyless section cache key.
+    let linked_key = droppedneedle_providers::CacheKey::new(
+        droppedneedle_providers::Source::ListenBrainz,
+        &["top_album_refs", prolific_artist],
+    );
+    let keyless_key = droppedneedle_providers::CacheKey::new(
+        droppedneedle_providers::Source::ListenBrainz,
+        &[&mb_ns, "keyless_top_album_refs", prolific_artist],
+    );
+    assert!(
+        !providers_p.cache.fresh(&linked_key).await,
+        "prolific page-0 fallback must never write the linked section key"
+    );
+    assert!(
+        !providers_p.cache.fresh(&keyless_key).await,
+        "prolific page-0 fallback must return Partial and never cache permanently"
+    );
+
+    // 3. Compilation/soundtrack-only artist: gate::may_offer filters all out, so
+    // keyless fallback ranks unfiltered release groups instead of returning empty.
+    let wire_c = Arc::new(ScriptedWire::new());
+    wire_c.answer(
+        &format!("{mb_url}/release-group"),
+        200,
+        &[],
+        json!({
+            "release-group-count": 2,
+            "release-groups": [
+                {
+                    "id": rg_c1,
+                    "title": "Film Score Vol 1",
+                    "primary-type": "Album",
+                    "secondary-types": ["Soundtrack"],
+                    "first-release-date": "2018-01-01",
+                    "artist-credit": [{"name": "Composer", "artist": {"id": comp_artist, "name": "Composer"}}]
+                },
+                {
+                    "id": rg_c2,
+                    "title": "Greatest Hits Live",
+                    "primary-type": "Album",
+                    "secondary-types": ["Compilation", "Live"],
+                    "first-release-date": "2015-01-01",
+                    "artist-credit": [{"name": "Composer", "artist": {"id": comp_artist, "name": "Composer"}}]
+                }
+            ]
+        })
+        .to_string(),
+    );
+    wire_c.on(
+        ProviderMethod::Post,
+        &lb_pop_url,
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: json!([
+                {"release_group_mbid": rg_c1, "total_listen_count": 300, "total_user_count": 40},
+                {"release_group_mbid": rg_c2, "total_listen_count": 1200, "total_user_count": 200}
+            ])
+            .to_string()
+            .into_bytes(),
+        },
+    );
+    let dir_c = crate::common::ScratchDir::new("reads-catalog-keyless-albums-comp");
+    crate::common::migrated_db(&dir_c.join("app.db"));
+    let rig_c = AuthRig::new("reads-catalog-keyless-albums-comp").await;
+    let catalog_c = catalog_on(
+        Upstream::new(
+            Arc::new(Providers::unpaced_at(
+                wire_c.clone(),
+                ProviderEndpoints {
+                    musicbrainz: mb_url.clone(),
+                    listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
+                    ..ProviderEndpoints::closed()
+                },
+            )),
+            Arc::new(TestSettings { mb_url }),
+            rig_c.deps.clone(),
+            crate::common::listening_store(&rig_c.platform),
+        ),
+        &dir_c,
+    );
+
+    let comp = catalog_c
+        .top_albums(
+            "unlinked-user",
+            comp_artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("compilation-only keyless top albums");
+    assert!(comp.needs_account.is_empty());
+    let comp_titles: Vec<&str> = comp.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(comp_titles, ["Greatest Hits Live", "Film Score Vol 1"]);
+}
+
+/// Artist `TopSongs` with NO ListenBrainz token and NO Last.fm key:
+/// - uses Wikidata `P2722` Deezer artist ID -> `GET /artist/{id}/top`,
+///   returns songs with `listen_count: None` and `release_name`,
+/// - falls back to strict exact-name Deezer search when no `P2722` ID exists
+///   (filtering out substring artists like `"Slowdive"` for `"Low"`),
+/// - reports `needs_account` only when Deezer also returns 0 tracks.
+#[tokio::test]
+async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_search() {
+    use droppedneedle_kernel::runtime_config::sections::ListenSource;
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use droppedneedle_providers::{
+        ProviderEndpoints, RequestPriority, listenbrainz, musicbrainz, preview, wikidata,
+    };
+
+    let low_artist = "22222222-3333-4444-8555-666666666666";
+    let empty_artist = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+    let wire = Arc::new(ScriptedWire::new());
+
+    // 1. Radiohead: MusicBrainz artist has Wikidata Q44190 -> P2722 = "399" -> /artist/399/top.
+    wire.answer(
+        &format!("{}/artist/{ARTIST}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        json!({
+            "id": ARTIST,
+            "name": "Radiohead",
+            "relations": [
+                {"type": "wikidata", "type-id": "rel-wd", "url": {"resource": "https://www.wikidata.org/wiki/Q44190"}}
+            ]
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{}/w/api.php", wikidata::WIKIDATA_BASE),
+        200,
+        &[],
+        json!({
+            "claims": {
+                "P2722": [{
+                    "mainsnak": {
+                        "datavalue": { "type": "string", "value": "399" }
+                    }
+                }]
+            }
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{}/artist/399/top", preview::DEEZER_API_BASE),
+        200,
+        &[],
+        recorded("deezer", "artist_top_radiohead.json"),
+    );
+
+    // 2. "Low": no Wikidata link -> falls back to strict Deezer search,
+    // filtering out "Slowdive" and keeping "Low".
+    wire.answer(
+        &format!("{}/artist/{low_artist}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        json!({
+            "id": low_artist,
+            "name": "Low",
+            "relations": []
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{}/search", preview::DEEZER_API_BASE),
+        200,
+        &[],
+        json!({
+            "data": [
+                {
+                    "id": 10,
+                    "title": "Alison",
+                    "title_short": "Alison",
+                    "duration": 231,
+                    "rank": 800000,
+                    "artist": {"name": "Slowdive"},
+                    "album": {"title": "Souvlaki"}
+                },
+                {
+                    "id": 11,
+                    "title": "Lullaby",
+                    "title_short": "Lullaby",
+                    "duration": 586,
+                    "rank": 600000,
+                    "artist": {"name": "Low"},
+                    "album": {"title": "I Could Live in Hope"}
+                }
+            ]
+        })
+        .to_string(),
+    );
+
+    // 3. Unknown to Deezer: returns empty -> needs_account includes Listenbrainz.
+    wire.answer(
+        &format!("{}/artist/{empty_artist}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        json!({
+            "id": empty_artist,
+            "name": "Obscure Local Duo",
+            "relations": []
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{}/search", preview::DEEZER_API_BASE),
+        200,
+        &[],
+        json!({"data": []}).to_string(),
+    );
+
+    let dir = crate::common::ScratchDir::new("reads-catalog-keyless-songs");
+    crate::common::migrated_db(&dir.join("app.db"));
+    let rig = AuthRig::new("reads-catalog-keyless-songs").await;
+    let catalog = catalog_on(
+        Upstream::new(
+            Arc::new(Providers::unpaced_at(
+                wire.clone(),
+                ProviderEndpoints {
+                    musicbrainz: musicbrainz::MB_API_BASE.to_owned(),
+                    listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
+                    wikidata: wikidata::WIKIDATA_BASE.to_owned(),
+                    deezer: preview::DEEZER_API_BASE.to_owned(),
+                    ..ProviderEndpoints::closed()
+                },
+            )),
+            Arc::new(TestSettings {
+                mb_url: musicbrainz::MB_API_BASE.to_owned(),
+            }),
+            rig.deps.clone(),
+            crate::common::listening_store(&rig.platform),
+        ),
+        &dir,
+    );
+
+    // Case 1: exact Deezer artist id from Wikidata P2722.
+    let by_id = catalog
+        .top_songs(
+            "unlinked-user",
+            ARTIST,
+            3,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("keyless top songs by id");
+    assert!(by_id.needs_account.is_empty(), "{by_id:?}");
+    let titles: Vec<&str> = by_id.songs.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["Creep", "No Surprises", "Karma Police"]);
+    assert_eq!(by_id.songs[0].release_name.as_deref(), Some("Pablo Honey"));
+    assert!(
+        by_id.songs.iter().all(|s| s.listen_count.is_none()),
+        "Deezer rank must never be placed in listen_count"
+    );
+    // Asking for a different count reuses cached Wikidata P2722 without a second Wikidata call.
+    let _by_id_2 = catalog
+        .top_songs(
+            "unlinked-user",
+            ARTIST,
+            2,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("second count");
+    let wikidata_hits = wire
+        .sent()
+        .iter()
+        .filter(|s| s.url.as_str().starts_with(wikidata::WIKIDATA_BASE))
+        .count();
+    assert_eq!(
+        wikidata_hits, 1,
+        "Wikidata P2722 lookup must be cached across counts"
+    );
+
+    // Case 2: no P2722 -> strict search filters out "Slowdive".
+    let strict = catalog
+        .top_songs(
+            "unlinked-user",
+            low_artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("keyless top songs strict fallback");
+    assert!(strict.needs_account.is_empty(), "{strict:?}");
+    assert_eq!(strict.songs.len(), 1);
+    assert_eq!(strict.songs[0].title, "Lullaby");
+    assert_eq!(strict.songs[0].artist_name, "Low");
+    assert_eq!(
+        strict.songs[0].release_name.as_deref(),
+        Some("I Could Live in Hope")
+    );
+    assert_eq!(strict.songs[0].listen_count, None);
+
+    // Case 3: Deezer also empty -> needs_account marks Listenbrainz.
+    let empty = catalog
+        .top_songs(
+            "unlinked-user",
+            empty_artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("keyless top songs empty");
+    assert!(empty.songs.is_empty());
+    assert_eq!(empty.needs_account, vec![ListenSource::Listenbrainz]);
+}
+
+/// Keyless `TopAlbums` background precache must never poison the cache:
+/// - uncounted `KeptFacts` rows under `BackgroundSync` are held (not cached for
+///   14 days as date-ordered), so a user visit still ranks by popularity;
+/// - compilation-only `Kept::Nothing` under `BackgroundSync` is held (not
+///   cached as `Missing` for 24h), so a user visit still runs the unfiltered
+///   compilation fallback.
+#[tokio::test]
+async fn keyless_top_albums_background_precache_does_not_poison_user_visits() {
+    use droppedneedle_catalog::discover::listening::shared;
+    use droppedneedle_kernel::runtime_config::sections::ListenSource;
+    use droppedneedle_providers::executor::Method as ProviderMethod;
+    use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
+    use droppedneedle_providers::{ProviderEndpoints, RequestPriority, listenbrainz, musicbrainz};
+
+    let uncounted_artist = "33333333-4444-4555-8666-777777777777";
+    let comp_artist = "88888888-9999-4aaa-8bbb-cccccccccccc";
+    let rg_newer = "dddddddd-0000-4000-8000-000000000001";
+    let rg_popular = "dddddddd-0000-4000-8000-000000000002";
+    let rg_soundtrack = "eeeeeeee-0000-4000-8000-000000000001";
+    let mb_url = musicbrainz::MB_API_BASE.to_owned();
+    let lb_pop_url = format!(
+        "{}/1/popularity/release-group",
+        listenbrainz::DEFAULT_BASE_URL
+    );
+
+    let wire = Arc::new(ScriptedWire::new());
+    // First release-group browse (uncounted_artist): two studio albums.
+    wire.answer(
+        &format!("{mb_url}/release-group"),
+        200,
+        &[],
+        json!({
+            "release-group-count": 2,
+            "release-groups": [
+                {
+                    "id": rg_newer,
+                    "title": "Newer Unpopular",
+                    "primary-type": "Album",
+                    "secondary-types": [],
+                    "first-release-date": "2024-01-01",
+                    "artist-credit": [{"name": "Artist", "artist": {"id": uncounted_artist, "name": "Artist"}}]
+                },
+                {
+                    "id": rg_popular,
+                    "title": "Older Hit",
+                    "primary-type": "Album",
+                    "secondary-types": [],
+                    "first-release-date": "1995-01-01",
+                    "artist-credit": [{"name": "Artist", "artist": {"id": uncounted_artist, "name": "Artist"}}]
+                }
+            ]
+        })
+        .to_string(),
+    );
+    // Second release-group browse (comp_artist): soundtrack only.
+    wire.answer(
+        &format!("{mb_url}/release-group"),
+        200,
+        &[],
+        json!({
+            "release-group-count": 1,
+            "release-groups": [
+                {
+                    "id": rg_soundtrack,
+                    "title": "Original Soundtrack",
+                    "primary-type": "Album",
+                    "secondary-types": ["Soundtrack"],
+                    "first-release-date": "2019-01-01",
+                    "artist-credit": [{"name": "Composer", "artist": {"id": comp_artist, "name": "Composer"}}]
+                }
+            ]
+        })
+        .to_string(),
+    );
+    // First LB popularity POST returns 400 (non-retried error) so KeptFacts
+    // keeps the album list WITHOUT counts; subsequent POSTs return 200 with
+    // popularity counts.
+    wire.on(
+        ProviderMethod::Post,
+        &lb_pop_url,
+        Scripted::Answer {
+            status: 400,
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+        },
+    );
+    wire.on(
+        ProviderMethod::Post,
+        &lb_pop_url,
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: json!([
+                {"release_group_mbid": rg_newer, "total_listen_count": 50, "total_user_count": 10},
+                {"release_group_mbid": rg_popular, "total_listen_count": 8000, "total_user_count": 600},
+                {"release_group_mbid": rg_soundtrack, "total_listen_count": 4000, "total_user_count": 300}
+            ])
+            .to_string()
+            .into_bytes(),
+        },
+    );
+
+    let providers = Arc::new(Providers::unpaced_at(
+        wire.clone(),
+        ProviderEndpoints {
+            musicbrainz: mb_url.clone(),
+            listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let rig = AuthRig::new("reads-catalog-keyless-bg-no-poison").await;
+    let catalog = Catalog::new(
+        Upstream::new(
+            providers.clone(),
+            Arc::new(TestSettings { mb_url }),
+            rig.deps.clone(),
+            crate::common::listening_store(&rig.platform),
+        ),
+        LocalCatalog::new(rig.platform.db.clone()),
+        crate::common::bundles::quiet_page_sources(&rig.platform.db, rig.platform.clock.clone()),
+    );
+
+    // Case A: populate KeptFacts album list while popularity counts fail once,
+    // leaving FactKind::Albums Kept::Found and FactKind::AlbumCounts missing.
+    let seeded = shared::artist_albums(
+        &catalog,
+        &providers.listenbrainz,
+        uncounted_artist,
+        5,
+        RequestPriority::UserInitiated,
+    )
+    .await
+    .expect("seed uncounted album list");
+    assert_eq!(seeded.expect("list").len(), 2);
+
+    let bg = catalog
+        .top_albums(
+            "unlinked-user",
+            uncounted_artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::BackgroundSync,
+        )
+        .await
+        .expect("bg uncounted top albums");
+    let bg_titles: Vec<&str> = bg.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(bg_titles, ["Newer Unpopular", "Older Hit"]);
+
+    let user = catalog
+        .top_albums(
+            "unlinked-user",
+            uncounted_artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("user ranked top albums");
+    let user_titles: Vec<&str> = user.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(
+        user_titles,
+        ["Older Hit", "Newer Unpopular"],
+        "background uncounted read must not poison cache for user visits"
+    );
+
+    // Case B: populate KeptFacts for compilation-only artist (gate::may_offer
+    // empties it -> Kept::Nothing).
+    let seeded_comp = shared::artist_albums(
+        &catalog,
+        &providers.listenbrainz,
+        comp_artist,
+        5,
+        RequestPriority::UserInitiated,
+    )
+    .await
+    .expect("seed compilation-only album list");
+    assert!(seeded_comp.expect("empty list").is_empty());
+
+    let bg_comp = catalog
+        .top_albums(
+            "unlinked-user",
+            comp_artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::BackgroundSync,
+        )
+        .await
+        .expect("bg compilation top albums");
+    assert!(bg_comp.albums.is_empty());
+
+    let user_comp = catalog
+        .top_albums(
+            "unlinked-user",
+            comp_artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("user compilation fallback top albums");
+    let comp_titles: Vec<&str> = user_comp.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(
+        comp_titles,
+        ["Original Soundtrack"],
+        "background empty read must not negative-cache compilation-only artist"
+    );
+}
+
+/// `album_about` validates Wikipedia hosts strictly:
+/// - untrusted host (`https://evil.example/wiki/...`) is never queried or
+///   returned as `source_url`;
+/// - `http://en.wikipedia.org/wiki/...` is upgraded to canonical `https://`;
+/// - non-English `https://fr.wikipedia.org/wiki/...` with a `wikidata_id`
+///   falls back to resolving the English Wikipedia sitelink from Wikidata.
+#[tokio::test]
+async fn album_about_validates_wikipedia_host_upgrades_http_and_falls_back_from_non_english() {
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use droppedneedle_providers::{ProviderEndpoints, listenbrainz, musicbrainz, wikidata};
+
+    let rg_evil = "f1111111-1111-4111-8111-111111111111";
+    let rg_http = "f2222222-2222-4222-8222-222222222222";
+    let rg_french = "f3333333-3333-4333-8333-333333333333";
+
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        &format!("{}/release-group/{rg_evil}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        json!({
+            "id": rg_evil,
+            "title": "Evil Link",
+            "primary-type": "Album",
+            "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+            "releases": [],
+            "tags": [],
+            "relations": [
+                {"type": "wikipedia", "type-id": "rel-wp", "url": {"resource": "https://evil.example/wiki/OK_Computer"}}
+            ]
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{}/release-group/{rg_http}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        json!({
+            "id": rg_http,
+            "title": "Kid A",
+            "primary-type": "Album",
+            "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+            "releases": [],
+            "tags": [],
+            "relations": [
+                {"type": "wikipedia", "type-id": "rel-wp", "url": {"resource": "http://en.wikipedia.org/wiki/Kid_A"}}
+            ]
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{}/release-group/{rg_french}", musicbrainz::MB_API_BASE),
+        200,
+        &[],
+        json!({
+            "id": rg_french,
+            "title": "OK Computer",
+            "primary-type": "Album",
+            "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+            "releases": [],
+            "tags": [],
+            "relations": [
+                {"type": "wikipedia", "type-id": "rel-wp", "url": {"resource": "https://fr.wikipedia.org/wiki/OK_Computer"}},
+                {"type": "wikidata", "type-id": "rel-wd", "url": {"resource": "https://www.wikidata.org/wiki/Q207807"}}
+            ]
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!(
+            "{}/wiki/Special:EntityData/Q207807.json",
+            wikidata::WIKIDATA_BASE
+        ),
+        200,
+        &[],
+        json!({
+            "entities": {
+                "Q207807": {
+                    "id": "Q207807",
+                    "sitelinks": {
+                        "enwiki": { "title": "OK Computer" }
+                    },
+                    "claims": {}
+                }
+            }
+        })
+        .to_string(),
+    );
+    wire.answer(
+        "https://en.wikipedia.org/w/api.php",
+        200,
+        &[],
+        json!({
+            "query": {
+                "pages": {
+                    "456": {
+                        "pageid": 456,
+                        "title": "Kid A",
+                        "extract": "Kid A summary."
+                    }
+                }
+            }
+        })
+        .to_string(),
+    );
+    wire.answer(
+        "https://en.wikipedia.org/w/api.php",
+        200,
+        &[],
+        json!({
+            "query": {
+                "pages": {
+                    "123": {
+                        "pageid": 123,
+                        "title": "OK Computer",
+                        "extract": "OK Computer summary."
+                    }
+                }
+            }
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!(
+            "{}/1/metadata/release_group/",
+            listenbrainz::DEFAULT_BASE_URL
+        ),
+        200,
+        &[],
+        "{}",
+    );
+
+    let dir = crate::common::ScratchDir::new("reads-catalog-album-about-host");
+    crate::common::migrated_db(&dir.join("app.db"));
+    let rig = AuthRig::new("reads-catalog-album-about-host").await;
+    let catalog = catalog_on(
+        Upstream::new(
+            Arc::new(Providers::unpaced_at(
+                wire.clone(),
+                ProviderEndpoints {
+                    musicbrainz: musicbrainz::MB_API_BASE.to_owned(),
+                    listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
+                    wikidata: wikidata::WIKIDATA_BASE.to_owned(),
+                    wikipedia: wikidata::WIKIPEDIA_PATTERN.to_owned(),
+                    ..ProviderEndpoints::closed()
+                },
+            )),
+            Arc::new(TestSettings {
+                mb_url: musicbrainz::MB_API_BASE.to_owned(),
+            }),
+            rig.deps.clone(),
+            crate::common::listening_store(&rig.platform),
+        ),
+        &dir,
+    );
+
+    // 1. Untrusted host rejected cleanly without querying Wikipedia.
+    let evil = catalog.album_about(rg_evil).await.expect("evil host");
+    assert_eq!(evil.summary, None);
+    assert_eq!(evil.source_url, None);
+    assert_eq!(
+        wire.sent()
+            .iter()
+            .filter(|s| s.url.as_str().contains("wikipedia.org"))
+            .count(),
+        0,
+        "untrusted host must never trigger Wikipedia extract fetch"
+    );
+
+    // 2. http://en.wikipedia.org upgraded to canonical https://en.wikipedia.org.
+    let http_album = catalog.album_about(rg_http).await.expect("http wiki");
+    assert_eq!(http_album.summary.as_deref(), Some("Kid A summary."));
+    assert_eq!(
+        http_album.source_url.as_deref(),
+        Some("https://en.wikipedia.org/wiki/Kid_A")
+    );
+
+    // 3. Non-English fr.wikipedia.org falls back to Wikidata enwiki sitelink.
+    let french = catalog.album_about(rg_french).await.expect("french wiki");
+    assert_eq!(french.summary.as_deref(), Some("OK Computer summary."));
+    assert_eq!(
+        french.source_url.as_deref(),
+        Some("https://en.wikipedia.org/wiki/OK_Computer")
+    );
+}
+
 /// Now, by the system clock the cache under test runs on.
 fn unix_now() -> u64 {
     use droppedneedle_kernel::clock::Clock as _;

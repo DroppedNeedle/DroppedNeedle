@@ -386,9 +386,33 @@ pub(super) async fn artist_albums<R: AlbumReads>(
     ranked: bool,
     priority: RequestPriority,
 ) -> Result<Option<Vec<RankedAlbum>>, R::Error> {
+    Ok(artist_albums_status(
+        facts,
+        cache,
+        reads,
+        (namespace, artist_mbid),
+        ranked,
+        priority,
+    )
+    .await?
+    .map(|(rows, _)| rows))
+}
+
+/// Like [`artist_albums`], also returning whether the returned list carries
+/// final popularity counts (`false` when `ranked` is true and counts are still
+/// missing or failed to load, so callers can avoid caching a date-order list
+/// as final).
+pub(super) async fn artist_albums_status<R: AlbumReads>(
+    facts: &KeptFacts,
+    cache: &ProviderCacheStore,
+    reads: Arc<R>,
+    (namespace, artist_mbid): (&str, &str),
+    ranked: bool,
+    priority: RequestPriority,
+) -> Result<Option<(Vec<RankedAlbum>, bool)>, R::Error> {
     let artist = lower(artist_mbid);
     if !is_valid_mbid(&artist) {
-        return Ok(Some(Vec::new()));
+        return Ok(Some((Vec::new(), true)));
     }
     let read = || async {
         facts.albums(&artist).await.unwrap_or_else(|cause| {
@@ -444,10 +468,11 @@ pub(super) async fn artist_albums<R: AlbumReads>(
     if let Err(cause) = facts.note(notes).await {
         tracing::warn!(%cause, "what an album list read saw went unnoted");
     }
+    let counts_final = !ranked || is_counted(&counted);
     Ok(match list.kept {
         Kept::Missing => None,
-        Kept::Nothing => Some(Vec::new()),
-        Kept::Found(rows) if ranked => Some(by_listeners(rows)),
-        Kept::Found(rows) => Some(by_date(rows)),
+        Kept::Nothing => Some((Vec::new(), true)),
+        Kept::Found(rows) if ranked => Some((by_listeners(rows), counts_final)),
+        Kept::Found(rows) => Some((by_date(rows), true)),
     })
 }

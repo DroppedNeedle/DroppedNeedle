@@ -869,7 +869,7 @@ impl LiveRadio {
     }
 
     /// Genre seeds: library artists in the genre (the same ones all day
-    /// for this user), topped up with Last.fm's top artists for the tag.
+    /// for this user), topped up with MusicBrainz's top artists for the tag.
     async fn genre_plan_seeds(
         &self,
         user_id: &str,
@@ -888,9 +888,8 @@ impl LiveRadio {
             .collect();
         if seeds.len() < MAX_SEED_ARTISTS {
             let tagged = timed(
-                "lastfm tag artists",
-                self.listening
-                    .lastfm_tag_artists(user_id, genre, 10, &Ask::person()),
+                "musicbrainz tag artists",
+                self.listening.tag_artists(genre, 10, 0, &Ask::person()),
             )
             .await;
             for artist in tagged {

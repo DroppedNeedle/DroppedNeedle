@@ -15,12 +15,12 @@ use droppedneedle_providers::RequestPriority;
 use super::CatalogDeps;
 use super::error::CatalogError;
 use super::models::{
-    AlbumArtistQuery, AlbumBasicInfo, AlbumEditionsResponse, AlbumLastFmQuery, AlbumTracksInfo,
-    ArtistExtendedInfo, ArtistInfo, ArtistLastFmQuery, ArtistPurchaseOptionsResponse,
-    ArtistPurchaseQuery, ArtistReleases, DiscoveryQuery, LastFmAlbumEnrichment,
-    LastFmArtistEnrichment, MoreByArtistResponse, OwnedReleases, PluginDetails,
-    PurchaseOptionsResponse, ReleasesQuery, SimilarAlbumsResponse, SimilarArtistsResponse,
-    TopAlbumsResponse, TopSongsResponse,
+    AlbumAboutResponse, AlbumArtistQuery, AlbumBasicInfo, AlbumEditionsResponse, AlbumLastFmQuery,
+    AlbumTracksInfo, ArtistExtendedInfo, ArtistInfo, ArtistLastFmQuery,
+    ArtistPurchaseOptionsResponse, ArtistPurchaseQuery, ArtistReleases, DiscoveryQuery,
+    LastFmAlbumEnrichment, LastFmArtistEnrichment, MoreByArtistResponse, OwnedReleases,
+    PluginDetails, PurchaseOptionsResponse, ReleasesQuery, SimilarAlbumsResponse,
+    SimilarArtistsResponse, TopAlbumsResponse, TopSongsResponse,
 };
 
 type Answer<T> = Result<Json<T>, ApiError>;
@@ -436,6 +436,26 @@ pub async fn more_by_artist(
             .more_by_artist(&id, &query.artist_id, count)
             .await,
     )
+}
+
+/// Wikipedia summary and merged MusicBrainz/ListenBrainz tags for the album.
+#[utoipa::path(
+    get,
+    tag = "catalog",
+    path = "/api/v3/albums/{album_id}/about",
+    params(("album_id" = String, Path, description = "Release-group MBID, or a library album id identified as one")),
+    responses(
+        (status = 200, description = "Album summary and tags; fields absent when unknown", body = AlbumAboutResponse),
+        (status = 400, description = "Not a MusicBrainz id"),
+        (status = 401, description = "Not authenticated"),
+    )
+)]
+pub async fn album_about(
+    State(deps): State<CatalogDeps>,
+    _user: User,
+    Path(id): Path<String>,
+) -> Answer<AlbumAboutResponse> {
+    answer(deps.catalog.album_about(&id).await)
 }
 
 /// Last.fm summary and tags for the album.

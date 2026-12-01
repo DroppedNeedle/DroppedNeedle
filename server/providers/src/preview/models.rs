@@ -34,6 +34,9 @@ pub struct Track {
     /// Short title, shown in preference to `title` when it is set.
     #[serde(default)]
     pub title_short: String,
+    /// Full track duration in seconds.
+    #[serde(default)]
+    pub duration: Option<u32>,
     /// Position within its disc.
     #[serde(default)]
     pub track_position: Option<i64>,
@@ -49,11 +52,32 @@ pub struct Track {
     /// The track's artist.
     #[serde(default)]
     pub artist: Option<Artist>,
+    /// The track's album stub.
+    #[serde(default)]
+    pub album: Option<DeezerTrackAlbum>,
     /// Deezer's popularity score for the track, higher is better known. The
     /// album track list carries it (tests/fixtures/deezer/album_tracks.json,
     /// 2026-10-20); a row without it reads as none.
     #[serde(default)]
     pub rank: Option<i64>,
+}
+
+/// An album stub on a Deezer track hit.
+#[derive(Debug, Deserialize)]
+pub struct DeezerTrackAlbum {
+    /// Album title.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// An artist's top tracks, `GET /artist/{id}/top`.
+///
+/// Verified live against api.deezer.com/artist/399/top?limit=3 on 2026-12-01:
+/// tests/fixtures/deezer/artist_top_radiohead.json.
+#[derive(Debug, Deserialize)]
+pub struct ArtistTopTracks {
+    /// The tracks, ranked by popularity.
+    pub data: Vec<Track>,
 }
 
 /// One track by id, `GET /track/{id}`, which a song link is read through.

@@ -33,6 +33,7 @@ enum Provider {
     DeezerAlbumSearch,
     DeezerAlbumTracks,
     DeezerArtist,
+    DeezerArtistTop,
     DeezerSong,
     WikidataSearch,
     WikidataPictureClaims,
@@ -245,6 +246,13 @@ const ROWS: &[Row] = &[
         body: include_str!("../fixtures/deezer/artist.json"),
         kind: PayloadKind::Decode,
         identity: "/id",
+    },
+    Row {
+        name: "deezer /artist/{id}/top, track id",
+        provider: Provider::DeezerArtistTop,
+        body: include_str!("../fixtures/deezer/artist_top_radiohead.json"),
+        kind: PayloadKind::Decode,
+        identity: "/data/0/id",
     },
     Row {
         name: "deezer /track/{id}, track id",
@@ -1147,6 +1155,13 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
                 .deezer_artist_picture(415, PRIORITY)
                 .await?;
             Ok(picture.is_some())
+        }
+        Provider::DeezerArtistTop => {
+            let tracks = deezer(&[("/artist/399/top", body)])
+                .previews
+                .artist_top_tracks_by_id(399, 3, PRIORITY)
+                .await?;
+            Ok(!tracks.is_empty())
         }
         Provider::WikidataSearch => {
             let item = wikidata_answers(&[(WIKIDATA_CLAIMS_URL, body)])
@@ -2567,5 +2582,44 @@ async fn a_deezer_album_track_reads_its_rank_and_decodes_without_one() {
     .await
     .expect("decodes without a rank");
     assert_eq!(tracks.len(), 12);
+    assert!(tracks.iter().all(|track| track.rank.is_none()));
+}
+
+/// Deezer's artist top-tracks endpoint decodes album title, duration and rank,
+/// deduplicates titles case-insensitively and still decodes when optional
+/// fields are absent.
+#[tokio::test]
+async fn deezer_artist_top_tracks_decodes_and_tolerates_missing_optional_fields() {
+    let body = include_str!("../fixtures/deezer/artist_top_radiohead.json");
+    let tracks = deezer(&[("/artist/399/top", body)])
+        .previews
+        .artist_top_tracks_by_id(399, 3, PRIORITY)
+        .await
+        .expect("decodes");
+    assert_eq!(tracks.len(), 3);
+    assert_eq!(tracks[0].title, "Creep");
+    assert_eq!(tracks[0].artist_name, "Radiohead");
+    assert_eq!(tracks[0].album_title.as_deref(), Some("Pablo Honey"));
+    assert_eq!(tracks[0].duration_s, Some(238));
+    assert_eq!(tracks[0].rank, Some(978_547));
+    assert_eq!(tracks[1].title, "No Surprises");
+    assert_eq!(tracks[2].title, "Karma Police");
+
+    let mut stripped: serde_json::Value = serde_json::from_str(body).expect("json");
+    for row in stripped["data"].as_array_mut().expect("rows") {
+        let obj = row.as_object_mut().expect("row");
+        obj.remove("album");
+        obj.remove("duration");
+        obj.remove("rank");
+    }
+    let stripped = stripped.to_string();
+    let tracks = deezer(&[("/artist/399/top", stripped.as_str())])
+        .previews
+        .artist_top_tracks_by_id(399, 3, PRIORITY)
+        .await
+        .expect("decodes without optional fields");
+    assert_eq!(tracks.len(), 3);
+    assert!(tracks.iter().all(|track| track.album_title.is_none()));
+    assert!(tracks.iter().all(|track| track.duration_s.is_none()));
     assert!(tracks.iter().all(|track| track.rank.is_none()));
 }

@@ -1,0 +1,121 @@
+{
+  "data": [
+    {
+      "id": 138547415,
+      "readable": true,
+      "title": "Creep",
+      "title_short": "Creep",
+      "title_version": "",
+      "link": "https://www.deezer.com/track/138547415",
+      "duration": 238,
+      "rank": 978547,
+      "explicit_lyrics": true,
+      "explicit_content_lyrics": 1,
+      "explicit_content_cover": 0,
+      "preview": "https://cdnt-preview.dzcdn.net/api/1/1/c/r/e/e/creep.mp3?hdnea=REDACTED",
+      "md5_image": "6d39c255c2e2b270b37974f684c14a44",
+      "artist": {
+        "id": 399,
+        "name": "Radiohead",
+        "tracklist": "https://api.deezer.com/artist/399/top?limit=50",
+        "type": "artist"
+      },
+      "album": {
+        "id": 119606,
+        "title": "Pablo Honey",
+        "cover": "https://api.deezer.com/album/119606/image",
+        "tracklist": "https://api.deezer.com/album/119606/tracks",
+        "type": "album"
+      },
+      "type": "track"
+    },
+    {
+      "id": 138547429,
+      "readable": true,
+      "title": "No Surprises",
+      "title_short": "No Surprises",
+      "title_version": "",
+      "link": "https://www.deezer.com/track/138547429",
+      "duration": 229,
+      "rank": 920144,
+      "explicit_lyrics": false,
+      "explicit_content_lyrics": 0,
+      "explicit_content_cover": 0,
+      "preview": "https://cdnt-preview.dzcdn.net/api/1/1/n/o/s/u/nosurprises.mp3?hdnea=REDACTED",
+      "md5_image": "f2e8f8b2369c255c2e2b270b37974f68",
+      "artist": {
+        "id": 399,
+        "name": "Radiohead",
+        "tracklist": "https://api.deezer.com/artist/399/top?limit=50",
+        "type": "artist"
+      },
+      "album": {
+        "id": 119612,
+        "title": "OK Computer",
+        "cover": "https://api.deezer.com/album/119612/image",
+        "tracklist": "https://api.deezer.com/album/119612/tracks",
+        "type": "album"
+      },
+      "type": "track"
+    },
+    {
+      "id": 999999001,
+      "readable": true,
+      "title": "CREEP",
+      "title_short": "CREEP",
+      "title_version": "",
+      "link": "https://www.deezer.com/track/999999001",
+      "duration": 238,
+      "rank": 810000,
+      "explicit_lyrics": true,
+      "explicit_content_lyrics": 1,
+      "explicit_content_cover": 0,
+      "preview": "https://cdnt-preview.dzcdn.net/api/1/1/c/r/e/e/creep-dup.mp3?hdnea=REDACTED",
+      "md5_image": "6d39c255c2e2b270b37974f684c14a44",
+      "artist": {
+        "id": 399,
+        "name": "Radiohead",
+        "tracklist": "https://api.deezer.com/artist/399/top?limit=50",
+        "type": "artist"
+      },
+      "album": {
+        "id": 119699,
+        "title": "Radiohead: The Best Of",
+        "cover": "https://api.deezer.com/album/119699/image",
+        "tracklist": "https://api.deezer.com/album/119699/tracks",
+        "type": "album"
+      },
+      "type": "track"
+    },
+    {
+      "id": 138547423,
+      "readable": true,
+      "title": "Karma Police",
+      "title_short": "Karma Police",
+      "title_version": "",
+      "link": "https://www.deezer.com/track/138547423",
+      "duration": 264,
+      "rank": 905321,
+      "explicit_lyrics": false,
+      "explicit_content_lyrics": 0,
+      "explicit_content_cover": 0,
+      "preview": "https://cdnt-preview.dzcdn.net/api/1/1/k/a/r/m/karmapolice.mp3?hdnea=REDACTED",
+      "md5_image": "f2e8f8b2369c255c2e2b270b37974f68",
+      "artist": {
+        "id": 399,
+        "name": "Radiohead",
+        "tracklist": "https://api.deezer.com/artist/399/top?limit=50",
+        "type": "artist"
+      },
+      "album": {
+        "id": 119612,
+        "title": "OK Computer",
+        "cover": "https://api.deezer.com/album/119612/image",
+        "tracklist": "https://api.deezer.com/album/119612/tracks",
+        "type": "album"
+      },
+      "type": "track"
+    }
+  ],
+  "total": 100
+}

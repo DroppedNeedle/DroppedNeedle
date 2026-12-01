@@ -749,6 +749,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/albums/{album_id}/about": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Wikipedia summary and merged MusicBrainz/ListenBrainz tags for the album. */
+        get: operations["album_about"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/albums/{album_id}/basic": {
         parameters: {
             query?: never;
@@ -11298,6 +11315,18 @@ export interface components {
          * @enum {string}
          */
         AggregateScope: "all" | "selected";
+        /**
+         * @description `GET /albums/{album_id}/about`: keyless Wikipedia summary and merged
+         *     MusicBrainz/ListenBrainz tags.
+         */
+        AlbumAboutResponse: {
+            /** @description Source Wikipedia page URL, present only when `summary` is set. */
+            source_url?: string | null;
+            /** @description Plain-text Wikipedia summary, when available. */
+            summary?: string | null;
+            /** @description Up to ten deduplicated genre and community tags. */
+            tags: string[];
+        };
         /** @description `GET /albums/{album_id}/basic`: the album header. */
         AlbumBasicInfo: {
             /** @description Album thumbnail already cached from TheAudioDB. */
@@ -30825,6 +30854,47 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    album_about: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Release-group MBID, or a library album id identified as one */
+                album_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Album summary and tags; fields absent when unknown */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumAboutResponse"];
+                };
+            };
+            /** @description Not a MusicBrainz id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
         };
     };

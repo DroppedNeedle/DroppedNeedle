@@ -7,20 +7,23 @@
 //! link when they go out.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use droppedneedle_media::playback::listening::ListeningStore;
 use droppedneedle_providers::listenbrainz::{
-    ListenBrainzClient, ListenBrainzCredentials, TopReleaseGroup,
+    ListenBrainzClient, ListenBrainzCredentials, ReleaseGroupCounts, TopReleaseGroup,
 };
 use droppedneedle_providers::{
     CacheKey, Fetched, Policy, ProviderCacheStore, ProviderError, RequestPriority, Source,
 };
 
+use super::albums::AlbumReads;
 use super::rows::{AlbumFacts, AlbumRow, RankedAlbum, ScoredArtist};
 use super::{albums, similar};
 use crate::discover::facts::KeptFacts;
+use crate::discover::ports::BoxFuture;
 use crate::metadata::Catalog;
+use crate::metadata::artist::ReleaseGroupItem;
 
 /// Whose ListenBrainz link a read lends: a person's own, looked up only
 /// when no fresh answer is held, so a fresh one costs no store read; or
@@ -153,6 +156,120 @@ pub async fn artist_albums(
         rows.truncate(count);
         rows
     }))
+}
+
+/// Outcome of reading an artist's keyless ranked albums for an artist page.
+pub(crate) enum ArtistAlbumsRead {
+    /// Complete kept list with final popularity counts (may be empty if the
+    /// artist has no studio albums/EPs).
+    Complete(Vec<RankedAlbum>),
+    /// Kept list whose popularity counts are missing or failed to load
+    /// (date-ordered; must not be cached as final).
+    Uncounted(Vec<RankedAlbum>),
+    /// Prolific artist (>100 release groups) whose full discography is still
+    /// being walked; carries page 0 captured during the lookup so callers can
+    /// rank it in memory without a second MusicBrainz call.
+    PageZero(Vec<ReleaseGroupItem>),
+    /// Not yet available without dialing out (e.g. background priority).
+    NotYet,
+}
+
+struct CapturingCatalogReads {
+    catalog: Catalog,
+    client: ListenBrainzClient,
+    page_zero: Mutex<Option<Vec<ReleaseGroupItem>>>,
+}
+
+impl AlbumReads for CapturingCatalogReads {
+    type Error = ProviderError;
+
+    fn discography<'a>(
+        &'a self,
+        artist_mbid: &'a str,
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Option<Vec<ReleaseGroupItem>>, ProviderError>> {
+        Box::pin(async move {
+            let list = self
+                .catalog
+                .release_groups(artist_mbid, priority)
+                .await
+                .map_err(albums::provider_error)?;
+            if list.walking {
+                *self
+                    .page_zero
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()) = Some(list.items);
+                Ok(None)
+            } else {
+                Ok(Some(list.items))
+            }
+        })
+    }
+
+    fn counts<'a>(
+        &'a self,
+        release_group_mbids: &'a [String],
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<HashMap<String, ReleaseGroupCounts>, ProviderError>> {
+        Box::pin(async move {
+            self.client
+                .release_group_counts(
+                    release_group_mbids,
+                    &ListenBrainzCredentials::default(),
+                    priority,
+                )
+                .await
+        })
+    }
+}
+
+/// Like [`artist_albums`], but when a prolific artist's discography is still
+/// being walked (>100 release groups), returns the captured page-0 release
+/// groups so the artist page can rank them in memory without making a second
+/// MusicBrainz browse request.
+pub(crate) async fn artist_albums_or_page0(
+    catalog: &Catalog,
+    client: &ListenBrainzClient,
+    artist_mbid: &str,
+    count: usize,
+    priority: RequestPriority,
+) -> Result<ArtistAlbumsRead, ProviderError> {
+    let (_, namespace) = catalog.upstream().musicbrainz(priority);
+    let reads = Arc::new(CapturingCatalogReads {
+        catalog: catalog.clone(),
+        client: client.clone(),
+        page_zero: Mutex::new(None),
+    });
+    let rows = albums::artist_albums_status(
+        catalog.facts(),
+        catalog.upstream().cache(),
+        Arc::clone(&reads),
+        (&namespace, artist_mbid),
+        true,
+        priority,
+    )
+    .await?;
+    Ok(match rows {
+        Some((mut rows, true)) => {
+            rows.truncate(count);
+            ArtistAlbumsRead::Complete(rows)
+        }
+        Some((mut rows, false)) => {
+            rows.truncate(count);
+            ArtistAlbumsRead::Uncounted(rows)
+        }
+        None => {
+            let captured = reads
+                .page_zero
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take();
+            match captured {
+                Some(items) => ArtistAlbumsRead::PageZero(items),
+                None => ArtistAlbumsRead::NotYet,
+            }
+        }
+    })
 }
 
 /// One artist's most played release groups of every type, `count` at
