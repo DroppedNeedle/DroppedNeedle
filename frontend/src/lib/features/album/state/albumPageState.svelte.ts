@@ -60,6 +60,7 @@ import { getActiveRequestsQuery } from '$lib/features/requests/queries/RequestQu
 import { createSwitchRequestedEditionMutation } from '$lib/features/library/queries/EditionQueries.svelte';
 import type { EditionRequestPick } from '$lib/features/library/components/edition/editionSheetState.svelte';
 import {
+	getAlbumAboutQuery,
 	getAlbumBasicQuery,
 	getAlbumLastFmQuery,
 	getAlbumTracksQuery,
@@ -150,11 +151,14 @@ export function createAlbumPageState(
 	const error = $derived(basicQuery.isError && !album ? 'Error loading album' : null);
 	const tracksQuery = getAlbumTracksQuery(userId, albumIdGetter);
 
-	// The shelves and the Last.fm panel sit below the fold: each reads once
-	// its section has come near view, and again for each album it shows.
+	// The shelves, the about card and the Last.fm panel sit below the fold:
+	// each reads once its section has come near view, and again for each album
+	// it shows.
 	let discoveryShownFor = $state<string | null>(null);
+	let aboutShownFor = $state<string | null>(null);
 	let lastfmShownFor = $state<string | null>(null);
 	const showDiscovery = () => (discoveryShownFor = albumIdGetter());
+	const showAbout = () => (aboutShownFor = albumIdGetter());
 	const showLastfm = () => (lastfmShownFor = albumIdGetter());
 
 	// The shelves also wait for the tracklist, which the page shows first.
@@ -167,6 +171,10 @@ export function createAlbumPageState(
 	const similarAlbumsQuery = getSimilarAlbumsQuery(userId, discoveryParams);
 	const loadingDiscovery = $derived(
 		!!album?.artist_id && (moreByArtistQuery.isPending || similarAlbumsQuery.isPending)
+	);
+
+	const aboutQuery = getAlbumAboutQuery(() =>
+		aboutShownFor === albumIdGetter() ? albumIdGetter() : ''
 	);
 
 	// Last.fm and YouTube are read only while they are switched on.
@@ -873,6 +881,12 @@ export function createAlbumPageState(
 		get loadingPlex() {
 			return plexMatchQuery.isLoading;
 		},
+		get albumAbout() {
+			return aboutQuery.data ?? null;
+		},
+		get loadingAbout() {
+			return aboutQuery.isPending;
+		},
 		get lastfmEnrichment() {
 			return lastFmQuery.data ?? null;
 		},
@@ -880,6 +894,7 @@ export function createAlbumPageState(
 			return integrations.lastfm && lastFmQuery.isPending;
 		},
 		showDiscovery,
+		showAbout,
 		showLastfm,
 		get renderedTrackSections() {
 			return renderedTrackSections;

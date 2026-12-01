@@ -233,6 +233,7 @@ function routes(): FakeApi {
 			plan ?? apiError(404, 'NOT_FOUND', 'No edition chosen'),
 		'GET /api/v3/library/albums/{album_id}/history': () => history,
 		'GET /api/v3/albums/{album_id}/edition/acquire': () => ({ latest: editionFetch }),
+		'GET /api/v3/albums/{album_id}/about': { summary: null, source_url: null, tags: [] },
 		'GET /api/v3/albums/{album_id}/lastfm': { listeners: 0, playcount: 0, tags: [] },
 		'GET /api/v3/albums/{album_id}/plugin-details': { links: [], tags: [] },
 		'GET /api/v3/albums/{album_id}/purchase-options': {
@@ -955,6 +956,7 @@ describe('the reads of a cold album page', () => {
 	const lower = [
 		'GET /api/v3/albums/{album_id}/more-by-artist',
 		'GET /api/v3/albums/{album_id}/similar',
+		'GET /api/v3/albums/{album_id}/about',
 		'GET /api/v3/albums/{album_id}/lastfm',
 		'GET /api/v3/albums/{album_id}/plugin-details'
 	] as const;
@@ -1579,6 +1581,113 @@ describe('per-copy album switcher and admin merge', () => {
 		await page.getByLabelText('More album actions').click();
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
+			.not.toBeInTheDocument();
+	});
+});
+
+describe('album about card', () => {
+	const aboutRoute = 'GET /api/v3/albums/{album_id}/about' as const;
+	const lastfmRoute = 'GET /api/v3/albums/{album_id}/lastfm' as const;
+
+	it('shows Wikipedia summary, attribution link, and genre tag pills when Last.fm is off', async () => {
+		api.use({
+			[aboutRoute]: {
+				summary: 'Daylight Hours is the second studio album by Lumen.',
+				source_url: 'https://en.wikipedia.org/wiki/Daylight_Hours',
+				tags: ['dream pop', 'shoegaze']
+			}
+		});
+		await renderPage();
+
+		const aboutRegion = page.getByRole('region', { name: 'About' });
+		await expect.element(aboutRegion).toBeVisible();
+		await expect
+			.element(aboutRegion.getByText('Daylight Hours is the second studio album by Lumen.'))
+			.toBeVisible();
+		const wikiLink = aboutRegion.getByRole('link', { name: 'Wikipedia' });
+		await expect
+			.element(wikiLink)
+			.toHaveAttribute('href', 'https://en.wikipedia.org/wiki/Daylight_Hours');
+		await expect.element(wikiLink).toHaveAttribute('target', '_blank');
+		await expect.element(wikiLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+		const tagLink = aboutRegion.getByRole('link', { name: 'dream pop' });
+		await expect.element(tagLink).toBeVisible();
+		await expect.element(tagLink).toHaveAttribute('href', '/genre?name=dream%20pop');
+		await expect.element(aboutRegion.getByRole('link', { name: 'shoegaze' })).toBeVisible();
+		expect(api.calls(lastfmRoute)).toHaveLength(0);
+	});
+
+	it('hides cleanly when about returns no summary or tags', async () => {
+		api.use({
+			[aboutRoute]: { summary: null, source_url: null, tags: [] }
+		});
+		await renderPage();
+
+		await vi.waitFor(() => expect(api.calls(aboutRoute).length).toBeGreaterThan(0));
+		await expect.element(page.getByRole('region', { name: 'About' })).not.toBeInTheDocument();
+	});
+
+	it('avoids rendering a duplicate Last.fm card when about has content', async () => {
+		await setQueryDataWithPersister(HomeQueryKeyFactory.integrationStatus('user-1'), {
+			download_client: false,
+			jellyfin: false,
+			lastfm: true,
+			library: true,
+			listenbrainz: false,
+			localfiles: true,
+			navidrome: true,
+			plex: false,
+			youtube: false,
+			youtube_api: false
+		});
+		api.use({
+			[aboutRoute]: {
+				summary: 'Wikipedia album overview.',
+				source_url: 'https://en.wikipedia.org/wiki/Daylight_Hours',
+				tags: ['indie rock']
+			},
+			[lastfmRoute]: {
+				summary: 'Last.fm duplicate overview.',
+				listeners: 1200,
+				playcount: 8500,
+				url: 'https://www.last.fm/music/Lumen/Daylight+Hours',
+				tags: [{ name: 'indie rock' }]
+			}
+		});
+		await renderPage();
+
+		const aboutRegion = page.getByRole('region', { name: 'About' });
+		await expect.element(aboutRegion).toBeVisible();
+		await expect.element(aboutRegion.getByText('Wikipedia album overview.')).toBeVisible();
+		await expect.element(page.getByText('Last.fm duplicate overview.')).not.toBeInTheDocument();
+		await expect.element(page.getByText('View on Last.fm')).not.toBeInTheDocument();
+		expect(api.calls(lastfmRoute)).toHaveLength(0);
+	});
+
+	it('suppresses duplicate plugin notes and tags already covered by about', async () => {
+		api.use({
+			[aboutRoute]: {
+				summary: 'Wikipedia album overview.',
+				source_url: 'https://en.wikipedia.org/wiki/Daylight_Hours',
+				tags: ['Dream Pop']
+			},
+			'GET /api/v3/albums/{album_id}/plugin-details': {
+				biography: 'Plugin biography that should stay hidden.',
+				links: [],
+				tags: ['dream pop', 'ambient']
+			}
+		});
+		await renderPage();
+
+		const pluginRegion = page.getByRole('region', { name: 'From plugins' });
+		await expect.element(pluginRegion).toBeVisible();
+		await expect.element(pluginRegion.getByText('ambient', { exact: true })).toBeVisible();
+		await expect
+			.element(pluginRegion.getByText('Plugin biography that should stay hidden.'))
+			.not.toBeInTheDocument();
+		await expect
+			.element(pluginRegion.getByText('dream pop', { exact: true }))
 			.not.toBeInTheDocument();
 	});
 });

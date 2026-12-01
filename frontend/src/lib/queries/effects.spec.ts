@@ -86,6 +86,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	userQuotaChanged: [key('admin', 'auth', 'user-quota', 'u')],
 	albumReread: [
 		key(U, 'albums', 'tracks', 'job'),
+		key('shared', 'albums', 'about', 'job'),
 		key(U, 'album-match', 'job'),
 		key(U, 'library', 'album', 'job')
 	],

@@ -95,6 +95,21 @@ export const getSimilarAlbumsQuery = (
 		};
 	});
 
+export const getAlbumAboutQuery = (getAlbumId: Getter<string>) =>
+	createQuery(() => {
+		const albumId = getAlbumId();
+		return {
+			meta: PERSIST_PROVIDER,
+			queryKey: AlbumQueryKeyFactory.about(albumId),
+			enabled: !!albumId,
+			staleTime: STALE_SLOW,
+			queryFn: ({ signal }: { signal: AbortSignal }) =>
+				api.v3.GET(v3('/api/v3/albums/{album_id}/about', { path: { album_id: albumId } }), {
+					signal
+				})
+		};
+	});
+
 // Last.fm answers null when it is not configured.
 export const getAlbumLastFmQuery = (
 	getParams: Getter<{ albumId: string; artistName: string; albumName: string } | null>

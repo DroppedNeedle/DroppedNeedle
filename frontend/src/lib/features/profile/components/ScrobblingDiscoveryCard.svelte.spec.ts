@@ -517,4 +517,66 @@ describe('Listening history on the profile', () => {
 		await expect.element(page.getByText("Couldn't check your history.")).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 	});
+
+	it('links to the ListenBrainz Last.fm importer when no history is imported yet', async () => {
+		fakeApi({
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(false, true),
+			'GET /api/v3/discover/prefs': discoverPrefs,
+			'GET /api/v3/me/listening-history': nothing
+		});
+		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+
+		await expect.element(page.getByText('Coming from Last.fm?')).toBeVisible();
+		const importLink = page.getByRole('link', { name: 'Import it into ListenBrainz first' });
+		await expect.element(importLink).toBeVisible();
+		await expect
+			.element(importLink)
+			.toHaveAttribute('href', 'https://listenbrainz.org/settings/import/');
+		await expect.element(importLink).toHaveAttribute('target', '_blank');
+		await expect.element(importLink).toHaveAttribute('rel', 'noopener noreferrer');
+	});
+
+	it('also shows the Last.fm importer hint when listening history was forgotten', async () => {
+		fakeApi({
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(false, true),
+			'GET /api/v3/discover/prefs': discoverPrefs,
+			'GET /api/v3/me/listening-history': {
+				...nothing,
+				state: 'forgotten'
+			}
+		});
+		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+
+		await expect.element(page.getByText('Coming from Last.fm?')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Import it into ListenBrainz first' }))
+			.toBeVisible();
+	});
+
+	it('hides the Last.fm importer hint once listening history has a state', async () => {
+		fakeApi({
+			'GET /api/v3/me/connections': linkedAs('ada'),
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(false, true),
+			'GET /api/v3/discover/prefs': discoverPrefs,
+			'GET /api/v3/me/listening-history': {
+				...nothing,
+				state: 'current',
+				source: 'export',
+				account: 'ada',
+				imported_listens: 120
+			}
+		});
+		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+
+		await expect.element(page.getByText('120 listens from ListenBrainz')).toBeVisible();
+		await expect.element(page.getByText('Coming from Last.fm?')).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'Import it into ListenBrainz first' }))
+			.not.toBeInTheDocument();
+	});
 });
