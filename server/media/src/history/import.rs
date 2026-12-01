@@ -104,9 +104,8 @@ async fn run(store: &HistoryStore, job: JobCtx) -> Outcome {
             };
             read_month(store, &user_id, reading, job).await
         }
-        // A first step the tick spread out, for a person with no import.
-        None => export::first(store, job).await,
-        // Forgotten, current or failed; the sweep takes a file left behind.
+        // No import started, or forgotten, current or failed; the sweep takes
+        // any file left behind.
         _ => Outcome::Done,
     }
 }

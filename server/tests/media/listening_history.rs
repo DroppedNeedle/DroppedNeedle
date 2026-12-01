@@ -577,11 +577,12 @@ const IMPORT: droppedneedle_kernel::jobs::queue::JobKind =
     droppedneedle_media::history::import::KIND;
 const SYNC: droppedneedle_kernel::jobs::queue::JobKind = droppedneedle_media::history::sync::KIND;
 
-/// A person who links ListenBrainz gets their history at once through the
-/// export: asked for, waited on, downloaded and read, each listen kept
-/// once, every call with their own token and counted. Asked again after a
-/// failure, while an export is already pending at ListenBrainz, that one
-/// is taken up rather than asked for twice, and the same listens add none.
+/// A person who links ListenBrainz with `import_history: true` gets their
+/// history through the export: asked for, waited on, downloaded and read,
+/// each listen kept once, every call with their own token and counted.
+/// Asked again after a failure, while an export is already pending at
+/// ListenBrainz, that one is taken up rather than asked for twice, and
+/// the same listens add none.
 #[tokio::test]
 async fn a_link_imports_the_history_through_an_export() {
     let lb = ListenBrainz::default();
@@ -595,7 +596,11 @@ async fn a_link_imports_the_history_through_an_export() {
             "PUT",
             "/api/v3/me/connections/listenbrainz",
             &[("authorization", auth)],
-            Some(serde_json::json!({"username": "ada", "user_token": "ada"})),
+            Some(serde_json::json!({
+                "username": "ada",
+                "user_token": "ada",
+                "import_history": true
+            })),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -798,90 +803,92 @@ async fn the_read_starts_at_the_newest_listen_and_stays_quiet_when_it_should() {
     app.stop().await;
 }
 
-/// Ten linked people seen after an upgrade, none of whom opened Profile or
-/// Discover, each get a first import step at a random time within two
-/// days; none is asked for yet. One who opens their Profile starts at once,
-/// in place of their waiting step.
+/// Linking ListenBrainz with the default `import_history: false`, running
+/// the demand tick, and visiting Profile or Discover do not ask
+/// ListenBrainz for a data export. Asking explicitly via
+/// `POST /api/v3/me/listening-history/import` starts the first import for
+/// that person only.
 #[tokio::test]
-async fn first_imports_are_spread_and_a_visit_starts_one_at_once() {
+async fn linking_visiting_and_ticking_do_not_start_an_export_without_opt_in() {
     let lb = ListenBrainz::default();
-    let app = start("history-spread", &lb).await;
-    let (queue, kit) = job_table(&app);
+    let app = start("history-opt-in", &lb).await;
+    let (queue, _kit) = job_table(&app);
     let admin = app.login_admin().await;
-    let first = linked(&app, "listener0").await;
-    let mut people = vec![(first.user_id.clone(), "listener0".to_owned())];
-    for n in 1..10 {
-        let name = format!("listener{n}");
-        people.push((app_listener(&app, &admin, &name).await, name));
-    }
-    let now = kit.clock().now_ms();
+    let ada = app.login_user("listener0").await;
+    let auth = ada.authorization.as_str();
+
+    // Link with default import_history (omitted -> false): no export asked.
+    let (status, body) = app
+        .call(
+            "PUT",
+            "/api/v3/me/connections/listenbrainz",
+            &[("authorization", auth)],
+            Some(serde_json::json!({"username": "listener0", "user_token": "listener0"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Another active linked user who never opted in.
+    let other_id = app_listener(&app, &admin, "listener1").await;
+
+    // Demand tick, Profile visit, and Discover visit stay completely quiet.
     app.state().media.history.tick().await;
-    let mut starts = Vec::new();
-    for (user_id, name) in &people {
+    let status_body = history(&app, auth).await;
+    assert_eq!(status_body["state"], Value::Null, "{status_body}");
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/discover/activity",
+            &[("authorization", auth)],
+            Some(serde_json::json!({ "feature": "discover" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for user_id in [&ada.user_id, &other_id] {
+        assert_eq!(state(&app, user_id), "none", "no import row created");
         assert_eq!(
-            state(&app, user_id),
-            "none",
-            "{name}'s import starts when its step runs"
+            queue.latest(IMPORT, user_id).await.expect("jobs read"),
+            None,
+            "no import job queued"
         );
-        let job = queue
-            .latest(IMPORT, user_id)
-            .await
-            .expect("jobs read")
-            .expect("an import is queued");
-        starts.push(job.not_before_at);
     }
-    let two_days = 2 * 86_400_000;
-    assert!(
-        starts.iter().all(|at| (now..=now + two_days).contains(at)),
-        "within two days: {starts:?}"
-    );
-    starts.sort_unstable();
-    starts.dedup();
-    assert_eq!(starts.len(), 10, "ten different times");
-    assert!(
-        starts[9] - starts[0] > 6 * 3_600_000,
-        "spread out: {starts:?}"
-    );
-    assert!(lb.calls().is_empty(), "nothing asked for yet");
-
-    // One opens their Profile: theirs starts now, the others still wait.
-    history(&app, first.authorization.as_str()).await;
-    app.until("the visitor's export is asked for", || async {
-        (lb.calls().len() >= 2).then_some(())
-    })
-    .await;
-    assert!(
-        lb.seen().iter().all(|seen| seen.token == "listener0"),
-        "only the visitor's: {:?}",
+    let export_seen = || -> Vec<Seen> {
         lb.seen()
+            .into_iter()
+            .filter(|seen| seen.path.starts_with("/1/export"))
+            .collect()
+    };
+    assert!(
+        export_seen().is_empty(),
+        "no export asked of ListenBrainz before opt-in: {:?}",
+        export_seen()
     );
 
-    // The first waiting step's time comes: it starts that person's import
-    // from their link and asks for their export.
-    let mut waiting = Vec::new();
-    for (user_id, name) in &people[1..] {
-        let job = queue
-            .latest(IMPORT, user_id)
-            .await
-            .expect("jobs read")
-            .expect("a step waits");
-        waiting.push((job.not_before_at, user_id.clone(), name.clone()));
-    }
-    waiting.sort();
-    let (due, user_id, name) = waiting[0].clone();
-    kit.clock().set(due);
-    queue.wake();
-    app.until("the step asks for that person's export", || async {
-        lb.seen()
-            .iter()
-            .any(|seen| seen.method == "POST" && seen.token == name)
+    // Opting in explicitly starts the first import for this person only.
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/me/listening-history/import",
+            &[("authorization", auth)],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    app.until("the opt-in export is asked for", || async {
+        lb.calls()
+            .contains(&"POST /1/export/".to_owned())
             .then_some(())
     })
     .await;
-    app.until("the import waits on its export", || async {
-        (state(&app, &user_id) == format!("exporting|{name}|123")).then_some(())
-    })
-    .await;
+    assert_eq!(state(&app, &ada.user_id), "exporting|listener0|123");
+    assert_eq!(state(&app, &other_id), "none");
+    let exports = export_seen();
+    assert!(!exports.is_empty(), "export calls happened");
+    assert!(
+        exports.iter().all(|seen| seen.token == "listener0"),
+        "only the person who opted in: {exports:?}"
+    );
     app.stop().await;
 }
 
@@ -921,8 +928,10 @@ async fn a_forget_before_the_first_import_keeps_it_from_starting() {
 }
 
 /// Linking another account than the one a history is kept from asks
-/// first and stores nothing; on yes, the kept history goes and the new
-/// account's export is asked for.
+/// first and stores nothing; on yes with `import_history: false`, the kept
+/// history is forgotten with no new export; on yes with
+/// `import_history: true`, it is replaced and the new account's export is
+/// asked for.
 #[tokio::test]
 async fn linking_another_account_asks_first_and_replaces_on_yes() {
     let lb = ListenBrainz::default();
@@ -939,13 +948,20 @@ async fn linking_another_account_asks_first_and_replaces_on_yes() {
     .await;
     lb.script().seen.clear();
 
-    let link = |replace: bool| serde_json::json!({"username": "gus", "user_token": "gus", "replace_history": replace});
+    let link = |name: &str, replace: bool, import_history: bool| {
+        serde_json::json!({
+            "username": name,
+            "user_token": name,
+            "replace_history": replace,
+            "import_history": import_history
+        })
+    };
     let (status, body) = app
         .call(
             "PUT",
             "/api/v3/me/connections/listenbrainz",
             &[("authorization", auth)],
-            Some(link(false)),
+            Some(link("gus", false, false)),
         )
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -958,18 +974,48 @@ async fn linking_another_account_asks_first_and_replaces_on_yes() {
         "nothing replaced"
     );
 
+    // Replace without opting in to import: clears old history, starts no export.
     let (status, body) = app
         .call(
             "PUT",
             "/api/v3/me/connections/listenbrainz",
             &[("authorization", auth)],
-            Some(link(true)),
+            Some(link("gus", true, false)),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let body = history(&app, auth).await;
     assert_eq!(body["imported_listens"], 0, "the kept history goes: {body}");
-    assert_eq!(body["account"], "gus", "{body}");
+    assert_eq!(body["state"], "forgotten", "left forgotten: {body}");
+    assert!(
+        lb.calls().is_empty(),
+        "no export asked when import_history is false: {:?}",
+        lb.calls()
+    );
+
+    // Re-seed listens under gus, then replace with hal + import_history: true.
+    let (status, body) = upload(&app, auth, EXPORT).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    imported(&app, auth).await;
+    app.seed(format!(
+        "UPDATE media_history_imports SET account = 'gus' WHERE user_id = '{}'",
+        fay.user_id
+    ))
+    .await;
+    lb.script().seen.clear();
+
+    let (status, body) = app
+        .call(
+            "PUT",
+            "/api/v3/me/connections/listenbrainz",
+            &[("authorization", auth)],
+            Some(link("hal", true, true)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = history(&app, auth).await;
+    assert_eq!(body["imported_listens"], 0, "the kept history goes: {body}");
+    assert_eq!(body["account"], "hal", "{body}");
     app.until("the new account's export is asked for", || async {
         lb.calls()
             .contains(&"POST /1/export/".to_owned())
@@ -977,7 +1023,7 @@ async fn linking_another_account_asks_first_and_replaces_on_yes() {
     })
     .await;
     assert!(
-        lb.seen().iter().all(|seen| seen.token == "gus"),
+        lb.seen().iter().all(|seen| seen.token == "hal"),
         "with the new account's token: {:?}",
         lb.seen()
     );
@@ -1069,7 +1115,15 @@ async fn a_refused_export_request_fails_and_is_not_asked_again() {
     };
 
     let hal = linked(&app, "halle").await;
-    history(&app, hal.authorization.as_str()).await;
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/me/listening-history/import",
+            &[("authorization", hal.authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     until_failed(&app, &hal.user_id).await;
     for _ in 0..3 {
         history(&app, hal.authorization.as_str()).await;
@@ -1085,7 +1139,15 @@ async fn a_refused_export_request_fails_and_is_not_asked_again() {
         script.creates = [(400, ALREADY_ASKED.to_owned())].into();
     }
     let ivy = linked(&app, "ivy").await;
-    history(&app, ivy.authorization.as_str()).await;
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/me/listening-history/import",
+            &[("authorization", ivy.authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     until_failed(&app, &ivy.user_id).await;
     history(&app, ivy.authorization.as_str()).await;
     assert_eq!(
@@ -1108,13 +1170,20 @@ async fn until_failed(app: &TestApp, user_id: &str) {
     .await;
 }
 
-/// Opening Discover starts a linked person's import at once, as their
-/// Profile does.
+/// Opening Discover keeps an already-in-flight import moving (e.g. a
+/// pending row whose job was lost) without starting one for a user who
+/// has not opted in.
 #[tokio::test]
-async fn a_discover_visit_starts_the_import() {
+async fn a_discover_visit_keeps_an_in_flight_import_moving() {
     let lb = ListenBrainz::default();
     let app = start("history-discover", &lb).await;
     let jo = linked(&app, "jolene").await;
+    app.seed(format!(
+        "INSERT INTO media_history_imports (user_id, state, source, account, entries_read, \
+         updated_at) VALUES ('{}', 'pending', 'export', 'jolene', 0, 0)",
+        jo.user_id
+    ))
+    .await;
     let (status, body) = app
         .call(
             "POST",
@@ -1124,7 +1193,7 @@ async fn a_discover_visit_starts_the_import() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    app.until("the export is asked for", || async {
+    app.until("the in-flight export is asked for", || async {
         lb.calls()
             .contains(&"POST /1/export/".to_owned())
             .then_some(())

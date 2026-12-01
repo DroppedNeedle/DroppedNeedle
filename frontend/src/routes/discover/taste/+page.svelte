@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
 	import DiscoverTabs from '$lib/features/discover/components/DiscoverTabs.svelte';
+	import ListenBrainzHistoryPrompt from '$lib/features/discover/components/ListenBrainzHistoryPrompt.svelte';
 	import StatedArtists from '$lib/features/discover/components/StatedArtists.svelte';
 	import TasteChanges from '$lib/features/discover/components/TasteChanges.svelte';
 	import TasteGroupPanel from '$lib/features/discover/components/TasteGroupPanel.svelte';
@@ -108,6 +109,7 @@
 
 <div class="dn-taste-page">
 	{#if facts}<p class="dn-taste-page__phone-facts">{facts.phone}</p>{/if}
+	<ListenBrainzHistoryPrompt class="dn-taste-page__history-prompt" />
 
 	<QueryBoundary query={tasteQuery} what="your taste">
 		{#snippet children(data)}
@@ -177,6 +179,9 @@
 	.dn-taste-page {
 		max-width: 88rem;
 		padding: 0.5rem 2rem 4rem;
+	}
+	.dn-taste-page :global(.dn-taste-page__history-prompt) {
+		margin-bottom: 1.25rem;
 	}
 	.dn-taste-page__follow {
 		display: flex;
@@ -290,6 +295,9 @@
 	@media (max-width: 767px) {
 		.dn-taste-page {
 			padding: 0.25rem 0.5rem 3rem;
+		}
+		.dn-taste-page :global(.dn-taste-page__history-prompt) {
+			margin-bottom: 0.75rem;
 		}
 		.dn-taste-page__phone-facts {
 			display: block;

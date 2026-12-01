@@ -196,8 +196,6 @@ pub(crate) struct Marks {
     pub visits: HashMap<String, i64>,
     /// When the tick last queued each person's read, unix ms.
     pub syncs: HashMap<String, i64>,
-    /// When the tick last queued each person's first import step, unix ms.
-    pub firsts: HashMap<String, i64>,
 }
 
 /// The imported listens and import rows, over the one database.
@@ -352,37 +350,19 @@ impl HistoryStore {
         Ok(started)
     }
 
-    /// Queue the first import step of the people in `first`, each due at
-    /// its time (the jobs table's clock), joining a step already queued,
-    /// and queue the reads of the people in `syncs`, in one write. Nothing
-    /// is written to their import rows: the step starts the import when it
-    /// runs. Answers who got a new step.
-    pub(crate) async fn queue_due(
-        &self,
-        first: Vec<(String, i64)>,
-        syncs: Vec<String>,
-    ) -> Result<Vec<String>, JobError> {
+    /// Queue the reads of the people in `syncs`, in one write.
+    pub(crate) async fn queue_due(&self, syncs: Vec<String>) -> Result<(), JobError> {
         let jobs = self.jobs.clone();
-        let started = self
-            .db
+        self.db
             .write(Lane::Background, "history-due", move |tx| {
-                let mut started = Vec::new();
-                for (user, due_at) in first {
-                    if !jobs
-                        .enqueue_at(tx, KIND, &user, &IMPORT_JOB, due_at)?
-                        .joined
-                    {
-                        started.push(user);
-                    }
-                }
                 for user in syncs {
                     jobs.enqueue(tx, sync::KIND, &user, &IMPORT_JOB)?;
                 }
-                Ok::<_, JobError>(started)
+                Ok::<_, JobError>(())
             })
             .await?;
         self.jobs.wake();
-        Ok(started)
+        Ok(())
     }
 
     /// Ask for an export again for `user_id`, kept from `account`, when
@@ -480,18 +460,6 @@ impl HistoryStore {
             .await?;
         self.jobs.wake();
         Ok(())
-    }
-
-    /// Start a first import from ListenBrainz for `user_id`, kept from
-    /// `account`, when they have none, without touching their jobs: the
-    /// step that runs it is already running. False when they had one.
-    pub(crate) async fn begin_first(&self, user_id: &str, account: &str) -> Result<bool, DbError> {
-        let (user, account, now) = (user_id.to_owned(), account.to_owned(), self.now());
-        self.db
-            .write(Lane::Background, "history-begin", move |tx| {
-                Ok::<_, DbError>(first_export(tx, &user, &account, now)?)
-            })
-            .await
     }
 
     /// Whether `user_id`'s import is still at the step `at` read: no

@@ -112,6 +112,29 @@ function routes(week: Week | (() => Week)): FakeRoutes {
 			next_cursor: null,
 			total: null,
 			record: null
+		}),
+		'GET /api/v3/me/connections': () => ({ connections: [] }),
+		'GET /api/v3/home/integration-status': () => ({
+			download_client: false,
+			jellyfin: false,
+			lastfm: false,
+			library: false,
+			listenbrainz: true,
+			localfiles: false,
+			navidrome: false,
+			plex: false,
+			youtube: false,
+			youtube_api: false
+		}),
+		'GET /api/v3/me/listening-history': () => ({
+			state: null,
+			source: null,
+			account: null,
+			imported_listens: 0,
+			plays: 0,
+			oldest_listened_at: null,
+			newest_listened_at: null,
+			last_synced_at: null
 		})
 	};
 }
@@ -314,6 +337,29 @@ describe('the Discover page', () => {
 		await expect
 			.element(page.getByRole('link', { name: /What is popular on/ }))
 			.toBeInTheDocument();
+	});
+
+	it('prompts to import rather than link when ListenBrainz is connected but history is not imported', async () => {
+		const unimported = ready();
+		if (unimported.set) unimported.set.counts.linked = false;
+		fakeApi({
+			...routes(unimported),
+			'GET /api/v3/me/connections': () => ({
+				connections: [{ service: 'listenbrainz', enabled: true, username: 'ada' }]
+			})
+		});
+		await renderWithQuery(Discover, PROPS, { client: queryClient });
+
+		await expect
+			.element(page.getByRole('heading', { name: 'Pull in your listening history' }))
+			.toBeVisible();
+		await expect
+			.element(
+				pickCard().getByText(
+					'Made from your shelves alone. Import your ListenBrainz history to add what you play elsewhere.'
+				)
+			)
+			.toBeVisible();
 	});
 
 	it('on a phone, puts the cover, the reason and the three buttons on the first screen', async () => {

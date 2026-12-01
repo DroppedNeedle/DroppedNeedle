@@ -95,6 +95,29 @@ function server(groups: Group[]) {
 		[STATED]: { items: [], limit: 30 },
 		[FEEDBACK]: { items: [] },
 		'GET /api/v3/discover/later': { items: [], next_cursor: null, total: 0 },
+		'GET /api/v3/me/connections': { connections: [] },
+		'GET /api/v3/home/integration-status': {
+			download_client: false,
+			jellyfin: false,
+			lastfm: false,
+			library: false,
+			listenbrainz: true,
+			localfiles: false,
+			navidrome: false,
+			plex: false,
+			youtube: false,
+			youtube_api: false
+		},
+		'GET /api/v3/me/listening-history': {
+			state: null,
+			source: null,
+			account: null,
+			imported_listens: 0,
+			plays: 0,
+			oldest_listened_at: null,
+			newest_listened_at: null,
+			last_synced_at: null
+		},
 		[SAY]: ({ body }) => {
 			const asked = body as { kind: Tuning['kind']; target?: string; group_no?: number };
 			const group = groups.find((one) => one.group_no === asked.group_no);

@@ -2,20 +2,27 @@
 //! history. Every import and read job is queued from here, or from the
 //! steps of a running one.
 //!
+//! Importing a ListenBrainz history is opt-in: linking ListenBrainz,
+//! opening Profile or Discover, and the demand tick never ask ListenBrainz
+//! for a data export on their own.
+//!
 //! - [`HistoryStore::visit`]: a person opened their Profile or Discover.
-//!   A linked person with no import gets one now, in place of a first
-//!   start the tick spread out; an import with no step queued or running
-//!   gets one; a history whose read is due ([`next_read_at`]) gets it. A
+//!   An import already in flight with no step queued or running gets one;
+//!   a current history whose read is due ([`next_read_at`]) gets it. A
 //!   step already waiting is never brought forward. Handled at most once a
 //!   minute a person.
-//! - [`HistoryStore::linked_as`]: a person linked ListenBrainz. As a
-//!   visit, and an import that failed is asked for again; with their yes,
-//!   a history kept from another account is replaced.
+//! - [`HistoryStore::linked_as`]: a person linked ListenBrainz. With
+//!   `replace`, a history kept from another account is forgotten first,
+//!   and an export of the new account is asked for only when
+//!   `import_history` is true. Without `replace`, `import_history` starts
+//!   (or retries) an import; otherwise an already-running import or due
+//!   read carries on as a visit.
+//! - [`HistoryStore::start_again`]: the person opted in to import their
+//!   history from ListenBrainz for the first time, or again after a forget
+//!   or a failure.
 //! - [`HistoryStore::tick`]: the demand tick, while Discover's warm cycle
-//!   runs. Each linked person seen in the last seven days who has no
-//!   import gets a first step at a random time within two days, so a new
-//!   version never asks ListenBrainz for every export at once; the step
-//!   starts the import when it runs. Each one whose read is due gets it.
+//!   runs. Each linked person seen in the last seven days whose history is
+//!   already current and whose read is due gets it.
 //!
 //! A read is due six hours after the last one tried, whether it worked or
 //! not; after failed reads it waits as long again as they have been
@@ -33,13 +40,10 @@ use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::jobs::queue::{JobError, State};
 
 use super::HistoryImportState;
-use super::export::jitter;
-use super::store::HistoryStore;
+use super::store::{ForgetError, HistoryStore};
 
 /// How often a person's visits are handled, ms.
 const VISIT_EVERY_MS: i64 = 60_000;
-/// How far first imports the tick starts are spread, ms.
-pub const SPREAD_MS: i64 = 2 * 86_400_000;
 /// How often a person's history is brought up to date, ms.
 pub const SYNC_EVERY_MS: i64 = 6 * 3_600_000;
 /// How recently a person must have been seen for the tick to queue their
@@ -47,8 +51,7 @@ pub const SYNC_EVERY_MS: i64 = 6 * 3_600_000;
 pub const SEEN_WINDOW_MS: i64 = 7 * 86_400_000;
 /// The longest a read waits after failed ones, ms.
 pub const MAX_READ_WAIT_MS: i64 = 7 * 86_400_000;
-/// How long the tick leaves a read or a first step it queued before
-/// queuing it again, ms.
+/// How long the tick leaves a read it queued before queuing it again, ms.
 const REQUEUE_MS: i64 = 3_600_000;
 
 /// Whether a newly linked account differs from the one a history is kept
@@ -68,7 +71,7 @@ pub enum AccountCheck {
     },
 }
 
-/// What asking to import again did.
+/// What asking to import listening history did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartAgain {
     /// An export is asked for.
@@ -93,9 +96,10 @@ pub(crate) fn next_read_at(last_synced_at: Option<i64>, updated_at: i64) -> i64 
 }
 
 impl HistoryStore {
-    /// A person opened their Profile or Discover: start, bring forward or
-    /// bring up to date their history, as the module says. A failure is
-    /// logged; the next visit or tick tries again.
+    /// A person opened their Profile or Discover: keep an in-flight import
+    /// moving or bring a current history up to date, as the module says.
+    /// Never starts a first import on its own. A failure is logged; the
+    /// next visit or tick tries again.
     pub async fn visit(&self, user_id: &str) {
         self.visit_as(user_id, false).await;
     }
@@ -126,30 +130,23 @@ impl HistoryStore {
                 return;
             }
         };
-        let queued = match row {
-            None => self
-                .start_first(user_id, &username, self.job_now())
-                .await
-                .map(|started| {
-                    if started {
-                        tracing::info!("a listening history import started by its person");
-                    }
-                }),
-            Some(row) => match row.state {
-                HistoryImportState::Pending
-                | HistoryImportState::Exporting
-                | HistoryImportState::Importing => self.keep_going(user_id).await,
-                HistoryImportState::Current
-                    if now >= next_read_at(row.last_synced_at, row.updated_at)
-                        && row
-                            .account
-                            .as_deref()
-                            .is_none_or(|kept| kept.eq_ignore_ascii_case(&username)) =>
-                {
-                    self.queue_sync(user_id).await
-                }
-                _ => Ok(()),
-            },
+        let Some(row) = row else {
+            return;
+        };
+        let queued = match row.state {
+            HistoryImportState::Pending
+            | HistoryImportState::Exporting
+            | HistoryImportState::Importing => self.keep_going(user_id).await,
+            HistoryImportState::Current
+                if now >= next_read_at(row.last_synced_at, row.updated_at)
+                    && row
+                        .account
+                        .as_deref()
+                        .is_none_or(|kept| kept.eq_ignore_ascii_case(&username)) =>
+            {
+                self.queue_sync(user_id).await
+            }
+            _ => Ok(()),
         };
         if let Err(error) = queued {
             tracing::warn!(%error, "a visitor's listening history work not queued");
@@ -165,11 +162,16 @@ impl HistoryStore {
         }
     }
 
-    /// A person linked ListenBrainz as `username`: as a visit, and an
-    /// import that failed is asked for again. With `replace`, the person
-    /// said yes to replacing the history kept from another account (see
-    /// [`HistoryStore::account_check`]): it is forgotten and an export of
-    /// the new account's asked for.
+    /// A person linked ListenBrainz as `username`.
+    ///
+    /// With `replace`, the person said yes to clearing the history kept
+    /// from another account (see [`HistoryStore::account_check`]): when
+    /// `import_history` is true it is forgotten and an export of the new
+    /// account is asked for; when false it is forgotten with no new export.
+    ///
+    /// Without `replace`, `import_history` starts a first import or retries
+    /// a failed or forgotten one (while reads are on); otherwise only an
+    /// already-running import continues or a due read queues.
     ///
     /// # Errors
     ///
@@ -179,23 +181,42 @@ impl HistoryStore {
         user_id: &str,
         username: &str,
         replace: bool,
+        import_history: bool,
     ) -> Result<(), JobError> {
         if replace {
-            tracing::info!("a listening history replaced by another account's");
-            return self.replace_account(user_id, username).await;
-        }
-        let row = self.row(user_id).await?;
-        if let Some(row) = row
-            && row.state == HistoryImportState::Failed
-            && self.reads_on()
-            && row
-                .account
-                .as_deref()
-                .is_none_or(|kept| kept.eq_ignore_ascii_case(username))
-        {
-            self.export_again(user_id, username, HistoryImportState::Failed)
-                .await?;
+            if import_history {
+                tracing::info!("a listening history replaced by another account's");
+                return self.replace_account(user_id, username).await;
+            }
+            tracing::info!("a listening history forgotten on link to another account");
+            self.forget(user_id).await.map_err(|error| match error {
+                ForgetError::Db(error) => JobError::Db(error),
+                ForgetError::Jobs(error) => error,
+            })?;
             return Ok(());
+        }
+        if import_history && self.reads_on() {
+            match self.row(user_id).await? {
+                None => {
+                    if self.start_first(user_id, username, self.job_now()).await? {
+                        tracing::info!("a listening history import started on link");
+                    }
+                    return Ok(());
+                }
+                Some(row)
+                    if matches!(
+                        row.state,
+                        HistoryImportState::Failed | HistoryImportState::Forgotten
+                    ) && row
+                        .account
+                        .as_deref()
+                        .is_none_or(|kept| kept.eq_ignore_ascii_case(username)) =>
+                {
+                    self.export_again(user_id, username, row.state).await?;
+                    return Ok(());
+                }
+                Some(_) => {}
+            }
         }
         self.visit_as(user_id, true).await;
         Ok(())
@@ -232,8 +253,9 @@ impl HistoryStore {
         }
     }
 
-    /// The person asked to import their history again, after a forget or
-    /// a failure: an export is asked for now, what is kept staying.
+    /// The person asked to import their history from ListenBrainz, for the
+    /// first time or again after a forget or a failure: an export is asked
+    /// for now, what is kept staying.
     ///
     /// # Errors
     ///
@@ -258,16 +280,16 @@ impl HistoryStore {
             Some(_) => false,
         };
         if started {
-            tracing::info!("a listening history import asked for again by its person");
+            tracing::info!("a listening history import asked for by its person");
             Ok(StartAgain::Started)
         } else {
             Ok(StartAgain::Running)
         }
     }
 
-    /// The demand tick: first imports and reads for the linked people seen
-    /// in the last seven days, as the module says. A failure is logged;
-    /// the next tick tries again.
+    /// The demand tick: six-hourly reads for linked people seen in the last
+    /// seven days whose history is already current. Never starts a first
+    /// import. A failure is logged; the next tick tries again.
     pub async fn tick(&self) {
         if !self.reads_on() {
             return;
@@ -300,7 +322,6 @@ impl HistoryStore {
                 return;
             }
         };
-        let mut first = Vec::new();
         let mut syncs = Vec::new();
         let lately = |queued: &std::collections::HashMap<String, i64>, user: &str| {
             queued
@@ -312,44 +333,22 @@ impl HistoryStore {
                 continue;
             }
             let marks = self.marks();
-            match person.state {
-                None if !lately(&marks.firsts, &person.user_id) => {
-                    first.push((person.user_id, self.job_now() + jitter(SPREAD_MS)));
-                }
-                Some(HistoryImportState::Current)
-                    if now
-                        >= next_read_at(
-                            person.last_synced_at,
-                            person.updated_at.unwrap_or(now),
-                        )
-                        && !lately(&marks.syncs, &person.user_id) =>
-                {
-                    syncs.push(person.user_id);
-                }
-                _ => {}
+            if person.state == Some(HistoryImportState::Current)
+                && now >= next_read_at(person.last_synced_at, person.updated_at.unwrap_or(now))
+                && !lately(&marks.syncs, &person.user_id)
+            {
+                syncs.push(person.user_id);
             }
         }
-        if first.is_empty() && syncs.is_empty() {
+        if syncs.is_empty() {
             return;
         }
-        let (queued_firsts, queued_syncs): (Vec<String>, Vec<String>) = (
-            first.iter().map(|(user, _)| user.clone()).collect(),
-            syncs.clone(),
-        );
-        match self.queue_due(first, syncs).await {
-            Ok(started) => {
+        let queued_syncs = syncs.clone();
+        match self.queue_due(syncs).await {
+            Ok(()) => {
                 let mut marks = self.marks();
-                for user in queued_firsts {
-                    marks.firsts.insert(user, now);
-                }
                 for user in queued_syncs {
                     marks.syncs.insert(user, now);
-                }
-                if !started.is_empty() {
-                    tracing::info!(
-                        people = started.len(),
-                        "listening history imports queued, spread over two days"
-                    );
                 }
             }
             Err(error) => tracing::warn!(%error, "listening history work not queued"),

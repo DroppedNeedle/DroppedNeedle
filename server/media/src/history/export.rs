@@ -115,7 +115,7 @@ fn poll_wait(waited_ms: i64) -> i64 {
 }
 
 /// A random wait up to `most` ms.
-pub(crate) fn jitter(most: i64) -> i64 {
+fn jitter(most: i64) -> i64 {
     let mut bytes = [0u8; 8];
     if getrandom::fill(&mut bytes).is_err() || most <= 0 {
         return most / 2;
@@ -292,49 +292,6 @@ async fn pending_elsewhere(
         job,
     )
     .await
-}
-
-/// A first import step the tick queued for a person with no import: the
-/// import starts now, from their link, and asks for its export.
-pub(crate) async fn first(store: &HistoryStore, job: JobCtx) -> Outcome {
-    if !store.reads_on() {
-        return Outcome::Done;
-    }
-    let Some(username) = store.linked_name(job.key()).await else {
-        return Outcome::Done;
-    };
-    // Up to two days may have passed since the tick saw the person: the
-    // import starts only while they are still seen.
-    let since = store.now_ms().saturating_sub(super::due::SEEN_WINDOW_MS);
-    match droppedneedle_auth::sqlite::seen_since(store.db(), since).await {
-        Ok(seen) if seen.iter().any(|user| user == job.key()) => {}
-        Ok(_) => return Outcome::Done,
-        Err(DbError::Busy { .. }) => return Outcome::Busy,
-        Err(error) => {
-            tracing::warn!(%error, "who was seen unreadable; the import waits");
-            return retry();
-        }
-    }
-    match store.begin_first(job.key(), &username).await {
-        Ok(_) => {}
-        Err(DbError::Busy { .. }) => return Outcome::Busy,
-        Err(error) => {
-            tracing::warn!(%error, "a listening history import not started; trying again");
-            return retry();
-        }
-    }
-    match store.row(job.key()).await {
-        Ok(Some(row)) if row.state == super::HistoryImportState::Pending => {
-            tracing::info!("a listening history import started by the tick");
-            request(store, &row, job).await
-        }
-        Ok(_) => Outcome::Done,
-        Err(DbError::Busy { .. }) => Outcome::Busy,
-        Err(error) => {
-            tracing::warn!(%error, "a listening history import not read; trying again");
-            retry()
-        }
-    }
 }
 
 /// The step for an export ListenBrainz is making.

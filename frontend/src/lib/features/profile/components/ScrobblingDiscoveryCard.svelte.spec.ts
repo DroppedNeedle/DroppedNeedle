@@ -48,12 +48,12 @@ const linkedAs = (username: string) => ({
 	connections: [{ service: 'listenbrainz', enabled: true, username }]
 });
 
-const integrations = (lastfm: boolean): IntegrationStatus => ({
+const integrations = (lastfm: boolean, listenbrainz = true): IntegrationStatus => ({
 	download_client: false,
 	jellyfin: false,
 	lastfm,
 	library: false,
-	listenbrainz: false,
+	listenbrainz,
 	localfiles: false,
 	navidrome: false,
 	plex: false,
@@ -377,12 +377,96 @@ describe('Listening history on the profile', () => {
 		await expect.element(page.getByText('Importing your ListenBrainz history')).toBeVisible();
 	});
 
-	it('asks before a link to another account replaces the kept history', async () => {
+	it('offers a bright Import from ListenBrainz button when linked with no history and starts the import on click', async () => {
+		let asked = false;
+		const api = fakeApi({
+			'GET /api/v3/me/connections': linkedAs('ada'),
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(true, true),
+			'GET /api/v3/discover/prefs': discoverPrefs,
+			'GET /api/v3/me/listening-history': () =>
+				asked ? { ...nothing, state: 'pending', source: 'export', account: 'ada' } : nothing,
+			'POST /api/v3/me/listening-history/import': () => {
+				asked = true;
+				return { ...nothing, state: 'pending', source: 'export', account: 'ada' };
+			}
+		});
+		await renderWithQuery(
+			ScrobblingDiscoveryCard,
+			{ navidromeEnabled: false },
+			{ client: queryClient }
+		);
+
+		await expect
+			.element(
+				page.getByText(
+					'Asks ListenBrainz for a data export (they will email you), then keeps new listens in sync.'
+				)
+			)
+			.toBeVisible();
+		await page.getByRole('button', { name: 'Import from ListenBrainz' }).click();
+		await expect.poll(() => api.calls('POST /api/v3/me/listening-history/import').length).toBe(1);
+		await expect.element(page.getByText('Importing your ListenBrainz history')).toBeVisible();
+	});
+
+	it('hides Import from ListenBrainz while ListenBrainz reads are off on the server', async () => {
+		fakeApi({
+			'GET /api/v3/me/connections': linkedAs('ada'),
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(true, false),
+			'GET /api/v3/discover/prefs': discoverPrefs,
+			'GET /api/v3/me/listening-history': nothing
+		});
+		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+
+		await expect.element(page.getByText('Nothing imported yet.')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Import from ListenBrainz' }))
+			.not.toBeInTheDocument();
+	});
+
+	it('keeps import_history unchecked by default on the Link ListenBrainz form and sends true when ticked', async () => {
 		const sent: unknown[] = [];
 		fakeApi({
 			'GET /api/v3/me/connections': { connections: [] },
 			'GET /api/v3/me/scrobble-preferences': prefs,
-			'GET /api/v3/home/integration-status': integrations(true),
+			'GET /api/v3/home/integration-status': integrations(true, true),
+			'GET /api/v3/discover/prefs': discoverPrefs,
+			'GET /api/v3/me/listening-history': nothing,
+			'PUT /api/v3/me/connections/listenbrainz': (request: FakeRequest) => {
+				sent.push(request.body);
+				return { service: 'listenbrainz', enabled: true, username: 'ada' };
+			}
+		});
+		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+
+		await page.getByRole('button', { name: 'Connect' }).first().click();
+		const checkbox = page.getByRole('checkbox', { name: /Also import my listening history/ });
+		await expect.element(checkbox).not.toBeChecked();
+		await checkbox.click();
+		await expect.element(checkbox).toBeChecked();
+
+		// Closing resets the checkbox to unchecked.
+		await page.getByRole('button', { name: 'Cancel' }).click();
+		await page.getByRole('button', { name: 'Connect' }).first().click();
+		await expect.element(checkbox).not.toBeChecked();
+
+		await page.getByLabelText('ListenBrainz user token').fill('tok');
+		await page.getByLabelText('ListenBrainz username').fill('ada');
+		await checkbox.click();
+		await page.getByRole('button', { name: 'Link account' }).click();
+		await expect.poll(() => sent.length).toBe(1);
+		expect(sent).toEqual([
+			{ user_token: 'tok', username: 'ada', replace_history: false, import_history: true }
+		]);
+	});
+
+	it('asks before a link to another account clears or replaces the kept history', async () => {
+		const sent: unknown[] = [];
+		fakeApi({
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/home/integration-status': integrations(true, true),
 			'GET /api/v3/discover/prefs': discoverPrefs,
 			'GET /api/v3/me/listening-history': {
 				...nothing,
@@ -410,13 +494,13 @@ describe('Listening history on the profile', () => {
 		await page.getByLabelText('ListenBrainz username').fill('bea');
 		await page.getByRole('button', { name: 'Link account' }).click();
 		await expect
-			.element(page.getByText("Replace the history kept from ada with bea's?"))
+			.element(page.getByText('Linking bea clears the history kept from ada.'))
 			.toBeVisible();
-		await page.getByRole('button', { name: 'Replace', exact: true }).click();
+		await page.getByRole('button', { name: 'Clear and link', exact: true }).click();
 		await expect.poll(() => sent.length).toBe(2);
 		expect(sent).toEqual([
-			{ user_token: 'token', username: 'bea', replace_history: false },
-			{ user_token: 'token', username: 'bea', replace_history: true }
+			{ user_token: 'token', username: 'bea', replace_history: false, import_history: false },
+			{ user_token: 'token', username: 'bea', replace_history: true, import_history: false }
 		]);
 	});
 

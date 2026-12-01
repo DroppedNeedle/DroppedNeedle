@@ -4,10 +4,11 @@
 //! A ListenBrainz link is verified before it is stored, and only a verified
 //! pair is stored. A saved visibility reaches the live presence feed at
 //! once, and the personal-mix toggle feeds the requests side's approval
-//! queue through [`MixGrants`]. A new link starts the import of the
-//! person's ListenBrainz history, and a ListenBrainz export file the person
-//! uploads lands in the cache folder; both are read by the history import
-//! job ([`crate::history`]).
+//! queue through [`MixGrants`]. Importing listening history from
+//! ListenBrainz is opt-in (either requested on link or started later via
+//! `/api/v3/me/listening-history/import`), and a ListenBrainz export file
+//! the person uploads lands in the cache folder; both are read by the
+//! history import job ([`crate::history`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -233,11 +234,12 @@ pub async fn update_scrobble_preferences(
 }
 
 /// Link the caller's ListenBrainz account. The credential verifies first;
-/// only a verified pair stores. Once linked, the caller's history is
-/// imported from ListenBrainz. A link of another account than the one a
-/// kept history is from replaces that history, so it needs
-/// `replace_history`: without it the answer is 409
-/// `HISTORY_ACCOUNT_DIFFERS`, with the kept account in
+/// only a verified pair stores. Listening history is imported only when
+/// `import_history` is true; otherwise linking only enables scrobbling
+/// while keeping any existing import or six-hourly sync running. A link of
+/// another account than the one a kept history is from clears or replaces
+/// that history, so it needs `replace_history`: without it the answer is
+/// 409 `HISTORY_ACCOUNT_DIFFERS`, with the kept account in
 /// `details.kept_account`, and nothing is stored or sent.
 #[utoipa::path(
     put,
@@ -283,10 +285,10 @@ pub async fn connect_listenbrainz_route(
     match connect_listenbrainz(&deps, user.user_id(), &body.username, &body.user_token).await {
         Ok(link) => {
             if let Err(error) = history
-                .linked_as(user.user_id(), &link.username, replace)
+                .linked_as(user.user_id(), &link.username, replace, body.import_history)
                 .await
             {
-                tracing::warn!(%error, "a new link's listening history import not started");
+                tracing::warn!(%error, "a new link's listening history update not started");
             }
             Ok(Json(linked(link)))
         }
@@ -444,9 +446,9 @@ pub async fn upload_listening_history(
 }
 
 /// Where the caller's listening history stands: their import, the listens
-/// kept from ListenBrainz and their plays here. Reading it is the caller
-/// looking: a linked caller with no import gets one started, and a history
-/// not brought up to date for six hours gets its read.
+/// kept from ListenBrainz and their plays here. Reading it keeps an
+/// in-flight import moving and queues a six-hourly read when a current
+/// history is due, without starting a first import on its own.
 #[utoipa::path(
     get,
     tag = "listening",
@@ -466,9 +468,10 @@ pub async fn get_listening_history(
     Ok(Json(status.into()))
 }
 
-/// Import the caller's history from ListenBrainz again, after they forgot
-/// it or an import failed: an export is asked for with their own link, and
-/// what is kept stays. The answer says where their history stands.
+/// Start importing the caller's history from ListenBrainz (either for the
+/// first time, or again after they forgot it or an import failed): an
+/// export is asked for with their own link, and what is kept stays. The
+/// answer says where their history stands.
 #[utoipa::path(
     post,
     tag = "listening",

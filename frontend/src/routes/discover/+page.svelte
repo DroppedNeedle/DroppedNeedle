@@ -34,6 +34,7 @@
 	import SectionStateLine from '$lib/features/discover/components/SectionStateLine.svelte';
 	import WeekHeader from '$lib/features/discover/components/WeekHeader.svelte';
 	import DiscoverTabs from '$lib/features/discover/components/DiscoverTabs.svelte';
+	import ListenBrainzHistoryPrompt from '$lib/features/discover/components/ListenBrainzHistoryPrompt.svelte';
 	import Counter from '$lib/features/discover/components/Counter.svelte';
 	import PickCard from '$lib/features/discover/components/PickCard.svelte';
 	import PickCardSkeleton from '$lib/features/discover/components/PickCardSkeleton.svelte';
@@ -92,6 +93,7 @@
 	import type { KitIcon } from '$lib/ui/Button.svelte';
 	import type { StateLook } from '$lib/ui/StatusChip.svelte';
 	import { getSectionPrefsQuery } from '$lib/features/settings/queries/section-prefs.svelte';
+	import { getConnectionsQuery } from '$lib/features/profile/queries/ConnectionsQuery.svelte';
 	import {
 		gapsOf,
 		mixesOf,
@@ -143,6 +145,10 @@
 	const done = $derived(deck.done && moreSettled);
 	const tastes = $derived(set?.tastes ?? []);
 	const linked = $derived(set?.counts.linked ?? true);
+	const connectionsQuery = getConnectionsQuery();
+	const lbConnected = $derived(
+		connectionsQuery.data?.connections.some((c) => c.service === 'listenbrainz') ?? false
+	);
 
 	const looks = $derived(
 		new Map<string, StateLook | undefined>(
@@ -813,6 +819,7 @@
 			depth={setEnabled}
 		/>
 		<DiscoverTabs current="week" class="dn-discover__tabs" />
+		<ListenBrainzHistoryPrompt class="dn-discover__history-prompt" />
 
 		{#if setEnabled}
 			{#if weekQuery.error && !week}
@@ -988,7 +995,9 @@
 						fresh={landing?.key === current.key}
 						note={linked
 							? undefined
-							: 'Made from your shelves alone. Link ListenBrainz to add what you play elsewhere.'}
+							: lbConnected
+								? 'Made from your shelves alone. Import your ListenBrainz history to add what you play elsewhere.'
+								: 'Made from your shelves alone. Link ListenBrainz to add what you play elsewhere.'}
 						recordLabel={recordLabel(current)}
 						sampling={sampling && !paused}
 						hasPrevious={deck.index > 0}
@@ -1271,8 +1280,14 @@
 	.dn-discover-col :global(.dn-discover__tabs) {
 		margin-bottom: 1.25rem;
 	}
+	.dn-discover-col :global(.dn-discover__history-prompt) {
+		margin-bottom: 1.25rem;
+	}
 	@media (max-width: 639px) {
 		.dn-discover-col :global(.dn-discover__tabs) {
+			margin-bottom: 0.75rem;
+		}
+		.dn-discover-col :global(.dn-discover__history-prompt) {
 			margin-bottom: 0.75rem;
 		}
 	}

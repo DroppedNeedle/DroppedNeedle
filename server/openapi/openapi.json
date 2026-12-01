@@ -25349,7 +25349,7 @@
         "tags": [
           "listening"
         ],
-        "summary": "Link the caller's ListenBrainz account. The credential verifies first;\nonly a verified pair stores. Once linked, the caller's history is\nimported from ListenBrainz. A link of another account than the one a\nkept history is from replaces that history, so it needs\n`replace_history`: without it the answer is 409\n`HISTORY_ACCOUNT_DIFFERS`, with the kept account in\n`details.kept_account`, and nothing is stored or sent.",
+        "summary": "Link the caller's ListenBrainz account. The credential verifies first;\nonly a verified pair stores. Listening history is imported only when\n`import_history` is true; otherwise linking only enables scrobbling\nwhile keeping any existing import or six-hourly sync running. A link of\nanother account than the one a kept history is from clears or replaces\nthat history, so it needs `replace_history`: without it the answer is\n409 `HISTORY_ACCOUNT_DIFFERS`, with the kept account in\n`details.kept_account`, and nothing is stored or sent.",
         "operationId": "connect_listenbrainz_route",
         "requestBody": {
           "content": {
@@ -25562,7 +25562,7 @@
         "tags": [
           "listening"
         ],
-        "summary": "Where the caller's listening history stands: their import, the listens\nkept from ListenBrainz and their plays here. Reading it is the caller\nlooking: a linked caller with no import gets one started, and a history\nnot brought up to date for six hours gets its read.",
+        "summary": "Where the caller's listening history stands: their import, the listens\nkept from ListenBrainz and their plays here. Reading it keeps an\nin-flight import moving and queues a six-hourly read when a current\nhistory is due, without starting a first import on its own.",
         "operationId": "get_listening_history",
         "responses": {
           "200": {
@@ -25610,7 +25610,7 @@
         "tags": [
           "listening"
         ],
-        "summary": "Import the caller's history from ListenBrainz again, after they forgot\nit or an import failed: an export is asked for with their own link, and\nwhat is kept stays. The answer says where their history stands.",
+        "summary": "Start importing the caller's history from ListenBrainz (either for the\nfirst time, or again after they forgot it or an import failed): an\nexport is asked for with their own link, and what is kept stays. The\nanswer says where their history stands.",
         "operationId": "import_listening_history",
         "responses": {
           "202": {
@@ -57707,6 +57707,10 @@
           "user_token"
         ],
         "properties": {
+          "import_history": {
+            "type": "boolean",
+            "description": "Also ask ListenBrainz for a data export to import listening history.\nOff by default so linking only scrobbles until the person opts in."
+          },
           "replace_history": {
             "type": "boolean",
             "description": "Replace the listening history kept from another ListenBrainz\naccount with this one's. Without it, a link that would replace one\nanswers 409 `HISTORY_ACCOUNT_DIFFERS` and stores nothing."

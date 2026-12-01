@@ -450,4 +450,8 @@ pub struct ListenBrainzConnectRequest {
     /// answers 409 `HISTORY_ACCOUNT_DIFFERS` and stores nothing.
     #[serde(default)]
     pub replace_history: bool,
+    /// Also ask ListenBrainz for a data export to import listening history.
+    /// Off by default so linking only scrobbles until the person opts in.
+    #[serde(default)]
+    pub import_history: bool,
 }

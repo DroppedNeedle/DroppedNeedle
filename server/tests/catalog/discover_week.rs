@@ -633,6 +633,49 @@ async fn discover_week_a_first_set_waits_for_the_import() {
     );
 }
 
+/// A linked person who has never opted in to importing ListenBrainz history
+/// (`media_history_imports` has no row) does not wait in `ReadingHistory`:
+/// their first weekly set is built immediately from what is there.
+#[tokio::test]
+async fn discover_week_linked_without_import_does_not_wait() {
+    let dir = crate::common::ScratchDir::new("discover-week-no-import");
+    let rig = AuthRig::new("discover-week-no-import").await;
+    let db = rig.platform.db.clone();
+    let friday = to_friday(&rig);
+    let at = rig.clock().now_ms();
+    let mut rows = String::from(USERS);
+    rows += &taste("user-1", at - DAY, 400, 400 * DAY);
+    rows += &pool("user-1", at - HOUR, false, &[], 0..20);
+    insert(&db, rows).await;
+    let linked = Script {
+        user: UserMusic {
+            listenbrainz: Some("someone".to_owned()),
+            ..UserMusic::default()
+        },
+        ..Script::default()
+    };
+    let deps = deps(&rig, &dir, linked);
+
+    let before = deps.weekly.week("user-1").await.expect("the week");
+    assert_ne!(
+        before.status,
+        WeekStatus::ReadingHistory,
+        "never stalls in reading_history when no import was started"
+    );
+
+    build(&deps, "user-1").await;
+    assert_eq!(
+        albums_of(&db, "user-1", friday).len(),
+        8,
+        "first set builds immediately without an import row"
+    );
+    let linked_row: i64 = db.one(
+        "SELECT linked FROM catalog_weekly_sets WHERE user_id = 'user-1'",
+        [],
+    );
+    assert_eq!(linked_row, 0, "history was not imported yet");
+}
+
 /// The clock builds a set for someone seen ten days ago from the pool they
 /// have, and none for someone not seen in forty days, who gets theirs on
 /// their visit.
