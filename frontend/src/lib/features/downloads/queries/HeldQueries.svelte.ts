@@ -22,6 +22,7 @@ import {
 
 type HeldActionResult = components['schemas']['HeldActionResponse'];
 type HeldRecheckAllResult = components['schemas']['HeldRecheckAllResponse'];
+type HeldBulkItem = components['schemas']['HeldBulkItem'];
 
 // Held files waiting for a decision, one entry per download or upload. Three
 // callers: the Downloads queue (every entry), the import tab (an upload's
@@ -187,4 +188,50 @@ export const createRecheckAllHeldMutation = () =>
 			),
 		onError: (err: unknown) =>
 			toastStore.show({ message: errorMessage(err, 'Could not re-check'), type: 'error' })
+	}));
+
+export interface HeldBulkInput {
+	entryIds: number[];
+	action: 'import' | 'discard';
+	/** Called after each call with how many entries are done. */
+	onProgress?: (done: number) => void;
+}
+
+// The server takes at most 25 entries a call.
+const BULK_CHUNK = 25;
+
+// Import or discard whole entries, each as its own button would, 25 at a time.
+// One entry's failure never stops the rest; the result lists every entry.
+export const createBulkHeldMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: async (input: HeldBulkInput) => {
+			const results: HeldBulkItem[] = [];
+			for (let i = 0; i < input.entryIds.length; i += BULK_CHUNK) {
+				const answer = await api.v3.POST(v3('/api/v3/held/bulk'), {
+					entry_ids: input.entryIds.slice(i, i + BULK_CHUNK),
+					action: input.action
+				});
+				results.push(...answer.results);
+				input.onProgress?.(results.length);
+			}
+			return results;
+		},
+		onSuccess: (results: HeldBulkItem[], input: HeldBulkInput) => {
+			const failed = results.filter((r) => r.error).length;
+			const done = results.length - failed;
+			const verb = input.action === 'import' ? 'Imported' : 'Discarded';
+			toastStore.show({
+				message: failed > 0 ? `${verb} ${done}, ${failed} not handled` : `${verb} ${done}`,
+				type: failed > 0 ? 'info' : 'success'
+			});
+		},
+		effects: (results: HeldBulkItem[]) =>
+			afterAction(
+				results.some((r) => (r.done?.imported ?? 0) > 0),
+				[]
+			),
+		onError: (err: unknown) => {
+			toastStore.show({ message: errorMessage(err, 'Could not finish'), type: 'error' });
+			void applyEffects(...afterAction(true, []));
+		}
 	}));
