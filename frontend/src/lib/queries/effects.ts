@@ -235,9 +235,10 @@ export const EFFECTS = {
 	userQuotaChanged: (accountId: string): Sweep[] => [
 		{ key: AuthQueryKeyFactory.userQuota(accountId) }
 	],
-	/** An album read from MusicBrainz again: its tracks, its copies and its library status. */
+	/** An album read from MusicBrainz again: its tracks, its about card, its copies and its library status. */
 	albumReread: (userId: UserId, albumId: string): Sweep[] => [
 		{ key: AlbumQueryKeyFactory.tracks(userId, albumId) },
+		{ key: AlbumQueryKeyFactory.about(albumId) },
 		{ key: AlbumMatchKeyFactory.album(userId, albumId) },
 		{ key: LibraryQueryKeyFactory.album(userId, albumId) }
 	],

@@ -52,6 +52,8 @@ export type AlbumBasicInfo = Omit<
 > &
 	Partial<Pick<Schemas['AlbumBasicInfo'], 'requested' | 'service_status'>>;
 
+export type AlbumAboutResponse = Schemas['AlbumAboutResponse'];
+
 export type AlbumTracksInfo = Schemas['AlbumTracksInfo'];
 
 /** A held track with its quality tier against the upgrade cutoff. */

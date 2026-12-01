@@ -498,6 +498,19 @@
 										listens in sync.
 									</p>
 								{/if}
+								{#if history.state == null || history.state === 'forgotten'}
+									<p class="mt-1 text-xs text-muted">
+										Coming from Last.fm?
+										<a
+											href="https://listenbrainz.org/settings/import/"
+											target="_blank"
+											rel="noopener noreferrer"
+											class="link"
+										>
+											Import it into ListenBrainz first
+										</a>
+									</p>
+								{/if}
 							{/snippet}
 							{#snippet loading()}
 								<p class="pf-meta">Checking your history</p>
