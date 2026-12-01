@@ -16,7 +16,6 @@ use utoipa::ToSchema;
 use super::events::{PlayEnd, PlayOrigin, PlaySource};
 use super::ports::Visibility;
 use crate::remotes::models::SourceName;
-use droppedneedle_kernel::runtime_config::sections::ListenSource;
 
 /// Default playback source: the local library.
 fn default_source() -> String {
@@ -375,9 +374,6 @@ pub struct ScrobblePreferences {
     /// Navidrome owns external forwarding for Navidrome plays.
     #[serde(default = "default_navidrome_delegation")]
     pub navidrome_handles_external_scrobbles: bool,
-    /// Where discovery reads the user's listening.
-    #[serde(default)]
-    pub primary_music_source: ListenSource,
     /// Who sees what the user plays.
     #[serde(default = "default_visibility")]
     pub now_playing_visibility: Visibility,
@@ -427,8 +423,6 @@ pub struct ScrobblePreferencesUpdate {
     pub scrobble_to_listenbrainz: Option<bool>,
     /// New Navidrome delegation switch.
     pub navidrome_handles_external_scrobbles: Option<bool>,
-    /// New primary source.
-    pub primary_music_source: Option<ListenSource>,
     /// New presence visibility.
     pub now_playing_visibility: Option<Visibility>,
     /// New personal-mix auto-request intent.

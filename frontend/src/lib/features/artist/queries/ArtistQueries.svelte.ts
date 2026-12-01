@@ -4,14 +4,16 @@ import { createInfiniteQuery, createQuery, queryOptions } from '@tanstack/svelte
 import type { Getter } from 'runed';
 import { ArtistQueryKeyFactory } from './ArtistQueryKeyFactory';
 import { api } from '$lib/api/client';
+import type { components } from '$lib/api/v3/openapi';
 import type { ReleaseGroup } from '$lib/features/album/queries/types';
-import type { MusicSource } from '$lib/stores/musicSource';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { applyEffects, artistChanged } from '$lib/queries/effects';
 import { readNow } from '$lib/queries/readNow';
 import { toArtistInfoBasic, toArtistReleases } from '$lib/features/album/queries/catalogAdapters';
-import { PERSIST, PERSIST_PROVIDER, PROVIDER } from '$lib/queries/persistedCache';
+import { PERSIST_PROVIDER, PROVIDER } from '$lib/queries/persistedCache';
+
+type ListenSource = components['schemas']['ListenSource'];
 
 const getBasicArtistQueryOptions = (artistId: string) =>
 	queryOptions({
@@ -46,10 +48,10 @@ export const getExtendedArtistQuery = (getArtistId: Getter<string>) =>
 	createQuery(() => getExtendedArtistQueryOptions(getArtistId()));
 
 export const getSimilarArtistsQuery = (
-	getParams: Getter<{ artistId: string; source: MusicSource; enabled?: boolean }>
+	getParams: Getter<{ artistId: string; source?: ListenSource; enabled?: boolean }>
 ) =>
 	createQuery(() => {
-		const { artistId, source, enabled = true } = getParams();
+		const { artistId, source = 'listenbrainz', enabled = true } = getParams();
 		return {
 			enabled,
 			staleTime: STALE_SLOW,
@@ -69,10 +71,10 @@ export const getSimilarArtistsQuery = (
 	});
 
 export const getArtistTopAlbumsQuery = (
-	getParams: Getter<{ artistId: string; source: MusicSource; enabled?: boolean }>
+	getParams: Getter<{ artistId: string; source?: ListenSource; enabled?: boolean }>
 ) =>
 	createQuery(() => {
-		const { artistId, source, enabled = true } = getParams();
+		const { artistId, source = 'listenbrainz', enabled = true } = getParams();
 		return {
 			enabled,
 			staleTime: STALE_SLOW,
@@ -92,10 +94,10 @@ export const getArtistTopAlbumsQuery = (
 	});
 
 export const getArtistTopSongsQuery = (
-	getParams: Getter<{ artistId: string; source: MusicSource; enabled?: boolean }>
+	getParams: Getter<{ artistId: string; source?: ListenSource; enabled?: boolean }>
 ) =>
 	createQuery(() => {
-		const { artistId, source, enabled = true } = getParams();
+		const { artistId, source = 'listenbrainz', enabled = true } = getParams();
 		return {
 			enabled,
 			staleTime: STALE_SLOW,
@@ -111,29 +113,6 @@ export const getArtistTopSongsQuery = (
 						signal
 					}
 				)
-		};
-	});
-
-export const getArtistLastFmEnrichmentQuery = (
-	getParams: Getter<{ artistId: string; artistName?: string }>
-) =>
-	createQuery(() => {
-		const { artistId, artistName } = getParams();
-		return {
-			staleTime: STALE_SLOW,
-			meta: PERSIST,
-			queryKey: ArtistQueryKeyFactory.lastFmEnrichment(artistId, artistName),
-			queryFn: ({ signal }) =>
-				api.v3.GET(
-					v3('/api/v3/artists/{artist_mbid}/lastfm', {
-						path: { artist_mbid: artistId },
-						query: { artist_name: artistName! }
-					}),
-					{
-						signal
-					}
-				),
-			enabled: () => !!artistName
 		};
 	});
 

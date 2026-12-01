@@ -19,10 +19,9 @@ use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_catalog::discover::facts::KeptFacts;
 use droppedneedle_catalog::discover::listening::band_links::BandLink;
 use droppedneedle_catalog::discover::listening::{
-    AlbumRow, ArtistRow, Ask, FreshRow, JellyfinList, LastFmAlbum, LastFmChartAlbum, LastFmFacts,
-    ListenedAlbum, ListeningData, ListeningError, ListeningNetwork, LovedTrack, PlayedArtist,
-    RankedAlbum, Read, ReleaseGroupFacts, ScoredArtist, SourceContext, StatsRange, TagAlbum,
-    UserMusic, WeeklyPlaylist,
+    AlbumRow, ArtistRow, Ask, FreshRow, JellyfinList, ListenedAlbum, ListeningData, ListeningError,
+    ListeningNetwork, LovedTrack, PlayedArtist, RankedAlbum, Read, ReleaseGroupFacts, ScoredArtist,
+    SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
 };
 use droppedneedle_catalog::discover::ports::BoxFuture;
 use droppedneedle_catalog::discover::services::DiscoverDeps;
@@ -64,22 +63,6 @@ fn group(n: u8) -> String {
 #[derive(Default)]
 pub(crate) struct Script {
     pub user: UserMusic,
-    /// Users who can read Last.fm, besides `user`'s own setting.
-    pub lastfm_users: Vec<String>,
-    /// The Last.fm chart, answered to users who can read Last.fm.
-    pub lastfm_chart: Vec<ArtistRow>,
-    /// The user's Last.fm top artists.
-    pub lastfm_user_artists: Vec<ArtistRow>,
-    /// The user's Last.fm weekly artist chart.
-    pub lastfm_weekly_artists: Vec<ArtistRow>,
-    /// The user's Last.fm weekly album chart.
-    pub lastfm_weekly_albums: Vec<LastFmChartAlbum>,
-    /// The user's recent Last.fm scrobbles, as albums.
-    pub lastfm_recent: Vec<LastFmChartAlbum>,
-    /// Last.fm's similar artists, by the asked artist's MBID.
-    pub lastfm_similar: HashMap<String, Vec<ScoredArtist>>,
-    /// Last.fm's top albums of an artist, by the artist's MBID.
-    pub lastfm_albums: HashMap<String, Vec<LastFmAlbum>>,
     pub source: Option<SourceContext>,
     /// The user's ListenBrainz top artists of every range but all time.
     pub user_artists: Vec<ArtistRow>,
@@ -124,15 +107,12 @@ pub(crate) struct Script {
     pub loved_reads: AtomicUsize,
     pub tag_artists: Vec<ArtistRow>,
     pub tag_artists_reads: AtomicUsize,
-    pub lastfm_tag_artists_reads: AtomicUsize,
     pub tag_albums: Vec<TagAlbum>,
     pub release_group: Option<ReleaseGroupFacts>,
     /// The user's ListenBrainz weekly exploration playlist.
     pub weekly: Option<WeeklyPlaylist>,
     /// Release groups of recordings, by recording MBID.
     pub recording_groups: HashMap<String, String>,
-    /// The user's Last.fm top albums.
-    pub lastfm_top_albums: Vec<LastFmChartAlbum>,
     /// When set, MusicBrainz release lookups never answer.
     pub release_lookups_hang: bool,
     pub musicbrainz_down: AtomicBool,
@@ -146,8 +126,6 @@ pub(crate) struct Script {
     pub sitewide_down: AtomicBool,
     /// When set, ListenBrainz user top albums fails with Unavailable.
     pub user_albums_down: AtomicBool,
-    /// When set, Last.fm chart and list reads fail with SubscriptionRequired.
-    pub lastfm_pro_required: AtomicBool,
     /// When set, the user's Jellyfin most played fails.
     pub jellyfin_down: AtomicBool,
 }
@@ -170,9 +148,8 @@ impl ListeningNetwork for Script {
             generation: 0,
         })
     }
-    fn accounts<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, UserMusic> {
-        let mut user = self.user.clone();
-        user.lastfm |= self.lastfm_users.iter().any(|id| id == user_id);
+    fn accounts<'a>(&'a self, _user_id: &'a str) -> BoxFuture<'a, UserMusic> {
+        let user = self.user.clone();
         Box::pin(async move { user })
     }
     fn listenbrainz_ready(&self) -> bool {
@@ -398,158 +375,6 @@ impl ListeningNetwork for Script {
             })
             .collect())
     }
-    fn lastfm_user_artists<'a>(
-        &'a self,
-        _id: &'a str,
-        _u: &'a str,
-        _period: &'a str,
-        _l: u32,
-        _p: RequestPriority,
-    ) -> Answer<'a, Vec<ArtistRow>> {
-        ok(self.lastfm_user_artists.clone())
-    }
-    fn lastfm_user_albums<'a>(
-        &'a self,
-        _id: &'a str,
-        _u: &'a str,
-        _period: &'a str,
-        _l: u32,
-        _p: RequestPriority,
-    ) -> Answer<'a, Vec<LastFmChartAlbum>> {
-        if self.lastfm_pro_required.load(Ordering::SeqCst) {
-            return Box::pin(async {
-                Err(ListeningError::Provider(
-                    ProviderError::SubscriptionRequired { provider: "lastfm" },
-                ))
-            });
-        }
-        ok(self.lastfm_top_albums.clone())
-    }
-    fn lastfm_similar<'a>(
-        &'a self,
-        _id: &'a str,
-        artist: &'a ArtistRow,
-        _l: u32,
-        _p: RequestPriority,
-    ) -> Answer<'a, Vec<ScoredArtist>> {
-        let rows = artist
-            .mbid
-            .as_ref()
-            .and_then(|mbid| self.lastfm_similar.get(mbid))
-            .cloned()
-            .unwrap_or_default();
-        ok(rows)
-    }
-    fn lastfm_artist_albums<'a>(
-        &'a self,
-        _id: &'a str,
-        artist: &'a ArtistRow,
-        _l: u32,
-        _p: RequestPriority,
-    ) -> Answer<'a, Vec<LastFmAlbum>> {
-        let rows = artist
-            .mbid
-            .as_ref()
-            .and_then(|mbid| self.lastfm_albums.get(mbid))
-            .cloned()
-            .unwrap_or_default();
-        ok(rows)
-    }
-    fn lastfm_chart_artists<'a>(
-        &'a self,
-        id: &'a str,
-        _l: u32,
-        _p: RequestPriority,
-    ) -> Answer<'a, Vec<ArtistRow>> {
-        if self.lastfm_pro_required.load(Ordering::SeqCst) {
-            return Box::pin(async {
-                Err(ListeningError::Provider(
-                    ProviderError::SubscriptionRequired { provider: "lastfm" },
-                ))
-            });
-        }
-        // Like the live network: no Last.fm for this user, no rows.
-        let reads = self.user.lastfm || self.lastfm_users.iter().any(|user| user == id);
-        ok(if reads {
-            self.lastfm_chart.clone()
-        } else {
-            Vec::new()
-        })
-    }
-    fn lastfm_artist<'a>(
-        &'a self,
-        _id: &'a str,
-        _a: &'a str,
-        _m: Option<&'a str>,
-        _p: RequestPriority,
-    ) -> Answer<'a, Option<LastFmFacts>> {
-        ok(None)
-    }
-    fn lastfm_weekly_artists<'a>(
-        &'a self,
-        _id: &'a str,
-        _u: &'a str,
-        _p: RequestPriority,
-    ) -> Answer<'a, Vec<ArtistRow>> {
-        if self.lastfm_pro_required.load(Ordering::SeqCst) {
-            return Box::pin(async {
-                Err(ListeningError::Provider(
-                    ProviderError::SubscriptionRequired { provider: "lastfm" },
-                ))
-            });
-        }
-        ok(self.lastfm_weekly_artists.clone())
-    }
-    fn lastfm_weekly_albums<'a>(
-        &'a self,
-        _id: &'a str,
-        _u: &'a str,
-        _p: RequestPriority,
-    ) -> Answer<'a, Vec<LastFmChartAlbum>> {
-        if self.lastfm_pro_required.load(Ordering::SeqCst) {
-            return Box::pin(async {
-                Err(ListeningError::Provider(
-                    ProviderError::SubscriptionRequired { provider: "lastfm" },
-                ))
-            });
-        }
-        ok(self.lastfm_weekly_albums.clone())
-    }
-    fn lastfm_recent_albums<'a>(
-        &'a self,
-        _id: &'a str,
-        _u: &'a str,
-        _l: u32,
-        _p: RequestPriority,
-    ) -> Answer<'a, Vec<LastFmChartAlbum>> {
-        if self.lastfm_pro_required.load(Ordering::SeqCst) {
-            return Box::pin(async {
-                Err(ListeningError::Provider(
-                    ProviderError::SubscriptionRequired { provider: "lastfm" },
-                ))
-            });
-        }
-        ok(self.lastfm_recent.clone())
-    }
-    fn lastfm_tag_artists<'a>(
-        &'a self,
-        _id: &'a str,
-        _t: &'a str,
-        _l: u32,
-        _p: RequestPriority,
-    ) -> Answer<'a, Vec<ArtistRow>> {
-        self.lastfm_tag_artists_reads.fetch_add(1, Ordering::SeqCst);
-        ok(Vec::new())
-    }
-    fn lastfm_loved<'a>(
-        &'a self,
-        _id: &'a str,
-        _u: &'a str,
-        _l: u32,
-        _p: RequestPriority,
-    ) -> Answer<'a, Vec<LovedTrack>> {
-        ok(Vec::new())
-    }
     fn tag_albums<'a>(
         &'a self,
         _t: &'a str,
@@ -690,7 +515,6 @@ pub(crate) fn discover_inputs(rig: &AuthRig, dir: &Path, providers: Providers) -
         providers: Arc::new(providers),
         listening: crate::common::listening_store(platform),
         youtube_quota_path: dir.join("youtube_quota.json"),
-        users: rig.deps.clone(),
         discover_warmer: false,
         clock: platform.clock.clone(),
         warm: crate::common::bundles::cover_warm_at(&platform.db, platform.clock.clone()),
@@ -765,7 +589,6 @@ pub(crate) async fn keep_facts_of(rig: &AuthRig, script: Arc<Script>) {
         .similar
         .values()
         .flatten()
-        .chain(script.lastfm_similar.values().flatten())
         .filter_map(|row| row.artist.mbid.clone())
         .chain(script.artist_albums.keys().cloned())
         .chain(seeds.iter().cloned())
@@ -939,9 +762,9 @@ pub(crate) fn pool_of(user: &str, seeds: &[(&str, &str)], albums: &[Pooled<'_>])
              '{by}', 'Artist {rank}', '[\"{by}\"]', 1.0, 0, 1.0); \
              INSERT INTO catalog_discover_candidate_paths (user_id, release_group_mbid_lower, \
              path_no, kind, source, artist_mbid, artist_name, artist_plays, artist_weight, \
-             artist_albums_owned, link_strength, link_rank, link_of, named_by_labs, \
-             named_by_lastfm) VALUES ('{user}', '{group}', 0, 'seed', 'listenbrainz_labs', \
-             '{seed}', '{name}', 5, 1.0, 0, 1.0, 1, 10, 1, 0);"
+             artist_albums_owned, link_strength, link_rank, link_of, named_by_labs) \
+             VALUES ('{user}', '{group}', 0, 'seed', 'listenbrainz_labs', \
+             '{seed}', '{name}', 5, 1.0, 0, 1.0, 1, 10, 1);"
         );
     }
     rows
@@ -1117,39 +940,6 @@ async fn not_now_lapses_and_not_this_artist_clears_radio() {
         StatusCode::BAD_REQUEST,
         "an artist answer names the artist: {body}"
     );
-}
-
-/// Last.fm answers are kept under keys every user shares, so a user who
-/// cannot read Last.fm never leaves an empty answer behind for the others.
-#[tokio::test]
-async fn a_user_without_lastfm_leaves_no_empty_answer_for_others() {
-    let rig = AuthRig::new("discover-lastfm-empty").await;
-    let script = Script {
-        lastfm_users: vec!["with-lastfm".to_owned()],
-        lastfm_chart: vec![ArtistRow {
-            name: "Charted".to_owned(),
-            mbid: Some(SIMILAR.to_owned()),
-            listen_count: Some(7),
-        }],
-        ..Script::default()
-    };
-    let listening = ListeningData::new(
-        Arc::new(script),
-        Providers::closed().cache,
-        KeptFacts::new(rig.platform.db.clone(), rig.platform.clock.clone()),
-    );
-    let ask = Ask::person();
-
-    let without = listening
-        .lastfm_chart_artists("without-lastfm", 10, &ask)
-        .await
-        .unwrap();
-    assert!(without.is_empty());
-    let with = listening
-        .lastfm_chart_artists("with-lastfm", 10, &ask)
-        .await
-        .unwrap();
-    assert_eq!(with.len(), 1, "the chart is not an empty kept answer");
 }
 
 /// Run `sql` as one batch.

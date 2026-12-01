@@ -1,5 +1,4 @@
-//! Album pages: header, tracklist, editions, artwork, Last.fm and store
-//! links.
+//! Album pages: header, tracklist, editions, artwork and store links.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,13 +17,12 @@ use super::library::{LocalAlbum, LocalTrack};
 use super::mapping;
 use super::models::{
     AlbumAboutResponse, AlbumBasicInfo, AlbumEditionItem, AlbumEditionsResponse, AlbumImages,
-    AlbumInfo, AlbumTrack, AlbumTracksInfo, CatalogSource, LastFmAlbumEnrichment, LastFmTag,
-    PluginDetails, PurchaseKind, PurchaseLink, PurchaseOptionsResponse,
+    AlbumInfo, AlbumTrack, AlbumTracksInfo, CatalogSource, PluginDetails, PurchaseKind,
+    PurchaseLink, PurchaseOptionsResponse,
 };
 use super::ports::PurchaseQuery;
 use super::{
-    Answer, BIOGRAPHY, Catalog, LASTFM_DETAILS, PURCHASE, is_mbid, mb_error, mb_search_error,
-    record_mb_down,
+    Answer, BIOGRAPHY, Catalog, PURCHASE, is_mbid, mb_error, mb_search_error, record_mb_down,
 };
 
 /// Includes for the release-group lookup: one call serves the header, the
@@ -1381,63 +1379,6 @@ impl Catalog {
             }
         }
         merged
-    }
-
-    /// `GET /albums/{album_id}/lastfm`: Last.fm summary and tags with the
-    /// user's Last.fm key (or the instance key), looked up by id and then
-    /// by names.
-    pub async fn album_lastfm(
-        &self,
-        user_id: &str,
-        raw_id: &str,
-        artist_name: &str,
-        album_name: &str,
-    ) -> Result<LastFmAlbumEnrichment, CatalogError> {
-        let _id = self.album_id(raw_id).await?;
-        let Some((client, creds)) = self.upstream().lastfm(user_id).await else {
-            return Ok(LastFmAlbumEnrichment::default());
-        };
-        let artist = artist_name.trim().to_owned();
-        let album = album_name.trim().to_owned();
-        if artist.is_empty() || album.is_empty() {
-            return Ok(LastFmAlbumEnrichment::default());
-        }
-        let key = CacheKey::hashed(
-            Source::LastFm,
-            "album_info",
-            &[&artist.to_lowercase(), &album.to_lowercase()],
-        );
-        let priority = RequestPriority::UserInitiated;
-        let enrichment = self
-            .cached(&key, LASTFM_DETAILS, priority, move |priority| async move {
-                // Last.fm does not key albums by release-group MBID; look up
-                // directly by artist and album name to avoid a guaranteed miss.
-                let found = client
-                    .album_info(&creds, &artist, &album, None, priority)
-                    .await
-                    .map_err(CatalogError::Unavailable)?;
-                let Some(info) = found else {
-                    return Ok(Fetched::Missing);
-                };
-                let enrichment = LastFmAlbumEnrichment {
-                    summary: mapping::clean_lastfm_bio(&info.summary),
-                    tags: info
-                        .tags
-                        .into_iter()
-                        .map(|tag| LastFmTag {
-                            name: tag.name,
-                            url: Some(tag.url).filter(|url| !url.is_empty()),
-                        })
-                        .collect(),
-                    listeners: info.listeners,
-                    playcount: info.playcount,
-                    url: Some(info.url).filter(|url| !url.is_empty()),
-                };
-                Ok(Fetched::Found(enrichment))
-            })
-            .await;
-        // A failure was recorded where it happened; the page shows nothing.
-        Ok(enrichment.ok().flatten().unwrap_or_default())
     }
 }
 

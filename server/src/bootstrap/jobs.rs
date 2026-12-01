@@ -240,14 +240,12 @@ impl PollTimeSource for EventsPollTime {
 pub fn catalog_precache(
     catalog_setup: &droppedneedle_catalog::wiring::CatalogSetup,
     config: &Arc<ConfigStore>,
-    listening: droppedneedle_media::playback::listening::ListeningStore,
 ) -> Arc<dyn PrecacheSources> {
     Arc::new(
         droppedneedle_catalog::metadata::precache::CatalogPrecache::new(
             catalog_setup.metadata.catalog.clone(),
             catalog_setup.artwork.clone(),
             config.live(),
-            listening,
         ),
     )
 }

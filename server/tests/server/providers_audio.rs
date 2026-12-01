@@ -414,17 +414,14 @@ async fn lastfm_calls_carry_the_callers_own_credentials() {
         "token request: wire signature matches the documented scheme"
     );
 
-    let (wire, providers) = lastfm_providers(&serde_json::json!({"artist": {"name": "x"}}));
+    let (wire, providers) = lastfm_providers(&serde_json::json!({"token": "tok"}));
     let mut other = lastfm_creds();
     other.api_key = "other-key".to_owned();
     let _ = providers
         .lastfm
-        .artist_info(&lastfm_creds(), "a", None, PRIORITY)
+        .check_api_key(&lastfm_creds(), PRIORITY)
         .await;
-    let _ = providers
-        .lastfm
-        .artist_info(&other, "a", None, PRIORITY)
-        .await;
+    let _ = providers.lastfm.check_api_key(&other, PRIORITY).await;
     let sent = wire.sent();
     assert_eq!(sent.len(), 2, "two users");
     assert_eq!(

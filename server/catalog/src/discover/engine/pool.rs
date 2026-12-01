@@ -252,8 +252,7 @@ impl PoolJobs {
                 albums_owned: library.albums_owned.get(&seed.mbid).copied().unwrap_or(0),
             })
             .collect();
-        let found =
-            neighbours::read(&self.db, &self.listening, user_id, &seeds, accounts.lastfm).await?;
+        let found = neighbours::read(&self.db, &self.listening, user_id, &seeds).await?;
         let artist_gates = ArtistGates {
             known: &taste.known_artists,
             library: &library.library_artists,

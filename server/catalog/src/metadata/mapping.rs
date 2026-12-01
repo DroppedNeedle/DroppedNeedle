@@ -340,37 +340,6 @@ pub fn first_label(release: &MbRelease) -> Option<String> {
         .find_map(|info| info.label.as_ref()?.name.clone())
 }
 
-/// Strip HTML tags and the trailing "Read more on Last.fm" link from a
-/// Last.fm biography. Empty text reads as `None`.
-pub fn clean_lastfm_bio(text: &str) -> Option<String> {
-    let mut plain = String::with_capacity(text.len());
-    let mut in_tag = false;
-    for character in text.chars() {
-        match character {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => plain.push(character),
-            _ => {}
-        }
-    }
-    let plain = plain
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">");
-    let mut trimmed = plain.trim_end().to_owned();
-    for suffix in ["read more on last.fm.", "read more on last.fm"] {
-        if trimmed.to_lowercase().ends_with(suffix) {
-            let cut = trimmed.len() - suffix.len();
-            trimmed.truncate(cut);
-            trimmed = trimmed.trim_end().to_owned();
-            break;
-        }
-    }
-    (!trimmed.is_empty()).then_some(trimmed)
-}
-
 /// The degraded sources of one page build, for `service_status`.
 pub fn service_status(context: &DegradationContext) -> ServiceStatus {
     let summary: BTreeMap<String, SourceStatus> = context

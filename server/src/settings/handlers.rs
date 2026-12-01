@@ -1380,7 +1380,6 @@ pub async fn put_section_prefs(
 fn section_masters(settings: &SettingsSetup) -> Result<super::section_prefs::Masters, ApiError> {
     let service = settings.service();
     Ok(super::section_prefs::Masters {
-        lastfm: service.get_masked::<LastFmSettings>()?.into_inner().enabled,
         listenbrainz: listenbrainz_reads_on(&service.store.live()),
         sound_analysis: service
             .store

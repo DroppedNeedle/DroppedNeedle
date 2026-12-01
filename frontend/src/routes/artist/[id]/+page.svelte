@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import type { MusicSource } from '$lib/stores/musicSource';
 	import {
 		cacheCanonicalLibraryArtistDetail,
 		getLibraryArtistDetailQuery
@@ -10,7 +9,7 @@
 	import ProviderArtistPage from '$lib/features/artist/components/ProviderArtistPage.svelte';
 
 	interface Props {
-		data: { artistId: string; primarySource: MusicSource };
+		data: { artistId: string };
 	}
 
 	let { data }: Props = $props();

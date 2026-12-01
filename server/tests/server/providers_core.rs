@@ -1101,22 +1101,17 @@ async fn a_metabrainz_wait_rests_every_metabrainz_host() {
 
 /// The Last.fm rules: an error code inside an answer is read whatever the
 /// status. Error 6 is "no such thing", 29 rests the bucket a second, 11
-/// and 16 are a passing outage worth another try, and 10 is a refused
-/// key, never tried again. The recorded unknown user (error 6 in a 404)
-/// reads as an empty list.
+/// and 16 are a passing outage worth another try, 10 is a refused key,
+/// and 33 is Pro Required.
 #[tokio::test(start_paused = true)]
 async fn lastfm_hooks() {
-    type Check = fn(&Result<Option<lastfm::ArtistInfo>, ProviderError>) -> bool;
+    type Check = fn(&Result<(), ProviderError>) -> bool;
     let envelope = |code: i64| format!(r#"{{"error": {code}, "message": "upstream says so"}}"#);
     let rows: Vec<(&str, Scripted, Check, usize, Duration)> = vec![
         (
             "error 6 in a 200",
-            answer(
-                200,
-                &[],
-                include_str!("../fixtures/lastfm/artist_not_found.json"),
-            ),
-            |result| matches!(result, Ok(None)),
+            answer(200, &[], &envelope(6)),
+            |result| matches!(result, Err(ProviderError::NotFound { .. })),
             1,
             Duration::ZERO,
         ),
@@ -1189,7 +1184,7 @@ async fn lastfm_hooks() {
         let providers = providers_over(&wire);
         let result = providers
             .lastfm
-            .artist_info(&creds, "Radiohead", None, RequestPriority::UserInitiated)
+            .check_api_key(&creds, RequestPriority::UserInitiated)
             .await;
         assert!(check(&result), "{name}: got {result:?}");
         assert_eq!(wire.sent().len(), sends, "{name}: requests sent");
@@ -1199,31 +1194,6 @@ async fn lastfm_hooks() {
             "{name}: rests {cooling:?}, expected {rest:?}"
         );
     }
-
-    let wire = Arc::new(ScriptedWire::new());
-    wire.on(
-        Method::Get,
-        lastfm::DEFAULT_BASE_URL,
-        answer(
-            404,
-            &[],
-            include_str!("../fixtures/lastfm/user_not_found.json"),
-        ),
-    );
-    let unknown_user = providers_over(&wire)
-        .lastfm
-        .user_top_albums(
-            &creds,
-            "nobody",
-            "overall",
-            3,
-            RequestPriority::UserInitiated,
-        )
-        .await;
-    assert!(
-        matches!(&unknown_user, Ok(rows) if rows.is_empty()),
-        "error 6 in a 404: got {unknown_user:?}"
-    );
 
     let pro_api =
         droppedneedle_kernel::error::ApiError::from(ProviderError::SubscriptionRequired {

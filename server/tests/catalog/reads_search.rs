@@ -171,7 +171,6 @@ fn scripted_catalog_over(
         Upstream::new(
             providers,
             Arc::new(settings),
-            users.clone(),
             droppedneedle_media::playback::listening::ListeningStore::new(
                 db.clone(),
                 users.crypto.clone(),
@@ -321,13 +320,11 @@ async fn app_counting(app_db: PathBuf, wire: Arc<dyn Wire>) -> (axum::Router, He
     let counts = droppedneedle_catalog::search::enrichment::SearchCounts::new(
         &providers,
         rig.config.live(),
-        rig.config.live(),
         droppedneedle_media::playback::listening::ListeningStore::new(
             db.clone(),
             rig.deps.crypto.clone(),
             rig.deps.clock.clone(),
         ),
-        rig.deps.clone(),
     );
     let settings = OfficialMusicBrainz {
         listenbrainz: true,
@@ -2098,9 +2095,7 @@ impl Wire for HeldListens {
 
 /// A listen count the cache does not hold never holds a search: the answer
 /// comes in text order while ListenBrainz has not answered, and once it
-/// has, the count is kept and the next search ranks by it. Someone whose
-/// primary source is Last.fm keeps the text order and asks ListenBrainz
-/// nothing.
+/// has, the count is kept and the next search ranks by it.
 #[tokio::test]
 async fn a_missing_listen_count_never_delays_a_search_and_is_kept_for_the_next() {
     use droppedneedle_providers::executor::Method as WireMethod;
@@ -2182,18 +2177,6 @@ async fn a_missing_listen_count_never_delays_a_search_and_is_kept_for_the_next()
     }
     assert_eq!(order, ["rg-loud", "rg-quiet"], "the kept count ranks");
     assert_eq!(listens_asked(&script).len(), 1, "asked once, then kept");
-
-    app_db.exec(
-        "INSERT INTO user_listening_prefs (user_id, primary_music_source, updated_at) \
-         VALUES ('user-ada', 'lastfm', 0)",
-        [],
-    );
-    assert_eq!(albums(app).await, ["rg-quiet", "rg-loud"], "text order");
-    assert_eq!(
-        listens_asked(&script).len(),
-        1,
-        "ListenBrainz asked nothing"
-    );
 }
 
 /// A new search by a ListenBrainz follower asks ListenBrainz once for its

@@ -83,10 +83,37 @@ pub enum GenreSource {
     Musicbrainz,
     /// ListenBrainz.
     Listenbrainz,
-    /// Last.fm.
-    Lastfm,
     /// Keep local genres.
     ExistingLocal,
+}
+
+/// Genre source as stored in older documents, where `"lastfm"` may still
+/// appear. Any other unknown string is rejected on deserialize.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredGenreSource {
+    Musicbrainz,
+    Listenbrainz,
+    Lastfm,
+    ExistingLocal,
+}
+
+/// Deserialize `GenreManagementSettings::sources`, silently dropping only
+/// retired `"lastfm"` entries while still rejecting other unknown values.
+fn deserialize_genre_sources<'de, D>(deserializer: D) -> Result<Vec<GenreSource>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<StoredGenreSource>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|source| match source {
+            StoredGenreSource::Musicbrainz => Some(GenreSource::Musicbrainz),
+            StoredGenreSource::Listenbrainz => Some(GenreSource::Listenbrainz),
+            StoredGenreSource::Lastfm => None,
+            StoredGenreSource::ExistingLocal => Some(GenreSource::ExistingLocal),
+        })
+        .collect())
 }
 
 /// Artwork output format.
@@ -316,6 +343,7 @@ pub struct GenreManagementSettings {
     /// Write mode.
     pub mode: GenreMode,
     /// Genre sources.
+    #[serde(deserialize_with = "deserialize_genre_sources")]
     pub sources: Vec<GenreSource>,
     /// Max genres written.
     pub maximum_count: i64,
@@ -323,12 +351,8 @@ pub struct GenreManagementSettings {
     pub musicbrainz_minimum_count: i64,
     /// ListenBrainz vote floor.
     pub listenbrainz_minimum_count: i64,
-    /// Last.fm weight floor.
-    pub lastfm_minimum_weight: i64,
     /// ListenBrainz curated tags only.
     pub listenbrainz_curated_only: bool,
-    /// Last.fm whitelisted tags only.
-    pub lastfm_whitelist_only: bool,
     /// Canonicalize labels.
     pub canonicalize: bool,
     /// Allowed labels.
@@ -352,9 +376,7 @@ impl Default for GenreManagementSettings {
             maximum_count: 5,
             musicbrainz_minimum_count: 1,
             listenbrainz_minimum_count: 1,
-            lastfm_minimum_weight: 10,
             listenbrainz_curated_only: true,
-            lastfm_whitelist_only: true,
             canonicalize: true,
             allowlist: Vec::new(),
             denylist: Vec::new(),

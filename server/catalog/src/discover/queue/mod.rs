@@ -16,11 +16,6 @@ use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
 /// The Discover settings one call works with, read fresh each time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueSettings {
-    /// MusicBrainz lookups one Last.fm album batch may spend.
-    pub lastfm_mbid_max_lookups: usize,
-    /// Whether a user with Last.fm and ListenBrainz both linked gets seed
-    /// and similar artists from both.
-    pub blend_services: bool,
     /// Days a hide carried from before typed answers is kept, at most
     /// its year.
     pub ignored_retention_days: i64,
@@ -33,9 +28,6 @@ impl QueueSettings {
     /// settings form allows.
     pub fn from_advanced(advanced: &AdvancedSettings) -> Self {
         Self {
-            lastfm_mbid_max_lookups: advanced.discover_queue_lastfm_mbid_max_lookups.clamp(1, 50)
-                as usize,
-            blend_services: advanced.discover_blend_listening_services,
             ignored_retention_days: advanced.ignored_releases_retention_days.max(1),
             prune_interval_ms: advanced.store_prune_interval_hours.max(1) * 3_600_000,
         }

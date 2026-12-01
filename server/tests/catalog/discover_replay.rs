@@ -62,9 +62,8 @@ use droppedneedle_catalog::discover::engine::reason::reason;
 use droppedneedle_catalog::discover::engine::select::{self, Exposure, Floors, Share, Shown};
 use droppedneedle_catalog::discover::listening::band_links::BandLink;
 use droppedneedle_catalog::discover::listening::{
-    ArtistRow, FreshRow, JellyfinList, LastFmAlbum, LastFmChartAlbum, LastFmFacts, ListenSource,
-    ListenedAlbum, ListeningError, ListeningNetwork, LovedTrack, PlayedArtist, Read,
-    ReleaseGroupFacts, ScoredArtist, SourceContext, StatsRange, TagAlbum, UserMusic,
+    ArtistRow, FreshRow, JellyfinList, ListenedAlbum, ListeningError, ListeningNetwork, LovedTrack,
+    PlayedArtist, Read, ReleaseGroupFacts, SourceContext, StatsRange, TagAlbum, UserMusic,
     WeeklyPlaylist,
 };
 use droppedneedle_catalog::discover::models::PickEvidence;
@@ -92,20 +91,16 @@ use crate::discover_queue::discover_deps;
 
 /// How many picks a set holds.
 const SET: usize = 8;
-/// The id of the Last.fm-only person the run adds.
-const LASTFM_PERSON: &str = "replay-lastfm";
 /// How long a run's loops and copy get to close.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 
 // -- the network ------------------------------------------------------------
 
-/// The network the replay runs on: it answers the person's accounts, an
-/// empty weekly playlist and, for the Last.fm-only person, their top
-/// artists from the file. Every other read is refused and recorded, and so
+/// The network the replay runs on: it answers the person's accounts and an
+/// empty weekly playlist. Every other read is refused and recorded, and so
 /// is every request the providers' clients send down `wire`.
 struct Replay {
     people: HashMap<String, UserMusic>,
-    lastfm_top: HashMap<String, Vec<ArtistRow>>,
     listenbrainz_on: bool,
     asked: Mutex<Vec<String>>,
     answered: Mutex<Vec<String>>,
@@ -294,110 +289,6 @@ impl ListeningNetwork for Replay {
     ) -> Read<'a, HashMap<String, String>> {
         self.refuse(format!("recording_groups {}", recording_mbids.join(",")))
     }
-    fn lastfm_user_artists<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        period: &'a str,
-        limit: u32,
-        _: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>> {
-        match self.lastfm_top.get(user_id) {
-            Some(rows) => self.answer(
-                format!("lastfm_user_artists {username}: from the file"),
-                rows.iter().take(limit as usize).cloned().collect(),
-            ),
-            None => self.refuse(format!("lastfm_user_artists {username} {period} {limit}")),
-        }
-    }
-    fn lastfm_user_albums<'a>(
-        &'a self,
-        _: &'a str,
-        username: &'a str,
-        period: &'a str,
-        limit: u32,
-        _: RequestPriority,
-    ) -> Read<'a, Vec<LastFmChartAlbum>> {
-        self.refuse(format!("lastfm_user_albums {username} {period} {limit}"))
-    }
-    fn lastfm_similar<'a>(
-        &'a self,
-        _: &'a str,
-        artist: &'a ArtistRow,
-        limit: u32,
-        _: RequestPriority,
-    ) -> Read<'a, Vec<ScoredArtist>> {
-        self.refuse(format!("lastfm_similar {} {limit}", artist.name))
-    }
-    fn lastfm_artist_albums<'a>(
-        &'a self,
-        _: &'a str,
-        artist: &'a ArtistRow,
-        limit: u32,
-        _: RequestPriority,
-    ) -> Read<'a, Vec<LastFmAlbum>> {
-        self.refuse(format!("lastfm_artist_albums {} {limit}", artist.name))
-    }
-    fn lastfm_chart_artists<'a>(
-        &'a self,
-        _: &'a str,
-        limit: u32,
-        _: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>> {
-        self.refuse(format!("lastfm_chart_artists {limit}"))
-    }
-    fn lastfm_artist<'a>(
-        &'a self,
-        _: &'a str,
-        artist: &'a str,
-        _: Option<&'a str>,
-        _: RequestPriority,
-    ) -> Read<'a, Option<LastFmFacts>> {
-        self.refuse(format!("lastfm_artist {artist}"))
-    }
-    fn lastfm_weekly_artists<'a>(
-        &'a self,
-        _: &'a str,
-        username: &'a str,
-        _: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>> {
-        self.refuse(format!("lastfm_weekly_artists {username}"))
-    }
-    fn lastfm_weekly_albums<'a>(
-        &'a self,
-        _: &'a str,
-        username: &'a str,
-        _: RequestPriority,
-    ) -> Read<'a, Vec<LastFmChartAlbum>> {
-        self.refuse(format!("lastfm_weekly_albums {username}"))
-    }
-    fn lastfm_recent_albums<'a>(
-        &'a self,
-        _: &'a str,
-        username: &'a str,
-        limit: u32,
-        _: RequestPriority,
-    ) -> Read<'a, Vec<LastFmChartAlbum>> {
-        self.refuse(format!("lastfm_recent_albums {username} {limit}"))
-    }
-    fn lastfm_tag_artists<'a>(
-        &'a self,
-        _: &'a str,
-        tag: &'a str,
-        limit: u32,
-        _: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>> {
-        self.refuse(format!("lastfm_tag_artists {tag} {limit}"))
-    }
-    fn lastfm_loved<'a>(
-        &'a self,
-        _: &'a str,
-        username: &'a str,
-        limit: u32,
-        _: RequestPriority,
-    ) -> Read<'a, Vec<LovedTrack>> {
-        self.refuse(format!("lastfm_loved {username} {limit}"))
-    }
     fn tag_albums<'a>(
         &'a self,
         tag: &'a str,
@@ -449,7 +340,6 @@ impl ListeningNetwork for Replay {
 struct Env {
     db: PathBuf,
     user: Option<String>,
-    lastfm: Option<PathBuf>,
     cuts: Option<String>,
     timeline: Option<PathBuf>,
     window: i64,
@@ -472,7 +362,6 @@ impl Env {
         Self {
             db,
             user: std::env::var("DN_REPLAY_USER").ok(),
-            lastfm: path("DN_REPLAY_LASTFM"),
             cuts: std::env::var("DN_REPLAY_CUTS").ok(),
             timeline: path("DN_REPLAY_TIMELINE"),
             window: window * WEEK_MS,
@@ -555,40 +444,13 @@ impl Person {
                 [&id],
             )
             .flatten();
-        let primary: Option<String> = db.maybe(
-            "SELECT primary_music_source FROM user_listening_prefs WHERE user_id = ?1",
-            [&id],
-        );
         Self {
             accounts: UserMusic {
                 listenbrainz,
-                primary: match primary.as_deref() {
-                    Some("lastfm") => ListenSource::Lastfm,
-                    _ => ListenSource::Listenbrainz,
-                },
                 ..UserMusic::default()
             },
             id,
             name,
-        }
-    }
-
-    /// The Last.fm-only person, added to the copy at `db`.
-    fn lastfm_only(db: &Path) -> Self {
-        db.exec(
-            "INSERT INTO auth_users (id, display_name, role, created_at) \
-             VALUES (?1, 'Last.fm only', 'user', 0)",
-            [LASTFM_PERSON],
-        );
-        Self {
-            id: LASTFM_PERSON.to_owned(),
-            name: "a Last.fm-only person".to_owned(),
-            accounts: UserMusic {
-                lastfm_username: Some(LASTFM_PERSON.to_owned()),
-                lastfm: true,
-                primary: ListenSource::Lastfm,
-                ..UserMusic::default()
-            },
         }
     }
 
@@ -597,12 +459,7 @@ impl Person {
             Some(account) => format!("ListenBrainz {account}"),
             None => "no ListenBrainz import".to_owned(),
         };
-        let lastfm = if self.accounts.lastfm {
-            "Last.fm from the file"
-        } else {
-            "Last.fm not replayed"
-        };
-        format!("{listenbrainz}, {lastfm}, Jellyfin not replayed")
+        format!("{listenbrainz}, Jellyfin not replayed")
     }
 }
 
@@ -1167,12 +1024,8 @@ fn print_pick(number: usize, pick: &Candidate, taste: &Taste, evidence: Option<&
             let artist = path.artist.as_ref()?;
             let link = path.link.as_ref()?;
             Some(format!(
-                "{} ({} plays, #{} of {}{})",
-                artist.name,
-                artist.plays,
-                link.rank,
-                link.of,
-                if link.lastfm { ", Last.fm too" } else { "" }
+                "{} ({} plays, #{} of {})",
+                artist.name, artist.plays, link.rank, link.of,
             ))
         })
         .collect();
@@ -1972,21 +1825,13 @@ async fn discover_replay_on_a_database_copy() {
     let base = scratch.join("base.db");
     backup(&env.db, &base);
     let listenbrainz_on = prepare(&base);
-    let (person, lastfm_top) = match &env.lastfm {
-        Some(file) => (Person::lastfm_only(&base), Some(lastfm_rows(file))),
-        None => {
-            let user = env
-                .user
-                .as_deref()
-                .expect("DN_REPLAY_USER names the person, or DN_REPLAY_LASTFM a file");
-            (Person::in_copy(&base, user), None)
-        }
-    };
+    let user = env
+        .user
+        .as_deref()
+        .expect("DN_REPLAY_USER names the person");
+    let person = Person::in_copy(&base, user);
     let network = Arc::new(Replay {
         people: HashMap::from([(person.id.clone(), person.accounts.clone())]),
-        lastfm_top: lastfm_top
-            .map(|rows| HashMap::from([(person.id.clone(), rows)]))
-            .unwrap_or_default(),
         listenbrainz_on,
         asked: Mutex::default(),
         answered: Mutex::default(),
@@ -1994,9 +1839,6 @@ async fn discover_replay_on_a_database_copy() {
     });
     match env.cuts.as_deref() {
         None => now(&scratch.join("app"), &base, &person, network).await,
-        Some(_) if env.lastfm.is_some() => {
-            panic!("the Last.fm-only person has no history to cut")
-        }
         Some(spec) => cuts(&env, &base, &person, network, spec).await,
     }
 }

@@ -530,6 +530,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0189_metadata_snapshots_expiry_index.sql",
         "850ba64e471bb415cbfbbb233bfc1851b406bb851ed6f4d206ec0da6739b24d3",
     ),
+    (
+        "0190_lastfm_scrobbling_only.sql",
+        "ce2f3878941389a98265f22ee6a6dcb96a49e51e7746d4e12ad8f0f744057618",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -6340,7 +6344,6 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_compat::jellyfin::ids::IdKind;
     use droppedneedle_kernel::jobs::queue::State as QueueState;
     use droppedneedle_kernel::runtime_config::ingest::IngestOutcome;
-    use droppedneedle_kernel::runtime_config::sections::ListenSource;
     use droppedneedle_library::activity::store::{EventStream, QueueSwitch};
     use droppedneedle_library::catalog_actions::ActionKind;
     use droppedneedle_library::contrib::models::{
@@ -6468,7 +6471,6 @@ fn state_columns() -> Vec<StateColumn> {
         state("media_playback_events", "ended_by", &PlayEnd::ALL, PlayEnd::as_str),
         state("media_playback_events", "source", &PlaySource::ALL, PlaySource::as_str),
         state("user_listening_prefs", "now_playing_visibility", &Visibility::ALL, Visibility::as_str),
-        state("user_listening_prefs", "primary_music_source", &ListenSource::ALL, ListenSource::as_str),
         // tool
         state("import_pending_links", "mode", &LinkMode::ALL, LinkMode::as_str),
         state("import_pending_links", "ref_kind", &RefKind::ALL, RefKind::as_str),
@@ -8113,4 +8115,340 @@ fn metadata_snapshots_expiry_index_upgrade_covers_prune_query() {
         plan.contains("idx_local_album_identity_release_lower"),
         "expected idx_local_album_identity_release_lower in query plan:\n{plan}"
     );
+}
+
+#[test]
+fn lastfm_scrobbling_only_upgrade_strips_read_tables_and_preserves_scrobbling() {
+    use droppedneedle_catalog::discover::models::{EvidenceSource, PickEvidence};
+
+    let dir = ScratchDir::new("lastfm-scrobbling-only-upgrade");
+    let path = dir.join("app.db");
+
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 190)
+        .unwrap();
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..at], None)).unwrap();
+
+    {
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(scalar(&connection, "PRAGMA user_version"), 189);
+
+        connection
+            .execute_batch(
+                "INSERT INTO auth_users (id, username, display_name, role, created_at)
+                 VALUES ('u-1', 'harvey', 'Harvey', 'admin', 100);
+
+                 INSERT INTO user_listening_prefs
+                     (user_id, primary_music_source, scrobble_to_lastfm, scrobble_to_listenbrainz,
+                      navidrome_handles_external_scrobbles, now_playing_visibility, updated_at,
+                      auto_request_personal_mix)
+                 VALUES ('u-1', 'lastfm', 1, 1, 0, 'track_hidden', 1234, 1);
+
+                 INSERT INTO user_connections
+                     (user_id, service, connection_data, enabled, created_at, updated_at)
+                 VALUES ('u-1', 'lastfm', '{\"username\":\"lfm-user\"}', 1, 200, 300);
+
+                 INSERT INTO catalog_artist_neighbours
+                     (artist_mbid, source, rank, neighbour_mbid, neighbour_name, score)
+                 VALUES
+                     ('a-1', 'lastfm', 0, 'n-lfm', 'Last.fm Neighbour', 0.9),
+                     ('a-1', 'listenbrainz_labs', 0, 'n-lb', 'LB Neighbour', 0.8);
+
+                 INSERT INTO catalog_fact_fetches
+                     (artist_mbid, kind, source, outcome, fetched_at, failures, due_at, read_at)
+                 VALUES
+                     ('a-1', 'neighbours', 'lastfm', 'found', 10, 0, 20, 10),
+                     ('a-1', 'neighbours', 'listenbrainz_labs', 'found', 10, 0, 20, 10);
+
+                 INSERT INTO catalog_discover_candidates
+                     (user_id, release_group_mbid_lower, rank, kind, title, artist_mbid,
+                      artist_name, credited_artist_mbids, support, group_support)
+                 VALUES
+                     ('u-1', 'rg-only-lfm', 0, 'new_artist', 'Only LFM',
+                      'ar-1', 'Artist 1', '[]', 1.0, 1.0),
+                     ('u-1', 'rg-mixed', 1, 'new_artist', 'Mixed',
+                      'ar-2', 'Artist 2', '[]', 1.0, 1.0);
+
+                 INSERT INTO catalog_discover_candidate_paths
+                     (user_id, release_group_mbid_lower, path_no, kind, source, fetched_at,
+                      artist_mbid, artist_name, named_by_labs, named_by_lastfm, link_closest_new,
+                      fact_role, via_mbid, via_name, fact_artist_name)
+                 VALUES
+                     ('u-1', 'rg-only-lfm', 0, 'seed', 'lastfm', 10,
+                      'seed-1', 'Seed 1', 0, 1, 0, NULL, NULL, NULL, NULL),
+                     ('u-1', 'rg-mixed', 0, 'seed', 'lastfm', 10,
+                      'seed-1', 'Seed 1', 0, 1, 0, NULL, NULL, NULL, NULL),
+                     ('u-1', 'rg-mixed', 1, 'seed', 'listenbrainz_labs', 10,
+                      'seed-1', 'Seed 1', 1, 1, 1, NULL, NULL, NULL, NULL),
+                     ('u-1', 'rg-mixed', 2, 'fact', 'musicbrainz', 10,
+                      'seed-1', 'Seed 1', 0, 0, 0, 'shared_member', 'via-1', 'Member', 'Band');
+
+                 INSERT INTO catalog_cached_pages
+                     (user_id, page, source, lastfm, listenbrainz, payload, built_at)
+                 VALUES ('u-1', 'discover', 'musicbrainz.org', 1, 1, X'7B7D', 500);
+
+                 INSERT INTO catalog_discover_tunings
+                     (user_id, kind, target, target_name, created_at)
+                 VALUES
+                     ('u-1', 'not_this_source', 'lastfm', 'Last.fm', 10),
+                     ('u-1', 'not_this_source', 'listenbrainz', 'ListenBrainz', 10),
+                     ('u-1', 'less_from_seed', 'ar-9', 'Artist 9', 10);
+
+                 INSERT INTO local_artists
+                     (id, display_name, folded_name, kind, created_at, updated_at)
+                 VALUES ('la-1', 'Local Artist', 'local artist', 'person', 1, 1);
+
+                 INSERT INTO local_albums
+                     (id, root_id, grouping_key, title, title_folded, album_artist_id,
+                      grouping_source, created_at, updated_at)
+                 VALUES ('lal-1', 'r-1', 'gk-1', 'Local Album', 'local album', 'la-1',
+                         'automatic', 1, 1);
+
+                 INSERT INTO local_tracks
+                     (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                      file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                      album_title, album_title_folded, file_format, availability, ingest_source,
+                      imported_at, membership_source)
+                 VALUES ('lt-1', 'lal-1', 'r-1', '/m/track.flac', 'track.flac', 'h1',
+                         1024, 1, 's1', 'Track', 'track', 'Local Album', 'local album',
+                         'flac', 'indexed', 'scan', 1, 'automatic');
+
+                 INSERT INTO local_track_genres
+                     (local_track_id, position, name, folded_name, source, weight)
+                 VALUES ('lt-1', 0, 'Indie Rock', 'indie rock', 'lastfm', 85);
+
+                 INSERT INTO catalog_weekly_sets
+                     (user_id, week_start_at, built_at, plays_counted, seeds, shelf_artists,
+                      shelf_albums, linked, tastes)
+                 VALUES ('u-1', 1000, 1001, 50, 5, 1, 1, 1, '[]');",
+            )
+            .unwrap();
+
+        let legacy_evidence = serde_json::json!({
+            "release_group_mbid": "rg-legacy",
+            "title": "Legacy Pick",
+            "artist_name": "Legacy Artist",
+            "reason": {
+                "kind": "source",
+                "line": "Recommended by Last.fm",
+                "artists": []
+            },
+            "seeds": [],
+            "new_to_you": {
+                "no_plays": true,
+                "not_in_library": true
+            },
+            "listeners": 1200,
+            "listeners_source": "lastfm",
+            "found_by": "source_pick",
+            "source": "lastfm",
+            "source_read_at": 1000
+        })
+        .to_string();
+        connection
+            .execute(
+                "INSERT INTO catalog_weekly_set_picks
+                     (user_id, week_start_at, pick_no, release_group_mbid_lower,
+                      release_group_mbid, title, artist_mbid, artist_name, reason_line, evidence)
+                 VALUES ('u-1', 1000, 1, 'rg-legacy', 'RG-LEGACY', 'Legacy Pick',
+                         'ar-legacy', 'Legacy Artist', 'Recommended by Last.fm', ?1)",
+                [legacy_evidence],
+            )
+            .unwrap();
+    }
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 190);
+
+    // 1. user_listening_prefs drops primary_music_source and preserves all 7 surviving columns.
+    let pref_cols = texts(
+        &connection,
+        "SELECT name FROM pragma_table_info('user_listening_prefs')",
+        [],
+    );
+    assert!(!pref_cols.iter().any(|c| c == "primary_music_source"));
+    let pref: (i64, i64, i64, String, i64, i64) = connection
+        .query_row(
+            "SELECT scrobble_to_lastfm, scrobble_to_listenbrainz,
+                    navidrome_handles_external_scrobbles, now_playing_visibility,
+                    updated_at, auto_request_personal_mix
+             FROM user_listening_prefs WHERE user_id = 'u-1'",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(pref, (1, 1, 0, "track_hidden".to_owned(), 1234, 1));
+
+    // 2. catalog_artist_neighbours, catalog_fact_fetches, and catalog_discover_candidate_paths
+    // strip 'lastfm' rows, enforce narrowed CHECKs, recreate indexes, and prune orphan candidates.
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT source FROM catalog_artist_neighbours",
+            [],
+        ),
+        vec!["listenbrainz_labs"]
+    );
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO catalog_artist_neighbours
+                     (artist_mbid, source, rank, neighbour_mbid, score)
+                 VALUES ('a-2', 'lastfm', 0, 'n-2', 0.5)",
+                [],
+            )
+            .is_err()
+    );
+
+    assert_eq!(
+        texts(&connection, "SELECT source FROM catalog_fact_fetches", []),
+        vec!["listenbrainz_labs"]
+    );
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO catalog_fact_fetches
+                     (artist_mbid, kind, source, due_at, read_at)
+                 VALUES ('a-2', 'neighbours', 'lastfm', 1, 1)",
+                [],
+            )
+            .is_err()
+    );
+    let fetch_indexes = texts(
+        &connection,
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'catalog_fact_fetches'",
+        [],
+    );
+    assert!(
+        fetch_indexes
+            .iter()
+            .any(|n| n == "catalog_fact_fetches_due")
+    );
+    assert!(
+        fetch_indexes
+            .iter()
+            .any(|n| n == "catalog_fact_fetches_read")
+    );
+
+    let path_cols = texts(
+        &connection,
+        "SELECT name FROM pragma_table_info('catalog_discover_candidate_paths')",
+        [],
+    );
+    assert!(!path_cols.iter().any(|c| c == "named_by_lastfm"));
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT release_group_mbid_lower FROM catalog_discover_candidates",
+            [],
+        ),
+        vec!["rg-mixed"]
+    );
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT source FROM catalog_discover_candidate_paths ORDER BY path_no",
+            [],
+        ),
+        vec!["listenbrainz_labs", "musicbrainz"]
+    );
+    let band_link: (String, String, String, String) = connection
+        .query_row(
+            "SELECT fact_role, via_mbid, via_name, fact_artist_name
+             FROM catalog_discover_candidate_paths
+             WHERE path_no = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .expect("band-link columns survive 0190 rebuild");
+    assert_eq!(
+        band_link,
+        (
+            "shared_member".to_owned(),
+            "via-1".to_owned(),
+            "Member".to_owned(),
+            "Band".to_owned(),
+        )
+    );
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO catalog_discover_candidate_paths
+                     (user_id, release_group_mbid_lower, path_no, kind, source, named_by_labs)
+                 VALUES ('u-1', 'rg-mixed', 9, 'seed', 'lastfm', 0)",
+                [],
+            )
+            .is_err()
+    );
+
+    // 3. catalog_cached_pages drops `lastfm`, keeps `source` and `listenbrainz`, and starts empty.
+    let cache_cols = texts(
+        &connection,
+        "SELECT name FROM pragma_table_info('catalog_cached_pages')",
+        [],
+    );
+    assert!(!cache_cols.iter().any(|c| c == "lastfm"));
+    assert!(cache_cols.iter().any(|c| c == "source"));
+    assert!(cache_cols.iter().any(|c| c == "listenbrainz"));
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM catalog_cached_pages"),
+        0
+    );
+
+    // 4. catalog_discover_tunings deletes not_this_source='lastfm' and keeps the rest.
+    let tunings = texts(
+        &connection,
+        "SELECT kind || ':' || target FROM catalog_discover_tunings ORDER BY kind, target",
+        [],
+    );
+    assert_eq!(
+        tunings,
+        vec!["less_from_seed:ar-9", "not_this_source:listenbrainz",]
+    );
+
+    // 5. user_connections (`service = 'lastfm'`) survives untouched.
+    let conn_data: String = connection
+        .query_row(
+            "SELECT connection_data FROM user_connections
+             WHERE user_id = 'u-1' AND service = 'lastfm'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(conn_data, "{\"username\":\"lfm-user\"}");
+
+    // 6. local_track_genres (`source = 'lastfm'`) survives untouched.
+    let track_genre_source: String = connection
+        .query_row(
+            "SELECT source FROM local_track_genres
+             WHERE local_track_id = 'lt-1' AND position = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(track_genre_source, "lastfm");
+
+    // 7. Historical catalog_weekly_set_picks evidence with source='lastfm' still decodes.
+    let stored_evidence: String = connection
+        .query_row(
+            "SELECT evidence FROM catalog_weekly_set_picks
+             WHERE user_id = 'u-1' AND week_start_at = 1000 AND pick_no = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let decoded: PickEvidence = serde_json::from_str(&stored_evidence).unwrap();
+    assert_eq!(decoded.source, EvidenceSource::Lastfm);
+    assert_eq!(decoded.listeners_source, Some(EvidenceSource::Lastfm));
 }

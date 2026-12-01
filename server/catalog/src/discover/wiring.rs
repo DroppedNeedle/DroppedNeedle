@@ -18,7 +18,6 @@ use crate::metadata::library::LocalCatalog;
 use crate::metadata::ports::{NoDetails, NoFollows, NoPurchaseLinks};
 use crate::metadata::upstream::{LiveCatalogSettings, Upstream};
 use crate::metadata::{Catalog, PageSources};
-use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::runtime_config::ConfigStore;
 use droppedneedle_media::history::HistoryStore;
@@ -44,8 +43,6 @@ pub struct DiscoverInputs {
     pub listening: ListeningStore,
     /// The YouTube quota file (`<cache_dir>/youtube_quota.json`).
     pub youtube_quota_path: PathBuf,
-    /// The Last.fm switch and the users' Last.fm links.
-    pub users: UsersDeps,
     /// Whether the discover warm cycle runs (the deployment kill switch).
     pub discover_warmer: bool,
     /// The kernel clock, which dates the YouTube daily budget and ages
@@ -125,12 +122,8 @@ fn deps_with(
         inputs.providers.cache.clone(),
         kept.clone(),
     );
-    let charts = charts::LiveCharts::new(
-        listening.clone(),
-        inputs.db.clone(),
-        config.live(),
-        inputs.clock.clone(),
-    );
+    let charts =
+        charts::LiveCharts::new(listening.clone(), inputs.db.clone(), inputs.clock.clone());
     let client = match YouTubeClient::new(
         inputs.providers.youtube.clone(),
         inputs.youtube_quota_path.clone(),
@@ -322,7 +315,6 @@ fn live_upstream(inputs: &DiscoverInputs, config: &ConfigStore) -> Upstream {
     Upstream::new(
         inputs.providers.clone(),
         Arc::new(LiveCatalogSettings::new(config)),
-        inputs.users.clone(),
         inputs.listening.clone(),
     )
 }

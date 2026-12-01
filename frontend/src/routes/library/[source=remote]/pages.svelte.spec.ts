@@ -87,7 +87,6 @@ function signIn() {
 /** The layout's data for a page under /library/{source}. */
 const pageData = (source: RemoteSource) => ({
 	remote: remoteSources[source],
-	primarySource: 'library' as const,
 	user: null
 });
 

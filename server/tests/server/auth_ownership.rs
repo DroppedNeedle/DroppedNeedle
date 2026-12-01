@@ -2002,9 +2002,9 @@ async fn caller_keyed_state_stays_with_its_caller() {
          '{hidden_artist}', 'Artist', '[]', 1.0, 1.0); \
          INSERT INTO catalog_discover_candidate_paths (user_id, release_group_mbid_lower, \
          path_no, kind, source, artist_mbid, artist_name, artist_plays, artist_weight, \
-         artist_albums_owned, link_strength, link_rank, link_of, named_by_labs, \
-         named_by_lastfm) VALUES ('{id}', '{hidden_album}', 0, 'seed', 'listenbrainz_labs', \
-         '{seed_artist}', 'Seed', 3, 1.0, 0, 1.0, 1, 10, 1, 0); \
+         artist_albums_owned, link_strength, link_rank, link_of, named_by_labs) \
+         VALUES ('{id}', '{hidden_album}', 0, 'seed', 'listenbrainz_labs', \
+         '{seed_artist}', 'Seed', 3, 1.0, 0, 1.0, 1, 10, 1); \
          INSERT INTO catalog_discover_tunings (user_id, kind, target, target_name, \
          created_at) VALUES ('{id}', 'less_from_seed', '{seed_artist}', 'Seed', 1000)",
         id = ada.id

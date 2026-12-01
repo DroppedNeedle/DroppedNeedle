@@ -15,8 +15,6 @@ const stored: AdvancedSettings = {
 	audiodb_enabled: true,
 	audiodb_name_search_fallback: false,
 	direct_remote_images_enabled: true,
-	discover_blend_listening_services: true,
-	discover_queue_lastfm_mbid_max_lookups: 10,
 	ignored_releases_retention_days: 365,
 	prefer_local_cover_art: true,
 	request_history_retention_days: 180,

@@ -179,8 +179,7 @@ pub struct Providers {
     /// ListenBrainz: every read, the credential check and scrobble
     /// forwarding, on one bucket.
     pub listenbrainz: listenbrainz::ListenBrainzClient,
-    /// Last.fm: every read, account linking and scrobble forwarding, on
-    /// one bucket.
+    /// Last.fm: account linking, scrobbling and Now Playing, on one bucket.
     pub lastfm: lastfm::LastFmClient,
     /// TheAudioDB lookups, on the free or the premium row by key.
     pub audiodb: audiodb::AudioDbClient,

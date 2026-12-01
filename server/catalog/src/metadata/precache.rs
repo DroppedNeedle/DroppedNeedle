@@ -17,7 +17,6 @@ use droppedneedle_kernel::jobs::precache_phases::{
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
 use droppedneedle_kernel::runtime_config::sections::ListenSource;
-use droppedneedle_media::playback::listening::ListeningStore;
 
 use super::Catalog;
 use super::error::CatalogError;
@@ -198,16 +197,10 @@ impl Catalog {
         }
     }
 
-    /// Whether the artist's discovery sections are held, fresh or stale,
-    /// as `access` reads them.
-    async fn artist_discovery_cached(&self, access: RunAccess, mbid: &str) -> bool {
-        self.artist_sections_held(
-            access.lastfm,
-            access.source() == ListenSource::Lastfm,
-            mbid,
-            (SIMILAR_COUNT, TOP_SONGS_COUNT, TOP_ALBUMS_COUNT),
-        )
-        .await
+    /// Whether the artist's discovery sections are held, fresh or stale.
+    async fn artist_discovery_cached(&self, mbid: &str) -> bool {
+        self.artist_sections_held(mbid, (SIMILAR_COUNT, TOP_SONGS_COUNT, TOP_ALBUMS_COUNT))
+            .await
     }
 
     /// Whether the album page's MusicBrainz data is held, fresh or stale.
@@ -468,64 +461,21 @@ pub struct CatalogPrecache {
     catalog: Catalog,
     artwork: ArtworkService,
     settings: Live<AdvancedSettings>,
-    listening: ListeningStore,
-    /// What the run's user can read and follows, found once per run: it
-    /// decrypts their key.
-    access: tokio::sync::Mutex<Option<(String, RunAccess)>>,
-}
-
-/// What a precache run's user can read and follows.
-#[derive(Debug, Clone, Copy)]
-struct RunAccess {
-    lastfm: bool,
-    follows_lastfm: bool,
-}
-
-impl RunAccess {
-    /// The service whose artist sections this user's pages ask for.
-    fn source(self) -> ListenSource {
-        if self.lastfm && self.follows_lastfm {
-            ListenSource::Lastfm
-        } else {
-            ListenSource::Listenbrainz
-        }
-    }
 }
 
 impl CatalogPrecache {
-    /// Bundle the catalog, the artwork service, the advanced settings
-    /// whose AudioDB switch is read per run, and the store holding which
-    /// service each user follows.
+    /// Bundle the catalog, the artwork service, and the advanced settings
+    /// whose AudioDB switch is read per run.
     pub fn new(
         catalog: Catalog,
         artwork: ArtworkService,
         settings: Live<AdvancedSettings>,
-        listening: ListeningStore,
     ) -> Self {
         Self {
             catalog,
             artwork,
             settings,
-            listening,
-            access: tokio::sync::Mutex::new(None),
         }
-    }
-
-    /// What `user_id` can read and follows, asked once per run.
-    async fn run_access(&self, user_id: &str) -> RunAccess {
-        let mut known = self.access.lock().await;
-        if let Some((user, access)) = known.as_ref()
-            && user == user_id
-        {
-            return *access;
-        }
-        let access = RunAccess {
-            lastfm: self.catalog.lastfm_readable(user_id).await,
-            follows_lastfm: self.listening.prefs(user_id).await.primary_music_source
-                == ListenSource::Lastfm,
-        };
-        *known = Some((user_id.to_owned(), access));
-        access
     }
 
     /// Want `artist_mbid`'s similar-artist list and its neighbours' counts
@@ -568,18 +518,11 @@ impl PrecacheSources for CatalogPrecache {
     }
 
     fn library(&self) -> BoxFuture<'_, Result<PrecacheLibrary, String>> {
-        Box::pin(async move {
-            // A run starts here: the user's access is asked again.
-            *self.access.lock().await = None;
-            self.catalog.precache_library().await
-        })
+        Box::pin(async move { self.catalog.precache_library().await })
     }
 
     fn library_since(&self, since_ms: i64) -> BoxFuture<'_, Result<PrecacheLibrary, String>> {
-        Box::pin(async move {
-            *self.access.lock().await = None;
-            self.catalog.precache_library_since(since_ms).await
-        })
+        Box::pin(async move { self.catalog.precache_library_since(since_ms).await })
     }
 
     fn artist_cached<'a>(&'a self, artist: &'a LibraryArtist) -> BoxFuture<'a, bool> {
@@ -615,23 +558,22 @@ impl PrecacheSources for CatalogPrecache {
 
     fn discovery_cached<'a>(
         &'a self,
-        user_id: &'a str,
+        _user_id: &'a str,
         artist_mbid: &'a str,
     ) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            let access = self.run_access(user_id).await;
-            self.catalog
-                .artist_discovery_cached(access, artist_mbid)
-                .await
-        })
+        Box::pin(async move { self.catalog.artist_discovery_cached(artist_mbid).await })
     }
 
     fn warm_discovery<'a>(&'a self, user_id: &'a str, artist_mbid: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            let source = self.run_access(user_id).await.source();
             let similar_wanted = self.warm_similar(artist_mbid).await;
             self.catalog
-                .warm_artist_discovery(user_id, artist_mbid, source, !similar_wanted)
+                .warm_artist_discovery(
+                    user_id,
+                    artist_mbid,
+                    ListenSource::Listenbrainz,
+                    !similar_wanted,
+                )
                 .await;
         })
     }

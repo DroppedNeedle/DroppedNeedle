@@ -1,8 +1,6 @@
-//! The neighbours source: for each seed, the kept similar-artists lists,
-//! read as rows only. Labs' list comes ordered through the one similar
-//! answer ([`ListeningData::similar_artists_each`]); where the person's
-//! Last.fm key works, Last.fm's kept list is read beside it, its match fame
-//! divided the same way ([`rank::fame_divided`]). A list not kept is wanted
+//! The neighbours source: for each seed, the kept ListenBrainz labs
+//! similar-artists list, read as rows only through the one similar answer
+//! ([`ListeningData::similar_artists_each`]). A list not kept is wanted
 //! for the kept facts' refresh, as is a neighbour's listener count; nothing
 //! is asked of a provider.
 
@@ -14,7 +12,7 @@ use droppedneedle_providers::RequestPriority;
 use rusqlite::params;
 
 use super::super::rank::{self, ListRow, Seed, SeedLink, SeedLists};
-use crate::discover::facts::{FactKind, FactSource, Kept, ListSource, Notes, WantOrder};
+use crate::discover::facts::{FactKind, FactSource, Kept, Notes, WantOrder};
 use crate::discover::listening::{Ask, ListeningData};
 use crate::discover::sql;
 
@@ -58,36 +56,7 @@ async fn fetched(
     .await
 }
 
-/// Last.fm's kept lists of `artists`, by artist, each best first.
-async fn lastfm_lists(
-    db: &Db,
-    artists: &[String],
-) -> Result<HashMap<String, Vec<(String, Option<String>, f64)>>, DbError> {
-    let asked = json(artists);
-    let rows = db
-        .read("discover.pool.lastfm_lists", move |conn| {
-            conn.prepare_cached(sql::KEPT_NEIGHBOURS.text())?
-                .query_map(
-                    params![ListSource::LastFm, asked],
-                    sql::KeptNeighbourColumns::read,
-                )?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(DbError::from)
-        })
-        .await?;
-    let mut lists: HashMap<String, Vec<(String, Option<String>, f64)>> = HashMap::new();
-    for row in rows {
-        lists.entry(row.artist_mbid).or_default().push((
-            row.neighbour_mbid,
-            row.neighbour_name,
-            row.score,
-        ));
-    }
-    Ok(lists)
-}
-
-/// The seeds' kept lists, for `user_id`; Last.fm's too when `lastfm` (their
-/// Last.fm key works).
+/// The seeds' kept lists, for `user_id`.
 ///
 /// # Errors
 ///
@@ -97,7 +66,6 @@ pub(crate) async fn read(
     listening: &ListeningData,
     user_id: &str,
     seeds: &[Seed],
-    lastfm: bool,
 ) -> Result<Neighbours, DbError> {
     let ids: Vec<String> = seeds.iter().map(|seed| seed.mbid.clone()).collect();
     let ask = Ask::build(RequestPriority::BackgroundSync);
@@ -128,21 +96,8 @@ pub(crate) async fn read(
         .collect();
     let mut incomplete = ask.met_failure() || lists_missing;
     let labs_at = fetched(db, &ids, FactSource::Labs).await?;
-    let (mut lastfm_raw, lastfm_at) = if lastfm {
-        (
-            lastfm_lists(db, &ids).await?,
-            fetched(db, &ids, FactSource::LastFm).await?,
-        )
-    } else {
-        (HashMap::new(), HashMap::new())
-    };
 
-    let mut counted: Vec<String> = labs
-        .iter()
-        .flatten()
-        .map(|row| row.mbid.clone())
-        .chain(lastfm_raw.values().flatten().map(|row| row.0.clone()))
-        .collect();
+    let mut counted: Vec<String> = labs.iter().flatten().map(|row| row.mbid.clone()).collect();
     counted.sort();
     counted.dedup();
     let facts = listening.facts();
@@ -151,17 +106,12 @@ pub(crate) async fn read(
     let mut notes = Notes::default();
     // An artist ListenBrainz counted with no listeners has none, which the
     // floors read; while its reads are off nothing is counted, and an
-    // artist not counted yet stays unknown. The fame division reads only
-    // real counts, as the one similar answer does.
+    // artist not counted yet stays unknown.
     let counting = listening.listenbrainz_on();
-    let mut fame = HashMap::new();
     let mut listeners = HashMap::new();
     for (id, looked) in &looked {
         match &looked.kept {
             Kept::Found(counts) => {
-                if let Some(count) = counts.listeners {
-                    fame.insert(id.clone(), count);
-                }
                 if counting || counts.listeners.is_some() {
                     listeners.insert(id.clone(), counts.listeners.unwrap_or(0));
                 }
@@ -191,15 +141,9 @@ pub(crate) async fn read(
         .iter()
         .zip(labs)
         .map(|(seed, labs)| {
-            let lastfm = lastfm_raw
-                .remove(seed)
-                .map(|rows| rank::fame_divided(rows, &fame))
-                .unwrap_or_default();
             rank::links(&SeedLists {
                 labs,
                 labs_fetched_at: labs_at.get(seed).copied(),
-                lastfm,
-                lastfm_fetched_at: lastfm_at.get(seed).copied(),
             })
         })
         .collect();

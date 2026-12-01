@@ -156,7 +156,7 @@ beforeEach(async () => {
 	);
 });
 
-const PROPS = { params: {}, data: { primarySource: 'listenbrainz' as const, user: null } };
+const PROPS = {};
 
 const pickCard = () => page.getByRole('article');
 const bin = () => page.getByRole('region', { name: "This week's eight" });
@@ -323,16 +323,12 @@ describe('the Discover page', () => {
 		}
 	});
 
-	it("ends with one link to the charts of the person's own source", async () => {
+	it('ends with one link to the ListenBrainz charts', async () => {
 		fakeApi(routes(ready()));
-		await renderWithQuery(
-			Discover,
-			{ params: {}, data: { primarySource: 'lastfm', user: null } },
-			{ client: queryClient }
-		);
+		await renderWithQuery(Discover, PROPS, { client: queryClient });
 
 		await expect.element(page.getByText('That is everything this week.')).toBeInTheDocument();
-		const charts = page.getByRole('link', { name: 'What is popular on Last.fm' });
+		const charts = page.getByRole('link', { name: 'What is popular on ListenBrainz' });
 		await expect.element(charts).toHaveAttribute('href', '/popular');
 		await expect
 			.element(page.getByRole('link', { name: /What is popular on/ }))

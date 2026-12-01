@@ -1,5 +1,5 @@
 //! The production enrichment port Library Management plans through: the
-//! catalog's ListenBrainz and Last.fm clients, the online lyrics, the shared
+//! catalog's ListenBrainz client, the online lyrics, the shared
 //! artwork cache and AcoustID, behind the library's [`EnrichmentPort`]. A person's
 //! own preview asks at user priority, an automatic run at background
 //! priority.
@@ -20,9 +20,9 @@ use droppedneedle_library::management::enrich::{
 };
 use droppedneedle_library::management::genre::Candidate;
 use droppedneedle_library::matching::model::ReleaseExtras;
+use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::acoustid::BatchResult;
 use droppedneedle_providers::listenbrainz::ListenBrainzCredentials;
-use droppedneedle_providers::{ProviderError, RequestPriority};
 
 /// The priority a call asks at: background for automatic runs, user for a
 /// person's own preview.
@@ -44,7 +44,7 @@ const ACOUSTID_ANSWERS_KEPT: usize = 1_000;
 /// asked for is fixed, so it is not part of the key.
 type PrintKey = (String, u32);
 
-/// The production port: the catalog's ListenBrainz and Last.fm clients,
+/// The production port: the catalog's ListenBrainz client,
 /// the online lyrics the player shares, the shared artwork cache, and
 /// AcoustID on identification's rate limit.
 pub struct LiveEnrichment {
@@ -169,54 +169,6 @@ impl EnrichmentPort for LiveEnrichment {
                     })
                     .unwrap_or_default(),
             ))
-        })
-    }
-
-    fn lastfm_genres<'a>(
-        &'a self,
-        artist: &'a str,
-        album: &'a str,
-        background: bool,
-    ) -> BoxFuture<'a, Result<GenreAnswer, String>> {
-        Box::pin(async move {
-            if self.upstream.lastfm_switched_off() {
-                return Ok(GenreAnswer::Off);
-            }
-            let (client, creds) = self
-                .upstream
-                .lastfm("")
-                .await
-                .ok_or_else(|| "the Last.fm settings could not be read".to_owned())?;
-            let priority = priority(background);
-            let album_tags = match client
-                .album_top_genres(&creds, artist, album, priority)
-                .await
-            {
-                Ok(tags) => tags,
-                Err(
-                    ProviderError::SubscriptionRequired { .. }
-                    | ProviderError::NotConfigured { .. },
-                ) => return Ok(GenreAnswer::Off),
-                Err(error) => return Err(error.to_string()),
-            };
-            let artist_tags = match client.artist_top_genres(&creds, artist, priority).await {
-                Ok(tags) => tags,
-                Err(
-                    ProviderError::SubscriptionRequired { .. }
-                    | ProviderError::NotConfigured { .. },
-                ) => return Ok(GenreAnswer::Off),
-                Err(error) => return Err(error.to_string()),
-            };
-            let out = album_tags
-                .into_iter()
-                .chain(artist_tags)
-                .map(|tag| Candidate {
-                    name: tag.name,
-                    count: Some(tag.weight),
-                    curated: false,
-                })
-                .collect();
-            Ok(GenreAnswer::Genres(out))
         })
     }
 

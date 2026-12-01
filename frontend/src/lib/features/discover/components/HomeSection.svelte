@@ -92,8 +92,6 @@
 		switch (section.connect_service) {
 			case 'listenbrainz':
 				return { name: 'ListenBrainz', href: '/profile#scrobbling' };
-			case 'lastfm':
-				return { name: 'Last.fm', href: '/profile#scrobbling' };
 			case 'jellyfin':
 				return authStore.isAdmin ? { name: 'Jellyfin', href: '/settings?tab=jellyfin' } : null;
 			default:
@@ -127,8 +125,6 @@
 						<Music2 class="h-5 w-5" />
 					{:else if section.connect_service === 'jellyfin'}
 						<Tv class="h-5 w-5" />
-					{:else if section.connect_service === 'lastfm'}
-						<Music2 class="h-5 w-5" />
 					{:else}
 						<Sparkles class="h-5 w-5" />
 					{/if}

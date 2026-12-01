@@ -399,11 +399,7 @@ pub fn complete_library_organizer_profile() -> LibraryManagementProfile {
             .to_owned();
     profile.preset_origin = Some("complete_library_organizer".to_owned());
     profile.preset_version = Some(3);
-    profile.genres.sources = vec![
-        GenreSource::Musicbrainz,
-        GenreSource::Listenbrainz,
-        GenreSource::Lastfm,
-    ];
+    profile.genres.sources = vec![GenreSource::Musicbrainz, GenreSource::Listenbrainz];
     profile.artwork.local_file_patterns = ["*.jpg", "*.jpeg", "*.png", "*.webp", "*.gif", "*.pdf"]
         .iter()
         .map(ToString::to_string)

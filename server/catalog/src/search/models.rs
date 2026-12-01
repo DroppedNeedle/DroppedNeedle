@@ -339,7 +339,7 @@ pub struct AlbumEnrichment {
 /// is the error signal: optional enrichment degrades, never fails.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Degradation {
-    /// Source that degraded (`listenbrainz`, `lastfm`).
+    /// Source that degraded (`listenbrainz`).
     pub source: String,
     /// Fixed machine code; provider detail never reaches the wire.
     pub code: String,

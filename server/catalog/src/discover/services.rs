@@ -25,7 +25,7 @@ use crate::discover::{
         PlaylistSuggestionsRequest, PlaylistSuggestionsResponse, RadioPlanRequest,
         RadioPlanResponse, RadioRequest, RadioSeedKind, StatedArtist, StatedArtistRequest,
         StatedArtistsResponse, StatsRange, TrackPreviewResponse, WeekResponse,
-        YouTubeSearchResponse, YourLastfmResponse,
+        YouTubeSearchResponse,
     },
     new_releases::{NewReleaseLists, ReleaseKey},
     ports::{ProviderFailure, RadioFailure},
@@ -831,14 +831,6 @@ pub async fn popular_albums(
         .charts
         .popular_albums(user_id, range, limit, offset, source)
         .await?)
-}
-
-/// The caller's own Last.fm lists, for their charts page.
-pub async fn your_lastfm(
-    deps: &DiscoverDeps,
-    user_id: &str,
-) -> Result<YourLastfmResponse, ServiceError> {
-    Ok(deps.charts.your_lastfm(user_id).await?)
 }
 
 /// One your-top-albums page for the user.

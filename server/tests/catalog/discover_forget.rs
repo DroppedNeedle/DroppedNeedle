@@ -51,7 +51,7 @@ fn forgotten_row(table: &str, user: &str, at: i64) -> (String, &'static str) {
         "catalog_cached_pages" => (
             format!(
                 "INSERT INTO catalog_cached_pages (user_id, page, source, listenbrainz, \
-                 lastfm, payload, built_at) VALUES ('{user}', 'home', 'official', 0, 0, \
+                 payload, built_at) VALUES ('{user}', 'home', 'official', 0, \
                  CAST('{{}}' AS BLOB), {at});"
             ),
             "built_at",
@@ -154,9 +154,9 @@ fn forgotten_row(table: &str, user: &str, at: i64) -> (String, &'static str) {
                  'cccccccc-0000-4000-8000-000000000002', 'Someone else', '[]', 1.0, 0, 1.0); \
                  INSERT OR IGNORE INTO catalog_discover_candidate_paths (user_id, \
                  release_group_mbid_lower, path_no, kind, source, fetched_at, artist_mbid, \
-                 named_by_labs, named_by_lastfm) VALUES ('{user}', \
+                 named_by_labs) VALUES ('{user}', \
                  'eeeeeeee-0000-4000-8000-000000000004', 0, 'seed', 'listenbrainz_labs', {at}, \
-                 'cccccccc-0000-4000-8000-000000000001', 1, 0);"
+                 'cccccccc-0000-4000-8000-000000000001', 1);"
             ),
             "0",
         ),
@@ -408,7 +408,6 @@ async fn a_forget_stops_only_that_persons_running_builds() {
     let built_for = Variant {
         source: "official".to_owned(),
         listenbrainz: false,
-        lastfm: false,
     };
     let ada = pages.claim("user-1").await.expect("Ada's build");
     let bob = pages.claim("user-2").await.expect("Bob's build");

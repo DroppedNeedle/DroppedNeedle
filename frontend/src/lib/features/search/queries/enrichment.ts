@@ -4,9 +4,8 @@ import type { EnrichmentResponseV3 } from './SearchV3Queries.svelte';
 
 export function getListenTitle(
 	source: EnrichmentSource,
-	kind: 'artist' | 'album' = 'artist'
+	_kind: 'artist' | 'album' = 'artist'
 ): string {
-	if (source === 'lastfm') return kind === 'album' ? 'Last.fm plays' : 'Last.fm listeners';
 	if (source === 'listenbrainz') return 'ListenBrainz plays';
 	return 'Plays';
 }

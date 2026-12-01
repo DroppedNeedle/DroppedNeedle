@@ -12,14 +12,13 @@
 //! that fails or finds nothing keeps the old shelves and is not retried
 //! for five minutes, so a dead provider does not cost every poll a build.
 //!
-//! The provider shelves are what the user's listening services know:
-//! trending artists and popular albums (ListenBrainz, or Last.fm when
-//! that is the user's primary source), the user's top albums and loved
-//! tracks, their genres and the weekly exploration playlist. Ownership is
-//! marked and genre tiles get artwork from the collection on every
-//! answer, so a library change shows at once, and the sections about the
-//! person leave out what they told Discover to hide. Each kept build queues
-//! a background warm of its covers and artist images.
+//! The provider shelves are what ListenBrainz knows: trending artists and
+//! popular albums, the user's top albums and loved tracks, their genres and
+//! the weekly exploration playlist. Ownership is marked and genre tiles get
+//! artwork from the collection on every answer, so a library change shows at
+//! once, and the sections about the person leave out what they told Discover
+//! to hide. Each kept build queues a background warm of its covers and
+//! artist images.
 //!
 //! The sections come from the section list ([`sections`]), in its order.
 //! A section the user switched off is neither read nor built, and a build
@@ -404,7 +403,6 @@ impl LiveHome {
         purpose: Purpose,
     ) -> HomeResponse {
         let listenbrainz_on = status.listenbrainz;
-        let lastfm_on = status.lastfm;
         let status = user_status(status, music);
         let library = &self.inner.library;
         let top_albums = async {
@@ -464,13 +462,8 @@ impl LiveHome {
                 page_shelves::section(Page::Home, def.key, content)
             })
             .collect();
-        page.service_prompts = shelves::service_prompts(
-            status.listenbrainz,
-            listenbrainz_on,
-            status.download_client,
-            lastfm_on,
-            status.lastfm,
-        );
+        page.service_prompts =
+            shelves::service_prompts(status.listenbrainz, listenbrainz_on, status.download_client);
         page.discover_preview = teaser;
         page
     }
@@ -519,18 +512,8 @@ impl LiveHome {
         let listening = &self.inner.listening;
         let ask = Ask::build(droppedneedle_providers::RequestPriority::BackgroundSync);
         let ask = &ask;
-        let lastfm_primary = listening.policy_for(music).listening() == ListenSource::Lastfm;
         let lb_user = music.listenbrainz.as_deref();
-        let lfm_user = music.lastfm_username.as_deref().filter(|_| music.lastfm);
         match key {
-            SectionKey::TrendingArtists if lastfm_primary => {
-                let artists = bounded(
-                    "last.fm chart",
-                    listening.lastfm_chart_artists(user_id, PROVIDER_ROWS, ask),
-                )
-                .await;
-                one(shelves::trending_artists(&artists, ListenSource::Lastfm))
-            }
             SectionKey::TrendingArtists => {
                 let artists = bounded(
                     "listenbrainz trending artists",
@@ -542,7 +525,7 @@ impl LiveHome {
                     ListenSource::Listenbrainz,
                 ))
             }
-            SectionKey::PopularAlbums if !lastfm_primary => {
+            SectionKey::PopularAlbums => {
                 let albums = bounded("listenbrainz popular albums", async {
                     listening
                         .sitewide_albums(StatsRange::ThisWeek, PROVIDER_ROWS, 0, ask)
@@ -552,55 +535,29 @@ impl LiveHome {
                 .await;
                 one(shelves::popular_albums(&albums))
             }
-            // The user's own plays fill it on every visit; a service is
+            // The user's own plays fill it on every visit; ListenBrainz is
             // asked only when they do not.
             SectionKey::YourTopAlbums if self.played_albums(user_id).await.is_some() => None,
-            SectionKey::YourTopAlbums => match (lastfm_primary, lb_user, lfm_user) {
-                (false, Some(username), _) => {
-                    let top = bounded("listenbrainz top albums", async {
-                        listening
-                            .user_albums(username, StatsRange::ThisMonth, PROVIDER_ROWS, 0, ask)
-                            .await
-                            .map(ranked)
-                    })
-                    .await;
-                    one(shelves::your_top_albums(&top))
-                }
-                (true, _, Some(username)) => {
-                    let top = bounded(
-                        "last.fm top albums",
-                        listening.lastfm_user_albums(
-                            user_id,
-                            username,
-                            "1month",
-                            PROVIDER_ROWS,
-                            ask,
-                        ),
-                    )
-                    .await;
-                    one(shelves::your_top_albums_lastfm(&top))
-                }
-                _ => None,
-            },
-            SectionKey::FavoriteArtists => match (lastfm_primary, lb_user, lfm_user) {
-                (false, Some(username), _) => {
-                    let loved = bounded(
-                        "listenbrainz loved",
-                        listening.loved(username, PROVIDER_ROWS, ask),
-                    )
-                    .await;
-                    one(shelves::favorites(&loved, ListenSource::Listenbrainz))
-                }
-                (true, _, Some(username)) => {
-                    let loved = bounded(
-                        "last.fm loved",
-                        listening.lastfm_loved(user_id, username, PROVIDER_ROWS, ask),
-                    )
-                    .await;
-                    one(shelves::favorites(&loved, ListenSource::Lastfm))
-                }
-                _ => None,
-            },
+            SectionKey::YourTopAlbums => {
+                let username = lb_user?;
+                let top = bounded("listenbrainz top albums", async {
+                    listening
+                        .user_albums(username, StatsRange::ThisMonth, PROVIDER_ROWS, 0, ask)
+                        .await
+                        .map(ranked)
+                })
+                .await;
+                one(shelves::your_top_albums(&top))
+            }
+            SectionKey::FavoriteArtists => {
+                let username = lb_user?;
+                let loved = bounded(
+                    "listenbrainz loved",
+                    listening.loved(username, PROVIDER_ROWS, ask),
+                )
+                .await;
+                one(shelves::favorites(&loved, ListenSource::Listenbrainz))
+            }
             SectionKey::WeeklyExploration => {
                 let username = lb_user?;
                 tokio::time::timeout(
@@ -668,11 +625,10 @@ fn year_of(at_ms: i64) -> i64 {
         .unwrap_or(1970)
 }
 
-/// The instance status with ListenBrainz and Last.fm as this user has
-/// them linked (media servers and the library stay instance-wide).
+/// The instance status with ListenBrainz as this user has it linked (media
+/// servers, Last.fm scrobbling, and the library stay instance-wide).
 fn user_status(mut status: IntegrationStatus, music: &UserMusic) -> IntegrationStatus {
     status.listenbrainz = music.listenbrainz.is_some();
-    status.lastfm = music.lastfm;
     status
 }
 

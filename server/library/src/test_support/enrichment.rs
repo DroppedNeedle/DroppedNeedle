@@ -9,8 +9,7 @@ use crate::matching::model::ReleaseExtras;
 /// Scripted answers for the test suite.
 #[derive(Default)]
 pub struct ScriptedEnrichment {
-    /// ListenBrainz's genres; `None` as if it were not attached. Last.fm
-    /// is never attached.
+    /// ListenBrainz's genres; `None` as if it were not attached.
     pub listenbrainz: Option<Vec<Candidate>>,
     pub lyrics: Option<LyricsFound>,
     pub cover: Option<Cover>,
@@ -56,15 +55,6 @@ impl EnrichmentPort for ScriptedEnrichment {
             .clone()
             .map_or(GenreAnswer::Off, GenreAnswer::Genres));
         Box::pin(async move { answer })
-    }
-
-    fn lastfm_genres<'a>(
-        &'a self,
-        _artist: &'a str,
-        _album: &'a str,
-        _background: bool,
-    ) -> BoxFuture<'a, Result<GenreAnswer, String>> {
-        Box::pin(async { Ok(GenreAnswer::Off) })
     }
 
     fn lyrics<'a>(

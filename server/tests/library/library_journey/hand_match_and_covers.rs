@@ -3651,18 +3651,6 @@ impl droppedneedle_library::management::enrich::EnrichmentPort for FlakyGenres {
         Box::pin(async move { answer })
     }
 
-    fn lastfm_genres<'a>(
-        &'a self,
-        artist: &'a str,
-        album: &'a str,
-        background: bool,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<droppedneedle_library::management::enrich::GenreAnswer, String>,
-    > {
-        self.scripted.lastfm_genres(artist, album, background)
-    }
-
     fn lyrics<'a>(
         &'a self,
         query: &'a droppedneedle_library::management::enrich::LyricsQuery,

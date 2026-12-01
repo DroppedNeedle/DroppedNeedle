@@ -42,7 +42,6 @@
 	const genreSources: Array<{ value: GenreSource; label: string }> = [
 		{ value: 'musicbrainz', label: 'MusicBrainz' },
 		{ value: 'listenbrainz', label: 'ListenBrainz' },
-		{ value: 'lastfm', label: 'Last.fm' },
 		{ value: 'existing_local', label: 'Existing local tags' }
 	];
 
@@ -200,20 +199,10 @@
 						min={0}
 						bind:value={genres.listenbrainz_minimum_count}
 					/>
-					<NumberField
-						label="Last.fm minimum weight"
-						min={0}
-						bind:value={genres.lastfm_minimum_weight}
-					/>
 					<ToggleRow
 						label="Curated ListenBrainz tags only"
 						description="Reject uncurated community tags."
 						bind:checked={genres.listenbrainz_curated_only}
-					/>
-					<ToggleRow
-						label="Allowlisted Last.fm tags only"
-						description="Require a configured accepted genre."
-						bind:checked={genres.lastfm_whitelist_only}
 					/>
 					<ToggleRow
 						label="Canonicalize genres"

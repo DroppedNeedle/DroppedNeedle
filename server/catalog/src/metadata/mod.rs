@@ -4,7 +4,7 @@
 //!
 //! Pages are built from MusicBrainz (identity, discography, tracklists),
 //! decorated by optional sources (Wikidata/Wikipedia biography, TheAudioDB
-//! images, ListenBrainz and Last.fm listening data, iTunes store links),
+//! images, ListenBrainz listening data, iTunes store links),
 //! and flagged against the local library (in library, requested, owned
 //! edition). Optional sources degrade into `service_status`; a dead
 //! MusicBrainz falls back to the library's own copy when there is one.
@@ -16,7 +16,7 @@
 //! stale behind a cache.
 //!
 //! Auth is the deny-by-default session gate: every signed-in role sees the
-//! same pages, and per-user data (Last.fm) is keyed by the session user.
+//! same pages.
 
 pub mod album;
 pub mod artist;
@@ -348,11 +348,6 @@ const PLUGIN_DETAILS: Policy = Policy {
     fresh: Duration::from_secs(3600),
     miss: Duration::from_secs(3600),
 };
-/// Last.fm artist and album details: a day found, six hours missing.
-const LASTFM_DETAILS: Policy = Policy {
-    fresh: Duration::from_secs(24 * 3600),
-    miss: Duration::from_secs(6 * 3600),
-};
 /// Wikipedia and Wikidata biographies: a week found, a day missing.
 const BIOGRAPHY: Policy = Policy {
     fresh: Duration::from_secs(7 * 86400),
@@ -386,7 +381,6 @@ pub fn routes() -> Routes<CatalogDeps> {
         .user(routes!(similar_artists))
         .user(routes!(top_songs))
         .user(routes!(top_albums))
-        .user(routes!(artist_lastfm))
         .user(routes!(artist_purchase_options))
         .user(routes!(album_basic))
         .user(routes!(album_tracks))
@@ -396,7 +390,6 @@ pub fn routes() -> Routes<CatalogDeps> {
         .user(routes!(similar_albums))
         .user(routes!(album_plugin_details))
         .user(routes!(more_by_artist))
-        .user(routes!(album_lastfm))
         .user(routes!(album_about))
         .user(routes!(album_purchase_options))
 }

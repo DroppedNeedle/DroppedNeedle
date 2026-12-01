@@ -45,12 +45,12 @@ use futures_util::stream::{self, StreamExt};
 
 use super::engine::pool_store;
 use super::feedback::Feedback;
-use super::listening::{ArtistRow, Ask, ListenSource, ListeningData, SourcePolicy, UserMusic};
+use super::listening::{ArtistRow, Ask, ListenSource, ListeningData, SourcePolicy};
 use super::page::build::daily_shuffler;
 use super::page::library::{LibraryReads, fold};
 use super::page::shelves;
 use super::queue::build::{
-    AlbumCard, BuildContext, VARIOUS_ARTISTS_MBID, is_various_artists, lastfm_pools, normalize,
+    AlbumCard, BuildContext, VARIOUS_ARTISTS_MBID, is_various_artists, normalize,
     similar_artist_pools, similar_to, timed,
 };
 use super::queue::select::{MAX_PER_ARTIST, Shuffler, round_robin};
@@ -330,11 +330,9 @@ impl LiveRadio {
     async fn similar_pools(
         &self,
         user_id: &str,
-        user: &UserMusic,
         seeds: &[ArtistRow],
         similar_limit: usize,
         albums_per: usize,
-        use_lastfm: bool,
     ) -> Result<Vec<Vec<AlbumCard>>, RadioFailure> {
         let settings = self.queue_settings()?;
         // A radio plan is built while the listener waits.
@@ -346,20 +344,7 @@ impl LiveRadio {
             now_ms: self.clock.now_ms(),
         };
         let excluded = HashSet::new();
-        Ok(if use_lastfm && user.lastfm {
-            lastfm_pools(
-                &ctx,
-                user_id,
-                seeds,
-                &excluded,
-                similar_limit,
-                albums_per,
-                similar_limit * albums_per,
-            )
-            .await
-        } else {
-            similar_artist_pools(&ctx, user_id, seeds, &excluded, similar_limit, albums_per).await
-        })
+        Ok(similar_artist_pools(&ctx, user_id, seeds, &excluded, similar_limit, albums_per).await)
     }
 
     /// Cards as album rows, marked owned or requested.
@@ -438,23 +423,15 @@ impl LiveRadio {
         request: &RadioRequest,
     ) -> Result<ChartSection, RadioFailure> {
         let policy = self.listening.policy(user_id).await;
-        let user = policy.user().clone();
         let source = resolve_source(request.source, &policy);
         if !policy.ready(source) {
             return Ok(empty_shelf(
                 "Radio",
                 source,
-                Some(format!(
-                    "{} is not connected for your account.",
-                    match source {
-                        ListenSource::Listenbrainz => "ListenBrainz",
-                        ListenSource::Lastfm => "Last.fm",
-                    }
-                )),
+                Some("ListenBrainz is not connected for your account.".to_owned()),
             ));
         }
         let count = usize::try_from(request.count).unwrap_or(10);
-        let lastfm = source == ListenSource::Lastfm || policy.lastfm_stands_in();
         let (title, seed_id, mut items) = match request.seed_type {
             RadioSeedKind::Artist => {
                 let mbid = normalize(Some(&request.seed_id))
@@ -464,11 +441,9 @@ impl LiveRadio {
                 let pools = self
                     .similar_pools(
                         user_id,
-                        &user,
                         &[seed(&mbid, name.as_deref().unwrap_or(""))],
                         15,
                         3,
-                        lastfm,
                     )
                     .await?;
                 let picked = round_robin(pools, count, MAX_PER_ARTIST, &mut Shuffler::random());
@@ -500,9 +475,7 @@ impl LiveRadio {
                     )));
                 }
                 let seeds: Vec<ArtistRow> = artists.iter().map(|id| seed(id, id)).collect();
-                let pools = self
-                    .similar_pools(user_id, &user, &seeds, 10, 3, lastfm)
-                    .await?;
+                let pools = self.similar_pools(user_id, &seeds, 10, 3).await?;
                 let picked = round_robin(pools, count, MAX_PER_ARTIST, &mut Shuffler::random());
                 (
                     format!("Radio: {}", title_case(&genre)),
@@ -1431,7 +1404,6 @@ impl LiveRadio {
             track_count,
         };
         let policy = self.listening.policy(user_id).await;
-        let user = policy.user().clone();
         let source = resolve_source(request.source, &policy);
         let respond = |suggestions: ChartSection| PlaylistSuggestionsResponse {
             suggestions,
@@ -1449,16 +1421,7 @@ impl LiveRadio {
         Shuffler::random().shuffle(&mut sample);
         sample.truncate(3);
         let seeds: Vec<ArtistRow> = sample.iter().map(|id| seed(id, id)).collect();
-        let mut pools = self
-            .similar_pools(
-                user_id,
-                &user,
-                &seeds,
-                15,
-                3,
-                source == ListenSource::Lastfm,
-            )
-            .await?;
+        let mut pools = self.similar_pools(user_id, &seeds, 15, 3).await?;
         let genres = self.genre_albums(&profile).await;
         if !genres.is_empty() {
             pools.push(genres);

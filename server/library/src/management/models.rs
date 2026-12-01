@@ -349,7 +349,7 @@ pub struct ItemDiff {
     /// Native tags outside the managed fields a scrub removes.
     pub scrubbed_raw_tags: Vec<ScrubbedTag>,
     /// Outside sources that could not be read now: a genre source
-    /// (`listenbrainz`, `lastfm`), `lrclib`, `cover` or `acoustid`.
+    /// (`listenbrainz`), `lrclib`, `cover` or `acoustid`.
     pub deferred_sources: Vec<String>,
 }
 

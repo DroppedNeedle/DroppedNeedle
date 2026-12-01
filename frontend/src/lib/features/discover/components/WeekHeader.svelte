@@ -28,7 +28,7 @@
 
 	let { week, position, spines, current, onjump, depth = false }: Props = $props();
 
-	const SOURCES = { listenbrainz: 'ListenBrainz', musicbrainz: 'MusicBrainz', lastfm: 'Last.fm' };
+	const SOURCES = { listenbrainz: 'ListenBrainz', musicbrainz: 'MusicBrainz' };
 
 	const status = $derived(week?.status ?? null);
 	const set = $derived(

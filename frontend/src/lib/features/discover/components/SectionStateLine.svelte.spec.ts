@@ -18,8 +18,8 @@ const cases: [SectionState, RegExp][] = [
 		/^ListenBrainz isn't answering\. This fills in when it's back\.$/
 	],
 	[
-		{ key: KEY, zone: ZONE, state: 'needs_link', source: 'lastfm' },
-		/^Connect Last\.fm to fill this\.$/
+		{ key: KEY, zone: ZONE, state: 'needs_link', source: 'listenbrainz' },
+		/^Connect ListenBrainz to fill this\.$/
 	],
 	[{ key: KEY, zone: ZONE, state: 'thin' }, /^That's all for now\.$/],
 	[

@@ -37,7 +37,6 @@ use crate::metadata::search::{
     RemoteBucket, RemoteHit, RemoteKind, RemoteState, SearchFlags, SearchIds,
 };
 use crate::metadata::song_links::{self, LinkUnread, SongLink};
-use droppedneedle_kernel::runtime_config::sections::ListenSource;
 use droppedneedle_providers::musicbrainz::OnEmpty;
 
 use super::models::{
@@ -562,7 +561,7 @@ impl SearchService {
     /// or fetched, for anyone else.
     async fn apply_listens(
         &self,
-        user_id: &str,
+        _user_id: &str,
         albums: &mut [Candidate],
         tracks: &mut [Candidate],
         fill: bool,
@@ -583,9 +582,7 @@ impl SearchService {
             return;
         }
         let upstream = self.remote.upstream();
-        if upstream.listenbrainz().is_none()
-            || upstream.preferred_source(user_id).await != ListenSource::Listenbrainz
-        {
+        if upstream.listenbrainz().is_none() {
             return;
         }
         let (groups, recordings) = self

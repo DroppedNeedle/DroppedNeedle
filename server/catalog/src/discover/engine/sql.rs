@@ -346,14 +346,14 @@ droppedneedle_kernel::sql! {
     pub(in crate::discover) POOL_PATHS = "SELECT release_group_mbid_lower, kind, source, \
          fetched_at, artist_mbid, artist_name, artist_plays, artist_weight, \
          artist_albums_owned, link_strength, link_rank, link_of, named_by_labs, \
-         named_by_lastfm, link_closest_new, known_credit_mbid, fact_role, via_mbid, \
+         link_closest_new, known_credit_mbid, fact_role, via_mbid, \
          via_name, fact_artist_name FROM catalog_discover_candidate_paths \
          WHERE user_id = ?1 ORDER BY release_group_mbid_lower, path_no";
     /// One of a person's candidates' paths (`?2`, lowercased), in order.
     pub(in crate::discover) POOL_CANDIDATE_PATHS = "SELECT release_group_mbid_lower, kind, \
          source, fetched_at, artist_mbid, artist_name, artist_plays, artist_weight, \
          artist_albums_owned, link_strength, link_rank, link_of, named_by_labs, \
-         named_by_lastfm, link_closest_new, known_credit_mbid, fact_role, via_mbid, \
+         link_closest_new, known_credit_mbid, fact_role, via_mbid, \
          via_name, fact_artist_name FROM catalog_discover_candidate_paths \
          WHERE user_id = ?1 AND release_group_mbid_lower = ?2 ORDER BY path_no";
     pub(in crate::discover) row PoolPath for [POOL_PATHS, POOL_CANDIDATE_PATHS] {
@@ -370,7 +370,6 @@ droppedneedle_kernel::sql! {
         link_rank: Option<i64>,
         link_of: Option<i64>,
         named_by_labs: bool,
-        named_by_lastfm: bool,
         link_closest_new: bool,
         known_credit_mbid: Option<String>,
         fact_role: Option<BandLinkRole>,
@@ -404,10 +403,10 @@ droppedneedle_kernel::sql! {
     pub(in crate::discover) POOL_PATH_INSERT = "INSERT INTO catalog_discover_candidate_paths \
          (user_id, release_group_mbid_lower, path_no, kind, source, fetched_at, artist_mbid, \
           artist_name, artist_plays, artist_weight, artist_albums_owned, link_strength, \
-          link_rank, link_of, named_by_labs, named_by_lastfm, known_credit_mbid, \
+          link_rank, link_of, named_by_labs, known_credit_mbid, \
           link_closest_new, fact_role, via_mbid, via_name, fact_artist_name) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-          ?18, ?19, ?20, ?21, ?22)";
+          ?18, ?19, ?20, ?21)";
 
     /// A person's seeds, by MusicBrainz id, lowercased.
     pub(in crate::discover) POOL_SEED_IDS = "SELECT artist_mbid_lower \

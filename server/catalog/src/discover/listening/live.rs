@@ -1,4 +1,4 @@
-//! [`ListeningNetwork`] over the live providers: ListenBrainz, Last.fm,
+//! [`ListeningNetwork`] over the live providers: ListenBrainz,
 //! MusicBrainz, Wikipedia and the user's Jellyfin account.
 //!
 //! Clients come from the catalog's [`Upstream`], built per call from the
@@ -13,21 +13,19 @@ use std::sync::Arc;
 use super::band_links::{self, BandLink};
 use super::network::{ListeningNetwork, Read};
 use super::rows::{
-    ArtistRow, FreshRow, JellyfinList, LastFmAlbum, LastFmChartAlbum, LastFmFacts, ListenSource,
-    ListenedAlbum, LovedTrack, PlayedArtist, PlaylistTrack, ReleaseGroupFacts, ScoredArtist,
-    SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
+    ArtistRow, FreshRow, JellyfinList, ListenedAlbum, LovedTrack, PlayedArtist, PlaylistTrack,
+    ReleaseGroupFacts, SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
 };
 use super::{ListeningError, ListeningResult};
 use crate::discover::ports::BoxFuture;
 use crate::metadata::Catalog;
 use crate::metadata::artist::ReleaseGroupItem;
 use crate::metadata::mapping::should_include_release;
-use crate::metadata::upstream::{CatalogLastFm, Upstream, user_lastfm};
+use crate::metadata::upstream::Upstream;
 use droppedneedle_media::playback::listening::ListeningStore;
 use droppedneedle_media::remotes::connections::{ConnectionResolver, Reads, ResolveError};
 use droppedneedle_media::remotes::models::SourceName;
 use droppedneedle_media::remotes::source::RemoteHandle;
-use droppedneedle_providers::lastfm::{LastFmCredentials, TopItem};
 use droppedneedle_providers::listenbrainz::stats::{ArtistStat, ReleaseGroupStat};
 use droppedneedle_providers::listenbrainz::{
     ArtistPopularity, ListenBrainzClient, ListenBrainzCredentials, ReleaseGroupCounts,
@@ -102,16 +100,6 @@ impl LiveNetwork {
         self.listening.listenbrainz_credentials(user_id).await
     }
 
-    async fn lastfm(&self, user_id: &str) -> Option<(CatalogLastFm, LastFmCredentials)> {
-        self.upstream.lastfm(user_id).await
-    }
-
-    /// Where the user's listening is read from. Preferences that do not
-    /// read follow ListenBrainz, the default.
-    async fn primary_source(&self, user_id: &str) -> ListenSource {
-        self.listening.prefs(user_id).await.primary_music_source
-    }
-
     fn musicbrainz(
         &self,
         priority: RequestPriority,
@@ -180,34 +168,6 @@ fn stat_album(row: ReleaseGroupStat) -> ListenedAlbum {
     }
 }
 
-fn top_artist(row: TopItem) -> ArtistRow {
-    ArtistRow {
-        name: row.name,
-        mbid: row.mbid,
-        listen_count: row.playcount,
-    }
-}
-
-fn chart_album(row: TopItem) -> LastFmChartAlbum {
-    LastFmChartAlbum {
-        name: row.name,
-        artist_name: row.artist_name,
-        mbid: row.mbid,
-        playcount: row.playcount,
-    }
-}
-
-fn lastfm_loved(row: TopItem) -> LovedTrack {
-    LovedTrack {
-        name: row.name,
-        artist_name: row.artist_name,
-        artist_mbid: None,
-        album_name: None,
-        recording_mbid: None,
-        image_url: None,
-    }
-}
-
 impl ListeningNetwork for LiveNetwork {
     fn source(&self) -> SourceContext {
         let Some(settings) = self.upstream.settings().musicbrainz() else {
@@ -234,8 +194,6 @@ impl ListeningNetwork for LiveNetwork {
             } else {
                 None
             };
-            let lastfm_link = user_lastfm(self.upstream.users(), user_id).await;
-            let lastfm = self.lastfm(user_id).await.is_some();
             // Their own Jellyfin link only, as `jellyfin_client` reads it.
             let jellyfin = match self
                 .jellyfin
@@ -251,20 +209,13 @@ impl ListeningNetwork for LiveNetwork {
             };
             UserMusic {
                 listenbrainz,
-                lastfm_username: lastfm_link.username,
-                lastfm,
                 jellyfin,
-                primary: self.primary_source(user_id).await,
             }
         })
     }
 
     fn listenbrainz_ready(&self) -> bool {
         self.upstream.settings().listenbrainz_enabled()
-    }
-
-    fn lastfm_ready<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move { self.lastfm(user_id).await.is_some() })
     }
 
     fn sitewide_artists(
@@ -542,255 +493,6 @@ impl ListeningNetwork for LiveNetwork {
                 .into_iter()
                 .map(|(recording, group)| (recording.to_ascii_lowercase(), group))
                 .collect())
-        })
-    }
-
-    fn lastfm_user_artists<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        period: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(Vec::new());
-            };
-            let rows = provider(
-                client
-                    .user_top_artists(&creds, username, period, limit, priority)
-                    .await,
-            )?;
-            Ok(rows.into_iter().map(top_artist).collect())
-        })
-    }
-
-    fn lastfm_user_albums<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        period: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<LastFmChartAlbum>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(Vec::new());
-            };
-            let rows = provider(
-                client
-                    .user_top_albums(&creds, username, period, limit, priority)
-                    .await,
-            )?;
-            Ok(rows.into_iter().map(chart_album).collect())
-        })
-    }
-
-    fn lastfm_similar<'a>(
-        &'a self,
-        user_id: &'a str,
-        artist: &'a ArtistRow,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<ScoredArtist>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(Vec::new());
-            };
-            let rows = provider(
-                client
-                    .similar_artists(
-                        &creds,
-                        &artist.name,
-                        artist.mbid.as_deref(),
-                        limit,
-                        priority,
-                    )
-                    .await,
-            )?;
-            Ok(rows
-                .into_iter()
-                .map(|row| ScoredArtist {
-                    score: row.score,
-                    artist: ArtistRow {
-                        name: row.name,
-                        mbid: row.mbid,
-                        listen_count: None,
-                    },
-                })
-                .collect())
-        })
-    }
-
-    fn lastfm_artist_albums<'a>(
-        &'a self,
-        user_id: &'a str,
-        artist: &'a ArtistRow,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<LastFmAlbum>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(Vec::new());
-            };
-            let rows = provider(
-                client
-                    .artist_top_albums(
-                        &creds,
-                        &artist.name,
-                        artist.mbid.as_deref(),
-                        limit,
-                        priority,
-                    )
-                    .await,
-            )?;
-            Ok(rows
-                .into_iter()
-                .map(|row| LastFmAlbum {
-                    name: row.name,
-                    artist_name: row.artist_name,
-                    mbid: row.mbid,
-                })
-                .collect())
-        })
-    }
-
-    fn lastfm_chart_artists<'a>(
-        &'a self,
-        user_id: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(Vec::new());
-            };
-            let rows = provider(client.chart_top_artists(&creds, limit, priority).await)?;
-            Ok(rows.into_iter().map(top_artist).collect())
-        })
-    }
-
-    fn lastfm_artist<'a>(
-        &'a self,
-        user_id: &'a str,
-        artist: &'a str,
-        mbid: Option<&'a str>,
-        priority: RequestPriority,
-    ) -> Read<'a, Option<LastFmFacts>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(None);
-            };
-            let info = provider(client.artist_info(&creds, artist, mbid, priority).await)?;
-            Ok(info.map(|info| LastFmFacts {
-                mbid: info.mbid,
-                tags: info.tags.into_iter().map(|tag| tag.name).collect(),
-                summary: info.bio_summary,
-            }))
-        })
-    }
-
-    fn lastfm_weekly_artists<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(Vec::new());
-            };
-            let rows = provider(
-                client
-                    .user_weekly_artist_chart(&creds, username, priority)
-                    .await,
-            )?;
-            Ok(rows.into_iter().map(top_artist).collect())
-        })
-    }
-
-    fn lastfm_weekly_albums<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<LastFmChartAlbum>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(Vec::new());
-            };
-            let rows = provider(
-                client
-                    .user_weekly_album_chart(&creds, username, priority)
-                    .await,
-            )?;
-            Ok(rows.into_iter().map(chart_album).collect())
-        })
-    }
-
-    fn lastfm_recent_albums<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<LastFmChartAlbum>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(Vec::new());
-            };
-            let rows = provider(
-                client
-                    .user_recent_tracks(&creds, username, limit, priority)
-                    .await,
-            )?;
-            Ok(rows
-                .into_iter()
-                .filter(|track| !track.album_name.is_empty())
-                .map(|track| LastFmChartAlbum {
-                    name: track.album_name,
-                    artist_name: track.artist_name,
-                    mbid: track.album_mbid,
-                    playcount: None,
-                })
-                .collect())
-        })
-    }
-
-    fn lastfm_tag_artists<'a>(
-        &'a self,
-        user_id: &'a str,
-        tag: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(Vec::new());
-            };
-            let rows = provider(client.tag_top_artists(&creds, tag, limit, priority).await)?;
-            Ok(rows.into_iter().map(top_artist).collect())
-        })
-    }
-
-    fn lastfm_loved<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<LovedTrack>> {
-        Box::pin(async move {
-            let Some((client, creds)) = self.lastfm(user_id).await else {
-                return Ok(Vec::new());
-            };
-            let rows = provider(
-                client
-                    .user_loved_tracks(&creds, username, limit, priority)
-                    .await,
-            )?;
-            Ok(rows.into_iter().map(lastfm_loved).collect())
         })
     }
 

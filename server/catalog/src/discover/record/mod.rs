@@ -174,8 +174,6 @@ pub struct EvidenceLink {
     pub of: i64,
     /// Whether ListenBrainz labs' list named it.
     pub labs: bool,
-    /// Whether Last.fm's list named it.
-    pub lastfm: bool,
     /// Whether it was the closest artist in that list the person did not
     /// know.
     pub closest_new: bool,
@@ -202,7 +200,6 @@ impl EvidencePath {
                 rank: link.rank,
                 of: link.of,
                 labs: link.labs,
-                lastfm: link.lastfm,
                 closest_new: link.closest_new,
             }),
             known_credit: path.known_credit.clone(),

@@ -2162,93 +2162,6 @@
         ]
       }
     },
-    "/api/v3/albums/{album_id}/lastfm": {
-      "get": {
-        "tags": [
-          "catalog"
-        ],
-        "summary": "Last.fm summary and tags for the album.",
-        "operationId": "album_lastfm",
-        "parameters": [
-          {
-            "name": "album_id",
-            "in": "path",
-            "description": "Release-group MBID, or a library album id identified as one",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "artist_name",
-            "in": "query",
-            "description": "Artist name for the Last.fm lookup.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "album_name",
-            "in": "query",
-            "description": "Album title for the Last.fm lookup.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Last.fm data; empty when Last.fm is not set up",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LastFmAlbumEnrichment"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Not a MusicBrainz id",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Last.fm is down (PROVIDER_UNAVAILABLE, with retry_after when known)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": [
-              "user"
-            ]
-          }
-        ]
-      }
-    },
     "/api/v3/albums/{album_id}/more-by-artist": {
       "get": {
         "tags": [
@@ -3040,84 +2953,6 @@
           },
           "401": {
             "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": [
-              "user"
-            ]
-          }
-        ]
-      }
-    },
-    "/api/v3/artists/{artist_mbid}/lastfm": {
-      "get": {
-        "tags": [
-          "catalog"
-        ],
-        "summary": "Last.fm biography, tags and similar artists.",
-        "operationId": "artist_lastfm",
-        "parameters": [
-          {
-            "name": "artist_mbid",
-            "in": "path",
-            "description": "Artist MBID",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "artist_name",
-            "in": "query",
-            "description": "Artist name, the Last.fm fallback key.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Last.fm data; empty when Last.fm is not set up",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LastFmArtistEnrichment"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Not a MusicBrainz id",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Last.fm is down (PROVIDER_UNAVAILABLE, with retry_after when known)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10006,54 +9841,6 @@
           },
           "503": {
             "description": "A source is down (PROVIDER_UNAVAILABLE names an outside one, with retry_after when known)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": [
-              "user"
-            ]
-          }
-        ]
-      }
-    },
-    "/api/v3/home/your-top/lastfm": {
-      "get": {
-        "tags": [
-          "discover"
-        ],
-        "summary": "The caller's own Last.fm lists for their charts page: recent\nscrobbles and this week's top albums and artists. Empty for a person\nwithout Last.fm linked.",
-        "operationId": "your_lastfm",
-        "responses": {
-          "200": {
-            "description": "The caller's Last.fm lists",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/YourLastfmResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Every list's read failed (PROVIDER_UNAVAILABLE names an outside one, with retry_after when known)",
             "content": {
               "application/json": {
                 "schema": {
@@ -40868,7 +40655,7 @@
       },
       "AdvancedSettings": {
         "type": "object",
-        "description": "Advanced tuning: Discover, AudioDB, images and retention.",
+        "description": "Advanced tuning: AudioDB, images and retention.",
         "properties": {
           "audiodb_api_key": {
             "type": "string",
@@ -40889,17 +40676,6 @@
             "type": "boolean",
             "description": "Direct remote images.",
             "default": true
-          },
-          "discover_blend_listening_services": {
-            "type": "boolean",
-            "description": "Whether Discover blends Last.fm and ListenBrainz for a user who\nlinks both, instead of following only their primary service.",
-            "default": true
-          },
-          "discover_queue_lastfm_mbid_max_lookups": {
-            "type": "integer",
-            "format": "int64",
-            "description": "MusicBrainz lookups one Last.fm album batch may spend.",
-            "default": 10
           },
           "ignored_releases_retention_days": {
             "type": "integer",
@@ -47986,7 +47762,7 @@
           },
           "source": {
             "type": "string",
-            "description": "Source that degraded (`listenbrainz`, `lastfm`)."
+            "description": "Source that degraded (`listenbrainz`)."
           }
         }
       },
@@ -48880,8 +48656,7 @@
               "type": "string",
               "description": "A listening-data service: the one the discover shelves, charts, radio and\nenrichment answers name.",
               "enum": [
-                "listenbrainz",
-                "lastfm"
+                "listenbrainz"
               ]
             }
           },
@@ -48990,7 +48765,7 @@
               "string",
               "null"
             ],
-            "description": "The MusicBrainz id of one of the person's own artists, or for\n`not_this_source` the source: `lastfm` or `listenbrainz`."
+            "description": "The MusicBrainz id of one of the person's own artists, or for\n`not_this_source` the source: `listenbrainz`."
           }
         }
       },
@@ -53408,17 +53183,6 @@
             "description": "Master switch.",
             "default": true
           },
-          "lastfm_minimum_weight": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Last.fm weight floor.",
-            "default": 10
-          },
-          "lastfm_whitelist_only": {
-            "type": "boolean",
-            "description": "Last.fm whitelisted tags only.",
-            "default": true
-          },
           "listenbrainz_curated_only": {
             "type": "boolean",
             "description": "ListenBrainz curated tags only.",
@@ -53562,7 +53326,6 @@
         "enum": [
           "musicbrainz",
           "listenbrainz",
-          "lastfm",
           "existing_local"
         ]
       },
@@ -55378,113 +55141,6 @@
           "unreadable"
         ]
       },
-      "LastFmAlbumEnrichment": {
-        "type": "object",
-        "description": "`GET /albums/{album_id}/lastfm`.",
-        "required": [
-          "tags"
-        ],
-        "properties": {
-          "listeners": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Listener count; null when Last.fm sent none."
-          },
-          "playcount": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Play count; null when Last.fm sent none."
-          },
-          "summary": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Wiki summary, HTML stripped."
-          },
-          "tags": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LastFmTag"
-            },
-            "description": "Tags."
-          },
-          "url": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Last.fm page."
-          }
-        }
-      },
-      "LastFmArtistEnrichment": {
-        "type": "object",
-        "description": "`GET /artists/{artist_mbid}/lastfm`. Empty when Last.fm is off or the\nuser has no Last.fm key.",
-        "required": [
-          "tags",
-          "similar_artists"
-        ],
-        "properties": {
-          "bio": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Biography, HTML stripped."
-          },
-          "listeners": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Listener count; null when Last.fm sent none."
-          },
-          "playcount": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Play count; null when Last.fm sent none."
-          },
-          "similar_artists": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LastFmSimilarArtist"
-            },
-            "description": "Similar artists."
-          },
-          "summary": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Short summary, HTML stripped."
-          },
-          "tags": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LastFmTag"
-            },
-            "description": "Tags."
-          },
-          "url": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Last.fm page."
-          }
-        }
-      },
       "LastFmConfiguredResponse": {
         "type": "object",
         "description": "Confirmation that credentials were stored.",
@@ -55570,59 +55226,6 @@
             "type": "string",
             "description": "The instance's Last.fm shared secret (encrypted at rest).",
             "default": ""
-          }
-        }
-      },
-      "LastFmSimilarArtist": {
-        "type": "object",
-        "description": "A similar artist according to Last.fm.",
-        "required": [
-          "name",
-          "match"
-        ],
-        "properties": {
-          "match": {
-            "type": "number",
-            "format": "double",
-            "description": "Similarity, 0 to 1."
-          },
-          "mbid": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Artist MBID, when Last.fm knows it."
-          },
-          "name": {
-            "type": "string",
-            "description": "Artist name."
-          },
-          "url": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Last.fm page."
-          }
-        }
-      },
-      "LastFmTag": {
-        "type": "object",
-        "description": "A Last.fm tag.",
-        "required": [
-          "name"
-        ],
-        "properties": {
-          "name": {
-            "type": "string",
-            "description": "Tag name."
-          },
-          "url": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Tag page."
           }
         }
       },
@@ -56074,8 +55677,6 @@
               "canonicalize": true,
               "denylist": [],
               "enabled": true,
-              "lastfm_minimum_weight": 10,
-              "lastfm_whitelist_only": true,
               "listenbrainz_curated_only": true,
               "listenbrainz_minimum_count": 1,
               "maximum_count": 5,
@@ -57829,8 +57430,7 @@
         "type": "string",
         "description": "A listening-data service: the one the discover shelves, charts, radio and\nenrichment answers name.",
         "enum": [
-          "listenbrainz",
-          "lastfm"
+          "listenbrainz"
         ]
       },
       "ListeningHistory": {
@@ -67162,7 +66762,6 @@
         "description": "A service a connect-a-service card points at.",
         "enum": [
           "listenbrainz",
-          "lastfm",
           "jellyfin",
           "download-client"
         ]
@@ -67233,7 +66832,6 @@
         "enum": [
           "musicbrainz",
           "listenbrainz",
-          "lastfm",
           "audiodb",
           "wikidata",
           "purchase",
@@ -72547,10 +72145,6 @@
             "$ref": "#/components/schemas/NowPlayingVisibility",
             "description": "Who sees what the user plays."
           },
-          "primary_music_source": {
-            "$ref": "#/components/schemas/ListenSource",
-            "description": "Where discovery reads the user's listening."
-          },
           "scrobble_to_lastfm": {
             "type": "boolean",
             "description": "Forward plays to Last.fm."
@@ -72591,18 +72185,6 @@
               }
             ],
             "description": "New presence visibility.",
-            "default": null
-          },
-          "primary_music_source": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ListenSource"
-              }
-            ],
-            "description": "New primary source.",
             "default": null
           },
           "scrobble_to_lastfm": {
@@ -74420,8 +74002,7 @@
         "description": "A service a set waits on.",
         "enum": [
           "listenbrainz",
-          "musicbrainz",
-          "lastfm"
+          "musicbrainz"
         ]
       },
       "SetTaste": {
@@ -74612,8 +74193,6 @@
         "description": "Where a shelf's rows came from.",
         "enum": [
           "listenbrainz",
-          "lastfm",
-          "blended",
           "jellyfin",
           "musicbrainz",
           "library",
@@ -81288,22 +80867,6 @@
           "track_link": {
             "$ref": "#/components/schemas/YouTubeTrackLink",
             "description": "The saved (or already saved) track link."
-          }
-        }
-      },
-      "YourLastfmResponse": {
-        "type": "object",
-        "description": "The person's own Last.fm lists for their charts page: recent scrobbles\nand this week's top albums and artists, each left out when empty or\nwhen its read failed. Empty for a person without Last.fm linked.",
-        "required": [
-          "shelves"
-        ],
-        "properties": {
-          "shelves": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ChartSection"
-            },
-            "description": "The lists, in page order."
           }
         }
       }

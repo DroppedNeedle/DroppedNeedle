@@ -292,7 +292,6 @@ fn set_source(source: FactSource) -> SetSource {
     match source {
         FactSource::Labs | FactSource::ListenBrainz => SetSource::Listenbrainz,
         FactSource::MusicBrainz => SetSource::Musicbrainz,
-        FactSource::LastFm => SetSource::Lastfm,
     }
 }
 

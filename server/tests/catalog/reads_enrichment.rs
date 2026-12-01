@@ -1,25 +1,14 @@
 //! Search-result counts run through the app against a scripted
-//! ListenBrainz and the recorded Last.fm answer: a failed row stays on its
-//! row.
+//! ListenBrainz: a failed row stays on its row.
 
 /// ListenBrainz on a loopback origin, taking any token and refusing the
-/// second artist, and Last.fm answering every read with the recorded
-/// `artist.getInfo`.
+/// second artist.
 fn counts_stub(artist_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> axum::Router {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use std::sync::atomic::Ordering;
     axum::Router::new()
-        .route(
-            "/lastfm/",
-            get(|| async {
-                (
-                    [(axum::http::header::CONTENT_TYPE, "application/json")],
-                    include_str!("../fixtures/lastfm/artist_getinfo.json"),
-                )
-            }),
-        )
         .route(
             "/listenbrainz/1/popularity/artist",
             post(move |axum::Json(body): axum::Json<serde_json::Value>| {
@@ -127,7 +116,7 @@ async fn a_failed_count_stays_on_its_row() {
     assert!(body["artists"][0]["listen_count"].is_null(), "{body}");
     assert_eq!(body["degradations"], serde_json::json!([]), "{body}");
 
-    // With ListenBrainz off and an instance Last.fm key, Last.fm counts.
+    // With ListenBrainz off, even an enabled Last.fm key never produces read counts.
     let (status, body) = app
         .call(
             "PUT",
@@ -153,8 +142,8 @@ async fn a_failed_count_stays_on_its_row() {
         )
         .await;
     assert!(status.is_success(), "{status} {body}");
-    assert_eq!(body["source"], "lastfm", "{body}");
-    assert_eq!(body["artists"][0]["listen_count"], 8_489_583, "{body}");
+    assert!(body["source"].is_null(), "{body}");
+    assert!(body["artists"][0]["listen_count"].is_null(), "{body}");
 
     let (status, body) = app
         .call(
@@ -322,7 +311,6 @@ async fn acoustid_answers_are_reused_and_failures_are_not() {
         Upstream::new(
             providers.clone(),
             Arc::new(LiveCatalogSettings::new(&rig.config)),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         droppedneedle_catalog::test_support::artwork(&rig.platform, &providers),
@@ -390,7 +378,6 @@ async fn a_switched_off_genre_source_is_off_and_an_unreachable_one_fails() {
         Upstream::new(
             providers.clone(),
             Arc::new(LiveCatalogSettings::new(&rig.config)),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         droppedneedle_catalog::test_support::artwork(&rig.platform, &providers),
@@ -409,10 +396,6 @@ async fn a_switched_off_genre_source_is_off_and_an_unreachable_one_fails() {
         enrichment.listenbrainz_genres(group, false).await,
         Ok(GenreAnswer::Off)
     );
-    assert_eq!(
-        enrichment.lastfm_genres("Artist", "Album", false).await,
-        Ok(GenreAnswer::Off)
-    );
     assert!(wire.sent().is_empty(), "nothing was asked");
 
     rig.config
@@ -424,151 +407,4 @@ async fn a_switched_off_genre_source_is_off_and_an_unreachable_one_fails() {
         enrichment.listenbrainz_genres(group, false).await.is_err(),
         "a closed address is a failure"
     );
-}
-
-/// When Last.fm answers error 33 (Pro Required), Library Management treats
-/// Last.fm genres as off after the first call instead of failing and
-/// deferring albums forever.
-#[tokio::test]
-async fn lastfm_pro_required_genres_read_as_off_after_one_call() {
-    use droppedneedle_catalog::enrichment::library::LiveEnrichment;
-    use droppedneedle_catalog::lyrics::OnlineLyrics;
-    use droppedneedle_catalog::metadata::upstream::{LiveCatalogSettings, Upstream};
-    use droppedneedle_kernel::runtime_config::secret::Secret;
-    use droppedneedle_kernel::runtime_config::secret_sections::LastFmSettings;
-    use droppedneedle_library::management::enrich::{EnrichmentPort as _, GenreAnswer};
-    use droppedneedle_providers::test_support::ScriptedWire;
-    use droppedneedle_providers::{ProviderEndpoints, Providers, lastfm};
-    use std::sync::Arc;
-
-    let rig = crate::common::auth::AuthRig::new("enrich-lastfm-pro").await;
-    rig.config
-        .save_secret_blocking(LastFmSettings {
-            enabled: true,
-            api_key: Secret::new("non-pro-key"),
-            shared_secret: Secret::new("non-pro-secret"),
-        })
-        .expect("Last.fm settings");
-
-    let wire = Arc::new(ScriptedWire::new());
-    wire.answer(
-        lastfm::DEFAULT_BASE_URL,
-        403,
-        &[],
-        include_str!("../fixtures/lastfm/pro_required.json"),
-    );
-    let providers = Arc::new(Providers::unpaced_at(
-        wire.clone(),
-        ProviderEndpoints {
-            lastfm: lastfm::DEFAULT_BASE_URL.to_owned(),
-            ..ProviderEndpoints::closed()
-        },
-    ));
-    let enrichment = LiveEnrichment::new(
-        Upstream::new(
-            providers.clone(),
-            Arc::new(LiveCatalogSettings::new(&rig.config)),
-            rig.deps.clone(),
-            crate::common::listening_store(&rig.platform),
-        ),
-        droppedneedle_catalog::test_support::artwork(&rig.platform, &providers),
-        OnlineLyrics::new(&providers, rig.config.live()),
-        providers.acoustid.clone(),
-        rig.config.live(),
-    );
-
-    assert_eq!(
-        enrichment
-            .lastfm_genres("Radiohead", "OK Computer", false)
-            .await,
-        Ok(GenreAnswer::Off)
-    );
-    assert_eq!(
-        wire.sent().len(),
-        1,
-        "stops after album.getTopTags instead of calling artist.getTopTags too"
-    );
-}
-
-#[tokio::test]
-async fn lastfm_search_enrichment_uses_cache_on_repeat_calls() {
-    use axum::routing::get;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let hits = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&hits);
-    let stub = axum::Router::new().route(
-        "/lastfm/",
-        get(move || {
-            let counter = Arc::clone(&counter);
-            async move {
-                counter.fetch_add(1, Ordering::SeqCst);
-                (
-                    [(axum::http::header::CONTENT_TYPE, "application/json")],
-                    include_str!("../fixtures/lastfm/artist_getinfo.json"),
-                )
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
-    let app = crate::common::TestApp::start_with(
-        "search-counts-lastfm-cache",
-        crate::common::outbound_at(&origin),
-    )
-    .await;
-    let admin = app.login_admin().await;
-    let auth = [("authorization", admin.as_str())];
-    let (status, _) = app
-        .call(
-            "PUT",
-            "/api/v3/settings/listenbrainz",
-            &auth,
-            Some(serde_json::json!({"reads_enabled": false})),
-        )
-        .await;
-    assert!(status.is_success());
-    let (status, _) = app
-        .call(
-            "PUT",
-            "/api/v3/settings/lastfm",
-            &auth,
-            Some(serde_json::json!({
-                "enabled": true,
-                "api_key": "instance-key",
-                "shared_secret": "instance-secret",
-            })),
-        )
-        .await;
-    assert!(status.is_success());
-
-    let payload = serde_json::json!({
-        "artists": [{"musicbrainz_id": "artist-mbid-cache-1", "name": "Portishead"}],
-        "albums": [],
-    });
-    let (s1, b1) = app
-        .call(
-            "POST",
-            "/api/v3/search/enrich/batch",
-            &auth,
-            Some(payload.clone()),
-        )
-        .await;
-    assert!(s1.is_success(), "{s1} {b1}");
-    assert_eq!(b1["artists"][0]["listen_count"], 8_489_583);
-    // Give the async cache writer a brief beat to commit before the repeat call.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let (s2, b2) = app
-        .call("POST", "/api/v3/search/enrich/batch", &auth, Some(payload))
-        .await;
-    assert!(s2.is_success(), "{s2} {b2}");
-    assert_eq!(b2["artists"][0]["listen_count"], 8_489_583);
-    assert_eq!(
-        hits.load(Ordering::SeqCst),
-        1,
-        "repeat Last.fm search enrichment must hit ProviderCacheStore"
-    );
-    server.abort();
 }

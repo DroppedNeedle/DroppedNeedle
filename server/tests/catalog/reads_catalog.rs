@@ -504,7 +504,6 @@ async fn app_seeded(
     let upstream = Upstream::new(
         Arc::new(fixtures.providers(&http)),
         Arc::new(TestSettings { mb_url }),
-        rig.deps.clone(),
         crate::common::listening_store(&rig.platform),
     );
     let catalog = catalog_on(upstream, &dir);
@@ -680,7 +679,6 @@ async fn audiodb_art_comes_from_the_fill_under_its_key() {
         Upstream::new(
             Arc::new(fixtures.providers(&http)),
             settings.clone(),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -779,7 +777,22 @@ async fn discography_filters_flags_and_pages() {
 /// same title on another artist's album is not the user's copy of it.
 #[tokio::test]
 async fn a_popular_song_in_the_library_points_at_its_own_copy() {
-    let fixtures = Fixtures::start().await;
+    let top_recordings_path = format!("/lb/1/popularity/top-recordings-for-artist/{ARTIST}");
+    let mut custom: Vec<Route> = routes()
+        .into_iter()
+        .filter(|r| r.path != top_recordings_path)
+        .collect();
+    custom.push(Route {
+        path: top_recordings_path,
+        param: None,
+        status: 200,
+        body: json!([
+            {"recording_name": "Creep", "artist_name": "Radiohead", "total_listen_count": 9_182_736},
+            {"recording_name": "No Surprises", "artist_name": "Radiohead", "total_listen_count": 5_000_000}
+        ])
+        .to_string(),
+    });
+    let fixtures = Fixtures::start_with(custom).await;
     let (app, _auth) = app_seeded(
         &fixtures,
         format!("{}/mb/ws/2", fixtures.base),
@@ -942,9 +955,9 @@ async fn an_artist_without_release_groups_lists_those_of_its_releases() {
 }
 
 #[tokio::test]
-async fn artist_sections_use_listenbrainz_then_lastfm() {
+async fn artist_sections_use_listenbrainz_only() {
     let fixtures = Fixtures::start().await;
-    let (app, (rig, _scope)) = app(&fixtures).await;
+    let (app, (_rig, _scope)) = app(&fixtures).await;
 
     let similar = get(&app, &format!("/api/v3/artists/{ARTIST}/similar?count=5")).await;
     assert_eq!(similar["source"], "listenbrainz");
@@ -961,6 +974,7 @@ async fn artist_sections_use_listenbrainz_then_lastfm() {
         "co-listening first, with fame divided out"
     );
     assert_eq!(similar["similar_artists"][1]["listen_count"], 7500);
+    assert_eq!(similar["asked_source"], "listenbrainz");
 
     let albums = get(&app, &format!("/api/v3/artists/{ARTIST}/top-albums")).await;
     assert_eq!(titles(&albums["albums"]), ["OK Computer", "Kid A"]);
@@ -969,148 +983,42 @@ async fn artist_sections_use_listenbrainz_then_lastfm() {
 
     let songs = get(&app, &format!("/api/v3/artists/{ARTIST}/top-songs")).await;
     assert_eq!(
-        songs["source"], "lastfm",
-        "empty ListenBrainz falls back to Last.fm"
+        songs["source"], "listenbrainz",
+        "empty ListenBrainz stays on ListenBrainz without Last.fm fallback"
     );
-    assert_eq!(titles(&songs["songs"]), ["Creep", "No Surprises"]);
-    assert_eq!(songs["songs"][0]["listen_count"], 9_182_736);
+    assert_eq!(songs["songs"], json!([]));
     assert_eq!(
         (&songs["asked_source"], &songs["unavailable_sources"]),
         (&json!("listenbrainz"), &json!([])),
-        "the page can tell Last.fm stood in for an empty ListenBrainz"
     );
-    assert_eq!(similar["asked_source"], "listenbrainz");
-
-    let lastfm_albums = get(
-        &app,
-        &format!("/api/v3/artists/{ARTIST}/top-albums?source=lastfm"),
-    )
-    .await;
-    assert_eq!(lastfm_albums["source"], "lastfm");
-    let groups: Vec<&Value> = lastfm_albums["albums"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|album| &album["musicbrainz_id"])
-        .collect();
-    assert_eq!(
-        groups,
-        [&json!(OK_COMPUTER), &json!(KID_A), &Value::Null],
-        "release ids and deluxe titles match the discography; unknown titles stay unlinked"
-    );
-    assert_eq!(lastfm_albums["albums"][0]["in_library"], true);
-    assert_eq!(lastfm_albums["albums"][1]["requested"], true);
 
     let similar_albums = get(
         &app,
         &format!("/api/v3/albums/{OK_COMPUTER}/similar?artist_id={ARTIST}&count=2"),
     )
     .await;
-    assert_eq!(
-        similar_albums["albums"],
-        json!([{
-            "musicbrainz_id": DUMMY_GROUP,
-            "title": "Dummy",
-            "artist_name": "Portishead",
-            "artist_id": PORTISHEAD_ID,
-            "in_library": false,
-            "requested": false,
-            "cover_url": format!("/api/v3/covers/release-group/{DUMMY_GROUP}?size=500")
-        }]),
-        "no MusicBrainz albums for the similar artists, so Last.fm's fill in"
-    );
-    assert_eq!(similar_albums["source"], "lastfm", "{similar_albums}");
+    assert_eq!(similar_albums["source"], "listenbrainz", "{similar_albums}");
 
-    let lastfm = get(
-        &app,
-        &format!("/api/v3/artists/{ARTIST}/lastfm?artist_name=Radiohead"),
-    )
-    .await;
-    assert_eq!(
-        lastfm["bio"],
-        "Radiohead are an English rock band from Abingdon."
-    );
-    assert_eq!(lastfm["summary"], "Radiohead are an English rock band.");
-    assert_eq!(lastfm["listeners"], 6_000_000);
-    assert_eq!(lastfm["similar_artists"][0]["name"], "Thom Yorke");
+    // Last.fm read routes are removed (404).
+    let artist_lastfm_req = Request::builder()
+        .uri(format!(
+            "/api/v3/artists/{ARTIST}/lastfm?artist_name=Radiohead"
+        ))
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let artist_lastfm_resp = app.clone().oneshot(artist_lastfm_req).await.unwrap();
+    assert_eq!(artist_lastfm_resp.status(), StatusCode::NOT_FOUND);
 
-    // Similar artists are ListenBrainz's for everyone, a person asking for
-    // Last.fm included.
-    let one_answer = get(
-        &app,
-        &format!("/api/v3/artists/{ARTIST}/similar?count=5&source=lastfm"),
-    )
-    .await;
-    assert_eq!(
-        (&one_answer["source"], &one_answer["asked_source"]),
-        (&json!("listenbrainz"), &json!("listenbrainz")),
-        "{one_answer}"
-    );
-    assert_eq!(one_answer["similar_artists"][0]["name"], "Lana Del Rey");
-
-    // Asked for Last.fm with no Last.fm key to read with, ListenBrainz
-    // stands in.
-    rig.deps.lastfm.delete(USER).await.unwrap();
-    let stood_in = get(
-        &app,
-        &format!("/api/v3/artists/{ARTIST}/top-albums?source=lastfm"),
-    )
-    .await;
-    assert_eq!(
-        (
-            &stood_in["source"],
-            &stood_in["asked_source"],
-            &stood_in["unavailable_sources"]
-        ),
-        (&json!("listenbrainz"), &json!("lastfm"), &json!(["lastfm"])),
-        "{stood_in}"
-    );
-    assert_eq!(titles(&stood_in["albums"]), ["OK Computer", "Kid A"]);
-}
-
-#[tokio::test]
-async fn album_lastfm_skips_release_group_mbid_lookup() {
-    let mut routes = routes();
-    routes.push(Route {
-        path: "/lastfm/2.0/".to_owned(),
-        param: Some(("mbid", OK_COMPUTER)),
-        status: 200,
-        body: json!({"error": 6, "message": "Album not found"}).to_string(),
-    });
-    routes.push(Route {
-        path: "/lastfm/2.0/".to_owned(),
-        param: Some(("method", "album.getInfo")),
-        status: 200,
-        body: json!({
-            "album": {
-                "name": "OK Computer",
-                "artist": "Radiohead",
-                "url": "https://www.last.fm/music/Radiohead/OK+Computer",
-                "listeners": "2000000",
-                "playcount": "50000000",
-                "tags": { "tag": [{ "name": "alternative rock", "url": "https://www.last.fm/tag/alternative+rock" }] },
-                "wiki": { "summary": "Third studio album by Radiohead." }
-            }
-        })
-        .to_string(),
-    });
-    let fixtures = Fixtures::start_with(routes).await;
-    let (app, _rig) = app(&fixtures).await;
-
-    let body = get(
-        &app,
-        &format!(
+    let album_lastfm_req = Request::builder()
+        .uri(format!(
             "/api/v3/albums/{OK_COMPUTER}/lastfm?artist_name=Radiohead&album_name=OK%20Computer"
-        ),
-    )
-    .await;
-    assert_eq!(body["listeners"], 2_000_000);
-    assert_eq!(body["playcount"], 50_000_000);
-    assert_eq!(
-        fixtures.hits("/lastfm/2.0/"),
-        1,
-        "album Last.fm lookup must go straight to artist + album name without a release-group mbid miss"
-    );
+        ))
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let album_lastfm_resp = app.clone().oneshot(album_lastfm_req).await.unwrap();
+    assert_eq!(album_lastfm_resp.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -1442,28 +1350,6 @@ async fn search_joins_musicbrainz_unless_scoped_to_the_library() {
     assert_eq!(album["in_library"], true);
 }
 
-#[tokio::test]
-async fn lastfm_reads_fall_back_to_the_instance_key() {
-    let rig = AuthRig::new("reads-catalog").await;
-    let upstream = Upstream::new(
-        Arc::new(Providers::unpaced(Arc::new(
-            droppedneedle_providers::test_support::ScriptedWire::new(),
-        ))),
-        Arc::new(TestSettings {
-            mb_url: String::new(),
-        }),
-        rig.deps.clone(),
-        crate::common::listening_store(&rig.platform),
-    );
-    assert!(
-        upstream.lastfm("no-key-user").await.is_none(),
-        "no user key and no instance key"
-    );
-    rig.set_lastfm_instance_key("instance-key");
-    let (_, creds) = upstream.lastfm("no-key-user").await.expect("instance key");
-    assert_eq!(creds.api_key, "instance-key");
-}
-
 /// A portrait lookup that failed is not "no image": with TheAudioDB
 /// holding no thumbnail and Commons down, the artist's image is asked
 /// again after the short outage wait, never held blank for hours.
@@ -1496,7 +1382,6 @@ async fn a_failed_portrait_lookup_keeps_the_short_outage_marker() {
             Arc::new(TestSettings {
                 mb_url: format!("{}/mb/ws/2", fixtures.base),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -1606,7 +1491,6 @@ async fn a_cold_artist_image_waits_out_a_busy_musicbrainz() {
             Arc::new(TestSettings {
                 mb_url: musicbrainz::MB_API_BASE.to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -1703,7 +1587,6 @@ async fn a_commons_portrait_answers_its_credit_as_plain_text() {
             Arc::new(TestSettings {
                 mb_url: "http://127.0.0.1:9".to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -1876,7 +1759,6 @@ async fn a_passing_failure_is_not_cached_as_a_short_section() {
             Arc::new(TestSettings {
                 mb_url: "http://127.0.0.1:9/ws/2".to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -1950,20 +1832,17 @@ impl CatalogSettings for ListenBrainzOff {
     }
 }
 
-/// "You Might Also Like" takes its similar artists from the one answer,
-/// a Last.fm-first person's too, and their albums from the service the
-/// person prefers first, the other one when that is switched off; with
-/// neither usable it says it is not set up.
+/// "You Might Also Like" reads from ListenBrainz only; when ListenBrainz
+/// reads are switched off it says it is not set up, even if the user has a
+/// Last.fm key.
 #[tokio::test]
 async fn similar_albums_follow_the_persons_service() {
     use droppedneedle_kernel::runtime_config::sections::ListenSource;
-    use droppedneedle_media::playback::listening::PrefsPatch;
 
     let fixtures = Fixtures::start().await;
     let (_app_db, dir) = crate::common::migrated_file("similar-albums-sources");
     let rig = AuthRig::new("similar-albums-sources").await;
     rig.seed_user("ada", Role::User).await;
-    rig.seed_user("carl", Role::User).await;
     let sealed = rig.deps.crypto.encrypt("test-lastfm-key").unwrap();
     rig.deps
         .lastfm
@@ -1978,10 +1857,6 @@ async fn similar_albums_follow_the_persons_service() {
         .await
         .unwrap();
     let listening = crate::common::listening_store(&rig.platform);
-    let prefer = |source| PrefsPatch {
-        primary_music_source: Some(source),
-        ..PrefsPatch::default()
-    };
     let http = droppedneedle_kernel::http_client::HttpClientFactory::new().unwrap();
     let mb_url = format!("{}/mb/ws/2", fixtures.base);
     let catalog = |settings: Arc<dyn CatalogSettings>| {
@@ -1989,7 +1864,6 @@ async fn similar_albums_follow_the_persons_service() {
             Upstream::new(
                 Arc::new(fixtures.providers(&http)),
                 settings,
-                rig.deps.clone(),
                 listening.clone(),
             ),
             &dir,
@@ -1999,56 +1873,30 @@ async fn similar_albums_follow_the_persons_service() {
         mb_url: mb_url.clone(),
     }));
     let off = catalog(Arc::new(ListenBrainzOff(TestSettings { mb_url })));
-    let ids = |albums: &[droppedneedle_catalog::metadata::models::AlbumRef]| {
-        albums
-            .iter()
-            .filter_map(|album| album.musicbrainz_id.clone())
-            .collect::<Vec<_>>()
-    };
     let labs = "/labs/similar-artists/json";
 
-    listening
-        .update_prefs(USER, &prefer(ListenSource::Lastfm))
-        .await
-        .unwrap();
-    let lastfm_first = on
+    let answered = on
         .similar_albums(USER, OK_COMPUTER, ARTIST, 2)
         .await
         .unwrap();
     assert_eq!(
-        (lastfm_first.source, lastfm_first.configured),
-        (ListenSource::Lastfm, true)
+        (answered.source, answered.configured),
+        (ListenSource::Listenbrainz, true)
     );
-    assert_eq!(ids(&lastfm_first.albums), [DUMMY_GROUP]);
     assert_eq!(
         fixtures.hits(labs),
         1,
         "the similar artists are ListenBrainz's one answer"
     );
 
-    listening
-        .update_prefs(USER, &prefer(ListenSource::Listenbrainz))
-        .await
-        .unwrap();
-    let stood_in = off
+    let disabled = off
         .similar_albums(USER, OK_COMPUTER, ARTIST, 2)
         .await
         .unwrap();
     assert_eq!(
-        (stood_in.source, stood_in.configured),
-        (ListenSource::Lastfm, true),
-        "ListenBrainz is off, so Last.fm answers"
-    );
-    assert_eq!(ids(&stood_in.albums), [DUMMY_GROUP]);
-
-    let neither = off
-        .similar_albums("user-carl", OK_COMPUTER, ARTIST, 2)
-        .await
-        .unwrap();
-    assert_eq!(
-        (neither.source, neither.configured, neither.albums.len()),
+        (disabled.source, disabled.configured, disabled.albums.len()),
         (ListenSource::Listenbrainz, false, 0),
-        "ListenBrainz off and no Last.fm key: nothing can be asked"
+        "ListenBrainz off: Last.fm never stands in"
     );
     assert_eq!(
         fixtures.hits(labs),
@@ -2215,7 +2063,6 @@ async fn a_song_nothing_places_is_asked_again_after_a_day() {
             Arc::new(TestSettings {
                 mb_url: mb.to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2327,7 +2174,6 @@ async fn fill_artist_images_skips_mb_when_audiodb_off_or_name_fallback_off() {
                 enabled: false,
                 name_fallback: false,
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2348,7 +2194,6 @@ async fn fill_artist_images_skips_mb_when_audiodb_off_or_name_fallback_off() {
                 enabled: true,
                 name_fallback: false,
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2482,7 +2327,6 @@ async fn owned_top_songs_skip_mb_and_keep_owned_track_numbers() {
             Arc::new(TestSettings {
                 mb_url: mb.to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2636,7 +2480,6 @@ async fn warm_song_group_falls_back_to_search_for_compilation_only_recording() {
             Arc::new(TestSettings {
                 mb_url: mb.to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2706,7 +2549,6 @@ async fn precache_library_since_filters_by_watermark() {
             Arc::new(TestSettings {
                 mb_url: "http://127.0.0.1:9/ws/2".to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2794,7 +2636,6 @@ async fn background_artist_images_skips_live_audiodb_on_shared_key() {
         Upstream::new(
             providers,
             settings.clone(),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -2999,7 +2840,6 @@ async fn album_about_returns_wikipedia_summary_and_merged_tags_without_lastfm_or
             Arc::new(TestSettings {
                 mb_url: musicbrainz::MB_API_BASE.to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -3152,7 +2992,6 @@ async fn album_about_returns_empty_when_musicbrainz_has_no_wiki_or_tags() {
             Arc::new(TestSettings {
                 mb_url: musicbrainz::MB_API_BASE.to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -3263,7 +3102,6 @@ async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_com
             Arc::new(TestSettings {
                 mb_url: mb_url.clone(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -3354,7 +3192,6 @@ async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_com
         Arc::new(TestSettings {
             mb_url: mb_url.clone(),
         }),
-        rig_p.deps.clone(),
         crate::common::listening_store(&rig_p.platform),
     );
     let (_, mb_ns) = upstream_p.musicbrainz(RequestPriority::UserInitiated);
@@ -3450,7 +3287,6 @@ async fn keyless_top_albums_ranks_via_anonymous_popularity_with_prolific_and_com
                 },
             )),
             Arc::new(TestSettings { mb_url }),
-            rig_c.deps.clone(),
             crate::common::listening_store(&rig_c.platform),
         ),
         &dir_c,
@@ -3604,7 +3440,6 @@ async fn keyless_top_songs_uses_wikidata_deezer_id_and_falls_back_to_strict_sear
             Arc::new(TestSettings {
                 mb_url: musicbrainz::MB_API_BASE.to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,
@@ -3801,7 +3636,6 @@ async fn keyless_top_albums_background_precache_does_not_poison_user_visits() {
         Upstream::new(
             providers.clone(),
             Arc::new(TestSettings { mb_url }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         LocalCatalog::new(rig.platform.db.clone()),
@@ -4044,7 +3878,6 @@ async fn album_about_validates_wikipedia_host_upgrades_http_and_falls_back_from_
             Arc::new(TestSettings {
                 mb_url: musicbrainz::MB_API_BASE.to_owned(),
             }),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         &dir,

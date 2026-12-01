@@ -196,7 +196,7 @@ async fn provider_stats_count_a_call_by_source_priority_and_outcome() {
         "http://127.0.0.1:9/lastfm/",
         200,
         &[("content-type", "application/json")],
-        include_str!("../fixtures/lastfm/artist_getinfo.json"),
+        r#"{"token":"lfm-token-123"}"#,
     );
     let providers = Arc::new(Providers::unpaced(wire));
     rig.admin.providers = providers.clone();
@@ -204,12 +204,11 @@ async fn provider_stats_count_a_call_by_source_priority_and_outcome() {
         api_key: "instance-key".to_owned(),
         ..LastFmCredentials::default()
     };
-    let info = providers
+    providers
         .lastfm
-        .artist_info(&creds, "Radiohead", None, RequestPriority::UserInitiated)
+        .check_api_key(&creds, RequestPriority::UserInitiated)
         .await
         .expect("the recorded answer reads");
-    assert!(info.is_some());
 
     let (status, payload) =
         call(rig.admin_app(), "GET", "/api/v3/admin/provider-stats", None).await;

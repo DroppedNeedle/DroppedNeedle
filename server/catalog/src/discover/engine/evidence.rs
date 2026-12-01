@@ -23,7 +23,6 @@ fn service(source: PathSource) -> Option<EvidenceSource> {
         PathSource::ListenbrainzLabs | PathSource::Listenbrainz => {
             Some(EvidenceSource::Listenbrainz)
         }
-        PathSource::Lastfm => Some(EvidenceSource::Lastfm),
         PathSource::Musicbrainz => Some(EvidenceSource::Musicbrainz),
         PathSource::Library => None,
     }

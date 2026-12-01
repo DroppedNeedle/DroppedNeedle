@@ -35,7 +35,7 @@ describe('a private playlist of someone else', () => {
 			)
 		});
 		await renderWithQuery(PlaylistPage, {
-			data: { playlistId: 'p-1', user: null, primarySource: 'listenbrainz' }
+			data: { playlistId: 'p-1', user: null }
 		});
 
 		await expect.element(page.getByRole('heading', { name: 'Private playlist' })).toBeVisible();

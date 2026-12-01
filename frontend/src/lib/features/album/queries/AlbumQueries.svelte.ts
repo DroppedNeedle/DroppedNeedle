@@ -110,33 +110,6 @@ export const getAlbumAboutQuery = (getAlbumId: Getter<string>) =>
 		};
 	});
 
-// Last.fm answers null when it is not configured.
-export const getAlbumLastFmQuery = (
-	getParams: Getter<{ albumId: string; artistName: string; albumName: string } | null>
-) =>
-	createQuery(() => {
-		const params = getParams();
-		const albumId = params?.albumId ?? '';
-		const artistName = params?.artistName ?? '';
-		const albumName = params?.albumName ?? '';
-		return {
-			meta: PERSIST,
-			queryKey: AlbumQueryKeyFactory.lastFm(albumId, artistName, albumName),
-			enabled: !!albumId,
-			staleTime: STALE_SLOW,
-			queryFn: async ({ signal }: { signal: AbortSignal }) =>
-				(await api.v3.GET(
-					v3('/api/v3/albums/{album_id}/lastfm', {
-						path: { album_id: albumId },
-						query: { artist_name: artistName, album_name: albumName }
-					}),
-					{
-						signal
-					}
-				)) ?? null
-		};
-	});
-
 // The album's saved YouTube link; none saved answers 204, read as null.
 export const getAlbumYouTubeLinkQuery = (getAlbumId: Getter<string>) =>
 	createQuery(() => {

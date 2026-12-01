@@ -584,8 +584,8 @@ async fn users_named_by_library_history_are_not_deleted() {
          INSERT INTO catalog_discover_feedback (user_id, target, target_mbid_lower, kind, \
          created_at) VALUES ('user-2', 'album', 'rg', 'no', 1), \
          ('user-2', 'artist', 'a', 'not_artist', 1); \
-         INSERT INTO catalog_cached_pages (user_id, page, source, listenbrainz, lastfm, \
-         payload, built_at) VALUES ('user-2', 'home', 's', 0, 0, x'7b7d', 1); \
+         INSERT INTO catalog_cached_pages (user_id, page, source, listenbrainz, \
+         payload, built_at) VALUES ('user-2', 'home', 's', 0, x'7b7d', 1); \
          INSERT INTO catalog_discover_activity (user_id, feature, source, used_at) \
          VALUES ('user-2', 'home', 's', 1); \
          INSERT INTO acquire_discovery_batches (id, user_id, name, created_at) \

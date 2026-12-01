@@ -29,8 +29,8 @@ use droppedneedle_catalog::discover::content::LiveContent;
 use droppedneedle_catalog::discover::facts::{KeptFacts, job::FactJobs};
 use droppedneedle_catalog::discover::listening::shared;
 use droppedneedle_catalog::discover::listening::{
-    AlbumRow, ArtistRow, Ask, FreshRow, LastFmChartAlbum, ListenedAlbum, ListeningData,
-    PlaylistTrack, RankedAlbum, ScoredArtist, SourceContext, UserMusic, WeeklyPlaylist,
+    AlbumRow, ArtistRow, Ask, FreshRow, ListenedAlbum, ListeningData, PlaylistTrack, RankedAlbum,
+    ScoredArtist, SourceContext, UserMusic, WeeklyPlaylist,
 };
 use droppedneedle_catalog::discover::models::{SectionKey, SectionZone};
 use droppedneedle_catalog::discover::ports::BoxFuture;
@@ -45,9 +45,7 @@ use droppedneedle_kernel::db::Lane;
 use droppedneedle_kernel::db::cache::CacheDb;
 use droppedneedle_kernel::http_client::HttpClientFactory;
 use droppedneedle_kernel::runtime_config::secret_sections::{AdvancedSettings, LastFmSettings};
-use droppedneedle_kernel::runtime_config::sections::ListenSource;
 use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto, LegacyConfig};
-use droppedneedle_media::playback::listening::PrefsPatch;
 use droppedneedle_providers::Providers;
 use droppedneedle_providers::executor::Method;
 use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
@@ -237,7 +235,7 @@ async fn page_builds_in_the_background_is_saved_and_records_activity() {
     let saved = || async {
         db.one::<i64>(
             "SELECT COUNT(*) FROM catalog_cached_pages \
-             WHERE user_id = 'user-1' AND page = 'discover' AND listenbrainz = 1 AND lastfm = 0",
+             WHERE user_id = 'user-1' AND page = 'discover' AND listenbrainz = 1",
             [],
         )
     };
@@ -370,7 +368,6 @@ fn built_for() -> Variant {
     Variant {
         source: "source-1:g3".to_owned(),
         listenbrainz: true,
-        lastfm: false,
     }
 }
 
@@ -425,8 +422,8 @@ fn offers_lastfm(page: &Value) -> bool {
 }
 
 /// The weekly exploration playlist shows only while it is this week's:
-/// one made eight days before the build is left off. The Last.fm card is
-/// offered only while the server has Last.fm switched on.
+/// one made eight days before the build is left off. Discover never
+/// prompts for Last.fm even when the server has Last.fm switched on.
 #[tokio::test]
 async fn only_this_weeks_playlist_and_no_card_for_a_service_switched_off() {
     let stale = weekly_page("2023-12-24T00:00:00.054723+00:00", false).await;
@@ -438,7 +435,10 @@ async fn only_this_weeks_playlist_and_no_card_for_a_service_switched_off() {
         content(&fresh, "weekly_exploration")["weekly"]["tracks"][0]["title"],
         "Song"
     );
-    assert!(offers_lastfm(&fresh), "switched on, and not readable yet");
+    assert!(
+        !offers_lastfm(&fresh),
+        "Last.fm is scrobbling-only and never prompted on Discover"
+    );
 }
 
 /// The page cache keeps what it should, one user per case. A build whose
@@ -535,150 +535,6 @@ async fn the_page_cache_keeps_what_it_should() {
     assert!(new.due("user-3", loaded.as_ref()), "and is rebuilt");
     let rows: i64 = db.one("SELECT COUNT(*) FROM catalog_cached_pages", []);
     assert_eq!(rows, 0, "the old row is gone");
-}
-
-fn scored(prefix: char, n: u8, score: f64) -> ScoredArtist {
-    ScoredArtist {
-        artist: ArtistRow {
-            name: format!("Artist {prefix}{n}"),
-            mbid: Some(mbid(prefix, n)),
-            listen_count: None,
-        },
-        score,
-    }
-}
-
-fn seed(name: &str, n: u8) -> ArtistRow {
-    ArtistRow {
-        name: name.to_owned(),
-        mbid: Some(mbid('e', n)),
-        listen_count: Some(10),
-    }
-}
-
-/// The radio shelves of a page built for a user who listens on
-/// ListenBrainz (primary) and Last.fm, with the blend `on` or off:
-/// (title, badge, the artists its albums are by) per shelf.
-async fn radio_shelves(on: bool) -> Vec<(String, String, Vec<String>)> {
-    let dir = crate::common::ScratchDir::new("discover-blend");
-    let rig = AuthRig::new("discover-blend").await;
-    seed_user(&rig.platform.db).await;
-    rig.config
-        .save_secret_blocking(AdvancedSettings {
-            discover_blend_listening_services: on,
-            ..AdvancedSettings::default()
-        })
-        .expect("advanced settings save");
-    let (lb_only, both, lastfm_only) =
-        (seed("LB Only", 1), seed("Both", 2), seed("Last.fm Only", 3));
-    let artist_albums = (1..=9)
-        .map(|n| ('b', n))
-        .chain([('c', 1), ('c', 2)])
-        .enumerate()
-        .map(|(at, (prefix, n))| {
-            let artist = mbid(prefix, n);
-            let album = ranked(10 + at as u8, &artist, 100);
-            (artist, vec![album])
-        })
-        .collect();
-    let script = Script {
-        user: UserMusic {
-            listenbrainz: Some("listener".to_owned()),
-            lastfm_username: Some("scrobbler".to_owned()),
-            lastfm: true,
-            primary: ListenSource::Listenbrainz,
-            ..UserMusic::default()
-        },
-        user_artists: vec![lb_only.clone(), both.clone()],
-        lastfm_user_artists: vec![both.clone(), lastfm_only.clone()],
-        similar: HashMap::from([
-            (
-                lb_only.mbid.clone().unwrap_or_default(),
-                (1..=3).map(|n| scored('b', n, 90.0)).collect(),
-            ),
-            (
-                both.mbid.clone().unwrap_or_default(),
-                (4..=6).map(|n| scored('b', n, 90.0)).collect(),
-            ),
-            (
-                lastfm_only.mbid.clone().unwrap_or_default(),
-                (7..=9).map(|n| scored('b', n, 90.0)).collect(),
-            ),
-        ]),
-        // Last.fm's list for "Both" shares ListenBrainz's last pick, named
-        // without its id; it is not blended in.
-        lastfm_similar: HashMap::from([(
-            both.mbid.clone().unwrap_or_default(),
-            vec![
-                scored('c', 1, 0.9),
-                scored('c', 2, 0.8),
-                ScoredArtist {
-                    artist: ArtistRow {
-                        name: "Artist b6".to_owned(),
-                        mbid: None,
-                        listen_count: None,
-                    },
-                    score: 0.7,
-                },
-            ],
-        )]),
-        artist_albums,
-        ..Script::default()
-    };
-    let script = Arc::new(script);
-    keep_facts_of(&rig, Arc::clone(&script)).await;
-    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |network| {
-        *network = script;
-    }));
-    call(&app, "GET", "/api/v3/discover", None).await;
-    let page = settled_page(&rig, &app, "the blended page was built").await;
-    content(&page, "radio_sections")["shelves"]
-        .as_array()
-        .expect("radio shelves")
-        .iter()
-        .map(|shelf| {
-            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-            let mut by: Vec<String> = shelf["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|item| text(&item["artist_id"]))
-                .collect();
-            by.sort();
-            by.dedup();
-            (text(&shelf["title"]), text(&shelf["source"]), by)
-        })
-        .collect()
-}
-
-/// Blended, the seeds come from both histories with the artist both name
-/// first, and the shelves carry the blended badge; each seed's similar
-/// artists are ListenBrainz's one answer, with nothing of Last.fm's mixed
-/// in. Turned off, only the primary service's seeds are read.
-#[tokio::test]
-async fn both_services_blend_unless_the_server_turns_it_off() {
-    let shelf = |seed: &str, source: &str, similar: std::ops::RangeInclusive<u8>| {
-        (
-            format!("Radio: {seed}"),
-            source.to_owned(),
-            similar.map(|n| mbid('b', n)).collect::<Vec<_>>(),
-        )
-    };
-    assert_eq!(
-        radio_shelves(true).await,
-        vec![
-            shelf("Both", "blended", 4..=6),
-            shelf("LB Only", "blended", 1..=3),
-            shelf("Last.fm Only", "blended", 7..=9),
-        ]
-    );
-    assert_eq!(
-        radio_shelves(false).await,
-        vec![
-            shelf("LB Only", "listenbrainz", 1..=3),
-            shelf("Both", "listenbrainz", 4..=6),
-        ]
-    );
 }
 
 /// The user's saved discover page, once no build is running.
@@ -1021,104 +877,6 @@ async fn a_switch_for_a_section_that_left_changes_nothing() {
     assert_eq!(script.user_album_reads.load(Ordering::SeqCst), 0);
 }
 
-/// A person with Last.fm linked gets their recent scrobbles and this
-/// week's top albums and artists on their charts page, an album once in
-/// the scrobbles and an artist only with an id. A person without Last.fm
-/// linked gets none.
-#[tokio::test]
-async fn the_lastfm_lists_answer_on_the_charts_page() {
-    let dir = crate::common::ScratchDir::new("your-lastfm");
-    let rig = AuthRig::new("your-lastfm").await;
-    seed_user(&rig.platform.db).await;
-    let scrobble = |name: &str| LastFmChartAlbum {
-        name: name.to_owned(),
-        artist_name: "Aurora".to_owned(),
-        mbid: None,
-        playcount: Some(3),
-    };
-    let listened = |name: &str, mbid: Option<String>| ArtistRow {
-        name: name.to_owned(),
-        mbid,
-        listen_count: Some(40),
-    };
-    let linked = Script {
-        user: UserMusic {
-            lastfm_username: Some("scrobbler".to_owned()),
-            lastfm: true,
-            ..UserMusic::default()
-        },
-        lastfm_recent: vec![scrobble("Twice"), scrobble("Twice"), scrobble("Once")],
-        lastfm_weekly_albums: vec![scrobble("Top")],
-        lastfm_weekly_artists: vec![
-            listened("Aurora", Some(mbid('e', 1))),
-            listened("No Id", None),
-        ],
-        ..Script::default()
-    };
-    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |slot| {
-        *slot = Arc::new(linked);
-    }));
-    let (status, lists) = call(&app, "GET", "/api/v3/home/your-top/lastfm", None).await;
-    assert_eq!(status, StatusCode::OK, "{lists}");
-    let shelves: Vec<(String, Vec<String>)> = lists["shelves"]
-        .as_array()
-        .expect("shelves")
-        .iter()
-        .map(|shelf| {
-            let rows = shelf["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|item| {
-                    item["title"]
-                        .as_str()
-                        .or(item["name"].as_str())
-                        .unwrap_or_default()
-                        .to_owned()
-                })
-                .collect();
-            (shelf["title"].as_str().unwrap_or_default().to_owned(), rows)
-        })
-        .collect();
-    let owned = |list: &[&str]| list.iter().map(|row| (*row).to_owned()).collect::<Vec<_>>();
-    assert_eq!(
-        shelves,
-        [
-            ("Recently Scrobbled".to_owned(), owned(&["Twice", "Once"])),
-            ("Your Top Albums This Week".to_owned(), owned(&["Top"])),
-            ("Your Weekly Top Artists".to_owned(), owned(&["Aurora"])),
-        ]
-    );
-    assert_eq!(lists["shelves"][0]["source"], "lastfm");
-
-    let unlinked = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |slot| {
-        *slot = Arc::new(Script {
-            lastfm_recent: vec![scrobble("Unseen")],
-            ..Script::default()
-        });
-    }));
-    let (status, none) = call(&unlinked, "GET", "/api/v3/home/your-top/lastfm", None).await;
-    assert_eq!((status, none), (StatusCode::OK, json!({"shelves": []})));
-
-    let pro_required = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |slot| {
-        *slot = Arc::new(Script {
-            user: UserMusic {
-                lastfm_username: Some("scrobbler".to_owned()),
-                lastfm: true,
-                ..UserMusic::default()
-            },
-            lastfm_pro_required: std::sync::atomic::AtomicBool::new(true),
-            ..Script::default()
-        });
-    }));
-    let (status, empty) = call(&pro_required, "GET", "/api/v3/home/your-top/lastfm", None).await;
-    assert_eq!(
-        (status, empty),
-        (StatusCode::OK, json!({"shelves": []})),
-        "Pro Required on all three lists reads as empty shelves, never an error"
-    );
-}
-
 /// A home warm that keeps nothing, as every warm does while ListenBrainz
 /// is down, counting its tries.
 #[derive(Default)]
@@ -1240,13 +998,27 @@ async fn similar_stub() -> (String, Arc<Mutex<HashMap<String, usize>>>) {
                     .unwrap_or_default()
                     .to_owned()
             };
-            let body = if path == "/lastfm/" && param("method") == "artist.getTopAlbums" {
-                json!({"topalbums": {"album": [{"name": "A Last.fm Album",
-                    "mbid": param("mbid").replace("9999", "7777"), "playcount": "9",
-                    "artist": {"name": "Someone"}}]}})
-            } else if let Some(release) = path.strip_prefix("/musicbrainz/release/") {
-                json!({"id": release, "title": "A Release",
-                    "release-group": {"id": release.replace("7777", "6666"), "title": "A Group"}})
+            let body = if path == "/musicbrainz/release-group" {
+                let artist = param("artist");
+                json!({
+                    "release-group-count": 1,
+                    "release-groups": [{
+                        "id": artist.replace("9999", "8888"),
+                        "title": "An Album",
+                        "primary-type": "Album",
+                        "artist-credit": [{"artist": {"id": artist, "name": "Someone"}}]
+                    }]
+                })
+            } else if path == "/listenbrainz/1/popularity/release-group" {
+                json!(
+                    (0..NEIGHBOURS.len())
+                        .map(|at| json!({
+                            "release_group_mbid": neighbour_id(at).replace("9999", "8888"),
+                            "total_listen_count": 100,
+                            "total_user_count": 50
+                        }))
+                        .collect::<Vec<_>>()
+                )
             } else if path == "/labs/similar-artists/json" {
                 json!(
                     NEIGHBOURS
@@ -1313,16 +1085,6 @@ async fn one_similar_answer_leads_every_list_in_one_order() {
         .save_listenbrainz("user-1", "listener", "token")
         .await
         .expect("link");
-    store
-        .update_prefs(
-            "user-2",
-            &PrefsPatch {
-                primary_music_source: Some(ListenSource::Lastfm),
-                ..PrefsPatch::default()
-            },
-        )
-        .await
-        .expect("Last.fm first");
     let http = HttpClientFactory::new().unwrap();
     let providers = Providers::unpaced_on(
         Arc::new(ReqwestWire::new(&http)),
@@ -1344,7 +1106,6 @@ async fn one_similar_answer_leads_every_list_in_one_order() {
         Upstream::new(
             providers.clone(),
             Arc::new(LiveCatalogSettings::new(&rig.config)),
-            rig.deps.clone(),
             store.clone(),
         ),
         LocalCatalog::new(rig.platform.db.clone()),
@@ -1386,23 +1147,6 @@ async fn one_similar_answer_leads_every_list_in_one_order() {
         .map(name_of)
         .collect();
     assert_eq!(by, RANKED, "the album page");
-
-    let lastfm_first = catalog
-        .similar_albums("user-2", &mbid('a', 1), SEED, 5)
-        .await
-        .expect("a Last.fm-first person's similar albums");
-    assert_eq!(
-        lastfm_first.source,
-        ListenSource::Lastfm,
-        "{lastfm_first:?}"
-    );
-    let by: Vec<&str> = lastfm_first
-        .albums
-        .iter()
-        .filter_map(|album| album.artist_id.as_deref())
-        .map(name_of)
-        .collect();
-    assert_eq!(by, RANKED, "a Last.fm-first person's album page");
 
     let mix = shared::similar_artists(
         &KeptFacts::new(rig.platform.db.clone(), rig.platform.clock.clone()),
@@ -1763,8 +1507,8 @@ async fn what_a_person_hid_leaves_the_served_page_at_once() {
              '{artist}', '{name}', '[]', 1.0, 1.0); \
              INSERT INTO catalog_discover_candidate_paths (user_id, \
              release_group_mbid_lower, path_no, kind, source, artist_mbid, artist_name, \
-             link_strength, named_by_labs, named_by_lastfm) VALUES ('user-1', \
-             '{candidate}', 0, 'seed', 'listenbrainz_labs', '{SEED}', 'Seed', 1.0, 1, 0);"
+             link_strength, named_by_labs) VALUES ('user-1', \
+             '{candidate}', 0, 'seed', 'listenbrainz_labs', '{SEED}', 'Seed', 1.0, 1);"
         )
     };
     insert(

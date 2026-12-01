@@ -114,11 +114,7 @@
 	{/snippet}
 	{#snippet footer()}
 		{#if album.listen_count != null}
-			{#if enrichmentSource === 'lastfm'}
-				<span class="badge badge-sm border-0 bg-lastfm/15 text-lastfm" title={listenTitle}>
-					Last.fm {formatListenCount(album.listen_count, true)}
-				</span>
-			{:else if enrichmentSource === 'listenbrainz'}
+			{#if enrichmentSource === 'listenbrainz'}
 				<span
 					class="badge badge-sm border-0 bg-listenbrainz/15 text-listenbrainz"
 					title={listenTitle}

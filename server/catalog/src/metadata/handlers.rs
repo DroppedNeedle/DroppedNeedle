@@ -15,12 +15,11 @@ use droppedneedle_providers::RequestPriority;
 use super::CatalogDeps;
 use super::error::CatalogError;
 use super::models::{
-    AlbumAboutResponse, AlbumArtistQuery, AlbumBasicInfo, AlbumEditionsResponse, AlbumLastFmQuery,
-    AlbumTracksInfo, ArtistExtendedInfo, ArtistInfo, ArtistLastFmQuery,
-    ArtistPurchaseOptionsResponse, ArtistPurchaseQuery, ArtistReleases, DiscoveryQuery,
-    LastFmAlbumEnrichment, LastFmArtistEnrichment, MoreByArtistResponse, OwnedReleases,
-    PluginDetails, PurchaseOptionsResponse, ReleasesQuery, SimilarAlbumsResponse,
-    SimilarArtistsResponse, TopAlbumsResponse, TopSongsResponse,
+    AlbumAboutResponse, AlbumArtistQuery, AlbumBasicInfo, AlbumEditionsResponse, AlbumTracksInfo,
+    ArtistExtendedInfo, ArtistInfo, ArtistPurchaseOptionsResponse, ArtistPurchaseQuery,
+    ArtistReleases, DiscoveryQuery, MoreByArtistResponse, OwnedReleases, PluginDetails,
+    PurchaseOptionsResponse, ReleasesQuery, SimilarAlbumsResponse, SimilarArtistsResponse,
+    TopAlbumsResponse, TopSongsResponse,
 };
 
 type Answer<T> = Result<Json<T>, ApiError>;
@@ -216,32 +215,6 @@ pub async fn top_albums(
                 query.source,
                 RequestPriority::UserInitiated,
             )
-            .await,
-    )
-}
-
-/// Last.fm biography, tags and similar artists.
-#[utoipa::path(
-    get,
-    tag = "catalog",
-    path = "/api/v3/artists/{artist_mbid}/lastfm",
-    params(("artist_mbid" = String, Path, description = "Artist MBID"), ArtistLastFmQuery),
-    responses(
-        (status = 200, description = "Last.fm data; empty when Last.fm is not set up", body = LastFmArtistEnrichment),
-        (status = 400, description = "Not a MusicBrainz id"),
-        (status = 401, description = "Not authenticated"),
-        (status = 503, description = "Last.fm is down (PROVIDER_UNAVAILABLE, with retry_after when known)"),
-    )
-)]
-pub async fn artist_lastfm(
-    State(deps): State<CatalogDeps>,
-    User(user): User,
-    Path(mbid): Path<String>,
-    ValidQuery(query): ValidQuery<ArtistLastFmQuery>,
-) -> Answer<LastFmArtistEnrichment> {
-    answer(
-        deps.catalog
-            .artist_lastfm(user.user_id(), &mbid, &query.artist_name)
             .await,
     )
 }
@@ -456,32 +429,6 @@ pub async fn album_about(
     Path(id): Path<String>,
 ) -> Answer<AlbumAboutResponse> {
     answer(deps.catalog.album_about(&id).await)
-}
-
-/// Last.fm summary and tags for the album.
-#[utoipa::path(
-    get,
-    tag = "catalog",
-    path = "/api/v3/albums/{album_id}/lastfm",
-    params(("album_id" = String, Path, description = "Release-group MBID, or a library album id identified as one"), AlbumLastFmQuery),
-    responses(
-        (status = 200, description = "Last.fm data; empty when Last.fm is not set up", body = LastFmAlbumEnrichment),
-        (status = 400, description = "Not a MusicBrainz id"),
-        (status = 401, description = "Not authenticated"),
-        (status = 503, description = "Last.fm is down (PROVIDER_UNAVAILABLE, with retry_after when known)"),
-    )
-)]
-pub async fn album_lastfm(
-    State(deps): State<CatalogDeps>,
-    User(user): User,
-    Path(id): Path<String>,
-    ValidQuery(query): ValidQuery<AlbumLastFmQuery>,
-) -> Answer<LastFmAlbumEnrichment> {
-    answer(
-        deps.catalog
-            .album_lastfm(user.user_id(), &id, &query.artist_name, &query.album_name)
-            .await,
-    )
 }
 
 /// What metadata plugins add about the album: notes, tags, links and an

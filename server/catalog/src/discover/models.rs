@@ -100,10 +100,6 @@ pub enum SectionKind {
 pub enum ShelfSource {
     /// ListenBrainz.
     Listenbrainz,
-    /// Last.fm.
-    Lastfm,
-    /// Last.fm and ListenBrainz blended, for a user who links both.
-    Blended,
     /// The user's Jellyfin server.
     Jellyfin,
     /// MusicBrainz.
@@ -118,7 +114,6 @@ impl From<ListenSource> for ShelfSource {
     fn from(source: ListenSource) -> Self {
         match source {
             ListenSource::Listenbrainz => Self::Listenbrainz,
-            ListenSource::Lastfm => Self::Lastfm,
         }
     }
 }
@@ -188,8 +183,6 @@ pub struct ChartSection {
 pub enum PromptService {
     /// ListenBrainz.
     Listenbrainz,
-    /// Last.fm.
-    Lastfm,
     /// Jellyfin.
     Jellyfin,
     /// A download client.
@@ -480,15 +473,6 @@ pub struct ChartPage<T> {
     pub limit: i64,
     /// True when more rows follow.
     pub has_more: bool,
-}
-
-/// The person's own Last.fm lists for their charts page: recent scrobbles
-/// and this week's top albums and artists, each left out when empty or
-/// when its read failed. Empty for a person without Last.fm linked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct YourLastfmResponse {
-    /// The lists, in page order.
-    pub shelves: Vec<ChartSection>,
 }
 
 // ---------------------------------------------------------------------------
@@ -959,7 +943,7 @@ pub struct DiscoverTuningRequest {
     /// What the tuning is.
     pub kind: TuningKind,
     /// The MusicBrainz id of one of the person's own artists, or for
-    /// `not_this_source` the source: `lastfm` or `listenbrainz`.
+    /// `not_this_source` the source: `listenbrainz`.
     #[serde(default)]
     pub target: Option<String>,
     /// One of the person's taste groups, by its number: the tuning is kept
@@ -1296,8 +1280,6 @@ pub enum SetSource {
     Listenbrainz,
     /// MusicBrainz.
     Musicbrainz,
-    /// Last.fm.
-    Lastfm,
 }
 
 /// A service that stopped answering, and since when.

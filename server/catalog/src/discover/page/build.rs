@@ -37,8 +37,7 @@ use crate::discover::models::{
 };
 use crate::discover::queue::QueueSettings;
 use crate::discover::queue::build::{
-    AlbumCard, BuildContext, VARIOUS_ARTISTS_MBID, lastfm_pools, normalize, or_empty,
-    similar_artist_pools,
+    AlbumCard, BuildContext, VARIOUS_ARTISTS_MBID, normalize, or_empty, similar_artist_pools,
 };
 use crate::discover::queue::seeds::{SEEDS, links_listening, weighted_seeds};
 use crate::discover::queue::select::{MAX_PER_ARTIST, Shuffler, round_robin};
@@ -52,22 +51,16 @@ const TASK_TIMEOUT: Duration = Duration::from_secs(25);
 const RADIO_BUDGET: Duration = Duration::from_secs(18);
 /// Learned genres: the user's top genres whose artists are read.
 const TOP_GENRES: usize = 3;
-/// Learned genres: a Last.fm user's seed artists whose tags are read.
-const GENRE_ARTISTS: usize = 5;
-/// Tags of a Last.fm top artist kept as its genres.
-const LEARNED_ARTIST_TAGS: usize = 5;
 /// How long a learned artist genre is kept after a build last saw it.
 const GENRES_KEPT_MS: i64 = 30 * 86_400_000;
 
 /// The settings one build reads, fresh each time.
 #[derive(Debug, Clone)]
 pub struct PageSettings {
-    /// The queue settings (lookup budgets, ignore ledger).
+    /// The queue settings (ignore ledger).
     pub queue: QueueSettings,
     /// Whether some download client is set up (connect-a-service cards).
     pub download_client: bool,
-    /// Whether the server has Last.fm switched on (connect-a-service cards).
-    pub lastfm_on: bool,
 }
 
 /// What one build reads from.
@@ -109,8 +102,6 @@ pub struct Built {
     /// Whether the user's ListenBrainz sections could fill: linked, with
     /// ListenBrainz reads on.
     pub listenbrainz: bool,
-    /// Whether the user's Last.fm sections could fill.
-    pub lastfm: bool,
     /// How each section on the page came out, in page order. The weekly
     /// set and the playlist tool, served by routes of their own, are left
     /// out.
@@ -149,8 +140,6 @@ struct Tracker {
 fn service_of(key: &str) -> Option<ListenSource> {
     if key.starts_with("lb_") {
         Some(ListenSource::Listenbrainz)
-    } else if key.starts_with("lfm_") {
-        Some(ListenSource::Lastfm)
     } else {
         None
     }
@@ -204,14 +193,9 @@ impl Tracker {
         let attempted = self.attempted.lock().map(|a| a.clone()).unwrap_or_default();
         let failed = self.failed.lock().map(|f| f.clone()).unwrap_or_default();
         let mut status = HashMap::new();
-        for (prefix, source) in [
-            ("lb_", ListenSource::Listenbrainz),
-            ("lfm_", ListenSource::Lastfm),
-        ] {
-            let family: Vec<&&str> = attempted.iter().filter(|k| k.starts_with(prefix)).collect();
-            if !family.is_empty() && family.iter().all(|key| failed.contains(**key)) {
-                status.insert(source, ServiceState::Unavailable);
-            }
+        let family: Vec<&&str> = attempted.iter().filter(|k| k.starts_with("lb_")).collect();
+        if !family.is_empty() && family.iter().all(|key| failed.contains(**key)) {
+            status.insert(ListenSource::Listenbrainz, ServiceState::Unavailable);
         }
         status
     }
@@ -250,7 +234,6 @@ pub(super) fn on_page(key: SectionKey) -> bool {
 fn required_service(def: &SectionDef) -> Option<ListenSource> {
     match def.requires {
         Some(Requires::Listenbrainz) => Some(ListenSource::Listenbrainz),
-        Some(Requires::Lastfm) => Some(ListenSource::Lastfm),
         Some(Requires::Library | Requires::SoundAnalysis) | None => None,
     }
 }
@@ -293,27 +276,11 @@ impl Builder<'_> {
         }
     }
 
-    /// Whether album popularity comes from Last.fm: the user follows it, or
-    /// ListenBrainz refuses popularity reads, and the user can read it.
-    fn lastfm_for_popularity(&self, user: &UserMusic) -> bool {
-        self.listening.policy_for(user).popularity() == ListenSource::Lastfm
-    }
-
-    /// Whether this build blends both services' seed artists for the
-    /// user.
-    fn blends(&self, user: &UserMusic) -> bool {
-        self.listening
-            .policy_for(user)
-            .blends(self.settings.queue.blend_services)
-    }
-
-    /// The badge of shelves grown from the seed artists: both services
-    /// when they are blended, the primary for a person who linked one, and
-    /// their own use of the app for a person who linked none.
+    /// The badge of shelves grown from the seed artists: ListenBrainz for a
+    /// person who linked a listening service, and their own use of the app
+    /// for a person who linked none.
     fn seed_source(&self, user: &UserMusic, primary: ListenSource) -> ShelfSource {
-        if self.blends(user) {
-            ShelfSource::Blended
-        } else if links_listening(user) {
+        if links_listening(user) {
             primary.into()
         } else {
             ShelfSource::Local
@@ -326,7 +293,6 @@ impl Builder<'_> {
         let primary = policy.listening();
         let user = policy.user().clone();
         let lb_user = user.listenbrainz.clone();
-        let lfm_user = user.lastfm_username.clone().filter(|_| user.lastfm);
         let needs = |input: Input| wanted.iter().any(|def| def.inputs.contains(&input));
         // The seeds' reads go on an ask of their own, so a failure counts
         // against the sections grown from them.
@@ -352,12 +318,7 @@ impl Builder<'_> {
         let tracker = Tracker::default();
         let shared = self.first_round(&tracker, lb_user.as_deref(), &needs).await;
         if needs(Input::Genres) {
-            bounded(
-                &self.ask,
-                "learn genres",
-                self.learn_genres(user_id, primary, &seeds, &shared),
-            )
-            .await;
+            bounded(&self.ask, "learn genres", self.learn_genres(&shared)).await;
         }
         let library_groups: HashSet<String> = shared
             .library_albums
@@ -438,7 +399,7 @@ impl Builder<'_> {
             } else if def.key == SectionKey::DailyMixes && self.mixes_need_taste(user_id).await {
                 Some(Outcome::NeedsTaste)
             } else {
-                match self.missing_link(def, &user, lb_user.as_deref(), lfm_user.as_deref()) {
+                match self.missing_link(def, &user, lb_user.as_deref()) {
                     Some(Some(service)) => Some(Outcome::NeedsLink(service)),
                     // Nothing the person can link fills it: no state.
                     Some(None) => None,
@@ -453,8 +414,6 @@ impl Builder<'_> {
             lb_user.is_some() || !self.listening.listenbrainz_on(),
             user.jellyfin,
             self.settings.download_client,
-            self.settings.lastfm_on,
-            user.lastfm,
         );
         let sections_failed = outcomes
             .iter()
@@ -469,7 +428,6 @@ impl Builder<'_> {
             seeds_used: seeds.len(),
             seeds_found,
             listenbrainz: lb_user.is_some() && self.listening.listenbrainz_on(),
-            lastfm: lfm_user.is_some(),
             outcomes,
         }
     }
@@ -485,10 +443,8 @@ impl Builder<'_> {
         def: &SectionDef,
         user: &UserMusic,
         lb_user: Option<&str>,
-        lfm_user: Option<&str>,
     ) -> Option<Option<ListenSource>> {
         let listenbrainz_on = self.listening.listenbrainz_on();
-        let lastfm_on = self.settings.lastfm_on;
         let needs = |on: bool, linked: bool, service| match (on, linked) {
             (false, _) => Some(None),
             (true, false) => Some(Some(service)),
@@ -504,15 +460,12 @@ impl Builder<'_> {
                 lb_user.is_some(),
                 ListenSource::Listenbrainz,
             ),
-            Some(Requires::Lastfm) => needs(lastfm_on, lfm_user.is_some(), ListenSource::Lastfm),
             // The bench is built whenever analysis is on and has read a
             // track; otherwise it is simply not on the page.
             Some(Requires::SoundAnalysis) => Some(None),
-            _ if listens && lb_user.is_none() && lfm_user.is_none() && !user.jellyfin => {
+            _ if listens && lb_user.is_none() && !user.jellyfin => {
                 if listenbrainz_on {
                     Some(Some(ListenSource::Listenbrainz))
-                } else if lastfm_on {
-                    Some(Some(ListenSource::Lastfm))
                 } else {
                     Some(None)
                 }
@@ -590,13 +543,10 @@ impl Builder<'_> {
         }
     }
 
-    /// Candidate albums from artists similar to `seeds`, one pool per
-    /// seed: Last.fm when album popularity comes from it, else ListenBrainz.
-    #[allow(clippy::too_many_arguments)]
+    /// Candidate albums from artists similar to `seeds`, one pool per seed.
     async fn similar_pools(
         &self,
         user_id: &str,
-        user: &UserMusic,
         seeds: &[ArtistRow],
         excluded: &HashSet<String>,
         similar_limit: usize,
@@ -607,20 +557,7 @@ impl Builder<'_> {
             ask: ask.clone(),
             ..self.queue_ctx(&self.settings.queue)
         };
-        if self.lastfm_for_popularity(user) {
-            lastfm_pools(
-                &ctx,
-                user_id,
-                seeds,
-                excluded,
-                similar_limit,
-                albums_per,
-                similar_limit * albums_per,
-            )
-            .await
-        } else {
-            similar_artist_pools(&ctx, user_id, seeds, excluded, similar_limit, albums_per).await
-        }
+        similar_artist_pools(&ctx, user_id, seeds, excluded, similar_limit, albums_per).await
     }
 
     /// The person's Daily Mixes as their job kept them: read from stored
@@ -666,7 +603,6 @@ impl Builder<'_> {
                     RADIO_BUDGET,
                     self.similar_pools(
                         user_id,
-                        user,
                         std::slice::from_ref(seed),
                         library_groups,
                         15,
@@ -783,33 +719,12 @@ impl Builder<'_> {
         }
     }
 
-    /// The Last.fm tags of the first few of `artists`, in order.
-    async fn lastfm_tags<'r>(
-        &self,
-        user_id: &str,
-        artists: &'r [ArtistRow],
-    ) -> Vec<(&'r ArtistRow, Vec<String>)> {
-        let top = &artists[..artists.len().min(GENRE_ARTISTS)];
-        let tags = join_all(top.iter().map(|artist| self.artist_tags(user_id, artist))).await;
-        top.iter()
-            .zip(tags)
-            .map(|(artist, found)| (artist, or_empty("lastfm artist tags", found)))
-            .collect()
-    }
-
     /// Learn genres for the artists the user's top genres name, before
     /// the sections that score genre overlap (radio) run.
     /// The reads are cached, so a rebuild makes no extra call. A
     /// ListenBrainz user's top genres each name the artists MusicBrainz
-    /// tags with them; a Last.fm user's seed artists carry their own tags,
-    /// and the tag charts of the genres drawn from them name more.
-    async fn learn_genres(
-        &self,
-        user_id: &str,
-        primary: ListenSource,
-        seeds: &[ArtistRow],
-        shared: &Shared,
-    ) {
+    /// tags with them.
+    async fn learn_genres(&self, shared: &Shared) {
         let mut learned: Vec<(String, String)> = Vec::new();
         let mut add = |mbid: Option<&str>, genre: &str| {
             if let Some(mbid) = normalize(mbid)
@@ -820,36 +735,16 @@ impl Builder<'_> {
                 learned.push((mbid, genre.trim().to_owned()));
             }
         };
-        if primary == ListenSource::Lastfm {
-            let tags = self.lastfm_tags(user_id, seeds).await;
-            for (artist, tags) in &tags {
-                for tag in tags.iter().take(LEARNED_ARTIST_TAGS) {
-                    add(artist.mbid.as_deref(), tag);
-                }
-            }
-            let genres = lastfm_top_genres(&tags);
-            let found = join_all(genres.iter().map(|genre| {
-                self.listening
-                    .lastfm_tag_artists(user_id, genre, 10, &self.ask)
-            }))
-            .await;
-            for (genre, rows) in genres.iter().zip(found) {
-                for row in or_empty("lastfm tag artists", rows) {
-                    add(row.mbid.as_deref(), genre);
-                }
-            }
-        } else {
-            let genres = listenbrainz_top_genres(shared);
-            let found = join_all(
-                genres
-                    .iter()
-                    .map(|genre| self.listening.tag_artists(genre, TAG_PAGE, 0, &self.ask)),
-            )
-            .await;
-            for (genre, rows) in genres.iter().zip(found) {
-                for row in or_empty("tag artists", rows) {
-                    add(row.mbid.as_deref(), genre);
-                }
+        let genres = listenbrainz_top_genres(shared);
+        let found = join_all(
+            genres
+                .iter()
+                .map(|genre| self.listening.tag_artists(genre, TAG_PAGE, 0, &self.ask)),
+        )
+        .await;
+        for (genre, rows) in genres.iter().zip(found) {
+            for row in or_empty("tag artists", rows) {
+                add(row.mbid.as_deref(), genre);
             }
         }
         if learned.is_empty() {
@@ -859,24 +754,6 @@ impl Builder<'_> {
         self.queue_db
             .learn_genres(learned, at, at - GENRES_KEPT_MS)
             .await;
-    }
-
-    /// An artist's Last.fm tags, most used first.
-    async fn artist_tags(
-        &self,
-        user_id: &str,
-        artist: &ArtistRow,
-    ) -> crate::discover::listening::ListeningResult<Vec<String>> {
-        let facts = self
-            .listening
-            .lastfm_artist(user_id, &artist.name, artist.mbid.as_deref(), &self.ask)
-            .await?;
-        Ok(facts
-            .map(|facts| facts.tags)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|name| !name.trim().is_empty())
-            .collect())
     }
 }
 
@@ -889,23 +766,6 @@ fn listenbrainz_top_genres(shared: &Shared) -> Vec<String> {
         .take(TOP_GENRES)
         .map(|(name, _)| name.clone())
         .collect()
-}
-
-/// A Last.fm user's top genres: the first two tags of each top artist,
-/// in order, once each.
-fn lastfm_top_genres(tags: &[(&ArtistRow, Vec<String>)]) -> Vec<String> {
-    let mut genres: Vec<String> = Vec::new();
-    for (_, tags) in tags {
-        for tag in tags.iter().take(2) {
-            if !genres.iter().any(|g| g.eq_ignore_ascii_case(tag)) {
-                genres.push(tag.clone());
-                if genres.len() >= TOP_GENRES {
-                    return genres;
-                }
-            }
-        }
-    }
-    genres
 }
 
 /// How old a weekly exploration playlist may be and still show: a week,

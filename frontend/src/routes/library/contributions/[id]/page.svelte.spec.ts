@@ -144,7 +144,7 @@ beforeEach(() => {
 describe('library contribution page', () => {
 	it('presents the local proof sheet without filesystem data', async () => {
 		await render(ContributionPage, {
-			props: { data: { contributionId: contribution.id, primarySource: 'listenbrainz' } }
+			props: { data: { contributionId: contribution.id } }
 		} as unknown as Parameters<typeof render>[1]);
 
 		await expect.element(page.getByRole('heading', { name: 'Basement Pressing' })).toBeVisible();
@@ -155,7 +155,7 @@ describe('library contribution page', () => {
 
 	it('marks edits as entered here and saves against the current revision', async () => {
 		await render(ContributionPage, {
-			props: { data: { contributionId: contribution.id, primarySource: 'listenbrainz' } }
+			props: { data: { contributionId: contribution.id } }
 		} as unknown as Parameters<typeof render>[1]);
 
 		const title = page.getByRole('textbox', { name: 'Release title' });
@@ -175,7 +175,7 @@ describe('library contribution page', () => {
 
 	it('blocks provider actions until visible draft edits are saved or discarded', async () => {
 		await render(ContributionPage, {
-			props: { data: { contributionId: contribution.id, primarySource: 'listenbrainz' } }
+			props: { data: { contributionId: contribution.id } }
 		} as unknown as Parameters<typeof render>[1]);
 
 		await page.getByRole('textbox', { name: 'Release title' }).fill('Unsaved title');

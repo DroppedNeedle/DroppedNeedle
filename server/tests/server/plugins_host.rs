@@ -1829,7 +1829,6 @@ async fn a_plugin_that_runs_late_is_asked_again_and_a_whole_answer_is_kept() {
         Upstream::new(
             Arc::new(providers),
             Arc::new(RecordedMusicBrainz),
-            users.deps.clone(),
             crate::common::listening_store(&users.platform),
         ),
         LocalCatalog::new(rig.platform.db.clone()),

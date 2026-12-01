@@ -589,8 +589,8 @@ fn candidate(user: &str, rank: usize, n: usize) -> String {
          INSERT INTO catalog_discover_candidate_paths (user_id, release_group_mbid_lower, \
          path_no, kind, source, fetched_at, artist_mbid, artist_name, artist_plays, \
          artist_weight, artist_albums_owned, link_strength, link_rank, link_of, \
-         named_by_labs, named_by_lastfm) VALUES ('{user}', '{g}', 0, 'seed', \
-         'listenbrainz_labs', 1, '{seed}', 'Artist 1', 5, 1.0, 0, 0.8, 2, 100, 1, 0);",
+         named_by_labs) VALUES ('{user}', '{g}', 0, 'seed', \
+         'listenbrainz_labs', 1, '{seed}', 'Artist 1', 5, 1.0, 0, 0.8, 2, 100, 1);",
         g = group_of(n),
         artist = mbid(20),
         seed = mbid(1),
