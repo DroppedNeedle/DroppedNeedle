@@ -833,7 +833,7 @@ impl ListeningData {
         let key = CacheKey::new(Source::ListenBrainz, &["loved", &lower(username)]).personal();
         let name = username.to_owned();
         let rows = self
-            .list(key, ACTIVITY, ask, move |network, priority| async move {
+            .list(key, STATS, ask, move |network, priority| async move {
                 network.loved(&name, PAGE, priority).await
             })
             .await?;

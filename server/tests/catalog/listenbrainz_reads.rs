@@ -354,10 +354,12 @@ async fn similar_artist_counts_lend_no_link() {
     assert_eq!(reads.lent(), [None, None], "no token is sent");
 }
 
-/// ListenBrainz gives an artist's top albums only to a linked account. An
-/// unlinked person's artist page sends nothing, keeps nothing under the
-/// albums' shared key and says to link rather than that ListenBrainz is
-/// down; a linked person reading next still gets the albums from
+/// Artist top albums work keyless via MusicBrainz discography + anonymous
+/// ListenBrainz popularity counts (no token lent, no `needs_account`).
+/// ListenBrainz's own top-recordings endpoint still requires a linked account:
+/// when keyless Deezer also has nothing, an unlinked read sends nothing to
+/// ListenBrainz, keeps nothing under the shared key, and reports
+/// `needs_account` so a linked person reading next still fetches from
 /// ListenBrainz.
 #[tokio::test]
 async fn an_unlinked_read_keeps_nothing_a_linked_one_needs() {
@@ -369,31 +371,127 @@ async fn an_unlinked_read_keeps_nothing_a_linked_one_needs() {
         .await
         .expect("link");
     let reads = Reads::new(&rig);
+    reads.wire.answer(
+        &lb(&format!("popularity/top-recordings-for-artist/{RADIOHEAD}")),
+        200,
+        &[],
+        serde_json::json!([
+            {
+                "recording_mbid": "11111111-1111-4111-8111-111111111111",
+                "recording_name": "Creep",
+                "artist_name": "Radiohead",
+                "release_mbid": "22222222-2222-4222-8222-222222222222",
+                "release_name": "Pablo Honey",
+                "total_listen_count": 50000
+            }
+        ])
+        .to_string(),
+    );
+    reads.wire.on(
+        Method::Post,
+        &lb("metadata/recording/"),
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+        },
+    );
     let artist = RADIOHEAD;
-    let top = |user: &'static str| {
-        reads.catalog.top_albums(
-            user,
+
+    // Keyless top albums: works without a token, lends no token, and does not
+    // pollute ListenBrainz's linked `top_album_refs` cache key.
+    let unlinked_albums = reads
+        .catalog
+        .top_albums(
+            "user-bob",
             artist,
             5,
             Some(ListenSource::Listenbrainz),
             RequestPriority::UserInitiated,
         )
-    };
-
-    let unlinked = top("user-bob").await.unwrap();
-    assert!(unlinked.albums.is_empty());
+        .await
+        .unwrap();
+    assert_eq!(unlinked_albums.source, ListenSource::Listenbrainz);
+    assert!(!unlinked_albums.albums.is_empty(), "{unlinked_albums:?}");
+    assert!(unlinked_albums.needs_account.is_empty());
     assert_eq!(
-        (&unlinked.needs_account, &unlinked.unavailable_sources),
-        (&vec![ListenSource::Listenbrainz], &Vec::new()),
-        "an account is needed, nothing is down"
+        reads.lent_to("popularity/release-group"),
+        [None],
+        "keyless top albums sends no token"
     );
-    assert_eq!(reads.sent(), 0, "nothing was sent without a token");
 
-    let linked = top(USER).await.unwrap();
-    assert_eq!(linked.source, ListenSource::Listenbrainz);
-    assert!(!linked.albums.is_empty(), "{linked:?}");
-    assert!(linked.needs_account.is_empty());
-    assert_eq!(reads.sent(), 1, "nothing was kept, so the read went out");
+    // A linked user visiting next still fetches ListenBrainz's full
+    // `top-release-groups-for-artist` with their own token (unpolluted).
+    let linked_albums = reads
+        .catalog
+        .top_albums(
+            USER,
+            artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .unwrap();
+    assert_eq!(linked_albums.source, ListenSource::Listenbrainz);
+    assert!(!linked_albums.albums.is_empty(), "{linked_albums:?}");
+    assert!(linked_albums.needs_account.is_empty());
+    assert_eq!(
+        reads.lent_to(&format!(
+            "popularity/top-release-groups-for-artist/{RADIOHEAD}"
+        )),
+        [Some("Token ada-token".to_owned())],
+        "unlinked keyless top albums must not pollute the linked ListenBrainz cache key"
+    );
+
+    // Top songs with Deezer closed: unlinked sends nothing to ListenBrainz
+    // and keeps nothing under ListenBrainz's shared top-songs key.
+    let sent_before_songs = reads.sent();
+    let unlinked_songs = reads
+        .catalog
+        .top_songs(
+            "user-bob",
+            artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .unwrap();
+    assert!(unlinked_songs.songs.is_empty());
+    assert_eq!(
+        (
+            &unlinked_songs.needs_account,
+            &unlinked_songs.unavailable_sources
+        ),
+        (&vec![ListenSource::Listenbrainz], &Vec::new()),
+        "an account is needed when keyless Deezer also has nothing, nothing is down"
+    );
+    assert_eq!(
+        reads.sent(),
+        sent_before_songs,
+        "nothing was sent to ListenBrainz without a token"
+    );
+
+    let linked_songs = reads
+        .catalog
+        .top_songs(
+            USER,
+            artist,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .unwrap();
+    assert_eq!(linked_songs.source, ListenSource::Listenbrainz);
+    assert!(!linked_songs.songs.is_empty(), "{linked_songs:?}");
+    assert!(linked_songs.needs_account.is_empty());
+    assert_eq!(
+        reads.lent_to(&format!("popularity/top-recordings-for-artist/{RADIOHEAD}")),
+        [Some("Token ada-token".to_owned())],
+        "nothing was kept under the shared ListenBrainz key, so the linked read went out"
+    );
 }
 
 /// No album list lends a token, the listening data's or the album page's,

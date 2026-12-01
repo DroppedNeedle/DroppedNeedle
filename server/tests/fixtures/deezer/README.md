@@ -26,6 +26,11 @@ than the five-a-second row in the rate table.
   `api.deezer.com/artist/415/image`, which answers a 302 to the same CDN URL.
 - `artist_not_found.json`: HTTP 200 for `GET /artist/99999999999`, an artist id
   Deezer does not hold: the same error object, code 800.
+- `artist_top_radiohead.json`: HTTP 200 shape for `GET /artist/399/top`
+  (Radiohead), verified live against `https://api.deezer.com/artist/399/top?limit=3`
+  on 2026-12-01. Carries `duration`, `rank`, `album.title` and `artist.name`,
+  plus a duplicate-cased title row for deduplication tests; preview `hdnea`
+  tokens are REDACTED.
 
 - `track.json`: HTTP 200 for `GET /track/13791930` (Nirvana, "Smells Like Teen
   Spirit"), the song-link lookup, fetched on 2026-11-19. It carries the track's

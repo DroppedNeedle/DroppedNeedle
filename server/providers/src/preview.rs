@@ -37,7 +37,8 @@ mod models;
 
 pub use self::models::SongLookup;
 use self::models::{
-    AlbumByUpc, AlbumSearch, AlbumTracks, DeezerArtist, DeezerFault, Track, TrackSearch,
+    AlbumByUpc, AlbumSearch, AlbumTracks, ArtistTopTracks, DeezerArtist, DeezerFault, Track,
+    TrackSearch,
 };
 
 /// Live Deezer API origin.
@@ -127,6 +128,22 @@ pub struct PreviewTrack {
     pub rank: Option<i64>,
 }
 
+/// One popular track from Deezer, safe to cache long-term: carries no
+/// expiring `hdnea` preview URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeezerTopTrack {
+    /// Track title.
+    pub title: String,
+    /// Track artist.
+    pub artist_name: String,
+    /// Album title, when Deezer sent one.
+    pub album_title: Option<String>,
+    /// Full track duration in seconds, when Deezer sent one.
+    pub duration_s: Option<u32>,
+    /// Deezer's popularity score, higher is better known.
+    pub rank: Option<i64>,
+}
+
 /// The service an album's previews came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewProvider {
@@ -162,6 +179,26 @@ pub fn names_match(wanted: &str, got: &str) -> bool {
     let a = norm(wanted);
     let b = norm(got);
     !a.is_empty() && (a.contains(&b) || b.contains(&a))
+}
+
+/// Unicode-preserving alphanumeric normalization for strict artist matching:
+/// lowercase and keep only alphanumeric characters across all scripts.
+fn norm_unicode(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+/// Exact artist name match: both names must normalize to the same non-empty
+/// Unicode alphanumeric string. Never matches substrings (`"Low"` does not
+/// match `"Slowdive"`, `"Air"` does not match `"Air Supply"`).
+#[must_use]
+pub fn exact_name_match(wanted: &str, got: &str) -> bool {
+    let a = norm_unicode(wanted);
+    let b = norm_unicode(got);
+    !a.is_empty() && a == b
 }
 
 // ---------------------------------------------------------------------------
@@ -237,6 +274,58 @@ fn deezer_title(hit: &Track) -> String {
 /// The preview URL of a Deezer track, when Deezer has one.
 fn deezer_preview(hit: &Track) -> Option<&str> {
     hit.preview.as_ref().map(WebAddress::as_str)
+}
+
+/// Convert Deezer track rows into cache-safe [`DeezerTopTrack`]s, optionally
+/// filtering by [`exact_name_match`] and deduplicating case-insensitively by
+/// title up to `limit`.
+fn dedup_top_tracks(
+    hits: &[Track],
+    strict_artist: Option<&str>,
+    limit: usize,
+) -> Vec<DeezerTopTrack> {
+    let mut results = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for hit in hits {
+        let hit_artist = hit.artist.as_ref().map(|a| a.name.as_str()).unwrap_or("");
+        if let Some(wanted) = strict_artist
+            && !exact_name_match(wanted, hit_artist)
+        {
+            continue;
+        }
+        let title = deezer_title(hit);
+        let trimmed_title = title.trim();
+        if trimmed_title.is_empty() {
+            continue;
+        }
+        let key = trimmed_title.to_lowercase();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let album_title = hit
+            .album
+            .as_ref()
+            .and_then(|album| album.title.as_deref())
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned);
+        results.push(DeezerTopTrack {
+            title: trimmed_title.to_owned(),
+            artist_name: if hit_artist.trim().is_empty() {
+                strict_artist.unwrap_or("").to_owned()
+            } else {
+                hit_artist.trim().to_owned()
+            },
+            album_title,
+            duration_s: hit.duration,
+            rank: hit.rank,
+        });
+        if results.len() >= limit {
+            break;
+        }
+    }
+    results
 }
 
 impl PreviewClient {
@@ -692,6 +781,74 @@ impl PreviewClient {
         Ok(results)
     }
 
+    /// An artist's popular tracks by exact Deezer artist id
+    /// (`GET /artist/{deezer_artist_id}/top`). Over-fetches slightly so
+    /// case-insensitive title deduplication still fills `limit`, and strips
+    /// expiring preview URLs.
+    ///
+    /// Verified live against `api.deezer.com/artist/399/top?limit=3` on
+    /// 2026-12-01 (`tests/fixtures/deezer/artist_top_radiohead.json`).
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the call or of its answer.
+    pub async fn artist_top_tracks_by_id(
+        &self,
+        deezer_artist_id: u64,
+        limit: usize,
+        priority: RequestPriority,
+    ) -> Result<Vec<DeezerTopTrack>, ProviderError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let id = deezer_artist_id.to_string();
+        let rows = limit.saturating_mul(2).max(10).to_string();
+        let Some(reply) = self
+            .deezer_get(
+                &["artist", id.as_str(), "top"],
+                &[("limit", rows.as_str())],
+                priority,
+            )
+            .await?
+        else {
+            return Ok(Vec::new());
+        };
+        let page: ArtistTopTracks = decode(&reply)?;
+        Ok(dedup_top_tracks(&page.data, None, limit))
+    }
+
+    /// An artist's popular tracks via Deezer search filtered by
+    /// [`exact_name_match`], deduplicated case-insensitively by title, and
+    /// stripped of expiring preview URLs.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the call or of its answer.
+    pub async fn artist_top_tracks_strict(
+        &self,
+        artist: &str,
+        limit: usize,
+        priority: RequestPriority,
+    ) -> Result<Vec<DeezerTopTrack>, ProviderError> {
+        if limit == 0 || artist.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let query = format!(r#"artist:"{artist}""#);
+        let rows = limit.saturating_mul(2).max(10).to_string();
+        let Some(reply) = self
+            .deezer_get(
+                &["search"],
+                &[("q", query.as_str()), ("limit", rows.as_str())],
+                priority,
+            )
+            .await?
+        else {
+            return Ok(Vec::new());
+        };
+        let page: TrackSearch = decode(&reply)?;
+        Ok(dedup_top_tracks(&page.data, Some(artist), limit))
+    }
+
     /// A single 30s preview with Deezer-to-iTunes fallback.
     /// Any failure on a leg falls through to the next;
     /// when both legs fail the lookup is absence. Each leg's failure is
@@ -741,11 +898,14 @@ impl PreviewClient {
 mod tests {
     use std::sync::Arc;
 
-    use super::gtin14;
+    use super::{DeezerTopTrack, exact_name_match, gtin14};
     use crate::test_support::ScriptedWire;
     use crate::{ProviderEndpoints, Providers, RequestPriority};
 
     const BASE: &str = "https://api.deezer.com";
+    /// Radiohead top tracks (`GET /artist/399/top`), verified 2026-12-01.
+    const ARTIST_TOP_RADIOHEAD: &str =
+        include_str!("../../tests/fixtures/deezer/artist_top_radiohead.json");
     /// In Rainbows, UPC 634904032463.
     const IN_RAINBOWS: &str = include_str!("../../tests/fixtures/deezer/album_upc_12.json");
     /// Mellon Collie (Remastered), EAN 5099997855354.
@@ -922,6 +1082,121 @@ mod tests {
         assert_eq!(
             asked(&wire),
             ["/album/upc:5099997855354", "/album/upc:5099997855354"]
+        );
+    }
+
+    #[test]
+    fn exact_name_match_rejects_substrings_and_preserves_unicode() {
+        assert!(!exact_name_match("Low", "Slowdive"));
+        assert!(!exact_name_match("Air", "Air Supply"));
+        assert!(!exact_name_match("Air Supply", "Air"));
+        assert!(exact_name_match("宇多田ヒカル", "宇多田ヒカル"));
+        assert!(exact_name_match("Radiohead", "radiohead"));
+        assert!(exact_name_match("R.E.M.", "REM"));
+        assert!(exact_name_match("Кино", "кино"));
+        assert!(!exact_name_match("!!!", "???"));
+        assert!(!exact_name_match("", "Radiohead"));
+    }
+
+    #[tokio::test]
+    async fn artist_top_tracks_by_id_decodes_dedups_and_omits_preview_url() {
+        let wire = Arc::new(ScriptedWire::new());
+        wire.answer(
+            &format!("{BASE}/artist/399/top"),
+            200,
+            &[],
+            ARTIST_TOP_RADIOHEAD,
+        );
+        let tracks = providers(&wire)
+            .previews
+            .artist_top_tracks_by_id(399, 3, RequestPriority::UserInitiated)
+            .await
+            .expect("top tracks");
+        assert_eq!(asked(&wire), ["/artist/399/top"]);
+        assert_eq!(
+            tracks,
+            vec![
+                DeezerTopTrack {
+                    title: "Creep".to_owned(),
+                    artist_name: "Radiohead".to_owned(),
+                    album_title: Some("Pablo Honey".to_owned()),
+                    duration_s: Some(238),
+                    rank: Some(978_547),
+                },
+                DeezerTopTrack {
+                    title: "No Surprises".to_owned(),
+                    artist_name: "Radiohead".to_owned(),
+                    album_title: Some("OK Computer".to_owned()),
+                    duration_s: Some(229),
+                    rank: Some(920_144),
+                },
+                DeezerTopTrack {
+                    title: "Karma Police".to_owned(),
+                    artist_name: "Radiohead".to_owned(),
+                    album_title: Some("OK Computer".to_owned()),
+                    duration_s: Some(264),
+                    rank: Some(905_321),
+                },
+            ]
+        );
+        let encoded = serde_json::to_string(&tracks).expect("serializes");
+        assert!(!encoded.contains("preview_url"));
+        assert!(!encoded.contains("hdnea"));
+    }
+
+    #[tokio::test]
+    async fn artist_top_tracks_strict_filters_non_exact_artists() {
+        let wire = Arc::new(ScriptedWire::new());
+        let body = serde_json::json!({
+            "data": [
+                {
+                    "id": 1,
+                    "title": "Alison",
+                    "title_short": "Alison",
+                    "duration": 231,
+                    "rank": 800000,
+                    "preview": "https://cdnt-preview.dzcdn.net/1.mp3?hdnea=REDACTED",
+                    "artist": { "name": "Slowdive" },
+                    "album": { "title": "Souvlaki" }
+                },
+                {
+                    "id": 2,
+                    "title": "Lullaby",
+                    "title_short": "Lullaby",
+                    "duration": 586,
+                    "rank": 600000,
+                    "preview": "https://cdnt-preview.dzcdn.net/2.mp3?hdnea=REDACTED",
+                    "artist": { "name": "Low" },
+                    "album": { "title": "I Could Live in Hope" }
+                },
+                {
+                    "id": 3,
+                    "title": "lullaby",
+                    "title_short": "lullaby",
+                    "duration": 586,
+                    "rank": 500000,
+                    "artist": { "name": "LOW" },
+                    "album": { "title": "I Could Live in Hope" }
+                }
+            ]
+        })
+        .to_string();
+        wire.answer(&format!("{BASE}/search"), 200, &[], body);
+        let tracks = providers(&wire)
+            .previews
+            .artist_top_tracks_strict("Low", 5, RequestPriority::UserInitiated)
+            .await
+            .expect("strict search");
+        assert_eq!(asked(&wire), ["/search"]);
+        assert_eq!(
+            tracks,
+            vec![DeezerTopTrack {
+                title: "Lullaby".to_owned(),
+                artist_name: "Low".to_owned(),
+                album_title: Some("I Could Live in Hope".to_owned()),
+                duration_s: Some(586),
+                rank: Some(600_000),
+            }]
         );
     }
 }

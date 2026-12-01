@@ -1743,6 +1743,65 @@
         ]
       }
     },
+    "/api/v3/albums/{album_id}/about": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Wikipedia summary and merged MusicBrainz/ListenBrainz tags for the album.",
+        "operationId": "album_about",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "description": "Release-group MBID, or a library album id identified as one",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Album summary and tags; fields absent when unknown",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumAboutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a MusicBrainz id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/albums/{album_id}/basic": {
       "get": {
         "tags": [
@@ -40874,6 +40933,36 @@
           "all",
           "selected"
         ]
+      },
+      "AlbumAboutResponse": {
+        "type": "object",
+        "description": "`GET /albums/{album_id}/about`: keyless Wikipedia summary and merged\nMusicBrainz/ListenBrainz tags.",
+        "required": [
+          "tags"
+        ],
+        "properties": {
+          "source_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Source Wikipedia page URL, present only when `summary` is set."
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Plain-text Wikipedia summary, when available."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to ten deduplicated genre and community tags."
+          }
+        }
       },
       "AlbumBasicInfo": {
         "type": "object",

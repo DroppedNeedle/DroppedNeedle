@@ -714,7 +714,7 @@ impl Catalog {
 
     /// An artist's release groups at `priority`: the first page right away,
     /// the rest by a background walker (cached when complete).
-    pub(super) async fn release_groups(
+    pub(crate) async fn release_groups(
         &self,
         mbid: &str,
         priority: RequestPriority,

@@ -16,12 +16,13 @@ use serde::{Deserialize, Serialize};
 
 use droppedneedle_kernel::db::fold_text;
 use droppedneedle_kernel::runtime_config::sections::ListenSource;
+use droppedneedle_providers::listenbrainz::ListenBrainzCredentials;
 use droppedneedle_providers::musicbrainz::{
     Criticality, RecordingRelease, RecordingSearchHit, ReleaseGroupRef,
 };
 use droppedneedle_providers::{
     CacheKey, Fetched, IntegrationStatus, Policy, ProviderError, RequestPriority, Source, lastfm,
-    listenbrainz, record_current,
+    listenbrainz, record_current, wikidata,
 };
 
 use super::artist::checked_mbid;
@@ -29,15 +30,17 @@ use super::artist::{ReleaseGroupItem, ReleaseGroupList};
 use super::error::CatalogError;
 use super::mapping;
 use super::models::{
-    AlbumRef, ArtistRef, MoreByArtistResponse, SimilarAlbumsResponse, SimilarArtistsResponse,
-    TopAlbumsResponse, TopSong, TopSongsResponse,
+    AlbumRef, ArtistRef, MoreByArtistResponse, ReleaseType, SimilarAlbumsResponse,
+    SimilarArtistsResponse, TopAlbumsResponse, TopSong, TopSongsResponse,
 };
-use super::{Catalog, is_mbid, mb_error, mb_search_error, record_mb_down};
+use super::{BIOGRAPHY, Catalog, is_mbid, mb_error, mb_search_error, record_mb_down};
 use crate::artwork::warm::WarmTargets;
 use crate::cache_hold::CacheHold;
 use crate::discover::feedback::Feedback;
-use crate::discover::listening::shared;
+use crate::discover::listening::gate;
+use crate::discover::listening::shared::{self, ArtistAlbumsRead};
 use crate::discover::listening::similar::{self, Held};
+use crate::discover::listening::{AlbumFacts, AlbumRow, RankedAlbum};
 use crate::metadata::library::LocalArtistSong;
 
 /// Releases whose tracklists top songs look up, at most.
@@ -62,7 +65,10 @@ enum Section {
 }
 
 impl Section {
-    /// Whether ListenBrainz answers the section only with a token.
+    /// Whether ListenBrainz's shared per-artist endpoint requires a token
+    /// (top albums and top songs both fall back to keyless paths cached under
+    /// their own keys when no token is present, without polluting the linked
+    /// ListenBrainz keys).
     fn needs_token(self) -> bool {
         matches!(self, Self::TopSongs | Self::TopAlbums)
     }
@@ -318,16 +324,56 @@ impl Catalog {
                     && !cache.fresh(&key).await
                     && !shared::has_token(&lender.credentials().await)
                 {
-                    // Not sent without the person's account: what is held
-                    // answers, and no fetch is started or joined.
-                    refused.store(true, Ordering::Relaxed);
+                    // Not sent to ListenBrainz's token-gated endpoints without
+                    // the person's account: a held linked answer stands in
+                    // first; otherwise fall back to the keyless path cached
+                    // under its own key so linked users are never polluted.
                     let mut held: Option<SectionRows> = cache.peek(&key).await.flatten();
                     if let Some(rows) = &mut held
-                        && matches!(section, Section::TopAlbums)
+                        && !rows.is_empty()
                     {
-                        rows.albums.truncate(count as usize);
+                        if matches!(section, Section::TopAlbums) {
+                            rows.albums.truncate(count as usize);
+                        }
+                        return answer_from(source, held, &refused);
                     }
-                    return answer_from(source, held, &refused);
+                    match section {
+                        Section::TopAlbums => {
+                            return match self
+                                .keyless_top_albums_section(&client, mbid, count, priority)
+                                .await
+                            {
+                                Ok(albums) => answer_from(
+                                    source,
+                                    albums.map(|albums| SectionRows {
+                                        albums,
+                                        ..SectionRows::default()
+                                    }),
+                                    &refused,
+                                ),
+                                Err(_) => Answer {
+                                    unavailable: vec![source],
+                                    ..answer_from(source, None, &refused)
+                                },
+                            };
+                        }
+                        Section::TopSongs => {
+                            let songs = self.keyless_deezer_top_songs(mbid, count, priority).await;
+                            if !songs.is_empty() {
+                                return answer_from(
+                                    source,
+                                    Some(SectionRows {
+                                        songs,
+                                        ..SectionRows::default()
+                                    }),
+                                    &refused,
+                                );
+                            }
+                        }
+                        Section::Similar => {}
+                    }
+                    refused.store(true, Ordering::Relaxed);
+                    return answer_from(source, None, &refused);
                 }
                 let catalog = self.clone();
                 let mbid = mbid.to_owned();
@@ -473,7 +519,35 @@ impl Catalog {
                 }
                 let key = self.section_key(source, mbid, count, section);
                 match self.upstream().cache().peek::<SectionRows>(&key).await {
-                    None => return false,
+                    None => match (source, section) {
+                        (ListenSource::Listenbrainz, Section::TopSongs) => {
+                            let deezer_key = self.deezer_top_songs_key(mbid, count);
+                            match self
+                                .upstream()
+                                .cache()
+                                .peek::<Vec<TopSong>>(&deezer_key)
+                                .await
+                            {
+                                None => return false,
+                                Some(Some(_)) => break,
+                                Some(None) => {}
+                            }
+                        }
+                        (ListenSource::Listenbrainz, Section::TopAlbums) => {
+                            let keyless_key = self.keyless_top_albums_key(mbid);
+                            match self
+                                .upstream()
+                                .cache()
+                                .peek::<SectionRows>(&keyless_key)
+                                .await
+                            {
+                                None => return false,
+                                Some(Some(_)) => break,
+                                Some(None) => {}
+                            }
+                        }
+                        _ => return false,
+                    },
                     Some(Some(_)) => break,
                     Some(None) => {}
                 }
@@ -663,6 +737,12 @@ impl Catalog {
             }
             Section::TopAlbums => {
                 let creds = &lender.credentials().await;
+                if !shared::has_token(creds) {
+                    return Err(ProviderError::NotConfigured {
+                        provider: "listenbrainz",
+                        message: "ListenBrainz token required".to_owned(),
+                    });
+                }
                 let groups = match shared::artist_release_groups(
                     self.upstream().cache(),
                     client,
@@ -674,19 +754,25 @@ impl Catalog {
                 .await
                 {
                     Ok(groups) if !groups.is_empty() => groups,
-                    // Without an account the recordings are refused too.
-                    Err(error @ ProviderError::NotConfigured { .. }) => return Err(error),
-                    // No popularity rows, or the popularity read failed: the
-                    // list is rebuilt from the top recordings instead.
+                    // No popularity rows, or the popularity read failed: try
+                    // keyless MB discography + anonymous popularity first,
+                    // then rebuild from top recordings.
                     other => {
                         if let Err(error) = &other {
                             hold.provider(error);
                         }
-                        if !shared::has_token(creds) {
-                            return Err(ProviderError::NotConfigured {
-                                provider: "listenbrainz",
-                                message: "ListenBrainz token required".to_owned(),
-                            });
+                        match self
+                            .keyless_top_albums(client, mbid, count, priority, hold)
+                            .await
+                        {
+                            Ok(albums) if !albums.is_empty() => {
+                                return Ok(SectionRows {
+                                    albums,
+                                    ..SectionRows::default()
+                                });
+                            }
+                            Ok(_) => {}
+                            Err(error) => hold.provider(&error),
                         }
                         return Ok(SectionRows {
                             albums: albums_from_recordings(
@@ -715,6 +801,294 @@ impl Catalog {
                 })
             }
         }
+    }
+
+    /// Cache key for keyless artist top albums, isolated from linked
+    /// ListenBrainz `top_album_refs` and scoped to the MusicBrainz source
+    /// namespace.
+    fn keyless_top_albums_key(&self, mbid: &str) -> CacheKey {
+        let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
+        CacheKey::new(
+            Source::ListenBrainz,
+            &[
+                &namespace,
+                "keyless_top_album_refs",
+                &mbid.to_ascii_lowercase(),
+            ],
+        )
+    }
+
+    /// Read or fetch keyless artist top albums under their isolated cache key,
+    /// truncating to `count`.
+    async fn keyless_top_albums_section(
+        &self,
+        client: &super::upstream::CatalogListenBrainz,
+        mbid: &str,
+        count: u32,
+        priority: RequestPriority,
+    ) -> Result<Option<Vec<AlbumRef>>, CatalogError> {
+        let key = self.keyless_top_albums_key(mbid);
+        let catalog = self.clone();
+        let client = client.clone();
+        let mbid = mbid.to_owned();
+        let mut rows = self
+            .cached(
+                &key,
+                Policy::LISTENBRAINZ_ARTIST,
+                priority,
+                move |priority| async move {
+                    let mut hold = CacheHold::default();
+                    let albums = catalog
+                        .keyless_top_albums(&client, &mbid, usize::MAX, priority, &mut hold)
+                        .await
+                        .ok()
+                        .map(|albums| SectionRows {
+                            albums,
+                            ..SectionRows::default()
+                        });
+                    section_answer(albums, hold)
+                },
+            )
+            .await?;
+        if let Some(rows) = &mut rows {
+            rows.albums.truncate(count as usize);
+        }
+        Ok(rows.map(|rows| rows.albums))
+    }
+
+    /// Keyless artist top albums: MusicBrainz discography ranked by anonymous
+    /// ListenBrainz `POST /1/popularity/release-group`. Handles prolific
+    /// artists (>100 release groups while the background walker runs) by
+    /// ranking page 0 in memory as partial (never cached permanently as
+    /// complete), holds uncounted date-order rows so they are never cached as
+    /// final, and handles compilation/soundtrack-only artists by falling back
+    /// to unfiltered release groups when `gate::may_offer` empties the list.
+    async fn keyless_top_albums(
+        &self,
+        client: &super::upstream::CatalogListenBrainz,
+        mbid: &str,
+        count: usize,
+        priority: RequestPriority,
+        hold: &mut CacheHold,
+    ) -> Result<Vec<AlbumRef>, ProviderError> {
+        match shared::artist_albums_or_page0(self, client, mbid, count, priority).await? {
+            ArtistAlbumsRead::Complete(rows) if !rows.is_empty() => {
+                Ok(rows.into_iter().map(album_ref_from_ranked).collect())
+            }
+            ArtistAlbumsRead::Uncounted(rows) => {
+                hold.local();
+                Ok(rows.into_iter().map(album_ref_from_ranked).collect())
+            }
+            ArtistAlbumsRead::Complete(_) => {
+                if !priority.is_user_facing() {
+                    hold.local();
+                    return Ok(Vec::new());
+                }
+                let list = match self.release_groups(mbid, priority).await {
+                    Ok(list) => list,
+                    Err(error) => {
+                        tracing::debug!(
+                            artist = %mbid,
+                            %error,
+                            "keyless top albums compilation fallback discography unavailable"
+                        );
+                        note_catalog_failure(hold, &error);
+                        return Ok(Vec::new());
+                    }
+                };
+                if list.items.is_empty() {
+                    return Ok(Vec::new());
+                }
+                if list.walking {
+                    hold.local();
+                }
+                Ok(
+                    rank_release_groups_in_memory(client, mbid, list.items, count, priority, hold)
+                        .await,
+                )
+            }
+            ArtistAlbumsRead::PageZero(items) => {
+                hold.local();
+                if !priority.is_user_facing() {
+                    return Ok(Vec::new());
+                }
+                let offered: Vec<ReleaseGroupItem> = items
+                    .iter()
+                    .filter(|item| item_may_offer(item, mbid))
+                    .cloned()
+                    .collect();
+                let candidates = if offered.is_empty() { items } else { offered };
+                Ok(
+                    rank_release_groups_in_memory(client, mbid, candidates, count, priority, hold)
+                        .await,
+                )
+            }
+            ArtistAlbumsRead::NotYet => {
+                hold.local();
+                if !priority.is_user_facing() {
+                    return Ok(Vec::new());
+                }
+                let list = match self.release_groups(mbid, priority).await {
+                    Ok(list) => list,
+                    Err(error) => {
+                        tracing::debug!(
+                            artist = %mbid,
+                            %error,
+                            "keyless top albums page-0 fallback discography unavailable"
+                        );
+                        return Ok(Vec::new());
+                    }
+                };
+                if list.items.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let offered: Vec<ReleaseGroupItem> = list
+                    .items
+                    .iter()
+                    .filter(|item| item_may_offer(item, mbid))
+                    .cloned()
+                    .collect();
+                let candidates = if offered.is_empty() {
+                    list.items
+                } else {
+                    offered
+                };
+                Ok(
+                    rank_release_groups_in_memory(client, mbid, candidates, count, priority, hold)
+                        .await,
+                )
+            }
+        }
+    }
+
+    /// Cache key for keyless Deezer artist top songs.
+    fn deezer_top_songs_key(&self, mbid: &str, count: u32) -> CacheKey {
+        CacheKey::new(
+            Source::Previews,
+            &[
+                "artist_top_songs",
+                &mbid.to_ascii_lowercase(),
+                &count.to_string(),
+            ],
+        )
+    }
+
+    /// Cached Wikidata `P2722` Deezer artist id for `qid`.
+    async fn artist_deezer_id(
+        &self,
+        qid: &str,
+        priority: RequestPriority,
+    ) -> Result<Option<u64>, CatalogError> {
+        let key = CacheKey::new(Source::Wikidata, &["artist_deezer_id", qid]);
+        let catalog = self.clone();
+        let qid = qid.to_owned();
+        self.cached(&key, BIOGRAPHY, priority, move |priority| async move {
+            let ids = catalog
+                .upstream()
+                .wikidata()
+                .artist_picture_ids(&qid, priority)
+                .await
+                .map_err(CatalogError::Unavailable)?;
+            Ok(match ids.and_then(|ids| ids.deezer_artist) {
+                Some(deezer_id) => Fetched::Found(deezer_id),
+                None => Fetched::Missing,
+            })
+        })
+        .await
+    }
+
+    /// Keyless artist top songs via Deezer: prefers exact Deezer artist id
+    /// from Wikidata (`P2722`) -> `GET /artist/{id}/top`, falling back to
+    /// strict exact-name Deezer search when no `P2722` id exists or the by-id
+    /// endpoint returns empty. Never places Deezer's opaque `rank` in
+    /// `listen_count`.
+    async fn keyless_deezer_top_songs(
+        &self,
+        mbid: &str,
+        count: u32,
+        priority: RequestPriority,
+    ) -> Vec<TopSong> {
+        let key = self.deezer_top_songs_key(mbid, count);
+        let catalog = self.clone();
+        let mbid = mbid.to_owned();
+        let fetched = self
+            .cached(
+                &key,
+                Policy::DISCOVERY,
+                priority,
+                move |priority| async move {
+                    let Some(detail) = catalog.artist_detail(&mbid, priority).await? else {
+                        return Ok(Fetched::Missing);
+                    };
+                    let artist_name = detail.name;
+                    let qid = detail.wikidata_id.or_else(|| {
+                        detail
+                            .wiki_url
+                            .as_deref()
+                            .and_then(wikidata::extract_wikidata_id)
+                    });
+                    let previews = catalog.upstream().deezer();
+                    let mut tracks = Vec::new();
+                    let mut wikidata_failed = false;
+                    if let Some(qid) = qid {
+                        match catalog.artist_deezer_id(&qid, priority).await {
+                            Ok(Some(deezer_id)) => {
+                                tracks = previews
+                                    .artist_top_tracks_by_id(deezer_id, count as usize, priority)
+                                    .await
+                                    .map_err(CatalogError::Unavailable)?;
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                tracing::debug!(
+                                    artist = %mbid,
+                                    %error,
+                                    "wikidata deezer artist id unavailable"
+                                );
+                                wikidata_failed = true;
+                            }
+                        }
+                    }
+                    if tracks.is_empty() && !artist_name.trim().is_empty() {
+                        tracks = previews
+                            .artist_top_tracks_strict(&artist_name, count as usize, priority)
+                            .await
+                            .map_err(CatalogError::Unavailable)?;
+                    }
+                    let songs: Vec<TopSong> = tracks
+                        .into_iter()
+                        .map(|track| TopSong {
+                            title: track.title,
+                            artist_name: if track.artist_name.is_empty() {
+                                artist_name.clone()
+                            } else {
+                                track.artist_name
+                            },
+                            recording_mbid: None,
+                            release_group_mbid: None,
+                            original_release_mbid: None,
+                            release_name: track.album_title,
+                            listen_count: None,
+                            disc_number: None,
+                            track_number: None,
+                        })
+                        .collect();
+                    Ok(if songs.is_empty() {
+                        if wikidata_failed {
+                            Fetched::Partial(Vec::new())
+                        } else {
+                            Fetched::Missing
+                        }
+                    } else {
+                        Fetched::Found(songs)
+                    })
+                },
+            )
+            .await;
+        if let Err(error) = &fetched {
+            tracing::debug!(%error, "keyless Deezer top songs unavailable");
+        }
+        fetched.ok().flatten().unwrap_or_default()
     }
 
     /// `GET /artists/{artist_mbid}/similar`. A page reads at user
@@ -1543,6 +1917,130 @@ impl Catalog {
             album.cover_url = mapping::release_group_cover_url(&id);
         }
     }
+}
+
+/// Convert a kept [`RankedAlbum`] row to the artist page's [`AlbumRef`].
+fn album_ref_from_ranked(group: RankedAlbum) -> AlbumRef {
+    let release_date = group
+        .album
+        .facts
+        .first_release_date
+        .filter(|date| !date.is_empty());
+    let year = mapping::year_of(release_date.as_deref());
+    let release_type = ReleaseType::from_primary_type(group.album.facts.primary_type.as_deref());
+    let listen_count = (group.listen_count > 0 || group.album.facts.listeners.is_some())
+        .then_some(group.listen_count);
+    AlbumRef {
+        artist_name: (!group.album.artist_name.is_empty()).then_some(group.album.artist_name),
+        artist_id: group.album.artist_mbid,
+        musicbrainz_id: Some(group.album.release_group_mbid),
+        release_date,
+        year,
+        release_type,
+        listen_count,
+        ..AlbumRef::titled(group.album.title)
+    }
+}
+
+/// Whether one MusicBrainz discography item passes the standard album/EP gate.
+fn item_may_offer(item: &ReleaseGroupItem, artist_mbid: &str) -> bool {
+    let row = AlbumRow {
+        release_group_mbid: item.id.trim().to_ascii_lowercase(),
+        title: item.title.clone().unwrap_or_default(),
+        artist_name: item.artist_name.clone().unwrap_or_default(),
+        artist_mbid: Some(artist_mbid.to_owned()),
+        facts: AlbumFacts {
+            primary_type: item.primary_type.clone(),
+            secondary_types: Some(item.secondary_types.clone()),
+            first_release_date: item.first_release_date.clone(),
+            listeners: None,
+            credited_artist_mbids: Some(item.credited_artist_mbids.clone())
+                .filter(|ids| !ids.is_empty()),
+        },
+    };
+    gate::may_offer(&row, artist_mbid)
+}
+
+/// Rank MusicBrainz release groups in memory via anonymous ListenBrainz
+/// `POST /1/popularity/release-group` counts, falling back to newest-first
+/// ordering for uncounted groups or when the popularity call fails.
+async fn rank_release_groups_in_memory(
+    client: &super::upstream::CatalogListenBrainz,
+    artist_mbid: &str,
+    items: Vec<ReleaseGroupItem>,
+    count: usize,
+    priority: RequestPriority,
+    hold: &mut CacheHold,
+) -> Vec<AlbumRef> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let ids: Vec<String> = items
+        .iter()
+        .map(|item| item.id.trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+        .collect();
+    let counts: HashMap<String, listenbrainz::ReleaseGroupCounts> = match client
+        .release_group_counts(&ids, &ListenBrainzCredentials::default(), priority)
+        .await
+    {
+        Ok(found) => found
+            .into_iter()
+            .map(|(id, row)| (id.trim().to_ascii_lowercase(), row))
+            .collect(),
+        Err(error) => {
+            hold.provider(&error);
+            HashMap::new()
+        }
+    };
+    let artist_lower = artist_mbid.trim().to_ascii_lowercase();
+    let mut ranked: Vec<(Option<i64>, i64, Option<String>, AlbumRef)> = items
+        .into_iter()
+        .filter_map(|item| {
+            let title = item.title.unwrap_or_default();
+            if title.trim().is_empty() {
+                return None;
+            }
+            let id = item.id.trim().to_ascii_lowercase();
+            let entry = counts.get(&id);
+            let listeners = entry.and_then(|c| c.listeners);
+            let listen_count = entry.and_then(|c| c.listen_count).unwrap_or(0);
+            let release_date = item.first_release_date.filter(|date| !date.is_empty());
+            let year = mapping::year_of(release_date.as_deref());
+            let release_type = ReleaseType::from_primary_type(item.primary_type.as_deref());
+            let row = AlbumRef {
+                artist_name: item.artist_name.filter(|name| !name.is_empty()),
+                artist_id: Some(artist_lower.clone()),
+                musicbrainz_id: Some(id),
+                release_date: release_date.clone(),
+                year,
+                release_type,
+                listen_count: entry.and_then(|c| c.listen_count),
+                ..AlbumRef::titled(title)
+            };
+            Some((listeners, listen_count, release_date, row))
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        let a_counted = a.0.is_some() || a.1 > 0;
+        let b_counted = b.0.is_some() || b.1 > 0;
+        match (a_counted, b_counted) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (true, true) => b.0.unwrap_or(0).cmp(&a.0.unwrap_or(0)).then(b.1.cmp(&a.1)),
+            (false, false) => match (&a.2, &b.2) {
+                (Some(left), Some(right)) => right.cmp(left),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            },
+        }
+    });
+    ranked
+        .into_iter()
+        .take(count)
+        .map(|(_, _, _, row)| row)
+        .collect()
 }
 
 /// Last.fm rows for one section; `None` when Last.fm failed.

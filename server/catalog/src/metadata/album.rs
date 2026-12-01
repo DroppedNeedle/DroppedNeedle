@@ -1,14 +1,15 @@
 //! Album pages: header, tracklist, editions, artwork, Last.fm and store
 //! links.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use droppedneedle_providers::degradation::scoped;
+use droppedneedle_providers::listenbrainz::{ListenBrainzCredentials, release_group_genres_key};
 use droppedneedle_providers::musicbrainz::{Criticality, MbRelease, MbReleaseGroup};
 use droppedneedle_providers::{
-    CacheKey, Fetched, Policy, ProviderError, RequestPriority, Source, WebAddress,
+    CacheKey, Fetched, Policy, ProviderError, RequestPriority, Source, WebAddress, wikidata,
 };
 
 use super::artist::checked_mbid;
@@ -16,18 +17,23 @@ use super::error::CatalogError;
 use super::library::{LocalAlbum, LocalTrack};
 use super::mapping;
 use super::models::{
-    AlbumBasicInfo, AlbumEditionItem, AlbumEditionsResponse, AlbumImages, AlbumInfo, AlbumTrack,
-    AlbumTracksInfo, CatalogSource, LastFmAlbumEnrichment, LastFmTag, PluginDetails, PurchaseKind,
-    PurchaseLink, PurchaseOptionsResponse,
+    AlbumAboutResponse, AlbumBasicInfo, AlbumEditionItem, AlbumEditionsResponse, AlbumImages,
+    AlbumInfo, AlbumTrack, AlbumTracksInfo, CatalogSource, LastFmAlbumEnrichment, LastFmTag,
+    PluginDetails, PurchaseKind, PurchaseLink, PurchaseOptionsResponse,
 };
 use super::ports::PurchaseQuery;
 use super::{
-    Answer, Catalog, LASTFM_DETAILS, PURCHASE, is_mbid, mb_error, mb_search_error, record_mb_down,
+    Answer, BIOGRAPHY, Catalog, LASTFM_DETAILS, PURCHASE, is_mbid, mb_error, mb_search_error,
+    record_mb_down,
 };
 
 /// Includes for the release-group lookup: one call serves the header, the
-/// edition list (with track counts) and the group's store links.
-const GROUP_INCLUDES: [&str; 4] = ["artist-credits", "media", "releases", "url-rels"];
+/// edition list (with track counts), tags and the group's store/wiki links.
+const GROUP_INCLUDES: [&str; 5] = ["artist-credits", "media", "releases", "tags", "url-rels"];
+/// Wikipedia edition for album summaries.
+const BIO_LANGUAGE: &str = "en";
+/// Maximum tags kept on an album's about section.
+const MAX_ABOUT_TAGS: usize = 10;
 /// Includes for one release: tracklist, label, and its store links.
 const RELEASE_INCLUDES: [&str; 3] = ["labels", "recordings", "url-rels"];
 /// Releases consulted for store links.
@@ -61,6 +67,15 @@ pub struct GroupDetail {
     pub releases: Vec<ReleaseSummary>,
     /// Store links on the group itself.
     pub store_links: Vec<PurchaseLink>,
+    /// Top tags from MusicBrainz, most voted first.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Wikipedia or Wikidata URL, for the album summary.
+    #[serde(default)]
+    pub wiki_url: Option<String>,
+    /// Wikidata id, for the album summary.
+    #[serde(default)]
+    pub wikidata_id: Option<String>,
 }
 
 /// One edition as the group lookup lists it.
@@ -129,6 +144,17 @@ impl GroupDetail {
             .collect();
         let mut store_links = Vec::new();
         collect_links(&group.relations, &mut store_links);
+        let mut wire_tags: Vec<_> = group.tags.iter().collect();
+        wire_tags.sort_by_key(|tag| std::cmp::Reverse(tag.count.unwrap_or(0)));
+        let mut seen_tags = HashSet::new();
+        let tags = wire_tags
+            .into_iter()
+            .map(|tag| tag.name.trim())
+            .filter(|name| !name.is_empty() && seen_tags.insert(name.to_lowercase()))
+            .take(MAX_ABOUT_TAGS)
+            .map(str::to_owned)
+            .collect();
+        let (wikidata_id, wiki_url) = mapping::wiki_info(&group.relations);
         let (artist_name, artist_id) = mapping::first_credit(&group.artist_credit);
         Self {
             title: group
@@ -147,6 +173,9 @@ impl GroupDetail {
             disambiguation: group.disambiguation.clone().filter(|text| !text.is_empty()),
             releases,
             store_links,
+            tags,
+            wiki_url,
+            wikidata_id,
             mbid: group.id,
         }
     }
@@ -296,6 +325,12 @@ impl Catalog {
     /// Cache key of TheAudioDB's album art.
     fn audiodb_album_key(&self, mbid: &str) -> CacheKey {
         self.audiodb_key("album", mbid)
+    }
+
+    /// Cache key of the album's Wikipedia summary.
+    fn album_bio_key(&self, mbid: &str) -> CacheKey {
+        let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
+        CacheKey::new(Source::Wikidata, &[&namespace, "album_bio", mbid])
     }
 
     /// The cached release-group detail. Sources that hand over a release
@@ -981,11 +1016,18 @@ impl Catalog {
     pub async fn album_refresh(&self, raw_id: &str) -> Result<AlbumBasicInfo, CatalogError> {
         let id = self.album_id(raw_id).await?;
         let region = self.upstream().settings().store_region();
-        let mut keys = vec![self.group_key(&id), self.audiodb_album_key(&id)];
+        let mut keys = vec![
+            self.group_key(&id),
+            self.audiodb_album_key(&id),
+            self.album_bio_key(&id),
+            release_group_genres_key(&id),
+        ];
         keys.extend(region.iter().map(|region| self.purchase_key(&id, region)));
         if let Ok(Some(group)) = self.group_detail(&id).await {
             keys.push(self.group_key(&group.mbid));
             keys.push(self.audiodb_album_key(&group.mbid));
+            keys.push(self.album_bio_key(&group.mbid));
+            keys.push(release_group_genres_key(&group.mbid));
             keys.extend(
                 group
                     .releases
@@ -1184,6 +1226,163 @@ impl Catalog {
         .await
     }
 
+    /// `GET /albums/{album_id}/about`: keyless Wikipedia summary and merged
+    /// MusicBrainz/ListenBrainz tags. Returns empty when MusicBrainz does not
+    /// know the group or is unavailable; never calls TheAudioDB.
+    pub async fn album_about(&self, raw_id: &str) -> Result<AlbumAboutResponse, CatalogError> {
+        let id = self.album_id(raw_id).await?;
+        let group = match self
+            .group_detail_at(&id, RequestPriority::UserInitiated)
+            .await
+        {
+            Ok(Some(group)) => group,
+            Ok(None) => return Ok(AlbumAboutResponse::default()),
+            Err(error) => {
+                tracing::warn!(album = %id, %error, "album about unavailable");
+                return Ok(AlbumAboutResponse::default());
+            }
+        };
+        let (bio, tags) = tokio::join!(self.album_bio(&group), self.album_about_tags(&group));
+        let summary = bio.summary.filter(|text| !text.trim().is_empty());
+        let source_url = summary.as_ref().and(bio.source_url);
+        Ok(AlbumAboutResponse {
+            summary,
+            source_url,
+            tags,
+        })
+    }
+
+    /// Cached Wikipedia summary and source URL for an album.
+    async fn album_bio(&self, group: &GroupDetail) -> AlbumBio {
+        if group.wiki_url.is_none() && group.wikidata_id.is_none() {
+            return AlbumBio::default();
+        }
+        let key = self.album_bio_key(&group.mbid);
+        let catalog = self.clone();
+        let wiki_url = group.wiki_url.clone();
+        let wikidata_id = group.wikidata_id.clone();
+        let fetched = self
+            .cached(
+                &key,
+                BIOGRAPHY,
+                RequestPriority::UserInitiated,
+                move |priority| async move {
+                    let wiki = catalog.upstream().wikidata();
+                    let mut summary: Option<String> = None;
+                    let mut source_url: Option<String> = None;
+                    if let Some(title) = wiki_url
+                        .as_deref()
+                        .and_then(|url| direct_wikipedia_title(url, BIO_LANGUAGE))
+                    {
+                        let found = wiki
+                            .wikipedia_extract(&title, BIO_LANGUAGE, priority)
+                            .await
+                            .map_err(CatalogError::Unavailable)?;
+                        if found.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+                            summary = found;
+                            source_url = canonical_wikipedia_url(BIO_LANGUAGE, &title);
+                        }
+                    }
+                    if summary.is_none()
+                        && let Some(qid) = wikidata_id
+                            .or_else(|| wiki_url.as_deref().and_then(wikidata::extract_wikidata_id))
+                    {
+                        let (title, _) = wiki
+                            .entity_sitelink_and_image(&qid, BIO_LANGUAGE, priority)
+                            .await
+                            .map_err(CatalogError::Unavailable)?;
+                        if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
+                            let found = wiki
+                                .wikipedia_extract(&title, BIO_LANGUAGE, priority)
+                                .await
+                                .map_err(CatalogError::Unavailable)?;
+                            if found.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+                                summary = found;
+                                source_url = canonical_wikipedia_url(BIO_LANGUAGE, &title);
+                            }
+                        }
+                    }
+                    let summary = summary
+                        .map(|text| text.trim().to_owned())
+                        .filter(|text| !text.is_empty());
+                    Ok(match summary {
+                        Some(summary) => Fetched::Found(AlbumBio {
+                            summary: Some(summary),
+                            source_url,
+                        }),
+                        None => Fetched::Missing,
+                    })
+                },
+            )
+            .await;
+        if let Err(error) = &fetched {
+            tracing::debug!(album = %group.mbid, %error, "album Wikipedia summary unavailable");
+        }
+        fetched.ok().flatten().unwrap_or_default()
+    }
+
+    /// Merge MusicBrainz release-group tags with anonymous ListenBrainz
+    /// release-group genres when ListenBrainz reads are enabled.
+    async fn album_about_tags(&self, group: &GroupDetail) -> Vec<String> {
+        let mut lb_curated: Vec<(i64, String)> = Vec::new();
+        let mut lb_community: Vec<(i64, String)> = Vec::new();
+        if let Some(lb) = self.upstream().listenbrainz() {
+            let mbid = group.mbid.to_ascii_lowercase();
+            match lb
+                .cached_release_group_genres(
+                    self.upstream().cache(),
+                    std::slice::from_ref(&mbid),
+                    &ListenBrainzCredentials::default(),
+                    RequestPriority::UserInitiated,
+                )
+                .await
+            {
+                Ok(genres) => {
+                    if let Some(meta) = genres.get(&mbid) {
+                        for tag in &meta.release_group_tags {
+                            let trimmed = tag.tag.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if tag.genre_mbid.is_some() {
+                                lb_curated.push((tag.count, trimmed.to_owned()));
+                            } else {
+                                lb_community.push((tag.count, trimmed.to_owned()));
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        album = %group.mbid,
+                        %error,
+                        "listenbrainz release-group genres unavailable"
+                    );
+                }
+            }
+        }
+        lb_curated.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+        lb_community.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+        let mut merged = Vec::new();
+        let mut seen = HashSet::new();
+        for candidate in lb_curated
+            .into_iter()
+            .map(|(_, tag)| tag)
+            .chain(group.tags.iter().cloned())
+            .chain(lb_community.into_iter().map(|(_, tag)| tag))
+        {
+            let trimmed = candidate.trim();
+            if trimmed.is_empty() || !seen.insert(trimmed.to_lowercase()) {
+                continue;
+            }
+            merged.push(trimmed.to_owned());
+            if merged.len() >= MAX_ABOUT_TAGS {
+                break;
+            }
+        }
+        merged
+    }
+
     /// `GET /albums/{album_id}/lastfm`: Last.fm summary and tags with the
     /// user's Last.fm key (or the instance key), looked up by id and then
     /// by names.
@@ -1240,6 +1439,40 @@ impl Catalog {
         // A failure was recorded where it happened; the page shows nothing.
         Ok(enrichment.ok().flatten().unwrap_or_default())
     }
+}
+
+/// Cached Wikipedia summary and source URL for one album.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AlbumBio {
+    summary: Option<String>,
+    source_url: Option<String>,
+}
+
+/// Extract a Wikipedia page title only when `url` is an `http(s)` address on
+/// `{lang}.wikipedia.org`, rejecting any other host or scheme.
+fn direct_wikipedia_title(url: &str, lang: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let expected_host = format!("{lang}.wikipedia.org");
+    if !parsed.host_str()?.eq_ignore_ascii_case(&expected_host) {
+        return None;
+    }
+    wikidata::extract_wikipedia_title(parsed.path())
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty())
+}
+
+/// Build a canonical Wikipedia article URL from a language code and title.
+fn canonical_wikipedia_url(lang: &str, title: &str) -> Option<String> {
+    let slug = title.trim().replace(' ', "_");
+    if slug.is_empty() {
+        return None;
+    }
+    let mut url = url::Url::parse(&format!("https://{lang}.wikipedia.org/wiki/")).ok()?;
+    url.path_segments_mut().ok()?.pop_if_empty().push(&slug);
+    WebAddress::parse(url.as_str()).map(String::from)
 }
 
 /// The library's tracks as a tracklist.

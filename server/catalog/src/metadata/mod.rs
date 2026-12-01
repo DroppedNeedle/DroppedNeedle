@@ -397,5 +397,6 @@ pub fn routes() -> Routes<CatalogDeps> {
         .user(routes!(album_plugin_details))
         .user(routes!(more_by_artist))
         .user(routes!(album_lastfm))
+        .user(routes!(album_about))
         .user(routes!(album_purchase_options))
 }

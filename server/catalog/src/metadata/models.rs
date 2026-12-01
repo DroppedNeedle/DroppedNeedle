@@ -502,6 +502,18 @@ pub struct LastFmAlbumEnrichment {
     pub url: Option<String>,
 }
 
+/// `GET /albums/{album_id}/about`: keyless Wikipedia summary and merged
+/// MusicBrainz/ListenBrainz tags.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AlbumAboutResponse {
+    /// Plain-text Wikipedia summary, when available.
+    pub summary: Option<String>,
+    /// Source Wikipedia page URL, present only when `summary` is set.
+    pub source_url: Option<String>,
+    /// Up to ten deduplicated genre and community tags.
+    pub tags: Vec<String>,
+}
+
 /// What kind of purchase a link offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]

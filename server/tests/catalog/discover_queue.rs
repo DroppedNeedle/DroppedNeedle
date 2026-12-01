@@ -121,7 +121,10 @@ pub(crate) struct Script {
     /// Sitewide fresh-release reads made so far.
     pub fresh_reads: AtomicUsize,
     pub loved: Vec<LovedTrack>,
+    pub loved_reads: AtomicUsize,
     pub tag_artists: Vec<ArtistRow>,
+    pub tag_artists_reads: AtomicUsize,
+    pub lastfm_tag_artists_reads: AtomicUsize,
     pub tag_albums: Vec<TagAlbum>,
     pub release_group: Option<ReleaseGroupFacts>,
     /// The user's ListenBrainz weekly exploration playlist.
@@ -367,6 +370,7 @@ impl ListeningNetwork for Script {
         _c: u32,
         _p: RequestPriority,
     ) -> Answer<'a, Vec<LovedTrack>> {
+        self.loved_reads.fetch_add(1, Ordering::SeqCst);
         ok(self.loved.clone())
     }
     fn weekly_playlist<'a>(
@@ -534,6 +538,7 @@ impl ListeningNetwork for Script {
         _l: u32,
         _p: RequestPriority,
     ) -> Answer<'a, Vec<ArtistRow>> {
+        self.lastfm_tag_artists_reads.fetch_add(1, Ordering::SeqCst);
         ok(Vec::new())
     }
     fn lastfm_loved<'a>(
@@ -561,6 +566,7 @@ impl ListeningNetwork for Script {
         _o: u32,
         _p: RequestPriority,
     ) -> Answer<'a, Vec<ArtistRow>> {
+        self.tag_artists_reads.fetch_add(1, Ordering::SeqCst);
         ok(self.tag_artists.clone())
     }
     fn release_group_of<'a>(
