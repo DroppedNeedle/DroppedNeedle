@@ -1183,11 +1183,19 @@ async fn live_probes_answer_honest_verdicts() {
         "a blank key sends nothing"
     );
 
+    let key_only = probes.lastfm("lfm-key", "").await;
+    assert!(!key_only.valid, "lastfm key without secret");
+    assert_eq!(
+        key_only.message,
+        "The API key works. Add the shared secret."
+    );
+
     let good = probes.lastfm("lfm-key", "lfm-secret").await;
     assert!(good.valid, "{}", good.message);
-    assert_eq!(good.message, "Connected to Last.fm.");
+    assert_eq!(good.message, "Connected to Last.fm for scrobbling.");
 
     for (key, secret, message) in [
+        ("wrong", "", "Last.fm says the API key is invalid."),
         (
             "wrong",
             "lfm-secret",
@@ -1211,11 +1219,13 @@ async fn live_probes_answer_honest_verdicts() {
 }
 
 /// A Last.fm stand-in that knows one key pair and counts its requests.
-/// Error bodies follow Last.fm's envelope as recorded live on 2026-10-26
-/// (tests/fixtures/lastfm/invalid_key.json: a 403 with error 10). Codes
-/// 13 (invalid method signature) and 26 (suspended key) are taken from
-/// https://www.last.fm/api/errorcodes and were not provoked live; they are
-/// assumed to come in the same envelope and status.
+/// Error bodies and statuses follow live probes against
+/// `ws.audioscrobbler.com/2.0/` on 2026-10-26 and 2026-12-01:
+/// - `auth.getToken` checks only `api_key` (200 with a token, 403 error 10 on
+///   bad key) and ignores `api_sig`;
+/// - `auth.getSession` with an unissued token checks `api_key` (403 error 10),
+///   then `api_sig` (400 error 13), then the token (403 error 4);
+/// - code 26 (suspended key) is from https://www.last.fm/api/errorcodes.
 fn lastfm_stub(hits: Arc<std::sync::atomic::AtomicUsize>) -> Router {
     use axum::Json;
     use axum::extract::Query;
@@ -1225,23 +1235,25 @@ fn lastfm_stub(hits: Arc<std::sync::atomic::AtomicUsize>) -> Router {
         let hits = Arc::clone(&hits);
         async move {
             hits.fetch_add(1, Ordering::SeqCst);
-            let refuse = |code: i64, message: &str| {
-                (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({"error": code, "message": message})),
-                )
-                    .into_response()
+            let refuse = |status: StatusCode, code: i64, message: &str| {
+                (status, Json(json!({"error": code, "message": message}))).into_response()
             };
             match query.get("api_key").map(String::as_str) {
                 Some("lfm-key") => {}
-                Some("lfm-suspended") => return refuse(26, "Suspended API key"),
-                _ => return refuse(10, "Invalid API key - You must be granted a valid key"),
+                Some("lfm-suspended") => {
+                    return refuse(StatusCode::FORBIDDEN, 26, "Suspended API key");
+                }
+                _ => {
+                    return refuse(
+                        StatusCode::FORBIDDEN,
+                        10,
+                        "Invalid API key - You must be granted a valid key",
+                    );
+                }
             }
             match query.get("method").map(String::as_str) {
-                Some("chart.getTopArtists") => {
-                    Json(json!({"artists": {"artist": []}})).into_response()
-                }
-                Some("auth.getToken") => {
+                Some("auth.getToken") => Json(json!({"token": "lfm-token"})).into_response(),
+                Some("auth.getSession") => {
                     let unsigned: Vec<(String, String)> = query
                         .iter()
                         .filter(|(key, _)| *key != "api_sig")
@@ -1249,13 +1261,21 @@ fn lastfm_stub(hits: Arc<std::sync::atomic::AtomicUsize>) -> Router {
                         .collect();
                     let expected =
                         droppedneedle_providers::lastfm::api_sig(&unsigned, "lfm-secret");
-                    if query.get("api_sig") == Some(&expected) {
-                        Json(json!({"token": "lfm-token"})).into_response()
+                    if query.get("api_sig") != Some(&expected) {
+                        refuse(
+                            StatusCode::BAD_REQUEST,
+                            13,
+                            "Invalid method signature supplied",
+                        )
                     } else {
-                        refuse(13, "Invalid method signature supplied")
+                        refuse(
+                            StatusCode::FORBIDDEN,
+                            4,
+                            "Unauthorized Token - This token has not been issued",
+                        )
                     }
                 }
-                _ => refuse(3, "Invalid Method"),
+                _ => refuse(StatusCode::FORBIDDEN, 33, "Pro Required"),
             }
         }
     };

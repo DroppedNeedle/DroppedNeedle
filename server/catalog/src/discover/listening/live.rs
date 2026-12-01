@@ -194,7 +194,6 @@ fn chart_album(row: TopItem) -> LastFmChartAlbum {
         artist_name: row.artist_name,
         mbid: row.mbid,
         playcount: row.playcount,
-        image_url: row.image_url,
     }
 }
 
@@ -205,7 +204,7 @@ fn lastfm_loved(row: TopItem) -> LovedTrack {
         artist_mbid: None,
         album_name: None,
         recording_mbid: None,
-        image_url: Some(row.image_url).filter(|url| !url.is_empty()),
+        image_url: None,
     }
 }
 
@@ -754,7 +753,6 @@ impl ListeningNetwork for LiveNetwork {
                     artist_name: track.artist_name,
                     mbid: track.album_mbid,
                     playcount: None,
-                    image_url: track.image_url,
                 })
                 .collect())
         })

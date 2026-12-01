@@ -2026,7 +2026,6 @@ mod tests {
             artist_name: "Yann Tiersen".to_owned(),
             mbid: None,
             playcount: Some(1),
-            image_url: String::new(),
         }
     }
 

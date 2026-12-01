@@ -39,16 +39,29 @@ pub const DEFAULT_BASE_URL: &str = "https://ws.audioscrobbler.com/2.0/";
 /// purpose; it is decoded from the documented envelope and covered by a
 /// scripted fake instead.
 pub const ERROR_RATE_LIMITED: i64 = 29;
+/// Unauthorized / unissued token. Verified live against
+/// `ws.audioscrobbler.com/2.0/` on 2026-12-01: signed `auth.getSession` with a
+/// valid key and shared secret and an unissued token answers HTTP 403 with
+/// code 4.
+pub const ERROR_INVALID_TOKEN: i64 = 4;
 /// Invalid API key. Seen live: a 403 with this code, recorded 2026-10-26
-/// (tests/fixtures/lastfm/invalid_key.json).
+/// (tests/fixtures/lastfm/invalid_key.json) and re-verified 2026-12-01.
 pub const ERROR_INVALID_KEY: i64 = 10;
 /// Invalid method signature: the shared secret does not match the key.
-/// Taken from the listing at https://www.last.fm/api/errorcodes (read
-/// 2026-11-02), not provoked live; the envelope is assumed to match error
-/// 10's.
+/// Verified live against `ws.audioscrobbler.com/2.0/` on 2026-12-01: signed
+/// `auth.getSession` with a valid key and wrong shared secret answers HTTP 400
+/// with code 13.
 pub const ERROR_INVALID_SIGNATURE: i64 = 13;
-/// Suspended API key. From the same listing, not provoked live.
+/// Suspended API key. From https://www.last.fm/api/errorcodes, not provoked
+/// live.
 pub const ERROR_SUSPENDED_KEY: i64 = 26;
+/// Pro subscription required on the API key owner for read/metadata/chart
+/// methods. Verified live against `ws.audioscrobbler.com/2.0/` on 2026-12-01:
+/// HTTP 403 with code 33 (tests/fixtures/lastfm/pro_required.json).
+pub const ERROR_PRO_REQUIRED: i64 = 33;
+/// Dummy unissued token passed to signed `auth.getSession` by
+/// [`LastFmClient::verify_credentials`].
+const VERIFY_DUMMY_TOKEN: &str = "00000000000000000000000000000000";
 /// The rest after error 29.
 pub const RATE_LIMIT_WAIT: Duration = Duration::from_secs(1);
 /// The provider name errors carry, and the Last.fm rate row.
@@ -76,13 +89,14 @@ pub static SPEC: Spec = Spec {
 /// - 6, unknown entity: absence ([`ProviderError::NotFound`]);
 /// - 29, rate limit: [`ProviderError::RateLimited`] for one second;
 /// - 11 and 16, offline or temporary: [`ProviderError::Unavailable`];
-/// - 10, 13 and 26 (invalid key, invalid signature, suspended key):
-///   [`ProviderError::Rejected`] with the code, so a key check can say
-///   which credential is wrong;
-/// - 4 and 15 (authentication failed, expired token):
-///   [`ProviderError::Unauthorized`];
+/// - 4, 10, 13 and 26 (invalid token, invalid key, invalid signature,
+///   suspended key): [`ProviderError::Rejected`] with the code, so a
+///   credential check can distinguish Last.fm's JSON error 4 from a bare HTTP
+///   401 and tell a bad key from a wrong secret;
+/// - 15 (expired token): [`ProviderError::Unauthorized`];
 /// - 9, 14 and 17 (session, unapproved token, login required):
 ///   [`ProviderError::Forbidden`];
+/// - 33 (Pro Required): [`ProviderError::SubscriptionRequired`];
 /// - any other code: [`ProviderError::BadRequest`] with the status;
 /// - an envelope with no usable code: [`ProviderError::Server`].
 pub fn classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
@@ -104,11 +118,15 @@ pub fn classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
             provider,
             retry_after: None,
         },
-        Some(code @ (ERROR_INVALID_KEY | ERROR_INVALID_SIGNATURE | ERROR_SUSPENDED_KEY)) => {
-            ProviderError::Rejected { provider, code }
-        }
-        Some(4 | 15) => ProviderError::Unauthorized { provider },
+        Some(
+            code @ (ERROR_INVALID_TOKEN
+            | ERROR_INVALID_KEY
+            | ERROR_INVALID_SIGNATURE
+            | ERROR_SUSPENDED_KEY),
+        ) => ProviderError::Rejected { provider, code },
+        Some(15) => ProviderError::Unauthorized { provider },
         Some(9 | 14 | 17) => ProviderError::Forbidden { provider },
+        Some(ERROR_PRO_REQUIRED) => ProviderError::SubscriptionRequired { provider },
         Some(_) => ProviderError::BadRequest { provider, status },
         None => ProviderError::Server { provider, status },
     })
@@ -250,8 +268,6 @@ pub struct AlbumInfo {
     pub playcount: Option<i64>,
     /// Last.fm URL.
     pub url: String,
-    /// Artwork URL (extralarge preferred, else the last image).
-    pub image_url: String,
     /// Wiki summary.
     pub summary: String,
     /// Tags.
@@ -299,8 +315,6 @@ pub struct TopItem {
     pub mbid: Option<String>,
     /// Play count, when Last.fm sent one.
     pub playcount: Option<i64>,
-    /// Artwork URL (extralarge preferred), empty when none was sent.
-    pub image_url: String,
 }
 
 /// One scrobble from a user's recent tracks.
@@ -314,8 +328,6 @@ pub struct RecentTrack {
     pub album_name: String,
     /// MusicBrainz release id of the album, when Last.fm knows it.
     pub album_mbid: Option<String>,
-    /// Artwork URL (extralarge preferred), empty when none was sent.
-    pub image_url: String,
 }
 
 /// Last.fm client over the Last.fm executor. Holds no credentials; every
@@ -344,6 +356,82 @@ impl LastFmClient {
     #[must_use]
     pub fn executor(&self) -> &Executor {
         &self.executor
+    }
+
+    /// Unsigned `auth.getToken` to check the API key alone.
+    ///
+    /// Verified live against `ws.audioscrobbler.com/2.0/` on 2026-12-01:
+    /// `auth.getToken` stays free on non-Pro keys, returns HTTP 200 with a
+    /// token for a valid key and HTTP 403 error 10 for a bad key, and ignores
+    /// `api_sig` (so it checks `api_key` without checking `shared_secret`).
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError::NotConfigured`] without an API key,
+    /// [`ProviderError::Payload`] when the answer has no token, otherwise the
+    /// typed failure of the call.
+    pub async fn check_api_key(
+        &self,
+        creds: &LastFmCredentials,
+        priority: RequestPriority,
+    ) -> Result<(), ProviderError> {
+        let wire: models::WireToken = self
+            .read(
+                self.call("auth.getToken", creds, &[], Signed::No)?,
+                priority,
+            )
+            .await?;
+        if wire.token.is_empty() {
+            return Err(shape("Last.fm auth.getToken answer has no token"));
+        }
+        Ok(())
+    }
+
+    /// Verify both `api_key` and `shared_secret` with a signed
+    /// `auth.getSession` call using an unissued dummy token.
+    ///
+    /// Verified live against `ws.audioscrobbler.com/2.0/` on 2026-12-01:
+    /// `auth.getSession` stays free on non-Pro keys and validates credentials
+    /// before the token:
+    /// - bad `api_key` answers HTTP 403 error 10;
+    /// - good `api_key` + bad `shared_secret` answers HTTP 400 error 13;
+    /// - good `api_key` + good `shared_secret` answers HTTP 403 error 4
+    ///   (`Unauthorized Token - This token has not been issued`).
+    ///
+    /// Only Last.fm's JSON error 4 (`ProviderError::Rejected { code: 4 }`) is
+    /// accepted as success; a bare HTTP 401 (`ProviderError::Unauthorized`) or
+    /// an unexpected HTTP 200 fails the check.
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError::NotConfigured`] without a key or secret,
+    /// [`ProviderError::Rejected`] for a bad key (10), bad secret (13) or
+    /// suspended key (26), [`ProviderError::Payload`] if an unissued token
+    /// answered 200, otherwise the typed failure of the call.
+    pub async fn verify_credentials(
+        &self,
+        creds: &LastFmCredentials,
+        priority: RequestPriority,
+    ) -> Result<(), ProviderError> {
+        let pair = LastFmCredentials {
+            api_key: creds.api_key.clone(),
+            shared_secret: creds.shared_secret.clone(),
+            ..LastFmCredentials::default()
+        };
+        let request = self.call(
+            "auth.getSession",
+            &pair,
+            &[("token", VERIFY_DUMMY_TOKEN)],
+            Signed::Yes,
+        )?;
+        match self.send(request, priority).await {
+            Err(ProviderError::Rejected {
+                code: ERROR_INVALID_TOKEN,
+                ..
+            }) => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(shape("Last.fm auth.getSession accepted an unissued token")),
+        }
     }
 
     /// `auth.getToken` with the user's own API key, signed with the shared
@@ -1094,19 +1182,6 @@ fn sent_count(value: Option<&models::Lenient>) -> Option<i64> {
     value.and_then(models::Lenient::value)
 }
 
-/// Pick the artwork URL: `extralarge` wins, otherwise the last image wins.
-fn pick_image(images: Option<&models::OneOrMany<models::WireImage>>) -> String {
-    let Some(images) = images else {
-        return String::new();
-    };
-    images
-        .iter()
-        .find(|image| image.size.as_deref() == Some("extralarge"))
-        .or_else(|| images.iter().last())
-        .and_then(|image| image.url.clone())
-        .unwrap_or_default()
-}
-
 /// A MusicBrainz id from Last.fm, lowercase. Blank, missing or malformed
 /// ids read as absent: callers put them into request paths.
 fn mbid_or_none(value: Option<&str>) -> Option<String> {
@@ -1183,7 +1258,6 @@ fn album_info(album: models::WireAlbumInfo) -> Option<AlbumInfo> {
         mbid: mbid_or_none(album.mbid.as_deref()),
         listeners: sent_count(album.listeners.as_ref()),
         playcount: sent_count(album.playcount.as_ref()),
-        image_url: pick_image(album.image.as_ref()),
         summary: album
             .wiki
             .as_ref()
@@ -1213,7 +1287,6 @@ fn top_item(item: &models::WireTopItem) -> Option<TopItem> {
             .to_owned(),
         mbid: mbid_or_none(item.mbid.as_deref()),
         playcount: sent_count(item.playcount.as_ref()),
-        image_url: pick_image(item.image.as_ref()),
     })
 }
 
@@ -1235,7 +1308,6 @@ fn recent_track(item: &models::WireRecentTrack) -> Option<RecentTrack> {
         artist_name: text_of(item.artist.as_ref()),
         album_name: text_of(item.album.as_ref()),
         album_mbid: mbid_or_none(item.album.as_ref().and_then(models::WireNameRef::mbid)),
-        image_url: pick_image(item.image.as_ref()),
     })
 }
 
@@ -1308,5 +1380,20 @@ mod tests {
                 None
             ]
         );
+    }
+
+    #[test]
+    fn envelope_code_reads_pro_required_and_error_4_and_rejects_plain_text() {
+        assert_eq!(
+            envelope_code(br#"{"message":"Pro Required","error":33}"#),
+            Some(Some(ERROR_PRO_REQUIRED))
+        );
+        assert_eq!(
+            envelope_code(
+                br#"{"error":4,"message":"Unauthorized Token - This token has not been issued"}"#
+            ),
+            Some(Some(ERROR_INVALID_TOKEN))
+        );
+        assert_eq!(envelope_code(b"Unauthorized"), None);
     }
 }

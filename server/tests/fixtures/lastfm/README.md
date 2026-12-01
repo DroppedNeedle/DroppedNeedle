@@ -21,6 +21,7 @@ None holds personal data.
 | `artist_not_found.json` | `method=artist.getInfo&artist=Zq7xv Nonexistent Artist 0b9k` | 200, error 6 |
 | `user_not_found.json` | `method=user.getTopAlbums&user=dnq7zx0nosuch&period=overall&limit=3` | 404, error 6 |
 | `invalid_key.json` | `method=artist.getInfo&artist=Radiohead`, sent with the key `0000` | 403, error 10 |
+| `pro_required.json` | `method=chart.getTopArtists&limit=1`, non-Pro key (recorded 2026-12-01) | 403, error 33 |
 
 What the recordings show:
 

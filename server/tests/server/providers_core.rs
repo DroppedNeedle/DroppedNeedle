@@ -1153,6 +1153,25 @@ async fn lastfm_hooks() {
             Duration::ZERO,
         ),
         (
+            "error 33 in a 403",
+            answer(
+                403,
+                &[],
+                include_str!("../fixtures/lastfm/pro_required.json"),
+            ),
+            |result| {
+                matches!(
+                    result,
+                    Err(error @ ProviderError::SubscriptionRequired { provider: "lastfm" })
+                        if !error.is_retriable()
+                            && !error.trips_breaker()
+                            && error.is_deterministic()
+                )
+            },
+            1,
+            Duration::ZERO,
+        ),
+        (
             "an unlisted code in a 200",
             answer(200, &[], &envelope(8)),
             |result| matches!(result, Err(ProviderError::BadRequest { status: 200, .. })),
@@ -1205,6 +1224,113 @@ async fn lastfm_hooks() {
         matches!(&unknown_user, Ok(rows) if rows.is_empty()),
         "error 6 in a 404: got {unknown_user:?}"
     );
+
+    let pro_api =
+        droppedneedle_kernel::error::ApiError::from(ProviderError::SubscriptionRequired {
+            provider: "lastfm",
+        });
+    assert_eq!(pro_api.status().as_u16(), 409, "{pro_api:?}");
+    assert_eq!(pro_api.code(), "PROVIDER_NOT_CONFIGURED");
+}
+
+/// Last.fm credential verification: `check_api_key` uses unsigned
+/// `auth.getToken` without needing a secret; `verify_credentials` uses signed
+/// `auth.getSession` with an unissued token and accepts ONLY Last.fm JSON
+/// error 4 (rejecting a bare HTTP 401, HTTP 200, and errors 10, 13, 26).
+#[tokio::test(start_paused = true)]
+async fn lastfm_credential_verification_uses_free_auth_checks() {
+    let key_only = lastfm::LastFmCredentials {
+        api_key: "key".to_owned(),
+        ..lastfm::LastFmCredentials::default()
+    };
+    let wire = Arc::new(ScriptedWire::new());
+    wire.on(
+        Method::Get,
+        lastfm::DEFAULT_BASE_URL,
+        answer(200, &[], r#"{"token":"abc123"}"#),
+    );
+    providers_over(&wire)
+        .lastfm
+        .check_api_key(&key_only, RequestPriority::UserInitiated)
+        .await
+        .expect("unsigned auth.getToken succeeds without a secret");
+    let sent = wire.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].url.as_str().contains("method=auth.getToken"));
+    assert!(!sent[0].url.as_str().contains("api_sig="));
+
+    let pair = lastfm::LastFmCredentials {
+        api_key: "key".to_owned(),
+        shared_secret: "secret".to_owned(),
+        ..lastfm::LastFmCredentials::default()
+    };
+
+    // JSON error 4 proves both key and secret passed Last.fm's checks.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.on(
+        Method::Get,
+        lastfm::DEFAULT_BASE_URL,
+        answer(
+            403,
+            &[],
+            r#"{"error":4,"message":"Unauthorized Token - This token has not been issued"}"#,
+        ),
+    );
+    providers_over(&wire)
+        .lastfm
+        .verify_credentials(&pair, RequestPriority::UserInitiated)
+        .await
+        .expect("JSON error 4 verifies key and secret");
+    let sent = wire.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].url.as_str().contains("method=auth.getSession"));
+    assert!(sent[0].url.as_str().contains("api_sig="));
+
+    type Check = fn(&Result<(), ProviderError>) -> bool;
+    let refusals: Vec<(&str, Scripted, Check)> = vec![
+        (
+            "bare HTTP 401 from proxy or WAF",
+            answer(401, &[], "Unauthorized"),
+            |r| matches!(r, Err(ProviderError::Unauthorized { provider: "lastfm" })),
+        ),
+        (
+            "unexpected HTTP 200 for unissued token",
+            answer(200, &[], r#"{"ok":true}"#),
+            |r| matches!(r, Err(ProviderError::Payload { .. })),
+        ),
+        (
+            "error 10 invalid key",
+            answer(
+                403,
+                &[],
+                include_str!("../fixtures/lastfm/invalid_key.json"),
+            ),
+            |r| matches!(r, Err(ProviderError::Rejected { code: 10, .. })),
+        ),
+        (
+            "error 13 bad signature",
+            answer(
+                400,
+                &[],
+                r#"{"error":13,"message":"Invalid method signature supplied"}"#,
+            ),
+            |r| matches!(r, Err(ProviderError::Rejected { code: 13, .. })),
+        ),
+        (
+            "error 26 suspended key",
+            answer(403, &[], r#"{"error":26,"message":"Suspended API key"}"#),
+            |r| matches!(r, Err(ProviderError::Rejected { code: 26, .. })),
+        ),
+    ];
+    for (name, scripted, check) in refusals {
+        let wire = Arc::new(ScriptedWire::new());
+        wire.on(Method::Get, lastfm::DEFAULT_BASE_URL, scripted);
+        let result = providers_over(&wire)
+            .lastfm
+            .verify_credentials(&pair, RequestPriority::UserInitiated)
+            .await;
+        assert!(check(&result), "{name}: got {result:?}");
+    }
 }
 
 /// TheAudioDB paces by the key saved: a shared free key, or none, at the

@@ -20,9 +20,9 @@ use droppedneedle_library::management::enrich::{
 };
 use droppedneedle_library::management::genre::Candidate;
 use droppedneedle_library::matching::model::ReleaseExtras;
-use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::acoustid::BatchResult;
 use droppedneedle_providers::listenbrainz::ListenBrainzCredentials;
+use droppedneedle_providers::{ProviderError, RequestPriority};
 
 /// The priority a call asks at: background for automatic runs, user for a
 /// person's own preview.
@@ -188,20 +188,34 @@ impl EnrichmentPort for LiveEnrichment {
                 .await
                 .ok_or_else(|| "the Last.fm settings could not be read".to_owned())?;
             let priority = priority(background);
-            let mut out = Vec::new();
-            for answer in [
-                client
-                    .album_top_genres(&creds, artist, album, priority)
-                    .await,
-                client.artist_top_genres(&creds, artist, priority).await,
-            ] {
-                let tags = answer.map_err(|error| error.to_string())?;
-                out.extend(tags.into_iter().map(|tag| Candidate {
+            let album_tags = match client
+                .album_top_genres(&creds, artist, album, priority)
+                .await
+            {
+                Ok(tags) => tags,
+                Err(
+                    ProviderError::SubscriptionRequired { .. }
+                    | ProviderError::NotConfigured { .. },
+                ) => return Ok(GenreAnswer::Off),
+                Err(error) => return Err(error.to_string()),
+            };
+            let artist_tags = match client.artist_top_genres(&creds, artist, priority).await {
+                Ok(tags) => tags,
+                Err(
+                    ProviderError::SubscriptionRequired { .. }
+                    | ProviderError::NotConfigured { .. },
+                ) => return Ok(GenreAnswer::Off),
+                Err(error) => return Err(error.to_string()),
+            };
+            let out = album_tags
+                .into_iter()
+                .chain(artist_tags)
+                .map(|tag| Candidate {
                     name: tag.name,
                     count: Some(tag.weight),
                     curated: false,
-                }));
-            }
+                })
+                .collect();
             Ok(GenreAnswer::Genres(out))
         })
     }

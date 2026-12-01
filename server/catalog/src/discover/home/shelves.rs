@@ -182,7 +182,7 @@ pub fn your_top_albums_local(rows: &[PlayedAlbum]) -> Option<ChartSection> {
 }
 
 /// Your Top Albums from Last.fm (this month). Last.fm ids name releases,
-/// not release groups, so rows carry Last.fm's own artwork instead.
+/// not release groups, so rows carry no id or cover.
 pub fn your_top_albums_lastfm(rows: &[LastFmChartAlbum]) -> Option<ChartSection> {
     shelf(
         "Your Top Albums",
@@ -191,7 +191,6 @@ pub fn your_top_albums_lastfm(rows: &[LastFmChartAlbum]) -> Option<ChartSection>
             .take(SHELF_SIZE)
             .map(|row| {
                 let mut item = album(None, &row.name, Some(&row.artist_name), None, None);
-                item.cover_url = Some(row.image_url.clone()).filter(|url| !url.is_empty());
                 item.listen_count = row.playcount;
                 SectionItem::Album(item)
             })
@@ -216,7 +215,9 @@ pub fn favorites(rows: &[LovedTrack], source: ListenSource) -> Option<ChartSecti
                     album_name: row.album_name.clone(),
                     listen_count: None,
                     listened_at: None,
-                    cover_url: row.image_url.clone(),
+                    cover_url: (source != ListenSource::Lastfm)
+                        .then(|| row.image_url.clone())
+                        .flatten(),
                 })
             })
             .collect(),

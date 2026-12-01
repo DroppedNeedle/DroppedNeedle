@@ -82,6 +82,14 @@ pub enum ProviderError {
         /// Lowercase provider key.
         provider: &'static str,
     },
+    /// The provider requires a paid subscription on the API key owner for
+    /// this feature (for example Last.fm error 33, Pro Required).
+    /// Deterministic, never retried and never trips the circuit breaker.
+    #[error("{provider} requires a Pro subscription for this feature")]
+    SubscriptionRequired {
+        /// Lowercase provider key.
+        provider: &'static str,
+    },
     /// No such record (HTTP 404). This is *absence*, not failure: the
     /// degradation matrix turns it into `None` without failing the request.
     #[error("{provider} has no such record (404)")]
@@ -197,6 +205,7 @@ impl ProviderError {
                 provider: source, ..
             }
             | Self::Forbidden { provider: source }
+            | Self::SubscriptionRequired { provider: source }
             | Self::NotFound { provider: source }
             | Self::BadRequest {
                 provider: source, ..
@@ -283,7 +292,10 @@ impl ProviderError {
     pub const fn is_deterministic(&self) -> bool {
         matches!(
             self,
-            Self::Payload { .. } | Self::Disabled { .. } | Self::Invalid { .. }
+            Self::Payload { .. }
+                | Self::Disabled { .. }
+                | Self::Invalid { .. }
+                | Self::SubscriptionRequired { .. }
         )
     }
 }
@@ -334,6 +346,13 @@ impl From<ProviderError> for ApiError {
             ProviderError::NotConfigured { .. } => ApiError::provider_not_configured(
                 provider,
                 format!("{} is not set up.", display_name(provider)),
+            ),
+            ProviderError::SubscriptionRequired { .. } => ApiError::provider_not_configured(
+                provider,
+                format!(
+                    "{} requires a Pro subscription for this feature.",
+                    display_name(provider)
+                ),
             ),
             ProviderError::Unauthorized { .. }
             | ProviderError::Rejected { .. }

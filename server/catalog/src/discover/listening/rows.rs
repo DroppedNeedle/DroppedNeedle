@@ -188,8 +188,6 @@ pub struct LastFmChartAlbum {
     pub mbid: Option<String>,
     /// Plays behind the row, when Last.fm counts them (none for scrobbles).
     pub playcount: Option<i64>,
-    /// Artwork URL, empty when none.
-    pub image_url: String,
 }
 
 /// One artist from the user's Jellyfin play history.

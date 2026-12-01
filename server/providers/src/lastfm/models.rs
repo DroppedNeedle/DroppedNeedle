@@ -205,9 +205,6 @@ pub(crate) struct WireAlbumInfo {
     /// Last.fm page; anything but an http or https address reads as none.
     #[serde(default, deserialize_with = "web_address::or_none")]
     pub url: Option<WebAddress>,
-    /// Artwork in several sizes.
-    #[serde(default)]
-    pub image: Option<OneOrMany<WireImage>>,
     /// Wiki text.
     #[serde(default)]
     pub wiki: Option<Section<WireText>>,
@@ -314,9 +311,6 @@ pub(crate) struct WireTopItem {
     /// missing on `tag.getTopArtists`.
     #[serde(default)]
     pub playcount: Option<Lenient>,
-    /// Artwork in several sizes.
-    #[serde(default)]
-    pub image: Option<OneOrMany<WireImage>>,
 }
 
 /// `user.getRecentTracks` (`recenttracks.track`). Not verified: no Last.fm
@@ -346,9 +340,6 @@ pub(crate) struct WireRecentTrack {
     /// Album.
     #[serde(default)]
     pub album: Option<WireNameRef>,
-    /// Artwork in several sizes.
-    #[serde(default)]
-    pub image: Option<OneOrMany<WireImage>>,
 }
 
 /// `artist.getTopTags` and `album.getTopTags` with `autocorrect=0`.
@@ -429,17 +420,6 @@ impl WireNameRef {
             Self::Object(named) => named.mbid.as_deref(),
         }
     }
-}
-
-/// One artwork size.
-#[derive(Debug, Deserialize)]
-pub(crate) struct WireImage {
-    /// Image address; blank when there is none.
-    #[serde(default, rename = "#text")]
-    pub url: Option<String>,
-    /// `small`, `medium`, `large`, `extralarge`, `mega` or blank.
-    #[serde(default)]
-    pub size: Option<String>,
 }
 
 /// A part of an info answer that is read only when it has the expected

@@ -85,13 +85,13 @@ pub const RATES: &[RateRow] = &[
     },
     RateRow {
         source: "lastfm",
-        per_second: Rate::Fixed(5.0),
-        burst: 10,
+        per_second: Rate::Fixed(1.5),
+        burst: 3,
         max_in_flight: None,
-        verified_on: "2026-10-18",
-        basis: "No documented limit: the terms say only that Last.fm sets and enforces \
-                limits. Kept at 5 per second, which ran without bans; error 29 and 429 \
-                cool the bucket down.",
+        verified_on: "2026-12-01",
+        basis: "2 requests per second averaged over 5 minutes and 50,000 requests per month \
+                (clause 4.4 of the 2026-12-01 API terms). Held at 1.5 per second with a burst \
+                of 3; error 29 and 429 cool the bucket down.",
         url: "https://www.last.fm/api/tos",
     },
     RateRow {

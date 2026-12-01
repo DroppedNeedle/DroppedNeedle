@@ -26,12 +26,6 @@ const DEEZER_HOST: &str = "cdn-images.dzcdn.net";
 /// TheAudioDB, itself or any subdomain.
 const AUDIODB_HOST: &str = "theaudiodb.com";
 
-/// Last.fm's image host, as every image in the answers recorded from
-/// ws.audioscrobbler.com/2.0/ on 2026-10-26 names it
-/// (`tests/fixtures/lastfm/`). Exact only: anyone on Fastly can get a
-/// `*.freetls.fastly.net` name.
-const LASTFM_HOST: &str = "lastfm-img.freetls.fastly.net";
-
 /// YouTube's thumbnail hosts, from manual YouTube links.
 const YOUTUBE_HOSTS: [&str; 2] = ["i.ytimg.com", "img.youtube.com"];
 
@@ -100,7 +94,6 @@ fn outside_image(raw: &str) -> Option<String> {
     let known = audiodb
         || host.ends_with(SPOTIFY_SUFFIX)
         || host == DEEZER_HOST
-        || host == LASTFM_HOST
         || YOUTUBE_HOSTS.contains(&host.as_str());
     known.then(|| url.to_string())
 }
@@ -168,6 +161,7 @@ mod tests {
             "http://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
             "https://i.ytimg.com.evil.example/vi/x.jpg",
             "https://evil.freetls.fastly.net/x",
+            "https://lastfm-img.freetls.fastly.net/i/u/300x300/2a96cbd8b46e442fc41c2b86b821562f.png",
             "data:image/png;base64,AAAA",
             "javascript:alert(1)",
         ] {
