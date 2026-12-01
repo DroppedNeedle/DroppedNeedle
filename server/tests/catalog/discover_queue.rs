@@ -139,6 +139,12 @@ pub(crate) struct Script {
     pub weekly_down: AtomicBool,
     pub similar_down: AtomicBool,
     pub albums_down: AtomicBool,
+    /// When set, ListenBrainz sitewide artist chart fails with Unavailable.
+    pub sitewide_down: AtomicBool,
+    /// When set, ListenBrainz user top albums fails with Unavailable.
+    pub user_albums_down: AtomicBool,
+    /// When set, Last.fm chart and list reads fail with SubscriptionRequired.
+    pub lastfm_pro_required: AtomicBool,
     /// When set, the user's Jellyfin most played fails.
     pub jellyfin_down: AtomicBool,
 }
@@ -176,6 +182,14 @@ impl ListeningNetwork for Script {
         _o: u32,
         _p: RequestPriority,
     ) -> Answer<'_, Vec<ArtistRow>> {
+        if self.sitewide_down.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(ListeningError::Provider(ProviderError::Unavailable {
+                    provider: "listenbrainz",
+                    retry_after: None,
+                }))
+            });
+        }
         ok(self.sitewide_artists.clone())
     }
     fn sitewide_albums(
@@ -213,6 +227,14 @@ impl ListeningNetwork for Script {
         _p: RequestPriority,
     ) -> Answer<'a, Vec<ListenedAlbum>> {
         self.user_album_reads.fetch_add(1, Ordering::SeqCst);
+        if self.user_albums_down.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(ListeningError::Provider(ProviderError::Unavailable {
+                    provider: "listenbrainz",
+                    retry_after: None,
+                }))
+            });
+        }
         ok(self.user_albums.clone())
     }
     fn scored_similar<'a>(
@@ -390,6 +412,13 @@ impl ListeningNetwork for Script {
         _l: u32,
         _p: RequestPriority,
     ) -> Answer<'a, Vec<LastFmChartAlbum>> {
+        if self.lastfm_pro_required.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(ListeningError::Provider(
+                    ProviderError::SubscriptionRequired { provider: "lastfm" },
+                ))
+            });
+        }
         ok(self.lastfm_top_albums.clone())
     }
     fn lastfm_similar<'a>(
@@ -428,6 +457,13 @@ impl ListeningNetwork for Script {
         _l: u32,
         _p: RequestPriority,
     ) -> Answer<'a, Vec<ArtistRow>> {
+        if self.lastfm_pro_required.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(ListeningError::Provider(
+                    ProviderError::SubscriptionRequired { provider: "lastfm" },
+                ))
+            });
+        }
         // Like the live network: no Last.fm for this user, no rows.
         let reads = self.user.lastfm || self.lastfm_users.iter().any(|user| user == id);
         ok(if reads {
@@ -451,6 +487,13 @@ impl ListeningNetwork for Script {
         _u: &'a str,
         _p: RequestPriority,
     ) -> Answer<'a, Vec<ArtistRow>> {
+        if self.lastfm_pro_required.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(ListeningError::Provider(
+                    ProviderError::SubscriptionRequired { provider: "lastfm" },
+                ))
+            });
+        }
         ok(self.lastfm_weekly_artists.clone())
     }
     fn lastfm_weekly_albums<'a>(
@@ -459,6 +502,13 @@ impl ListeningNetwork for Script {
         _u: &'a str,
         _p: RequestPriority,
     ) -> Answer<'a, Vec<LastFmChartAlbum>> {
+        if self.lastfm_pro_required.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(ListeningError::Provider(
+                    ProviderError::SubscriptionRequired { provider: "lastfm" },
+                ))
+            });
+        }
         ok(self.lastfm_weekly_albums.clone())
     }
     fn lastfm_recent_albums<'a>(
@@ -468,6 +518,13 @@ impl ListeningNetwork for Script {
         _l: u32,
         _p: RequestPriority,
     ) -> Answer<'a, Vec<LastFmChartAlbum>> {
+        if self.lastfm_pro_required.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(ListeningError::Provider(
+                    ProviderError::SubscriptionRequired { provider: "lastfm" },
+                ))
+            });
+        }
         ok(self.lastfm_recent.clone())
     }
     fn lastfm_tag_artists<'a>(

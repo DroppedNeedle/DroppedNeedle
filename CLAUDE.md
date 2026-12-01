@@ -515,7 +515,7 @@ Run from the repo root. `make help` lists every target.
   | `brainzmash` | 10 a second, one in flight | ours: no published number, cools down on 429 | 2026-10-18 |
   | `musicbrainz-mirror` | set by the admin; a public host uses the `musicbrainz` row | ours | 2026-10-18 |
   | `listenbrainz` | 1 a second, no burst | theirs: at most 1 a second, 429 past it | 2026-10-18 |
-  | `lastfm` | 5 a second, burst 10 | ours: no published number | 2026-10-18 |
+  | `lastfm` | 1.5 a second, burst 3 | theirs: 2 a second average over 5 minutes and 50000 a month; held at 1.5 a second | 2026-12-01 |
   | `audiodb` | 30 a minute, held at 0.48 a second | theirs: the shared key is banned if over-used, never raise it | 2026-10-18 |
   | `audiodb-premium` | 100 a minute, held at 1.6 a second | theirs | 2026-10-18 |
   | `audiodb-media` | 5 a second, burst 2 | ours: no published number | 2026-10-18 |

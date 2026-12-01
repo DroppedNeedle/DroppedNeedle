@@ -409,7 +409,6 @@ async fn lastfm_top_page(
         artist_name: "Aurora".to_owned(),
         mbid: Some(mbid.to_owned()),
         playcount: Some(plays),
-        image_url: format!("https://lastfm.example/{name}.png"),
     };
     let script = crate::discover_queue::Script {
         user: UserMusic {
@@ -443,7 +442,7 @@ async fn lastfm_top_page(
 
 /// Last.fm names an album by its release. A chart row whose release the
 /// app has matched before answers its release group and is marked owned,
-/// once per group; a row not matched answers no id and keeps Last.fm's art.
+/// once per group; a row not matched answers no id and no Last.fm cover.
 #[tokio::test]
 async fn lastfm_chart_albums_answer_release_groups() {
     let page = lastfm_top_page("lastfm-chart-albums", false).await;
@@ -459,9 +458,79 @@ async fn lastfm_chart_albums_answer_release_groups() {
         "a release id is not passed on"
     );
     assert!(!unmatched.in_library);
-    assert_eq!(
-        unmatched.cover_url.as_deref(),
-        Some("https://lastfm.example/Elsewhere.png")
+    assert_eq!(unmatched.cover_url, None, "Last.fm images are never served");
+}
+
+/// When ListenBrainz is unavailable and a Last.fm stand-in hits Pro Required,
+/// charts preserve the original ListenBrainz failure instead of masking it
+/// with Last.fm's SubscriptionRequired error.
+#[tokio::test]
+async fn charts_preserve_listenbrainz_failure_when_lastfm_stand_in_needs_pro() {
+    use droppedneedle_catalog::discover::listening::UserMusic;
+    use droppedneedle_catalog::discover::ports::ProviderFailure;
+    use droppedneedle_providers::ProviderError;
+    use std::sync::atomic::AtomicBool;
+
+    let auth = AuthRig::new("charts-stand-in-pro").await;
+    let dir = crate::common::ScratchDir::new("charts-stand-in-pro");
+    let script = crate::discover_queue::Script {
+        user: UserMusic {
+            listenbrainz: Some("listener".to_owned()),
+            lastfm_username: Some("scrobbler".to_owned()),
+            lastfm: true,
+            ..UserMusic::default()
+        },
+        sitewide_down: AtomicBool::new(true),
+        user_albums_down: AtomicBool::new(true),
+        lastfm_pro_required: AtomicBool::new(true),
+        ..crate::discover_queue::Script::default()
+    };
+    let charts =
+        crate::discover_queue::discover_deps(&auth, &dir, Providers::closed(), |network| {
+            *network = Arc::new(script);
+        })
+        .charts;
+
+    let trending = charts
+        .trending_artists(
+            "user-1",
+            StatsRange::AllTime,
+            5,
+            0,
+            ListenSource::Listenbrainz,
+        )
+        .await
+        .expect_err("ListenBrainz outage should surface");
+    assert!(
+        matches!(
+            trending,
+            ProviderFailure::Provider(ProviderError::Unavailable {
+                provider: "listenbrainz",
+                ..
+            })
+        ),
+        "got {trending:?}"
+    );
+
+    let top_albums = charts
+        .your_top_albums(
+            "user-1",
+            StatsRange::AllTime,
+            5,
+            0,
+            ListenSource::Listenbrainz,
+        )
+        .await
+        .expect_err("ListenBrainz outage should surface");
+    assert!(
+        matches!(
+            top_albums,
+            ProviderFailure::Provider(ProviderError::Unavailable {
+                provider: "listenbrainz",
+                ..
+            })
+        ),
+        "got {top_albums:?}"
     );
 }
 

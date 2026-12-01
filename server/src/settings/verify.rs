@@ -198,8 +198,9 @@ pub trait VerifyProbes: Send + Sync {
         url: &'a str,
         token: &'a str,
     ) -> BoxFuture<'a, Result<Vec<(String, String)>, String>>;
-    /// Last.fm app key check, then the shared secret through a signed
-    /// `auth.getToken`.
+    /// Last.fm app key check: unsigned `auth.getToken` when only the key is
+    /// given, or signed `auth.getSession` with an unissued token when both key
+    /// and shared secret are given.
     fn lastfm<'a>(&'a self, key: &'a str, secret: &'a str) -> BoxFuture<'a, ProbeVerdict>;
     /// YouTube Data API key check.
     fn youtube<'a>(&'a self, key: &'a str) -> BoxFuture<'a, ProbeVerdict>;
@@ -339,7 +340,7 @@ pub fn require_service_url(url: &str, label: &str) -> Result<String, SettingsErr
 fn status_of(error: &ProviderError) -> Option<u16> {
     match error {
         ProviderError::Unauthorized { .. } | ProviderError::Rejected { .. } => Some(401),
-        ProviderError::Forbidden { .. } => Some(403),
+        ProviderError::Forbidden { .. } | ProviderError::SubscriptionRequired { .. } => Some(403),
         ProviderError::NotFound { .. } => Some(404),
         ProviderError::RateLimited { .. } => Some(429),
         ProviderError::Unavailable { .. } => Some(503),
@@ -415,6 +416,9 @@ fn lastfm_failure(error: &ProviderError) -> String {
             _ => "Last.fm refused the key.",
         }
         .to_owned(),
+        ProviderError::SubscriptionRequired { .. } => {
+            "Last.fm requires a Pro subscription for this check.".to_owned()
+        }
         ProviderError::Unauthorized { .. } | ProviderError::Forbidden { .. } => {
             "Last.fm refused the key.".to_owned()
         }
@@ -577,18 +581,18 @@ impl VerifyProbes for LiveProbes {
             if creds.api_key.is_empty() {
                 return ProbeVerdict::failed("An API key is required.");
             }
-            // An admin waits on the Test button. The unsigned chart read
-            // checks the key alone; the signed token request, the call
-            // Connect starts with, checks the secret against it.
+            // An admin waits on the Test button. Both auth.getToken and
+            // auth.getSession stay free on non-Pro keys (verified live
+            // 2026-12-01).
             let priority = RequestPriority::UserInitiated;
-            if let Err(error) = self.lastfm.chart_top_artists(&creds, 1, priority).await {
-                return ProbeVerdict::provider_failed(lastfm_failure(&error), error);
-            }
             if creds.shared_secret.is_empty() {
-                return ProbeVerdict::failed("The API key works. Add the shared secret.");
+                return match self.lastfm.check_api_key(&creds, priority).await {
+                    Ok(()) => ProbeVerdict::failed("The API key works. Add the shared secret."),
+                    Err(error) => ProbeVerdict::provider_failed(lastfm_failure(&error), error),
+                };
             }
-            match self.lastfm.request_token(&creds, priority).await {
-                Ok(_) => ProbeVerdict::ok("Connected to Last.fm."),
+            match self.lastfm.verify_credentials(&creds, priority).await {
+                Ok(()) => ProbeVerdict::ok("Connected to Last.fm for scrobbling."),
                 Err(error) => ProbeVerdict::provider_failed(lastfm_failure(&error), error),
             }
         })

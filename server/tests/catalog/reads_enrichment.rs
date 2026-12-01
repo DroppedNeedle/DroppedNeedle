@@ -426,6 +426,70 @@ async fn a_switched_off_genre_source_is_off_and_an_unreachable_one_fails() {
     );
 }
 
+/// When Last.fm answers error 33 (Pro Required), Library Management treats
+/// Last.fm genres as off after the first call instead of failing and
+/// deferring albums forever.
+#[tokio::test]
+async fn lastfm_pro_required_genres_read_as_off_after_one_call() {
+    use droppedneedle_catalog::enrichment::library::LiveEnrichment;
+    use droppedneedle_catalog::lyrics::OnlineLyrics;
+    use droppedneedle_catalog::metadata::upstream::{LiveCatalogSettings, Upstream};
+    use droppedneedle_kernel::runtime_config::secret::Secret;
+    use droppedneedle_kernel::runtime_config::secret_sections::LastFmSettings;
+    use droppedneedle_library::management::enrich::{EnrichmentPort as _, GenreAnswer};
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, lastfm};
+    use std::sync::Arc;
+
+    let rig = crate::common::auth::AuthRig::new("enrich-lastfm-pro").await;
+    rig.config
+        .save_secret_blocking(LastFmSettings {
+            enabled: true,
+            api_key: Secret::new("non-pro-key"),
+            shared_secret: Secret::new("non-pro-secret"),
+        })
+        .expect("Last.fm settings");
+
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        lastfm::DEFAULT_BASE_URL,
+        403,
+        &[],
+        include_str!("../fixtures/lastfm/pro_required.json"),
+    );
+    let providers = Arc::new(Providers::unpaced_at(
+        wire.clone(),
+        ProviderEndpoints {
+            lastfm: lastfm::DEFAULT_BASE_URL.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let enrichment = LiveEnrichment::new(
+        Upstream::new(
+            providers.clone(),
+            Arc::new(LiveCatalogSettings::new(&rig.config)),
+            rig.deps.clone(),
+            crate::common::listening_store(&rig.platform),
+        ),
+        droppedneedle_catalog::test_support::artwork(&rig.platform, &providers),
+        OnlineLyrics::new(&providers, rig.config.live()),
+        providers.acoustid.clone(),
+        rig.config.live(),
+    );
+
+    assert_eq!(
+        enrichment
+            .lastfm_genres("Radiohead", "OK Computer", false)
+            .await,
+        Ok(GenreAnswer::Off)
+    );
+    assert_eq!(
+        wire.sent().len(),
+        1,
+        "stops after album.getTopTags instead of calling artist.getTopTags too"
+    );
+}
+
 #[tokio::test]
 async fn lastfm_search_enrichment_uses_cache_on_repeat_calls() {
     use axum::routing::get;

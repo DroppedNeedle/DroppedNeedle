@@ -26,6 +26,7 @@
 		getLastFmSettingsQuery(),
 		createSaveLastFmSettingsMutation(),
 		{
+			refreshIntegration: true,
 			test: async (draft) => {
 				if (!draft.api_key) return { passed: false, message: 'Add an API key first.' };
 				const result = await verify.mutateAsync(draft);

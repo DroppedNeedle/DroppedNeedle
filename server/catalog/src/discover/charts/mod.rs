@@ -25,7 +25,7 @@
 //! page. Last.fm names an album by its release: each is matched to its
 //! release group as the queue matches them (remembered answers first, a
 //! few MusicBrainz lookups after), and a row not matched yet carries no
-//! id and keeps Last.fm's art.
+//! id or cover.
 //!
 //! "your top albums" fall back to whichever service the user
 //! has linked, and a user with neither gets an empty page. Genre pages are
@@ -44,6 +44,7 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
+use droppedneedle_providers::ProviderError;
 
 use super::engine::history;
 use super::ownership::{owned_albums, owned_artists};
@@ -248,7 +249,7 @@ fn lastfm_albums(rows: Vec<LastFmChartAlbum>, groups: &HashMap<String, String>) 
             local_id: None,
             artist_name: Some(row.artist_name).filter(|name| !name.is_empty()),
             artist_id: None,
-            cover_url: Some(row.image_url).filter(|url| !url.is_empty()),
+            cover_url: None,
             release_date: None,
             year: None,
             release_type: None,
@@ -259,10 +260,21 @@ fn lastfm_albums(rows: Vec<LastFmChartAlbum>, groups: &HashMap<String, String>) 
         .collect()
 }
 
+fn is_subscription_required(error: &ListeningError) -> bool {
+    matches!(
+        error,
+        ListeningError::Provider(ProviderError::SubscriptionRequired { .. })
+    )
+}
+
 /// Log a Last.fm list whose read failed, which is left out.
 fn note_failed<T>(list: &str, read: &Result<T, ListeningError>) {
     if let Err(error) = read {
-        tracing::warn!(%error, list, "a last.fm list failed; leaving it out");
+        if is_subscription_required(error) {
+            tracing::debug!(%error, list, "a last.fm list requires Pro; leaving it out");
+        } else {
+            tracing::warn!(%error, list, "a last.fm list failed; leaving it out");
+        }
     }
 }
 
@@ -465,7 +477,13 @@ impl LiveCharts {
                         Ok(rows) => listenbrainz_artists(rows),
                         Err(error) => {
                             self.stand_in(&policy, &error)?;
-                            self.lastfm_trending(user_id, limit, offset, &ask).await?
+                            match self.lastfm_trending(user_id, limit, offset, &ask).await {
+                                Ok(rows) => rows,
+                                Err(ProviderFailure::Provider(
+                                    ProviderError::SubscriptionRequired { .. },
+                                )) => return Err(error.into()),
+                                Err(stand_in_error) => return Err(stand_in_error),
+                            }
                         }
                     }
                 }
@@ -550,8 +568,16 @@ impl LiveCharts {
                         Ok(rows) => listenbrainz_albums(rows),
                         Err(error) => match &lastfm_user {
                             Some(username) if policy.stand_in(&error).is_some() => {
-                                self.lastfm_top(user_id, username, range, limit, offset, &ask)
-                                    .await?
+                                match self
+                                    .lastfm_top(user_id, username, range, limit, offset, &ask)
+                                    .await
+                                {
+                                    Ok(rows) => rows,
+                                    Err(ProviderFailure::Provider(
+                                        ProviderError::SubscriptionRequired { .. },
+                                    )) => return Err(error.into()),
+                                    Err(stand_in_error) => return Err(stand_in_error),
+                                }
                             }
                             _ => return Err(error.into()),
                         },
@@ -594,9 +620,21 @@ impl LiveCharts {
                     .lastfm_weekly_artists(user_id, &username, &ask),
             );
             // A list whose read failed is left out on its own; the page
-            // fails only when none of the three answered.
-            if let (Err(error), Err(_), Err(_)) = (&recent, &albums, &artists) {
-                return Err(error.clone().into());
+            // fails only when none of the three answered (except when every
+            // failure is Pro Required, which reads as no shelves).
+            if let (Err(recent_err), Err(albums_err), Err(artists_err)) =
+                (&recent, &albums, &artists)
+            {
+                if [recent_err, albums_err, artists_err]
+                    .into_iter()
+                    .all(is_subscription_required)
+                {
+                    tracing::debug!("last.fm lists require a Pro subscription; returning empty");
+                    return Ok(YourLastfmResponse {
+                        shelves: Vec::new(),
+                    });
+                }
+                return Err(recent_err.clone().into());
             }
             note_failed("recent", &recent);
             note_failed("weekly albums", &albums);
@@ -634,9 +672,8 @@ impl LiveCharts {
 
     /// A Last.fm album list as a shelf. Last.fm names releases, so each id
     /// is matched to its release group first; a row not matched in time
-    /// keeps its Last.fm art but carries no id: a release id is not a
-    /// release group id, and passing it on would break links. `once` keeps
-    /// one row an album.
+    /// carries no id or cover: a release id is not a release group id, and
+    /// passing it on would break links. `once` keeps one row an album.
     async fn album_shelf(
         &self,
         rows: &[LastFmChartAlbum],
@@ -660,16 +697,13 @@ impl LiveCharts {
             if once && !seen.insert(key) {
                 continue;
             }
-            let mut item = album(
+            let item = album(
                 group.as_deref(),
                 &row.name,
                 Some(&row.artist_name),
                 None,
                 row.playcount.filter(|count| *count > 0),
             );
-            if item.cover_url.is_none() && !row.image_url.is_empty() {
-                item.cover_url = Some(row.image_url.clone());
-            }
             items.push(SectionItem::Album(item));
         }
         items.truncate(SHELF_SIZE);

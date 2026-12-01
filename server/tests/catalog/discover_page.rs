@@ -1035,7 +1035,6 @@ async fn the_lastfm_lists_answer_on_the_charts_page() {
         artist_name: "Aurora".to_owned(),
         mbid: None,
         playcount: Some(3),
-        image_url: format!("https://lastfm.example/{name}.png"),
     };
     let listened = |name: &str, mbid: Option<String>| ArtistRow {
         name: name.to_owned(),
@@ -1100,6 +1099,24 @@ async fn the_lastfm_lists_answer_on_the_charts_page() {
     }));
     let (status, none) = call(&unlinked, "GET", "/api/v3/home/your-top/lastfm", None).await;
     assert_eq!((status, none), (StatusCode::OK, json!({"shelves": []})));
+
+    let pro_required = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |slot| {
+        *slot = Arc::new(Script {
+            user: UserMusic {
+                lastfm_username: Some("scrobbler".to_owned()),
+                lastfm: true,
+                ..UserMusic::default()
+            },
+            lastfm_pro_required: std::sync::atomic::AtomicBool::new(true),
+            ..Script::default()
+        });
+    }));
+    let (status, empty) = call(&pro_required, "GET", "/api/v3/home/your-top/lastfm", None).await;
+    assert_eq!(
+        (status, empty),
+        (StatusCode::OK, json!({"shelves": []})),
+        "Pro Required on all three lists reads as empty shelves, never an error"
+    );
 }
 
 /// A home warm that keeps nothing, as every warm does while ListenBrainz
