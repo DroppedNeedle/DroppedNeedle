@@ -3060,6 +3060,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/held/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import or discard whole entries (at most 25 a call), each as its own
+         *     button would. `POST /api/v3/held/bulk`.
+         */
+        post: operations["bulk_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/held/files/{file_id}/audio": {
         parameters: {
             query?: never;
@@ -17591,6 +17611,27 @@ export interface components {
             message?: string | null;
             /** @description Files still held. */
             still_held: number;
+        };
+        /**
+         * @description What a bulk action does to each entry.
+         * @enum {string}
+         */
+        HeldBulkAction: "import" | "discard";
+        /** @description One entry of a bulk action: what it did, or why it did nothing. */
+        HeldBulkItem: {
+            done?: null | components["schemas"]["HeldActionResponse"];
+            /** Format: int64 */
+            entry_id: number;
+            error?: string | null;
+        };
+        /** @description Bulk import or discard: these entries, at most 25. */
+        HeldBulkRequest: {
+            action: components["schemas"]["HeldBulkAction"];
+            entry_ids: number[];
+        };
+        /** @description A bulk action's results, in the order asked. */
+        HeldBulkResponse: {
+            results: components["schemas"]["HeldBulkItem"][];
         };
         /** @description One entry of the held list: one download or upload, with its files. */
         HeldEntryResponse: {
@@ -36993,6 +37034,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HeldListResponse"];
+                };
+            };
+        };
+    };
+    bulk_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HeldBulkRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldBulkResponse"];
                 };
             };
         };
