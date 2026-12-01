@@ -526,6 +526,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0188_sidebar_expanded.sql",
         "43ea5ee54d6c654600eed93d64bee7320f53f2c16698c59df5eaecc69b4acb7f",
     ),
+    (
+        "0189_metadata_snapshots_expiry_index.sql",
+        "850ba64e471bb415cbfbbb233bfc1851b406bb851ed6f4d206ec0da6739b24d3",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -7964,4 +7968,149 @@ fn sidebar_expanded_upgrade_defaults_existing_rows_and_checks_bounds() {
             "sidebar_expanded = {bad}: {err}"
         );
     }
+}
+
+/// 0189 adds the covering `(provider, entity_kind, expires_at, payload_sha256)`
+/// index on `library_management_metadata_snapshots`, drops the unused
+/// `idx_management_metadata_expiry` index, and keeps the chunked expired-snapshot
+/// prune query on the covering index even after `PRAGMA analysis_limit=1000; ANALYZE;`.
+#[test]
+fn metadata_snapshots_expiry_index_upgrade_covers_prune_query() {
+    let dir = ScratchDir::new("metadata-snapshots-expiry-index-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 189)
+        .expect("migration 0189 must be registered");
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 188);
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let mut connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 189);
+
+    let indexes = texts(
+        &connection,
+        "SELECT name FROM sqlite_master WHERE type = 'index'",
+        [],
+    );
+    assert!(
+        indexes
+            .iter()
+            .any(|name| name == "idx_management_metadata_provider_kind_expiry"),
+        "expected idx_management_metadata_provider_kind_expiry to exist after 0189"
+    );
+    assert!(
+        !indexes
+            .iter()
+            .any(|name| name == "idx_management_metadata_expiry"),
+        "expected unused idx_management_metadata_expiry to be dropped by 0189"
+    );
+
+    // Seed enough rows that `PRAGMA analysis_limit=1000; ANALYZE;` produces
+    // real sqlite_stat1 entries for both snapshots and album identities.
+    {
+        let tx = connection.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('ar-1', 'Artist', 'artist', 'person', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let input_hash = "a".repeat(64);
+        let mut snap_stmt = tx
+            .prepare(
+                "INSERT INTO library_management_metadata_snapshots
+                 (id, provider, entity_kind, entity_id, input_hash,
+                  canonical_payload_json, payload_sha256, fetched_at, expires_at)
+                 VALUES (?1, 'musicbrainz', 'release', ?2, ?3, '{}', ?4, ?5, ?6)",
+            )
+            .unwrap();
+        for i in 0..2000usize {
+            let expires_at = if i < 100 { 100_i64 } else { 10_000_000_i64 };
+            snap_stmt
+                .execute(rusqlite::params![
+                    format!("snap-{i}"),
+                    format!("rel-{i}"),
+                    input_hash,
+                    format!("{i:064x}"),
+                    10_i64,
+                    expires_at,
+                ])
+                .unwrap();
+        }
+        drop(snap_stmt);
+        let mut album_stmt = tx
+            .prepare(
+                "INSERT INTO local_albums
+                 (id, root_id, grouping_key, title, title_folded, album_artist_id,
+                  grouping_source, created_at, updated_at)
+                 VALUES (?1, 'r-1', ?2, 'T', 't', 'ar-1', 'automatic', 1, 1)",
+            )
+            .unwrap();
+        let mut ident_stmt = tx
+            .prepare(
+                "INSERT INTO local_album_external_identities
+                 (local_album_id, provider, release_group_mbid, release_mbid,
+                  decision_source, selected_at)
+                 VALUES (?1, 'musicbrainz', ?2, ?3, 'automatic', 1)",
+            )
+            .unwrap();
+        for i in 0..500usize {
+            let album_id = format!("al-{i}");
+            album_stmt
+                .execute(rusqlite::params![album_id, format!("gk-{i}")])
+                .unwrap();
+            ident_stmt
+                .execute(rusqlite::params![
+                    album_id,
+                    format!("rg-{i}"),
+                    format!("rel-{i}"),
+                ])
+                .unwrap();
+        }
+        drop(album_stmt);
+        drop(ident_stmt);
+        tx.commit().unwrap();
+    }
+    connection
+        .execute_batch("PRAGMA analysis_limit = 1000; ANALYZE;")
+        .unwrap();
+
+    let prune_sql = droppedneedle_library::test_support::statement_files()
+        .into_iter()
+        .flat_map(|file| file.declared)
+        .find_map(|declared| match declared {
+            Declared::Statement(one)
+                if one.name()
+                    == "droppedneedle_library::sql::PRUNE_EXPIRED_METADATA_SNAPSHOTS_CHUNK" =>
+            {
+                Some(one.text().to_owned())
+            }
+            _ => None,
+        })
+        .expect("PRUNE_EXPIRED_METADATA_SNAPSHOTS_CHUNK must be registered");
+
+    let mut plan_stmt = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {prune_sql}"))
+        .unwrap();
+    let mut rows = plan_stmt.raw_query();
+    let mut lines = Vec::new();
+    while let Some(row) = rows.next().unwrap() {
+        lines.push(row.get::<_, String>(3).unwrap());
+    }
+    let plan = lines.join("\n");
+    assert!(
+        plan.contains("COVERING INDEX idx_management_metadata_provider_kind_expiry"),
+        "expected covering expiry index in query plan:\n{plan}"
+    );
+    assert!(
+        plan.contains("idx_local_album_identity_release_lower"),
+        "expected idx_local_album_identity_release_lower in query plan:\n{plan}"
+    );
 }

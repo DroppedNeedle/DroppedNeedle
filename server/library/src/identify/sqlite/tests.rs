@@ -57,3 +57,46 @@ fn settling_two_different_chosen_matches_is_refused() {
     })
     .unwrap();
 }
+
+/// Saving a release document does not scan or prune unrelated expired
+/// metadata snapshots synchronously; the daily retention sweep handles them.
+#[test]
+fn save_release_leaves_expired_snapshots_for_retention() {
+    let dir = droppedneedle_kernel::test_support::ScratchDir::new("save-release-no-prune").unwrap();
+    let path = dir.path().join("app.db");
+    droppedneedle_kernel::test_support::template::copy_to(&path).unwrap();
+    let db = Db::open_for_tests(&path).unwrap();
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
+    let store = SqliteIdentifyStore::new(db.clone(), clock.clone());
+
+    let expired = Release {
+        id: "rel-expired".to_owned(),
+        title: "Expired".to_owned(),
+        ..Release::default()
+    };
+    store.save_release(&expired, Lane::Background).unwrap();
+
+    clock.advance((RELEASE_FRESH_SECS as i64 + 60) * 1000);
+
+    let fresh = Release {
+        id: "rel-fresh".to_owned(),
+        title: "Fresh".to_owned(),
+        ..Release::default()
+    };
+    store.save_release(&fresh, Lane::Background).unwrap();
+
+    let entity_ids: Vec<String> = db
+        .read_blocking("test.snapshots", |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT entity_id FROM library_management_metadata_snapshots ORDER BY entity_id",
+            )?;
+            let rows = stmt
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+        })
+        .unwrap();
+    assert_eq!(entity_ids, vec!["rel-expired", "rel-fresh"]);
+}
