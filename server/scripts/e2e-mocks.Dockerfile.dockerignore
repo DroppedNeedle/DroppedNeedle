@@ -1,0 +1,6 @@
+# Build context for server/scripts/e2e-mocks.Dockerfile: only testkit, the
+# workspace lock file and the fixtures testkit embeds at compile time.
+*
+!server/Cargo.lock
+!server/testkit/
+!server/tests/fixtures/
