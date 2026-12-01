@@ -65,7 +65,7 @@ export const createLastFmExchangeSessionMutation = () =>
 		effects: connections
 	}));
 
-// A link starts the import of the person's history, so its status moves.
+// Linking may start or clear a listening-history import, so refresh its status too.
 export const createConnectListenBrainzMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (vars: ListenBrainzConnectVars) =>

@@ -7,6 +7,7 @@
 		Check,
 		Sparkles,
 		Eraser,
+		Download,
 		Upload
 	} from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
@@ -63,9 +64,10 @@
 	// sign-in finishes; the account name arrives only with the session, so a
 	// link without one is not linked yet and still needs Connect and Finish.
 	const lfmLinked = $derived(Boolean(lfm?.username));
-	// The admin's switch. While it is off, Connect could only fail.
+	// The admin's switch. While it is off, Connect or reads could only fail.
 	const integrationQuery = getIntegrationStatusQuery();
 	const lfmOff = $derived(integrationQuery.data?.lastfm === false);
+	const lbOff = $derived(integrationQuery.data?.listenbrainz === false);
 	const lfmNote = $derived(lfmOff ? 'Off on this server.' : 'Link Last.fm above to scrobble.');
 
 	const prefsQuery = getScrobblePreferencesQuery();
@@ -119,9 +121,11 @@
 			? `${listens}, checked ${checkedAgo(history.last_synced_at)}`
 			: listens;
 	}
-	const canImportAgain = (history: ListeningHistory) =>
-		Boolean(lb) && (history.state === 'forgotten' || history.state === 'failed');
-	async function importAgain() {
+	const canImport = (history: ListeningHistory) =>
+		Boolean(lb) &&
+		!lbOff &&
+		(history.state == null || history.state === 'forgotten' || history.state === 'failed');
+	async function importHistory() {
 		historyError = null;
 		try {
 			await importHistoryMutation.mutateAsync();
@@ -131,7 +135,7 @@
 	}
 
 	// Linking another account than the one the history is kept from asks
-	// first: the kept history is replaced.
+	// first: the kept history is replaced or cleared.
 	let replacing = $state<{ from: string; to: string } | null>(null);
 	let replaceOpen = $state(false);
 
@@ -145,6 +149,7 @@
 	let lbFormOpen = $state(false);
 	let lbToken = $state('');
 	let lbUsername = $state('');
+	let lbImportHistory = $state(false);
 	let lbError = $state<string | null>(null);
 
 	let lfmPendingToken = $state<string | null>(null);
@@ -195,11 +200,13 @@
 			await connectLbMutation.mutateAsync({
 				user_token: lbToken.trim(),
 				username: lbUsername.trim(),
-				replace_history: replaceHistory
+				replace_history: replaceHistory,
+				import_history: lbImportHistory
 			});
 			lbFormOpen = false;
 			lbToken = '';
 			lbUsername = '';
+			lbImportHistory = false;
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'HISTORY_ACCOUNT_DIFFERS') {
 				const kept = (e.details as { kept_account?: unknown } | null)?.kept_account;
@@ -395,7 +402,13 @@
 							<Button
 								variant="listenbrainz"
 								size="display-sm"
-								onclick={() => (lbFormOpen = !lbFormOpen)}
+								onclick={() => {
+									lbFormOpen = !lbFormOpen;
+									if (!lbFormOpen) {
+										lbImportHistory = false;
+										lbError = null;
+									}
+								}}
 							>
 								Connect
 							</Button>
@@ -427,6 +440,22 @@
 							autocomplete="off"
 							bind:value={lbUsername}
 						/>
+						{#if !lbOff}
+							<label class="pf-check">
+								<input
+									type="checkbox"
+									class="checkbox checkbox-sm mt-0.5 shrink-0"
+									bind:checked={lbImportHistory}
+								/>
+								<span class="min-w-0">
+									<span class="block text-xs font-semibold">Also import my listening history</span>
+									<span class="mt-0.5 block text-xs text-muted">
+										Asks ListenBrainz for a data export (they will email you), then keeps new
+										listens in sync.
+									</span>
+								</span>
+							</label>
+						{/if}
 						{#if lbError}
 							<p class="text-xs text-error">{lbError}</p>
 						{/if}
@@ -436,6 +465,7 @@
 								size="sm"
 								onclick={() => {
 									lbFormOpen = false;
+									lbImportHistory = false;
 									lbError = null;
 								}}
 							>
@@ -462,15 +492,11 @@
 						<QueryBoundary query={historyQuery} what="your listening history">
 							{#snippet children(history)}
 								<p class="pf-meta">{historyLine(history)}</p>
-								{#if canImportAgain(history)}
-									<Button
-										variant="ghost"
-										size="xs"
-										loading={importHistoryMutation.isPending}
-										onclick={importAgain}
-									>
-										Import again
-									</Button>
+								{#if canImport(history)}
+									<p class="mt-1 text-xs text-muted">
+										Asks ListenBrainz for a data export (they will email you), then keeps new
+										listens in sync.
+									</p>
 								{/if}
 							{/snippet}
 							{#snippet loading()}
@@ -492,15 +518,28 @@
 						bind:this={historyInput}
 						onchange={uploadHistory}
 					/>
-					<Button
-						variant="outline"
-						size="sm"
-						icon={Upload}
-						loading={uploadHistoryMutation.isPending}
-						onclick={() => historyInput?.click()}
-					>
-						Add a ListenBrainz export file
-					</Button>
+					<div class="flex flex-wrap items-center gap-2">
+						{#if historyQuery.data && canImport(historyQuery.data)}
+							<Button
+								variant="primary"
+								size="display-sm"
+								icon={Download}
+								loading={importHistoryMutation.isPending}
+								onclick={importHistory}
+							>
+								{historyQuery.data.state == null ? 'Import from ListenBrainz' : 'Import again'}
+							</Button>
+						{/if}
+						<Button
+							variant="outline"
+							size="sm"
+							icon={Upload}
+							loading={uploadHistoryMutation.isPending}
+							onclick={() => historyInput?.click()}
+						>
+							Add a ListenBrainz export file
+						</Button>
+					</div>
 				</div>
 				{#if historyError}
 					<p class="mt-2 text-xs text-error">{historyError}</p>
@@ -799,9 +838,11 @@
 
 <ConfirmDialog
 	bind:open={replaceOpen}
-	title="Replace your listening history?"
-	message={`Replace the history kept from ${replacing?.from ?? ''} with ${replacing?.to ?? ''}'s?`}
-	confirmLabel="Replace"
+	title={lbImportHistory ? 'Replace your listening history?' : 'Clear your listening history?'}
+	message={lbImportHistory
+		? `Replace the history kept from ${replacing?.from ?? ''} with ${replacing?.to ?? ''}'s?`
+		: `Linking ${replacing?.to ?? ''} clears the history kept from ${replacing?.from ?? ''}.`}
+	confirmLabel={lbImportHistory ? 'Replace' : 'Clear and link'}
 	tone="danger"
 	pending={connectLbMutation.isPending}
 	onconfirm={() => connectListenBrainz(true)}
@@ -817,5 +858,16 @@
 		height: 2.75rem;
 		border-radius: 0.5rem;
 		background-color: var(--color-base-300);
+	}
+
+	.pf-check {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.625rem;
+		padding: 0.625rem 0.75rem;
+		border: 1px solid var(--dn-line);
+		border-radius: var(--radius-field);
+		background-color: color-mix(in oklab, var(--dn-action) 6%, transparent);
+		cursor: pointer;
 	}
 </style>

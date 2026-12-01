@@ -6513,11 +6513,12 @@ export interface paths {
         get?: never;
         /**
          * Link the caller's ListenBrainz account. The credential verifies first;
-         *     only a verified pair stores. Once linked, the caller's history is
-         *     imported from ListenBrainz. A link of another account than the one a
-         *     kept history is from replaces that history, so it needs
-         *     `replace_history`: without it the answer is 409
-         *     `HISTORY_ACCOUNT_DIFFERS`, with the kept account in
+         *     only a verified pair stores. Listening history is imported only when
+         *     `import_history` is true; otherwise linking only enables scrobbling
+         *     while keeping any existing import or six-hourly sync running. A link of
+         *     another account than the one a kept history is from clears or replaces
+         *     that history, so it needs `replace_history`: without it the answer is
+         *     409 `HISTORY_ACCOUNT_DIFFERS`, with the kept account in
          *     `details.kept_account`, and nothing is stored or sent.
          */
         put: operations["connect_listenbrainz_route"];
@@ -6575,9 +6576,9 @@ export interface paths {
         };
         /**
          * Where the caller's listening history stands: their import, the listens
-         *     kept from ListenBrainz and their plays here. Reading it is the caller
-         *     looking: a linked caller with no import gets one started, and a history
-         *     not brought up to date for six hours gets its read.
+         *     kept from ListenBrainz and their plays here. Reading it keeps an
+         *     in-flight import moving and queues a six-hourly read when a current
+         *     history is due, without starting a first import on its own.
          */
         get: operations["get_listening_history"];
         put?: never;
@@ -6598,9 +6599,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Import the caller's history from ListenBrainz again, after they forgot
-         *     it or an import failed: an export is asked for with their own link, and
-         *     what is kept stays. The answer says where their history stands.
+         * Start importing the caller's history from ListenBrainz (either for the
+         *     first time, or again after they forgot it or an import failed): an
+         *     export is asked for with their own link, and what is kept stays. The
+         *     answer says where their history stands.
          */
         post: operations["import_listening_history"];
         delete?: never;
@@ -19206,6 +19208,11 @@ export interface components {
          *     empty discovery.
          */
         ListenBrainzConnectRequest: {
+            /**
+             * @description Also ask ListenBrainz for a data export to import listening history.
+             *     Off by default so linking only scrobbles until the person opts in.
+             */
+            import_history?: boolean;
             /**
              * @description Replace the listening history kept from another ListenBrainz
              *     account with this one's. Without it, a link that would replace one

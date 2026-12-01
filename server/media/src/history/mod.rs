@@ -10,12 +10,12 @@
 //! hours, with the person's own token. `media_history_imports` holds one
 //! row a person saying where that stands.
 //!
-//! Who is due is decided in [`due`]: a person's own act (opening their
-//! Profile or Discover, linking ListenBrainz) starts their first import at
-//! once; the demand tick starts it for the other linked people seen in
-//! the last seven days, each at a random time within two days, so an
-//! upgrade never asks ListenBrainz for every export at once, and queues
-//! the six-hourly reads. Nothing is asked of ListenBrainz while its reads
+//! Who is due is decided in [`due`]: importing from ListenBrainz is
+//! opt-in, started only when a person asks (`start_again`, or linking with
+//! `import_history` set); opening Profile or Discover keeps an in-flight
+//! import moving and queues a six-hourly read when due, and the demand
+//! tick queues the six-hourly reads for active people whose history is
+//! already current. Nothing is asked of ListenBrainz while its reads
 //! are switched off, and every read is counted against the day's ceiling
 //! for background reads ([`ReadBudget`]).
 //!

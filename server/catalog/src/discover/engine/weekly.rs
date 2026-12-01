@@ -394,21 +394,21 @@ impl WeeklySets {
 
     /// Whether `user_id`'s first set still waits for their history at
     /// `now_ms`: they have no set, their ListenBrainz is linked and read,
-    /// their import is not done, and it is under [`HISTORY_WAIT_MS`] since
+    /// an import is in flight, and it is under [`HISTORY_WAIT_MS`] since
     /// their first visit while it was being read.
     async fn waits_for_history(&self, user_id: &str, context: &Context, now_ms: i64) -> bool {
         if context.last_week_at.is_some() {
             return false;
         }
-        let finished = matches!(
+        let importing = matches!(
             context.import_state,
             Some(
-                HistoryImportState::Current
-                    | HistoryImportState::Failed
-                    | HistoryImportState::Forgotten
+                HistoryImportState::Pending
+                    | HistoryImportState::Exporting
+                    | HistoryImportState::Importing
             )
         );
-        if finished
+        if !importing
             || context
                 .wait_from_at
                 .is_some_and(|from| now_ms >= from + HISTORY_WAIT_MS)
