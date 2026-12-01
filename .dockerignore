@@ -6,10 +6,13 @@
 
 # Docs and metadata (LICENSE goes into the image)
 *.md
+docs/
 Images/
+packaging/
 templates/
 ca_profile.xml
 examples/
+Makefile
 
 # Local runtime data and private files
 /cache/
@@ -30,6 +33,31 @@ frontend/.vitest-attachments/
 frontend/test-results/
 **/__screenshots__/
 **/__pycache__/
+
+# Test suites, contract snapshots, lint config and host-only scripts (not used
+# in image builds). server/gates/tests/ stays because gates has no src/ target.
+server/tests/
+server/tool/tests/
+server/openapi/
+server/deny.toml
+server/clock-outside-kernel.txt
+server/forget-coverage.txt
+server/size-budget.txt
+server/table-owners.txt
+server/scripts/
+!server/scripts/with-sccache.sh
+!server/scripts/glibc-floor.sh
+frontend/tests/
+frontend/src/**/*.test.ts
+frontend/src/**/*.test.js
+frontend/src/**/*.spec.ts
+frontend/src/**/*.spec.js
+frontend/eslint.config.js
+frontend/.prettierrc
+frontend/.prettierignore
+frontend/vitest-setup-client.ts
+frontend/env.development.example
+frontend/scripts/home-budget.mjs
 
 # Docker files themselves
 docker-compose*.yml

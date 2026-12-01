@@ -24,7 +24,7 @@ ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 
 # corepack runs the pnpm version named by packageManager in package.json.
-COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml frontend/.npmrc ./
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile
 
 COPY frontend/ ./
@@ -111,11 +111,14 @@ RUN --mount=type=cache,id=droppedneedle-sccache,target=/sccache,sharing=locked \
     && cd server \
     && with-sccache cargo chef cook --profile "$CARGO_PROFILE" --locked --recipe-path /app/recipe.json --bins -p droppedneedle -p droppedneedle-tool
 
-# The licence notices are written beside the compile, from the crates the
-# dependencies stage fetched.
+# The licence notices are written beside the compile, from the crates and
+# manifests the dependencies stage cooked from recipe.json. Only the about
+# config, template and model licence are copied here, so Rust source edits
+# keep this stage cached.
 FROM dependencies AS notices
-COPY server/ ./server/
 COPY --from=about /usr/local/cargo/bin/cargo-about /usr/local/cargo/bin/cargo-about
+COPY server/about.toml server/about.hbs ./server/
+COPY server/library/models/MSD_musicnn-LICENSE ./server/library/models/MSD_musicnn-LICENSE
 # The tool links the server, so its graph holds every crate of both binaries.
 # A clarification in about.toml that cannot be fetched or checked only warns,
 # and its crate falls back to a placeholder copyright line, so that warning
@@ -242,10 +245,12 @@ RUN apt-get update \
 # not /app: a remap then edits only the account files, and entrypoint.sh hands
 # the data folders over itself.
 RUN groupadd -r -g 1000 droppedneedle \
-    && useradd -r -u 1000 -g droppedneedle -d /nonexistent -s /sbin/nologin droppedneedle
+    && useradd -r -u 1000 -g droppedneedle -d /nonexistent -s /sbin/nologin droppedneedle \
+    && mkdir -p /app/cache /app/config /app/plugins /app/imports \
+    && chown droppedneedle:droppedneedle /app/cache /app/config /app/plugins /app/imports
 
-COPY --from=builder /out/droppedneedle /usr/local/bin/droppedneedle
-COPY --from=builder /out/droppedneedle-tool /usr/local/bin/droppedneedle-tool
+# Layers below are ordered from least- to most-frequently changed so backend
+# edits reuse FFmpeg, its licence sources, the entrypoint and the web UI.
 COPY --from=ffmpeg /out/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=ffmpeg /out/doc /usr/share/doc/ffmpeg
 # Fails the build when the runtime libmp3lame0 is not the version of the source
@@ -255,19 +260,20 @@ RUN lame=$(dpkg-query -W -f='${Version}' libmp3lame0) \
     && [ -n "$lame" ] \
     && [ "$lame" = "$(cat /usr/share/doc/ffmpeg/lame/VERSION)" ] \
     || { echo "libmp3lame0 $lame does not match the source in /usr/share/doc/ffmpeg/lame; build again without the cache" >&2; exit 1; }
+
+# DroppedNeedle's licence and entrypoint.
+COPY LICENSE /usr/share/doc/droppedneedle/LICENSE
+COPY --chmod=0755 entrypoint.sh /app/entrypoint.sh
+
+# Notices for the crates and the web UI packages the image is built from.
+COPY --from=notices /notices/NOTICES-server.txt /usr/share/doc/droppedneedle/NOTICES-server.txt
+COPY --from=frontend /app/NOTICES-web-ui.txt /usr/share/doc/droppedneedle/NOTICES-web-ui.txt
 # The pristine web UI; the server stamps a copy into /app/cache/static at
 # startup (DROPPEDNEEDLE_STATIC_DIR defaults to /app/static).
 COPY --from=frontend /app/frontend/build /app/static
-# DroppedNeedle's licence, and the notices for the crates and the web UI
-# packages it is built from.
-COPY LICENSE /usr/share/doc/droppedneedle/LICENSE
-COPY --from=notices /notices/NOTICES-server.txt /usr/share/doc/droppedneedle/NOTICES-server.txt
-COPY --from=frontend /app/NOTICES-web-ui.txt /usr/share/doc/droppedneedle/NOTICES-web-ui.txt
-COPY entrypoint.sh /app/entrypoint.sh
 
-RUN mkdir -p /app/cache /app/config /app/plugins /app/imports \
-    && chown droppedneedle:droppedneedle /app/cache /app/config /app/plugins /app/imports \
-    && chmod 0755 /app/entrypoint.sh
+COPY --from=builder /out/droppedneedle /usr/local/bin/droppedneedle
+COPY --from=builder /out/droppedneedle-tool /usr/local/bin/droppedneedle-tool
 
 # The server reads these two at start and the About page shows them. They come
 # last so a new tag or date reuses every layer above. VCS_REF is the commit,
