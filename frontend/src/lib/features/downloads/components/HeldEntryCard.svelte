@@ -42,9 +42,12 @@
 		compact?: boolean;
 		/** A download that grabbed the wrong edition: its task, which can hunt again. */
 		retryTaskId?: string | null;
+		/** Picked for a bulk action; the checkbox shows only when this is set. */
+		selected?: boolean;
+		onselect?: (on: boolean) => void;
 	}
 
-	let { entry, name, compact = false, retryTaskId = null }: Props = $props();
+	let { entry, name, compact = false, retryTaskId = null, selected, onselect }: Props = $props();
 
 	const importMut = createImportHeldMutation();
 	const recheckMut = createRecheckHeldMutation();
@@ -162,6 +165,15 @@
 
 <Card as="article" variant="bordered" padding="md" class="border-warning/60! sm:p-5">
 	<div class="flex items-start gap-3 sm:gap-4">
+		{#if selected !== undefined}
+			<input
+				type="checkbox"
+				class="checkbox checkbox-sm mt-1 shrink-0"
+				checked={selected}
+				aria-label={`Select ${title}`}
+				onchange={(event) => onselect?.(event.currentTarget.checked)}
+			/>
+		{/if}
 		{#if !compact}
 			<div class="relative size-16 shrink-0 overflow-hidden rounded-sm sm:size-22">
 				{#if entry.release_group_mbid}

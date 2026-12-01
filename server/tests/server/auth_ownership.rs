@@ -668,6 +668,7 @@ const CALLER_KEYED_OPERATIONS: &[(&str, &str)] = &[
 const BODY_ID_OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/api/v3/requests/batches/cancel"),
     ("POST", "/api/v3/held/recheck"),
+    ("POST", "/api/v3/held/bulk"),
     ("POST", "/api/v3/discover/playlist-suggestions"),
 ];
 
@@ -2652,6 +2653,32 @@ async fn body_ids_never_reach_another_users_resources() {
         look(&app, Owned::Held, &ada, &ids).await,
         before,
         "B re-checked A's held file"
+    );
+
+    // Discarding held entries in bulk: B's call names A's entry and leaves
+    // it; A's own call discards it.
+    let bulk = Some(json!({"entry_ids": [entry_id], "action": "discard"}));
+    let (status, body) = call(&app, &bob, "POST", "/api/v3/held/bulk", bulk.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["results"][0]["done"].is_null(),
+        "B reached A's held entry: {body}"
+    );
+    assert_eq!(
+        look(&app, Owned::Held, &ada, &ids).await,
+        before,
+        "B discarded A's held entry"
+    );
+    let (status, body) = call(&app, &ada, "POST", "/api/v3/held/bulk", bulk).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["results"][0]["done"]["discarded"], json!(1), "{body}");
+    let too_many: Vec<i64> = (1..=26).collect();
+    let bulk = Some(json!({"entry_ids": too_many, "action": "import"}));
+    let (status, body) = call(&app, &ada, "POST", "/api/v3/held/bulk", bulk).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "more than 25 entries: {body}"
     );
 
     // Suggestions for a private playlist: only its owner, never an admin,

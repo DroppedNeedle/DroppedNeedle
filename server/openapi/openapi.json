@@ -9282,6 +9282,44 @@
         ]
       }
     },
+    "/api/v3/held/bulk": {
+      "post": {
+        "tags": [
+          "held"
+        ],
+        "summary": "Import or discard whole entries (at most 25 a call), each as its own\nbutton would. `POST /api/v3/held/bulk`.",
+        "operationId": "bulk_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeldBulkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldBulkResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/held/files/{file_id}/audio": {
       "get": {
         "tags": [
@@ -55216,6 +55254,78 @@
             "type": "integer",
             "description": "Files still held.",
             "minimum": 0
+          }
+        }
+      },
+      "HeldBulkAction": {
+        "type": "string",
+        "description": "What a bulk action does to each entry.",
+        "enum": [
+          "import",
+          "discard"
+        ]
+      },
+      "HeldBulkItem": {
+        "type": "object",
+        "description": "One entry of a bulk action: what it did, or why it did nothing.",
+        "required": [
+          "entry_id"
+        ],
+        "properties": {
+          "done": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HeldActionResponse"
+              }
+            ]
+          },
+          "entry_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "HeldBulkRequest": {
+        "type": "object",
+        "description": "Bulk import or discard: these entries, at most 25.",
+        "required": [
+          "entry_ids",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/HeldBulkAction"
+          },
+          "entry_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "HeldBulkResponse": {
+        "type": "object",
+        "description": "A bulk action's results, in the order asked.",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldBulkItem"
+            }
           }
         }
       },

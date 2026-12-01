@@ -58,6 +58,9 @@ pub const PRUNE_JOB: &str = "acquire-held-prune";
 /// not count.
 pub const BULK_RECHECK_LIMIT: usize = 25;
 
+/// Entries one bulk import or discard takes at most.
+pub const BULK_ACTION_LIMIT: usize = 25;
+
 /// Entries one prune pass expires at most; the rest wait for the next.
 const PRUNE_BATCH: i64 = 200;
 
@@ -162,6 +165,13 @@ pub struct Acted {
     /// What went wrong with the files still held, when it was not their
     /// hold reason (a copy Discard could not delete).
     pub message: Option<String>,
+}
+
+/// What a bulk action does to each entry: the same as its own button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkAction {
+    Import,
+    Discard,
 }
 
 /// One file of a bulk re-check.
@@ -564,6 +574,41 @@ impl HeldService {
                 file_id,
                 outcome,
             }));
+        }
+        Ok(results)
+    }
+
+    /// Import or discard whole entries, in the order named, as each entry's
+    /// own button would; one entry's failure never stops the rest. The
+    /// answer holds what each did, or why it did nothing.
+    pub async fn bulk(
+        &self,
+        viewer: &Viewer,
+        entry_ids: Vec<i64>,
+        action: BulkAction,
+        actor: &str,
+    ) -> Result<Vec<(i64, Result<Acted, String>)>, HeldError> {
+        if entry_ids.is_empty() || entry_ids.len() > BULK_ACTION_LIMIT {
+            return Err(HeldError::Invalid(format!(
+                "Pick between 1 and {BULK_ACTION_LIMIT} entries."
+            )));
+        }
+        let mut seen = HashSet::new();
+        let mut results = Vec::new();
+        for entry_id in entry_ids.into_iter().filter(|id| seen.insert(*id)) {
+            let done = match action {
+                BulkAction::Import => self.import(viewer, entry_id, None, actor).await,
+                BulkAction::Discard => self.discard(viewer, entry_id, None).await,
+            };
+            let done = done.map_err(|error| match error {
+                HeldError::Unavailable(cause) => {
+                    tracing::warn!(entry_id, %cause, "held bulk action failed");
+                    "This entry could not be handled.".to_owned()
+                }
+                HeldError::Busy(_) => "The server was busy. Try this entry again.".to_owned(),
+                other => other.to_string(),
+            });
+            results.push((entry_id, done));
         }
         Ok(results)
     }
