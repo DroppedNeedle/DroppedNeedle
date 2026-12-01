@@ -261,16 +261,6 @@ droppedneedle_kernel::sql! {
     pub(super) WRITE_RELEASE_DOCUMENT = "INSERT INTO library_management_metadata_snapshots (id, provider, \
              entity_kind, entity_id, input_hash, canonical_payload_json, payload_sha256, \
              fetched_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
-    pub(super) PRUNE_EXPIRED_DOCUMENTS = "DELETE FROM library_management_metadata_snapshots \
-         WHERE provider = ?1 AND entity_kind = ?2 AND expires_at < ?3 \
-         AND payload_sha256 NOT IN (SELECT kept.payload_sha256 \
-         FROM library_management_metadata_snapshots AS kept \
-         WHERE kept.provider = ?1 AND kept.entity_kind = ?2 AND kept.entity_id IN ( \
-         SELECT lower(release_mbid) FROM local_album_external_identities \
-         WHERE release_mbid IS NOT NULL \
-         UNION SELECT lower(json_extract(candidate.value, '$.release_mbid')) \
-         FROM library_identify_reviews, json_each(candidates_json) AS candidate \
-         WHERE state = ?4 AND json_extract(candidate.value, '$.release_mbid') IS NOT NULL))";
     pub(super) STORED_DOCUMENT = "SELECT canonical_payload_json, payload_sha256, fetched_at, expires_at \
              FROM library_management_metadata_snapshots \
              WHERE provider = ?1 AND entity_kind = ?2 AND entity_id = ?3 \

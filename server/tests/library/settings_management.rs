@@ -1651,3 +1651,201 @@ fn operational_retention_prunes_closed_rows_and_preserves_undo_and_plays() {
         .unwrap();
     assert_eq!(counts, (7, 5, 4, 2, 1));
 }
+
+/// Daily operational retention prunes expired unreferenced metadata snapshots
+/// in 100-row chunks using `now_ms`, keeps unexpired / non-expiring rows and
+/// rows referenced by album identities (including merged-id siblings) or
+/// pending reviews, prunes rows only referenced by non-pending reviews, and
+/// stops cleanly between chunks when `go_on` returns `false`.
+#[test]
+fn operational_retention_prunes_expired_metadata_snapshots_in_chunks() {
+    use droppedneedle_kernel::db::{Db, DbError, Lane};
+    use droppedneedle_library::retention::{
+        prune_operational_history, prune_operational_history_until,
+    };
+
+    let now_ms: i64 = 1_800_000_000_000;
+    let expired_ms: i64 = now_ms - 60_000;
+    let fresh_ms: i64 = now_ms + 60_000;
+    let input_hash = "a".repeat(64);
+    let hex64 = |n: usize| format!("{n:064x}");
+
+    let dir = crate::common::ScratchDir::new("library-retention-snapshots");
+    let db_path = dir.join("app.db");
+    crate::common::migrated_db(&db_path);
+    let db = Db::open_for_tests(&db_path).unwrap();
+
+    db.write_blocking(Lane::Background, "seed.retention_snapshots", |tx| {
+        tx.execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar-1', 'A', 'a', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, grouping_source, created_at, updated_at)
+               VALUES
+                 ('al-1', 'r-1', 'g-1', 'One', 'one', 'ar-1', 'automatic', 1, 1),
+                 ('al-2', 'r-1', 'g-2', 'Two', 'two', 'ar-1', 'automatic', 1, 1);",
+        )?;
+        let mut insert_snap = tx.prepare(
+            "INSERT INTO library_management_metadata_snapshots
+             (id, provider, entity_kind, entity_id, input_hash,
+              canonical_payload_json, payload_sha256, fetched_at, expires_at)
+             VALUES (?1, 'musicbrainz', 'release', ?2, ?3, '{}', ?4, ?5, ?6)",
+        )?;
+        // 125 expired unreferenced snapshots -> spans 2 chunks of 100.
+        for i in 0..125usize {
+            insert_snap.execute(rusqlite::params![
+                format!("snap-exp-{i:03}"),
+                format!("rel-exp-{i:03}"),
+                input_hash,
+                hex64(1000 + i),
+                expired_ms - 1000,
+                Some(expired_ms),
+            ])?;
+        }
+        // Unexpired snapshot (keep).
+        insert_snap.execute(rusqlite::params![
+            "snap-fresh",
+            "rel-fresh",
+            input_hash,
+            hex64(1),
+            now_ms - 1000,
+            Some(fresh_ms),
+        ])?;
+        // Snapshot with expires_at IS NULL (keep).
+        insert_snap.execute(rusqlite::params![
+            "snap-no-expiry",
+            "rel-no-expiry",
+            input_hash,
+            hex64(2),
+            expired_ms - 1000,
+            Option::<i64>::None,
+        ])?;
+        // Expired snapshot referenced by album external identity (case-insensitive)
+        // plus a merged-id sibling sharing its payload_sha256 (both keep).
+        insert_snap.execute(rusqlite::params![
+            "snap-linked-canon",
+            "rel-linked-canon",
+            input_hash,
+            hex64(3),
+            expired_ms - 1000,
+            Some(expired_ms),
+        ])?;
+        insert_snap.execute(rusqlite::params![
+            "snap-linked-merged",
+            "rel-linked-old-merged",
+            input_hash,
+            hex64(3),
+            expired_ms - 1000,
+            Some(expired_ms),
+        ])?;
+        tx.execute(
+            "INSERT INTO local_album_external_identities
+             (local_album_id, provider, release_group_mbid, release_mbid,
+              decision_source, selected_at)
+             VALUES ('al-1', 'musicbrainz', 'rg-1', 'REL-LINKED-CANON', 'automatic', ?1)",
+            rusqlite::params![expired_ms],
+        )?;
+        // Expired snapshot referenced by a pending identify review (case-insensitive)
+        // plus its merged-id sibling (both keep).
+        insert_snap.execute(rusqlite::params![
+            "snap-pending-rev",
+            "rel-pending-rev",
+            input_hash,
+            hex64(4),
+            expired_ms - 1000,
+            Some(expired_ms),
+        ])?;
+        insert_snap.execute(rusqlite::params![
+            "snap-pending-rev-merged",
+            "rel-pending-rev-old",
+            input_hash,
+            hex64(4),
+            expired_ms - 1000,
+            Some(expired_ms),
+        ])?;
+        tx.execute(
+            "INSERT INTO library_identify_reviews
+             (id, local_album_id, reason_code, candidates_json, state, created_at, updated_at)
+             VALUES ('rev-pending', 'al-2', 'AMBIGUOUS', ?1, 'pending', ?2, ?2)",
+            rusqlite::params![r#"[{"release_mbid":"REL-PENDING-REV"}]"#, expired_ms],
+        )?;
+        // Expired snapshot referenced only by a dismissed (non-pending) review (prune).
+        insert_snap.execute(rusqlite::params![
+            "snap-dismissed-rev",
+            "rel-dismissed-rev",
+            input_hash,
+            hex64(5),
+            expired_ms - 1000,
+            Some(expired_ms),
+        ])?;
+        tx.execute(
+            "INSERT INTO library_identify_reviews
+             (id, local_album_id, reason_code, candidates_json, state, created_at, updated_at)
+             VALUES ('rev-dismissed', 'al-2', 'AMBIGUOUS', ?1, 'dismissed', ?2, ?2)",
+            rusqlite::params![r#"[{"release_mbid":"rel-dismissed-rev"}]"#, expired_ms],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .unwrap();
+
+    let count_snapshots = || -> i64 {
+        db.read_blocking("count.snapshots", |c| {
+            Ok::<_, DbError>(c.query_row(
+                "SELECT COUNT(*) FROM library_management_metadata_snapshots",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+    };
+    assert_eq!(count_snapshots(), 132);
+
+    // Immediate cancellation stops before deleting anything and reports incomplete.
+    let (report, completed) = prune_operational_history_until(&db, now_ms, &|| false).unwrap();
+    assert!(!completed);
+    assert_eq!(report.expired_metadata_snapshots, 0);
+    assert_eq!(report.total(), 0);
+    assert_eq!(count_snapshots(), 132);
+
+    // Stopping after the first 100-row snapshot chunk leaves the rest for the next pass.
+    let (report, completed) =
+        prune_operational_history_until(&db, now_ms, &|| count_snapshots() >= 132).unwrap();
+    assert!(!completed);
+    assert_eq!(report.expired_metadata_snapshots, 100);
+    assert_eq!(report.total(), 100);
+    assert_eq!(count_snapshots(), 32);
+
+    // Resuming drains the remaining 26 prunable rows (25 unreferenced + 1 dismissed-review)
+    // and reports completion.
+    let (report, completed) = prune_operational_history_until(&db, now_ms, &|| true).unwrap();
+    assert!(completed);
+    assert_eq!(report.expired_metadata_snapshots, 26);
+    assert_eq!(report.total(), 26);
+
+    let remaining: Vec<String> = db
+        .read_blocking("verify.snapshots", |c| {
+            let mut stmt =
+                c.prepare("SELECT id FROM library_management_metadata_snapshots ORDER BY id")?;
+            let ids = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok::<_, DbError>(ids)
+        })
+        .unwrap();
+    assert_eq!(
+        remaining,
+        vec![
+            "snap-fresh",
+            "snap-linked-canon",
+            "snap-linked-merged",
+            "snap-no-expiry",
+            "snap-pending-rev",
+            "snap-pending-rev-merged",
+        ]
+    );
+
+    // A follow-up pass is a no-op.
+    let report = prune_operational_history(&db, now_ms).unwrap();
+    assert_eq!(report.expired_metadata_snapshots, 0);
+    assert_eq!(report.total(), 0);
+}

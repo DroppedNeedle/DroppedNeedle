@@ -175,6 +175,28 @@ droppedneedle_kernel::sql! {
              ) \
            LIMIT 500 \
          )";
+    /// Up to 100 expired metadata snapshots for `(provider = ?1, entity_kind = ?2)`
+    /// with `expires_at < ?3` whose payload hash is not shared with any snapshot
+    /// named by an album external identity or a pending (`?4`) identify review.
+    pub(super) PRUNE_EXPIRED_METADATA_SNAPSHOTS_CHUNK = "DELETE FROM library_management_metadata_snapshots \
+         WHERE rowid IN ( \
+           SELECT rowid FROM library_management_metadata_snapshots \
+           WHERE provider = ?1 AND entity_kind = ?2 AND expires_at < ?3 \
+             AND payload_sha256 NOT IN ( \
+               SELECT kept.payload_sha256 \
+               FROM library_management_metadata_snapshots AS kept \
+               WHERE kept.provider = ?1 AND kept.entity_kind = ?2 \
+                 AND kept.entity_id IN ( \
+                   SELECT lower(release_mbid) FROM local_album_external_identities \
+                   WHERE lower(release_mbid) IS NOT NULL \
+                   UNION \
+                   SELECT lower(json_extract(candidate.value, '$.release_mbid')) \
+                   FROM library_identify_reviews, json_each(candidates_json) AS candidate \
+                   WHERE state = ?4 AND json_extract(candidate.value, '$.release_mbid') IS NOT NULL \
+                 ) \
+             ) \
+           LIMIT 100 \
+         )";
 }
 
 /// `?,?,?` for an `IN` list of `len` values.
