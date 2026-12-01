@@ -154,6 +154,11 @@ impl AuthDb {
     fn now_unix(&self) -> i64 {
         self.clock.now_unix()
     }
+
+    /// Now, as unix milliseconds.
+    fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
 }
 
 /// The writer lane with the auth closure error pinned, so a closure that

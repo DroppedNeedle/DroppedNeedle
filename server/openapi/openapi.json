@@ -25911,6 +25911,54 @@
         ]
       }
     },
+    "/api/v3/me/scrobble-status": {
+      "get": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Read the caller's scrobble delivery health for Last.fm and ListenBrainz.",
+        "operationId": "get_scrobble_status",
+        "responses": {
+          "200": {
+            "description": "Scrobble delivery health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScrobbleStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/section-prefs": {
       "get": {
         "tags": [
@@ -72071,6 +72119,16 @@
           }
         }
       },
+      "ScrobbleIssue": {
+        "type": "string",
+        "description": "Why a scrobble service needs attention or is waiting.",
+        "enum": [
+          "session_disconnected",
+          "server_key_rejected",
+          "daily_limit",
+          "retrying"
+        ]
+      },
       "ScrobbleNowPlayingRequest": {
         "type": "object",
         "description": "One native now-playing forward, by name.",
@@ -72225,6 +72283,24 @@
             "propertyNames": {
               "type": "string"
             }
+          }
+        }
+      },
+      "ScrobbleStatus": {
+        "type": "object",
+        "description": "Per-service scrobble forwarding health for the caller.",
+        "required": [
+          "lastfm",
+          "listenbrainz"
+        ],
+        "properties": {
+          "lastfm": {
+            "$ref": "#/components/schemas/ServiceScrobbleStatus",
+            "description": "Last.fm scrobble health."
+          },
+          "listenbrainz": {
+            "$ref": "#/components/schemas/ServiceScrobbleStatus",
+            "description": "ListenBrainz scrobble health."
           }
         }
       },
@@ -73730,6 +73806,39 @@
           "queued": {
             "type": "boolean",
             "description": "True when the report is waiting for that service. A scrobble waits\nin a kept queue and is sent, retried while the service is down,\nwithin two weeks of the play; a now-playing report is sent once."
+          }
+        }
+      },
+      "ServiceScrobbleStatus": {
+        "type": "object",
+        "description": "Scrobble forwarding health for one service.",
+        "required": [
+          "waiting"
+        ],
+        "properties": {
+          "issue": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScrobbleIssue"
+              }
+            ],
+            "description": "Current delivery problem, if any."
+          },
+          "last_scrobbled_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the last scrobble landed on this service, unix seconds."
+          },
+          "waiting": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Plays waiting in the queue to be sent to this service."
           }
         }
       },

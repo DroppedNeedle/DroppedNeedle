@@ -132,18 +132,12 @@ pub enum Service {
     ListenBrainz,
 }
 
+droppedneedle_kernel::spelled!(Service {
+    LastFm => "lastfm",
+    ListenBrainz => "listenbrainz",
+});
+
 impl Service {
-    /// Both services.
-    pub const ALL: [Self; 2] = [Self::LastFm, Self::ListenBrainz];
-
-    /// Wire name, also the response map key.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::LastFm => "lastfm",
-            Self::ListenBrainz => "listenbrainz",
-        }
-    }
-
     /// The job kind its scrobbles wait as.
     pub const fn kind(self) -> JobKind {
         match self {
@@ -235,7 +229,8 @@ impl JobHandler for ScrobbleJobs {
 }
 
 impl Courier {
-    /// Send one waiting scrobble, or say why not.
+    /// Send one waiting scrobble, or say why not, recording service-level
+    /// delivery health once the play's owner is known.
     async fn scrobble(&self, service: Service, job: &JobCtx) -> Outcome {
         let Ok(payload) = job.payload::<ScrobblePayload>() else {
             return fail(PAYLOAD_INVALID);
@@ -245,6 +240,14 @@ impl Courier {
             Ok(None) => return fail(PLAY_GONE),
             Err(error) => return store_failed(&error),
         };
+        let attempt_started_ms = self.clock.now_ms();
+        let outcome = self.deliver(service, &play, job.attempt()).await;
+        self.record_outcome(&play.user_id, service, attempt_started_ms, &outcome)
+            .await;
+        outcome
+    }
+
+    async fn deliver(&self, service: Service, play: &StoredPlay, attempt: u32) -> Outcome {
         let played_at = play.played_at;
         if played_at.saturating_add(WINDOW_SECS).saturating_mul(1000) < self.clock.now_ms() {
             return fail(WINDOW_PASSED);
@@ -277,10 +280,7 @@ impl Courier {
         // ends the job.
         match lastfm {
             None => match self.store.listenbrainz_token_checked(&play.user_id) {
-                Ok(Some(token)) => {
-                    self.send_listen(&play, played_at, &token, job.attempt())
-                        .await
-                }
+                Ok(Some(token)) => self.send_listen(play, played_at, &token, attempt).await,
                 Ok(None) => fail(NOT_LINKED),
                 Err(error) => store_failed(&error),
             },
@@ -290,13 +290,35 @@ impl Courier {
                     Ok(Some(session)) => {
                         let on_instance =
                             instance.is_some_and(|keys| keys.api_key == session.api_key);
-                        self.send_scrobble(&play, played_at, &session, on_instance, job.attempt())
+                        self.send_scrobble(play, played_at, &session, on_instance, attempt)
                             .await
                     }
                     Ok(None) => fail(NOT_LINKED),
                     Err(error) => store_failed(&error),
                 }
             }
+        }
+    }
+
+    async fn record_outcome(
+        &self,
+        user_id: &str,
+        service: Service,
+        attempt_started_ms: i64,
+        outcome: &Outcome,
+    ) {
+        match *outcome {
+            Outcome::Done => {
+                self.store
+                    .record_scrobble_success(user_id, service, self.clock.now_ms())
+                    .await;
+            }
+            Outcome::Fail { code } | Outcome::Retry { code, .. } if is_health_error(code) => {
+                self.store
+                    .record_scrobble_error(user_id, service, code, attempt_started_ms)
+                    .await;
+            }
+            Outcome::Fail { .. } | Outcome::Retry { .. } | Outcome::Busy => {}
         }
     }
 
@@ -450,6 +472,22 @@ fn fail(code: &'static str) -> Outcome {
 
 fn retry(code: &'static str, at: Option<i64>) -> Outcome {
     Outcome::Retry { code, at }
+}
+
+/// Whether `code` reports a service- or credential-level delivery problem
+/// that belongs in `media_scrobble_status`, rather than a per-play or
+/// intentionally-off outcome.
+fn is_health_error(code: &str) -> bool {
+    matches!(
+        code,
+        CREDENTIAL_REFUSED
+            | INSTANCE_KEY_REFUSED
+            | DAILY_LIMIT
+            | RATE_LIMITED
+            | SERVICE_UNAVAILABLE
+            | POLICY_BLOCKED
+            | ADDRESS_UNUSABLE
+    )
 }
 
 /// A failed store read: busy waits without spending the try.

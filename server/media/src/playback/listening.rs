@@ -26,6 +26,11 @@ use droppedneedle_kernel::runtime_config::crypto::{Crypto, CryptoError};
 use droppedneedle_providers::listenbrainz::ListenBrainzCredentials;
 use rusqlite::{Connection, OptionalExtension};
 
+use super::forwarding::{
+    ADDRESS_UNUSABLE, CREDENTIAL_REFUSED, DAILY_LIMIT, INSTANCE_KEY_REFUSED, POLICY_BLOCKED,
+    RATE_LIMITED, SERVICE_UNAVAILABLE, Service,
+};
+use super::models::{ScrobbleIssue, ScrobbleStatus, ServiceScrobbleStatus};
 use super::ports::{ScrobbleTargets, Visibility};
 use super::sql;
 
@@ -338,6 +343,25 @@ impl ListeningStore {
     ) -> Result<(), LinkSaveError> {
         let sealed = seal_link(&self.crypto, username, token)?;
         self.links.save(user_id, LISTENBRAINZ, &sealed).await?;
+        let user = user_id.to_owned();
+        let now = self.clock.now_ms();
+        if let Err(error) = self
+            .db
+            .write(
+                Lane::Foreground,
+                "playback-scrobble-clear-error",
+                move |tx| {
+                    tx.execute(
+                        sql::CLEAR_SCROBBLE_ERROR.text(),
+                        rusqlite::params![user, Service::ListenBrainz, now],
+                    )?;
+                    Ok::<_, DbError>(())
+                },
+            )
+            .await
+        {
+            tracing::warn!(%error, user_id, "listenbrainz scrobble error not cleared on link");
+        }
         Ok(())
     }
 
@@ -380,7 +404,112 @@ impl ListeningStore {
 
     /// Remove one user's ListenBrainz link. False means there was none.
     pub async fn delete_listenbrainz(&self, user_id: &str) -> Result<bool, DbError> {
-        self.links.delete(user_id, LISTENBRAINZ).await
+        let deleted = self.links.delete(user_id, LISTENBRAINZ).await?;
+        if deleted {
+            let user = user_id.to_owned();
+            if let Err(error) = self
+                .db
+                .write(
+                    Lane::Foreground,
+                    "playback-scrobble-delete-status",
+                    move |tx| {
+                        tx.execute(
+                            sql::DELETE_SCROBBLE_STATUS.text(),
+                            rusqlite::params![user, Service::ListenBrainz],
+                        )?;
+                        Ok::<_, DbError>(())
+                    },
+                )
+                .await
+            {
+                tracing::warn!(%error, user_id, "listenbrainz scrobble status not cleared on unlink");
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Per-service scrobble forwarding health for `user_id`.
+    pub async fn scrobble_status(&self, user_id: &str) -> Result<ScrobbleStatus, DbError> {
+        let user = user_id.to_owned();
+        // The three reads share one snapshot so link timestamps, stored
+        // delivery state and live waiting counts agree.
+        let (connections, rows, waiting) = self
+            .db
+            .read("scrobble-status", move |conn| {
+                let connections = conn
+                    .prepare_cached(sql::CONNECTION_META.text())?
+                    .query_map([&user], sql::ConnectionMetaRow::read)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let rows = conn
+                    .prepare_cached(sql::SCROBBLE_STATUS_ROWS.text())?
+                    .query_map([&user], sql::ScrobbleStatusRow::read)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let waiting = conn
+                    .prepare_cached(sql::SCROBBLE_WAITING_COUNTS.text())?
+                    .query_map([&user], sql::WaitingCountRow::read)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, DbError>((connections, rows, waiting))
+            })
+            .await?;
+
+        Ok(ScrobbleStatus {
+            lastfm: self.service_status(Service::LastFm, &connections, &rows, &waiting),
+            listenbrainz: self.service_status(Service::ListenBrainz, &connections, &rows, &waiting),
+        })
+    }
+
+    fn service_status(
+        &self,
+        service: Service,
+        connections: &[sql::ConnectionMetaRow],
+        rows: &[sql::ScrobbleStatusRow],
+        waiting_counts: &[sql::WaitingCountRow],
+    ) -> ServiceScrobbleStatus {
+        let Some(conn) = connections.iter().find(|row| row.service == service) else {
+            return ServiceScrobbleStatus::default();
+        };
+        let linked = conn.enabled
+            && match service {
+                Service::LastFm => parse_lastfm(&conn.connection_data)
+                    .and_then(|link| link.session_key_encrypted)
+                    .is_some_and(|key| !key.is_empty()),
+                Service::ListenBrainz => {
+                    usable_token(open_link(&self.crypto, &conn.connection_data)).is_some()
+                }
+            };
+        if !linked {
+            return ServiceScrobbleStatus::default();
+        }
+        let waiting = waiting_counts
+            .iter()
+            .find(|row| row.kind == service.kind().name())
+            .map_or(0, |row| row.waiting);
+        let stored = rows.iter().find(|row| row.service == service);
+        let last_scrobbled_at = stored
+            .and_then(|row| row.last_scrobbled_at)
+            .filter(|at| at.0 >= conn.created_at.0)
+            .map(|at| at.0.div_euclid(1000));
+        let issue = stored.and_then(|row| {
+            let code = row.last_error_code.as_deref()?;
+            let error_at = row.last_error_at?;
+            if conn.updated_at.0 > error_at.0 || conn.created_at.0 > error_at.0 {
+                return None;
+            }
+            match code {
+                CREDENTIAL_REFUSED => Some(ScrobbleIssue::SessionDisconnected),
+                INSTANCE_KEY_REFUSED => (waiting > 0).then_some(ScrobbleIssue::ServerKeyRejected),
+                DAILY_LIMIT => (waiting > 0).then_some(ScrobbleIssue::DailyLimit),
+                RATE_LIMITED | SERVICE_UNAVAILABLE | POLICY_BLOCKED | ADDRESS_UNUSABLE => {
+                    (waiting > 0).then_some(ScrobbleIssue::Retrying)
+                }
+                _ => None,
+            }
+        });
+        ServiceScrobbleStatus {
+            last_scrobbled_at,
+            waiting,
+            issue,
+        }
     }
 
     /// The stored ListenBrainz document, or `None` after logging a failed

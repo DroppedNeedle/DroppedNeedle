@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi, type FakeRequest } from '$lib/test/api';
 import { queryClient } from '$lib/queries/QueryClient';
 import { renderWithQuery } from '$lib/test/render';
-import type { ScrobblePreferences } from '$lib/features/profile/queries/scrobble-preferences.svelte';
+import type {
+	ScrobblePreferences,
+	ScrobbleStatus
+} from '$lib/features/profile/queries/scrobble-preferences.svelte';
 import type { IntegrationStatus } from '$lib/features/home/queries/home.svelte';
 import type { ListeningHistory } from '$lib/features/profile/queries/listening-history.svelte';
 import type { DiscoverPrefs } from '$lib/features/discover/queries/week.svelte';
@@ -46,6 +49,11 @@ const discoverPrefs: DiscoverPrefs = {
 const linkedAs = (username: string) => ({
 	connections: [{ service: 'listenbrainz', enabled: true, username }]
 });
+
+const emptyStatus: ScrobbleStatus = {
+	lastfm: { last_scrobbled_at: null, waiting: 0, issue: null },
+	listenbrainz: { last_scrobbled_at: null, waiting: 0, issue: null }
+};
 
 const integrations = (lastfm: boolean, listenbrainz = true): IntegrationStatus => ({
 	download_client: false,
@@ -312,6 +320,7 @@ describe('Listening history on the profile', () => {
 		fakeApi({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true),
 			'GET /api/v3/discover/prefs': discoverPrefs,
 			'GET /api/v3/me/listening-history': {
@@ -330,6 +339,7 @@ describe('Listening history on the profile', () => {
 		fakeApi({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true),
 			'GET /api/v3/discover/prefs': discoverPrefs,
 			'GET /api/v3/me/listening-history': {
@@ -356,6 +366,7 @@ describe('Listening history on the profile', () => {
 		const api = fakeApi({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true),
 			'GET /api/v3/discover/prefs': discoverPrefs,
 			'GET /api/v3/me/listening-history': () =>
@@ -386,6 +397,7 @@ describe('Listening history on the profile', () => {
 		const api = fakeApi({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true, true),
 			'GET /api/v3/discover/prefs': discoverPrefs,
 			'GET /api/v3/me/listening-history': () =>
@@ -417,6 +429,7 @@ describe('Listening history on the profile', () => {
 		fakeApi({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(true, false),
 			'GET /api/v3/discover/prefs': discoverPrefs,
 			'GET /api/v3/me/listening-history': nothing
@@ -565,6 +578,7 @@ describe('Listening history on the profile', () => {
 		fakeApi({
 			'GET /api/v3/me/connections': linkedAs('ada'),
 			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/me/scrobble-status': emptyStatus,
 			'GET /api/v3/home/integration-status': integrations(false, true),
 			'GET /api/v3/discover/prefs': discoverPrefs,
 			'GET /api/v3/me/listening-history': {
@@ -582,5 +596,122 @@ describe('Listening history on the profile', () => {
 		await expect
 			.element(page.getByRole('link', { name: 'Import it into ListenBrainz first' }))
 			.not.toBeInTheDocument();
+	});
+});
+
+describe('Scrobble health on the profile', () => {
+	const bothLinked = {
+		connections: [
+			{ service: 'listenbrainz', enabled: true, username: 'ada' },
+			{ service: 'lastfm', enabled: true, username: 'ada_lfm' }
+		]
+	};
+
+	it('shows last scrobbled time when healthy and retrying count when waiting', async () => {
+		fakeApi({
+			'GET /api/v3/me/connections': bothLinked,
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/me/scrobble-status': {
+				lastfm: {
+					last_scrobbled_at: Math.floor(Date.now() / 1000) - 5 * 60 - 10,
+					waiting: 0,
+					issue: null
+				},
+				listenbrainz: {
+					last_scrobbled_at: null,
+					waiting: 3,
+					issue: 'retrying'
+				}
+			},
+			'GET /api/v3/home/integration-status': integrations(true, true),
+			'GET /api/v3/discover/prefs': discoverPrefs,
+			'GET /api/v3/me/listening-history': nothing
+		});
+		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
+
+		await expect.element(page.getByText('Last scrobbled 5 minutes ago')).toBeVisible();
+		await expect.element(page.getByText('3 scrobbles waiting · retrying')).toBeVisible();
+	});
+
+	it('warns with a warning dot when sessions or tokens are rejected', async () => {
+		fakeApi({
+			'GET /api/v3/me/connections': bothLinked,
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/me/scrobble-status': {
+				lastfm: {
+					last_scrobbled_at: null,
+					waiting: 0,
+					issue: 'session_disconnected'
+				},
+				listenbrainz: {
+					last_scrobbled_at: null,
+					waiting: 0,
+					issue: 'session_disconnected'
+				}
+			},
+			'GET /api/v3/home/integration-status': integrations(true, true),
+			'GET /api/v3/discover/prefs': discoverPrefs,
+			'GET /api/v3/me/listening-history': nothing
+		});
+		const { container } = await renderWithQuery(ScrobblingDiscoveryCard, {
+			navidromeEnabled: false
+		});
+
+		await expect
+			.element(page.getByText('Session disconnected · reconnect to scrobble'))
+			.toBeVisible();
+		await expect.element(page.getByText('Token rejected · reconnect to scrobble')).toBeVisible();
+		expect(container.querySelectorAll('.status-warning')).toHaveLength(2);
+	});
+
+	it('warns when Last.fm rejects the server API key with waiting scrobbles', async () => {
+		fakeApi({
+			'GET /api/v3/me/connections': bothLinked,
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/me/scrobble-status': {
+				lastfm: {
+					last_scrobbled_at: null,
+					waiting: 2,
+					issue: 'server_key_rejected'
+				},
+				listenbrainz: {
+					last_scrobbled_at: null,
+					waiting: 0,
+					issue: null
+				}
+			},
+			'GET /api/v3/home/integration-status': integrations(true, true),
+			'GET /api/v3/discover/prefs': discoverPrefs,
+			'GET /api/v3/me/listening-history': nothing
+		});
+		const { container } = await renderWithQuery(ScrobblingDiscoveryCard, {
+			navidromeEnabled: false
+		});
+
+		await expect
+			.element(page.getByText('2 scrobbles waiting · server API key rejected'))
+			.toBeVisible();
+		expect(container.querySelectorAll('.status-warning')).toHaveLength(1);
+		expect(container.querySelectorAll('.status-success')).toHaveLength(1);
+	});
+
+	it('stays quiet when newly linked with no scrobbles or issues yet', async () => {
+		fakeApi({
+			'GET /api/v3/me/connections': bothLinked,
+			'GET /api/v3/me/scrobble-preferences': prefs,
+			'GET /api/v3/me/scrobble-status': emptyStatus,
+			'GET /api/v3/home/integration-status': integrations(true, true),
+			'GET /api/v3/discover/prefs': discoverPrefs,
+			'GET /api/v3/me/listening-history': nothing
+		});
+		const { container } = await renderWithQuery(ScrobblingDiscoveryCard, {
+			navidromeEnabled: false
+		});
+
+		await expect.element(page.getByText('@ada', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Last scrobbled')).not.toBeInTheDocument();
+		await expect.element(page.getByText('waiting')).not.toBeInTheDocument();
+		expect(container.querySelectorAll('.status-warning')).toHaveLength(0);
+		expect(container.querySelectorAll('.status-success')).toHaveLength(2);
 	});
 });

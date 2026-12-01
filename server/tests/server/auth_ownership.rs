@@ -2338,6 +2338,30 @@ async fn caller_keyed_state_stays_with_its_caller() {
     ok(status, &body, "reads their listening history");
     assert_eq!(body["state"], "current", "A's import as it was: {body}");
 
+    // A's scrobble delivery health: B's and an admin's reads show none of it.
+    app.seed(format!(
+        "INSERT INTO user_connections (user_id, service, connection_data, enabled, created_at, \
+         updated_at) VALUES ('{id}', 'lastfm', '{{\"username\":\"ada\",\"session_key\":\"v3:tok\"}}', \
+         1, 1000, 1000); \
+         INSERT INTO media_scrobble_status (user_id, service, last_scrobbled_at, last_error_code, \
+         last_error_at, updated_at) VALUES ('{id}', 'lastfm', 2000, NULL, NULL, 2000)",
+        id = ada.id
+    ))
+    .await;
+    let scrobble_status = "/api/v3/me/scrobble-status";
+    for (who, what, last_at) in [
+        (&ada, "A", json!(2)),
+        (&bob, "B", Value::Null),
+        (&admin, "an admin", Value::Null),
+    ] {
+        let (status, body) = call(&app, who, "GET", scrobble_status, None).await;
+        ok(status, &body, "reads their scrobble status");
+        assert_eq!(
+            body["lastfm"]["last_scrobbled_at"], last_at,
+            "{what}: {body}"
+        );
+    }
+
     // Forgetting takes the caller's history only: B's forget and an
     // admin's leave A's pick and listens, and A's takes them.
     let forget = "/api/v3/discover/history";

@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 211);
+    assert_eq!(table_names(&connection).len(), 212);
     assert_eq!(
         scalar(
             &connection,
@@ -533,6 +533,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0190_lastfm_scrobbling_only.sql",
         "ce2f3878941389a98265f22ee6a6dcb96a49e51e7746d4e12ad8f0f744057618",
+    ),
+    (
+        "0191_media_scrobble_status.sql",
+        "be5948801a3d0ecf341f0e36cb883671682ad20d1f7c863b56bcba5a82c430e2",
     ),
 ];
 
@@ -5927,6 +5931,7 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("media_imported_listens", "user_id", "auth_users", "CASCADE"),
     ("media_navidrome_folder_preferences", "user_id", "auth_users", "CASCADE"),
     ("media_playback_events", "user_id", "auth_users", "CASCADE"),
+    ("media_scrobble_status", "user_id", "auth_users", "CASCADE"),
     ("personal_mix_approvals", "reviewed_by_id", "auth_users", "SET NULL"),
     ("personal_mix_approvals", "user_id", "auth_users", "CASCADE"),
     ("request_history", "reviewed_by_id", "auth_users", "SET NULL"),
@@ -6382,6 +6387,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_library::tags::lyrics::LyricsSource;
     use droppedneedle_media::history::{HistoryImportSource, HistoryImportState};
     use droppedneedle_media::playback::events::{PlayClient, PlayEnd, PlayOrigin, PlaySource};
+    use droppedneedle_media::playback::forwarding::Service as ScrobbleService;
     use droppedneedle_media::playback::ports::Visibility;
     use droppedneedle_media::remotes::folders::FolderMode;
     use droppedneedle_tool::export::sections::{LinkMode, RefKind};
@@ -6470,6 +6476,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("media_playback_events", "client", &PlayClient::ALL, PlayClient::as_str),
         state("media_playback_events", "ended_by", &PlayEnd::ALL, PlayEnd::as_str),
         state("media_playback_events", "source", &PlaySource::ALL, PlaySource::as_str),
+        state("media_scrobble_status", "service", &ScrobbleService::ALL, ScrobbleService::as_str),
         state("user_listening_prefs", "now_playing_visibility", &Visibility::ALL, Visibility::as_str),
         // tool
         state("import_pending_links", "mode", &LinkMode::ALL, LinkMode::as_str),
@@ -8451,4 +8458,89 @@ fn lastfm_scrobbling_only_upgrade_strips_read_tables_and_preserves_scrobbling() 
     let decoded: PickEvidence = serde_json::from_str(&stored_evidence).unwrap();
     assert_eq!(decoded.source, EvidenceSource::Lastfm);
     assert_eq!(decoded.listeners_source, Some(EvidenceSource::Lastfm));
+}
+
+/// 0191 adds `media_scrobble_status`, empty, STRICT, enforcing the service
+/// list and cascading with the account.
+#[test]
+fn media_scrobble_status_upgrade_adds_one_empty_table() {
+    let dir = ScratchDir::new("media-scrobble-status-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 191)
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 190);
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at)
+                 VALUES ('u1', 'One', 1), ('u2', 'Two', 1);",
+        )
+        .unwrap();
+    let before_schema = schema_rows(&connection);
+    let users = table_rows(&connection, "auth_users", "rowid, *");
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 191);
+    assert_eq!(table_rows(&connection, "auth_users", "rowid, *"), users);
+    let mut after_schema = schema_rows(&connection);
+    let added = "media_scrobble_status";
+    let table_sql = after_schema
+        .iter()
+        .find(|(_, name, _, _)| name == added)
+        .and_then(|(_, _, _, sql)| sql.clone());
+    assert!(
+        table_sql
+            .as_deref()
+            .is_some_and(|sql| sql.ends_with("STRICT")),
+        "{table_sql:?}"
+    );
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM media_scrobble_status"),
+        0,
+        "starts empty"
+    );
+    after_schema.retain(|(_, _, table, _)| table != added);
+    assert_eq!(after_schema, before_schema, "nothing else changes");
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO media_scrobble_status
+                 (user_id, service, last_scrobbled_at, last_error_code, last_error_at, updated_at)
+             VALUES
+                 ('u1', 'lastfm', 1000, NULL, NULL, 1000),
+                 ('u1', 'listenbrainz', NULL, 'CREDENTIAL_REFUSED', 2000, 2000),
+                 ('u2', 'lastfm', 3000, NULL, NULL, 3000);",
+        )
+        .unwrap();
+    for bad in [
+        "INSERT INTO media_scrobble_status (user_id, service, updated_at) \
+             VALUES ('u1', 'spotify', 1)",
+        "INSERT INTO media_scrobble_status (user_id, service, updated_at) \
+             VALUES ('ghost', 'lastfm', 1)",
+        "INSERT INTO media_scrobble_status (user_id, service, updated_at) \
+             VALUES ('u1', 'lastfm', 1)",
+    ] {
+        assert!(connection.execute(bad, []).is_err(), "{bad}");
+    }
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT user_id || ':' || service FROM media_scrobble_status",
+            []
+        ),
+        ["u2:lastfm"],
+        "rows cascade with their account"
+    );
 }

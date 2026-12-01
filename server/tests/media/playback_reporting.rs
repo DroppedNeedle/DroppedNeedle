@@ -1192,6 +1192,546 @@ async fn a_last_fm_scrobble_is_a_signed_form_with_the_session_key() {
     app.stop().await;
 }
 
+/// Submit one named play a minute ago; returns its play id.
+async fn submit_named_play(app: &TestApp, user: &crate::common::Login, track: &str) -> String {
+    let played_at = droppedneedle_kernel::clock::SystemClock.now_unix() - 60;
+    let (status, answer) = app
+        .call(
+            "POST",
+            "/api/v3/scrobble/submit",
+            &[("authorization", user.authorization.as_str())],
+            Some(json!({
+                "track_name": track,
+                "artist_name": "Portishead",
+                "album_name": "Dummy",
+                "timestamp": played_at,
+                "duration_ms": 240_000,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    app.db()
+        .query_row(
+            "SELECT id FROM library_play_history WHERE user_id = ?1 AND track_name = ?2 \
+             ORDER BY rowid DESC LIMIT 1",
+            [user.user_id.as_str(), track],
+            |row| row.get(0),
+        )
+        .expect("the play is recorded")
+}
+
+/// Read the caller's scrobble health via `GET /api/v3/me/scrobble-status`.
+async fn scrobble_status(app: &TestApp, user: &crate::common::Login) -> Value {
+    let (status, body) = app
+        .call(
+            "GET",
+            "/api/v3/me/scrobble-status",
+            &[("authorization", user.authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+/// `GET /api/v3/me/scrobble-status` requires authentication, isolates callers,
+/// reports retrying counts, records successful deliveries, surfaces
+/// `session_disconnected` even when nothing is waiting, clears errors on
+/// reconnect, and hides pre-disconnect timestamps after disconnect + re-link.
+#[tokio::test]
+async fn scrobble_status_tracks_listenbrainz_health_and_isolation() {
+    use droppedneedle_kernel::jobs::queue::State;
+
+    let lb = ListenBrainz::default();
+    lb.script(
+        "lb-token",
+        vec![
+            LbAnswer::new(503, r#"{"code": 503}"#),
+            LbAnswer::new(200, r#"{"status": "ok"}"#),
+            LbAnswer::new(401, r#"{"code": 401, "error": "Invalid token"}"#),
+        ],
+    );
+    let app = TestApp::start_hooked_with("scrobble-status-lb", lb.outbound().await).await;
+
+    // 1. Unauthenticated caller is refused with 401.
+    let (status, _) = app
+        .call("GET", "/api/v3/me/scrobble-status", &[], None)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let ada = listener(&app, "ada", "lb-token").await;
+    let bob = app.login_user("bob").await;
+
+    // 2. Newly linked and unlinked callers both start empty.
+    let empty = json!({
+        "lastfm": { "last_scrobbled_at": null, "waiting": 0, "issue": null },
+        "listenbrainz": { "last_scrobbled_at": null, "waiting": 0, "issue": null }
+    });
+    assert_eq!(scrobble_status(&app, &ada).await, empty);
+    assert_eq!(scrobble_status(&app, &bob).await, empty);
+
+    // 3. Transient 503 leaves 1 waiting play with issue = "retrying" for ada only.
+    let play1 = submit_named_play(&app, &ada, "Roads").await;
+    let (queue, kit) = job_table(&app);
+    let waiting = scrobble_job(
+        &app,
+        &queue,
+        LISTENBRAINZ_JOBS,
+        &play1,
+        "transient failure waits",
+        |row| row.state == State::Queued && row.attempts == 1,
+    )
+    .await;
+    assert_eq!(waiting.last_error.as_deref(), Some("SERVICE_UNAVAILABLE"));
+
+    let s = scrobble_status(&app, &ada).await;
+    assert_eq!(s["listenbrainz"]["waiting"], 1);
+    assert_eq!(s["listenbrainz"]["issue"], "retrying");
+    assert_eq!(s["listenbrainz"]["last_scrobbled_at"], Value::Null);
+    assert_eq!(scrobble_status(&app, &bob).await, empty);
+
+    // 4. Retry succeeds: waiting drops to 0, issue clears, last_scrobbled_at is set.
+    kit.clock().set(waiting.not_before_at);
+    queue.wake();
+    scrobble_job(
+        &app,
+        &queue,
+        LISTENBRAINZ_JOBS,
+        &play1,
+        "retry succeeds",
+        |row| row.state == State::Done,
+    )
+    .await;
+
+    let s = scrobble_status(&app, &ada).await;
+    assert_eq!(s["listenbrainz"]["waiting"], 0);
+    assert_eq!(s["listenbrainz"]["issue"], Value::Null);
+    let first_scrobbled_at = s["listenbrainz"]["last_scrobbled_at"]
+        .as_i64()
+        .expect("last_scrobbled_at set in unix seconds");
+    assert_eq!(first_scrobbled_at, waiting.not_before_at.div_euclid(1000));
+
+    // 5. 401 fails the job with CREDENTIAL_REFUSED: issue = "session_disconnected"
+    //    even with waiting == 0, while preserving last_scrobbled_at.
+    let play2 = submit_named_play(&app, &ada, "Sour Times").await;
+    let failed = scrobble_job(
+        &app,
+        &queue,
+        LISTENBRAINZ_JOBS,
+        &play2,
+        "credential refusal fails",
+        |row| row.state == State::Failed,
+    )
+    .await;
+    assert_eq!(failed.last_error.as_deref(), Some("CREDENTIAL_REFUSED"));
+
+    let s = scrobble_status(&app, &ada).await;
+    assert_eq!(s["listenbrainz"]["waiting"], 0);
+    assert_eq!(s["listenbrainz"]["issue"], "session_disconnected");
+    assert_eq!(s["listenbrainz"]["last_scrobbled_at"], first_scrobbled_at);
+
+    // 6. Reconnecting (newer updated_at on user_connections) clears session_disconnected
+    //    while keeping last_scrobbled_at.
+    let newer_ms = waiting.not_before_at + 10_000;
+    app.seed_with(
+        "UPDATE user_connections SET updated_at = ?1 \
+         WHERE user_id = ?2 AND service = 'listenbrainz'",
+        rusqlite::params![newer_ms, &ada.user_id],
+    )
+    .await;
+    let s = scrobble_status(&app, &ada).await;
+    assert_eq!(s["listenbrainz"]["issue"], Value::Null);
+    assert_eq!(s["listenbrainz"]["last_scrobbled_at"], first_scrobbled_at);
+
+    // 7. Disconnecting + re-linking (newer created_at) hides pre-disconnect last_scrobbled_at.
+    let relink_ms = waiting.not_before_at + 20_000;
+    app.seed_with(
+        "UPDATE user_connections SET created_at = ?1, updated_at = ?1 \
+         WHERE user_id = ?2 AND service = 'listenbrainz'",
+        rusqlite::params![relink_ms, &ada.user_id],
+    )
+    .await;
+    let s = scrobble_status(&app, &ada).await;
+    assert_eq!(s["listenbrainz"]["last_scrobbled_at"], Value::Null);
+    assert_eq!(s["listenbrainz"]["issue"], Value::Null);
+
+    // 8. A subsequent successful scrobble clears a prior CREDENTIAL_REFUSED error too.
+    app.seed_with(
+        "UPDATE media_scrobble_status SET last_error_code = 'CREDENTIAL_REFUSED', \
+         last_error_at = ?1 WHERE user_id = ?2 AND service = 'listenbrainz'",
+        rusqlite::params![relink_ms + 1_000, &ada.user_id],
+    )
+    .await;
+    assert_eq!(
+        scrobble_status(&app, &ada).await["listenbrainz"]["issue"],
+        "session_disconnected"
+    );
+    kit.clock().set(relink_ms + 5_000);
+    let play3 = submit_named_play(&app, &ada, "Wandering Star").await;
+    scrobble_job(
+        &app,
+        &queue,
+        LISTENBRAINZ_JOBS,
+        &play3,
+        "success clears error",
+        |row| row.state == State::Done,
+    )
+    .await;
+    let s = scrobble_status(&app, &ada).await;
+    assert_eq!(s["listenbrainz"]["issue"], Value::Null);
+    assert_eq!(
+        s["listenbrainz"]["last_scrobbled_at"],
+        (relink_ms + 5_000).div_euclid(1000)
+    );
+
+    app.stop().await;
+}
+
+/// Scripted Last.fm loopback answers for scrobble health tests.
+type LastFmScript = Arc<Mutex<std::collections::VecDeque<(u16, &'static str)>>>;
+
+async fn scripted_lastfm_scrobble(
+    axum::extract::State(script): axum::extract::State<LastFmScript>,
+) -> axum::response::Response {
+    let (status, body) = script
+        .lock()
+        .expect("lock")
+        .pop_front()
+        .unwrap_or((200, r#"{"scrobbles":{"@attr":{"accepted":1,"ignored":0}}}"#));
+    axum::response::Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .expect("answer builds")
+}
+
+/// Last.fm scrobble health surfaces `daily_limit`, `server_key_rejected`,
+/// and `session_disconnected`, and clears waiting issues once nothing waits.
+#[tokio::test]
+async fn scrobble_status_tracks_lastfm_daily_limit_and_server_key_rejected() {
+    use droppedneedle_kernel::jobs::queue::{JobKind, State};
+
+    const LASTFM_JOBS: JobKind = JobKind::new("scrobble.lastfm");
+    const DAILY_LIMIT_BODY: &str = r##"{"scrobbles":{"scrobble":{"ignoredMessage":{"code":"5","#text":"Daily scrobble limit exceeded"}},"@attr":{"accepted":"0","ignored":"1"}}}"##;
+    const INVALID_KEY_BODY: &str = r#"{"error":10,"message":"Invalid API key"}"#;
+    const ACCEPTED_BODY: &str = r#"{"scrobbles":{"@attr":{"accepted":1,"ignored":0}}}"#;
+
+    let script: LastFmScript = Arc::new(Mutex::new(
+        vec![
+            (200, DAILY_LIMIT_BODY),
+            (403, INVALID_KEY_BODY),
+            (200, ACCEPTED_BODY),
+        ]
+        .into(),
+    ));
+    let router = Router::new()
+        .route("/2.0/", axum::routing::post(scripted_lastfm_scrobble))
+        .with_state(script);
+    let listener_tcp = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let origin = format!("http://{}/2.0/", listener_tcp.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener_tcp, router).await;
+    });
+    let outbound = droppedneedle::bootstrap::Outbound {
+        lastfm: origin,
+        ..crate::common::closed_outbound()
+    };
+    let app = TestApp::start_hooked_with("scrobble-status-lfm", outbound).await;
+    let admin = app.login_admin().await;
+    let (status, saved) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/lastfm",
+            &[("authorization", admin.as_str())],
+            Some(json!({
+                "enabled": true,
+                "api_key": "server-key",
+                "shared_secret": "server-secret"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    // User relies on the instance API key (no per-user api_key/shared_secret).
+    let user = app.login_user("listener").await;
+    let (crypto, _) =
+        droppedneedle_kernel::runtime_config::Crypto::load_or_generate(&app.config.config_dir())
+            .expect("the app's key reads");
+    let document = json!({
+        "configured": false,
+        "username": "listener",
+        "session_key": crypto.encrypt("lfm-session").expect("seals"),
+    });
+    app.seed_with(
+        "INSERT INTO user_connections (user_id, service, connection_data, enabled, created_at, \
+         updated_at) VALUES (?1, 'lastfm', ?2, 1, 0, 0)",
+        [&user.user_id, &document.to_string()],
+    )
+    .await;
+    app.seed_with(
+        "INSERT INTO user_listening_prefs (user_id, scrobble_to_lastfm, scrobble_to_listenbrainz, \
+         navidrome_handles_external_scrobbles, updated_at) VALUES (?1, 1, 0, 0, 0) \
+         ON CONFLICT (user_id) DO UPDATE SET scrobble_to_lastfm = 1",
+        [&user.user_id],
+    )
+    .await;
+
+    let play1 = submit_named_play(&app, &user, "Glory Box").await;
+    let (queue, kit) = job_table(&app);
+
+    // 1. Daily limit -> waiting: 1, issue: "daily_limit".
+    let step1 = scrobble_job(
+        &app,
+        &queue,
+        LASTFM_JOBS,
+        &play1,
+        "daily limit waits",
+        |row| row.state == State::Queued && row.attempts == 1,
+    )
+    .await;
+    assert_eq!(step1.last_error.as_deref(), Some("DAILY_LIMIT"));
+    let s = scrobble_status(&app, &user).await;
+    assert_eq!(s["lastfm"]["waiting"], 1);
+    assert_eq!(s["lastfm"]["issue"], "daily_limit");
+
+    // 2. Server key rejected (code 10 on instance key) -> waiting: 1, issue: "server_key_rejected".
+    kit.clock().set(step1.not_before_at);
+    queue.wake();
+    let step2 = scrobble_job(
+        &app,
+        &queue,
+        LASTFM_JOBS,
+        &play1,
+        "server key rejection waits",
+        |row| row.state == State::Queued && row.attempts == 2,
+    )
+    .await;
+    assert_eq!(step2.last_error.as_deref(), Some("INSTANCE_KEY_REFUSED"));
+    let s = scrobble_status(&app, &user).await;
+    assert_eq!(s["lastfm"]["waiting"], 1);
+    assert_eq!(s["lastfm"]["issue"], "server_key_rejected");
+
+    // 3. Accepted on retry -> waiting: 0, issue: null, last_scrobbled_at set.
+    kit.clock().set(step2.not_before_at);
+    queue.wake();
+    scrobble_job(
+        &app,
+        &queue,
+        LASTFM_JOBS,
+        &play1,
+        "lastfm scrobble lands",
+        |row| row.state == State::Done,
+    )
+    .await;
+    let s = scrobble_status(&app, &user).await;
+    assert_eq!(s["lastfm"]["waiting"], 0);
+    assert_eq!(s["lastfm"]["issue"], Value::Null);
+    assert_eq!(
+        s["lastfm"]["last_scrobbled_at"],
+        step2.not_before_at.div_euclid(1000)
+    );
+
+    // 4. Waiting-only issues (e.g. DAILY_LIMIT) do not show when waiting == 0.
+    app.seed_with(
+        "UPDATE media_scrobble_status SET last_error_code = 'DAILY_LIMIT', \
+         last_error_at = ?1 WHERE user_id = ?2 AND service = 'lastfm'",
+        rusqlite::params![step2.not_before_at + 1_000, &user.user_id],
+    )
+    .await;
+    let s = scrobble_status(&app, &user).await;
+    assert_eq!(s["lastfm"]["waiting"], 0);
+    assert_eq!(s["lastfm"]["issue"], Value::Null);
+
+    app.stop().await;
+}
+
+/// `LastFmLinks::upsert` stamps full millisecond precision, so a Last.fm
+/// reconnect or disconnect + re-link within the same wall second clears
+/// `session_disconnected` and hides pre-disconnect `last_scrobbled_at`.
+#[tokio::test]
+async fn scrobble_status_lastfm_same_second_reconnect_and_relink() {
+    use droppedneedle_auth::sqlite::{AuthDb, LastFmLinks};
+    use droppedneedle_auth::users::models::LastFmConnection;
+    use droppedneedle_kernel::db::Lane;
+    use droppedneedle_kernel::ids::UuidGenerator;
+    use droppedneedle_kernel::jobs::queue::JobQueue;
+    use droppedneedle_kernel::runtime_config::Crypto;
+    use playback::forwarding::{CREDENTIAL_REFUSED, Service};
+    use playback::listening::ListeningStore;
+    use playback::models::ScrobbleIssue;
+
+    let scratch = ScratchDir::new("scrobble-status-lfm-ms");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let db = runtime.db().clone();
+    db.write(Lane::Foreground, "seed-user", |tx| {
+        tx.execute(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'Ada', 1)",
+            [],
+        )?;
+        Ok::<_, droppedneedle_kernel::db::DbError>(())
+    })
+    .await
+    .expect("user seeded");
+
+    let clock = Arc::new(ManualClock::at(1_700_000_000_100));
+    let crypto = Arc::new(Crypto::from_key_bytes(&[7u8; 32]).expect("crypto"));
+    let auth_db = AuthDb::new(&db, clock.clone());
+    let lastfm_links = LastFmLinks::new(&auth_db);
+    let listening = ListeningStore::new(db.clone(), crypto.clone(), clock.clone());
+    let jobs = JobQueue::new(db.clone(), clock.clone());
+    let playback = PlaybackStore::new(db.clone(), Arc::new(UuidGenerator), listening.clone(), jobs);
+
+    let make_link = |session: &str| LastFmConnection {
+        configured: false,
+        api_key_encrypted: None,
+        shared_secret_encrypted: None,
+        username: Some("ada".to_owned()),
+        session_key_encrypted: Some(crypto.encrypt(session).expect("seals")),
+    };
+
+    // Initial link at .100s, success at .200s, credential refusal at .300s.
+    lastfm_links
+        .upsert("u1", make_link("old-session"))
+        .await
+        .expect("initial upsert");
+    clock.set(1_700_000_000_200);
+    playback
+        .record_scrobble_success("u1", Service::LastFm, clock.now_ms())
+        .await;
+    clock.set(1_700_000_000_300);
+    playback
+        .record_scrobble_error("u1", Service::LastFm, CREDENTIAL_REFUSED, clock.now_ms())
+        .await;
+
+    let status = listening.scrobble_status("u1").await.expect("status");
+    assert_eq!(status.lastfm.last_scrobbled_at, Some(1_700_000_000));
+    assert_eq!(
+        status.lastfm.issue,
+        Some(ScrobbleIssue::SessionDisconnected)
+    );
+
+    // Reconnect within the same wall second at .700s: clears issue, keeps last_scrobbled_at.
+    clock.set(1_700_000_000_700);
+    lastfm_links
+        .upsert("u1", make_link("new-session"))
+        .await
+        .expect("reconnect upsert");
+    let status = listening.scrobble_status("u1").await.expect("status");
+    assert_eq!(status.lastfm.issue, None);
+    assert_eq!(status.lastfm.last_scrobbled_at, Some(1_700_000_000));
+
+    // Disconnect and re-link within the same wall second at .900s: hides old last_scrobbled_at.
+    assert!(lastfm_links.delete("u1").await.expect("delete"));
+    clock.set(1_700_000_000_900);
+    lastfm_links
+        .upsert("u1", make_link("fresh-session"))
+        .await
+        .expect("relink upsert");
+    let status = listening.scrobble_status("u1").await.expect("status");
+    assert_eq!(status.lastfm.last_scrobbled_at, None);
+    assert_eq!(status.lastfm.issue, None);
+
+    runtime.shutdown().await;
+}
+
+/// An in-flight scrobble failure stamps `last_error_at` with the attempt start
+/// time, so a concurrent reconnect that lands before the 401 returns is not
+/// overwritten by a stale `session_disconnected` error.
+#[tokio::test]
+async fn scrobble_status_in_flight_error_does_not_overwrite_concurrent_reconnect() {
+    use droppedneedle_kernel::jobs::queue::State;
+    use tokio::sync::Notify;
+
+    #[derive(Clone)]
+    struct GatedLb {
+        in_flight: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    async fn gated_listen(
+        axum::extract::State(gate): axum::extract::State<GatedLb>,
+    ) -> axum::response::Response {
+        gate.in_flight.notify_one();
+        gate.release.notified().await;
+        axum::response::Response::builder()
+            .status(401)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"code": 401, "error": "Invalid token"}"#))
+            .expect("answer builds")
+    }
+
+    let gate = GatedLb {
+        in_flight: Arc::new(Notify::new()),
+        release: Arc::new(Notify::new()),
+    };
+    let router = Router::new()
+        .route("/1/submit-listens", axum::routing::post(gated_listen))
+        .with_state(gate.clone());
+    let listener_tcp = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let origin = format!("http://{}", listener_tcp.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener_tcp, router).await;
+    });
+    let outbound = droppedneedle::bootstrap::Outbound {
+        listenbrainz: origin,
+        ..crate::common::closed_outbound()
+    };
+    let app = TestApp::start_hooked_with("scrobble-status-race", outbound).await;
+    let ada = listener(&app, "ada", "old-token").await;
+    let (queue, kit) = job_table(&app);
+    let started_ms = kit.clock().now_ms();
+
+    let play_id = submit_named_play(&app, &ada, "Mysterons").await;
+    // Wait until the scrobble courier has captured attempt_started_ms and is
+    // blocked awaiting ListenBrainz's 401 response.
+    gate.in_flight.notified().await;
+
+    // User reconnects while the old request is in flight, and wall time advances
+    // before the stale 401 arrives.
+    let reconnected_ms = started_ms + 1_000;
+    app.seed_with(
+        "UPDATE user_connections SET updated_at = ?1 \
+         WHERE user_id = ?2 AND service = 'listenbrainz'",
+        rusqlite::params![reconnected_ms, &ada.user_id],
+    )
+    .await;
+    kit.clock().set(started_ms + 2_000);
+    gate.release.notify_one();
+
+    let failed = scrobble_job(
+        &app,
+        &queue,
+        LISTENBRAINZ_JOBS,
+        &play_id,
+        "stale 401 finishes",
+        |row| row.state == State::Failed,
+    )
+    .await;
+    assert_eq!(failed.last_error.as_deref(), Some("CREDENTIAL_REFUSED"));
+
+    let last_error_at: i64 = app
+        .db()
+        .query_row(
+            "SELECT last_error_at FROM media_scrobble_status \
+             WHERE user_id = ?1 AND service = 'listenbrainz'",
+            [&ada.user_id],
+            |row| row.get(0),
+        )
+        .expect("error recorded");
+    assert!(
+        last_error_at < reconnected_ms,
+        "expected last_error_at ({last_error_at}) < reconnected_ms ({reconnected_ms})"
+    );
+    let s = scrobble_status(&app, &ada).await;
+    assert_eq!(s["listenbrainz"]["issue"], Value::Null);
+
+    app.stop().await;
+}
+
 // ---------------------------------------------------------------------------
 // Reports to the media server a track plays from
 // ---------------------------------------------------------------------------

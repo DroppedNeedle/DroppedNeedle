@@ -281,7 +281,8 @@ export const EFFECTS = {
 	/** The caller's linked accounts. */
 	connectionsChanged: (userId: UserId): Sweep[] => [
 		{ key: ConnectionsQueryKeyFactory.list(userId) },
-		{ key: SpotifyQueryKeyFactory.link(userId) }
+		{ key: SpotifyQueryKeyFactory.link(userId) },
+		{ key: ScrobblePreferencesQueryKeyFactory.status(userId) }
 	],
 	/** The caller's playlists on one media server. */
 	sourcePlaylistsChanged: (userId: UserId, source: SourcePlaylistSource): Sweep[] => [
