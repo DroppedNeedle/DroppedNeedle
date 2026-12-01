@@ -4318,23 +4318,19 @@ async fn a_joined_copy_takes_the_edition_choice_undo_away() {
          UPDATE local_albums SET created_at = 2 WHERE id = '{copy}'; \
          INSERT INTO local_album_external_identities (local_album_id, provider, \
          release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
-         ('{album}', 'musicbrainz', '{group}', '{first}', 'automatic', 5), \
-         ('{copy}', 'musicbrainz', '{group}', '{second}', 'automatic', 5); \
+         ('{album}', 'musicbrainz', '{group}', '{first}', 'automatic', 5); \
          INSERT INTO local_track_external_identities (local_track_id, provider, \
          recording_mbid, release_mbid, release_track_mbid, medium_position, \
          release_track_position, decision_source, selected_at) VALUES \
          ('{t1}', 'musicbrainz', '{r1}', '{first}', '{rt1}', 1, 1, 'automatic', 5), \
-         ('{t2}', 'musicbrainz', '{r2}', '{first}', '{rt2}', 1, 2, 'automatic', 5), \
-         ('{t3}', 'musicbrainz', '{r3}', '{second}', '{rt13}', 1, 3, 'automatic', 5);",
+         ('{t2}', 'musicbrainz', '{r2}', '{first}', '{rt2}', 1, 2, 'automatic', 5);",
         r1 = mbid(3, 1),
         r2 = mbid(3, 2),
-        r3 = mbid(3, 3),
         rt1 = mbid(4, 1),
         rt2 = mbid(4, 2),
-        rt13 = mbid(4, 13),
     ));
 
-    // A person switches S to the second edition.
+    // A person switches S to the second edition while C is still unmatched.
     let mut writer =
         droppedneedle_kernel::db::open_connection(&dir.join("app.db")).expect("connection opens");
     let spot = |file: &str, n: u16| Placed {
@@ -4365,6 +4361,19 @@ async fn a_joined_copy_takes_the_edition_choice_undo_away() {
     let undo_available =
         || droppedneedle_library::identity::reads::undo_available(&conn, &album).expect("reads");
     assert!(undo_available(), "the choice can be undone");
+
+    // C then matches the second edition before the next scan joins it.
+    run(&format!(
+        "INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('{copy}', 'musicbrainz', '{group}', '{second}', 'automatic', 5); \
+         INSERT INTO local_track_external_identities (local_track_id, provider, \
+         recording_mbid, release_mbid, release_track_mbid, medium_position, \
+         release_track_position, decision_source, selected_at) VALUES \
+         ('{t3}', 'musicbrainz', '{r3}', '{second}', '{rt13}', 1, 3, 'automatic', 5);",
+        r3 = mbid(3, 3),
+        rt13 = mbid(4, 13),
+    ));
 
     scan(&library).await;
     assert_eq!(

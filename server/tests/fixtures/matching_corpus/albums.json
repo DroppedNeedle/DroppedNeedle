@@ -183,7 +183,7 @@
     "why": "files carry only a release group id",
     "truth": {"release_group": "6fb46378-9cb7-4693-b76d-a62f2cc09214", "release": null},
     "tagged": {"verdict": "group", "release": "0227a4b4-4068-4af9-ac31-335bbb3ab9c4"},
-    "stripped": {"verdict": "group", "release": "aad443c7-a041-4fc5-9874-2c258673eca6"},
+    "stripped": {"verdict": "group", "release": "0227a4b4-4068-4af9-ac31-335bbb3ab9c4"},
     "facts": {
       "local_album_id": "charm",
       "title": "Charm",
@@ -264,8 +264,8 @@
     "key": "three-cheers",
     "why": "files carry only a release group id",
     "truth": {"release_group": "1d563513-87dc-308f-8bac-418fab4054cf", "release": null},
-    "tagged": {"verdict": "group", "release": "54b11289-71b4-3ce1-b878-033c46da7cfd"},
-    "stripped": {"verdict": "group", "release": "9108adbb-b065-408b-9f59-c1af1f4a241a"},
+    "tagged": {"verdict": "group", "release": "1e3cbf4f-b7d1-476c-8196-9edbf5eabf08"},
+    "stripped": {"verdict": "group", "release": "1e3cbf4f-b7d1-476c-8196-9edbf5eabf08"},
     "facts": {
       "local_album_id": "three-cheers",
       "title": "Three Cheers for Sweet Revenge",
@@ -371,7 +371,7 @@
     "why": "the title track of an album that was also a single, alone, with its release and recording ids taken off so it carries only the album's release group id",
     "truth": {"release_group": "82c93285-46d7-4f44-ba7c-2c420cfc7665", "release": null},
     "tagged": {"verdict": "group", "release": "a37e10c0-e751-45bb-9f9e-6d9ffc3c719d"},
-    "stripped": {"verdict": "review", "release": "a668489e-cc98-4aac-ad57-897aaf5aae20", "known_miss": "without the group id, the album, the single of the song and a remix single fit one file about equally"},
+    "stripped": {"verdict": "review", "release": "02a446f1-e081-4aaa-b751-30a1c24841cd", "known_miss": "without the group id, the album, the single of the song and a remix single fit one file about equally"},
     "facts": {
       "local_album_id": "bewitched-title-track",
       "title": "Bewitched",
@@ -582,7 +582,7 @@
     "why": "one file of a compilation",
     "truth": {"release_group": "cb0f50d3-f368-354b-8e68-76af3340f2ba", "release": "0b683a6a-d9a5-48ea-8b50-c2fbdebd2d83"},
     "tagged": {"verdict": "exact", "release": "0b683a6a-d9a5-48ea-8b50-c2fbdebd2d83"},
-    "stripped": {"verdict": "review", "release": "e9c87e08-92f8-4586-9b85-c20ea4c4e698", "known_miss": "one file of a 30-track compilation; another Greatest Hits ties and is guessed"},
+    "stripped": {"verdict": "review", "release": "a66d3663-f29d-4159-a97a-6f9c4e9f8e48", "known_miss": "one file of a 30-track compilation; another Greatest Hits ties and is guessed"},
     "facts": {
       "local_album_id": "tom-jones-greatest-hits",
       "title": "Greatest Hits",
@@ -1328,7 +1328,7 @@
     "why": "files carry two release ids",
     "truth": {"release_group": "9b0e162a-311e-31dc-89ee-56839ee65340", "release": "545472bb-a394-4101-9a3f-9bb51b11bbc4"},
     "tagged": {"verdict": "exact", "release": "545472bb-a394-4101-9a3f-9bb51b11bbc4"},
-    "stripped": {"verdict": "group", "release": "2a2fe67c-9e3e-4433-becf-202151e65bbd", "known_miss": "without ids, editions with the same tracklist cannot be told apart"},
+    "stripped": {"verdict": "group", "release": "de5f46f6-3e5c-4eb2-bf28-e5c570ffc194", "known_miss": "without ids, editions with the same tracklist cannot be told apart"},
     "facts": {
       "local_album_id": "romantic-warrior",
       "title": "Romantic Warrior",

@@ -2251,10 +2251,17 @@ async fn marks_on_a_copy_without_files_follow_to_the_copy_with_files() {
         [format!("4 {gone}")],
         "the dropped rating is kept in the audit"
     );
+    assert!(
+        read(&format!("SELECT id FROM local_albums WHERE id = '{gone}'")).is_empty(),
+        "the empty duplicate copy is pruned"
+    );
     assert_eq!(
-        read("SELECT local_album_id FROM library_play_history"),
-        std::slice::from_ref(&gone),
-        "plays stay"
+        read(
+            "SELECT COALESCE(local_album_id, '<unlinked>') || ' ' || track_name \
+             FROM library_play_history"
+        ),
+        ["<unlinked> Song"],
+        "plays stay unlinked after the empty duplicate is pruned"
     );
     let ops = crate::common::library::operations(&library);
     let view = album_history_view(&ops, &kept, "fan").expect("history reads");
