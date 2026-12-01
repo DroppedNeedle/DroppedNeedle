@@ -133,6 +133,7 @@ media_history_imports
 media_imported_listens
 media_navidrome_folder_preferences
 media_playback_events
+media_scrobble_status
 user_listening_prefs
 
 [tool]

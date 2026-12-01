@@ -19,6 +19,9 @@ export type NowPlayingVisibility = components['schemas']['NowPlayingVisibility']
 
 // shapes come straight from the generated v3 contract (no hand mirror)
 export type ScrobblePreferences = components['schemas']['ScrobblePreferences'];
+export type ScrobbleStatus = components['schemas']['ScrobbleStatus'];
+export type ServiceScrobbleStatus = components['schemas']['ServiceScrobbleStatus'];
+export type ScrobbleIssue = components['schemas']['ScrobbleIssue'];
 // The generator marks every update field required (openapi-typescript treats
 // defaulted props as always present), but the route is a partial update:
 // absent fields keep their stored values (#[serde(default)] on the backend
@@ -65,6 +68,21 @@ export const getScrobblePreferencesQuery = () =>
 	createQuery(() => ({
 		...getScrobblePreferencesQueryOptions(authStore.user?.id),
 		enabled: Boolean(authStore.user?.id)
+	}));
+
+const SCROBBLE_STATUS_POLL_MS = 15_000;
+
+export const getScrobbleStatusQuery = (enabled: Getter<boolean> = () => true) =>
+	createQuery(() => ({
+		queryKey: ScrobblePreferencesQueryKeyFactory.status(authStore.user?.id),
+		queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/me/scrobble-status'), { signal }),
+		enabled: Boolean(authStore.user?.id) && enabled(),
+		refetchInterval: (query) => {
+			const data = query.state.data;
+			return (data?.lastfm.waiting ?? 0) > 0 || (data?.listenbrainz.waiting ?? 0) > 0
+				? SCROBBLE_STATUS_POLL_MS
+				: false;
+		}
 	}));
 
 // invalidate so the card and discovery views re-read updated preferences

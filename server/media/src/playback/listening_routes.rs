@@ -37,7 +37,7 @@ use super::listening::{
 };
 use super::models::{
     LinkStatus, ListenBrainzConnectRequest, MixGrantState, ScrobblePreferences,
-    ScrobblePreferencesUpdate,
+    ScrobblePreferencesUpdate, ScrobbleStatus,
 };
 use super::presence::PresenceRegistry;
 use super::sqlite::off_worker;
@@ -229,6 +229,29 @@ pub async fn update_scrobble_preferences(
         )),
         Err(error) => Err(store_error(error)),
     }
+}
+
+/// Read the caller's scrobble delivery health for Last.fm and ListenBrainz.
+#[utoipa::path(
+    get,
+    tag = "listening",
+    path = "/api/v3/me/scrobble-status",
+    responses(
+        (status = 200, description = "Scrobble delivery health", body = ScrobbleStatus),
+        (status = 401, description = "Not authenticated"),
+        (status = 503, description = "The server is busy; try again"),
+    )
+)]
+pub async fn get_scrobble_status(
+    State(deps): State<ListeningDeps>,
+    User(user): User,
+) -> Result<Json<ScrobbleStatus>, ApiError> {
+    let status = deps
+        .store
+        .scrobble_status(user.user_id())
+        .await
+        .map_err(store_error)?;
+    Ok(Json(status))
 }
 
 /// Link the caller's ListenBrainz account. The credential verifies first;
@@ -516,6 +539,7 @@ where
             get_scrobble_preferences,
             update_scrobble_preferences
         ))
+        .user(routes!(get_scrobble_status))
         .user(routes!(
             connect_listenbrainz_route,
             disconnect_listenbrainz_route

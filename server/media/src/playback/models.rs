@@ -449,3 +449,37 @@ pub struct ListenBrainzConnectRequest {
     #[serde(default)]
     pub import_history: bool,
 }
+
+/// Why a scrobble service needs attention or is waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrobbleIssue {
+    /// The service rejected the user's session or token; reconnecting fixes it.
+    SessionDisconnected,
+    /// Last.fm rejected the server's API key; plays wait for an admin to fix it.
+    ServerKeyRejected,
+    /// The user reached Last.fm's daily scrobble limit; plays wait.
+    DailyLimit,
+    /// The service is temporarily unavailable or rate-limiting; plays wait.
+    Retrying,
+}
+
+/// Scrobble forwarding health for one service.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ServiceScrobbleStatus {
+    /// When the last scrobble landed on this service, unix seconds.
+    pub last_scrobbled_at: Option<i64>,
+    /// Plays waiting in the queue to be sent to this service.
+    pub waiting: i64,
+    /// Current delivery problem, if any.
+    pub issue: Option<ScrobbleIssue>,
+}
+
+/// Per-service scrobble forwarding health for the caller.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ScrobbleStatus {
+    /// Last.fm scrobble health.
+    pub lastfm: ServiceScrobbleStatus,
+    /// ListenBrainz scrobble health.
+    pub listenbrainz: ServiceScrobbleStatus,
+}

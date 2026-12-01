@@ -6671,6 +6671,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/scrobble-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the caller's scrobble delivery health for Last.fm and ListenBrainz. */
+        get: operations["get_scrobble_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/section-prefs": {
         parameters: {
             query?: never;
@@ -25594,6 +25611,11 @@ export interface components {
             before: string[];
             name: string;
         };
+        /**
+         * @description Why a scrobble service needs attention or is waiting.
+         * @enum {string}
+         */
+        ScrobbleIssue: "session_disconnected" | "server_key_rejected" | "daily_limit" | "retrying";
         /** @description One native now-playing forward, by name. */
         ScrobbleNowPlayingRequest: {
             /** @description Album title. */
@@ -25670,6 +25692,13 @@ export interface components {
             services?: {
                 [key: string]: components["schemas"]["ServiceResult"];
             };
+        };
+        /** @description Per-service scrobble forwarding health for the caller. */
+        ScrobbleStatus: {
+            /** @description Last.fm scrobble health. */
+            lastfm: components["schemas"]["ServiceScrobbleStatus"];
+            /** @description ListenBrainz scrobble health. */
+            listenbrainz: components["schemas"]["ServiceScrobbleStatus"];
         };
         /** @description One native scrobble, by name. */
         ScrobbleSubmitRequest: {
@@ -26297,6 +26326,21 @@ export interface components {
              *     within two weeks of the play; a now-playing report is sent once.
              */
             queued: boolean;
+        };
+        /** @description Scrobble forwarding health for one service. */
+        ServiceScrobbleStatus: {
+            /** @description Current delivery problem, if any. */
+            issue?: null | components["schemas"]["ScrobbleIssue"];
+            /**
+             * Format: int64
+             * @description When the last scrobble landed on this service, unix seconds.
+             */
+            last_scrobbled_at?: number | null;
+            /**
+             * Format: int64
+             * @description Plays waiting in the queue to be sent to this service.
+             */
+            waiting: number;
         };
         /**
          * @description How a listening service fared in a discover build.
@@ -47430,6 +47474,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server is busy; try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_scrobble_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scrobble delivery health */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScrobbleStatus"];
                 };
             };
             /** @description Not authenticated */

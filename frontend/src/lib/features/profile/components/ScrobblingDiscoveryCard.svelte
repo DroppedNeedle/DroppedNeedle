@@ -22,14 +22,16 @@
 		createLastFmRequestTokenMutation,
 		createSetLastFmCredentialsMutation
 	} from '$lib/features/profile/queries/ConnectionsMutations.svelte';
-	import { getScrobblePreferencesQuery } from '$lib/features/profile/queries/scrobble-preferences.svelte';
 	import {
 		createRefreshPersonalMixMutation,
-		createUpdateScrobblePreferencesMutation
+		createUpdateScrobblePreferencesMutation,
+		getScrobblePreferencesQuery,
+		getScrobbleStatusQuery
 	} from '$lib/features/profile/queries/scrobble-preferences.svelte';
 	import type {
 		NowPlayingVisibility,
-		ScrobblePreferencesUpdate
+		ScrobblePreferencesUpdate,
+		ServiceScrobbleStatus
 	} from '$lib/features/profile/queries/scrobble-preferences.svelte';
 	import { createForgetDiscoverHistoryMutation } from '$lib/features/profile/queries/discover-history.svelte';
 	import {
@@ -71,6 +73,7 @@
 
 	const prefsQuery = getScrobblePreferencesQuery();
 	const prefs = $derived(prefsQuery.data);
+	const scrobbleStatusQuery = getScrobbleStatusQuery(() => Boolean(lb || lfmLinked));
 
 	const requestTokenMutation = createLastFmRequestTokenMutation();
 	const exchangeSessionMutation = createLastFmExchangeSessionMutation();
@@ -102,6 +105,42 @@
 		if (hours < 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`;
 		const days = Math.floor(hours / 24);
 		return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+	}
+	function scrobbleHealth(
+		service: 'lastfm' | 'listenbrainz',
+		status: ServiceScrobbleStatus | undefined
+	): { text: string; warn: boolean } | null {
+		if (!status) return null;
+		if (status.issue === 'session_disconnected') {
+			return {
+				text:
+					service === 'lastfm'
+						? 'Session disconnected · reconnect to scrobble'
+						: 'Token rejected · reconnect to scrobble',
+				warn: true
+			};
+		}
+		const waitingLabel =
+			status.waiting > 0
+				? `${status.waiting} ${status.waiting === 1 ? 'scrobble' : 'scrobbles'} waiting`
+				: null;
+		if (status.issue === 'server_key_rejected' && waitingLabel) {
+			return { text: `${waitingLabel} · server API key rejected`, warn: true };
+		}
+		if (status.issue === 'daily_limit' && waitingLabel) {
+			return { text: `${waitingLabel} · daily limit reached`, warn: false };
+		}
+		if (status.issue === 'retrying' && waitingLabel) {
+			return { text: `${waitingLabel} · retrying`, warn: false };
+		}
+		const lastLabel =
+			status.last_scrobbled_at != null
+				? `Last scrobbled ${checkedAgo(status.last_scrobbled_at)}`
+				: null;
+		if (lastLabel && waitingLabel) return { text: `${lastLabel} · ${waitingLabel}`, warn: false };
+		if (waitingLabel) return { text: waitingLabel, warn: false };
+		if (lastLabel) return { text: lastLabel, warn: false };
+		return null;
 	}
 	function historyLine(history: ListeningHistory): string {
 		if (history.state === 'pending' || history.state === 'exporting')
@@ -332,9 +371,10 @@
 	name: string,
 	username: string | null | undefined,
 	linked: boolean,
-	subtitle?: string
+	subtitle?: string,
+	health?: { text: string; warn: boolean } | null
 )}
-	<div class="flex min-w-0 items-center gap-3">
+	<div class="flex min-w-0 flex-[1_1_12rem] items-center gap-3">
 		<span class="sc-icon {tint}" aria-hidden="true">
 			<Icon class="size-5" />
 		</span>
@@ -342,7 +382,11 @@
 			<div class="flex items-center gap-2">
 				<span class="font-semibold">{name}</span>
 				<span
-					class="status status-sm {linked ? 'status-success' : 'status-error'}"
+					class="status status-sm {linked
+						? health?.warn
+							? 'status-warning'
+							: 'status-success'
+						: 'status-error'}"
 					aria-hidden="true"
 				></span>
 			</div>
@@ -351,6 +395,11 @@
 					@{username || 'linked'}{#if subtitle}
 						· {subtitle}{/if}
 				</p>
+				{#if health}
+					<p class="mt-0.5 text-xs {health.warn ? 'font-medium text-warning' : 'text-muted'}">
+						{health.text}
+					</p>
+				{/if}
 			{:else}
 				<p class="pf-meta">{subtitle ? `Not connected · ${subtitle}` : 'Not connected'}</p>
 			{/if}
@@ -366,13 +415,15 @@
 	{:else}
 		<div>
 			<div class="pf-box px-4 py-3">
-				<div class="flex items-center justify-between gap-3">
+				<div class="flex flex-wrap items-center justify-between gap-3">
 					{@render serviceRow(
 						Music,
 						'text-listenbrainz',
 						'ListenBrainz',
 						lb?.username,
-						Boolean(lb)
+						Boolean(lb),
+						undefined,
+						lb ? scrobbleHealth('listenbrainz', scrobbleStatusQuery.data?.listenbrainz) : null
 					)}
 					<div class="shrink-0">
 						{#if lb}
@@ -548,14 +599,15 @@
 
 		<div>
 			<div class="pf-box px-4 py-3">
-				<div class="flex items-center justify-between gap-3">
+				<div class="flex flex-wrap items-center justify-between gap-3">
 					{@render serviceRow(
 						Radio,
 						'text-lastfm',
 						'Last.fm',
 						lfm?.username,
 						lfmLinked,
-						'Scrobbling and Now Playing'
+						'Scrobbling and Now Playing',
+						lfmLinked ? scrobbleHealth('lastfm', scrobbleStatusQuery.data?.lastfm) : null
 					)}
 					<div class="flex shrink-0 items-center gap-2">
 						{#if lfm}

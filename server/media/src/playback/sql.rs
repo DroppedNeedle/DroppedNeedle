@@ -4,8 +4,11 @@
 // is written in parentheses.
 #![allow(unused_parens, clippy::double_parens)]
 
+use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::corrections::continuation::CURRENT_TRACK;
 use droppedneedle_library::recording_mbid;
+
+use super::forwarding::Service;
 
 droppedneedle_kernel::sql! {
     /// The track a local id names now, with its recording and the release
@@ -78,4 +81,66 @@ droppedneedle_kernel::sql! {
     /// Up to 500 playback events that ended before `?1` (unix ms).
     pub(super) PRUNE_OLD_EVENTS_CHUNK = "DELETE FROM media_playback_events \
          WHERE id IN (SELECT id FROM media_playback_events WHERE ended_at < ?1 LIMIT 500)";
+    /// Record a delivered scrobble and clear any stored delivery error.
+    pub(super) RECORD_SCROBBLE_SUCCESS = "INSERT INTO media_scrobble_status \
+         (user_id, service, last_scrobbled_at, last_error_code, last_error_at, updated_at) \
+         VALUES (?1, ?2, ?3, NULL, NULL, ?3) \
+         ON CONFLICT (user_id, service) DO UPDATE SET \
+          last_scrobbled_at = excluded.last_scrobbled_at, \
+          last_error_code = NULL, \
+          last_error_at = NULL, \
+          updated_at = excluded.updated_at";
+    /// Record a service-level scrobble delivery error, keeping any prior
+    /// `last_scrobbled_at`.
+    pub(super) RECORD_SCROBBLE_ERROR = "INSERT INTO media_scrobble_status \
+         (user_id, service, last_scrobbled_at, last_error_code, last_error_at, updated_at) \
+         VALUES (?1, ?2, NULL, ?3, ?4, ?4) \
+         ON CONFLICT (user_id, service) DO UPDATE SET \
+          last_error_code = excluded.last_error_code, \
+          last_error_at = excluded.last_error_at, \
+          updated_at = excluded.updated_at";
+    /// Clear a stored scrobble error when the user reconnects a service.
+    pub(super) CLEAR_SCROBBLE_ERROR = "UPDATE media_scrobble_status \
+         SET last_error_code = NULL, last_error_at = NULL, updated_at = ?3 \
+         WHERE user_id = ?1 AND service = ?2";
+    /// Drop a user's stored scrobble health row for one service on disconnect.
+    pub(super) DELETE_SCROBBLE_STATUS = "DELETE FROM media_scrobble_status \
+         WHERE user_id = ?1 AND service = ?2";
+    /// One user's stored scrobble delivery health rows.
+    pub(super) SCROBBLE_STATUS_ROWS = "SELECT service, last_scrobbled_at, \
+         last_error_code, last_error_at \
+         FROM media_scrobble_status WHERE user_id = ?1";
+    /// One stored scrobble delivery health row.
+    pub(super) row ScrobbleStatusRow for [SCROBBLE_STATUS_ROWS] {
+        service: Service,
+        last_scrobbled_at: Option<Millis>,
+        last_error_code: Option<String>,
+        last_error_at: Option<Millis>,
+    }
+    /// Live queued or running scrobble jobs for one user, grouped by job kind.
+    pub(super) SCROBBLE_WAITING_COUNTS = "SELECT j.kind AS kind, COUNT(*) AS waiting \
+         FROM durable_jobs j \
+         JOIN library_play_history p ON p.id = j.idempotency_key \
+         WHERE j.state IN ('queued', 'running') \
+           AND j.kind IN ('scrobble.lastfm', 'scrobble.listenbrainz') \
+           AND p.user_id = ?1 \
+         GROUP BY j.kind";
+    /// Count of waiting scrobble jobs for one service kind.
+    pub(super) row WaitingCountRow for [SCROBBLE_WAITING_COUNTS] {
+        kind: String,
+        waiting: i64,
+    }
+    /// One user's Last.fm and ListenBrainz connection rows with link timestamps.
+    pub(super) CONNECTION_META = "SELECT service, connection_data, enabled, \
+         created_at, updated_at \
+         FROM user_connections \
+         WHERE user_id = ?1 AND service IN ('lastfm', 'listenbrainz')";
+    /// One scrobble service connection row with its timestamps.
+    pub(super) row ConnectionMetaRow for [CONNECTION_META] {
+        service: Service,
+        connection_data: String,
+        enabled: bool,
+        created_at: Millis,
+        updated_at: Millis,
+    }
 }

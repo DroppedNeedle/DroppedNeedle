@@ -102,7 +102,11 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	myAppearanceChanged: [key(U, 'appearance', 'mine')],
 	siteAppearanceChanged: [key('admin', 'appearance', 'site'), every('appearance', 'mine')],
 	userCustomCssChanged: [key('admin', 'appearance', 'user-custom-css', 'u')],
-	connectionsChanged: [key(U, 'me', 'connections'), key(U, 'spotify', 'link')],
+	connectionsChanged: [
+		key(U, 'me', 'connections'),
+		key(U, 'spotify', 'link'),
+		key(U, 'me', 'scrobble-status')
+	],
 	sourcePlaylistsChanged: [key(U, 'source-playlists', 'job')],
 	spotifyPlaylistsChanged: [key(U, 'spotify', 'playlists')],
 	playlistSyncChanged: [

@@ -76,6 +76,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(188, "0188_sidebar_expanded.sql"),
     migration!(189, "0189_metadata_snapshots_expiry_index.sql"),
     migration!(190, "0190_lastfm_scrobbling_only.sql"),
+    migration!(191, "0191_media_scrobble_status.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

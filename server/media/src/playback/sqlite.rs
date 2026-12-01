@@ -115,6 +115,62 @@ impl PlaybackStore {
         off_worker(|| self.write_event(user_id, event));
     }
 
+    /// Record a delivered scrobble for `(user_id, service)` and clear any
+    /// stored delivery error. Best-effort: logs a warning on error and never
+    /// fails the scrobble.
+    pub async fn record_scrobble_success(&self, user_id: &str, service: Service, now_ms: i64) {
+        let user_id_owned = user_id.to_owned();
+        if let Err(error) = self
+            .db
+            .write(Lane::Background, "playback-scrobble-success", move |tx| {
+                tx.execute(
+                    sql::RECORD_SCROBBLE_SUCCESS.text(),
+                    rusqlite::params![user_id_owned, service, now_ms],
+                )?;
+                Ok::<_, DbError>(())
+            })
+            .await
+        {
+            tracing::warn!(
+                %error,
+                user_id,
+                service = service.as_str(),
+                "scrobble delivery success not recorded"
+            );
+        }
+    }
+
+    /// Record a service-level scrobble delivery error for `(user_id, service)`.
+    /// Best-effort: logs a warning on error and never fails the scrobble.
+    pub async fn record_scrobble_error(
+        &self,
+        user_id: &str,
+        service: Service,
+        code: &'static str,
+        now_ms: i64,
+    ) {
+        let user_id_owned = user_id.to_owned();
+        if let Err(error) = self
+            .db
+            .write(Lane::Background, "playback-scrobble-error", move |tx| {
+                tx.execute(
+                    sql::RECORD_SCROBBLE_ERROR.text(),
+                    rusqlite::params![user_id_owned, service, code, now_ms],
+                )?;
+                Ok::<_, DbError>(())
+            })
+            .await
+        {
+            tracing::warn!(
+                %error,
+                user_id,
+                service = service.as_str(),
+                code,
+                "scrobble delivery error not recorded"
+            );
+        }
+    }
+
     /// Delete playback events that ended more than [`PLAYBACK_EVENTS_RETENTION_DAYS`]
     /// days before `now_ms` (unix ms), in 500-row background chunks. Never
     /// touches counted play history (`library_play_history`).
