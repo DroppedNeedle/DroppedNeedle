@@ -25,7 +25,7 @@ RUN --mount=type=cache,id=dn-e2e-mocks-registry,target=/usr/local/cargo/registry
 COPY server/testkit/ ./server/testkit/
 COPY server/tests/fixtures/ ./server/tests/fixtures/
 RUN --mount=type=cache,id=dn-e2e-mocks-registry,target=/usr/local/cargo/registry \
-    cargo build --locked --offline --manifest-path server/Cargo.toml -p droppedneedle-testkit --bin droppedneedle-mocks \
+    cargo build --locked --manifest-path server/Cargo.toml -p droppedneedle-testkit --bin droppedneedle-mocks \
     && cp server/target/debug/droppedneedle-mocks /usr/local/bin/droppedneedle-mocks \
     && rm -rf server/target
 
