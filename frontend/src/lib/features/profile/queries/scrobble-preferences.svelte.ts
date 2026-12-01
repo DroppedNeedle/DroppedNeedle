@@ -67,8 +67,7 @@ export const getScrobblePreferencesQuery = () =>
 		enabled: Boolean(authStore.user?.id)
 	}));
 
-// invalidate so the card and home/discover re-read the new primary source;
-// the album and artist shelves follow it too
+// invalidate so the card and discovery views re-read updated preferences
 export const createUpdateScrobblePreferencesMutation = () =>
 	createAppMutation(() => ({
 		effects: () => [recommendationSourcesChanged(authStore.user?.id)],

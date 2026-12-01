@@ -20,7 +20,6 @@ const prefs: ScrobblePreferences = {
 	scrobble_to_lastfm: false,
 	scrobble_to_listenbrainz: false,
 	navidrome_handles_external_scrobbles: true,
-	primary_music_source: 'listenbrainz',
 	now_playing_visibility: 'full',
 	auto_request_personal_mix: false
 };
@@ -114,7 +113,7 @@ describe('Last.fm link on the profile', () => {
 	it('says Last.fm is off instead of offering Connect while the admin left it off', async () => {
 		fakeApi({
 			'GET /api/v3/me/connections': { connections: [] },
-			'GET /api/v3/me/scrobble-preferences': { ...prefs, primary_music_source: 'lastfm' },
+			'GET /api/v3/me/scrobble-preferences': prefs,
 			'GET /api/v3/home/integration-status': integrations(false),
 			'GET /api/v3/discover/prefs': discoverPrefs,
 			'GET /api/v3/me/listening-history': nothing
@@ -122,17 +121,14 @@ describe('Last.fm link on the profile', () => {
 		await renderWithQuery(ScrobblingDiscoveryCard, { navidromeEnabled: false });
 
 		await expect.element(page.getByText('Last.fm is off on this server.')).toBeVisible();
+		await expect.element(page.getByText('Scrobbling and Now Playing')).toBeVisible();
 		// Only ListenBrainz's Connect is left.
 		await expect.element(page.getByRole('button', { name: 'Connect' })).toBeVisible();
 		expect(page.getByRole('button', { name: 'Connect' }).elements()).toHaveLength(1);
 
-		// The rows below follow the switch: no scrobbling, and Home and
-		// Discover follow ListenBrainz.
+		// Scrobbling is disabled while off, and there is no Primary source picker.
 		await expect.element(page.getByText('Off on this server.', { exact: true })).toBeVisible();
-		await expect.element(page.getByRole('button', { name: 'Last.fm', exact: true })).toBeDisabled();
-		await expect
-			.element(page.getByRole('button', { name: 'ListenBrainz', exact: true }))
-			.toHaveAttribute('aria-pressed', 'true');
+		await expect.element(page.getByText('Primary source')).not.toBeInTheDocument();
 	});
 
 	it('asks for the user’s own key pair when no key pair is set up', async () => {
@@ -155,6 +151,14 @@ describe('Last.fm link on the profile', () => {
 		await expect.element(connectLastFm).toBeVisible();
 		await connectLastFm.click();
 		await expect.element(page.getByLabelText('Last.fm API key')).toBeVisible();
+		await expect
+			.element(
+				page.getByText(
+					'Existing keys scrobble free; creating a new key requires Last.fm Pro once.',
+					{ exact: false }
+				)
+			)
+			.toBeVisible();
 	});
 });
 

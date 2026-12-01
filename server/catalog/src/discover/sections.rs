@@ -136,8 +136,6 @@ impl SectionZone {
 pub enum Requires {
     /// A linked ListenBrainz account.
     Listenbrainz,
-    /// A linked Last.fm account.
-    Lastfm,
     /// The library.
     Library,
     /// Sound analysis, switched on by an admin.
@@ -149,7 +147,6 @@ impl Requires {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Listenbrainz => "listenbrainz",
-            Self::Lastfm => "lastfm",
             Self::Library => "library",
             Self::SoundAnalysis => "sound_analysis",
         }

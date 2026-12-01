@@ -37,7 +37,7 @@ use super::taste_store::{self, ArtistOut, Build, BuildRow, Kept, KnownGroupOut};
 use crate::discover::cache::ForgetCounts;
 use crate::discover::due::Due;
 use crate::discover::facts::plan;
-use crate::discover::listening::{Ask, ListenSource, ListeningData};
+use crate::discover::listening::{Ask, ListeningData};
 use crate::discover::queue::QueueSettings;
 use crate::discover::queue::build::BuildContext;
 use crate::discover::queue::seeds;
@@ -133,10 +133,7 @@ impl TasteJobs {
         // ListenBrainz's top artists, only while the imported history is
         // not current, and only while the day's background reads have room.
         let mut incomplete = false;
-        let follows_listenbrainz =
-            policy.blends(settings.blend_services) || source == ListenSource::Listenbrainz;
-        let wants_listenbrainz =
-            user.listenbrainz.is_some() && follows_listenbrainz && !history.import_current;
+        let wants_listenbrainz = user.listenbrainz.is_some() && !history.import_current;
         let read_listenbrainz = wants_listenbrainz
             && match plan::room(self.listening.facts()).await {
                 Ok(room) => room > 0,

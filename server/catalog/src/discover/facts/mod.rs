@@ -119,8 +119,6 @@ droppedneedle_kernel::spelled!(FactKind {
 pub enum FactSource {
     /// ListenBrainz labs' similar-artists list.
     Labs,
-    /// Last.fm's similar artists. First written by later work.
-    LastFm,
     /// ListenBrainz's popularity counts.
     ListenBrainz,
     /// The install's MusicBrainz source (discographies and band links).
@@ -129,7 +127,6 @@ pub enum FactSource {
 
 droppedneedle_kernel::spelled!(FactSource {
     Labs => "listenbrainz_labs",
-    LastFm => "lastfm",
     ListenBrainz => "listenbrainz",
     MusicBrainz => "musicbrainz",
 });
@@ -139,13 +136,10 @@ droppedneedle_kernel::spelled!(FactSource {
 pub enum ListSource {
     /// ListenBrainz labs' co-listening list.
     Labs,
-    /// Last.fm's similar artists. First written by later work.
-    LastFm,
 }
 
 droppedneedle_kernel::spelled!(ListSource {
     Labs => "listenbrainz_labs",
-    LastFm => "lastfm",
 });
 
 /// How a fact's last read went.

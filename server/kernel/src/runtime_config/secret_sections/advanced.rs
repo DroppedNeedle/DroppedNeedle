@@ -1,23 +1,18 @@
-//! Advanced tuning: Discover, AudioDB, images and retention.
+//! Advanced tuning: AudioDB, images and retention.
 
 use super::*;
 
 // --- advanced_settings (closed export allowlist) ---------------------------
-// Kept: the Discover tuning, the AudioDB switches and key,
-// image serving, and the retention and prune cadences. Cache lifetimes,
-// precache pacing, HTTP limits and the browser cache lifetimes are fixed
-// in code; a v2 export that carries them has them reported as dropped.
-// The AudioDB key is encrypted at rest now (v2 stored it plaintext).
+// Kept: the AudioDB switches and key, image serving, and the retention and
+// prune cadences. Cache lifetimes, precache pacing, HTTP limits and the
+// browser cache lifetimes are fixed in code; a v2 export that carries them
+// has them reported as dropped. The AudioDB key is encrypted at rest now
+// (v2 stored it plaintext).
 
-/// Advanced tuning: Discover, AudioDB, images and retention.
+/// Advanced tuning: AudioDB, images and retention.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct AdvancedSettings {
-    /// MusicBrainz lookups one Last.fm album batch may spend.
-    pub discover_queue_lastfm_mbid_max_lookups: i64,
-    /// Whether Discover blends Last.fm and ListenBrainz for a user who
-    /// links both, instead of following only their primary service.
-    pub discover_blend_listening_services: bool,
     /// AudioDB master switch.
     pub audiodb_enabled: bool,
     /// AudioDB name-search fallback.
@@ -43,8 +38,6 @@ pub struct AdvancedSettings {
 impl Default for AdvancedSettings {
     fn default() -> Self {
         Self {
-            discover_queue_lastfm_mbid_max_lookups: 10,
-            discover_blend_listening_services: true,
             audiodb_enabled: true,
             audiodb_name_search_fallback: false,
             direct_remote_images_enabled: true,
@@ -63,12 +56,6 @@ impl Section for AdvancedSettings {
     fn validate(&self) -> Result<(), ConfigError> {
         let key = Self::KEY;
         let ints: &[(&str, i64, i64, i64)] = &[
-            (
-                "discover_queue_lastfm_mbid_max_lookups",
-                self.discover_queue_lastfm_mbid_max_lookups,
-                1,
-                50,
-            ),
             (
                 "request_history_retention_days",
                 self.request_history_retention_days,

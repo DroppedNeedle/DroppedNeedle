@@ -414,15 +414,13 @@ pub(crate) async fn build_on(
             budget: Arc::new(kept_facts.clone()),
         },
     ));
-    // Read live so turning ListenBrainz, Last.fm or lyrics on or off takes effect
+    // Read live so turning ListenBrainz or lyrics on or off takes effect
     // at once.
     let lyrics = OnlineLyrics::new(&providers, config_store.live());
     let enrichment = production_enrichment(
         &providers,
         config_store.live(),
-        config_store.live(),
         listening.clone(),
-        auth.users.clone(),
         lyrics.clone(),
     );
     let catalog_inputs = CatalogInputs {
@@ -452,7 +450,6 @@ pub(crate) async fn build_on(
         Upstream::new(
             providers.clone(),
             Arc::new(LiveCatalogSettings::new(config_store)),
-            auth.users.clone(),
             listening.clone(),
         ),
         local,
@@ -492,7 +489,6 @@ pub(crate) async fn build_on(
         library_ports(
             p,
             &providers,
-            &auth,
             &artwork,
             &scans,
             lyrics,
@@ -574,7 +570,7 @@ pub(crate) async fn build_on(
         library.sound.clone(),
     ));
     let concerts = droppedneedle_catalog::concerts::ConcertsSetup::from_platform(p, &providers);
-    let precache_sources = jobs::catalog_precache(&catalog_setup, config_store, listening.clone());
+    let precache_sources = jobs::catalog_precache(&catalog_setup, config_store);
     let handlers = build_job_handlers(
         p,
         &media,
@@ -622,7 +618,6 @@ pub(crate) async fn build_on(
         &outbound,
         &library,
         &providers,
-        &auth,
         &catalog_setup,
         &acquire,
         &jobs,
@@ -824,7 +819,6 @@ fn build_settings_and_effects(
     outbound: &Outbound,
     library: &LibrarySetup,
     providers: &Arc<Providers>,
-    auth: &AuthSetup,
     catalog_setup: &CatalogSetup,
     acquire: &AcquireSetup,
     jobs: &JobsSetup,
@@ -857,7 +851,6 @@ fn build_settings_and_effects(
         outbound,
         library.management_settings.clone(),
         SettingsSetup::live_probes(p, providers),
-        auth.users.lastfm.clone(),
         library.bins.clone(),
         appearance,
         acquire.deemix.clone(),
@@ -921,7 +914,6 @@ fn spawn_background_loops(
 fn library_ports(
     p: &Platform,
     providers: &Arc<Providers>,
-    auth: &AuthSetup,
     artwork: &ArtworkService,
     scans: &jobs::ScansEnded,
     lyrics: OnlineLyrics,
@@ -932,7 +924,6 @@ fn library_ports(
         Upstream::new(
             providers.clone(),
             Arc::new(LiveCatalogSettings::new(&p.settings)),
-            auth.users.clone(),
             listening,
         ),
         artwork.clone(),

@@ -679,7 +679,7 @@ const LAYOUT: &str = "auto_vacuum=incremental";
 /// Bump by hand when a release must not read the answers an earlier one
 /// kept. Rows otherwise carry across releases; one that no longer decodes
 /// reads as a miss.
-const CACHE_VERSION: &str = "1";
+const CACHE_VERSION: &str = "2";
 
 /// The file's version stamp: the schema, the layout and [`CACHE_VERSION`],
 /// so any change starts a new file. Never 0, which a new or half-made file

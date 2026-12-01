@@ -1,6 +1,6 @@
 <script lang="ts">
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
-	import { Database, History, ImageIcon } from 'lucide-svelte';
+	import { History, ImageIcon } from 'lucide-svelte';
 	import {
 		createSaveAdvancedSettingsMutation,
 		getAdvancedSettingsQuery
@@ -10,7 +10,6 @@
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
 	import SettingsSectionCollapse from './SettingsSectionCollapse.svelte';
-	import SettingsStorageQueue from './SettingsStorageQueue.svelte';
 	import SettingsAudioDB from './SettingsAudioDB.svelte';
 
 	const section = createSettingsSection(
@@ -19,42 +18,26 @@
 		{ savedMessage: 'Saved. Some changes apply after a page reload.' }
 	);
 
-	let openStorageQueue = $state(true);
-	let openAudioDB = $state(false);
+	let openAudioDB = $state(true);
 	let openRetention = $state(false);
 
-	const QUEUE_FIELDS = ['discover_queue_lastfm_mbid_max_lookups'];
 	const RETENTION_FIELDS = [
 		'request_history_retention_days',
 		'ignored_releases_retention_days',
 		'store_prune_interval_hours'
 	];
-	const queueRefused = $derived(QUEUE_FIELDS.some((field) => section.fieldError(field)));
 	const retentionRefused = $derived(RETENTION_FIELDS.some((field) => section.fieldError(field)));
 </script>
 
 <div class="space-y-6">
-	<SettingsPaneHeader title="Advanced Settings" description="Control Discover and image loading." />
+	<SettingsPaneHeader
+		title="Advanced Settings"
+		description="Control image loading and retention."
+	/>
 
 	<QueryBoundary query={section} what="the advanced settings">
 		{#snippet children(draft)}
 			<div class="space-y-6">
-				<SettingsSectionCollapse
-					title="Discover"
-					description="Set how Discover reads Last.fm and ListenBrainz"
-					icon={Database}
-					iconBgClass="bg-warning/10"
-					iconTextClass="text-warning"
-					bind:isOpen={openStorageQueue}
-					reveal={queueRefused}
-					name="advanced-settings"
-				>
-					<SettingsStorageQueue
-						bind:data={() => draft, (value) => Object.assign(draft, value)}
-						fieldError={section.fieldError}
-					/>
-				</SettingsSectionCollapse>
-
 				<SettingsSectionCollapse
 					title="AudioDB Images"
 					description="Manage artwork from TheAudioDB, including fanart, thumbnails, and logos"

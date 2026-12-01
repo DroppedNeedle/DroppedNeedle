@@ -11,7 +11,6 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import AlbumAboutCard from './AlbumAboutCard.svelte';
-	import LastFmAlbumEnrichmentComponent from '$lib/features/lastfm/components/LastFmAlbumEnrichment.svelte';
 	import DeleteAlbumModal from '$lib/features/album/components/DeleteAlbumModal.svelte';
 	import EmptyCopyNote from './EmptyCopyNote.svelte';
 	import ForgetAlbumModal from './ForgetAlbumModal.svelte';
@@ -271,17 +270,10 @@
 		return undefined;
 	});
 
-	const albumAboutHasContent = $derived(
-		Boolean(albumState.albumAbout?.summary?.trim()) ||
-			(albumState.albumAbout?.tags?.length ?? 0) > 0
-	);
 	const knownAlbumTags = $derived.by(() => {
 		const seen = new SvelteSet<string>();
 		const unique: string[] = [];
-		for (const tag of [
-			...(albumState.albumAbout?.tags ?? []),
-			...(albumState.lastfmEnrichment?.tags ?? []).map((t) => t.name)
-		]) {
+		for (const tag of albumState.albumAbout?.tags ?? []) {
 			const key = tag.toLowerCase();
 			if (seen.has(key)) continue;
 			seen.add(key);
@@ -669,21 +661,10 @@
 				<AlbumAboutCard about={albumState.albumAbout} loading={albumState.loadingAbout} />
 			</LazySection>
 
-			{#if !albumState.loadingAbout && !albumAboutHasContent && (albumState.loadingLastfm || albumState.lastfmEnrichment)}
-				<LazySection key={data.albumId} onshow={albumState.showLastfm}>
-					<LastFmAlbumEnrichmentComponent
-						enrichment={albumState.lastfmEnrichment}
-						loading={albumState.loadingLastfm}
-					/>
-				</LazySection>
-			{/if}
-
 			<LazySection>
 				<AlbumPluginDetails
 					releaseGroupMbid={album.musicbrainz_id}
-					hasNotes={Boolean(
-						albumState.albumAbout?.summary?.trim() || albumState.lastfmEnrichment?.summary
-					)}
+					hasNotes={Boolean(albumState.albumAbout?.summary?.trim())}
 					knownTags={knownAlbumTags}
 				/>
 			</LazySection>

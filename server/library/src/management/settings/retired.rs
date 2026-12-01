@@ -110,12 +110,34 @@ impl<'a> Stored<'a> {
             .filter(|value| !value.is_null())
     }
 
+    fn stored_genre_sources(&self) -> Option<&'a [Value]> {
+        self.profile
+            .get("genres")
+            .and_then(|genres| genres.get("sources"))
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+    }
+
+    fn used_lastfm_genres(&self) -> bool {
+        self.stored_genre_sources().is_some_and(|sources| {
+            sources
+                .iter()
+                .any(|source| source.as_str() == Some("lastfm"))
+        })
+    }
+
     /// The revision `effective` had with the options the stored document
     /// still holds: the stored profile's values for keys the profile no
     /// longer has, then the folder's removed overrides on top.
     fn revision(&self, effective: &LibraryManagementProfile) -> String {
         let mut payload = serde_json::to_value(effective).unwrap_or(Value::Null);
         fill_missing(&mut payload, self.profile);
+        if self.used_lastfm_genres()
+            && let Some(sources) = self.stored_genre_sources()
+            && let Some(genres) = payload.get_mut("genres").and_then(Value::as_object_mut)
+        {
+            genres.insert("sources".to_owned(), Value::Array(sources.to_vec()));
+        }
         let removed = UNREAD_OVERRIDES
             .iter()
             .copied()
@@ -137,6 +159,9 @@ impl<'a> Stored<'a> {
             && value.as_bool() != Some(effective.identity.automatic_edition_acceptance_enabled)
         {
             return Some("its own automatic edition acceptance setting is gone");
+        }
+        if effective.genres.enabled && self.used_lastfm_genres() {
+            return Some("Last.fm is no longer a genre source");
         }
         let artwork_on = effective.artwork.embedded_enabled || effective.artwork.external_enabled;
         let providers = self
@@ -168,5 +193,69 @@ fn fill_missing(target: &mut Value, stored: &Value) {
             }
             Some(existing) => fill_missing(existing, value),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::management::settings::{PICARD_ORGANIZER_PROFILE_ID, initial_settings};
+    use crate::policy::stable_hash;
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
+
+    #[test]
+    fn lastfm_genre_retirement_reports_reason_when_enabled_and_repins_when_disabled() {
+        let make = |genres_enabled: bool| {
+            let mut settings = initial_settings();
+            let picard = settings
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.id == PICARD_ORGANIZER_PROFILE_ID)
+                .expect("picard profile");
+            picard.enrichment.lyrics.preserve_existing = true;
+            picard.identity.automatic_edition_acceptance_enabled = true;
+            picard.genres.enabled = genres_enabled;
+            let assignment = LibraryManagementRootAssignment {
+                root_id: "music".to_owned(),
+                profile_id: Some(PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                enabled: true,
+                ..LibraryManagementRootAssignment::default()
+            };
+            let effective = pin_profile(&settings, &assignment).expect("pins");
+            let mut before = serde_json::to_value(&effective).expect("serializes");
+            before["genres"]["sources"] = json!(["musicbrainz", "lastfm"]);
+            before["genres"]["lastfm_minimum_weight"] = json!(10);
+            before["genres"]["lastfm_whitelist_only"] = json!(true);
+            before.as_object_mut().expect("object").remove("revision");
+
+            let mut document = serde_json::to_value(&settings).expect("serializes");
+            for profile in document["profiles"].as_array_mut().expect("profiles") {
+                if profile["id"] == PICARD_ORGANIZER_PROFILE_ID {
+                    profile["genres"]["sources"] = json!(["musicbrainz", "lastfm"]);
+                    profile["genres"]["lastfm_minimum_weight"] = json!(10);
+                    profile["genres"]["lastfm_whitelist_only"] = json!(true);
+                }
+            }
+            document["root_assignments"] = json!([LibraryManagementRootAssignment {
+                activation_profile_revision: Some(stable_hash(&before)),
+                ..assignment
+            }]);
+            serde_json::from_value::<LibraryManagement>(document).expect("decodes")
+        };
+
+        let mut enabled = make(true);
+        let carried = carry_removed_options(&mut enabled);
+        assert!(carried.repinned.is_empty());
+        assert_eq!(
+            carried.kept_stale,
+            vec![("music".to_owned(), "Last.fm is no longer a genre source")]
+        );
+
+        let mut disabled = make(false);
+        let carried = carry_removed_options(&mut disabled);
+        assert_eq!(carried.repinned, vec!["music".to_owned()]);
+        assert!(carried.kept_stale.is_empty());
     }
 }

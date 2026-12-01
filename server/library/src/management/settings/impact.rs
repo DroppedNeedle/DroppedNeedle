@@ -197,7 +197,6 @@ pub fn is_restrictive_profile_change(
     for path in [
         ["metadata", "preserve_embedded_art_during_scrub"].as_slice(),
         &["genres", "listenbrainz_curated_only"],
-        &["genres", "lastfm_whitelist_only"],
         &["genres", "write_primary_only_for_constrained_formats"],
         &["artwork", "never_replace_with_smaller"],
     ] {
@@ -394,11 +393,7 @@ pub fn is_restrictive_profile_change(
     {
         *count = old_raw.clone();
     }
-    for threshold in [
-        "musicbrainz_minimum_count",
-        "listenbrainz_minimum_count",
-        "lastfm_minimum_weight",
-    ] {
+    for threshold in ["musicbrainz_minimum_count", "listenbrainz_minimum_count"] {
         let raises = new
             .get("genres")
             .and_then(|genres| genres.get(threshold))

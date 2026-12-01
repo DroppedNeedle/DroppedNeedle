@@ -109,9 +109,6 @@
 	// Scrobble accounts are each user's own, on /profile. Anything else is
 	// an admin's settings tab, so a member is told to ask instead.
 	function connectLink(requires: string): { href: string; label: string } | null {
-		if (requires === 'lastfm') {
-			return { href: withBasePath('/profile#scrobbling'), label: 'Connect Last.fm' };
-		}
 		if (requires === 'listenbrainz') {
 			return { href: withBasePath('/profile#scrobbling'), label: 'Connect ListenBrainz' };
 		}

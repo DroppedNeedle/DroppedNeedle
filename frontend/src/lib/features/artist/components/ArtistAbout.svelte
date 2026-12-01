@@ -1,8 +1,7 @@
 <!--
-	The artist page's About card: the biography (Last.fm's when it has one,
-	else MusicBrainz's), a column of real facts and the artist's links, then
-	the MusicBrainz link line for a library artist and the stores that
-	support the artist.
+	The artist page's About card: the biography, a column of real facts and
+	the artist's links, then the MusicBrainz link line for a library artist
+	and the stores that support the artist.
 -->
 <script lang="ts" module>
 	export interface AboutFact {
@@ -17,17 +16,13 @@
 	import Card from '$lib/ui/Card.svelte';
 	import ArtistDescription from './ArtistDescription.svelte';
 	import ArtistLinks from './ArtistLinks.svelte';
-	import LastFmEnrichment from '$lib/features/lastfm/components/LastFmEnrichment.svelte';
 
 	type ExternalLink = components['schemas']['ExternalLink'];
-	type LastFmArtistEnrichment = components['schemas']['LastFmArtistEnrichment'];
 
 	interface Props {
 		name: string;
 		description?: string | null;
 		descriptionLoading?: boolean;
-		lastfm?: LastFmArtistEnrichment | null;
-		lastfmLoading?: boolean;
 		facts: AboutFact[];
 		links: ExternalLink[];
 		musicbrainzUrl?: string | null;
@@ -41,8 +36,6 @@
 		name,
 		description = null,
 		descriptionLoading = false,
-		lastfm = null,
-		lastfmLoading = false,
 		facts,
 		links,
 		musicbrainzUrl = null,
@@ -65,12 +58,7 @@
 		<div class="dn-about__main">
 			<h2 id="artist-about-title" class="dn-about__title">About {name}</h2>
 			<div class="dn-about__text mt-4 text-[0.9375rem] text-base-content">
-				{#if !lastfm?.bio}
-					<ArtistDescription {description} loading={descriptionLoading} />
-				{/if}
-				{#if lastfmLoading || lastfm}
-					<LastFmEnrichment enrichment={lastfm} loading={lastfmLoading} />
-				{/if}
+				<ArtistDescription {description} loading={descriptionLoading} />
 			</div>
 		</div>
 

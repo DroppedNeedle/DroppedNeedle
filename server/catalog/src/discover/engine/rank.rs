@@ -4,14 +4,11 @@
 //!
 //! 1. Support: an artist's support is the sum, over every seed whose
 //!    list names it, of that seed's weight times the link's strength.
-//!    Agreement between seeds is that sum. A link Last.fm's list names as
-//!    well as labs' is [`proposed::AGREEMENT_BOOST`] times as strong; one
-//!    only Last.fm names counts with its match, fame divided out the same
-//!    way ([`fame_divided`]). A seed the person asked for less from
-//!    ("Less from this") weighs [`proposed::LESS_FROM_SEED`] of its weight,
-//!    and one they asked for more from [`proposed::MORE_FROM_SEED`] times
-//!    it ([`tuned_weight`]), so every link of it counts that much less or
-//!    more.
+//!    Agreement between seeds is that sum. A seed the person asked for less
+//!    from ("Less from this") weighs [`proposed::LESS_FROM_SEED`] of its
+//!    weight, and one they asked for more from [`proposed::MORE_FROM_SEED`]
+//!    times it ([`tuned_weight`]), so every link of it counts that much less
+//!    or more.
 //! 2. Artist gates: not an artist the person knows, not one the library
 //!    has with a MusicBrainz id (an album of theirs held or not), not one
 //!    they turned down, not Various Artists or another special-purpose id.
@@ -41,7 +38,6 @@ use super::candidate::{Candidate, CandidateKind, Link, Path, PathArtist, PathKin
 use super::select::{Exposure, Floors};
 use super::weekly::Depth;
 use crate::discover::feedback::Feedback;
-use crate::discover::listening::similar::FAME_EXPONENT;
 use crate::discover::listening::{RankedAlbum, gate};
 
 /// The numbers the pool and the selection were built with, each proposed:
@@ -50,8 +46,6 @@ pub mod proposed {
     /// A day, ms.
     const DAY_MS: i64 = 86_400_000;
 
-    /// How much stronger a link is when Last.fm's list names it too.
-    pub const AGREEMENT_BOOST: f64 = 1.25;
     /// With two taste groups or more, the least part of an artist's support
     /// one group gives before the artist is a hub, and left out.
     pub const HUB_SHARE: f64 = 0.6;
@@ -210,18 +204,13 @@ pub struct ListRow {
     pub strength: f64,
 }
 
-/// One seed's kept lists: labs' and, where a Last.fm key works, Last.fm's,
-/// each with the date it was fetched.
+/// One seed's kept labs list, with the date it was fetched.
 #[derive(Debug, Clone, Default)]
 pub struct SeedLists {
     /// Labs' list.
     pub labs: Vec<ListRow>,
     /// When labs' list was fetched, unix ms.
     pub labs_fetched_at: Option<i64>,
-    /// Last.fm's list, its match fame divided ([`fame_divided`]).
-    pub lastfm: Vec<ListRow>,
-    /// When Last.fm's list was fetched, unix ms.
-    pub lastfm_fetched_at: Option<i64>,
 }
 
 /// One link from a seed, as the ranker reads it.
@@ -233,53 +222,19 @@ pub struct SeedLink {
     pub name: Option<String>,
     /// The link.
     pub link: Link,
-    /// The list it was read from: labs' when labs names it.
+    /// The list it was read from.
     pub source: PathSource,
     /// When that list was fetched, unix ms.
     pub fetched_at: Option<i64>,
 }
 
-/// A seed's links from its two lists: every neighbour labs names, in labs'
-/// order, then every one only Last.fm names, in Last.fm's. A link both
-/// name is [`proposed::AGREEMENT_BOOST`] times as strong as labs' and keeps
-/// labs' rank; one only Last.fm names has Last.fm's strength and rank.
+/// A seed's links from its kept labs list, in labs' order.
 pub fn links(lists: &SeedLists) -> Vec<SeedLink> {
-    let lastfm: HashMap<&str, usize> = lists
-        .lastfm
-        .iter()
-        .enumerate()
-        .map(|(at, row)| (row.mbid.as_str(), at))
-        .collect();
-    let of = |list: &[ListRow]| i64::try_from(list.len()).unwrap_or(i64::MAX);
+    let of = i64::try_from(lists.labs.len()).unwrap_or(i64::MAX);
     let rank = |at: usize| i64::try_from(at + 1).unwrap_or(i64::MAX);
     let mut seen = HashSet::new();
     let mut links = Vec::new();
     for (at, row) in lists.labs.iter().enumerate() {
-        if !seen.insert(row.mbid.as_str()) {
-            continue;
-        }
-        let agreed = lastfm.contains_key(row.mbid.as_str());
-        let boost = if agreed {
-            proposed::AGREEMENT_BOOST
-        } else {
-            1.0
-        };
-        links.push(SeedLink {
-            mbid: row.mbid.clone(),
-            name: row.name.clone(),
-            link: Link {
-                strength: row.strength * boost,
-                rank: rank(at),
-                of: of(&lists.labs),
-                labs: true,
-                lastfm: agreed,
-                closest_new: false,
-            },
-            source: PathSource::ListenbrainzLabs,
-            fetched_at: lists.labs_fetched_at,
-        });
-    }
-    for (at, row) in lists.lastfm.iter().enumerate() {
         if !seen.insert(row.mbid.as_str()) {
             continue;
         }
@@ -289,61 +244,15 @@ pub fn links(lists: &SeedLists) -> Vec<SeedLink> {
             link: Link {
                 strength: row.strength,
                 rank: rank(at),
-                of: of(&lists.lastfm),
-                labs: false,
-                lastfm: true,
+                of,
+                labs: true,
                 closest_new: false,
             },
-            source: PathSource::Lastfm,
-            fetched_at: lists.lastfm_fetched_at,
+            source: PathSource::ListenbrainzLabs,
+            fetched_at: lists.labs_fetched_at,
         });
     }
     links
-}
-
-/// Last.fm's list for one artist (`mbid`, name, match), best first, as
-/// labs' is read: counted neighbours by match over their listener count to
-/// [`FAME_EXPONENT`], scaled so the best is 1.0, then the uncounted in match
-/// order, scaled below the last counted one.
-pub fn fame_divided(
-    rows: Vec<(String, Option<String>, f64)>,
-    listeners: &HashMap<String, i64>,
-) -> Vec<ListRow> {
-    let raw_best = rows.iter().map(|row| row.2).fold(0.0_f64, f64::max);
-    let mut counted = Vec::new();
-    let mut uncounted = Vec::new();
-    for (mbid, name, score) in rows {
-        match listeners.get(&mbid) {
-            Some(count) => {
-                let value = score / ((*count).max(1) as f64).powf(FAME_EXPONENT);
-                counted.push((value, mbid, name));
-            }
-            None => uncounted.push((score, mbid, name)),
-        }
-    }
-    counted.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    uncounted.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let best = counted.first().map_or(0.0, |row| row.0);
-    let scaled = |value: f64| if best > 0.0 { value / best } else { 0.0 };
-    let floor = counted.last().map_or(1.0, |row| scaled(row.0));
-    let mut ranked: Vec<ListRow> = counted
-        .into_iter()
-        .map(|(value, mbid, name)| ListRow {
-            mbid,
-            name,
-            strength: scaled(value),
-        })
-        .collect();
-    ranked.extend(uncounted.into_iter().map(|(score, mbid, name)| ListRow {
-        mbid,
-        name,
-        strength: if raw_best > 0.0 {
-            floor * score / raw_best
-        } else {
-            0.0
-        },
-    }));
-    ranked
 }
 
 /// Who an artist may not be: one the person knows or the library has,
@@ -907,28 +816,6 @@ mod tests {
     }
 
     #[test]
-    fn rank_the_less_known_of_two_equally_co_listened_ranks_higher() {
-        // The same co-listening score; the famous one has a hundred times
-        // the listeners, so fame divided out puts it lower.
-        let listeners = HashMap::from([
-            ("famous".to_owned(), 1_000_000),
-            ("small".to_owned(), 10_000),
-        ]);
-        let list = fame_divided(
-            vec![
-                ("famous".to_owned(), None, 50.0),
-                ("small".to_owned(), None, 50.0),
-            ],
-            &listeners,
-        );
-        let seeds = [seed("s1", 1.0, Some(0))];
-        let lists = [labs(list)];
-        let ranking = ranked(&seeds, &lists, &listeners, 1);
-        assert_eq!(names(&ranking), ["small", "famous"]);
-        assert!(ranking.artists[0].support > ranking.artists[1].support);
-    }
-
-    #[test]
     fn rank_a_hub_split_evenly_over_two_groups_is_skipped() {
         let seeds = [seed("prog", 1.0, Some(0)), seed("pop", 1.0, Some(1))];
         let lists = [
@@ -944,25 +831,6 @@ mod tests {
         let one = ranked(&seeds, &lists, &HashMap::new(), 1);
         assert_eq!(names(&one)[0], "hub");
         assert_eq!(one.hubs_left_out, None);
-    }
-
-    #[test]
-    fn rank_a_link_both_sources_name_beats_the_same_link_from_one() {
-        let seeds = [seed("s1", 1.0, Some(0))];
-        let both = links(&SeedLists {
-            labs: vec![row("labs-only", 0.8), row("agreed", 0.8)],
-            lastfm: vec![row("agreed", 0.5)],
-            ..SeedLists::default()
-        });
-        let ranking = ranked(&seeds, &[both], &HashMap::new(), 1);
-        assert_eq!(names(&ranking), ["agreed", "labs-only"]);
-        let link = ranking.artists[0].paths[0].link.as_ref().expect("a link");
-        assert!(link.labs && link.lastfm, "both sources are recorded");
-        assert!((link.strength - 0.8 * proposed::AGREEMENT_BOOST).abs() < 1e-9);
-        assert_eq!(
-            ranking.artists[0].paths[0].source,
-            PathSource::ListenbrainzLabs
-        );
     }
 
     #[test]

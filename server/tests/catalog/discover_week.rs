@@ -109,8 +109,8 @@ fn pool(
              INSERT INTO catalog_discover_candidate_paths (user_id, release_group_mbid_lower, \
              path_no, kind, source, fetched_at, artist_mbid, artist_name, artist_plays, \
              artist_weight, artist_albums_owned, link_strength, link_rank, link_of, \
-             named_by_labs, named_by_lastfm) VALUES ('{user}', '{a}', 0, 'seed', \
-             'listenbrainz_labs', {at}, '{s}', 'Seed {seed_no}', 5, 1.0, 0, 0.8, 2, 100, 1, 0);",
+             named_by_labs) VALUES ('{user}', '{a}', 0, 'seed', \
+             'listenbrainz_labs', {at}, '{s}', 'Seed {seed_no}', 5, 1.0, 0, 0.8, 2, 100, 1);",
             a = album(n),
             artist = id(2, n),
             support = 100.0 - rank as f64,
@@ -130,8 +130,8 @@ fn source_pick(user: &str, n: usize, at: i64) -> String {
          '{a}', 900, 'source_pick', 'Album {n}', '{artist}', 'Artist {n}', '[]', 'Album', \
          5000, 50000, 0.0, 0.0); \
          INSERT INTO catalog_discover_candidate_paths (user_id, release_group_mbid_lower, \
-         path_no, kind, source, fetched_at, named_by_labs, named_by_lastfm) \
-         VALUES ('{user}', '{a}', 0, 'source', 'listenbrainz', {at}, 0, 0);",
+         path_no, kind, source, fetched_at, named_by_labs) \
+         VALUES ('{user}', '{a}', 0, 'source', 'listenbrainz', {at}, 0);",
         a = album(n),
         artist = id(2, n),
     )

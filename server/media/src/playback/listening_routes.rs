@@ -163,7 +163,6 @@ async fn prefs_response(deps: &ListeningDeps, user_id: &str, role: Role) -> Scro
         scrobble_to_lastfm: prefs.scrobble_to_lastfm,
         scrobble_to_listenbrainz: prefs.scrobble_to_listenbrainz,
         navidrome_handles_external_scrobbles: prefs.navidrome_handles_external_scrobbles,
-        primary_music_source: prefs.primary_music_source,
         now_playing_visibility: prefs.now_playing_visibility,
         auto_request_personal_mix: prefs.auto_request_personal_mix,
         auto_request_state: deps
@@ -221,7 +220,6 @@ pub async fn update_scrobble_preferences(
         scrobble_to_lastfm: body.scrobble_to_lastfm,
         scrobble_to_listenbrainz: body.scrobble_to_listenbrainz,
         navidrome_handles_external_scrobbles: body.navidrome_handles_external_scrobbles,
-        primary_music_source: body.primary_music_source,
         now_playing_visibility: body.now_playing_visibility,
         auto_request_personal_mix: body.auto_request_personal_mix,
     };

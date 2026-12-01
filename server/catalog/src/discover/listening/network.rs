@@ -16,9 +16,8 @@ use droppedneedle_providers::listenbrainz::{
 use super::ListeningResult;
 use super::band_links::BandLink;
 use super::rows::{
-    ArtistRow, FreshRow, JellyfinList, LastFmAlbum, LastFmChartAlbum, LastFmFacts, ListenedAlbum,
-    LovedTrack, PlayedArtist, ReleaseGroupFacts, ScoredArtist, SourceContext, StatsRange, TagAlbum,
-    UserMusic, WeeklyPlaylist,
+    ArtistRow, FreshRow, JellyfinList, ListenedAlbum, LovedTrack, PlayedArtist, ReleaseGroupFacts,
+    SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
 };
 use crate::discover::ports::BoxFuture;
 use crate::metadata::artist::ReleaseGroupItem;
@@ -36,11 +35,6 @@ pub trait ListeningNetwork: Send + Sync {
     /// Whether ListenBrainz reads are switched on (false while their
     /// setting does not read).
     fn listenbrainz_ready(&self) -> bool;
-    /// Whether the user can read Last.fm (switched on, with their own key or
-    /// the server's).
-    fn lastfm_ready<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move { self.accounts(user_id).await.lastfm })
-    }
 
     /// One page of the sitewide ListenBrainz artist chart.
     fn sitewide_artists(
@@ -156,94 +150,6 @@ pub trait ListeningNetwork: Send + Sync {
         recording_mbids: &'a [String],
         priority: RequestPriority,
     ) -> Read<'a, HashMap<String, String>>;
-
-    /// A Last.fm user's top artists over `period`.
-    fn lastfm_user_artists<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        period: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>>;
-    /// A Last.fm user's top albums over `period`.
-    fn lastfm_user_albums<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        period: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<LastFmChartAlbum>>;
-    /// Artists Last.fm calls similar, scored by match.
-    fn lastfm_similar<'a>(
-        &'a self,
-        user_id: &'a str,
-        artist: &'a ArtistRow,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<ScoredArtist>>;
-    /// An artist's top albums on Last.fm.
-    fn lastfm_artist_albums<'a>(
-        &'a self,
-        user_id: &'a str,
-        artist: &'a ArtistRow,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<LastFmAlbum>>;
-    /// The Last.fm sitewide artist chart.
-    fn lastfm_chart_artists<'a>(
-        &'a self,
-        user_id: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>>;
-    /// Last.fm artist facts.
-    fn lastfm_artist<'a>(
-        &'a self,
-        user_id: &'a str,
-        artist: &'a str,
-        mbid: Option<&'a str>,
-        priority: RequestPriority,
-    ) -> Read<'a, Option<LastFmFacts>>;
-    /// The user's Last.fm artists this week.
-    fn lastfm_weekly_artists<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>>;
-    /// The user's Last.fm albums this week.
-    fn lastfm_weekly_albums<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<LastFmChartAlbum>>;
-    /// The user's latest Last.fm scrobbles, as albums.
-    fn lastfm_recent_albums<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<LastFmChartAlbum>>;
-    /// The most played artists carrying one Last.fm tag.
-    fn lastfm_tag_artists<'a>(
-        &'a self,
-        user_id: &'a str,
-        tag: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<ArtistRow>>;
-    /// A Last.fm user's loved tracks.
-    fn lastfm_loved<'a>(
-        &'a self,
-        user_id: &'a str,
-        username: &'a str,
-        limit: u32,
-        priority: RequestPriority,
-    ) -> Read<'a, Vec<LovedTrack>>;
 
     /// One page of release groups carrying a MusicBrainz tag, with the
     /// release types discovery leaves out already dropped.

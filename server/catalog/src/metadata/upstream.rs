@@ -3,26 +3,24 @@
 //!
 //! Clients are cheap (a reqwest handle plus pacing), so each call builds
 //! the ones it needs from the settings as they are right now: a source
-//! switch, a new AudioDB key or a Last.fm toggle takes effect on the next
+//! switch or a new AudioDB key takes effect on the next
 //! request without a restart. Pacing and the answer cache come from the one
 //! shared [`Providers`], so every client in the process respects the same
 //! rate rows.
 
 use std::sync::Arc;
 
-use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_kernel::runtime_config::secret_sections::{
     AdvancedSettings, SpotifySettings, YouTubeConnection,
 };
 use droppedneedle_kernel::runtime_config::sections::{
-    ListenBrainzSettings, ListenSource, MusicBrainzSettings, UserPreferences, listenbrainz_reads_on,
+    ListenBrainzSettings, MusicBrainzSettings, UserPreferences, listenbrainz_reads_on,
 };
 use droppedneedle_kernel::runtime_config::{ConfigStore, Listed, Live};
 use droppedneedle_library::edition_prefs::LivePreferences;
 use droppedneedle_media::playback::listening::ListeningStore;
 use droppedneedle_providers::audiodb::AudioDbClient;
 use droppedneedle_providers::itunes::ITunesClient;
-use droppedneedle_providers::lastfm::{LastFmClient, LastFmCredentials};
 use droppedneedle_providers::listenbrainz::ListenBrainzClient;
 use droppedneedle_providers::musicbrainz::{MbSource, MusicBrainzView};
 use droppedneedle_providers::preview::PreviewClient;
@@ -172,8 +170,6 @@ impl CatalogSettings for LiveCatalogSettings {
 pub type CatalogMusicBrainz = MusicBrainzView;
 /// The ListenBrainz client type the catalog uses.
 pub type CatalogListenBrainz = ListenBrainzClient;
-/// The Last.fm client type the catalog uses.
-pub type CatalogLastFm = LastFmClient;
 
 /// The AudioDB client with the key saved in Settings, read when the call
 /// was set up. The key is never printed.
@@ -235,72 +231,20 @@ impl CatalogAudioDb {
 pub struct Upstream {
     providers: Arc<Providers>,
     settings: Arc<dyn CatalogSettings>,
-    users: UsersDeps,
     listening: ListeningStore,
-}
-
-/// The API key the admin saved under Settings > Last.fm (the sealed
-/// `lastfm_settings` pair), read on every call through the same switch the
-/// scrobble forwarder uses, so a new key applies without a restart. Last.fm
-/// reads use a user's own key first and fall back to this one; `None`
-/// means no usable instance key is saved.
-pub fn instance_lastfm_key(users: &UsersDeps) -> Option<String> {
-    users
-        .lastfm_switch
-        .instance_keys()
-        .map(|keys| keys.api_key)
-        .filter(|key| !key.trim().is_empty())
-}
-
-/// A user's Last.fm link as the reads use it.
-#[derive(Debug, Default)]
-pub struct UserLastFm {
-    /// The linked Last.fm username, when the user finished linking.
-    pub username: Option<String>,
-    /// The user's own API key, when they saved one that decrypts.
-    pub api_key: Option<String>,
-}
-
-/// Read one user's Last.fm link. A store or decrypt failure logs and reads
-/// as absent, so Last.fm reads fall back instead of failing the page.
-pub async fn user_lastfm(users: &UsersDeps, user_id: &str) -> UserLastFm {
-    let link = match users.lastfm.get(user_id).await {
-        Ok(Some(link)) => link,
-        Ok(None) => return UserLastFm::default(),
-        Err(error) => {
-            tracing::warn!(?error, "last.fm link read failed");
-            return UserLastFm::default();
-        }
-    };
-    let api_key = link
-        .api_key_encrypted
-        .and_then(|sealed| match users.crypto.decrypt(&sealed) {
-            Ok(key) if !key.trim().is_empty() => Some(key),
-            Ok(_) => None,
-            Err(error) => {
-                tracing::warn!(%error, "last.fm key does not decrypt");
-                None
-            }
-        });
-    UserLastFm {
-        username: link.username.filter(|name| !name.trim().is_empty()),
-        api_key,
-    }
 }
 
 impl Upstream {
     /// Assemble from the shared provider deps; `listening` holds each
-    /// person's ListenBrainz link and preferred source.
+    /// person's ListenBrainz link.
     pub fn new(
         providers: Arc<Providers>,
         settings: Arc<dyn CatalogSettings>,
-        users: UsersDeps,
         listening: ListeningStore,
     ) -> Self {
         Self {
             providers,
             settings,
-            users,
             listening,
         }
     }
@@ -348,49 +292,10 @@ impl Upstream {
         Lender::Person(self.listening.clone(), user_id.to_owned())
     }
 
-    /// The service `user_id` prefers for listening data.
-    pub async fn preferred_source(&self, user_id: &str) -> ListenSource {
-        self.listening.prefs(user_id).await.primary_music_source
-    }
-
     /// Whether the admin switched ListenBrainz off, as its setting reads
     /// now; false while it does not read.
     pub fn listenbrainz_switched_off(&self) -> bool {
         self.settings.listenbrainz_switch() == Some(false)
-    }
-
-    /// Whether the admin switched Last.fm off or saved no instance key, as
-    /// its settings read now; false while they do not read.
-    pub fn lastfm_switched_off(&self) -> bool {
-        self.users
-            .lastfm_switch
-            .read()
-            .is_ok_and(|state| !state.enabled || state.instance_keys.is_none())
-    }
-
-    /// The Last.fm client with this user's own API key, else the instance
-    /// key (as the scrobble forwarder chooses), or `None` when Last.fm is
-    /// switched off or neither key is usable.
-    pub async fn lastfm(&self, user_id: &str) -> Option<(CatalogLastFm, LastFmCredentials)> {
-        if !self.users.lastfm_switch.enabled() {
-            return None;
-        }
-        let api_key = match self.user_lastfm_key(user_id).await {
-            Some(key) => key,
-            None => instance_lastfm_key(&self.users)?,
-        };
-        Some((
-            self.providers.lastfm.clone(),
-            LastFmCredentials {
-                api_key,
-                ..LastFmCredentials::default()
-            },
-        ))
-    }
-
-    /// The user's own Last.fm API key, when they saved one that decrypts.
-    async fn user_lastfm_key(&self, user_id: &str) -> Option<String> {
-        user_lastfm(&self.users, user_id).await.api_key
     }
 
     /// The AudioDB client with the configured key, or `None` while
@@ -425,10 +330,5 @@ impl Upstream {
     /// The YouTube client behind song links' video titles.
     pub fn youtube(&self) -> &YouTubeApi {
         &self.providers.youtube
-    }
-
-    /// The users store (roles, Last.fm links).
-    pub fn users(&self) -> &UsersDeps {
-        &self.users
     }
 }

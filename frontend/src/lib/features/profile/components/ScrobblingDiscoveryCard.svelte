@@ -31,7 +31,6 @@
 		NowPlayingVisibility,
 		ScrobblePreferencesUpdate
 	} from '$lib/features/profile/queries/scrobble-preferences.svelte';
-	import type { MusicSource } from '$lib/stores/musicSource';
 	import { createForgetDiscoverHistoryMutation } from '$lib/features/profile/queries/discover-history.svelte';
 	import {
 		createSaveDiscoverPrefsMutation,
@@ -141,11 +140,6 @@
 
 	const loading = $derived(connectionsQuery.isPending || prefsQuery.isPending);
 
-	const SOURCES: { value: MusicSource; label: string }[] = [
-		{ value: 'listenbrainz', label: 'ListenBrainz' },
-		{ value: 'lastfm', label: 'Last.fm' }
-	];
-
 	let lbFormOpen = $state(false);
 	let lbToken = $state('');
 	let lbUsername = $state('');
@@ -162,10 +156,6 @@
 	let scrobbleLastfm = $state(false);
 	let scrobbleListenbrainz = $state(false);
 	let navidromeHandlesExternalScrobbles = $state(true);
-	let primarySource = $state<MusicSource>('listenbrainz');
-	// While Last.fm is off, Home and Discover follow ListenBrainz whatever the
-	// stored choice, so that is the one shown.
-	const shownSource = $derived<MusicSource>(lfmOff ? 'listenbrainz' : primarySource);
 	let nowPlayingVisibility = $state<NowPlayingVisibility>('full');
 	let autoRequestPersonalMix = $state(false);
 	let mixRefreshMessage = $state<string | null>(null);
@@ -184,7 +174,6 @@
 			scrobbleLastfm = prefs.scrobble_to_lastfm ?? false;
 			scrobbleListenbrainz = prefs.scrobble_to_listenbrainz ?? false;
 			navidromeHandlesExternalScrobbles = prefs.navidrome_handles_external_scrobbles ?? true;
-			primarySource = prefs.primary_music_source ?? 'listenbrainz';
 			nowPlayingVisibility = prefs.now_playing_visibility ?? 'full';
 			autoRequestPersonalMix = prefs.auto_request_personal_mix ?? false;
 		}
@@ -285,17 +274,10 @@
 				scrobbleLastfm = prefs.scrobble_to_lastfm ?? false;
 				scrobbleListenbrainz = prefs.scrobble_to_listenbrainz ?? false;
 				navidromeHandlesExternalScrobbles = prefs.navidrome_handles_external_scrobbles ?? true;
-				primarySource = prefs.primary_music_source ?? 'listenbrainz';
 				nowPlayingVisibility = prefs.now_playing_visibility ?? 'full';
 				autoRequestPersonalMix = prefs.auto_request_personal_mix ?? false;
 			}
 		}
-	}
-
-	async function selectSource(src: MusicSource) {
-		if (src === primarySource) return;
-		primarySource = src;
-		await savePrefs({ primary_music_source: src });
 	}
 
 	async function refreshPersonalMix() {
@@ -349,7 +331,8 @@
 	tint: string,
 	name: string,
 	username: string | null | undefined,
-	linked: boolean
+	linked: boolean,
+	subtitle?: string
 )}
 	<div class="flex min-w-0 items-center gap-3">
 		<span class="sc-icon {tint}" aria-hidden="true">
@@ -364,9 +347,12 @@
 				></span>
 			</div>
 			{#if linked}
-				<p class="pf-meta truncate">@{username || 'linked'}</p>
+				<p class="pf-meta truncate">
+					@{username || 'linked'}{#if subtitle}
+						· {subtitle}{/if}
+				</p>
 			{:else}
-				<p class="pf-meta">Not connected</p>
+				<p class="pf-meta">{subtitle ? `Not connected · ${subtitle}` : 'Not connected'}</p>
 			{/if}
 		</div>
 	</div>
@@ -563,7 +549,14 @@
 		<div>
 			<div class="pf-box px-4 py-3">
 				<div class="flex items-center justify-between gap-3">
-					{@render serviceRow(Radio, 'text-lastfm', 'Last.fm', lfm?.username, lfmLinked)}
+					{@render serviceRow(
+						Radio,
+						'text-lastfm',
+						'Last.fm',
+						lfm?.username,
+						lfmLinked,
+						'Scrobbling and Now Playing'
+					)}
 					<div class="flex shrink-0 items-center gap-2">
 						{#if lfm}
 							<Button
@@ -614,15 +607,17 @@
 				<div class="pf-box mt-2 animate-fade-in-up p-3">
 					<div class="space-y-2">
 						<p class="text-xs text-muted">
-							Enter the API key and shared secret of your own
+							Enter your own
 							<a
 								href="https://www.last.fm/api/account/create"
 								target="_blank"
 								rel="noopener noreferrer"
 								class="link"
 							>
-								Last.fm API account
-							</a>, then connect.
+								Last.fm API key
+							</a>
+							and shared secret. Existing keys scrobble free; creating a new key requires Last.fm Pro
+							once.
 						</p>
 						<Input
 							label="Last.fm API key"
@@ -711,32 +706,6 @@
 					}
 				/>
 			{/if}
-		</div>
-
-		<hr class="border-line" />
-
-		<div class="flex flex-wrap items-center justify-between gap-3 px-1">
-			<div>
-				<span class="text-sm font-medium">Primary source</span>
-				<p class="text-xs text-muted">Powers your Home &amp; Discover by default.</p>
-			</div>
-			<div
-				class="inline-flex gap-1 rounded-full bg-base-300/50 p-1"
-				role="group"
-				aria-label="Primary source"
-			>
-				{#each SOURCES as opt (opt.value)}
-					<Button
-						variant={shownSource === opt.value ? 'primary' : 'ghost'}
-						size="sm"
-						aria-pressed={shownSource === opt.value}
-						disabled={updatePrefsMutation.isPending || (lfmOff && opt.value === 'lastfm')}
-						onclick={() => selectSource(opt.value)}
-					>
-						{opt.label}
-					</Button>
-				{/each}
-			</div>
 		</div>
 
 		<hr class="border-line" />

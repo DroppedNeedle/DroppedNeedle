@@ -54,7 +54,7 @@ droppedneedle_kernel::spelled!(PageKind {
 /// `wanted`. Linking or unlinking a service starts the pages over. A page
 /// is served from the old MusicBrainz source while the new one builds.
 fn fits(saved: &Variant, wanted: &Variant) -> bool {
-    saved.listenbrainz == wanted.listenbrainz && saved.lastfm == wanted.lastfm
+    saved.listenbrainz == wanted.listenbrainz
 }
 
 /// What a page was built for.
@@ -64,8 +64,6 @@ pub struct Variant {
     pub source: String,
     /// Whether the user had ListenBrainz linked.
     pub listenbrainz: bool,
-    /// Whether the user could read Last.fm.
-    pub lastfm: bool,
 }
 
 impl Variant {
@@ -79,7 +77,6 @@ impl Variant {
         Self {
             source: listening.namespace(),
             listenbrainz: music.listenbrainz.is_some(),
-            lastfm: music.lastfm,
         }
     }
 }

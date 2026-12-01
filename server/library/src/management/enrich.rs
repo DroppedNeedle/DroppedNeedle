@@ -1,5 +1,5 @@
 //! What Library Management asks the outside world for while it plans an
-//! album: ListenBrainz and Last.fm genres, LRCLIB lyrics, and the front
+//! album: ListenBrainz genres, LRCLIB lyrics, and the front
 //! cover from the artwork cache. Planning runs on a blocking worker
 //! thread, so each call is driven to completion there with a time limit;
 //! an answer that does not come in time counts as *deferred*, never as
@@ -58,13 +58,6 @@ pub trait EnrichmentPort: Send + Sync {
     fn listenbrainz_genres<'a>(
         &'a self,
         release_group_mbid: &'a str,
-        background: bool,
-    ) -> BoxFuture<'a, Result<GenreAnswer, String>>;
-    /// `background` asks at background priority (automatic runs).
-    fn lastfm_genres<'a>(
-        &'a self,
-        artist: &'a str,
-        album: &'a str,
         background: bool,
     ) -> BoxFuture<'a, Result<GenreAnswer, String>>;
     /// `background` asks at background priority (automatic runs).
@@ -538,17 +531,10 @@ pub fn gather(
             }
         }
     }
-    if profile.genres.enabled {
-        if profile.genres.sources.contains(&GenreSource::Listenbrainz) {
-            extras.genres.listenbrainz = source_genres(wait(
-                port.listenbrainz_genres(&release.release_group_id, automatic),
-            ));
-        }
-        if profile.genres.sources.contains(&GenreSource::Lastfm) {
-            let artist = release.artist_text();
-            extras.genres.lastfm =
-                source_genres(wait(port.lastfm_genres(&artist, &release.title, automatic)));
-        }
+    if profile.genres.enabled && profile.genres.sources.contains(&GenreSource::Listenbrainz) {
+        extras.genres.listenbrainz = source_genres(wait(
+            port.listenbrainz_genres(&release.release_group_id, automatic),
+        ));
     }
     extras
 }

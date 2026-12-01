@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
-import { PAGE_SOURCE_KEYS } from '$lib/constants';
 import { queryClient } from '$lib/queries/QueryClient';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import { PERSIST } from '$lib/queries/persistedCache';
@@ -13,7 +12,6 @@ import {
 } from '$lib/queries/musicbrainz/sourceScope.svelte';
 import { getScrobblePreferencesQueryOptions } from '$lib/features/profile/queries/scrobble-preferences.svelte';
 import { authStore, LAST_USER_ID_KEY, type AuthUser } from '$lib/stores/authStore.svelte';
-import '$lib/stores/musicSource';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import '$lib/features/player/state/scrobble.svelte';
 import { fakeApi } from '$lib/test/api';
@@ -49,7 +47,13 @@ async function signInAlice(): Promise<void> {
 	authStore.setUser(ALICE);
 	localStorage.setItem(LAST_USER_ID_KEY, ALICE.id);
 	fakeApi({
-		'GET /api/v3/me/scrobble-preferences': { primary_music_source: 'lastfm' }
+		'GET /api/v3/me/scrobble-preferences': {
+			scrobble_to_lastfm: true,
+			scrobble_to_listenbrainz: false,
+			navidrome_handles_external_scrobbles: true,
+			now_playing_visibility: 'full',
+			auto_request_personal_mix: false
+		}
 	});
 	await queryClient.fetchQuery(getScrobblePreferencesQueryOptions(ALICE.id));
 	await queryClient.fetchQuery({
@@ -60,7 +64,6 @@ async function signInAlice(): Promise<void> {
 	await expect.poll(async () => (await entries()).length).toBeGreaterThan(0);
 
 	setMusicBrainzSourceScope({ source_mode: 'mirror', source_id: 'mirror-a', generation: 7 });
-	localStorage.setItem(PAGE_SOURCE_KEYS.home, JSON.stringify('lastfm'));
 	localStorage.setItem(
 		'droppedneedle_player_session_v3',
 		JSON.stringify({

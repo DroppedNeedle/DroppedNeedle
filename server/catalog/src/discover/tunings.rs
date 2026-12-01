@@ -17,12 +17,12 @@
 //!   queues the person's taste build, whose completion queues the pool.
 //!
 //! The fourth, "Not this source" (`not_this_source`), names a source a
-//! person turned off: Last.fm (`lastfm`) or ListenBrainz's picks and new
-//! releases for them (`listenbrainz`). The pool build leaves out every
-//! candidate only those sources found. Labs' co-listening lists find most
-//! picks, so turning them off would empty most people's Discover: they,
-//! and the sources that are not services (the library, MusicBrainz), are
-//! refused. Saving or undoing one queues the person's pool build.
+//! person turned off: ListenBrainz's picks and new releases for them
+//! (`listenbrainz`). The pool build leaves out every candidate only those
+//! sources found. Labs' co-listening lists find most picks, so turning them
+//! off would empty most people's Discover: they, and the sources that are
+//! not services (the library, MusicBrainz), are refused. Saving or undoing
+//! one queues the person's pool build.
 //!
 //! A statement about a whole taste group is one row for each artist the
 //! group holds as it stands, each keyed on the group's anchor artist and
@@ -148,7 +148,6 @@ fn taken(kind: TuningKind) -> Result<(), TuningError> {
 /// one they may not.
 fn refusable(source: PathSource) -> Option<&'static str> {
     match source {
-        PathSource::Lastfm => Some("Last.fm"),
         PathSource::Listenbrainz => Some("ListenBrainz's picks"),
         PathSource::ListenbrainzLabs | PathSource::Musicbrainz | PathSource::Library => None,
     }
@@ -164,7 +163,7 @@ fn checked(kind: TuningKind, target: &str) -> Result<String, TuningError> {
         return match PathSource::parse(target).and_then(refusable) {
             Some(_) => Ok(target.to_owned()),
             None => Err(TuningError::Invalid(
-                "target must be lastfm or listenbrainz".to_owned(),
+                "target must be listenbrainz".to_owned(),
             )),
         };
     }

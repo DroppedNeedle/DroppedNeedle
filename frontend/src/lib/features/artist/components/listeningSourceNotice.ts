@@ -8,17 +8,16 @@ export type SectionSources = Pick<
 	'source' | 'asked_source' | 'unavailable_sources' | 'needs_account' | 'configured'
 >;
 
-const LABEL: Record<ListenSource, string> = { listenbrainz: 'ListenBrainz', lastfm: 'Last.fm' };
+const LABEL: Record<ListenSource, string> = { listenbrainz: 'ListenBrainz' };
 
 /** Where a person links a listening service; the page shows it as a link. */
 export const SCROBBLING_PLACE = 'Profile > Scrobbling & Discovery';
 
 /**
- * One line saying why the popular lists do not come from the chosen
- * service as asked: it is off or unavailable (switched off, not set up or
- * failing), needs the person's own account, or has nothing, and the other
- * one stood in; or no list could be read. `null` when the chosen service
- * answered, or when nothing is set up (the lists then say so themselves).
+ * One line saying why the popular lists could not be read cleanly from
+ * ListenBrainz: it is off or unavailable (switched off, not set up or
+ * failing) or needs the person's own account. `null` when it answered, or
+ * when nothing is set up (the lists then say so themselves).
  */
 export function listeningSourceNotice(
 	answers: (SectionSources | null | undefined)[]
@@ -28,18 +27,6 @@ export function listeningSourceNotice(
 	const asked = known[0].asked_source;
 	const down = new Set(known.flatMap((answer) => answer.unavailable_sources));
 	const unlinked = new Set(known.flatMap((answer) => answer.needs_account));
-	if (down.has('listenbrainz') && down.has('lastfm')) {
-		return 'ListenBrainz and Last.fm are off or unavailable.';
-	}
-	const standIn = known.find((answer) => answer.source !== answer.asked_source);
-	if (standIn) {
-		const why = down.has(asked)
-			? 'is off or unavailable'
-			: unlinked.has(asked)
-				? 'needs your account'
-				: 'has nothing here';
-		return `${LABEL[asked]} ${why}, so these lists come from ${LABEL[standIn.source]}.`;
-	}
 	if (down.has(asked)) {
 		return `${LABEL[asked]} is off or unavailable. These lists may be out of date.`;
 	}

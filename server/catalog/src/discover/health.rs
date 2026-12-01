@@ -64,8 +64,6 @@ pub struct BuildFacts<'a> {
     pub incomplete: bool,
     /// Whether ListenBrainz sections could fill for the person.
     pub listenbrainz: bool,
-    /// Whether Last.fm sections could fill for the person.
-    pub lastfm: bool,
 }
 
 impl BuildFacts<'_> {
@@ -74,7 +72,6 @@ impl BuildFacts<'_> {
     fn reachable(&self, def: &SectionDef) -> bool {
         match def.requires {
             Some(Requires::Listenbrainz) => self.listenbrainz,
-            Some(Requires::Lastfm) => self.lastfm,
             Some(Requires::Library | Requires::SoundAnalysis) | None => true,
         }
     }

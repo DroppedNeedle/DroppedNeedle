@@ -10,7 +10,7 @@ use droppedneedle_kernel::test_support::ManualClock;
 use droppedneedle_providers::acoustid::{self, BatchOutcome, Unanswered};
 use droppedneedle_providers::executor::Method;
 use droppedneedle_providers::geocoding::DEFAULT_CITY_COUNT;
-use droppedneedle_providers::lastfm::{ArtistInfo, LastFmCredentials};
+use droppedneedle_providers::lastfm::LastFmCredentials;
 use droppedneedle_providers::listenbrainz::models::{
     ListenCountAnswer, ReleaseGroupPopularityAnswer,
 };
@@ -68,25 +68,10 @@ enum Provider {
     TicketmasterAttractions,
     TicketmasterEvents,
     AcoustIdBatch,
-    LastFm(LastFmRead),
     ListenBrainz(ListenBrainzRead),
     YouTubeSearch,
     YouTubeVideos,
     YouTubeOEmbed,
-}
-
-/// The Last.fm read a row's answer goes through.
-#[derive(Clone, Copy)]
-enum LastFmRead {
-    ArtistInfo,
-    AlbumInfo,
-    Similar,
-    ArtistTopTracks,
-    ArtistTopAlbums,
-    ArtistTopTags,
-    AlbumTopTags,
-    ChartTopArtists,
-    TagTopArtists,
 }
 
 /// The ListenBrainz read a row's answer goes through.
@@ -602,83 +587,6 @@ const ROWS: &[Row] = &[
         body: include_str!("../fixtures/musicbrainz/browse_release_groups_radiohead.json"),
         kind: PayloadKind::Decode,
         identity: "/release-groups/0/id",
-    },
-    Row {
-        name: "lastfm artist.getInfo, artist name",
-        provider: Provider::LastFm(LastFmRead::ArtistInfo),
-        body: include_str!("../fixtures/lastfm/artist_getinfo.json"),
-        kind: PayloadKind::Decode,
-        identity: "/artist/name",
-    },
-    Row {
-        name: "lastfm album.getInfo, album title",
-        provider: Provider::LastFm(LastFmRead::AlbumInfo),
-        body: include_str!("../fixtures/lastfm/album_getinfo.json"),
-        kind: PayloadKind::Decode,
-        identity: "/album/name",
-    },
-    Row {
-        name: "lastfm artist.getSimilar, artist name",
-        provider: Provider::LastFm(LastFmRead::Similar),
-        body: include_str!("../fixtures/lastfm/artist_getsimilar.json"),
-        kind: PayloadKind::Decode,
-        identity: "/similarartists/artist/0/name",
-    },
-    Row {
-        name: "lastfm artist.getSimilar, list",
-        provider: Provider::LastFm(LastFmRead::Similar),
-        body: include_str!("../fixtures/lastfm/artist_getsimilar.json"),
-        kind: PayloadKind::Decode,
-        identity: "/similarartists",
-    },
-    Row {
-        name: "lastfm artist.getTopTracks, track name",
-        provider: Provider::LastFm(LastFmRead::ArtistTopTracks),
-        body: include_str!("../fixtures/lastfm/artist_gettoptracks.json"),
-        kind: PayloadKind::Decode,
-        identity: "/toptracks/track/0/name",
-    },
-    Row {
-        name: "lastfm artist.getTopAlbums, album name",
-        provider: Provider::LastFm(LastFmRead::ArtistTopAlbums),
-        body: include_str!("../fixtures/lastfm/artist_gettopalbums.json"),
-        kind: PayloadKind::Decode,
-        identity: "/topalbums/album/0/name",
-    },
-    Row {
-        name: "lastfm artist.getTopTags, tag name",
-        provider: Provider::LastFm(LastFmRead::ArtistTopTags),
-        body: include_str!("../fixtures/lastfm/artist_gettoptags.json"),
-        kind: PayloadKind::Decode,
-        identity: "/toptags/tag/0/name",
-    },
-    Row {
-        name: "lastfm album.getTopTags, tag name",
-        provider: Provider::LastFm(LastFmRead::AlbumTopTags),
-        body: include_str!("../fixtures/lastfm/album_gettoptags.json"),
-        kind: PayloadKind::Decode,
-        identity: "/toptags/tag/0/name",
-    },
-    Row {
-        name: "lastfm chart.getTopArtists, artist name",
-        provider: Provider::LastFm(LastFmRead::ChartTopArtists),
-        body: include_str!("../fixtures/lastfm/chart_gettopartists.json"),
-        kind: PayloadKind::Decode,
-        identity: "/artists/artist/0/name",
-    },
-    Row {
-        name: "lastfm tag.getTopArtists, artist name",
-        provider: Provider::LastFm(LastFmRead::TagTopArtists),
-        body: include_str!("../fixtures/lastfm/tag_gettopartists.json"),
-        kind: PayloadKind::Decode,
-        identity: "/topartists/artist/0/name",
-    },
-    Row {
-        name: "lastfm tag.getTopArtists, list",
-        provider: Provider::LastFm(LastFmRead::TagTopArtists),
-        body: include_str!("../fixtures/lastfm/tag_gettopartists.json"),
-        kind: PayloadKind::Decode,
-        identity: "/topartists",
     },
     Row {
         name: "skiddle /artists/, act id",
@@ -1495,7 +1403,6 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
                 other => panic!("acoustid batch: {other:?}"),
             }
         }
-        Provider::LastFm(read) => lastfm(read, body).await,
         Provider::ListenBrainz(read) => listenbrainz(read, body).await,
         Provider::YouTubeSearch => {
             let scratch = ScratchDir::new("youtube-search-row");
@@ -1783,62 +1690,6 @@ async fn listenbrainz(read: ListenBrainzRead, body: &str) -> Result<bool, Provid
     })
 }
 
-/// Serves `body` from Last.fm's API root and reads it through `read`.
-async fn lastfm(read: LastFmRead, body: &str) -> Result<bool, ProviderError> {
-    let wire = Arc::new(ScriptedWire::new());
-    wire.answer("http://fake/lastfm/", 200, &[], body.as_bytes().to_vec());
-    let providers = Providers::unpaced_at(
-        wire,
-        ProviderEndpoints {
-            lastfm: "http://fake/lastfm/".to_owned(),
-            ..ProviderEndpoints::closed()
-        },
-    );
-    let client = &providers.lastfm;
-    let creds = LastFmCredentials {
-        api_key: "key".to_owned(),
-        ..LastFmCredentials::default()
-    };
-    Ok(match read {
-        LastFmRead::ArtistInfo => client
-            .artist_info(&creds, "Radiohead", None, PRIORITY)
-            .await?
-            .is_some_and(|artist| !artist.similar.is_empty() && !artist.tags.is_empty()),
-        LastFmRead::AlbumInfo => client
-            .album_info(&creds, "Radiohead", "OK Computer", None, PRIORITY)
-            .await?
-            .is_some_and(|album| album.tracks.len() == 12),
-        LastFmRead::Similar => !client
-            .similar_artists(&creds, "Radiohead", None, 3, PRIORITY)
-            .await?
-            .is_empty(),
-        LastFmRead::ArtistTopTracks => !client
-            .artist_top_tracks(&creds, "Radiohead", None, 3, PRIORITY)
-            .await?
-            .is_empty(),
-        LastFmRead::ArtistTopAlbums => !client
-            .artist_top_albums(&creds, "Radiohead", None, 3, PRIORITY)
-            .await?
-            .is_empty(),
-        LastFmRead::ArtistTopTags => !client
-            .artist_top_genres(&creds, "Radiohead", PRIORITY)
-            .await?
-            .is_empty(),
-        LastFmRead::AlbumTopTags => !client
-            .album_top_genres(&creds, "Radiohead", "OK Computer", PRIORITY)
-            .await?
-            .is_empty(),
-        LastFmRead::ChartTopArtists => !client
-            .chart_top_artists(&creds, 3, PRIORITY)
-            .await?
-            .is_empty(),
-        LastFmRead::TagTopArtists => !client
-            .tag_top_artists(&creds, "trip-hop", 1, PRIORITY)
-            .await?
-            .is_empty(),
-    })
-}
-
 /// Serves `body` from TheAudioDB's free-key address for `endpoint` and returns
 /// the providers that read it.
 fn audiodb(endpoint: &str, body: &str) -> Providers {
@@ -2012,72 +1863,6 @@ async fn youtube_refusals_map_to_their_variants() {
         .await,
         Err(ProviderError::Disabled { .. })
     ));
-}
-
-/// Serves `body` as Last.fm's answer to `artist.getInfo` and reads it.
-async fn lastfm_artist_info(body: &str) -> Result<Option<ArtistInfo>, ProviderError> {
-    let wire = Arc::new(ScriptedWire::new());
-    wire.answer("http://fake/lastfm/", 200, &[], body.as_bytes().to_vec());
-    let providers = Providers::unpaced_at(
-        wire,
-        ProviderEndpoints {
-            lastfm: "http://fake/lastfm/".to_owned(),
-            ..ProviderEndpoints::closed()
-        },
-    );
-    let creds = LastFmCredentials {
-        api_key: "key".to_owned(),
-        ..LastFmCredentials::default()
-    };
-    providers
-        .lastfm
-        .artist_info(&creds, "Radiohead", None, PRIORITY)
-        .await
-}
-
-/// A page link the web UI would bind as an href is http or https or
-/// nothing: a recorded answer whose links are scripts keeps the artist and
-/// drops those links.
-#[tokio::test]
-async fn a_lastfm_link_that_is_not_a_web_address_reads_as_none() {
-    let mut answer: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/lastfm/artist_getinfo.json"))
-            .expect("recorded body parses");
-    for pointer in [
-        "/artist/url",
-        "/artist/tags/tag/0/url",
-        "/artist/similar/artist/0/url",
-    ] {
-        *answer.pointer_mut(pointer).expect(pointer) = "javascript:alert(1)".into();
-    }
-    let artist = lastfm_artist_info(&answer.to_string())
-        .await
-        .expect("the answer still decodes")
-        .expect("the artist is kept");
-    assert_eq!(artist.url, "");
-    assert_eq!(artist.tags[0].url, "");
-    assert_eq!(artist.similar[0].url, "");
-    assert_eq!(artist.tags[1].url, "https://www.last.fm/tag/alternative");
-}
-
-/// A count Last.fm did not send is absent, never a real-looking 0.
-#[tokio::test]
-async fn a_lastfm_count_that_was_not_sent_reads_as_absent() {
-    let mut answer: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/lastfm/artist_getinfo.json"))
-            .expect("recorded body parses");
-    answer
-        .pointer_mut("/artist/stats")
-        .and_then(serde_json::Value::as_object_mut)
-        .expect("the recorded artist has counts")
-        .remove("playcount")
-        .expect("the recorded artist has a play count");
-    let artist = lastfm_artist_info(&answer.to_string())
-        .await
-        .expect("the answer still decodes")
-        .expect("the artist is kept");
-    assert_eq!(artist.playcount, None);
-    assert_eq!(artist.listeners, Some(8_489_583));
 }
 
 /// What the recorded answers mean once read: the values behind Discover and
@@ -2447,9 +2232,30 @@ async fn listenbrainz_recorded_refusals_read_as_refusals() {
 #[tokio::test]
 async fn a_decode_failure_never_quotes_the_answer() {
     let secret = "sk-0123456789abcdef";
-    let error = lastfm_artist_info(&format!(r#"{{"artist": "{secret}"}}"#))
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        "http://fake/lastfm/",
+        200,
+        &[],
+        format!(r#"{{"session": "{secret}"}}"#).into_bytes(),
+    );
+    let providers = Providers::unpaced_at(
+        wire,
+        ProviderEndpoints {
+            lastfm: "http://fake/lastfm/".to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    );
+    let creds = LastFmCredentials {
+        api_key: "key".to_owned(),
+        shared_secret: "secret".to_owned(),
+        ..LastFmCredentials::default()
+    };
+    let error = providers
+        .lastfm
+        .exchange_session(&creds, "tok", PRIORITY)
         .await
-        .expect_err("a string is not an artist");
+        .expect_err("a string is not a session");
     assert!(
         matches!(
             &error,

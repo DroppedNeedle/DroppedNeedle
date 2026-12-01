@@ -1425,7 +1425,6 @@ fn page_catalog(
         Upstream::new(
             Arc::new(droppedneedle_providers::Providers::unpaced(wire)),
             Arc::new(settings),
-            users,
             listening,
         ),
         LocalCatalog::new(db.clone()),

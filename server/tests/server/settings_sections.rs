@@ -29,7 +29,6 @@ use droppedneedle::settings::verify::{
 };
 use droppedneedle::settings::wiring::SettingsSetup;
 use droppedneedle_auth::federated::settings::InstallIds;
-use droppedneedle_auth::sqlite::{AuthDb, LastFmLinks};
 use droppedneedle_auth::users::roles::{Role, SessionKind};
 use droppedneedle_kernel::db::{DbError, Lane};
 use droppedneedle_kernel::runtime_config::effects::Effect;
@@ -310,13 +309,13 @@ async fn section_saves_mask_and_check_revisions() {
 
     let (service, effects, _scratch) = scratch_service();
     let body: Masked<AdvancedSettings> = serde_json::from_value(json!({
-        "discover_queue_lastfm_mbid_max_lookups": 15,
-        "discover_blend_listening_services": false,
+        "request_history_retention_days": 90,
+        "audiodb_enabled": false,
         "audiodb_api_key": "audiodb-secret",
     }))
     .expect("decodes");
     let echoed = service.save_masked(body).await.expect("saves");
-    assert_eq!(echoed.discover_queue_lastfm_mbid_max_lookups, 15);
+    assert_eq!(echoed.request_history_retention_days, 90);
     assert_eq!(echoed.audiodb_api_key.expose(), SECRET_MASK);
     assert!(effects.calls().is_empty(), "a save clears no cache");
 
@@ -324,7 +323,7 @@ async fn section_saves_mask_and_check_revisions() {
         .store
         .get_raw::<AdvancedSettings>()
         .expect("raw reads");
-    assert_eq!(stored.discover_queue_lastfm_mbid_max_lookups, 15);
+    assert_eq!(stored.request_history_retention_days, 90);
     assert_eq!(stored.audiodb_api_key.expose(), "audiodb-secret");
 
     // The echo re-saves cleanly: the mask keeps the stored key, the row is
@@ -339,7 +338,7 @@ async fn section_saves_mask_and_check_revisions() {
         .expect("raw reads");
     assert_eq!(stored.audiodb_api_key.expose(), "audiodb-secret");
 
-    assert!(!stored.discover_blend_listening_services);
+    assert!(!stored.audiodb_enabled);
 
     // A row saved while the old deck's tuning was still a setting reads,
     // the fields nothing reads any more left out.
@@ -347,7 +346,10 @@ async fn section_saves_mask_and_check_revisions() {
         .store
         .replace_stored_for_test(
             AdvancedSettings::KEY,
-            r#"{"discover_queue_lastfm_mbid_max_lookups": 9, "discover_queue_size": 9,
+            r#"{"request_history_retention_days": 45,
+                "discover_queue_lastfm_mbid_max_lookups": 9,
+                "discover_blend_listening_services": false,
+                "discover_queue_size": 9,
                 "discover_queue_auto_generate": false, "discover_queue_warm_cycle_build": false,
                 "discover_queue_seed_artists": 3,
                 "discover_queue_wildcard_slots": 2, "discover_queue_similar_artists_limit": 15,
@@ -359,7 +361,7 @@ async fn section_saves_mask_and_check_revisions() {
         .store
         .get_raw::<AdvancedSettings>()
         .expect("an old row reads");
-    assert_eq!(stored.discover_queue_lastfm_mbid_max_lookups, 9);
+    assert_eq!(stored.request_history_retention_days, 45);
 
     // Library settings: the advanced saves above recorded no effect, so the
     // library save's effects are all the recorder holds.
@@ -431,11 +433,9 @@ async fn a_switch_for_a_section_that_has_gone_never_fails_a_save() {
     let prefs = SectionPrefs::new(
         db.clone(),
         rig.platform.clock.clone(),
-        LastFmLinks::new(&AuthDb::new(&db, rig.platform.clock.clone())),
         crate::common::bundles::queue_app_lists_at(&rig.platform),
     );
     let masters = Masters {
-        lastfm: false,
         listenbrainz: true,
         sound_analysis: false,
     };
@@ -486,7 +486,6 @@ async fn the_sound_bench_is_turned_off_while_sound_analysis_is() {
     let prefs = SectionPrefs::new(
         db.clone(),
         rig.platform.clock.clone(),
-        LastFmLinks::new(&AuthDb::new(&db, rig.platform.clock.clone())),
         crate::common::bundles::queue_app_lists_at(&rig.platform),
     );
     let bench = |sound_analysis| {
@@ -494,7 +493,6 @@ async fn the_sound_bench_is_turned_off_while_sound_analysis_is() {
         let user = &user.id;
         async move {
             let masters = Masters {
-                lastfm: false,
                 listenbrainz: true,
                 sound_analysis,
             };

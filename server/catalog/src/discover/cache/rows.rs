@@ -45,24 +45,15 @@ pub(super) async fn load(
         })
         .await
         .map_err(|error: DbError| format!("cached page read: {error}"))?;
-    let row = match (
-        read.source,
-        read.listenbrainz,
-        read.lastfm,
-        read.payload,
-        read.built_at,
-    ) {
-        (Some(source), Some(listenbrainz), Some(lastfm), Some(payload), Some(built_at)) => {
-            Some(Row {
-                variant: Variant {
-                    source,
-                    listenbrainz,
-                    lastfm,
-                },
-                payload,
-                built_at: built_at.0,
-            })
-        }
+    let row = match (read.source, read.listenbrainz, read.payload, read.built_at) {
+        (Some(source), Some(listenbrainz), Some(payload), Some(built_at)) => Some(Row {
+            variant: Variant {
+                source,
+                listenbrainz,
+            },
+            payload,
+            built_at: built_at.0,
+        }),
         _ => None,
     };
     Ok((read.generation, row))
@@ -92,7 +83,6 @@ pub(super) async fn save(
                 kind.as_str(),
                 row.variant.source,
                 row.variant.listenbrainz,
-                row.variant.lastfm,
                 row.payload,
                 row.built_at,
                 generation.clear

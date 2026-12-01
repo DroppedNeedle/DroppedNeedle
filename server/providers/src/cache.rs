@@ -48,9 +48,6 @@ pub enum Source {
     /// ListenBrainz statistics and recommendations.
     #[serde(rename = "listenbrainz")]
     ListenBrainz,
-    /// Last.fm statistics and details.
-    #[serde(rename = "lastfm")]
-    LastFm,
     /// TheAudioDB artist and album art.
     #[serde(rename = "audiodb")]
     AudioDb,
@@ -75,10 +72,9 @@ pub enum Source {
 
 impl Source {
     /// Every source.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::MusicBrainz,
         Self::ListenBrainz,
-        Self::LastFm,
         Self::AudioDb,
         Self::Wikidata,
         Self::Purchase,
@@ -95,7 +91,6 @@ impl Source {
         match self {
             Self::MusicBrainz => "musicbrainz",
             Self::ListenBrainz => "listenbrainz",
-            Self::LastFm => "lastfm",
             Self::AudioDb => "audiodb",
             Self::Wikidata => "wikidata",
             Self::Purchase => "purchase",

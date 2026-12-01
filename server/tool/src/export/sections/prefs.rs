@@ -21,12 +21,7 @@ pub const LISTENING_PREFS: TableSection = TableSection {
             "navidrome_handles_external_scrobbles",
             flag!("navidrome_handles_external_scrobbles"),
         ),
-        // A value outside the allowed ones becomes the default. A visibility
-        // that is not text says nothing, so the song stays hidden.
-        Column::new("primary_music_source").from_sql(
-            "CASE WHEN s.primary_music_source IN ('listenbrainz', 'lastfm') \
-             THEN s.primary_music_source ELSE 'listenbrainz' END",
-        ),
+        // A visibility that is not text says nothing, so the song stays hidden.
         Column::new("now_playing_visibility").from_sql_of(
             "now_playing_visibility",
             "CASE WHEN typeof(s.now_playing_visibility) <> 'text' THEN 'track_hidden' \

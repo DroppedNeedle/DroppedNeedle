@@ -145,7 +145,6 @@ impl Reads {
             Upstream::new(
                 providers.clone(),
                 Arc::new(LiveCatalogSettings::new(&rig.config)),
-                rig.deps.clone(),
                 listening.clone(),
             )
         };
@@ -157,13 +156,7 @@ impl Reads {
                 rig.platform.clock.clone(),
             ),
         );
-        let counts = SearchCounts::new(
-            &providers,
-            rig.config.live(),
-            rig.config.live(),
-            listening.clone(),
-            rig.deps.clone(),
-        );
+        let counts = SearchCounts::new(&providers, rig.config.live(), listening.clone());
         let genres = LiveEnrichment::new(
             upstream(),
             droppedneedle_catalog::test_support::artwork(&rig.platform, &providers),

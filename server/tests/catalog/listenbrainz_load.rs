@@ -20,7 +20,6 @@ use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, Uri};
 use axum::response::{IntoResponse, Response};
 use droppedneedle_acquire::requests::{RequestsState, mix_sources};
-use droppedneedle_auth::users::models::LastFmConnection;
 use droppedneedle_catalog::collections::store::playlists::PlaylistStore;
 use droppedneedle_catalog::discover::listening::shared;
 use droppedneedle_catalog::discover::listening::{AlbumFacts, AlbumRow, RankedAlbum, gate};
@@ -38,7 +37,6 @@ use droppedneedle_catalog::search::models::{
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::Lane;
 use droppedneedle_kernel::events::EventHub;
-use droppedneedle_media::playback::listening::PrefsPatch;
 use droppedneedle_providers::executor::{Body as WireBody, Method as WireMethod};
 use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
 use droppedneedle_providers::{
@@ -67,18 +65,6 @@ const MUSICBRAINZ_BOUNDS: [(&str, u64); 4] = [
     ("warm", 25),
     ("monday", 100),
     ("day 15", 140),
-];
-/// The most ListenBrainz plus MusicBrainz calls for a user who follows
-/// Last.fm. Similar artists come from ListenBrainz for everyone, which adds
-/// its list and count reads: 5 to 18 a day here. The rest are MusicBrainz
-/// lookups matching Last.fm albums, at most 30 a build: with the similar
-/// lists kept, Monday's builds reach more albums to match than before
-/// (150 lookups, 90 before), on BrainzMash on a default install.
-const LASTFM_BOUNDS: [(&str, u64); 4] = [
-    ("cold", 315),
-    ("warm", 165),
-    ("monday", 175),
-    ("day 15", 100),
 ];
 
 const USER: &str = "user-1";
@@ -578,8 +564,8 @@ fn musicbrainz_total(calls: &BTreeMap<String, u64>) -> u64 {
         .sum()
 }
 
-/// The journey for a user who follows `lastfm` or, otherwise, ListenBrainz.
-async fn journey(tag: &str, lastfm: bool) -> Measured {
+/// The journey for a user who follows ListenBrainz.
+async fn journey(tag: &str) -> Measured {
     let dir = ScratchDir::new(tag);
     let rig = AuthRig::new(tag).await;
     seed_library(&rig).await;
@@ -601,37 +587,10 @@ async fn journey(tag: &str, lastfm: bool) -> Measured {
         },
     );
     let listening = crate::common::listening_store(&rig.platform);
-    if lastfm {
-        rig.set_lastfm_instance_key("instance-key");
-        rig.deps
-            .lastfm
-            .upsert(
-                USER,
-                LastFmConnection {
-                    username: Some("scrobbler".to_owned()),
-                    ..LastFmConnection::default()
-                },
-            )
-            .await
-            .expect("Last.fm link");
-        listening
-            .update_prefs(
-                USER,
-                &PrefsPatch {
-                    primary_music_source: Some(
-                        droppedneedle_kernel::runtime_config::sections::ListenSource::Lastfm,
-                    ),
-                    ..PrefsPatch::default()
-                },
-            )
-            .await
-            .expect("prefs");
-    } else {
-        listening
-            .save_listenbrainz(USER, "listener", "token")
-            .await
-            .expect("ListenBrainz link");
-    }
+    listening
+        .save_listenbrainz(USER, "listener", "token")
+        .await
+        .expect("ListenBrainz link");
 
     let mut inputs = discover_inputs(&rig, &dir, providers);
     inputs.discover_warmer = true;
@@ -646,19 +605,12 @@ async fn journey(tag: &str, lastfm: bool) -> Measured {
         Upstream::new(
             providers.clone(),
             Arc::new(LiveCatalogSettings::new(&rig.config)),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         LocalCatalog::new(rig.platform.db.clone()),
         crate::common::bundles::quiet_page_sources(&rig.platform.db, rig.platform.clock.clone()),
     );
-    let counts = SearchCounts::new(
-        &providers,
-        rig.config.live(),
-        rig.config.live(),
-        listening.clone(),
-        rig.deps.clone(),
-    );
+    let counts = SearchCounts::new(&providers, rig.config.live(), listening.clone());
     let collections = crate::common::bundles::collections_at(&rig.platform);
     let (library, _) = crate::common::library::library_at(&rig.platform);
     let acquire = crate::common::bundles::acquire_at(
@@ -685,7 +637,7 @@ async fn journey(tag: &str, lastfm: bool) -> Measured {
 
     let activity = ActivityDb::new(rig.platform.db.clone());
     let start = rig.clock().now_ms();
-    let source = if lastfm { "lastfm" } else { "listenbrainz" };
+    let source = "listenbrainz";
     let mut days = BTreeMap::new();
     for (name, day) in DAYS {
         let before = snapshot();
@@ -725,11 +677,9 @@ async fn journey(tag: &str, lastfm: bool) -> Measured {
                 if hour == 0 {
                     let (asked, similar_to) = (mbid('b', day + 1), mbid('a', day + 1));
                     let priority = RequestPriority::UserInitiated;
-                    let wanted = Some(if lastfm {
-                        droppedneedle_kernel::runtime_config::sections::ListenSource::Lastfm
-                    } else {
-                        droppedneedle_kernel::runtime_config::sections::ListenSource::Listenbrainz
-                    });
+                    let wanted = Some(
+                        droppedneedle_kernel::runtime_config::sections::ListenSource::Listenbrainz,
+                    );
                     for artist in [&asked, &similar_to] {
                         catalog
                             .similar_artists(USER, artist, 15, wanted, priority)
@@ -769,7 +719,7 @@ async fn journey(tag: &str, lastfm: bool) -> Measured {
                 .await
                 .expect("the kept facts' refresh runs");
         }
-        if !lastfm && day != 1 {
+        if day != 1 {
             mixes.build_for_user(USER, true).await.expect("Weekly Mix");
         }
         days.insert(name, since(&snapshot(), &before));
@@ -801,14 +751,11 @@ async fn journey(tag: &str, lastfm: bool) -> Measured {
     measured
 }
 
-/// One active user's day stays under its bound, whichever service they
-/// follow, and the executor sees what the mock saw. A user who follows
-/// Last.fm costs MetaBrainz less in all than the old code's did on any day
-/// after the first week.
+/// One active user's day stays under its bound, and the executor sees what the
+/// mock saw.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_active_users_days_stay_under_their_bounds() {
-    let listenbrainz = journey("lb-load", false).await;
-    let lastfm = journey("lastfm-load", true).await;
+    let listenbrainz = journey("lb-load").await;
 
     let counted: u64 = listenbrainz.days.values().map(listenbrainz_total).sum();
     assert_eq!(listenbrainz.executor_listenbrainz, counted);
@@ -822,14 +769,6 @@ async fn one_active_users_days_stay_under_their_bounds() {
         assert!(
             calls <= bound,
             "{name}: {calls} MusicBrainz calls, bound {bound}"
-        );
-    }
-    for (name, bound) in LASTFM_BOUNDS {
-        let day = &lastfm.days[name];
-        let calls = listenbrainz_total(day) + musicbrainz_total(day);
-        assert!(
-            calls <= bound,
-            "Last.fm user, {name}: {calls} calls, bound {bound}"
         );
     }
 }
@@ -959,7 +898,6 @@ fn album_reads(
         Upstream::new(
             providers.clone(),
             Arc::new(LiveCatalogSettings::new(&rig.config)),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         LocalCatalog::new(rig.platform.db.clone()),

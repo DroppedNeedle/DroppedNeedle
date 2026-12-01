@@ -9,23 +9,14 @@
 	interface Props {
 		song: TopSong;
 		position: number;
-		source?: string;
 		showPreview?: boolean;
 		resolvedTrack?: ResolvedTrack | null;
 		onPlay?: () => void;
 	}
 
-	let {
-		song,
-		position,
-		source = '',
-		showPreview = false,
-		resolvedTrack = null,
-		onPlay
-	}: Props = $props();
+	let { song, position, showPreview = false, resolvedTrack = null, onPlay }: Props = $props();
 
 	let hasAlbum = $derived(!!song.release_group_mbid);
-	let isLastfmNoAlbum = $derived(!hasAlbum && source === 'lastfm');
 	let canPlay = $derived(!!resolvedTrack?.source);
 	let previewEnabled = $derived(showPreview && !canPlay);
 </script>
@@ -92,11 +83,7 @@
 		</a>
 	</div>
 {:else}
-	<div
-		class="flex items-center gap-3 p-2 rounded-lg transition-colors group {isLastfmNoAlbum
-			? 'opacity-75'
-			: ''}"
-	>
+	<div class="flex items-center gap-3 p-2 rounded-lg transition-colors group">
 		{#if canPlay}
 			<button
 				onclick={onPlay}

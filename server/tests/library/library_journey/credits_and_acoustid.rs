@@ -2374,18 +2374,6 @@ impl droppedneedle_library::management::enrich::EnrichmentPort for LiveAcoustId 
             .listenbrainz_genres(release_group_mbid, background)
     }
 
-    fn lastfm_genres<'a>(
-        &'a self,
-        artist: &'a str,
-        album: &'a str,
-        background: bool,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<droppedneedle_library::management::enrich::GenreAnswer, String>,
-    > {
-        self.scripted.lastfm_genres(artist, album, background)
-    }
-
     fn lyrics<'a>(
         &'a self,
         query: &'a droppedneedle_library::management::enrich::LyricsQuery,
@@ -2472,7 +2460,6 @@ async fn automatic_acoustid_waits_while_library_settings_do_not_read() {
         Upstream::new(
             providers.clone(),
             Arc::new(LiveCatalogSettings::new(&settings)),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         droppedneedle_catalog::test_support::artwork(&rig.platform, &providers),

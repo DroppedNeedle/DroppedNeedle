@@ -767,9 +767,6 @@ fn validate_profile_blocks(
     if genres.listenbrainz_minimum_count < 0 || genres.listenbrainz_minimum_count > 1_000_000 {
         return Err(invalid("ListenBrainz genre threshold is invalid."));
     }
-    if genres.lastfm_minimum_weight < 0 || genres.lastfm_minimum_weight > 100 {
-        return Err(invalid("Last.fm genre weight must be between 0 and 100."));
-    }
     if genres.sources.iter().collect::<BTreeSet<_>>().len() != genres.sources.len() {
         return Err(invalid("Genre sources cannot contain duplicates."));
     }

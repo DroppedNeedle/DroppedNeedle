@@ -11,12 +11,8 @@
 //!   fetch that met any failure stores nothing. Lists are read in fixed
 //!   pages (100 rows, or a floor per list) and cut to what was asked, so
 //!   two callers asking for different lengths share one read.
-//! - Last.fm readiness: a user who cannot read Last.fm gets empty answers
-//!   before the cache is asked, so nothing empty is kept under keys every
-//!   user shares.
 //! - ListenBrainz popularity health: its "switched off" answer, or a rate
-//!   limit met by a background read, marks popularity down for a while,
-//!   and [`SourcePolicy`] lets Last.fm stand in.
+//!   limit met by a background read, marks popularity down for a while.
 //! - the build cap: an [`Ask`] made for a build lets at most
 //!   [`BUILD_CAP`] of its provider calls run at once.
 //! - the kept facts ([`KeptFacts`]): similar artists, listener counts,
@@ -61,36 +57,22 @@ use crate::discover::facts::{KeptFacts, MeteredSource};
 use crate::discover::ports::ProviderFailure;
 
 /// Provider calls one build may have in flight at once. ListenBrainz and
-/// MusicBrainz are paced at one call a second and Last.fm at five, so four
-/// calls in flight keep every bucket busy at up to 800 ms a call, while
-/// one build never fills the shared waiter queues on its own.
+/// MusicBrainz are paced at one call a second, so four calls in flight
+/// keep every bucket busy while one build never fills the shared waiter
+/// queues on its own.
 pub const BUILD_CAP: usize = 4;
 
-/// MusicBrainz calls one build may spend matching Last.fm albums to release
-/// groups: 30 seconds of its pace. A miss costs two calls. Answers are
-/// remembered for good, so the rest are matched by the next builds.
+/// MusicBrainz calls one build may spend resolving albums to release
+/// groups: 30 seconds of its pace. Answers are remembered for good, so
+/// the rest are matched by the next builds.
 pub const BUILD_LOOKUPS: usize = 30;
 
 /// Rows per ListenBrainz statistics page (the most the endpoints serve).
 const PAGE: u32 = droppedneedle_providers::listenbrainz::stats::MAX_STATS_COUNT;
-/// Rows of the Last.fm sitewide chart read at once (the charts page up to
-/// this many rows).
-const LASTFM_CHART_ROWS: u32 = 200;
-/// Last.fm albums read per artist.
-const LASTFM_ALBUMS_FLOOR: u32 = 10;
-/// Last.fm similar artists read per artist.
-const LASTFM_SIMILAR_FLOOR: u32 = 25;
-/// A Last.fm user's top artists read at once.
-const LASTFM_USER_FLOOR: u32 = 25;
-/// Canonical floor for other Last.fm list reads so callers requesting smaller
-/// counts share one cached response.
-const LASTFM_LIST_FLOOR: u32 = 50;
 /// Rows of a MusicBrainz tag search page (the most it serves).
 pub(in crate::discover) const TAG_PAGE: u32 = 100;
-/// How long a Last.fm key that was refused leaves a user on ListenBrainz.
-const LASTFM_DOWN_FOR: Duration = Duration::from_secs(3_600);
 /// How long a popularity refusal, or a rate limit that names no wait,
-/// keeps Last.fm standing in.
+/// marks ListenBrainz popularity down.
 const POPULARITY_DOWN_FOR: Duration = Duration::from_secs(10 * 60);
 
 const HOUR: Duration = Duration::from_secs(3_600);
@@ -102,21 +84,12 @@ const SITEWIDE: Policy = Policy {
     fresh: Duration::from_secs(12 * 3_600),
     miss: HOUR,
 };
-/// Artist-level lists (similar artists, tags, popularity): they move over
-/// weeks, so a warm build reads them from the rows it finds.
-const ARTIST: Policy = Policy::LISTENBRAINZ_ARTIST;
 /// A user's statistics (top artists and albums, weekly charts and
 /// playlists): ListenBrainz recomputes them about once a day, so each warm
 /// build reads them once.
 const STATS: Policy = Policy {
     fresh: Duration::from_secs(6 * 3_600),
     miss: Duration::from_secs(6 * 3_600),
-};
-/// What a user changes by listening or a click: latest scrobbles and
-/// loved tracks.
-const ACTIVITY: Policy = Policy {
-    fresh: Duration::from_secs(15 * 60),
-    miss: Duration::from_secs(15 * 60),
 };
 /// A user's slower statistics (genres).
 const LISTENING_SLOW: Policy = Policy {
@@ -249,7 +222,6 @@ impl Ask {
 #[derive(Default)]
 struct Health {
     popularity_down_until: Mutex<Option<Instant>>,
-    lastfm_down_until: Mutex<HashMap<String, Instant>>,
 }
 
 impl Health {
@@ -272,35 +244,6 @@ impl Health {
             let end = Instant::now() + down_for;
             *until = Some(until.map_or(end, |current| current.max(end)));
         }
-    }
-
-    /// Note a Last.fm read made with `user_id`'s key: a refusal means the
-    /// key stopped working, for that user alone.
-    fn note_lastfm<T>(&self, user_id: &str, result: &ListeningResult<T>) {
-        let refused = matches!(
-            result,
-            Err(ListeningError::Provider(
-                ProviderError::Unauthorized { .. }
-                    | ProviderError::Forbidden { .. }
-                    | ProviderError::Rejected { .. }
-            ))
-        );
-        if refused && let Ok(mut down) = self.lastfm_down_until.lock() {
-            let now = Instant::now();
-            down.retain(|_, until| *until > now);
-            down.insert(user_id.to_owned(), now + LASTFM_DOWN_FOR);
-        }
-    }
-
-    /// Whether `user_id`'s Last.fm key was refused a short while ago.
-    fn lastfm_down(&self, user_id: &str) -> bool {
-        self.lastfm_down_until
-            .lock()
-            .map(|down| {
-                down.get(user_id)
-                    .is_some_and(|until| Instant::now() < *until)
-            })
-            .unwrap_or(false)
     }
 
     fn popularity_down(&self) -> bool {
@@ -353,14 +296,6 @@ pub struct ListeningData {
 
 fn lower(text: &str) -> String {
     text.trim().to_lowercase()
-}
-
-fn artist_key(artist: &ArtistRow) -> String {
-    artist
-        .mbid
-        .as_deref()
-        .map(lower)
-        .unwrap_or_else(|| lower(&artist.name))
 }
 
 fn cut<T>(rows: Vec<T>, count: usize) -> Vec<T> {
@@ -562,11 +497,8 @@ impl ListeningData {
     }
 
     /// The user's accounts with the services' health: which one answers.
-    /// While the user's Last.fm key is being refused they read as having
-    /// no Last.fm, so shelves fill from ListenBrainz instead of failing.
     pub async fn policy(&self, user_id: &str) -> SourcePolicy {
-        let mut user = self.accounts(user_id).await;
-        user.lastfm &= !self.health.lastfm_down(user_id);
+        let user = self.accounts(user_id).await;
         SourcePolicy::new(user, self.popularity_down())
     }
 
@@ -901,305 +833,6 @@ impl ListeningData {
             .collect())
     }
 
-    /// A Last.fm user's top artists over three months.
-    pub async fn lastfm_user_artists(
-        &self,
-        user_id: &str,
-        username: &str,
-        limit: u32,
-        ask: &Ask,
-    ) -> ListeningResult<Vec<ArtistRow>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let read = limit.max(LASTFM_USER_FLOOR);
-        let key = CacheKey::new(
-            Source::LastFm,
-            &[
-                "user_artists",
-                &lower(username),
-                "3month",
-                &read.to_string(),
-            ],
-        )
-        .personal();
-        let (user, name, health) = (
-            user_id.to_owned(),
-            username.to_owned(),
-            Arc::clone(&self.health),
-        );
-        let rows = self
-            .list(key, STATS, ask, move |network, priority| async move {
-                let found = network
-                    .lastfm_user_artists(&user, &name, "3month", read, priority)
-                    .await;
-                health.note_lastfm(&user, &found);
-                found
-            })
-            .await?;
-        Ok(cut(rows, limit as usize))
-    }
-
-    /// A Last.fm user's top albums over `period`.
-    pub async fn lastfm_user_albums(
-        &self,
-        user_id: &str,
-        username: &str,
-        period: &'static str,
-        limit: u32,
-        ask: &Ask,
-    ) -> ListeningResult<Vec<LastFmChartAlbum>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let read = limit.max(LASTFM_LIST_FLOOR);
-        let key = CacheKey::new(
-            Source::LastFm,
-            &["user_albums", &lower(username), period, &read.to_string()],
-        )
-        .personal();
-        let (user, name) = (user_id.to_owned(), username.to_owned());
-        let rows = self
-            .list(key, STATS, ask, move |network, priority| async move {
-                network
-                    .lastfm_user_albums(&user, &name, period, read, priority)
-                    .await
-            })
-            .await?;
-        Ok(cut(rows, limit as usize))
-    }
-
-    /// Artists Last.fm finds similar to one artist, by match.
-    pub async fn lastfm_similar(
-        &self,
-        user_id: &str,
-        artist: &ArtistRow,
-        limit: u32,
-        ask: &Ask,
-    ) -> ListeningResult<Vec<ScoredArtist>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let read = limit.max(LASTFM_SIMILAR_FLOOR);
-        let key = CacheKey::new(
-            Source::LastFm,
-            &["similar_artists", &artist_key(artist), &read.to_string()],
-        );
-        let (user, artist, health) = (user_id.to_owned(), artist.clone(), Arc::clone(&self.health));
-        let rows = self
-            .list(key, ARTIST, ask, move |network, priority| async move {
-                let found = network.lastfm_similar(&user, &artist, read, priority).await;
-                health.note_lastfm(&user, &found);
-                found
-            })
-            .await?;
-        Ok(cut(rows, limit as usize))
-    }
-
-    /// An artist's top albums on Last.fm.
-    pub async fn lastfm_artist_albums(
-        &self,
-        user_id: &str,
-        artist: &ArtistRow,
-        limit: u32,
-        ask: &Ask,
-    ) -> ListeningResult<Vec<LastFmAlbum>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let read = limit.max(LASTFM_ALBUMS_FLOOR);
-        let key = CacheKey::new(
-            Source::LastFm,
-            &["artist_albums", &artist_key(artist), &read.to_string()],
-        );
-        let (user, artist, health) = (user_id.to_owned(), artist.clone(), Arc::clone(&self.health));
-        let rows = self
-            .list(key, ARTIST, ask, move |network, priority| async move {
-                let found = network
-                    .lastfm_artist_albums(&user, &artist, read, priority)
-                    .await;
-                health.note_lastfm(&user, &found);
-                found
-            })
-            .await?;
-        Ok(cut(rows, limit as usize))
-    }
-
-    /// The Last.fm sitewide artist chart.
-    pub async fn lastfm_chart_artists(
-        &self,
-        user_id: &str,
-        limit: u32,
-        ask: &Ask,
-    ) -> ListeningResult<Vec<ArtistRow>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let key = CacheKey::new(
-            Source::LastFm,
-            &["chart_artists", &LASTFM_CHART_ROWS.to_string()],
-        );
-        let user = user_id.to_owned();
-        let rows = self
-            .list(key, SITEWIDE, ask, move |network, priority| async move {
-                network
-                    .lastfm_chart_artists(&user, LASTFM_CHART_ROWS, priority)
-                    .await
-            })
-            .await?;
-        Ok(cut(rows, limit as usize))
-    }
-
-    /// Last.fm artist facts (tags and bio), `None` when Last.fm is off or
-    /// does not know the artist.
-    pub async fn lastfm_artist(
-        &self,
-        user_id: &str,
-        artist: &str,
-        mbid: Option<&str>,
-        ask: &Ask,
-    ) -> ListeningResult<Option<LastFmFacts>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let id = mbid.map_or_else(|| lower(artist), lower);
-        let key = CacheKey::hashed(Source::LastFm, "artist_facts", &[&id]);
-        let (user, artist, mbid) = (
-            user_id.to_owned(),
-            artist.to_owned(),
-            mbid.map(str::to_owned),
-        );
-        self.lookup(key, ARTIST, ask, move |network, priority| async move {
-            Ok(
-                match network
-                    .lastfm_artist(&user, &artist, mbid.as_deref(), priority)
-                    .await?
-                {
-                    Some(facts) => Fetched::Found(facts),
-                    None => Fetched::Missing,
-                },
-            )
-        })
-        .await
-    }
-
-    /// The user's Last.fm artists this week.
-    pub async fn lastfm_weekly_artists(
-        &self,
-        user_id: &str,
-        username: &str,
-        ask: &Ask,
-    ) -> ListeningResult<Vec<ArtistRow>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let key = CacheKey::new(Source::LastFm, &["weekly_artists", &lower(username)]).personal();
-        let (user, name) = (user_id.to_owned(), username.to_owned());
-        self.list(key, STATS, ask, move |network, priority| async move {
-            network.lastfm_weekly_artists(&user, &name, priority).await
-        })
-        .await
-    }
-
-    /// The user's Last.fm albums this week.
-    pub async fn lastfm_weekly_albums(
-        &self,
-        user_id: &str,
-        username: &str,
-        ask: &Ask,
-    ) -> ListeningResult<Vec<LastFmChartAlbum>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let key = CacheKey::new(Source::LastFm, &["weekly_albums", &lower(username)]).personal();
-        let (user, name) = (user_id.to_owned(), username.to_owned());
-        self.list(key, STATS, ask, move |network, priority| async move {
-            network.lastfm_weekly_albums(&user, &name, priority).await
-        })
-        .await
-    }
-
-    /// The user's latest Last.fm scrobbles, as albums.
-    pub async fn lastfm_recent_albums(
-        &self,
-        user_id: &str,
-        username: &str,
-        limit: u32,
-        ask: &Ask,
-    ) -> ListeningResult<Vec<LastFmChartAlbum>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let read = limit.max(LASTFM_LIST_FLOOR);
-        let key = CacheKey::new(
-            Source::LastFm,
-            &["recent", &lower(username), &read.to_string()],
-        )
-        .personal();
-        let (user, name) = (user_id.to_owned(), username.to_owned());
-        let rows = self
-            .list(key, ACTIVITY, ask, move |network, priority| async move {
-                network
-                    .lastfm_recent_albums(&user, &name, read, priority)
-                    .await
-            })
-            .await?;
-        Ok(cut(rows, limit as usize))
-    }
-
-    /// The most played artists carrying one Last.fm tag.
-    pub async fn lastfm_tag_artists(
-        &self,
-        user_id: &str,
-        tag: &str,
-        limit: u32,
-        ask: &Ask,
-    ) -> ListeningResult<Vec<ArtistRow>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let read = limit.max(LASTFM_LIST_FLOOR);
-        let key = CacheKey::new(
-            Source::LastFm,
-            &["tag_artists", &lower(tag), &read.to_string()],
-        );
-        let (user, tag) = (user_id.to_owned(), tag.to_owned());
-        let rows = self
-            .list(key, ARTIST, ask, move |network, priority| async move {
-                network
-                    .lastfm_tag_artists(&user, &tag, read, priority)
-                    .await
-            })
-            .await?;
-        Ok(cut(rows, limit as usize))
-    }
-
-    /// A Last.fm user's loved tracks.
-    pub async fn lastfm_loved(
-        &self,
-        user_id: &str,
-        username: &str,
-        limit: u32,
-        ask: &Ask,
-    ) -> ListeningResult<Vec<LovedTrack>> {
-        if !self.network.lastfm_ready(user_id).await {
-            return Ok(Default::default());
-        }
-        let read = limit.max(LASTFM_LIST_FLOOR);
-        let key = CacheKey::new(
-            Source::LastFm,
-            &["loved", &lower(username), &read.to_string()],
-        )
-        .personal();
-        let (user, name) = (user_id.to_owned(), username.to_owned());
-        let rows = self
-            .list(key, ACTIVITY, ask, move |network, priority| async move {
-                network.lastfm_loved(&user, &name, read, priority).await
-            })
-            .await?;
-        Ok(cut(rows, limit as usize))
-    }
-
     /// `limit` release groups carrying a MusicBrainz tag from `offset`,
     /// with the release types discovery leaves out already dropped.
     pub async fn tag_albums(
@@ -1322,38 +955,6 @@ impl ListeningData {
 mod tests {
     use super::*;
 
-    /// A refused Last.fm key sends that user's popularity back to
-    /// ListenBrainz and leaves every other user alone.
-    #[test]
-    fn a_refused_lastfm_key_goes_back_to_listenbrainz() {
-        let refused: ListeningResult<()> =
-            Err(ListeningError::Provider(ProviderError::Unauthorized {
-                provider: "lastfm",
-            }));
-        let health = Health::default();
-        health.note_lastfm("ada", &refused);
-        assert!(health.lastfm_down("ada"));
-        assert!(!health.lastfm_down("bob"));
-
-        let policy = |lastfm: bool| {
-            SourcePolicy::new(
-                UserMusic {
-                    lastfm,
-                    lastfm_username: Some("ada".to_owned()),
-                    primary: ListenSource::Lastfm,
-                    ..UserMusic::default()
-                },
-                false,
-            )
-            .popularity()
-        };
-        assert_eq!(policy(true), ListenSource::Lastfm);
-        assert_eq!(
-            policy(!health.lastfm_down("ada")),
-            ListenSource::Listenbrainz
-        );
-    }
-
     /// A build and every shelf it watches share one budget of MusicBrainz
     /// album lookups; a person's read has none.
     #[test]
@@ -1371,7 +972,7 @@ mod tests {
     }
 
     #[test]
-    fn a_background_rate_limit_lets_lastfm_stand_in_and_a_person_read_does_not() {
+    fn a_background_rate_limit_marks_popularity_down_and_a_person_read_does_not() {
         let limited: ListeningResult<()> =
             Err(ListeningError::Provider(ProviderError::RateLimited {
                 provider: "listenbrainz",

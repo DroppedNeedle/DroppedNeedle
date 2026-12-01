@@ -357,15 +357,6 @@ impl EnrichmentPort for NoEnrichment {
         Box::pin(async { Ok(droppedneedle_library::management::enrich::GenreAnswer::Off) })
     }
 
-    fn lastfm_genres<'a>(
-        &'a self,
-        _artist: &'a str,
-        _album: &'a str,
-        _background: bool,
-    ) -> BoxFuture<'a, Result<droppedneedle_library::management::enrich::GenreAnswer, String>> {
-        Box::pin(async { Ok(droppedneedle_library::management::enrich::GenreAnswer::Off) })
-    }
-
     fn lyrics<'a>(
         &'a self,
         _query: &'a droppedneedle_library::management::enrich::LyricsQuery,

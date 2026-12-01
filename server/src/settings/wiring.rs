@@ -28,7 +28,6 @@ use crate::settings::section_prefs::SectionPrefs;
 use crate::settings::services::SettingsService;
 use crate::settings::verify::{LiveProbes, VerifyProbes};
 use droppedneedle_acquire::probes::DeemixChecks;
-use droppedneedle_auth::sqlite::LastFmLinks;
 use droppedneedle_catalog::metadata::library::LocalCatalog;
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::platform::Platform;
@@ -87,7 +86,6 @@ impl SettingsSetup {
         outbound: &Outbound,
         management: Arc<LibraryManagementService>,
         probes: Arc<dyn VerifyProbes>,
-        lastfm: LastFmLinks,
         bins: BinSource,
         appearance: AppearanceStore,
         deemix: Arc<DeemixChecks>,
@@ -118,7 +116,6 @@ impl SettingsSetup {
             prefs: Arc::new(SectionPrefs::new(
                 platform.db.clone(),
                 platform.clock.clone(),
-                lastfm,
                 app_lists,
             )),
             bins,

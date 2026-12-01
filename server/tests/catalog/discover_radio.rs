@@ -981,11 +981,6 @@ async fn genre_radio_tops_up_seeds_from_musicbrainz_tag_artists_not_lastfm() {
         1,
         "genre radio must top up from MusicBrainz tag_artists"
     );
-    assert_eq!(
-        script.lastfm_tag_artists_reads.load(Ordering::SeqCst),
-        0,
-        "genre radio must not call Last.fm tag_artists"
-    );
     let tracks = body["tracks"].as_array().expect("tracks");
     assert_eq!(
         tracks.len(),

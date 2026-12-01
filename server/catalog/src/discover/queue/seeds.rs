@@ -106,8 +106,6 @@ const LINKED_RANGE: StatsRange = StatsRange::ThisYear;
 const LINKED_FALLBACK: StatsRange = StatsRange::AllTime;
 /// ListenBrainz top artists read: one page, all of it kept.
 const LINKED_ROWS: u32 = 100;
-/// Last.fm top artists read, the size of its one read.
-const LASTFM_ROWS: u32 = 25;
 /// Jellyfin artists read from each list.
 const JELLYFIN_ROWS: u32 = 50;
 /// Library artists read to top up a short list.
@@ -156,7 +154,7 @@ pub(crate) struct Seed {
 /// Whether the person linked a listening service of their own: the test
 /// for a seed badge naming a service.
 pub(in crate::discover) fn links_listening(user: &UserMusic) -> bool {
-    user.listenbrainz.is_some() || user.jellyfin || (user.lastfm && user.lastfm_username.is_some())
+    user.listenbrainz.is_some() || user.jellyfin
 }
 
 /// A usable seed id: a MusicBrainz artist id, lowercased, not a
@@ -678,25 +676,17 @@ fn listens(row: ArtistRow) -> (ArtistRow, f64) {
 }
 
 /// The artists the person's own linked accounts name: ListenBrainz's top
-/// artists of [`LINKED_RANGE`] (only when `read_listenbrainz` says so) and
-/// Last.fm's, the primary's alone unless the server blends both, and their
-/// own Jellyfin's most played and favourites. Every read may fail: it is
-/// logged and reads as nothing.
+/// artists of [`LINKED_RANGE`] (only when `read_listenbrainz` says so), and
+/// their own Jellyfin's most played and favourites. Every read may fail: it
+/// is logged and reads as nothing.
 async fn linked_artists<'u>(
     ctx: &BuildContext<'_>,
     user_id: &str,
     user: &'u UserMusic,
-    source: ListenSource,
+    _source: ListenSource,
     read_listenbrainz: bool,
 ) -> Linked<'u> {
-    let blends = ctx
-        .listening
-        .policy_for(user)
-        .blends(ctx.settings.blend_services);
-    let username = user
-        .listenbrainz
-        .as_deref()
-        .filter(|_| read_listenbrainz && (blends || source == ListenSource::Listenbrainz));
+    let username = user.listenbrainz.as_deref().filter(|_| read_listenbrainz);
     let listenbrainz = async {
         let Some(username) = username else {
             return Vec::new();
@@ -705,21 +695,6 @@ async fn linked_artists<'u>(
             "listenbrainz top artists",
             ctx.listening
                 .user_artists(username, LINKED_RANGE, LINKED_ROWS, &ctx.ask)
-                .await,
-        )
-    };
-    let lastfm = async {
-        let Some(username) = user
-            .lastfm_username
-            .as_deref()
-            .filter(|_| user.lastfm && (blends || source == ListenSource::Lastfm))
-        else {
-            return Vec::new();
-        };
-        or_empty(
-            "lastfm top artists",
-            ctx.listening
-                .lastfm_user_artists(user_id, username, LASTFM_ROWS, &ctx.ask)
                 .await,
         )
     };
@@ -745,16 +720,18 @@ async fn linked_artists<'u>(
                 .await,
         )
     };
-    let (listenbrainz, lastfm, played, favorites) =
-        tokio::join!(listenbrainz, lastfm, jellyfin_plays, jellyfin_favorites);
-    let mut others: Vec<(ArtistRow, f64)> = lastfm.into_iter().map(listens).collect();
-    others.extend(played.into_iter().map(|row| {
-        listens(ArtistRow {
-            name: row.name,
-            mbid: row.mbid,
-            listen_count: Some(row.play_count),
+    let (listenbrainz, played, favorites) =
+        tokio::join!(listenbrainz, jellyfin_plays, jellyfin_favorites);
+    let others: Vec<(ArtistRow, f64)> = played
+        .into_iter()
+        .map(|row| {
+            listens(ArtistRow {
+                name: row.name,
+                mbid: row.mbid,
+                listen_count: Some(row.play_count),
+            })
         })
-    }));
+        .collect();
     Linked {
         username,
         listenbrainz: listenbrainz.into_iter().map(listens).collect(),

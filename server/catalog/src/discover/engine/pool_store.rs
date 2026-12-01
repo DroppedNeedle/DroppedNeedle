@@ -295,7 +295,6 @@ fn path_of(row: sql::PoolPath) -> Path {
         rank: row.link_rank.unwrap_or(1),
         of: row.link_of.unwrap_or(1),
         labs: row.named_by_labs,
-        lastfm: row.named_by_lastfm,
         closest_new: row.link_closest_new,
     });
     let via = match (row.via_mbid, row.via_name) {
@@ -541,7 +540,6 @@ fn insert(tx: &Transaction, user: &str, build: &PoolBuild) -> rusqlite::Result<(
                 link.map(|link| link.rank),
                 link.map(|link| link.of),
                 link.is_some_and(|link| link.labs),
-                link.is_some_and(|link| link.lastfm),
                 path.known_credit,
                 link.is_some_and(|link| link.closest_new),
                 fact.map(|fact| fact.role),

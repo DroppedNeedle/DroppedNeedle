@@ -77,13 +77,13 @@ describe('SearchEnrichCollector', () => {
 				{
 					artists: [{ musicbrainz_id: 'a-1', listen_count: 100 }],
 					albums: [],
-					source: 'lastfm',
+					source: 'listenbrainz',
 					degradations: []
 				},
 				{
 					artists: [{ musicbrainz_id: 'a-2', listen_count: 200 }],
 					albums: [],
-					source: 'lastfm',
+					source: 'listenbrainz',
 					degradations: []
 				}
 			);

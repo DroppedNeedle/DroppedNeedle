@@ -495,10 +495,7 @@ Run from the repo root. `make help` lists every target.
   `catalog/src/discover/listening/similar.rs`: ListenBrainz labs'
   co-listening list, kept in `catalog_artist_neighbours` with each
   neighbour's count in `catalog_artist_listeners`, ordered by score over the
-  neighbour's listener count to `FAME_EXPONENT`. Last.fm's list stands in
-  only while ListenBrainz reads are off or have nothing for the artist,
-  except in the candidate pool, which reads it beside labs' as a second
-  opinion (Discover, below). No list is ordered or cut by listen counts
+  neighbour's listener count to `FAME_EXPONENT`. No list is ordered or cut by listen counts
   alone. A failed labs read rests labs in the ListenBrainz client, so a pass
   stops at its first failure.
 - The User-Agent is `DroppedNeedleApp/v<version> (<contact>; <site>)`, the form
@@ -1015,7 +1012,7 @@ Run from the repo root. `make help` lists every target.
   album gate offers (below) that the library does not hold and is not
   fetching, and that the person has not played, said no to, marked known or
   put off. A candidate that only sources the person turned off found ("Not
-  this source": Last.fm, or ListenBrainz's picks) is left out; labs'
+  this source": ListenBrainz's picks) is left out; labs'
   co-listening, the library and MusicBrainz cannot be turned off. A
   new-artist candidate's artist is not one they know (their taste rows, or
   any library artist with a MusicBrainz id, an album of theirs held or not),
@@ -1028,10 +1025,7 @@ Run from the repo root. `make help` lists every target.
   depth, then artist id: nothing random and no date. A candidate's support
   is the sum, over the person's seeds whose kept similar-artists list names
   its artist, of the seed's weight times the link's strength (co-listening
-  with fame divided out, the best 1.0). Where the person's Last.fm key works
-  and Last.fm's list is kept, it is a second opinion: a link both name is
-  `AGREEMENT_BOOST` times as strong, and a neighbour only Last.fm names
-  counts with its match, fame divided the same way. With two taste groups
+  with fame divided out, the best 1.0). With two taste groups
   or more, an artist under `HUB_SHARE` of whose support comes from one group
   is left out. The depth (`catalog_discover_prefs.depth`: home ground, next
   door by default, or far out) tilts support by the artist's listeners only

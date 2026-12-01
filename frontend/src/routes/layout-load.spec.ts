@@ -18,10 +18,8 @@ const state = vi.hoisted(() => ({
 	setupRequired: false,
 	clear: vi.fn(),
 	markInitialized: vi.fn(),
-	ensureQueryData: vi.fn().mockResolvedValue({ primary_music_source: 'invalid' }),
 	resetQueryCache: vi.fn(),
 	sessionCleanup: vi.fn(),
-	musicSourceReset: vi.fn(),
 	scrobbleReset: vi.fn(),
 	shellLoad: vi.fn()
 }));
@@ -46,20 +44,8 @@ vi.mock('$lib/shell/lazyComponentLoaders', () => ({
 	loadAuthenticatedAppShell: state.shellLoad
 }));
 vi.mock('$lib/queries/QueryClient', () => ({
-	queryClient: {
-		ensureQueryData: state.ensureQueryData,
-		getQueryData: () => undefined,
-		prefetchQuery: vi.fn()
-	},
 	resetQueryCacheForUserSwitch: state.resetQueryCache,
 	collectPersistedGarbage: vi.fn()
-}));
-vi.mock('$lib/features/profile/queries/scrobble-preferences.svelte', () => ({
-	getScrobblePreferencesQueryOptions: (userId: string | undefined) => ({ userId })
-}));
-vi.mock('$lib/stores/musicSource', () => ({
-	DEFAULT_SOURCE: 'listenbrainz',
-	isMusicSource: (value: unknown) => value === 'listenbrainz' || value === 'lastfm'
 }));
 vi.mock('$lib/features/player/state/scrobble.svelte', () => ({
 	scrobbleManager: { reset: state.scrobbleReset }
@@ -124,13 +110,10 @@ function reset(): void {
 	state.shellLoad.mockResolvedValue(() => null);
 	state.clear.mockReset();
 	state.markInitialized.mockReset();
-	state.ensureQueryData.mockReset();
-	state.ensureQueryData.mockResolvedValue({ primary_music_source: 'invalid' });
 	state.resetQueryCache.mockClear();
 	state.sessionCleanup.mockReset();
 	state.sessionCleanup.mockImplementation(async (options?: { clearAuth?: boolean }) => {
 		state.resetQueryCache();
-		state.musicSourceReset();
 		state.scrobbleReset();
 		storage.delete('test:last-user');
 		if (options?.clearAuth !== false) {
@@ -138,7 +121,6 @@ function reset(): void {
 			state.user = null;
 		}
 	});
-	state.musicSourceReset.mockClear();
 	state.scrobbleReset.mockClear();
 	storage.clear();
 	state.user = null;
@@ -153,24 +135,19 @@ describe('+layout load session bootstrap', () => {
 		storage.set('test:last-user', 'user-1');
 		const answers: Array<(value: unknown) => void> = [];
 		state.apiGet.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
-		state.ensureQueryData.mockImplementationOnce((options: { queryFn: () => unknown }) =>
-			options.queryFn()
-		);
 
 		const loading = loadPage();
 
-		// A session is likely, so its preferences and the shell's code start too.
+		// A session is likely, so the shell's code starts alongside setup and /me.
 		expect(state.apiGet.mock.calls.map(([url]) => url)).toEqual([
 			'/api/v3/auth/setup/status',
-			'/api/v3/me',
-			'/api/v3/me/scrobble-preferences'
+			'/api/v3/me'
 		]);
 		expect(state.shellLoad).toHaveBeenCalledOnce();
 		answers[0]({ setup_required: false, code_required: false });
 		answers[1](user);
-		answers[2]({ primary_music_source: 'lastfm' });
-		await expect(loading).resolves.toEqual({ primarySource: 'lastfm', user });
-		expect(state.apiGet).toHaveBeenCalledTimes(3);
+		await expect(loading).resolves.toEqual({ user });
+		expect(state.apiGet).toHaveBeenCalledTimes(2);
 		expect(state.shellLoad).toHaveBeenCalledOnce();
 	});
 
@@ -213,7 +190,6 @@ describe('+layout load session bootstrap', () => {
 		state.user = user;
 		state.sessionCleanup.mockImplementationOnce(async () => {
 			state.resetQueryCache();
-			state.musicSourceReset();
 			state.scrobbleReset();
 			storage.delete('test:last-user');
 			state.clear();
@@ -227,33 +203,11 @@ describe('+layout load session bootstrap', () => {
 		await expect(loadPage()).rejects.toMatchObject({ status: 302, location: '/login' });
 		expect(state.sessionCleanup).toHaveBeenCalledOnce();
 		expect(state.resetQueryCache).toHaveBeenCalledOnce();
-		expect(state.musicSourceReset).toHaveBeenCalledOnce();
 		expect(state.scrobbleReset).toHaveBeenCalledOnce();
 		expect(state.clear).toHaveBeenCalledOnce();
 		expect(storage.has('test:last-user')).toBe(false);
 		expect(state.markInitialized).toHaveBeenCalledOnce();
 		expect(state.user).toBeNull();
-	});
-
-	it('bounds the optional preferences request without discarding the session', async () => {
-		state.user = user;
-		state.initialized = true;
-		state.ensureQueryData.mockRejectedValueOnce(new DOMException('Timed out', 'TimeoutError'));
-
-		await expect(loadPage()).resolves.toEqual({ primarySource: 'listenbrainz', user });
-		expect(state.ensureQueryData).toHaveBeenNthCalledWith(1, { userId: 'user-1' });
-		expect(state.clear).not.toHaveBeenCalled();
-		expect(state.user).toBe(user);
-	});
-
-	it('hydrates the primary source through the user-scoped session query', async () => {
-		state.user = user;
-		state.initialized = true;
-		state.ensureQueryData.mockResolvedValueOnce({ primary_music_source: 'lastfm' });
-
-		await expect(loadPage('/library')).resolves.toEqual({ primarySource: 'lastfm', user });
-		expect(state.ensureQueryData).toHaveBeenCalledWith({ userId: 'user-1' });
-		expect(state.apiGet).not.toHaveBeenCalled();
 	});
 
 	it('keeps the new account active when persistent cleanup fails during user switch', async () => {
@@ -262,7 +216,6 @@ describe('+layout load session bootstrap', () => {
 		state.initialized = true;
 		state.sessionCleanup.mockImplementationOnce(async (options?: { clearAuth?: boolean }) => {
 			state.resetQueryCache();
-			state.musicSourceReset();
 			state.scrobbleReset();
 			storage.delete('test:last-user');
 			if (options?.clearAuth !== false) {
@@ -271,12 +224,10 @@ describe('+layout load session bootstrap', () => {
 			}
 			throw new Error('IndexedDB unavailable');
 		});
-		state.ensureQueryData.mockResolvedValueOnce({ primary_music_source: 'lastfm' });
 
-		await expect(loadPage('/')).resolves.toEqual({ primarySource: 'lastfm', user });
+		await expect(loadPage('/')).resolves.toEqual({ user });
 		expect(state.sessionCleanup).toHaveBeenCalledWith({ clearAuth: false });
 		expect(state.resetQueryCache).toHaveBeenCalledOnce();
-		expect(state.musicSourceReset).toHaveBeenCalledOnce();
 		expect(state.scrobbleReset).toHaveBeenCalledOnce();
 		expect(state.clear).not.toHaveBeenCalled();
 		expect(storage.get('test:last-user')).toBe('user-1');
@@ -290,17 +241,13 @@ describe('+layout load session bootstrap', () => {
 				.mockResolvedValueOnce({ setup_required: false, code_required: false })
 				.mockResolvedValueOnce(user);
 
-			await expect(loadPage()).resolves.toEqual({ primarySource: 'listenbrainz', user });
-			await expect(loadPage()).resolves.toEqual({ primarySource: 'listenbrainz', user });
+			await expect(loadPage()).resolves.toEqual({ user });
+			await expect(loadPage()).resolves.toEqual({ user });
 
 			expect(
 				state.apiGet.mock.calls.filter(([url]) => url === '/api/v3/auth/setup/status')
 			).toHaveLength(1);
 			expect(state.apiGet.mock.calls.filter(([url]) => url === '/api/v3/me')).toHaveLength(1);
-			expect(
-				state.apiGet.mock.calls.filter(([url]) => url === '/scrobble-preferences')
-			).toHaveLength(0);
-			expect(state.ensureQueryData).toHaveBeenCalledTimes(2);
 		}
 
 		{
@@ -311,7 +258,6 @@ describe('+layout load session bootstrap', () => {
 				.mockRejectedValueOnce(new ApiError(401, 'Unauthorized'));
 
 			await expect(loadPage('/login')).resolves.toEqual({
-				primarySource: 'listenbrainz',
 				user: null
 			});
 			await expect(loadPage()).rejects.toMatchObject({ status: 302, location: '/setup' });
@@ -334,7 +280,6 @@ describe('+layout load session bootstrap', () => {
 
 			await expect(loadPage('/setup')).rejects.toMatchObject({ status: 302, location });
 			expect(state.apiGet).not.toHaveBeenCalled();
-			expect(state.ensureQueryData).not.toHaveBeenCalled();
 		}
 	});
 

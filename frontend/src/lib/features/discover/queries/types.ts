@@ -32,7 +32,6 @@ export type GenreArtworkAlbum = Schemas['GenreArtworkAlbum'];
 export type HomeResponse = Schemas['HomeResponse'];
 export type DiscoverPreview = Schemas['DiscoverPreview'];
 export type TeaserPick = Schemas['TeaserPick'];
-export type YourLastfm = Schemas['YourLastfmResponse'];
 export type DiscoverResponse = Schemas['DiscoverResponse'];
 export type PageSection = Schemas['PageSection'];
 export type SectionState = Schemas['SectionState'];

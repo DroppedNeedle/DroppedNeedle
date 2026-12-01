@@ -342,12 +342,11 @@ impl Rig {
 }
 
 pub(crate) async fn rig(name: &str) -> Rig {
-    rig_with(name, "", false).await
+    rig_with(name, "").await
 }
 
-/// The rig, with `extra` rows in the database before the first build,
-/// and with `lastfm` her Last.fm key working.
-async fn rig_with(name: &str, extra: &str, lastfm: bool) -> Rig {
+/// The rig, with `extra` rows in the database before the first build.
+async fn rig_with(name: &str, extra: &str) -> Rig {
     let dir = crate::common::ScratchDir::new(name);
     let rig = AuthRig::new(name).await;
     let db = rig.platform.db.clone();
@@ -360,7 +359,6 @@ async fn rig_with(name: &str, extra: &str, lastfm: bool) -> Rig {
     let script = Arc::new(Script {
         user: UserMusic {
             listenbrainz: Some("ada".to_owned()),
-            lastfm,
             ..UserMusic::default()
         },
         weekly: Some(weekly.clone()),
@@ -701,7 +699,7 @@ async fn audit_a_band_link_reason_traces_to_its_rows() {
          ('{member}', 'album_counts', 'listenbrainz', 'found', 1000, 0, 9000, 1000);",
         seed = seed(1)
     );
-    let rig = rig_with("discover-reasons-band-link", &extra, false).await;
+    let rig = rig_with("discover-reasons-band-link", &extra).await;
     let (status, why) = rig.why(&group).await;
     assert_eq!(status, StatusCode::OK, "{why}");
     let line = audit(&rig, &group, &why);
@@ -732,7 +730,7 @@ fn guest(local_id: &str, mbid: &str, position: usize) -> String {
 async fn a_library_artist_without_an_album_is_never_a_candidate() {
     let (walked, (listed, ..)) = (artist(1), picked(1));
     let guests = guest("lib-walked", &walked, 1) + &guest("lib-listed", &listed, 2);
-    let rig = rig_with("discover-reasons-library-artist", &guests, false).await;
+    let rig = rig_with("discover-reasons-library-artist", &guests).await;
     let filed: Vec<(String, String)> = rig.db().rows(
         "SELECT artist_mbid, kind FROM catalog_discover_candidates WHERE user_id = 'user-1'",
         [],
@@ -880,39 +878,19 @@ async fn audit_less_from_this_moves_the_pool_and_undoes() {
     assert_eq!(rig.ranked().await, before, "the order is back");
 }
 
-/// "Not this source" for Last.fm leaves out an album only Last.fm's list
-/// found and keeps one that labs' list also names; it is listed under
-/// Last.fm's name, its pool build is queued, and undoing it brings the
-/// album back. A group cannot be named for it.
+/// "Not this source" for ListenBrainz leaves out an album only ListenBrainz's
+/// weekly playlist found and keeps one that labs' neighbour list names; it is
+/// listed under ListenBrainz's name, its pool build is queued, undoing it
+/// brings the album back, and Last.fm is rejected as a source tuning.
 #[tokio::test]
 async fn audit_not_this_source_leaves_out_what_only_it_found() {
-    let rig = rig_with("discover-reasons-source", "", true).await;
-    // Last.fm's list for her first seed: a neighbour labs also names, and
-    // one only Last.fm names.
-    let at = rig.now() - DAY;
-    let lastfm_only = artist(21);
-    let mut rows = String::new();
-    for (rank, neighbour) in [artist(3), lastfm_only.clone()].iter().enumerate() {
-        rows += &format!(
-            "INSERT INTO catalog_artist_neighbours (artist_mbid, source, rank,              neighbour_mbid, neighbour_name, score) VALUES ('{seed}', 'lastfm', {rank},              '{neighbour}', 'Artist {short}', {score});",
-            seed = seed(1),
-            short = &neighbour[..8],
-            score = 1.0 - rank as f64 * 0.1,
-        );
-    }
-    rows += &counted(&lastfm_only, 10_000, at);
-    let credited = lastfm_only.clone();
-    rows += &albums(
-        &lastfm_only,
-        &[album(&group(21, 1), "Album", "[]", &[credited.as_str()])],
-        at,
-    );
-    insert(rig.db(), rows).await;
+    let rig = rig_with("discover-reasons-source", "").await;
     rig.build().await;
     let before = rig.ranked().await;
-    let (only_lastfm, both) = (group(21, 1), group(3, 1));
-    assert!(before.contains(&only_lastfm), "{before:?}");
-    assert!(before.contains(&both), "{before:?}");
+    let (_, only_lb_pick, _) = picked(1);
+    let from_labs = group(3, 1);
+    assert!(before.contains(&only_lb_pick), "{before:?}");
+    assert!(before.contains(&from_labs), "{before:?}");
     rig.pool_queued();
 
     let tunings = "/api/v3/discover/tunings";
@@ -931,29 +909,38 @@ async fn audit_not_this_source_leaves_out_what_only_it_found() {
         Some(json!({"kind": "not_this_source", "target": "lastfm"})),
     )
     .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "lastfm rejected: {body}");
+    let (status, body) = call(
+        &rig.app,
+        "POST",
+        tunings,
+        Some(json!({"kind": "not_this_source", "target": "listenbrainz"})),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(rig.pool_queued(), "the write queued her pool");
     let (_, listed) = call(&rig.app, "GET", tunings, None).await;
     assert_eq!(
         listed["items"],
-        json!([{"kind": "not_this_source", "target": "lastfm", "name": "Last.fm",
+        json!([{"kind": "not_this_source", "target": "listenbrainz",
+            "name": "ListenBrainz's picks",
             "group_anchor_mbid": null, "group_label": null, "created_at": rig.now() / 1000}]),
         "{listed}"
     );
     rig.build().await;
     let after = rig.ranked().await;
-    assert!(!after.contains(&only_lastfm), "{after:?}");
-    assert!(after.contains(&both), "labs names it too: {after:?}");
+    assert!(!after.contains(&only_lb_pick), "{after:?}");
+    assert!(after.contains(&from_labs), "labs names it too: {after:?}");
 
     let (status, _) = call(
         &rig.app,
         "DELETE",
-        &format!("{tunings}/not_this_source/lastfm"),
+        &format!("{tunings}/not_this_source/listenbrainz"),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(rig.pool_queued(), "the undo queued her pool");
     rig.build().await;
-    assert!(rig.ranked().await.contains(&only_lastfm), "it is back");
+    assert!(rig.ranked().await.contains(&only_lb_pick), "it is back");
 }

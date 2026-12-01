@@ -117,7 +117,6 @@ async fn youtube_links_journey() {
                 ProviderEndpoints::closed(),
             )),
             Arc::new(LiveCatalogSettings::new(&rig.config)),
-            rig.deps.clone(),
             crate::common::listening_store(&rig.platform),
         ),
         LocalCatalog::new(rig.platform.db.clone()),

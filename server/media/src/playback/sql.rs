@@ -45,20 +45,19 @@ droppedneedle_kernel::sql! {
          duration_ms, played_at FROM library_play_history WHERE id = ?1";
     /// One user's listening preferences.
     pub(super) PREFS = "SELECT scrobble_to_lastfm, scrobble_to_listenbrainz, \
-         navidrome_handles_external_scrobbles, primary_music_source, \
+         navidrome_handles_external_scrobbles, \
          now_playing_visibility, auto_request_personal_mix \
          FROM user_listening_prefs WHERE user_id = ?1";
     /// Store one user's whole preferences row.
     pub(super) SAVE_PREFS = "INSERT INTO user_listening_prefs \
          (user_id, scrobble_to_lastfm, scrobble_to_listenbrainz, \
-          navidrome_handles_external_scrobbles, primary_music_source, \
+          navidrome_handles_external_scrobbles, \
           now_playing_visibility, updated_at, auto_request_personal_mix) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
          ON CONFLICT (user_id) DO UPDATE SET \
           scrobble_to_lastfm = excluded.scrobble_to_lastfm, \
           scrobble_to_listenbrainz = excluded.scrobble_to_listenbrainz, \
           navidrome_handles_external_scrobbles = excluded.navidrome_handles_external_scrobbles, \
-          primary_music_source = excluded.primary_music_source, \
           now_playing_visibility = excluded.now_playing_visibility, \
           updated_at = excluded.updated_at, \
           auto_request_personal_mix = excluded.auto_request_personal_mix";

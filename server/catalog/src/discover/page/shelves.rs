@@ -338,15 +338,11 @@ fn prompt(
 
 /// The connect-a-service cards for what the user has not linked yet.
 /// `listenbrainz` is true when there is nothing to ask of ListenBrainz:
-/// the person linked it, or its reads are switched off. The Last.fm card
-/// shows only while the server has Last.fm on (`lastfm_on`) and the
-/// person cannot read it (`lastfm`).
+/// the person linked it, or its reads are switched off.
 pub fn service_prompts(
     listenbrainz: bool,
     jellyfin: bool,
     download_client: bool,
-    lastfm_on: bool,
-    lastfm: bool,
 ) -> Vec<ServicePrompt> {
     let mut prompts = Vec::new();
     if !listenbrainz {
@@ -391,21 +387,6 @@ pub fn service_prompts(
                 "Automatic import",
                 "Library management",
                 "Quality upgrades",
-            ],
-        ));
-    }
-    if lastfm_on && !lastfm {
-        prompts.push(prompt(
-            PromptService::Lastfm,
-            "Connect Last.fm",
-            "Tracks what you listen to, shows your stats, and suggests music based on your taste.",
-            "FM",
-            "primary",
-            [
-                "Scrobbling",
-                "Global listener stats",
-                "Artist recommendations",
-                "Play history",
             ],
         ));
     }

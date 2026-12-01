@@ -37,22 +37,22 @@
 </script>
 
 <div class="space-y-5">
-	<SettingsPaneHeader title="Last.fm" description="App credentials for the whole server." />
+	<SettingsPaneHeader
+		title="Last.fm"
+		description="Scrobbling and Now Playing for the whole server."
+	/>
 	<Card variant="bordered">
 		<div class="mt-2 flex flex-col gap-4">
 			<div class="rounded-xl border border-info/20 bg-info/5 p-3 text-sm text-muted">
-				Register one Last.fm API application and save its key and shared secret here; every user
-				links with it. Each user then links <span class="font-medium">their own</span> Last.fm
-				account and toggles scrobbling from their
-				<a href={withBasePath('/profile')} class="link link-primary">profile</a>. Without a key
-				here, Connect asks each user for their own key and secret; a user's own pair always wins
-				over this one.
+				Save one Last.fm API key and shared secret here so users can link and scrobble from their
+				<a href={withBasePath('/profile')} class="link link-primary">profile</a>. Leave these blank
+				to let users enter their own.
 			</div>
 
 			<QueryBoundary query={section} what="the Last.fm settings">
 				{#snippet children(draft)}
 					<div class="flex flex-col gap-4">
-						<ToggleRow label="Allow Last.fm scrobbling and linking" bind:checked={draft.enabled} />
+						<ToggleRow label="Allow Last.fm scrobbling" bind:checked={draft.enabled} />
 
 						<SecretField
 							label="API key"
@@ -70,14 +70,19 @@
 							error={section.fieldError('shared_secret', 'Shared secret')}
 						/>
 
-						<a
-							href="https://www.last.fm/api/account/create"
-							target="_blank"
-							rel="noopener noreferrer"
-							class="flex w-fit items-center gap-1 text-xs text-muted transition-colors hover:text-primary"
-						>
-							<ExternalLink class="h-3 w-3" /> Register an app to get a key and secret
-						</a>
+						<div class="space-y-1">
+							<a
+								href="https://www.last.fm/api/account/create"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="flex w-fit items-center gap-1 text-xs text-muted transition-colors hover:text-primary"
+							>
+								<ExternalLink class="h-3 w-3" /> Create a Last.fm API key
+							</a>
+							<p class="text-xs text-muted">
+								Existing keys scrobble free. Last.fm requires Pro once to create a new key.
+							</p>
+						</div>
 
 						<SaveBar {...section.bar} testLabel="Test connection" />
 					</div>

@@ -33,9 +33,7 @@
 	import { createRequestAlbumMutation } from '$lib/features/downloads/queries/DownloadMutations.svelte';
 	import { libraryStore } from '$lib/stores/library';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import { type MusicSource, isMusicSource } from '$lib/stores/musicSource';
 	import {
-		getArtistLastFmEnrichmentQuery,
 		getArtistReleasesInfiniteQuery,
 		getArtistTopAlbumsQuery,
 		getArtistTopSongsQuery,
@@ -45,10 +43,6 @@
 		refreshArtist,
 		updateArtistReleaseInCache
 	} from '$lib/features/artist/queries/ArtistQueries.svelte';
-	import { getConnectionsQuery } from '$lib/features/profile/queries/ConnectionsQuery.svelte';
-	import { PAGE_SOURCE_KEYS } from '$lib/constants';
-	import { PersistedState } from 'runed';
-	import SimpleSourceSwitcher from '$lib/features/discover/components/SimpleSourceSwitcher.svelte';
 	import {
 		discographyDownloadStore,
 		type DiscographyRelease
@@ -88,7 +82,7 @@
 	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
 
 	interface Props {
-		data: { artistId: string; primarySource: MusicSource };
+		data: { artistId: string };
 		localArtist?: ArtistView;
 	}
 
@@ -101,88 +95,36 @@
 	const rate = createSetRatingMutation();
 	const heart = createSetFavoriteMutation();
 
-	// svelte-ignore state_referenced_locally
-	let activeSource = new PersistedState<MusicSource>(
-		PAGE_SOURCE_KEYS['artist'],
-		data.primarySource
-	);
-	let selectedSource = $derived(
-		isMusicSource(activeSource.current) ? activeSource.current : data.primarySource
-	);
-
-	const connectionsQuery = getConnectionsQuery();
-	const connectionsSettled = $derived(connectionsQuery.isPending !== true);
-	// data-defined plus not-error already implies success: pending and
-	// loading-error states carry no data, and refetch-error states report
-	// isError, so no separate isSuccess clause is needed.
-	const connectionsUsable = $derived(
-		connectionsSettled && connectionsQuery.data !== undefined && connectionsQuery.isError !== true
-	);
-	const linkedSources = $derived.by<MusicSource[]>(() => {
-		if (!connectionsUsable) return [];
-
-		const services = connectionsQuery.data?.connections ?? [];
-		// A Last.fm row without an account name is a saved key pair, not a link.
-		return (['listenbrainz', 'lastfm'] as const).filter((source) =>
-			services.some(
-				(connection) =>
-					connection.service === source && (source !== 'lastfm' || Boolean(connection.username))
-			)
-		);
-	});
-	const resolvedSource = $derived.by<MusicSource>(() => {
-		if (!connectionsUsable || linkedSources.length === 0) return selectedSource;
-		if (linkedSources.includes(selectedSource)) return selectedSource;
-		if (linkedSources.includes(data.primarySource)) return data.primarySource;
-		return linkedSources.includes('listenbrainz') ? 'listenbrainz' : 'lastfm';
-	});
-	const discoveryEnabled = $derived(connectionsSettled);
 	let albumsDemandEl = $state<HTMLElement>();
 	let songsDemandEl = $state<HTMLElement>();
 	let similarDemandEl = $state<HTMLElement>();
 	useDiscoverActivity(
-		() =>
-			discoveryEnabled
-				? {
-						feature: 'artist',
-						artist_mbid: data.artistId,
-						section: 'top_albums',
-						provider: resolvedSource
-					}
-				: null,
+		() => ({
+			feature: 'artist',
+			artist_mbid: data.artistId,
+			section: 'top_albums',
+			provider: 'listenbrainz'
+		}),
 		() => albumsDemandEl
 	);
 	useDiscoverActivity(
-		() =>
-			discoveryEnabled
-				? {
-						feature: 'artist',
-						artist_mbid: data.artistId,
-						section: 'top_songs',
-						provider: resolvedSource
-					}
-				: null,
+		() => ({
+			feature: 'artist',
+			artist_mbid: data.artistId,
+			section: 'top_songs',
+			provider: 'listenbrainz'
+		}),
 		() => songsDemandEl
 	);
 	useDiscoverActivity(
-		() =>
-			discoveryEnabled
-				? {
-						feature: 'artist',
-						artist_mbid: data.artistId,
-						section: 'similar',
-						provider: resolvedSource
-					}
-				: null,
+		() => ({
+			feature: 'artist',
+			artist_mbid: data.artistId,
+			section: 'similar',
+			provider: 'listenbrainz'
+		}),
 		() => similarDemandEl
 	);
-
-	$effect(() => {
-		if (!connectionsUsable || linkedSources.length === 0) return;
-		if (linkedSources.includes(selectedSource)) return;
-
-		activeSource.current = resolvedSource;
-	});
 
 	let requestedReleaseIds = $state(new Set<string>());
 
@@ -203,31 +145,25 @@
 	const loadingExtended = $derived(artistExtendedQuery.isLoading);
 
 	const similarArtistsQuery = getSimilarArtistsQuery(() => ({
-		artistId: data.artistId,
-		source: resolvedSource,
-		enabled: discoveryEnabled
+		artistId: data.artistId
 	}));
-	const similarArtists = $derived(discoveryEnabled ? similarArtistsQuery.data : undefined);
-	const loadingSimilar = $derived(!discoveryEnabled || similarArtistsQuery.isLoading);
+	const similarArtists = $derived(similarArtistsQuery.data);
+	const loadingSimilar = $derived(similarArtistsQuery.isLoading);
 
 	const topSongsQuery = getArtistTopSongsQuery(() => ({
-		artistId: data.artistId,
-		source: resolvedSource,
-		enabled: discoveryEnabled
+		artistId: data.artistId
 	}));
-	const topSongs = $derived(discoveryEnabled ? topSongsQuery.data : undefined);
-	const loadingTopSongs = $derived(!discoveryEnabled || topSongsQuery.isLoading);
+	const topSongs = $derived(topSongsQuery.data);
+	const loadingTopSongs = $derived(topSongsQuery.isLoading);
 
 	const topAlbumsQuery = getArtistTopAlbumsQuery(() => ({
-		artistId: data.artistId,
-		source: resolvedSource,
-		enabled: discoveryEnabled
+		artistId: data.artistId
 	}));
-	const topAlbums = $derived(discoveryEnabled ? topAlbumsQuery.data : undefined);
+	const topAlbums = $derived(topAlbumsQuery.data);
 	const sourceNotice = $derived(listeningSourceNotice([topSongs, topAlbums, similarArtists]));
 	// The notice around the profile section it names, which shows as a link.
 	const sourceNoticeParts = $derived(sourceNotice?.split(SCROBBLING_PLACE) ?? []);
-	const loadingTopAlbums = $derived(!discoveryEnabled || topAlbumsQuery.isLoading);
+	const loadingTopAlbums = $derived(topAlbumsQuery.isLoading);
 	// Every list answered that no listening service can be read: one card says so.
 	const noService = $derived(
 		!loadingTopAlbums &&
@@ -239,13 +175,6 @@
 	);
 	// Unconfigured ListenBrainz means an admin turned its recommendations off.
 	const recommendationsOff = $derived(noService && similarArtists?.source === 'listenbrainz');
-
-	const lastFmEnrichmentQuery = getArtistLastFmEnrichmentQuery(() => ({
-		artistId: data.artistId,
-		artistName: artistBasic?.name
-	}));
-	const lastfmEnrichment = $derived(lastFmEnrichmentQuery.data);
-	const loadingLastfm = $derived(lastFmEnrichmentQuery.isLoading);
 
 	let error: string | null = $derived.by(() => {
 		if (artistNotFound) return 'Artist not found.';
@@ -500,10 +429,7 @@
 		].filter((stat) => stat.value > 0);
 	});
 
-	const genreTags = $derived([
-		...(artist?.tags ?? []).slice(0, 10),
-		...(lastfmEnrichment?.tags ?? []).slice(0, 10).map((tag) => tag.name)
-	]);
+	const genreTags = $derived((artist?.tags ?? []).slice(0, 10));
 
 	const aboutFacts = $derived.by<AboutFact[]>(() => {
 		if (!artist) return [];
@@ -707,8 +633,6 @@
 					name={artist.name}
 					description={artist.description}
 					descriptionLoading={loadingExtended && !artistExtended}
-					lastfm={lastfmEnrichment}
-					lastfmLoading={loadingLastfm}
 					facts={aboutFacts}
 					links={artist.external_links.filter((link) => link.url && link.url.trim() !== '')}
 					{musicbrainzUrl}
@@ -735,14 +659,6 @@
 				<section id="section-popular" class="scroll-mt-32" aria-labelledby="artist-popular-title">
 					<div class="dn-artist-head">
 						<h2 id="artist-popular-title" class="dn-artist-head__title">Popular</h2>
-						{#if linkedSources.length === 2}
-							<SimpleSourceSwitcher
-								currentSource={resolvedSource}
-								onSourceChange={(newSource) => {
-									activeSource.current = newSource;
-								}}
-							/>
-						{/if}
 					</div>
 
 					{#if sourceNotice}
@@ -769,7 +685,6 @@
 									albums={topAlbums?.albums || []}
 									loading={loadingTopAlbums}
 									configured={topAlbums?.configured ?? true}
-									source={topAlbums?.source || ''}
 								/>
 							</div>
 							<div bind:this={songsDemandEl} class="min-w-0">
@@ -778,7 +693,6 @@
 									songs={topSongs?.songs || []}
 									loading={loadingTopSongs}
 									configured={topSongs?.configured ?? true}
-									source={topSongs?.source || ''}
 								/>
 							</div>
 						</div>

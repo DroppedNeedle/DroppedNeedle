@@ -640,7 +640,7 @@ droppedneedle_kernel::sql! {
          WHERE singleton = 1";
     /// The clear generation and a user's row, read together.
     pub(super) CACHED_PAGE = "SELECT g.generation AS generation, p.source AS source, \
-         p.listenbrainz AS listenbrainz, p.lastfm AS lastfm, p.payload AS payload, \
+         p.listenbrainz AS listenbrainz, p.payload AS payload, \
          p.built_at AS built_at \
          FROM catalog_page_generations g \
          LEFT JOIN catalog_cached_pages p ON p.user_id = ?1 AND p.page = ?2 \
@@ -649,19 +649,18 @@ droppedneedle_kernel::sql! {
         generation: i64,
         source: Option<String>,
         listenbrainz: Option<bool>,
-        lastfm: Option<bool>,
         payload: Option<Vec<u8>>,
         built_at: Option<Millis>,
     }
     /// Keep a user's page while the user exists and the generation holds.
     pub(super) SAVE_CACHED_PAGE = "INSERT INTO catalog_cached_pages \
-             (user_id, page, source, listenbrainz, lastfm, payload, built_at) \
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 \
+             (user_id, page, source, listenbrainz, payload, built_at) \
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6 \
          WHERE EXISTS (SELECT 1 FROM auth_users WHERE id = ?1) \
-           AND (SELECT generation FROM catalog_page_generations WHERE singleton = 1) = ?8 \
+           AND (SELECT generation FROM catalog_page_generations WHERE singleton = 1) = ?7 \
          ON CONFLICT(user_id, page) DO UPDATE SET \
              source = excluded.source, listenbrainz = excluded.listenbrainz, \
-             lastfm = excluded.lastfm, payload = excluded.payload, \
+             payload = excluded.payload, \
              built_at = excluded.built_at";
     /// Drop one user's page.
     pub(super) FORGET_CACHED_PAGE = "DELETE FROM catalog_cached_pages \

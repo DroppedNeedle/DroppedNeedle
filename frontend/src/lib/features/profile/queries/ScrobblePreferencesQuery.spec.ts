@@ -122,14 +122,12 @@ beforeEach(() => {
 	(authStore as { user: { id: string } | null }).user = { id: 'userA' };
 	mockV3Get.mockResolvedValue({
 		scrobble_to_lastfm: false,
-		scrobble_to_listenbrainz: false,
-		primary_music_source: 'listenbrainz'
+		scrobble_to_listenbrainz: false
 	});
 	mockV3Put.mockResolvedValue({
-		scrobble_to_lastfm: false,
+		scrobble_to_lastfm: true,
 		scrobble_to_listenbrainz: false,
 		navidrome_handles_external_scrobbles: true,
-		primary_music_source: 'lastfm',
 		now_playing_visibility: 'full',
 		auto_request_personal_mix: false,
 		auto_request_state: 'none'
@@ -157,16 +155,16 @@ describe('update scrobble preferences', () => {
 			queryClient.clear();
 			(authStore as { user: { id: string } | null }).user = { id: 'userA' };
 			const m = createUpdateScrobblePreferencesMutation() as unknown as Opts;
-			const context = m.onMutate!({ primary_music_source: 'lastfm' });
-			const updated = await m.mutationFn({ primary_music_source: 'lastfm' });
+			const context = m.onMutate!({ scrobble_to_lastfm: true });
+			const updated = await m.mutationFn({ scrobble_to_lastfm: true });
 			// A delayed answer after an account switch is dropped.
 			if (switched) (authStore as { user: { id: string } | null }).user = { id: 'userB' };
 
-			await m.onSuccess!(updated, { primary_music_source: 'lastfm' }, context);
+			await m.onSuccess!(updated, { scrobble_to_lastfm: true }, context);
 
 			const saved = queryClient.getQueryData(ScrobblePreferencesQueryKeyFactory.get('userA'));
 			if (switched) expect(saved).toBeUndefined();
-			else expect(saved).toMatchObject({ primary_music_source: 'lastfm' });
+			else expect(saved).toMatchObject({ scrobble_to_lastfm: true });
 			expect(
 				queryClient.getQueryData(ScrobblePreferencesQueryKeyFactory.get('userB'))
 			).toBeUndefined();

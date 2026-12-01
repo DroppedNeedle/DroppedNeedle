@@ -850,23 +850,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v3/albums/{album_id}/lastfm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Last.fm summary and tags for the album. */
-        get: operations["album_lastfm"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v3/albums/{album_id}/more-by-artist": {
         parameters: {
             query?: never;
@@ -1049,23 +1032,6 @@ export interface paths {
         };
         /** Read one artist's follow status. */
         get: operations["get_follow_status_handler"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/artists/{artist_mbid}/lastfm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Last.fm biography, tags and similar artists. */
-        get: operations["artist_lastfm"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3259,27 +3225,6 @@ export interface paths {
         };
         /** One your-top-albums page for the caller. */
         get: operations["your_top_albums"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/home/your-top/lastfm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * The caller's own Last.fm lists for their charts page: recent
-         *     scrobbles and this week's top albums and artists. Empty for a person
-         *     without Last.fm linked.
-         */
-        get: operations["your_lastfm"];
         put?: never;
         post?: never;
         delete?: never;
@@ -11250,7 +11195,7 @@ export interface components {
             /** @description One page of users. */
             users: components["schemas"]["UserResponse"][];
         };
-        /** @description Advanced tuning: Discover, AudioDB, images and retention. */
+        /** @description Advanced tuning: AudioDB, images and retention. */
         AdvancedSettings: {
             /**
              * @description AudioDB key (encrypted at rest; v2 stored it plaintext). A missing
@@ -11274,18 +11219,6 @@ export interface components {
              * @default true
              */
             direct_remote_images_enabled: boolean;
-            /**
-             * @description Whether Discover blends Last.fm and ListenBrainz for a user who
-             *     links both, instead of following only their primary service.
-             * @default true
-             */
-            discover_blend_listening_services: boolean;
-            /**
-             * Format: int64
-             * @description MusicBrainz lookups one Last.fm album batch may spend.
-             * @default 10
-             */
-            discover_queue_lastfm_mbid_max_lookups: number;
             /**
              * Format: int64
              * @description Ignored-releases retention days.
@@ -14603,7 +14536,7 @@ export interface components {
             code: string;
             /** @description Fixed human message. */
             message: string;
-            /** @description Source that degraded (`listenbrainz`, `lastfm`). */
+            /** @description Source that degraded (`listenbrainz`). */
             source: string;
         };
         /**
@@ -14978,7 +14911,7 @@ export interface components {
             kind: components["schemas"]["TuningKind"];
             /**
              * @description The MusicBrainz id of one of the person's own artists, or for
-             *     `not_this_source` the source: `lastfm` or `listenbrainz`.
+             *     `not_this_source` the source: `listenbrainz`.
              */
             target?: string | null;
         };
@@ -17082,17 +17015,6 @@ export interface components {
              */
             enabled: boolean;
             /**
-             * Format: int64
-             * @description Last.fm weight floor.
-             * @default 10
-             */
-            lastfm_minimum_weight: number;
-            /**
-             * @description Last.fm whitelisted tags only.
-             * @default true
-             */
-            lastfm_whitelist_only: boolean;
-            /**
              * @description ListenBrainz curated tags only.
              * @default true
              */
@@ -17176,7 +17098,7 @@ export interface components {
          * @description Genre source.
          * @enum {string}
          */
-        GenreSource: "musicbrainz" | "listenbrainz" | "lastfm" | "existing_local";
+        GenreSource: "musicbrainz" | "listenbrainz" | "existing_local";
         /** @description Store-region settings. */
         GetIt: {
             /**
@@ -17952,51 +17874,6 @@ export interface components {
          * @enum {string}
          */
         KeptWhy: "changed" | "not_in_bin" | "not_plain_file" | "unreadable";
-        /** @description `GET /albums/{album_id}/lastfm`. */
-        LastFmAlbumEnrichment: {
-            /**
-             * Format: int64
-             * @description Listener count; null when Last.fm sent none.
-             */
-            listeners?: number | null;
-            /**
-             * Format: int64
-             * @description Play count; null when Last.fm sent none.
-             */
-            playcount?: number | null;
-            /** @description Wiki summary, HTML stripped. */
-            summary?: string | null;
-            /** @description Tags. */
-            tags: components["schemas"]["LastFmTag"][];
-            /** @description Last.fm page. */
-            url?: string | null;
-        };
-        /**
-         * @description `GET /artists/{artist_mbid}/lastfm`. Empty when Last.fm is off or the
-         *     user has no Last.fm key.
-         */
-        LastFmArtistEnrichment: {
-            /** @description Biography, HTML stripped. */
-            bio?: string | null;
-            /**
-             * Format: int64
-             * @description Listener count; null when Last.fm sent none.
-             */
-            listeners?: number | null;
-            /**
-             * Format: int64
-             * @description Play count; null when Last.fm sent none.
-             */
-            playcount?: number | null;
-            /** @description Similar artists. */
-            similar_artists: components["schemas"]["LastFmSimilarArtist"][];
-            /** @description Short summary, HTML stripped. */
-            summary?: string | null;
-            /** @description Tags. */
-            tags: components["schemas"]["LastFmTag"][];
-            /** @description Last.fm page. */
-            url?: string | null;
-        };
         /** @description Confirmation that credentials were stored. */
         LastFmConfiguredResponse: {
             /** @description Always true when this response is returned. */
@@ -18047,27 +17924,6 @@ export interface components {
              * @default
              */
             shared_secret: string;
-        };
-        /** @description A similar artist according to Last.fm. */
-        LastFmSimilarArtist: {
-            /**
-             * Format: double
-             * @description Similarity, 0 to 1.
-             */
-            match: number;
-            /** @description Artist MBID, when Last.fm knows it. */
-            mbid?: string | null;
-            /** @description Artist name. */
-            name: string;
-            /** @description Last.fm page. */
-            url?: string | null;
-        };
-        /** @description A Last.fm tag. */
-        LastFmTag: {
-            /** @description Tag name. */
-            name: string;
-            /** @description Tag page. */
-            url?: string | null;
         };
         /** @description A Last.fm sign-in token plus the URL to approve it at. */
         LastFmTokenResponse: {
@@ -18293,8 +18149,6 @@ export interface components {
              *       "canonicalize": true,
              *       "denylist": [],
              *       "enabled": true,
-             *       "lastfm_minimum_weight": 10,
-             *       "lastfm_whitelist_only": true,
              *       "listenbrainz_curated_only": true,
              *       "listenbrainz_minimum_count": 1,
              *       "maximum_count": 5,
@@ -19266,7 +19120,7 @@ export interface components {
          *     enrichment answers name.
          * @enum {string}
          */
-        ListenSource: "listenbrainz" | "lastfm";
+        ListenSource: "listenbrainz";
         /** @description Where the caller's listening history stands. */
         ListeningHistory: {
             /**
@@ -23360,7 +23214,7 @@ export interface components {
          * @description A service a connect-a-service card points at.
          * @enum {string}
          */
-        PromptService: "listenbrainz" | "lastfm" | "jellyfin" | "download-client";
+        PromptService: "listenbrainz" | "jellyfin" | "download-client";
         /**
          * @description What a credit proof is for: an album credit or a track credit.
          * @enum {string}
@@ -23403,7 +23257,7 @@ export interface components {
          * @description Where a cached answer came from. Every key starts with one.
          * @enum {string}
          */
-        ProviderDataSource: "musicbrainz" | "listenbrainz" | "lastfm" | "audiodb" | "wikidata" | "purchase" | "plugins" | "youtube" | "lrclib" | "previews" | "song_links";
+        ProviderDataSource: "musicbrainz" | "listenbrainz" | "audiodb" | "wikidata" | "purchase" | "plugins" | "youtube" | "lrclib" | "previews" | "song_links";
         /** @description One provider's limiter posture. */
         ProviderLimiterView: {
             /**
@@ -25770,8 +25624,6 @@ export interface components {
             navidrome_handles_external_scrobbles?: boolean;
             /** @description Who sees what the user plays. */
             now_playing_visibility?: components["schemas"]["NowPlayingVisibility"];
-            /** @description Where discovery reads the user's listening. */
-            primary_music_source?: components["schemas"]["ListenSource"];
             /** @description Forward plays to Last.fm. */
             scrobble_to_lastfm?: boolean;
             /** @description Forward plays to ListenBrainz. */
@@ -25794,11 +25646,6 @@ export interface components {
              * @default null
              */
             now_playing_visibility: null | components["schemas"]["NowPlayingVisibility"];
-            /**
-             * @description New primary source.
-             * @default null
-             */
-            primary_music_source: null | components["schemas"]["ListenSource"];
             /**
              * @description New Last.fm forwarding switch.
              * @default null
@@ -26598,7 +26445,7 @@ export interface components {
          * @description A service a set waits on.
          * @enum {string}
          */
-        SetSource: "listenbrainz" | "musicbrainz" | "lastfm";
+        SetSource: "listenbrainz" | "musicbrainz";
         /** @description One taste a set's picks are filed under. */
         SetTaste: {
             /** @description That artist's MusicBrainz id. */
@@ -26682,7 +26529,7 @@ export interface components {
          * @description Where a shelf's rows came from.
          * @enum {string}
          */
-        ShelfSource: "listenbrainz" | "lastfm" | "blended" | "jellyfin" | "musicbrainz" | "library" | "local";
+        ShelfSource: "listenbrainz" | "jellyfin" | "musicbrainz" | "library" | "local";
         /**
          * @description Why a set holds fewer than [`SET_SIZE`] picks.
          * @enum {string}
@@ -29652,15 +29499,6 @@ export interface components {
             /** @description The saved (or already saved) track link. */
             track_link: components["schemas"]["YouTubeTrackLink"];
         };
-        /**
-         * @description The person's own Last.fm lists for their charts page: recent scrobbles
-         *     and this week's top albums and artists, each left out when empty or
-         *     when its read failed. Empty for a person without Last.fm linked.
-         */
-        YourLastfmResponse: {
-            /** @description The lists, in page order. */
-            shelves: components["schemas"]["ChartSection"][];
-        };
     };
     responses: never;
     parameters: never;
@@ -31151,61 +30989,6 @@ export interface operations {
             };
         };
     };
-    album_lastfm: {
-        parameters: {
-            query: {
-                /** @description Artist name for the Last.fm lookup. */
-                artist_name: string;
-                /** @description Album title for the Last.fm lookup. */
-                album_name: string;
-            };
-            header?: never;
-            path: {
-                /** @description Release-group MBID, or a library album id identified as one */
-                album_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Last.fm data; empty when Last.fm is not set up */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LastFmAlbumEnrichment"];
-                };
-            };
-            /** @description Not a MusicBrainz id */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Last.fm is down (PROVIDER_UNAVAILABLE, with retry_after when known) */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
     more_by_artist: {
         parameters: {
             query: {
@@ -31756,59 +31539,6 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    artist_lastfm: {
-        parameters: {
-            query: {
-                /** @description Artist name, the Last.fm fallback key. */
-                artist_name: string;
-            };
-            header?: never;
-            path: {
-                /** @description Artist MBID */
-                artist_mbid: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Last.fm data; empty when Last.fm is not set up */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LastFmArtistEnrichment"];
-                };
-            };
-            /** @description Not a MusicBrainz id */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Last.fm is down (PROVIDER_UNAVAILABLE, with retry_after when known) */
-            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -36580,44 +36310,6 @@ export interface operations {
                 };
             };
             /** @description A source is down (PROVIDER_UNAVAILABLE names an outside one, with retry_after when known) */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    your_lastfm: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The caller's Last.fm lists */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["YourLastfmResponse"];
-                };
-            };
-            /** @description Not authenticated */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Every list's read failed (PROVIDER_UNAVAILABLE names an outside one, with retry_after when known) */
             503: {
                 headers: {
                     [name: string]: unknown;

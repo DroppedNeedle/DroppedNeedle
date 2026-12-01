@@ -188,8 +188,8 @@ async fn discover_later_album_is_not_dealt_from_the_pool() {
              group_support) VALUES ('user-1', '{group}', {rank}, 'source_pick', 'Album', \
              '{artist}', 'Artist', '[]', 1.0, 1.0); \
              INSERT INTO catalog_discover_candidate_paths (user_id, release_group_mbid_lower, \
-             path_no, kind, source, named_by_labs, named_by_lastfm) \
-             VALUES ('user-1', '{group}', 0, 'source', 'listenbrainz', 0, 0);",
+             path_no, kind, source, named_by_labs) \
+             VALUES ('user-1', '{group}', 0, 'source', 'listenbrainz', 0);",
             artist = id(6, rank),
         );
     }

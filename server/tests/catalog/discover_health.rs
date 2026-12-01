@@ -114,7 +114,6 @@ fn a_page_counts_duplicates_and_repeats() {
         seeds_found: 5,
         incomplete: false,
         listenbrainz,
-        lastfm: false,
     };
 
     // Linked to ListenBrainz, its empty weekly playlist counts as empty.

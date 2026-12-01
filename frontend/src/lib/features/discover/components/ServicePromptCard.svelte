@@ -38,18 +38,16 @@
 	const serviceIcons: Record<string, ComponentType> = {
 		listenbrainz: Headphones,
 		jellyfin: Tv,
-		'download-client': Download,
-		lastfm: Radio
+		'download-client': Download
 	};
 
-	// The service's own colour on the card's left edge and its mark, as whole
-	// class strings so Tailwind's scan finds them.
-	const serviceBrands: Record<string, { edge: string; mark: string }> = {
-		listenbrainz: { edge: 'border-l-listenbrainz', mark: 'text-listenbrainz' },
-		jellyfin: { edge: 'border-l-jellyfin', mark: 'text-jellyfin' },
-		lastfm: { edge: 'border-l-lastfm', mark: 'text-lastfm' }
+	// The service's own colour on its mark, as whole class strings so Tailwind's
+	// scan finds them.
+	const serviceMarks: Record<string, string> = {
+		listenbrainz: 'text-listenbrainz',
+		jellyfin: 'text-jellyfin'
 	};
-	const otherBrand = { edge: 'border-l-primary', mark: 'text-title' };
+	const otherMark = 'text-title';
 
 	// A small mark per feature label, matched on its words; a tick otherwise.
 	const featureIcons: [RegExp, ComponentType][] = [
@@ -71,7 +69,7 @@
 
 	let { prompt, ondismiss = undefined, compact = false }: Props = $props();
 
-	const brand = $derived(serviceBrands[prompt.service] ?? otherBrand);
+	const mark = $derived(serviceMarks[prompt.service] ?? otherMark);
 
 	function featureIcon(feature: string): ComponentType {
 		return featureIcons.find(([pattern]) => pattern.test(feature))?.[1] ?? Check;
@@ -79,8 +77,7 @@
 
 	function getSettingsLink(service: string): string {
 		// Per-user scrobble/discovery connections live on /profile, not the admin /settings tabs.
-		if (service === 'listenbrainz' || service === 'lastfm')
-			return withBasePath('/profile#scrobbling');
+		if (service === 'listenbrainz') return withBasePath('/profile#scrobbling');
 		return withBasePath(`/settings?tab=${service}`);
 	}
 
@@ -93,10 +90,10 @@
 </script>
 
 {#if compact}
-	<Card variant="bordered" padding="none" class="h-full overflow-hidden border-l-4 {brand.edge}">
+	<Card variant="bordered" padding="none" class="h-full overflow-hidden">
 		<div class="flex h-full flex-col gap-2.5 p-4">
 			<div class="flex items-center gap-3">
-				<ServiceIcon class="size-8 shrink-0 {brand.mark}" aria-hidden="true" />
+				<ServiceIcon class="size-8 shrink-0 {mark}" aria-hidden="true" />
 				<h3 class="min-w-0 flex-1 font-display text-xl leading-none uppercase">{prompt.title}</h3>
 				<Button variant="primary" size="xs" icon={Link} href={getSettingsLink(prompt.service)}>
 					Connect
@@ -116,7 +113,7 @@
 		</div>
 	</Card>
 {:else}
-	<Card variant="bordered" padding="none" class="overflow-hidden border-l-4 {brand.edge}">
+	<Card variant="bordered" padding="none" class="overflow-hidden">
 		<IconButton
 			size="xs"
 			icon={X}
@@ -126,7 +123,7 @@
 		/>
 		<div class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-5 sm:p-5">
 			<div class="flex min-w-0 flex-1 gap-4">
-				<div class="shrink-0 pt-0.5 {brand.mark}">
+				<div class="shrink-0 pt-0.5 {mark}">
 					<ServiceIcon class="size-9 sm:size-11" aria-hidden="true" />
 				</div>
 				<div class="min-w-0 flex-1 pr-6">

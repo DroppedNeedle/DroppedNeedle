@@ -85,7 +85,7 @@ describe('visible discovery demand', () => {
 					feature: 'artist',
 					artist_mbid: 'artist-a',
 					section: 'top_songs',
-					provider: 'lastfm'
+					provider: 'listenbrainz'
 				}),
 				() => element
 			)
@@ -101,7 +101,7 @@ describe('visible discovery demand', () => {
 				feature: 'artist',
 				artist_mbid: 'artist-a',
 				section: 'top_songs',
-				provider: 'lastfm'
+				provider: 'listenbrainz'
 			},
 			{ signal: undefined }
 		);

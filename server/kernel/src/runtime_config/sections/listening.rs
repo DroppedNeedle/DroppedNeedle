@@ -1,5 +1,5 @@
-//! Listening and discovery preferences: release-type filters, the primary
-//! music source, the ListenBrainz reads switch and lyrics.
+//! Listening and discovery preferences: release-type filters, the
+//! ListenBrainz reads switch and lyrics.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -45,13 +45,10 @@ pub enum ListenSource {
     /// ListenBrainz.
     #[default]
     Listenbrainz,
-    /// Last.fm.
-    Lastfm,
 }
 
 crate::spelled!(ListenSource {
     Listenbrainz => "listenbrainz",
-    Lastfm => "lastfm",
 });
 
 // --- listenbrainz_settings ------------------------------------------------

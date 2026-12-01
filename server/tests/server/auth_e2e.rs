@@ -315,11 +315,7 @@ impl E2e {
                 self.runtime.checkpoint().clone(),
                 media.jobs(p),
                 concerts.sweep(),
-                droppedneedle::bootstrap::jobs::catalog_precache(
-                    &catalog_setup,
-                    &p.settings,
-                    crate::common::listening_store(p),
-                ),
+                droppedneedle::bootstrap::jobs::catalog_precache(&catalog_setup, &p.settings),
             ),
             droppedneedle::bootstrap::jobs::QueueSetup::new(p),
             droppedneedle::bootstrap::jobs::ScansEnded::default(),

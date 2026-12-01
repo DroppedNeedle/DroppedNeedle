@@ -87,7 +87,7 @@ function serve(review: Review) {
 async function open(year: string) {
 	await renderWithQuery(YearPage, {
 		params: { year },
-		data: { user: null, primarySource: 'listenbrainz' }
+		data: { user: null }
 	});
 }
 

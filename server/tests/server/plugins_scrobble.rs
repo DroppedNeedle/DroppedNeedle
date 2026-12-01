@@ -18,7 +18,6 @@ use droppedneedle_auth::users::roles::Role;
 use droppedneedle_kernel::db::{DbConfig, DbRuntime, Lane, open_runtime};
 use droppedneedle_kernel::events::EventHub;
 use droppedneedle_kernel::runtime_config::crypto::Crypto;
-use droppedneedle_kernel::runtime_config::sections::ListenSource;
 use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
 use droppedneedle_media::playback::listening_routes::{
     ListeningDeps, MixGrants, routes, update_prefs,
@@ -256,9 +255,9 @@ async fn scrobble_store_rows_survive_reopen() {
 
     // A user who saved nothing reads the defaults.
     let prefs = store.prefs("user-1").await;
+    assert!(!prefs.scrobble_to_lastfm);
     assert!(!prefs.scrobble_to_listenbrainz);
     assert!(prefs.navidrome_handles_external_scrobbles);
-    assert_eq!(prefs.primary_music_source, ListenSource::Listenbrainz);
 
     // A partial patch lands; untouched fields keep their values.
     store
@@ -266,7 +265,7 @@ async fn scrobble_store_rows_survive_reopen() {
             "user-1",
             &PrefsPatch {
                 scrobble_to_listenbrainz: Some(true),
-                primary_music_source: Some(ListenSource::Lastfm),
+                scrobble_to_lastfm: Some(true),
                 ..PrefsPatch::default()
             },
         )
@@ -274,7 +273,7 @@ async fn scrobble_store_rows_survive_reopen() {
         .expect("prefs save");
     let prefs = store.prefs("user-1").await;
     assert!(prefs.scrobble_to_listenbrainz);
-    assert_eq!(prefs.primary_music_source, ListenSource::Lastfm);
+    assert!(prefs.scrobble_to_lastfm);
     assert!(prefs.navidrome_handles_external_scrobbles);
     assert_eq!(prefs.now_playing_visibility, Visibility::Full);
 
@@ -315,7 +314,7 @@ async fn scrobble_store_rows_survive_reopen() {
     let store = store_over(&runtime);
     let prefs = store.prefs("user-1").await;
     assert!(prefs.scrobble_to_listenbrainz);
-    assert_eq!(prefs.primary_music_source, ListenSource::Lastfm);
+    assert!(prefs.scrobble_to_lastfm);
 
     // And a later patch merges over the persisted row, not the defaults.
     store

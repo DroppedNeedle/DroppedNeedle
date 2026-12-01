@@ -59,9 +59,9 @@ const WATCHED: &[Watched] = &[
     },
     Watched {
         source: "lastfm",
-        capability: "music data",
-        message: "Last.fm is temporarily unavailable - some listening stats and \
-                  recommendations may be missing.",
+        capability: "scrobbling",
+        message: "Last.fm is temporarily unavailable - scrobbling and Now Playing updates \
+                  may be delayed.",
         threshold: 5,
     },
     Watched {
@@ -263,7 +263,7 @@ mod tests {
         let live = health.current(start + Duration::from_secs(5));
         assert_eq!(live.len(), 1, "tight run: degraded");
         assert_eq!(live[0].service, "lastfm", "tight run: service");
-        assert_eq!(live[0].capability, "music data", "tight run: capability");
+        assert_eq!(live[0].capability, "scrobbling", "tight run: capability");
         assert_eq!(
             live[0].degraded_for,
             Duration::from_secs(1),

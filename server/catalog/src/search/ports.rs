@@ -21,7 +21,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// the wire gets a fixed degradation note.
 #[derive(Debug, Clone)]
 pub struct EnrichmentPortError {
-    /// Source that failed (`listenbrainz`, `lastfm`).
+    /// Source that failed (`listenbrainz`).
     pub source: String,
     /// Internal cause, logged with the error id, never rendered.
     pub message: String,
@@ -44,7 +44,7 @@ impl std::fmt::Display for EnrichmentPortError {
 }
 
 /// The single enrichment seam. [`SearchCounts`](super::enrichment::SearchCounts)
-/// implements it over ListenBrainz and Last.fm.
+/// implements it over ListenBrainz.
 pub trait EnrichmentPort: Send + Sync {
     /// Enrich one mixed batch of artists and albums for `user_id`.
     fn enrich_batch<'a>(

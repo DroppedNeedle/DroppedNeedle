@@ -3,7 +3,7 @@
 //!
 //! Candidates come from the profile's sources in order: MusicBrainz
 //! (the release's, its release group's and its recordings' genres, as
-//! the release document carries them), ListenBrainz and Last.fm (fetched
+//! the release document carries them), ListenBrainz (fetched
 //! per album before planning, see `enrich`), and the file's own genres.
 //! Each candidate is folded (NFC, trimmed, whitespace collapsed, case
 //! folded), aliased, filtered by the allow and deny lists, given its
@@ -53,7 +53,6 @@ pub enum SourceGenres {
 #[derive(Debug, Clone, Default)]
 pub struct RemoteGenres {
     pub listenbrainz: SourceGenres,
-    pub lastfm: SourceGenres,
 }
 
 /// The genres to write and how they were reached.
@@ -225,21 +224,6 @@ fn source_outcome(
             SourceGenres::Off => SourceOutcome::Off,
             SourceGenres::Unanswered => SourceOutcome::Deferred("listenbrainz"),
         },
-        GenreSource::Lastfm => match &remote.lastfm {
-            SourceGenres::Answered(values) => SourceOutcome::Candidates(
-                values
-                    .iter()
-                    .filter(|value| {
-                        value
-                            .count
-                            .is_none_or(|weight| weight >= settings.lastfm_minimum_weight)
-                    })
-                    .cloned()
-                    .collect(),
-            ),
-            SourceGenres::Off => SourceOutcome::Off,
-            SourceGenres::Unanswered => SourceOutcome::Deferred("lastfm"),
-        },
         GenreSource::ExistingLocal => SourceOutcome::Off,
     }
 }
@@ -296,11 +280,7 @@ pub fn project(
                 }
             };
             for candidate in candidates {
-                let require_canonical = match source {
-                    GenreSource::Listenbrainz => !candidate.curated,
-                    GenreSource::Lastfm => settings.lastfm_whitelist_only,
-                    _ => false,
-                };
+                let require_canonical = source == GenreSource::Listenbrainz && !candidate.curated;
                 let Some((folded, display)) =
                     normalize(&candidate.name, settings, require_canonical)
                 else {
@@ -353,11 +333,7 @@ pub fn project(
             continue;
         };
         for candidate in candidates {
-            let require_canonical = match source {
-                GenreSource::Listenbrainz => !candidate.curated,
-                GenreSource::Lastfm => settings.lastfm_whitelist_only,
-                _ => false,
-            };
+            let require_canonical = *source == GenreSource::Listenbrainz && !candidate.curated;
             let Some((folded, display)) = normalize(&candidate.name, settings, require_canonical)
             else {
                 continue;
@@ -536,10 +512,7 @@ mod tests {
             project(
                 &sources,
                 &release(&[("rock", 3)]),
-                &RemoteGenres {
-                    listenbrainz,
-                    ..RemoteGenres::default()
-                },
+                &RemoteGenres { listenbrainz },
                 &existing,
             )
         };
@@ -585,7 +558,6 @@ mod tests {
             &release(&[("jazz", 3)]),
             &RemoteGenres {
                 listenbrainz: SourceGenres::Off,
-                ..RemoteGenres::default()
             },
             &blank_only,
         );

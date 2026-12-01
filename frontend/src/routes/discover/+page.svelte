@@ -105,12 +105,6 @@
 		weeklyOf
 	} from '$lib/features/discover/queries/sections';
 	import { albumRows, genreRows } from '$lib/features/discover/components/sectionRows';
-	import type { PageProps } from './$types';
-
-	const { data }: PageProps = $props();
-
-	// The page ends with one way to the charts, on the person's own source.
-	const popularOn = $derived(data.primarySource === 'lastfm' ? 'Last.fm' : 'ListenBrainz');
 
 	useDiscoverActivity(() => ({ feature: 'discover' }));
 
@@ -898,7 +892,7 @@
 			iconPosition="end"
 			href={withBasePath('/popular')}
 		>
-			What is popular on {popularOn}
+			What is popular on ListenBrainz
 		</Button>
 	</footer>
 </div>

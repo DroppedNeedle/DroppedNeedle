@@ -1,5 +1,5 @@
 {
-  "checksum": "sha256:eda6d9cac2c5edc7ba5ddb0027afc78fdc14e656c998ad207153c418d000efb7",
+  "checksum": "sha256:87107295267311f95d15600f4aa04435820544de7c94f92d2016af5891b0d1a4",
   "format": "droppedneedle-library-profile",
   "payload": {
     "naming_scripts": [
@@ -51,8 +51,6 @@
         "canonicalize": true,
         "denylist": [],
         "enabled": true,
-        "lastfm_minimum_weight": 10,
-        "lastfm_whitelist_only": true,
         "listenbrainz_curated_only": true,
         "listenbrainz_minimum_count": 1,
         "maximum_count": 5,

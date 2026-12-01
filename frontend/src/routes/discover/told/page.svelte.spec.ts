@@ -165,23 +165,20 @@ describe('the What you told Discover page', () => {
 		).toEqual([['phase', 'true']]);
 	});
 
-	it('has a switch for each source, off since the day it was turned off', async () => {
-		let tunings: Tuning[] = [
-			{
-				kind: 'not_this_source',
-				target: 'lastfm',
-				name: 'Last.fm',
-				group_anchor_mbid: null,
-				group_label: null,
-				created_at: TOLD_AT
-			}
-		];
+	it('has a switch for ListenBrainz weekly picks, off since the day it was turned off', async () => {
+		let tunings: Tuning[] = [];
 		const api = fakeApi({
 			[LIST]: { items: [] },
 			[TUNINGS]: () => ({ items: tunings }),
 			[SAVE_TUNING]: ({ body }) => {
 				const saved = body as { kind: Tuning['kind']; target: string };
-				const entry = { ...tunings[0], ...saved, name: "ListenBrainz's picks" };
+				const entry: Tuning = {
+					...saved,
+					name: "ListenBrainz's picks",
+					group_anchor_mbid: null,
+					group_label: null,
+					created_at: TOLD_AT
+				};
 				tunings = [...tunings, entry];
 				return { items: [entry] };
 			},
@@ -194,25 +191,26 @@ describe('the What you told Discover page', () => {
 		await renderWithQuery(ToldPage, {}, { client: queryClient });
 
 		await expect.element(page.getByRole('heading', { name: 'Not this source' })).toBeVisible();
-		const lastfm = page.getByRole('checkbox', { name: "Last.fm's picks" });
 		const listenbrainz = page.getByRole('checkbox', { name: 'ListenBrainz weekly picks' });
-		await expect.element(lastfm).not.toBeChecked();
-		await expect.element(page.getByText(`Off since ${day(TOLD_AT)}`)).toBeVisible();
 		await expect.element(listenbrainz).toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: "Last.fm's picks" }))
+			.not.toBeInTheDocument();
 		await expect
 			.element(page.getByText('Picks from people who play your artists always stay on.'))
 			.toBeVisible();
 
 		await listenbrainz.click();
 		await expect.element(listenbrainz).not.toBeChecked();
+		await expect.element(page.getByText(`Off since ${day(TOLD_AT)}`)).toBeVisible();
 		expect(api.calls(SAVE_TUNING).map((call) => call.body)).toEqual([
 			{ kind: 'not_this_source', target: 'listenbrainz' }
 		]);
 
-		await lastfm.click();
-		await expect.element(lastfm).toBeChecked();
+		await listenbrainz.click();
+		await expect.element(listenbrainz).toBeChecked();
 		expect(api.calls(UNDO_TUNING).map((call) => call.params)).toEqual([
-			{ kind: 'not_this_source', target: 'lastfm' }
+			{ kind: 'not_this_source', target: 'listenbrainz' }
 		]);
 	});
 

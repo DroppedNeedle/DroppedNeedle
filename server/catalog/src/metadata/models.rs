@@ -26,7 +26,7 @@ pub enum SourceStatus {
 }
 
 /// Per-source health for one page, keyed by source (`musicbrainz`,
-/// `audiodb`, `lastfm`, ...). `None` when every source answered.
+/// `audiodb`, `listenbrainz`, ...). `None` when every source answered.
 pub type ServiceStatus = Option<BTreeMap<String, SourceStatus>>;
 
 /// Where a page's core data came from.
@@ -444,64 +444,6 @@ pub struct TopAlbumsResponse {
     pub needs_account: Vec<ListenSource>,
 }
 
-/// A Last.fm tag.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct LastFmTag {
-    /// Tag name.
-    pub name: String,
-    /// Tag page.
-    pub url: Option<String>,
-}
-
-/// A similar artist according to Last.fm.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct LastFmSimilarArtist {
-    /// Artist name.
-    pub name: String,
-    /// Artist MBID, when Last.fm knows it.
-    pub mbid: Option<String>,
-    /// Similarity, 0 to 1.
-    #[serde(rename = "match")]
-    pub match_score: f64,
-    /// Last.fm page.
-    pub url: Option<String>,
-}
-
-/// `GET /artists/{artist_mbid}/lastfm`. Empty when Last.fm is off or the
-/// user has no Last.fm key.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct LastFmArtistEnrichment {
-    /// Biography, HTML stripped.
-    pub bio: Option<String>,
-    /// Short summary, HTML stripped.
-    pub summary: Option<String>,
-    /// Tags.
-    pub tags: Vec<LastFmTag>,
-    /// Listener count; null when Last.fm sent none.
-    pub listeners: Option<i64>,
-    /// Play count; null when Last.fm sent none.
-    pub playcount: Option<i64>,
-    /// Similar artists.
-    pub similar_artists: Vec<LastFmSimilarArtist>,
-    /// Last.fm page.
-    pub url: Option<String>,
-}
-
-/// `GET /albums/{album_id}/lastfm`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct LastFmAlbumEnrichment {
-    /// Wiki summary, HTML stripped.
-    pub summary: Option<String>,
-    /// Tags.
-    pub tags: Vec<LastFmTag>,
-    /// Listener count; null when Last.fm sent none.
-    pub listeners: Option<i64>,
-    /// Play count; null when Last.fm sent none.
-    pub playcount: Option<i64>,
-    /// Last.fm page.
-    pub url: Option<String>,
-}
-
 /// `GET /albums/{album_id}/about`: keyless Wikipedia summary and merged
 /// MusicBrainz/ListenBrainz tags.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -787,14 +729,6 @@ pub struct DiscoveryQuery {
     pub source: Option<ListenSource>,
 }
 
-/// Query for `GET /artists/{artist_mbid}/lastfm`.
-#[derive(Debug, Clone, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct ArtistLastFmQuery {
-    /// Artist name, the Last.fm fallback key.
-    pub artist_name: String,
-}
-
 /// Query for `GET /artists/{artist_mbid}/purchase-options`.
 #[derive(Debug, Clone, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -812,14 +746,4 @@ pub struct AlbumArtistQuery {
     pub artist_id: String,
     /// How many to return, 1 to 30 (default 10).
     pub count: Option<u32>,
-}
-
-/// Query for `GET /albums/{album_id}/lastfm`.
-#[derive(Debug, Clone, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct AlbumLastFmQuery {
-    /// Artist name for the Last.fm lookup.
-    pub artist_name: String,
-    /// Album title for the Last.fm lookup.
-    pub album_name: String,
 }

@@ -18,10 +18,9 @@
 		albums: AlbumRef[];
 		loading?: boolean;
 		configured?: boolean;
-		source?: string;
 	}
 
-	let { albums, loading = false, configured = true, source = '' }: Props = $props();
+	let { albums, loading = false, configured = true }: Props = $props();
 
 	let requestingIds = new SvelteSet<string>();
 
@@ -171,11 +170,7 @@
 						{/if}
 					</a>
 				{:else}
-					<div
-						class="flex items-center gap-3 p-2 rounded-lg transition-colors {source === 'lastfm'
-							? 'opacity-75'
-							: ''}"
-					>
+					<div class="flex items-center gap-3 p-2 rounded-lg transition-colors">
 						<div class="relative w-12 h-12 shrink-0 overflow-hidden rounded">
 							<CoverPlaceholder name={album.title} />
 						</div>

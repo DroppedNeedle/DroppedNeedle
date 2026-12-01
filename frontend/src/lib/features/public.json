@@ -29,7 +29,6 @@
 		"components/FoundOnDiscover.svelte",
 		"components/PlaylistDiscoveryModal.svelte",
 		"components/SampleButton.svelte",
-		"components/SimpleSourceSwitcher.svelte",
 		"queries/DiscoverDemand.svelte.ts",
 		"queries/later.svelte.ts",
 		"queries/types.ts",
@@ -63,7 +62,6 @@
 	"genre": ["components/GenreAlbumCard.svelte"],
 	"health": ["components/problemText.ts", "queries/problems.svelte.ts"],
 	"home": ["queries/home.svelte.ts"],
-	"lastfm": ["components/LastFmAlbumEnrichment.svelte", "components/LastFmEnrichment.svelte"],
 	"library": [
 		"components/AlbumHistory.svelte",
 		"components/ArtistAppearancesSection.svelte",

@@ -62,7 +62,6 @@ import type { EditionRequestPick } from '$lib/features/library/components/editio
 import {
 	getAlbumAboutQuery,
 	getAlbumBasicQuery,
-	getAlbumLastFmQuery,
 	getAlbumTracksQuery,
 	getAlbumYouTubeLinkQuery,
 	getAlbumYouTubeTrackLinksQuery,
@@ -151,15 +150,12 @@ export function createAlbumPageState(
 	const error = $derived(basicQuery.isError && !album ? 'Error loading album' : null);
 	const tracksQuery = getAlbumTracksQuery(userId, albumIdGetter);
 
-	// The shelves, the about card and the Last.fm panel sit below the fold:
-	// each reads once its section has come near view, and again for each album
-	// it shows.
+	// The shelves and the about card sit below the fold: each reads once its
+	// section has come near view, and again for each album it shows.
 	let discoveryShownFor = $state<string | null>(null);
 	let aboutShownFor = $state<string | null>(null);
-	let lastfmShownFor = $state<string | null>(null);
 	const showDiscovery = () => (discoveryShownFor = albumIdGetter());
 	const showAbout = () => (aboutShownFor = albumIdGetter());
-	const showLastfm = () => (lastfmShownFor = albumIdGetter());
 
 	// The shelves also wait for the tracklist, which the page shows first.
 	const discoveryParams = () => ({
@@ -177,12 +173,7 @@ export function createAlbumPageState(
 		aboutShownFor === albumIdGetter() ? albumIdGetter() : ''
 	);
 
-	// Last.fm and YouTube are read only while they are switched on.
-	const lastFmQuery = getAlbumLastFmQuery(() =>
-		album && integrations.lastfm && lastfmShownFor === albumIdGetter()
-			? { albumId: albumIdGetter(), artistName: album.artist_name, albumName: album.title }
-			: null
-	);
+	// YouTube is read only while it is switched on.
 	const youtubeAlbumId = () => (integrations.youtube ? albumIdGetter() : '');
 	const youtubeLinkQuery = getAlbumYouTubeLinkQuery(youtubeAlbumId);
 	const youtubeTrackLinksQuery = getAlbumYouTubeTrackLinksQuery(youtubeAlbumId);
@@ -887,15 +878,8 @@ export function createAlbumPageState(
 		get loadingAbout() {
 			return aboutQuery.isPending;
 		},
-		get lastfmEnrichment() {
-			return lastFmQuery.data ?? null;
-		},
-		get loadingLastfm() {
-			return integrations.lastfm && lastFmQuery.isPending;
-		},
 		showDiscovery,
 		showAbout,
-		showLastfm,
 		get renderedTrackSections() {
 			return renderedTrackSections;
 		},

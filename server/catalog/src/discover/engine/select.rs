@@ -326,7 +326,6 @@ mod tests {
                 rank: 1,
                 of: 100,
                 labs: true,
-                lastfm: false,
                 closest_new: false,
             }),
             known_credit: None,

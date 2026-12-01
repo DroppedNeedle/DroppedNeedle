@@ -106,7 +106,6 @@ pub(crate) fn is_removed_section(section: &str) -> bool {
 
 /// The `advanced_settings` fields v3 still reads.
 pub(crate) const ADVANCED_KEPT: &[&str] = &[
-    "discover_queue_lastfm_mbid_max_lookups",
     "audiodb_enabled",
     "audiodb_name_search_fallback",
     "audiodb_api_key",
@@ -159,6 +158,7 @@ pub(crate) const REMOVED_FIELDS: &[&str] = &[
     "advanced_settings.discover_queue_wildcard_slots",
     "advanced_settings.discover_queue_similar_artists_limit",
     "advanced_settings.discover_queue_albums_per_similar",
+    "advanced_settings.discover_queue_lastfm_mbid_max_lookups",
     "advanced_settings.discover_picks_genre_affinity_weight",
     "advanced_settings.discover_picks_count",
     "advanced_settings.genre_section_ttl",
@@ -195,6 +195,8 @@ pub(crate) const REMOVED_FIELDS: &[&str] = &[
     "library_management.profiles[].artwork.overwrite_external_files",
     "library_management.profiles[].metadata.format_compatibility",
     "library_management.profiles[].genres.maximum_ancestry_depth",
+    "library_management.profiles[].genres.lastfm_minimum_weight",
+    "library_management.profiles[].genres.lastfm_whitelist_only",
     "library_management.profiles[].organization.source_cleanup",
     "library_management.profiles[].organization.remove_empty_directories",
     "library_management.profiles[].file_behavior",

@@ -23,7 +23,6 @@ use droppedneedle_auth::users::stores::{LastFmKeys, LastFmSwitch};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::runtime_config::crypto::{Crypto, CryptoError};
-use droppedneedle_kernel::runtime_config::sections::ListenSource;
 use droppedneedle_providers::listenbrainz::ListenBrainzCredentials;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -48,8 +47,6 @@ pub struct ScrobblePrefs {
     /// Navidrome owns external scrobbles: skip our forwarding for
     /// Navidrome-sourced plays (history still records).
     pub navidrome_handles_external_scrobbles: bool,
-    /// Where discovery reads the user's listening.
-    pub primary_music_source: ListenSource,
     /// Who sees what the user plays.
     pub now_playing_visibility: Visibility,
     /// Standing intent to auto-request the personal mix.
@@ -63,7 +60,6 @@ impl Default for ScrobblePrefs {
             scrobble_to_lastfm: false,
             scrobble_to_listenbrainz: false,
             navidrome_handles_external_scrobbles: true,
-            primary_music_source: ListenSource::default(),
             now_playing_visibility: Visibility::Full,
             auto_request_personal_mix: false,
         }
@@ -79,8 +75,6 @@ pub struct PrefsPatch {
     pub scrobble_to_listenbrainz: Option<bool>,
     /// New Navidrome delegation switch.
     pub navidrome_handles_external_scrobbles: Option<bool>,
-    /// New primary source.
-    pub primary_music_source: Option<ListenSource>,
     /// New presence visibility.
     pub now_playing_visibility: Option<Visibility>,
     /// New personal-mix auto-request intent.
@@ -97,9 +91,6 @@ impl PrefsPatch {
         }
         if let Some(value) = self.navidrome_handles_external_scrobbles {
             prefs.navidrome_handles_external_scrobbles = value;
-        }
-        if let Some(value) = self.primary_music_source {
-            prefs.primary_music_source = value;
         }
         if let Some(value) = self.now_playing_visibility {
             prefs.now_playing_visibility = value;
@@ -229,7 +220,6 @@ impl ListeningStore {
                         prefs.scrobble_to_lastfm,
                         prefs.scrobble_to_listenbrainz,
                         prefs.navidrome_handles_external_scrobbles,
-                        prefs.primary_music_source,
                         prefs.now_playing_visibility,
                         now,
                         prefs.auto_request_personal_mix,
@@ -417,9 +407,8 @@ fn read_prefs(conn: &Connection, user_id: &str) -> Result<ScrobblePrefs, DbError
                 scrobble_to_lastfm: row.get::<_, i64>(0)? != 0,
                 scrobble_to_listenbrainz: row.get::<_, i64>(1)? != 0,
                 navidrome_handles_external_scrobbles: row.get::<_, i64>(2)? != 0,
-                primary_music_source: row.get(3)?,
-                now_playing_visibility: row.get(4)?,
-                auto_request_personal_mix: row.get::<_, i64>(5)? != 0,
+                now_playing_visibility: row.get(3)?,
+                auto_request_personal_mix: row.get::<_, i64>(4)? != 0,
             })
         })
         .optional()?;

@@ -13,9 +13,7 @@
 
 	let { count, source, kind }: Props = $props();
 
-	const service = $derived(
-		source === 'lastfm' ? 'Last.fm' : source === 'listenbrainz' ? 'LB' : null
-	);
+	const service = $derived(source === 'listenbrainz' ? 'LB' : null);
 </script>
 
 <span

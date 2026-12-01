@@ -65,8 +65,6 @@ droppedneedle_kernel::spelled!(PathKind {
 pub enum PathSource {
     /// ListenBrainz labs' co-listening list.
     ListenbrainzLabs,
-    /// Last.fm's similar artists.
-    Lastfm,
     /// ListenBrainz: the person's weekly playlists, and its sitewide new
     /// releases.
     Listenbrainz,
@@ -79,7 +77,6 @@ pub enum PathSource {
 
 droppedneedle_kernel::spelled!(PathSource {
     ListenbrainzLabs => "listenbrainz_labs",
-    Lastfm => "lastfm",
     Listenbrainz => "listenbrainz",
     Musicbrainz => "musicbrainz",
     Library => "library",
@@ -160,7 +157,7 @@ pub struct PathArtist {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Link {
     /// Its strength: co-listening with fame divided out, the best in the
-    /// list 1.0, raised where both services name it.
+    /// list 1.0.
     pub strength: f64,
     /// The candidate's artist's place in that artist's list, from 1.
     pub rank: i64,
@@ -168,8 +165,6 @@ pub struct Link {
     pub of: i64,
     /// Whether ListenBrainz labs' list names it.
     pub labs: bool,
-    /// Whether Last.fm's list names it.
-    pub lastfm: bool,
     /// Whether the candidate's artist was the first in that artist's labs
     /// list the person did not know, every artist above it being one of
     /// theirs.

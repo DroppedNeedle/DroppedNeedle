@@ -15,14 +15,8 @@ pub use droppedneedle_kernel::runtime_config::sections::ListenSource;
 pub struct UserMusic {
     /// ListenBrainz username, when the user linked an account.
     pub listenbrainz: Option<String>,
-    /// Last.fm username, when the user linked an account.
-    pub lastfm_username: Option<String>,
-    /// Whether Last.fm reads work for this user (switch on and a key).
-    pub lastfm: bool,
     /// Whether a Jellyfin connection resolves for this user.
     pub jellyfin: bool,
-    /// The user's primary source preference.
-    pub primary: ListenSource,
 }
 
 /// Which Jellyfin artist list seeds a deck.
@@ -115,18 +109,6 @@ pub struct AlbumFacts {
     pub credited_artist_mbids: Option<Vec<String>>,
 }
 
-/// One Last.fm album row. Its MBID, when present, usually names a
-/// release, not a release group.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LastFmAlbum {
-    /// Album title.
-    pub name: String,
-    /// Credited artist name.
-    pub artist_name: String,
-    /// MusicBrainz id Last.fm holds for the album.
-    pub mbid: Option<String>,
-}
-
 /// The release-group facts behind a card.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReleaseGroupFacts {
@@ -146,17 +128,6 @@ pub struct ReleaseGroupFacts {
     pub first_release_date: Option<String>,
 }
 
-/// Last.fm album or artist facts used as a fallback.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct LastFmFacts {
-    /// MusicBrainz id Last.fm holds, when any.
-    pub mbid: Option<String>,
-    /// Tag names.
-    pub tags: Vec<String>,
-    /// Wiki or bio summary, raw.
-    pub summary: String,
-}
-
 /// An album row with the listens that rank it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RankedAlbum {
@@ -167,27 +138,13 @@ pub struct RankedAlbum {
 }
 
 /// A similar artist with its similarity, from 0 to 1: ListenBrainz's
-/// scaled so its best is 1, Last.fm's match as sent.
+/// scaled so its best is 1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScoredArtist {
     /// The artist.
     pub artist: ArtistRow,
     /// Similarity score.
     pub score: f64,
-}
-
-/// One Last.fm chart or scrobble album. Its MBID, when present, usually
-/// names a release, not a release group.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LastFmChartAlbum {
-    /// Album title.
-    pub name: String,
-    /// Credited artist name.
-    pub artist_name: String,
-    /// MusicBrainz id Last.fm holds for the album.
-    pub mbid: Option<String>,
-    /// Plays behind the row, when Last.fm counts them (none for scrobbles).
-    pub playcount: Option<i64>,
 }
 
 /// One artist from the user's Jellyfin play history.
@@ -279,7 +236,7 @@ impl SourceContext {
     }
 }
 
-/// One loved track (ListenBrainz feedback or Last.fm loved tracks).
+/// One loved track from ListenBrainz feedback.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LovedTrack {
     /// Track title.

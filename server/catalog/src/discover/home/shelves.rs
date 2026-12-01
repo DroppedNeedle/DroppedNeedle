@@ -3,8 +3,7 @@
 
 use super::super::listening::LovedTrack;
 use super::library::{HomeAlbum, HomeArtist, Play, PlayedAlbum};
-use crate::discover::listening::{ArtistRow, ListenSource};
-use crate::discover::listening::{LastFmChartAlbum, RankedAlbum};
+use crate::discover::listening::{ArtistRow, ListenSource, RankedAlbum};
 use crate::discover::models::{
     AlbumRef, ArtistRef, ChartSection, PromptService, SectionItem, SectionKind, ServicePrompt,
     ShelfSource, TrackRef,
@@ -110,12 +109,11 @@ pub fn your_artists(artists: &[HomeArtist]) -> Option<ChartSection> {
     )
 }
 
-/// Trending Artists from one chart. ListenBrainz rows need an artist id
-/// to link to; Last.fm rows link by name.
+/// Trending Artists from one chart. Rows need an artist id to link to.
 pub fn trending_artists(rows: &[ArtistRow], source: ListenSource) -> Option<ChartSection> {
     let items = rows
         .iter()
-        .filter(|row| source == ListenSource::Lastfm || row.mbid.is_some())
+        .filter(|row| row.mbid.is_some())
         .take(SHELF_SIZE)
         .map(|row| {
             SectionItem::Artist(ArtistRef {
@@ -181,24 +179,6 @@ pub fn your_top_albums_local(rows: &[PlayedAlbum]) -> Option<ChartSection> {
     )
 }
 
-/// Your Top Albums from Last.fm (this month). Last.fm ids name releases,
-/// not release groups, so rows carry no id or cover.
-pub fn your_top_albums_lastfm(rows: &[LastFmChartAlbum]) -> Option<ChartSection> {
-    shelf(
-        "Your Top Albums",
-        SectionKind::Albums,
-        rows.iter()
-            .take(SHELF_SIZE)
-            .map(|row| {
-                let mut item = album(None, &row.name, Some(&row.artist_name), None, None);
-                item.listen_count = row.playcount;
-                SectionItem::Album(item)
-            })
-            .collect(),
-        Some(ShelfSource::Lastfm),
-    )
-}
-
 /// Your Favorites: the user's loved tracks.
 pub fn favorites(rows: &[LovedTrack], source: ListenSource) -> Option<ChartSection> {
     shelf(
@@ -215,9 +195,7 @@ pub fn favorites(rows: &[LovedTrack], source: ListenSource) -> Option<ChartSecti
                     album_name: row.album_name.clone(),
                     listen_count: None,
                     listened_at: None,
-                    cover_url: (source != ListenSource::Lastfm)
-                        .then(|| row.image_url.clone())
-                        .flatten(),
+                    cover_url: row.image_url.clone(),
                 })
             })
             .collect(),
@@ -272,15 +250,12 @@ fn prompt(
 }
 
 /// The connect-a-service cards home shows: a download client when none is
-/// set up, and ListenBrainz and Last.fm while neither is linked. The
-/// ListenBrainz card shows only while its reads are on (`listenbrainz_on`),
-/// the Last.fm card only while the server has Last.fm on (`lastfm_on`).
+/// set up, and ListenBrainz while it is not linked and its reads are on
+/// (`listenbrainz_on`).
 pub fn service_prompts(
     listenbrainz: bool,
     listenbrainz_on: bool,
     download_client: bool,
-    lastfm_on: bool,
-    lastfm: bool,
 ) -> Vec<ServicePrompt> {
     let mut prompts = Vec::new();
     if !download_client {
@@ -298,37 +273,20 @@ pub fn service_prompts(
             ],
         ));
     }
-    if !listenbrainz && !lastfm {
-        if listenbrainz_on {
-            prompts.push(prompt(
-                PromptService::Listenbrainz,
-                "Connect ListenBrainz",
-                "Shows each artist's popular albums and songs, and recommends music from what you play.",
-                "LB",
-                "primary",
-                [
-                    "Popular albums and songs",
-                    "Personalized recommendations",
-                    "New release alerts",
-                    "Top genres",
-                ],
-            ));
-        }
-        if lastfm_on {
-            prompts.push(prompt(
-                PromptService::Lastfm,
-                "Connect Last.fm",
-                "Track your listening, compare stats, and discover music that matches your taste.",
-                "FM",
-                "primary",
-                [
-                    "Scrobbling",
-                    "Global listener stats",
-                    "Artist recommendations",
-                    "Play history",
-                ],
-            ));
-        }
+    if !listenbrainz && listenbrainz_on {
+        prompts.push(prompt(
+            PromptService::Listenbrainz,
+            "Connect ListenBrainz",
+            "Shows each artist's popular albums and songs, and recommends music from what you play.",
+            "LB",
+            "primary",
+            [
+                "Popular albums and songs",
+                "Personalized recommendations",
+                "New release alerts",
+                "Top genres",
+            ],
+        ));
     }
     prompts
 }

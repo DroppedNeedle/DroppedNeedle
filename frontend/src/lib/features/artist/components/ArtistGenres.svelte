@@ -1,7 +1,6 @@
 <!--
-	The artist's genres as chips, each a link to its genre page: the
-	MusicBrainz tags first, then Last.fm's that are new. The first few show;
-	"+n" opens the rest in place.
+	The artist's genres as chips, each a link to its genre page. The first few
+	show; "+n" opens the rest in place.
 -->
 <script lang="ts">
 	import Card from '$lib/ui/Card.svelte';

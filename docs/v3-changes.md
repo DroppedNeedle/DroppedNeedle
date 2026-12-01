@@ -82,9 +82,9 @@ and the callback addresses and settings to change first are under
   import of a v2 export carrying them goes ahead, and its report lists
   each one as `dropped_setting`. The server-wide home page section settings
   are not exported at all, so they show under `left_behind` instead.
-  - The server-wide primary music source. Each person's own choice stays
-    in their profile; a discovery section with no source named asks
-    ListenBrainz first.
+  - The primary music source setting (server-wide and per-user). Discovery,
+    charts and search popularity use ListenBrainz, and Last.fm is
+    scrobbling and Now Playing only.
   - Settings > Advanced: every server and browser cache lifetime
     (including TheAudioDB's), the memory and disk cache limits, the HTTP
     timeouts and pool size, the library image batch sizes, delays and

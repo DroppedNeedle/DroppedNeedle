@@ -1,4 +1,4 @@
-//! Artist pages: header, biography, discography, Last.fm and store links.
+//! Artist pages: header, biography, discography and store links.
 
 use std::collections::HashSet;
 
@@ -15,12 +15,10 @@ use super::error::CatalogError;
 use super::mapping;
 use super::models::{
     ArtistExtendedInfo, ArtistImages, ArtistInfo, ArtistPurchaseOptionsResponse, ArtistReleases,
-    CatalogSource, ExternalLink, LastFmArtistEnrichment, LastFmSimilarArtist, LastFmTag, LifeSpan,
-    OwnedRelease, OwnedReleases, PluginDetails, PurchaseLink, ReleaseItem,
+    CatalogSource, ExternalLink, LifeSpan, OwnedRelease, OwnedReleases, PluginDetails,
+    PurchaseLink, ReleaseItem,
 };
-use super::{
-    Answer, BIOGRAPHY, Catalog, LASTFM_DETAILS, is_mbid, mb_error, mb_search_error, record_mb_down,
-};
+use super::{Answer, BIOGRAPHY, Catalog, is_mbid, mb_error, mb_search_error, record_mb_down};
 use crate::artwork::ArtistImageCandidate;
 use crate::artwork::cache::ImageCredit;
 use crate::artwork::warm::WarmTargets;
@@ -1100,68 +1098,6 @@ impl Catalog {
                 .collect(),
             ..Discography::default()
         }))
-    }
-
-    /// `GET /artists/{artist_mbid}/lastfm`: Last.fm biography, tags and
-    /// similar artists with the user's Last.fm key or the instance key.
-    /// Empty when Last.fm is off, no key is usable,
-    /// or Last.fm does not know the artist.
-    pub async fn artist_lastfm(
-        &self,
-        user_id: &str,
-        raw_mbid: &str,
-        artist_name: &str,
-    ) -> Result<LastFmArtistEnrichment, CatalogError> {
-        let mbid = checked_mbid(raw_mbid, "artist")?;
-        let Some((client, creds)) = self.upstream().lastfm(user_id).await else {
-            return Ok(LastFmArtistEnrichment::default());
-        };
-        let key = CacheKey::new(Source::LastFm, &["artist_info", &mbid]);
-        let name = artist_name.to_owned();
-        let priority = RequestPriority::UserInitiated;
-        let enrichment = self
-            .cached(&key, LASTFM_DETAILS, priority, move |priority| async move {
-                let Some(info) = client
-                    .artist_info(&creds, &name, Some(&mbid), priority)
-                    .await
-                    .map_err(CatalogError::Unavailable)?
-                else {
-                    return Ok(Fetched::Missing);
-                };
-                let enrichment = LastFmArtistEnrichment {
-                    bio: mapping::clean_lastfm_bio(if info.bio_content.is_empty() {
-                        &info.bio_summary
-                    } else {
-                        &info.bio_content
-                    }),
-                    summary: mapping::clean_lastfm_bio(&info.bio_summary),
-                    tags: info
-                        .tags
-                        .into_iter()
-                        .map(|tag| LastFmTag {
-                            name: tag.name,
-                            url: Some(tag.url).filter(|url| !url.is_empty()),
-                        })
-                        .collect(),
-                    listeners: info.listeners,
-                    playcount: info.playcount,
-                    similar_artists: info
-                        .similar
-                        .into_iter()
-                        .map(|similar| LastFmSimilarArtist {
-                            name: similar.name,
-                            mbid: similar.mbid,
-                            match_score: similar.score,
-                            url: Some(similar.url).filter(|url| !url.is_empty()),
-                        })
-                        .collect(),
-                    url: Some(info.url).filter(|url| !url.is_empty()),
-                };
-                Ok(Fetched::Found(enrichment))
-            })
-            .await;
-        // A failure was recorded where it happened; the page shows nothing.
-        Ok(enrichment.ok().flatten().unwrap_or_default())
     }
 
     /// `GET /artists/{artist_mbid}/purchase-options`: the artist's own

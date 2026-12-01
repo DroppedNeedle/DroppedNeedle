@@ -30,7 +30,6 @@ use super::{
         PlaylistSuggestionsRequest, PlaylistSuggestionsResponse, RadioPlanRequest,
         RadioPlanResponse, RadioRequest, StatedArtist, StatedArtistRequest, StatedArtistsResponse,
         StatsRange, TrackPreviewResponse, TuningKind, WeekResponse, YouTubeSearchResponse,
-        YourLastfmResponse,
     },
     new_releases,
     services::{self, DiscoverDeps},
@@ -1221,29 +1220,6 @@ pub async fn your_top_albums(
     .map_err(ApiError::from)
 }
 
-/// The caller's own Last.fm lists for their charts page: recent
-/// scrobbles and this week's top albums and artists. Empty for a person
-/// without Last.fm linked.
-#[utoipa::path(
-    get,
-    tag = "discover",
-    path = "/api/v3/home/your-top/lastfm",
-    responses(
-        (status = 200, description = "The caller's Last.fm lists", body = YourLastfmResponse),
-        (status = 401, description = "Not authenticated"),
-        (status = 503, description = "Every list's read failed (PROVIDER_UNAVAILABLE names an outside one, with retry_after when known)"),
-    )
-)]
-pub async fn your_lastfm(
-    State(deps): State<DiscoverDeps>,
-    User(user): User,
-) -> Result<Json<YourLastfmResponse>, ApiError> {
-    services::your_lastfm(&deps, user.user_id())
-        .await
-        .map(Json)
-        .map_err(ApiError::from)
-}
-
 // ---------------------------------------------------------------------------
 // Routers
 // ---------------------------------------------------------------------------
@@ -1289,6 +1265,5 @@ pub fn routes() -> Routes<DiscoverDeps> {
         .user(routes!(trending_artists))
         .user(routes!(popular_albums))
         .user(routes!(your_top_albums))
-        .user(routes!(your_lastfm))
         .admin(routes!(admin_discover_health))
 }

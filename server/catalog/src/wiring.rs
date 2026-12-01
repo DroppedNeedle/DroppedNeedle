@@ -150,7 +150,6 @@ impl CatalogSetup {
                 providers: inputs.providers.clone(),
                 listening: inputs.listening.clone(),
                 youtube_quota_path: inputs.youtube_quota_path.clone(),
-                users: users.clone(),
                 discover_warmer: inputs.discover_warmer,
                 clock: Arc::clone(&platform.clock),
                 download_readiness,

@@ -66,7 +66,7 @@ Behind a reverse proxy, list the proxy in `TRUSTED_PROXY_IPS` and have it pass `
 | Data | Container path | Notes |
 |-|-|-|
 | Encryption key (`data_enc.key`) | `/app/config` | Persist it, and keep it with your backups. Settings are in the database, under `/app/cache` |
-| Database, backups, cover art and metadata cache | `/app/cache` | Persist it. The `undo` folder beside `library.db` holds the tags, pictures and files Undo and "Restore original state" put back; backups copy it into `backups/undo`, so keep the whole `backups` folder. Provider answers (MusicBrainz, Last.fm and the like) live in `metadata-cache.db`, which survives a restart, is not in the backups, and can be deleted safely while the server is stopped |
+| Database, backups, cover art and metadata cache | `/app/cache` | Persist it. The `undo` folder beside `library.db` holds the tags, pictures and files Undo and "Restore original state" put back; backups copy it into `backups/undo`, so keep the whole `backups` folder. Provider answers (MusicBrainz, ListenBrainz and the like) live in `metadata-cache.db`, which survives a restart, is not in the backups, and can be deleted safely while the server is stopped |
 | Plugins | `/app/plugins` | Persist it or installs vanish on recreate |
 | Drop-import uploads | `/app/imports` | Persist it. Uploads wait here until they are matched; without it they live on the container layer and vanish on recreate |
 | Media | `/data` | Shared parent for library (`/data/music`) and client completions |
@@ -116,7 +116,7 @@ services:
 | Navidrome | Settings > Navidrome |
 | Plex | Settings > Plex |
 | Local files (the built-in library) | Settings > Library |
-| Last.fm app key (admin, once per instance; existing keys scrobble free, new keys need Last.fm Pro once, active Pro needed for metadata and charts) | Settings > Last.fm |
+| Last.fm scrobbling switch and app key (admin, once per instance; existing keys scrobble free, new keys require Last.fm Pro once) | Settings > Last.fm |
 | YouTube API key | Settings > YouTube |
 | Spotify client ID and secret | Settings > Spotify |
 | Ticketmaster and Skiddle keys, sweep scope | Settings > Live Events |
@@ -127,7 +127,6 @@ services:
 | Home layout | Settings > Home |
 | Discover page sections, the weekly set's day | Settings > Discover |
 | Sidebar | Settings > Sidebar |
-| Your own main listening source (ListenBrainz or Last.fm) | Profile > Scrobbling & Discovery; Settings > Music Source sets the same for the admin using it |
 | MusicBrainz server (official or your own mirror) | Settings > MusicBrainz |
 | Database backups (admin) | Settings > Backups |
 | Users, roles, Jellyfin and Plex user import | Settings > Users |
@@ -137,7 +136,6 @@ services:
 | Wrapped API key ([Wrapped API](accounts-and-sign-in.md#wrapped-api)) | Settings > Wrapped API |
 | Current server problems, worst first ([Health](health.md)) | Settings > Health |
 | Outbound provider calls, rate limits, background jobs, recent problems (by error ref) and support bundle download | Settings > Diagnostics |
-| Discover tuning | Settings > Advanced |
 | AudioDB images: on or off, key, name search fallback, direct remote images | Settings > Advanced |
 | Request history, ignored albums and clean-up interval | Settings > Advanced |
 | App version, update check and release notes | Settings > About |

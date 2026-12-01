@@ -56,9 +56,10 @@ it('hides MusicBrainz for non-admin route tabs while retaining admin visibility'
 	expect(isSettingsTabVisible('musicbrainz', true)).toBe(true);
 });
 
-it('shows a member only the tabs they can use', () => {
+it('shows a member only the tabs they can use', async () => {
 	for (const tab of ['home', 'discover']) expect(isSettingsTabVisible(tab, false)).toBe(true);
-	for (const tab of ['library', 'connect-apps', 'sidebar', 'music-source', 'about']) {
+	for (const tab of ['library', 'connect-apps', 'sidebar', 'about']) {
 		expect(isSettingsTabVisible(tab, false)).toBe(false);
 	}
+	await expect(loadSettingsTab('music-source', true)).resolves.toBeNull();
 });
