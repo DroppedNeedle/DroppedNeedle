@@ -243,6 +243,7 @@ pub fn translate(
         source_sha256: String::new(),
         mgmt_state_before: None,
         management_state_before: None,
+        raw_header_blob: None,
     })
 }
 

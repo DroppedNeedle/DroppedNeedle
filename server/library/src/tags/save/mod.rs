@@ -55,6 +55,7 @@ mod id3_upgrade;
 mod kept;
 mod mp4;
 mod mp4_edit;
+pub mod raw_header;
 mod v2_captured;
 mod vorbis;
 
@@ -63,6 +64,7 @@ pub use edit::accepts;
 pub use id3_bytes::{Id3ByteReport, inspect_id3_bytes, mixed_v23_detail};
 pub use id3_upgrade::id3_lands_as_v23;
 pub use kept::{LeftAlone, PicturesPlan, TagsKept, tags_kept};
+pub use raw_header::{RawHeaderKind, RawHeaderSnapshot};
 pub use v2_captured::{CapturedAtom, CapturedTags, CapturedValue, document_from_captured};
 
 pub(crate) use id3::mixed_v23_date;

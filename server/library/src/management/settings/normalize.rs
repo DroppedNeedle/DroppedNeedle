@@ -443,6 +443,50 @@ impl Compile<'_> {
                 .any(|stored| stored.id == script.id && stored.source == script.source),
         }
     }
+
+    fn path_rule_condition(
+        &self,
+        profile_id: &str,
+        rule: &droppedneedle_kernel::runtime_config::sections::PathRule,
+    ) -> bool {
+        match self {
+            Self::All => true,
+            Self::None => false,
+            Self::ChangedFrom(current) => {
+                !current
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == profile_id)
+                    .is_some_and(|profile| {
+                        profile.organization.path_rules.iter().any(|stored| {
+                            stored.id == rule.id && stored.condition == rule.condition
+                        })
+                    })
+            }
+        }
+    }
+
+    fn path_rule_template(
+        &self,
+        profile_id: &str,
+        rule: &droppedneedle_kernel::runtime_config::sections::PathRule,
+    ) -> bool {
+        match self {
+            Self::All => true,
+            Self::None => false,
+            Self::ChangedFrom(current) => !current
+                .profiles
+                .iter()
+                .find(|profile| profile.id == profile_id)
+                .is_some_and(|profile| {
+                    profile
+                        .organization
+                        .path_rules
+                        .iter()
+                        .any(|stored| stored.id == rule.id && stored.template == rule.template)
+                }),
+        }
+    }
 }
 
 /// Normalize, validate, and populate deterministic derived revisions, for
@@ -543,7 +587,7 @@ fn normalize_with(
                 "Every Library Management profile needs a unique name.",
             ));
         }
-        validate_profile_blocks(profile, &script_ids, &tagging_ids)?;
+        validate_profile_blocks(profile, &script_ids, &tagging_ids, &compile)?;
         profile.revision = profile_revision(profile);
     }
 
@@ -694,6 +738,7 @@ fn validate_profile_blocks(
     profile: &mut LibraryManagementProfile,
     script_ids: &BTreeSet<String>,
     tagging_ids: &BTreeSet<String>,
+    compile: &Compile<'_>,
 ) -> Result<(), SettingsError> {
     let mut field_names = BTreeSet::new();
     for field in &mut profile.metadata.fields {
@@ -828,6 +873,7 @@ fn validate_profile_blocks(
         return Err(invalid("Enabled lyrics need at least one output format."));
     }
 
+    let profile_id = profile.id.clone();
     let organization = &mut profile.organization;
     if !script_ids.contains(&organization.naming_script_id) {
         return Err(invalid("A profile references an unknown naming script."));
@@ -838,6 +884,29 @@ fn validate_profile_blocks(
         return Err(invalid(
             "A profile references an unknown multi-disc naming script.",
         ));
+    }
+    if organization.path_rules.len() > 100 {
+        return Err(invalid("A profile has too many path rules."));
+    }
+    let mut rule_ids = BTreeSet::new();
+    for rule in &mut organization.path_rules {
+        rule.id = rule.id.trim().to_owned();
+        if rule.id.is_empty() || rule.id.len() > 120 || rule.id.contains('\x00') {
+            return Err(invalid("Every path rule needs a valid ID."));
+        }
+        if !rule_ids.insert(rule.id.clone()) {
+            return Err(invalid("Every path rule in a profile needs a unique ID."));
+        }
+        rule.label = validate_name(&rule.label, "Path rule")?;
+        let condition_label = format!("Path rule \"{}\"", rule.label);
+        rule.condition = validate_script_source(&rule.condition, &condition_label)?;
+        rule.template = validate_script_source(&rule.template, &condition_label)?;
+        if compile.path_rule_condition(&profile_id, rule) {
+            super::script::validate_path_rule_condition(&rule.condition, &condition_label)?;
+        }
+        if compile.path_rule_template(&profile_id, rule) {
+            validate_naming_language(&rule.template, &condition_label)?;
+        }
     }
     if organization.sidecar_patterns.len() > 100 {
         return Err(invalid("A profile has too many sidecar patterns."));

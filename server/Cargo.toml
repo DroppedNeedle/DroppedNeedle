@@ -28,6 +28,7 @@ caseless = "0.2"
 # brings only time and a build-time version_check, both already in the tree.
 cookie = "0.18"
 chacha20poly1305 = "0.10"
+deunicode = "1"
 flate2 = "1"
 futures-util = "0.3"
 getrandom = "0.3"

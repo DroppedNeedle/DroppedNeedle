@@ -305,6 +305,11 @@ pub struct MetadataManagementSettings {
     pub scrub_unmanaged_tags: bool,
     /// Keep embedded art during a scrub.
     pub preserve_embedded_art_during_scrub: bool,
+    /// Heal structural tag issues (leading ID3 on FLAC, legacy or mixed ID3
+    /// headers, duplicate comment blocks) while capturing header-only raw undo
+    /// blobs. Left out while off so existing profile revisions stay unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub normalize_tags: bool,
 }
 
 /// v2 defaults: metadata management is on and embedded art survives a
@@ -320,6 +325,7 @@ impl Default for MetadataManagementSettings {
             preserve_fields: Vec::new(),
             scrub_unmanaged_tags: false,
             preserve_embedded_art_during_scrub: true,
+            normalize_tags: false,
         }
     }
 }
@@ -407,11 +413,12 @@ pub struct ArtworkManagementSettings {
     pub external_format: ArtworkOutputFormat,
     /// Never replace art with smaller art.
     pub never_replace_with_smaller: bool,
-    /// Replace the album's cover (embedded, and its one `cover.*` file)
-    /// with the Cover Art Archive's front for an accepted exact release.
-    /// The replaced file goes to the recycle bin; Undo puts it back. Read
-    /// only while external artwork is on. Left out while off, so profiles
-    /// and share codes saved before it keep their revisions and hashes.
+    /// Replace the album's cover (embedded, and its one `cover.*` file when
+    /// external artwork is on) with the Cover Art Archive's front for an
+    /// accepted exact release. The replaced file goes to the recycle bin;
+    /// Undo puts it back. Read while embedded or external artwork is on.
+    /// Left out while off, so profiles and share codes saved before it keep
+    /// their revisions and hashes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub use_edition_cover: bool,
 }
@@ -484,6 +491,20 @@ impl Default for PathCompatibilitySettings {
     }
 }
 
+/// One conditional naming rule evaluated before the profile's default scripts.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct PathRule {
+    /// Stable identifier within the profile.
+    pub id: String,
+    /// Human-readable label shown in diagnostics and settings.
+    pub label: String,
+    /// Naming-language condition expression.
+    pub condition: String,
+    /// Naming-language destination template used when `condition` is truthy.
+    pub template: String,
+}
+
 /// Organization management block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
@@ -496,6 +517,9 @@ pub struct OrganizationManagementSettings {
     pub naming_script_id: String,
     /// Multi-disc naming script id.
     pub multi_disc_naming_script_id: Option<String>,
+    /// Conditional path rules evaluated in order before default naming scripts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_rules: Vec<PathRule>,
     /// Path compatibility.
     pub compatibility: PathCompatibilitySettings,
     /// Move sidecar files along.
@@ -511,6 +535,7 @@ impl Default for OrganizationManagementSettings {
             move_enabled: true,
             naming_script_id: PICARD_ORGANIZER_NAMING_SCRIPT_ID.to_owned(),
             multi_disc_naming_script_id: None,
+            path_rules: Vec::new(),
             compatibility: PathCompatibilitySettings::default(),
             move_sidecars: true,
             sidecar_patterns: DEFAULT_SIDECAR_PATTERNS
@@ -584,12 +609,34 @@ pub struct EnrichmentManagementSettings {
     pub replaygain: ReplayGainManagementSettings,
 }
 
+/// How Library Management handles albums with no accepted MusicBrainz identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnmatchedAlbumsPolicy {
+    /// Leave unmatched albums untouched.
+    #[default]
+    Skip,
+    /// Plan unmatched albums from their indexed local tags and catalog rows.
+    LocalTags,
+}
+
+impl UnmatchedAlbumsPolicy {
+    /// True when the policy is the default (`Skip`), omitted from serialized JSON
+    /// so existing profile revisions stay byte-identical.
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Skip)
+    }
+}
+
 /// Catalog-identity policy (no file writes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, ToSchema)]
 #[serde(default)]
 pub struct IdentityManagementSettings {
     /// Automatic edition acceptance.
     pub automatic_edition_acceptance_enabled: bool,
+    /// How unmatched albums are handled by this profile.
+    #[serde(default, skip_serializing_if = "UnmatchedAlbumsPolicy::is_default")]
+    pub unmatched_albums: UnmatchedAlbumsPolicy,
 }
 
 /// Post-publish notifications.

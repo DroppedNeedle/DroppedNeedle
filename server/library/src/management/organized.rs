@@ -66,7 +66,9 @@ pub fn script_pins(scripts: &[TaggingScript]) -> Vec<ScriptPin> {
 pub struct AppliedScripts(HashMap<String, Option<Vec<ScriptPin>>>);
 
 /// The release an album's files are written from: its MusicBrainz release,
-/// or for a custom edition the sealed manifest (a new one at every seal).
+/// for a custom edition the sealed manifest (a new one at every seal), or
+/// for an unmatched album the deterministic local-tags token derived from its
+/// indexed tracks' tag revisions.
 /// A match taken off and chosen again starts its revision again at 1, so
 /// the revision alone cannot tell two releases apart.
 pub(super) fn applied_release(
@@ -74,17 +76,19 @@ pub(super) fn applied_release(
     album_id: &str,
     album: Option<&AlbumIdentity>,
 ) -> rusqlite::Result<Option<String>> {
-    let Some(album) = album else {
-        return Ok(None);
-    };
-    if let Some(release) = &album.release_mbid {
-        return Ok(Some(release.clone()));
+    if let Some(album) = album {
+        if let Some(release) = &album.release_mbid {
+            return Ok(Some(release.clone()));
+        }
+        if let Some(release) = custom::active(conn, album_id)? {
+            return Ok(Some(release.id));
+        }
     }
-    Ok(custom::active(conn, album_id)?.map(|release| release.id))
+    custom::local_tags_release_token(conn, album_id)
 }
 
-/// The release track a file is written from. A custom edition's file sits
-/// on its manifest's track, so the manifest stands in for it.
+/// The release track a file is written from. A custom edition's or local-tags
+/// file sits on its synthetic release token, which stands in for it.
 pub(super) fn applied_release_track(
     track: Option<&TrackIdentity>,
     release: Option<&str>,
@@ -93,7 +97,10 @@ pub(super) fn applied_release_track(
         .and_then(|track| track.release_track_mbid.clone())
         .or_else(|| {
             release
-                .filter(|release| release.starts_with(custom::CUSTOM_PREFIX))
+                .filter(|release| {
+                    release.starts_with(custom::CUSTOM_PREFIX)
+                        || release.starts_with(custom::LOCAL_PREFIX)
+                })
                 .map(str::to_owned)
         })
 }
@@ -122,17 +129,25 @@ fn read_identities(
 ) -> rusqlite::Result<Identities> {
     let album = read_album_identity(conn, album_id)?;
     let release = applied_release(conn, album_id, album.as_ref())?;
+    let is_local = release
+        .as_deref()
+        .is_some_and(|release| release.starts_with(custom::LOCAL_PREFIX));
     let mut identities = Vec::with_capacity(files.len());
     for file in files {
         let track = read_track_identity(conn, file.track_id)?;
         identities.push(FileIdentity {
-            track_revision: track.as_ref().map(|track| track.row_revision),
+            track_revision: track
+                .as_ref()
+                .map(|track| track.row_revision)
+                .or_else(|| is_local.then_some(0)),
             release_track: applied_release_track(track.as_ref(), release.as_deref()),
             override_revision: planner::overrides(conn, album_id, file.track_id)?.revision,
         });
     }
     Ok(Identities {
-        album_revision: album.map(|album| album.row_revision),
+        album_revision: album
+            .map(|album| album.row_revision)
+            .or_else(|| is_local.then_some(0)),
         release,
         files: identities,
     })

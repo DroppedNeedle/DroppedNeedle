@@ -173,6 +173,10 @@ pub struct PlanContext<'a> {
     /// rewrites an album the app stepped back from: a folder, an artist
     /// or a "select all" in a list did not name that album.
     pub wide: bool,
+    /// True for an activation dry run previewing proposed automatic folder
+    /// settings: obeys `profile.identity.unmatched_albums` instead of treating
+    /// the preview as an explicit manual local-tags run.
+    pub activation_dry_run: bool,
 }
 
 /// Most time one run spends measuring loudness, over all its albums.
@@ -250,11 +254,12 @@ pub(crate) fn edition_gate(conn: &Connection, album_id: &str) -> rusqlite::Resul
 }
 
 /// Whether the profile replaces covers with the edition's archive cover:
-/// only while it writes cover files.
+/// whenever embedded or external artwork is on and the profile opts in.
 pub(crate) fn uses_edition_cover(
     profile: &droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile,
 ) -> bool {
-    profile.artwork.external_enabled && profile.artwork.use_edition_cover
+    (profile.artwork.embedded_enabled || profile.artwork.external_enabled)
+        && profile.artwork.use_edition_cover
 }
 
 /// Why an edition's tag write leaves the album alone: its identity is no
@@ -326,8 +331,32 @@ fn album_state(
             automatic::SCAN_HELD_BACK,
         )));
     }
+    let allow_local = edition.is_none()
+        && (ctx.tag_edit.is_some()
+            || (person && !ctx.activation_dry_run)
+            || ctx.pinned.profile.identity.unmatched_albums
+                == droppedneedle_kernel::runtime_config::sections::UnmatchedAlbumsPolicy::LocalTags);
+    let local_state =
+        |identity_rev: u64, fallback_reason: ItemReason| -> Result<AlbumState, ManagementError> {
+            if !allow_local {
+                return Ok(AlbumState::Blocked(fallback_reason));
+            }
+            let release = db.read_blocking("management.local_release", |conn| {
+                Ok::<_, ManagementError>(super::custom::local_release(conn, album_id)?)
+            })?;
+            Ok(match release {
+                Some(release) => AlbumState::Ready {
+                    release_mbid: release.id.clone(),
+                    release: Box::new(release),
+                    release_group_mbid: String::new(),
+                    album_identity_revision: identity_rev,
+                    exact: false,
+                },
+                None => AlbumState::Blocked(fallback_reason),
+            })
+        };
     let Some(identity) = store.album_identity(album_id)? else {
-        return Ok(AlbumState::Blocked(reasons::identity_not_accepted()));
+        return local_state(0, reasons::identity_not_accepted());
     };
     if let Some(pin) = edition
         && (pin.local_album_id != album_id
@@ -352,7 +381,12 @@ fn album_state(
             error
         })?;
     if let Some(reason) = gate {
-        return Ok(AlbumState::Blocked(reason));
+        if reason.code == "UNMATCHED_ALBUM" && allow_local {
+            return local_state(identity.row_revision, reason);
+        }
+        if ctx.tag_edit.is_none() {
+            return Ok(AlbumState::Blocked(reason));
+        }
     }
     if identity.release_mbid.is_none()
         && let Some(release_group_mbid) = identity.release_group_mbid.clone()
@@ -361,24 +395,44 @@ fn album_state(
         let custom = db.read_blocking("management.custom_edition", |conn| {
             Ok::<_, ManagementError>(super::custom::active(conn, album_id)?)
         })?;
-        return Ok(match custom {
-            Some(release) => AlbumState::Ready {
+        return match custom {
+            Some(release) => Ok(AlbumState::Ready {
                 release_mbid: release.id.clone(),
                 release: Box::new(release),
                 release_group_mbid,
                 album_identity_revision: identity.row_revision,
                 exact: false,
-            },
-            None => AlbumState::Blocked(reasons::release_not_selected()),
-        });
+            }),
+            None if ctx.tag_edit.is_some() => {
+                local_state(identity.row_revision, reasons::release_not_selected())
+            }
+            None => Ok(AlbumState::Blocked(reasons::release_not_selected())),
+        };
     }
     let (Some(release_mbid), Some(release_group_mbid)) = (
         identity.release_mbid.clone(),
         identity.release_group_mbid.clone(),
     ) else {
-        return Ok(AlbumState::Blocked(reasons::release_not_selected()));
+        return local_state(identity.row_revision, reasons::release_not_selected());
     };
     let Some(release) = store.release(&release_mbid, None)? else {
+        if ctx.tag_edit.is_some() {
+            // Use the synthetic `local:` Release for tag/naming data while
+            // keeping the album's real MBIDs so `plan_file` emits the exact
+            // `ReleaseIdentity` that `resolve_identity_or_local` expects.
+            let local = db.read_blocking("management.local_release", |conn| {
+                Ok::<_, ManagementError>(super::custom::local_release(conn, album_id)?)
+            })?;
+            if let Some(release) = local {
+                return Ok(AlbumState::Ready {
+                    release: Box::new(release),
+                    release_mbid,
+                    release_group_mbid,
+                    album_identity_revision: identity.row_revision,
+                    exact: false,
+                });
+            }
+        }
         return Ok(AlbumState::Blocked(reasons::release_unavailable()));
     };
     let exact = uses_edition_cover(&ctx.pinned.profile)
@@ -506,8 +560,26 @@ fn destination(
         primary_album_artist,
     };
     let variables = profile::naming_variables(fields, &facts);
+    let mut matched_rule: Option<(&str, &str)> = None;
+    for rule in &organization.path_rules {
+        let rule_name = if rule.label.is_empty() {
+            rule.id.as_str()
+        } else {
+            rule.label.as_str()
+        };
+        let expr = script::compile_expression(&rule.condition, 1, 1)
+            .map_err(|fault| reasons::script_failed(rule_name, &fault.to_string()))?;
+        let truthy = script::evaluate(&expr, &variables, &mut script::Budget::default())
+            .map_err(|fault| reasons::script_failed(rule_name, &fault.to_string()))?
+            .truthy();
+        if truthy {
+            matched_rule = Some((rule_name, rule.template.as_str()));
+            break;
+        }
+    }
+    let (template_name, template_source) = matched_rule.unwrap_or((&naming.name, &naming.source));
     let rendered = script::render_path(
-        &naming.source,
+        template_source,
         &variables,
         &organization.compatibility,
         &root.path.to_string_lossy(),
@@ -516,7 +588,7 @@ fn destination(
         if fault.path_too_long {
             reasons::path_too_long()
         } else {
-            reasons::script_failed(&naming.name, &fault.to_string())
+            reasons::script_failed(template_name, &fault.to_string())
         }
     })?;
     let rendered = Path::new(&rendered);
@@ -532,7 +604,7 @@ fn destination(
     };
     let Some(name) = name else {
         return Err(reasons::script_failed(
-            &naming.name,
+            template_name,
             "it made an empty file name",
         ));
     };
@@ -702,49 +774,145 @@ fn plan_file(
     defer_cover: bool,
 ) -> Result<(), ItemReason> {
     let store = &ctx.parts.identify_store;
-    let (recording_mbid, release_track_mbid, mapping_revision, release_track) =
-        if super::custom::is_custom(release) {
-            // A custom edition's tracks are the album's own files.
-            let mapping = store
-                .track_identity(&track.id)
-                .map_err(|error| match_unreadable(&track.id, &error))?;
+    let mut local_fallback_release: Option<Release> = None;
+    let (
+        eff_release_mbid,
+        eff_release_group_mbid,
+        recording_mbid,
+        release_track_mbid,
+        mapping_revision,
+        effective_release,
+        release_track,
+    ) = if super::custom::is_local(release) {
+        let mapping = store
+            .track_identity(&track.id)
+            .map_err(|error| match_unreadable(&track.id, &error))?;
+        let mapping_revision = mapping.as_ref().map_or(0, |mapping| mapping.row_revision);
+        let release_track = release
+            .tracks
+            .iter()
+            .find(|candidate| candidate.id == track.id)
+            .ok_or_else(reasons::track_not_mapped)?;
+        // When both album and track identities exist (for example a tag edit on
+        // a matched album whose cached release row is absent), `resolve_identity`
+        // succeeds with the real MBIDs; otherwise `resolve_identity_or_local`
+        // uses the synthetic `local:<album_id>` identity.
+        if !release_mbid.starts_with(super::custom::LOCAL_PREFIX)
+            && !release_group_mbid.is_empty()
+            && let Some(mapping) = mapping
+            && let (Some(rec), Some(rt)) = (mapping.recording_mbid, mapping.release_track_mbid)
+        {
+            (
+                release_mbid.to_owned(),
+                release_group_mbid.to_owned(),
+                rec,
+                rt,
+                mapping_revision,
+                release,
+                release_track,
+            )
+        } else {
+            (
+                format!("{}{}", super::custom::LOCAL_PREFIX, item.album_id),
+                String::new(),
+                String::new(),
+                String::new(),
+                mapping_revision,
+                release,
+                release_track,
+            )
+        }
+    } else if super::custom::is_custom(release) {
+        // A custom edition's tracks are the album's own files.
+        let mapping = store
+            .track_identity(&track.id)
+            .map_err(|error| match_unreadable(&track.id, &error))?;
+        let release_track = release
+            .tracks
+            .iter()
+            .find(|candidate| candidate.id == track.id)
+            .ok_or_else(reasons::track_not_mapped)?;
+        (
+            release_mbid.to_owned(),
+            release_group_mbid.to_owned(),
+            mapping
+                .as_ref()
+                .and_then(|mapping| mapping.recording_mbid.clone())
+                .unwrap_or_default(),
+            String::new(),
+            mapping.map_or(0, |mapping| mapping.row_revision),
+            release,
+            release_track,
+        )
+    } else {
+        let mapping = store
+            .track_identity(&track.id)
+            .map_err(|error| match_unreadable(&track.id, &error))?;
+        let matched = mapping.as_ref().and_then(|mapping| {
+            let rec = mapping.recording_mbid.as_ref()?;
+            let rt = mapping.release_track_mbid.as_ref()?;
             let release_track = release
+                .tracks
+                .iter()
+                .find(|candidate| candidate.id.eq_ignore_ascii_case(rt))?;
+            Some((rec.clone(), rt.clone(), mapping.row_revision, release_track))
+        });
+        if let Some((rec, rt, rev, release_track)) = matched {
+            (
+                release_mbid.to_owned(),
+                release_group_mbid.to_owned(),
+                rec,
+                rt,
+                rev,
+                release,
+                release_track,
+            )
+        } else if ctx.tag_edit.is_some() {
+            // An unmapped track on a matched album can still be edited via its
+            // local tags while keeping `ReleaseIdentity` aligned with
+            // `resolve_identity_or_local`.
+            let local = ctx
+                .parts
+                .db
+                .read_blocking("management.local_release", |conn| {
+                    Ok::<_, ManagementError>(super::custom::local_release(conn, &item.album_id)?)
+                })
+                .map_err(|_| reasons::track_not_mapped())?
+                .ok_or_else(reasons::track_not_mapped)?;
+            let local_ref: &Release = local_fallback_release.insert(local);
+            let release_track = local_ref
                 .tracks
                 .iter()
                 .find(|candidate| candidate.id == track.id)
                 .ok_or_else(reasons::track_not_mapped)?;
-            (
-                mapping
-                    .as_ref()
-                    .and_then(|mapping| mapping.recording_mbid.clone())
-                    .unwrap_or_default(),
-                String::new(),
-                mapping.map_or(0, |mapping| mapping.row_revision),
-                release_track,
-            )
+            let mapping_revision = mapping.as_ref().map_or(0, |m| m.row_revision);
+            if let Some(mapping) = mapping
+                && let (Some(rec), Some(rt)) = (mapping.recording_mbid, mapping.release_track_mbid)
+            {
+                (
+                    release_mbid.to_owned(),
+                    release_group_mbid.to_owned(),
+                    rec,
+                    rt,
+                    mapping_revision,
+                    local_ref,
+                    release_track,
+                )
+            } else {
+                (
+                    format!("{}{}", super::custom::LOCAL_PREFIX, item.album_id),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    mapping_revision,
+                    local_ref,
+                    release_track,
+                )
+            }
         } else {
-            let mapping = store
-                .track_identity(&track.id)
-                .map_err(|error| match_unreadable(&track.id, &error))?
-                .ok_or_else(reasons::track_not_mapped)?;
-            let (Some(recording_mbid), Some(release_track_mbid)) = (
-                mapping.recording_mbid.clone(),
-                mapping.release_track_mbid.clone(),
-            ) else {
-                return Err(reasons::track_not_mapped());
-            };
-            let release_track = release
-                .tracks
-                .iter()
-                .find(|candidate| candidate.id.eq_ignore_ascii_case(&release_track_mbid))
-                .ok_or_else(reasons::track_not_mapped)?;
-            (
-                recording_mbid,
-                release_track_mbid,
-                mapping.row_revision,
-                release_track,
-            )
-        };
+            return Err(reasons::track_not_mapped());
+        }
+    };
     let format = tags::format_for_path(Path::new(&track.relative_path))
         .map_err(|_| reasons::format_unsupported(&track.file_format))?;
     let format_name = format.as_str().to_owned();
@@ -772,19 +940,34 @@ fn plan_file(
         size: hashed.size,
         sha256: hashed.sha256,
     };
-    let doc = crate::publish::staging::document_from_file(file).map_err(|error| {
-        tracing::info!(%error, track = track.id, "tags unreadable at preview");
-        reasons::file_unreadable()
-    })?;
     let writable = tags::save::writable(format);
-    let id3v23 = tags::save::id3_lands_as_v23(file).map_err(|error| {
-        tracing::info!(%error, track = track.id, "tags unreadable at preview");
-        reasons::file_unreadable()
-    })?;
+    let normalize_file = writable
+        && ctx.pinned.profile.metadata.enabled
+        && ctx.pinned.profile.metadata.normalize_tags
+        && file
+            .read()
+            .ok()
+            .is_some_and(|bytes| tags::save::raw_header::needs_structural_healing(format, &bytes));
+    let doc = match crate::publish::staging::document_from_file(file) {
+        Ok(doc) => doc,
+        Err(_) if normalize_file => crate::publish::TagDocument::empty(),
+        Err(error) => {
+            tracing::info!(%error, track = track.id, "tags unreadable at preview");
+            return Err(reasons::file_unreadable());
+        }
+    };
+    let id3v23 = if normalize_file {
+        tags::save::id3_lands_as_v23(file).unwrap_or(false)
+    } else {
+        tags::save::id3_lands_as_v23(file).map_err(|error| {
+            tracing::info!(%error, track = track.id, "tags unreadable at preview");
+            reasons::file_unreadable()
+        })?
+    };
     let lyrics = super::enrich::lyrics(
         &*ctx.parts.enrichment,
         &ctx.pinned.profile.enrichment.lyrics,
-        release,
+        effective_release,
         release_track,
         extras.automatic,
     );
@@ -792,7 +975,7 @@ fn plan_file(
         ctx.pinned,
         ctx.scripts,
         &profile::FileInput {
-            release,
+            release: effective_release,
             track: release_track,
             doc: &doc,
             format: &format_name,
@@ -887,8 +1070,8 @@ fn plan_file(
         item.diff.deferred_sources.push("replaygain".to_owned());
     }
     item.diff.field_mutations = tag_plan.mutations;
-    item.diff.tags_changed = !tag_plan.updates.is_empty();
-    if item.diff.tags_changed || item.diff.artwork_changed {
+    item.diff.tags_changed = !tag_plan.updates.is_empty() || normalize_file;
+    if (item.diff.tags_changed || item.diff.artwork_changed) && !normalize_file {
         let pictures = if tag_plan.updates.pictures().is_some() {
             tags::save::PicturesPlan::Written
         } else {
@@ -1050,8 +1233,8 @@ fn plan_file(
         },
         fingerprint,
         identity: ReleaseIdentity {
-            release_mbid: release_mbid.to_owned(),
-            release_group_mbid: release_group_mbid.to_owned(),
+            release_mbid: eff_release_mbid,
+            release_group_mbid: eff_release_group_mbid,
             recording_mbid,
             release_track_mbid,
             album_identity_revision,
@@ -1068,6 +1251,8 @@ fn plan_file(
         outputs,
         removals: Vec::new(),
         sealed: None,
+        normalize_tags: normalize_file,
+        raw_header_restore: None,
     });
     Ok(())
 }
@@ -3487,8 +3672,10 @@ pub fn plan_album(
     // Link the album's artists from its match, with any names the lookup
     // just stored, so a run that writes their ids and new names keeps
     // them. No merge here: it would move the album's revision under the
-    // plan.
-    if let Err(error) = ctx.parts.identify_store.link_album_artists(&scope.album_id) {
+    // plan. Skip for unmatched local-tags releases.
+    if !super::custom::is_local(&release)
+        && let Err(error) = ctx.parts.identify_store.link_album_artists(&scope.album_id)
+    {
         tracing::warn!(
             %error,
             album_id = scope.album_id,

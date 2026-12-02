@@ -166,6 +166,9 @@ pub struct EditorContext {
     pub track_revision: i64,
     pub album_revision: i64,
     pub accepted_identity: bool,
+    /// True when the track has no accepted MusicBrainz identity and edits apply
+    /// directly against its local file tags.
+    pub local_tags: bool,
     /// Why the file has no accepted identity, as a reason code.
     pub identity_reason: Option<String>,
     pub fields: Vec<EditorField>,
@@ -326,6 +329,7 @@ impl Management {
             track_revision: subject.track_revision,
             album_revision: subject.album_revision,
             accepted_identity: identity_reason.is_none(),
+            local_tags: identity_reason.is_some(),
             identity_reason,
             fields,
         })

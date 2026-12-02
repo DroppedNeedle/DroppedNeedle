@@ -201,7 +201,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::management::settings::{PICARD_ORGANIZER_PROFILE_ID, initial_settings};
+    use crate::management::settings::{EVERYTHING_PROFILE_ID, initial_settings};
     use crate::policy::stable_hash;
     use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
 
@@ -209,17 +209,17 @@ mod tests {
     fn lastfm_genre_retirement_reports_reason_when_enabled_and_repins_when_disabled() {
         let make = |genres_enabled: bool| {
             let mut settings = initial_settings();
-            let picard = settings
+            let profile = settings
                 .profiles
                 .iter_mut()
-                .find(|profile| profile.id == PICARD_ORGANIZER_PROFILE_ID)
-                .expect("picard profile");
-            picard.enrichment.lyrics.preserve_existing = true;
-            picard.identity.automatic_edition_acceptance_enabled = true;
-            picard.genres.enabled = genres_enabled;
+                .find(|profile| profile.id == EVERYTHING_PROFILE_ID)
+                .expect("preset profile");
+            profile.enrichment.lyrics.preserve_existing = true;
+            profile.identity.automatic_edition_acceptance_enabled = true;
+            profile.genres.enabled = genres_enabled;
             let assignment = LibraryManagementRootAssignment {
                 root_id: "music".to_owned(),
-                profile_id: Some(PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                profile_id: Some(EVERYTHING_PROFILE_ID.to_owned()),
                 enabled: true,
                 ..LibraryManagementRootAssignment::default()
             };
@@ -232,7 +232,7 @@ mod tests {
 
             let mut document = serde_json::to_value(&settings).expect("serializes");
             for profile in document["profiles"].as_array_mut().expect("profiles") {
-                if profile["id"] == PICARD_ORGANIZER_PROFILE_ID {
+                if profile["id"] == EVERYTHING_PROFILE_ID {
                     profile["genres"]["sources"] = json!(["musicbrainz", "lastfm"]);
                     profile["genres"]["lastfm_minimum_weight"] = json!(10);
                     profile["genres"]["lastfm_whitelist_only"] = json!(true);

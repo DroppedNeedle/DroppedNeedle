@@ -14,7 +14,7 @@ use super::document::FieldRead;
 use super::edit::{foreign, supersede};
 use super::id3::{
     Id3, date_parts, existing_txxx, frame_key, id3_pair, id3_read, is_raw_native_id, raw_after,
-    split_v23_date, year_of,
+    raw_after_comm_desc, split_v23_date, year_of,
 };
 use super::id3_bytes::{
     DeepId3, FrameStatus, People, comment_owned, comment_payload, decode_lang_text, decode_people,
@@ -364,7 +364,9 @@ pub(super) fn resolve_native(
             values,
         });
     }
-    if !is_raw_native_id(rest) {
+    let comm_desc = rest.strip_prefix("COMM:").filter(|desc| !desc.is_empty());
+    let raw_id = if comm_desc.is_some() { "COMM" } else { rest };
+    if comm_desc.is_none() && !is_raw_native_id(raw_id) {
         return Err(foreign(key));
     }
     let payloads = values
@@ -378,7 +380,7 @@ pub(super) fn resolve_native(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let current: Vec<Vec<u8>> = match resolved.iter().find_map(|known| match known {
-        Id3Edit::Raw { id, payloads } if id == rest => Some(payloads),
+        Id3Edit::Raw { id, payloads } if id == raw_id => Some(payloads),
         _ => None,
     }) {
         Some(payloads) => payloads.clone(),
@@ -386,15 +388,19 @@ pub(super) fn resolve_native(
             .map(|tag| {
                 tag.frames
                     .iter()
-                    .filter(|frame| frame.text.is_none() && frame.id == rest)
+                    .filter(|frame| frame.text.is_none() && frame.id == raw_id)
                     .map(|frame| frame.payload.clone())
                     .collect()
             })
             .unwrap_or_default(),
     };
+    let next_payloads = match comm_desc {
+        Some(desc) => raw_after_comm_desc(&current, desc, &payloads),
+        None => raw_after(&current, raw_id, &payloads),
+    };
     Ok(Id3Edit::Raw {
-        id: rest.to_owned(),
-        payloads: raw_after(&current, rest, &payloads),
+        id: raw_id.to_owned(),
+        payloads: next_payloads,
     })
 }
 

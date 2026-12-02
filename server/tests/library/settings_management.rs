@@ -157,7 +157,7 @@ fn the_preset_migration_adds_ttml_only_to_an_unedited_sidecar_list() {
     settings.profiles[1].organization.sidecar_patterns = edited.clone();
 
     migrate_presets(&mut settings);
-    assert_eq!(settings.preset_catalog_version, 2);
+    assert_eq!(settings.preset_catalog_version, 3);
     let lists: Vec<&Vec<String>> = settings
         .profiles
         .iter()
@@ -305,6 +305,7 @@ fn a_section_from_before_removed_options_keeps_its_activation() {
     }
 
     let mut settings = initial_settings();
+    settings.profiles.push(lm::picard_style_organizer_profile());
     let picard = settings
         .profiles
         .iter_mut()
@@ -429,7 +430,9 @@ fn a_section_from_before_removed_options_keeps_its_activation() {
 
     // A field entry no version names, on fresh settings: the read drops it
     // and writes the section back without it, and what was read saves.
-    let mut management = serde_json::to_value(initial_settings()).expect("serializes");
+    let mut base = initial_settings();
+    base.profiles.push(lm::picard_style_organizer_profile());
+    let mut management = serde_json::to_value(base).expect("serializes");
     let fresh_picard = management["profiles"]
         .as_array_mut()
         .expect("profiles")
@@ -493,6 +496,7 @@ fn lastfm_genre_source_retirement_keeps_affected_folders_stale() {
 
     let build_doc = |genres_enabled: bool, stored_sources: Value| {
         let mut settings = initial_settings();
+        settings.profiles.push(lm::picard_style_organizer_profile());
         let picard = settings
             .profiles
             .iter_mut()
@@ -815,7 +819,7 @@ async fn profile_export_preview_import_round_trip() {
     // First read seeds the presets.
     let (status, seeded) = call("GET", base.to_owned(), None).await;
     assert_eq!(status, StatusCode::OK, "{seeded}");
-    assert_eq!(seeded["profiles"].as_array().map(Vec::len), Some(2));
+    assert_eq!(seeded["profiles"].as_array().map(Vec::len), Some(4));
     let revision = seeded["settings_revision"]
         .as_str()
         .expect("revision")
@@ -991,6 +995,7 @@ mod fields {
     /// the version 4 preset left them.
     fn stored(fields: Vec<ManagedField>, preserve: &[&str]) -> LibraryManagement {
         let mut settings = lm::initial_settings();
+        settings.profiles.push(lm::picard_style_organizer_profile());
         let picard = settings
             .profiles
             .iter_mut()
@@ -1185,7 +1190,9 @@ mod fields {
             field.clear_when_canonical_missing |= field.field == "comment";
         }
         lm::normalize(&mut settings).expect("valid");
-        let mut expected = modes(&lm::initial_settings());
+        let mut fresh = lm::initial_settings();
+        fresh.profiles.push(lm::picard_style_organizer_profile());
+        let mut expected = modes(&fresh);
         for name in [
             "title_sort",
             "album_sort",
@@ -1396,6 +1403,7 @@ mod fields {
     /// ticked or not.
     fn without_other_role_fields(other: bool) -> LibraryManagement {
         let mut settings = lm::initial_settings();
+        settings.profiles.push(lm::picard_style_organizer_profile());
         let picard = settings
             .profiles
             .iter_mut()

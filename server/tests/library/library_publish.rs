@@ -308,6 +308,8 @@ fn plan_item(
             recording_mbid: Some("rec-1".to_string()),
             release_track_mbid: Some("rt-1".to_string()),
         }),
+        normalize_tags: false,
+        raw_header_restore: None,
     }
 }
 
@@ -4775,6 +4777,7 @@ fn undo_input(published_sha: &str) -> UndoInput {
             source_sha256: "source-sha".to_string(),
             mgmt_state_before: Some("managed:6".to_string()),
             management_state_before: None,
+            raw_header_blob: None,
         },
         published: FileFingerprint {
             size: 10,
@@ -4889,6 +4892,7 @@ fn baseline_input() -> BaselineInput {
             source_sha256: "orig-sha".to_string(),
             mgmt_state_before: None,
             management_state_before: None,
+            raw_header_blob: None,
         }),
         current: FileFingerprint {
             size: 12,
@@ -10518,4 +10522,393 @@ fn poll_once_reconciles_mid_walk_watcher_sync_patch() {
             "mid-walk WatcherSync patch must reconcile recorded/seen/pending_since before returning, got {action:?}"
         );
     });
+}
+
+/// Publishing with `normalize_tags: true` heals a FLAC carrying a leading ID3v2
+/// header while saving a raw header undo blob; both Undo and Baseline Restore
+/// reconstruct the exact original bytes bit-for-bit.
+#[test]
+fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
+    let fix = fixture("normalize-heal");
+    let flac_bytes = std::fs::read(fixtures_dir().join("management_full.flac")).unwrap();
+    // Prepend a minimal valid ID3v2.3 header (10-byte header + 14-byte TIT2 frame).
+    let mut id3_prefix = Vec::new();
+    let frame_body = b"\x00Legacy";
+    let frame_len = frame_body.len() as u32;
+    let tag_size = 10 + frame_len;
+    id3_prefix.extend_from_slice(b"ID3\x03\x00\x00");
+    id3_prefix.push(((tag_size >> 21) & 0x7f) as u8);
+    id3_prefix.push(((tag_size >> 14) & 0x7f) as u8);
+    id3_prefix.push(((tag_size >> 7) & 0x7f) as u8);
+    id3_prefix.push((tag_size & 0x7f) as u8);
+    id3_prefix.extend_from_slice(b"TIT2");
+    id3_prefix.extend_from_slice(&frame_len.to_be_bytes());
+    id3_prefix.extend_from_slice(&[0, 0]);
+    id3_prefix.extend_from_slice(frame_body);
+
+    let mut original_bytes = Vec::with_capacity(id3_prefix.len() + flac_bytes.len());
+    original_bytes.extend_from_slice(&id3_prefix);
+    original_bytes.extend_from_slice(&flac_bytes);
+    let orig_sha = sha256_hex(&original_bytes);
+
+    let fp = write_source(&fix, "music", "staging/a.flac", &original_bytes);
+    let file_path = fix.sandbox.resolve("music", "staging/a.flac").unwrap();
+    let mut item = plan_item(
+        "track-a",
+        "staging/a.flac",
+        "staging/a.flac",
+        fp,
+        PlanKind::SamePath,
+    );
+    item.normalize_tags = true;
+    item.managed_updates = TagUpdates::from_fields(BTreeMap::from([(
+        "title".to_owned(),
+        vec!["Healed Title".to_owned()],
+    )]))
+    .unwrap();
+    let bundle = PlanBundle {
+        id: "bundle-heal-1".to_owned(),
+        items: vec![item],
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    };
+    let mut docs = BTreeMap::new();
+    docs.insert("track-a".to_owned(), TagDocument::empty());
+    let (sealed, live) = seal(&bundle);
+    let publisher = open_publisher(&fix);
+    publisher.publish(&sealed, &live, &docs).unwrap();
+
+    // Healed file on disk starts with `fLaC` (leading ID3v2 stripped) and holds new title.
+    let healed_bytes = std::fs::read(&file_path).unwrap();
+    assert!(healed_bytes.starts_with(b"fLaC"), "ID3v2 prefix stripped");
+    assert_ne!(sha256_hex(&healed_bytes), orig_sha);
+    let healed_doc = tags::read_document(track_file(&file_path)).unwrap();
+    assert_eq!(
+        healed_doc.values.get(&TagField::Title),
+        Some(&vec!["Healed Title".to_owned()])
+    );
+
+    // Snapshot before-state recorded the raw header blob.
+    let conn = open_db(&fix);
+    let snap = SnapshotStore::new(&conn)
+        .get("bundle-heal-1-track-a")
+        .unwrap()
+        .expect("snapshot recorded");
+    let before_bytes = blobs(&fix).get(&conn, &snap.1).unwrap();
+    let before: BeforeState = serde_json::from_slice(&before_bytes).unwrap();
+    assert!(
+        before.raw_header_blob.is_some(),
+        "raw header blob must be recorded when normalize_tags heals a file"
+    );
+
+    // Undo plans with `raw_header_blob` and restores the exact original bytes bit-for-bit.
+    let healed_fp = FileFingerprint {
+        size: healed_bytes.len() as u64,
+        sha256: sha256_hex(&healed_bytes),
+    };
+    let undo_plan = plan_undo(
+        "bundle-heal-1",
+        &[UndoInput {
+            track_id: "track-a".to_owned(),
+            before: before.clone(),
+            published: healed_fp.clone(),
+            published_root: "music".to_owned(),
+            published_rel: "staging/a.flac".to_owned(),
+            identity: test_identity(),
+            override_revision: 2,
+            expires_day: 140,
+        }],
+        &UndoLive {
+            fingerprints: BTreeMap::from([("track-a".to_owned(), healed_fp.clone())]),
+            locations: BTreeMap::from([(
+                "track-a".to_owned(),
+                ("music".to_owned(), "staging/a.flac".to_owned()),
+            )]),
+            identities: BTreeMap::from([("track-a".to_owned(), test_identity())]),
+            overrides: BTreeMap::from([("track-a".to_owned(), 2)]),
+            today_day: 50,
+        },
+        &|_, _| false,
+    );
+    assert!(undo_plan.writable(), "{:?}", undo_plan.blocked);
+    let undo_raw = undo_plan.eligible[0]
+        .raw_header_blob
+        .clone()
+        .expect("undo item carries raw_header_blob");
+    let mut undo_item = plan_item(
+        "track-a",
+        "staging/a.flac",
+        "staging/a.flac",
+        healed_fp,
+        PlanKind::SamePath,
+    );
+    undo_item.managed_updates = TagUpdates::new();
+    undo_item.raw_header_restore = Some(publish::planner::RawHeaderRestore {
+        snapshot: undo_raw,
+        expected_source_sha256: undo_plan.eligible[0].source_sha256.clone(),
+    });
+    let undo_bundle = PlanBundle {
+        id: "bundle-heal-undo".to_owned(),
+        items: vec![undo_item],
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    };
+    let (sealed_undo, live_undo) = seal(&undo_bundle);
+    publisher.publish(&sealed_undo, &live_undo, &docs).unwrap();
+    let after_undo_bytes = std::fs::read(&file_path).unwrap();
+    assert_eq!(
+        sha256_hex(&after_undo_bytes),
+        orig_sha,
+        "Undo must reconstruct the exact original bytes bit-for-bit"
+    );
+
+    // Re-heal, then verify Baseline Restore also reconstructs the exact original bytes.
+    let fp2 = FileFingerprint {
+        size: after_undo_bytes.len() as u64,
+        sha256: orig_sha.clone(),
+    };
+    let mut item2 = plan_item(
+        "track-a",
+        "staging/a.flac",
+        "staging/a.flac",
+        fp2,
+        PlanKind::SamePath,
+    );
+    item2.normalize_tags = true;
+    item2.managed_updates = TagUpdates::from_fields(BTreeMap::from([(
+        "title".to_owned(),
+        vec!["Healed Again".to_owned()],
+    )]))
+    .unwrap();
+    let bundle2 = PlanBundle {
+        id: "bundle-heal-2".to_owned(),
+        items: vec![item2],
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    };
+    let (sealed2, live2) = seal(&bundle2);
+    publisher.publish(&sealed2, &live2, &docs).unwrap();
+    let healed2_bytes = std::fs::read(&file_path).unwrap();
+    assert!(healed2_bytes.starts_with(b"fLaC"));
+
+    let base_rec = BaselineStore::new(&conn)
+        .get("track-a")
+        .unwrap()
+        .expect("baseline recorded");
+    let base_bytes = blobs(&fix).get(&conn, &base_rec.0).unwrap();
+    let base_state: BeforeState = serde_json::from_slice(&base_bytes).unwrap();
+    assert!(base_state.raw_header_blob.is_some());
+    let healed2_fp = FileFingerprint {
+        size: healed2_bytes.len() as u64,
+        sha256: sha256_hex(&healed2_bytes),
+    };
+    let base_plan = plan_baseline_restore(
+        &[BaselineInput {
+            track_id: "track-a".to_owned(),
+            baseline: Some(base_state),
+            current: healed2_fp.clone(),
+            pinned_current: healed2_fp.clone(),
+            identity: test_identity(),
+            pinned_identity: test_identity(),
+            format: AudioFormat::Flac,
+            pinned_format: AudioFormat::Flac,
+        }],
+        &|_, _| Some(false),
+    );
+    assert!(base_plan.writable(), "{:?}", base_plan.blocked);
+    let base_raw = base_plan.eligible[0]
+        .1
+        .raw_header_blob
+        .clone()
+        .expect("baseline item carries raw_header_blob");
+    let mut base_item = plan_item(
+        "track-a",
+        "staging/a.flac",
+        "staging/a.flac",
+        healed2_fp,
+        PlanKind::SamePath,
+    );
+    base_item.managed_updates = TagUpdates::new();
+    base_item.raw_header_restore = Some(publish::planner::RawHeaderRestore {
+        snapshot: base_raw,
+        expected_source_sha256: base_plan.eligible[0].1.source_sha256.clone(),
+    });
+    let base_bundle = PlanBundle {
+        id: "bundle-heal-base".to_owned(),
+        items: vec![base_item],
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    };
+    let (sealed_base, live_base) = seal(&base_bundle);
+    publisher.publish(&sealed_base, &live_base, &docs).unwrap();
+    let after_base_bytes = std::fs::read(&file_path).unwrap();
+    assert_eq!(
+        sha256_hex(&after_base_bytes),
+        orig_sha,
+        "Baseline Restore must reconstruct the exact original bytes bit-for-bit"
+    );
+}
+
+/// Publishing a mixed ID3v2.3 MP3 with `normalize_tags: true` and empty
+/// `managed_updates` upgrades it to ID3v2.4 (ending the healing loop), and raw
+/// header restore verifies `expected_source_sha256` fail-closed before restoring
+/// exact original bytes.
+#[test]
+fn normalize_tags_on_mixed_v23_mp3_with_empty_updates_upgrades_and_restores_exact_bytes() {
+    let fix = fixture("normalize-mixed-v23");
+    let orig_bytes = std::fs::read(fixtures_dir().join("management_full_v23.mp3")).unwrap();
+    let orig_sha = sha256_hex(&orig_bytes);
+    assert!(
+        tags::save::raw_header::needs_structural_healing(AudioFormat::Mp3, &orig_bytes),
+        "mixed v2.3 MP3 must need structural healing before normalization"
+    );
+
+    open_db(&fix)
+        .execute(
+            "UPDATE local_tracks SET relative_path = 'staging/a.mp3', file_path = 'staging/a.mp3', file_format = 'mp3' WHERE id = 'track-a'",
+            [],
+        )
+        .unwrap();
+    let fp = write_source(&fix, "music", "staging/a.mp3", &orig_bytes);
+    let file_path = fix.sandbox.resolve("music", "staging/a.mp3").unwrap();
+    let mut item = plan_item(
+        "track-a",
+        "staging/a.mp3",
+        "staging/a.mp3",
+        fp,
+        PlanKind::SamePath,
+    );
+    item.format = AudioFormat::Mp3;
+    item.normalize_tags = true;
+    // Empty managed_updates and no pictures: healing alone must still upgrade
+    // the mixed ID3v2.3 tag to ID3v2.4 rather than leaving it untouched.
+    item.managed_updates = TagUpdates::new();
+    let bundle = PlanBundle {
+        id: "bundle-mixed-heal".to_owned(),
+        items: vec![item],
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    };
+    let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+    let (sealed, live) = seal(&bundle);
+    let publisher = open_publisher(&fix);
+    publisher.publish(&sealed, &live, &docs).unwrap();
+
+    let healed_bytes = std::fs::read(&file_path).unwrap();
+    assert!(
+        !tags::save::raw_header::needs_structural_healing(AudioFormat::Mp3, &healed_bytes),
+        "upgraded MP3 must no longer need structural healing (no infinite loop)"
+    );
+    assert_eq!(healed_bytes[3], 4, "mixed v2.3 upgraded to ID3v2.4");
+
+    // Verify raw header restore refuses a mismatched expected_source_sha256.
+    let conn = open_db(&fix);
+    let snap = SnapshotStore::new(&conn)
+        .get("bundle-mixed-heal-track-a")
+        .unwrap()
+        .expect("snapshot");
+    let before_bytes = blobs(&fix).get(&conn, &snap.1).unwrap();
+    let before: BeforeState = serde_json::from_slice(&before_bytes).unwrap();
+    let raw_snap = before.raw_header_blob.clone().expect("raw_header_blob");
+    let healed_fp = FileFingerprint {
+        size: healed_bytes.len() as u64,
+        sha256: sha256_hex(&healed_bytes),
+    };
+
+    let mut bad_restore_item = plan_item(
+        "track-a",
+        "staging/a.mp3",
+        "staging/a.mp3",
+        healed_fp.clone(),
+        PlanKind::SamePath,
+    );
+    bad_restore_item.format = AudioFormat::Mp3;
+    bad_restore_item.managed_updates = TagUpdates::new();
+    bad_restore_item.raw_header_restore = Some(publish::planner::RawHeaderRestore {
+        snapshot: raw_snap.clone(),
+        expected_source_sha256: "0".repeat(64),
+    });
+    let bad_bundle = PlanBundle {
+        id: "bundle-mixed-bad-sha".to_owned(),
+        items: vec![bad_restore_item],
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    };
+    let (sealed_bad, live_bad) = seal(&bad_bundle);
+    let bad_err = publisher.publish(&sealed_bad, &live_bad, &docs);
+    assert!(
+        bad_err.is_err(),
+        "raw header restore with wrong expected_source_sha256 must fail closed"
+    );
+
+    // With the real source_sha256, Undo restores exact original bytes bit-for-bit.
+    let mut good_restore_item = plan_item(
+        "track-a",
+        "staging/a.mp3",
+        "staging/a.mp3",
+        healed_fp,
+        PlanKind::SamePath,
+    );
+    good_restore_item.format = AudioFormat::Mp3;
+    good_restore_item.managed_updates = TagUpdates::new();
+    good_restore_item.raw_header_restore = Some(publish::planner::RawHeaderRestore {
+        snapshot: raw_snap,
+        expected_source_sha256: before.source_sha256,
+    });
+    let good_bundle = PlanBundle {
+        id: "bundle-mixed-undo".to_owned(),
+        items: vec![good_restore_item],
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    };
+    let (sealed_good, live_good) = seal(&good_bundle);
+    publisher.publish(&sealed_good, &live_good, &docs).unwrap();
+    let restored_bytes = std::fs::read(&file_path).unwrap();
+    assert_eq!(
+        sha256_hex(&restored_bytes),
+        orig_sha,
+        "Undo must reconstruct exact original mixed v2.3 MP3 bytes bit-for-bit"
+    );
 }

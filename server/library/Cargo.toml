@@ -17,6 +17,7 @@ droppedneedle-providers.workspace = true
 axum.workspace = true
 base64.workspace = true
 caseless.workspace = true
+deunicode.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
