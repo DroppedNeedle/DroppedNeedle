@@ -82,6 +82,14 @@ pub struct ApplyRequest {
     pub confirmation: bool,
 }
 
+/// Reason recorded on a work item waiting for publish recovery to settle an
+/// earlier bundle for its album.
+pub(crate) const WAITING_ON_RECOVERY: &str = "WAITING_ON_RECOVERY";
+
+/// Bounded exponential backoff (in seconds) when every remaining album in an
+/// applying job is waiting on unsettled publish recovery.
+const RECOVERY_BACKOFF_SECS: [f64; 4] = [5.0, 15.0, 30.0, 60.0];
+
 /// What Library Management works with, taken from the setup once.
 #[derive(Clone)]
 pub(crate) struct ManagementParts {
@@ -103,6 +111,7 @@ pub(crate) struct ManagementParts {
     pub(crate) held_bundles: crate::publish::session::HeldBundles,
     pub(crate) leftover_files: crate::publish::session::LeftoverFiles,
     pub(crate) root_dirs: crate::wiring::RootDirs,
+    pub(crate) recovery_defers: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
 }
 
 /// Management jobs over the library setup.
@@ -178,6 +187,7 @@ impl Management {
                 held_bundles: setup.held_bundles.clone(),
                 leftover_files: setup.leftover_files.clone(),
                 root_dirs: setup.root_dirs.clone(),
+                recovery_defers: setup.recovery_defers.clone(),
             },
             shutdown: None,
         }
@@ -849,33 +859,6 @@ impl Management {
             ) => mode,
             _ => JobMode::Apply,
         };
-        if mode == JobMode::DuplicateResolution {
-            if detail.job.row_revision != request.expected_row_revision {
-                return Err(stale(
-                    "This preview changed since the page loaded. Reload the page and try again.",
-                ));
-            }
-            if self.recycle_for_duplicate(&snapshot)? {
-                // The incoming file is in the recycle bin: nothing else
-                // to write.
-                return self.parts.db.write_blocking(
-                    Lane::Foreground,
-                    "management.complete_without_work",
-                    |tx| {
-                        store::complete_without_work(
-                            tx,
-                            job_id,
-                            "DUPLICATE_RECYCLED",
-                            self.parts.clock.now_secs(),
-                        )?;
-                        store::record_apply_key(tx, job_id, &request.idempotency_key)?;
-                        jobs::job(tx, job_id)?.ok_or(ManagementError::NotFound(
-                            "This management job does not exist.",
-                        ))
-                    },
-                );
-            }
-        }
         self.begin(
             job_id,
             mode,
@@ -1184,7 +1167,68 @@ impl Management {
         };
         let outcome = match phase {
             Some(ManagementPhase::Planning) => self.plan(&job_id, worker),
-            _ => self.apply_work(&job_id, worker),
+            Some(
+                ManagementPhase::Applying | ManagementPhase::Undoing | ManagementPhase::Restoring,
+            ) => self.apply_work(&job_id, worker),
+            Some(ManagementPhase::Ready) => {
+                tracing::error!(
+                    job_id,
+                    "refusing to run management job in Ready phase; returning to Ready"
+                );
+                if let Err(error) = self.parts.db.write_blocking(
+                    Lane::Background,
+                    "management.return_ready",
+                    |tx| {
+                        Ok::<_, ManagementError>(jobs::park_ready(
+                            tx,
+                            &job_id,
+                            worker,
+                            self.parts.clock.now_secs(),
+                        )?)
+                    },
+                ) {
+                    tracing::warn!(%error, job_id, "failed to return Ready management job");
+                }
+                return Ok(false);
+            }
+            Some(ManagementPhase::Complete) => {
+                tracing::error!(job_id, "refusing to run management job in Complete phase");
+                let _ = self.parts.db.write_blocking(
+                    Lane::Background,
+                    "management.refuse_complete_phase",
+                    |tx| {
+                        Ok::<_, ManagementError>(jobs::finish(
+                            tx,
+                            &job_id,
+                            worker,
+                            OperationState::Succeeded,
+                            "ALREADY_COMPLETE",
+                            jobs::Tally::AsCounted,
+                            self.parts.clock.now_secs(),
+                        )?)
+                    },
+                );
+                return Ok(false);
+            }
+            None => {
+                tracing::error!(job_id, "refusing to run management job with no phase");
+                let _ = self.parts.db.write_blocking(
+                    Lane::Background,
+                    "management.refuse_missing_phase",
+                    |tx| {
+                        Ok::<_, ManagementError>(jobs::finish(
+                            tx,
+                            &job_id,
+                            worker,
+                            OperationState::Failed,
+                            "MISSING_SNAPSHOT",
+                            jobs::Tally::AsCounted,
+                            self.parts.clock.now_secs(),
+                        )?)
+                    },
+                );
+                return Ok(false);
+            }
         };
         match outcome {
             Ok(()) => Ok(true),
@@ -1225,6 +1269,7 @@ impl Management {
             }
             Err(error) => {
                 tracing::error!(%error, job_id, "management job failed");
+                self.clear_recovery_defers(&job_id);
                 self.parts
                     .db
                     .write_blocking(Lane::Background, "management.fail_job", |tx| {
@@ -1449,10 +1494,13 @@ impl Management {
             }
         } else if finished && automatic {
             let again = match self.apply_automatic(job_id, &summary) {
-                // A preview that expired before its apply began is never
-                // applied: the albums get a new one.
+                // A preview with no blockers that expired before its apply
+                // began gets a new one; a blocked preview stays parked until
+                // album/match/file/profile state changes.
                 Ok(applied) => {
                     !applied
+                        && summary.blocked_count == 0
+                        && summary.stale_count == 0
                         && snapshot
                             .preview_expires_at
                             .is_some_and(|at| at <= self.parts.clock.now_secs())
@@ -1779,7 +1827,13 @@ impl Management {
             // An album this plan leaves exactly as it is counts as organized
             // from now on, so files already right (organized before, by v2
             // or by another tool) are read once, not by every wide preview.
-            if let Some(before_plan) = &before_plan {
+            // Unconfirmed activation dry runs preview proposed settings and
+            // must never mark albums organized.
+            let is_activation_dry_run = intent.activation_root_id.is_some()
+                || snapshot.proposed_settings_revision.is_some();
+            if !is_activation_dry_run
+                && let Some(before_plan) = &before_plan
+            {
                 self.record_organized(
                     &scope.album_id,
                     &at,
@@ -2104,7 +2158,10 @@ impl Management {
 
     /// Write the queued albums of an applying job one at a time. A scan
     /// that starts in between, or the library being switched off, hands
-    /// the job back to the queue until that is over.
+    /// the job back to the queue until that is over. An album waiting on
+    /// unsettled publish recovery is skipped in favour of independent
+    /// albums; when only unsettled albums remain, the job yields with
+    /// bounded exponential backoff until recovery wakes it.
     fn apply_work(&self, job_id: &str, worker: &str) -> Result<(), ManagementError> {
         let snapshot = self.snapshot(job_id)?;
         let undo = snapshot.job_mode().is_some_and(JobMode::restores);
@@ -2118,8 +2175,12 @@ impl Management {
                     pinned.profile.organization.rename_enabled
                         || pinned.profile.organization.move_enabled
                 }));
+        let mut min_ordinal: i64 = 0;
+        let mut deferred_any = false;
+        let mut worked_any = false;
         loop {
             if self.checkpoint(job_id, worker)? {
+                self.clear_recovery_defers(job_id);
                 self.scan_written_roots(job_id);
                 return Ok(());
             }
@@ -2145,9 +2206,36 @@ impl Management {
                 self.parts
                     .db
                     .write_blocking(Lane::Background, "management.claim_work", |tx| {
-                        Ok::<_, ManagementError>(jobs::claim_work(tx, job_id, now)?)
+                        Ok::<_, ManagementError>(jobs::claim_work_from(
+                            tx,
+                            job_id,
+                            min_ordinal,
+                            now,
+                        )?)
                     })?
             else {
+                if deferred_any {
+                    // No other runnable album remains in this job: back off
+                    // rather than busy-spinning while recovery settles.
+                    let backoff = self.next_recovery_backoff(job_id, worked_any);
+                    self.parts.db.write_blocking(
+                        Lane::Background,
+                        "management.apply_work_yield",
+                        |tx| {
+                            let now = self.parts.clock.now_secs();
+                            Ok::<_, ManagementError>(jobs::release_until(
+                                tx,
+                                job_id,
+                                worker,
+                                now + backoff,
+                                Some(WAITING_ON_RECOVERY),
+                                now,
+                            )?)
+                        },
+                    )?;
+                    return Ok(());
+                }
+                self.clear_recovery_defers(job_id);
                 let refreshes = self.refresh_targets(&snapshot);
                 self.parts.db.write_blocking(
                     Lane::Background,
@@ -2165,22 +2253,25 @@ impl Management {
             let Some((failure, bundle_id, mut result)) =
                 self.apply_album(&snapshot, ordinal, undo, organizes)?
             else {
-                // The album's earlier publish is not settled yet: wait for
-                // recovery rather than publish it a second time.
+                // The album's earlier publish is not settled yet: put this
+                // album back as waiting on recovery and check whether later
+                // independent albums in the job can still proceed.
                 self.parts.db.write_blocking(
                     Lane::Background,
-                    "management.apply_work_yield",
+                    "management.defer_work",
                     |tx| {
-                        Ok::<_, ManagementError>(jobs::release(
-                            tx,
-                            job_id,
-                            worker,
-                            self.parts.clock.now_secs(),
-                        )?)
+                        let now = self.parts.clock.now_secs();
+                        jobs::defer_running_work(tx, job_id, WAITING_ON_RECOVERY, now)?;
+                        jobs::heartbeat(tx, job_id, worker, now)?;
+                        Ok::<_, ManagementError>(())
                     },
                 )?;
-                return Ok(());
+                deferred_any = true;
+                min_ordinal = ordinal.saturating_add(1);
+                continue;
             };
+            worked_any = true;
+            self.clear_recovery_defers(job_id);
             if failure.is_none()
                 && let Some(extra) = self.after_album(&snapshot, ordinal)
                 && let (Some(result), serde_json::Value::Object(extra)) =
@@ -2213,6 +2304,30 @@ impl Management {
                     Ok::<_, ManagementError>(())
                 })?;
         }
+    }
+
+    fn next_recovery_backoff(&self, job_id: &str, reset: bool) -> f64 {
+        let mut defers = self
+            .parts
+            .recovery_defers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let attempt = if reset {
+            0
+        } else {
+            defers.get(job_id).copied().unwrap_or(0)
+        };
+        let delay = RECOVERY_BACKOFF_SECS[attempt.min(RECOVERY_BACKOFF_SECS.len() - 1)];
+        defers.insert(job_id.to_owned(), attempt.saturating_add(1));
+        delay
+    }
+
+    fn clear_recovery_defers(&self, job_id: &str) {
+        self.parts
+            .recovery_defers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(job_id);
     }
 
     /// Record the bytes a profile run placed for one album as the app's
@@ -2444,6 +2559,9 @@ impl Management {
     ) -> Result<crate::publish::session::AppliedBundle, Refused> {
         if !undo {
             self.album_gate(snapshot, items, organizes)?;
+        }
+        if !undo && items.iter().any(|item| item.desired.recycle_incoming) {
+            return self.apply_recycle_incoming(snapshot, items, bundle_id);
         }
         let mut plans = planner::bundle_plans(items);
         if plans.is_empty() {

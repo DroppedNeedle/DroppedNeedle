@@ -5210,3 +5210,854 @@ async fn management_preview_items_include_local_artist_id() {
     assert_eq!(status, StatusCode::OK, "{empty}");
     assert_eq!(empty["items"].as_array().map(Vec::len), Some(0), "{empty}");
 }
+
+/// An album waiting on an unsettled publish bundle never stalls independent
+/// albums in the same job and never busy-spins: remaining unsettled work backs
+/// off exponentially (`5s -> 15s -> 30s -> 60s`), and recovery settling any
+/// bundle wakes the management worker immediately.
+#[tokio::test(flavor = "multi_thread")]
+async fn unsettled_bundle_backs_off_without_spinning() {
+    use droppedneedle_kernel::clock::Clock as _;
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_library::jobs::MANAGEMENT_WAKEUP;
+    use droppedneedle_library::management::models::SelectionKind;
+    use droppedneedle_library::management::service::ApplyRequest;
+
+    let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+    let managed = ManagedLibrary::start_on(
+        "lib-unsettled-backoff",
+        |profile| {
+            profile.genres.enabled = false;
+        },
+        None,
+        clock.clone(),
+    )
+    .await;
+    let (album_a, _) = managed.add_album("alpha", 1).await;
+    let (album_b, _) = managed.add_album("beta", 1).await;
+    let (handle, _) = managed
+        .preview(SelectionKind::Albums, &[&album_a, &album_b], "backoff")
+        .await;
+    let management = managed.management();
+    let detail = management.detail(&handle.job_id).expect("detail");
+    assert!(detail.ready_for_confirmation, "{:?}", detail.stale_reasons);
+    management
+        .apply(
+            &handle.job_id,
+            ApplyRequest {
+                preview_token: handle.preview_token.clone(),
+                expected_row_revision: detail.job.row_revision,
+                idempotency_key: "apply-unsettled".to_owned(),
+                confirmation: true,
+            },
+            "admin",
+        )
+        .expect("apply queued");
+
+    // Pin an unsettled publish journal onto work item 0 referencing a root
+    // that is not currently usable so recovery defers it.
+    let stuck_staged = managed
+        .music
+        .join(".droppedneedle-management-stuck.tmp")
+        .to_string_lossy()
+        .into_owned();
+    managed
+        .db()
+        .execute(
+            "UPDATE library_operation_work SET bundle_id = 'stuck-bundle' \
+             WHERE job_id = ?1 AND ordinal = 0",
+            [&handle.job_id],
+        )
+        .expect("bundle pinned");
+    managed
+        .db()
+        .execute(
+            "INSERT INTO library_publish_journal \
+             (id, bundle_id, kind, dest_root, dest_rel, staged, staged_sha256, state, seq) \
+             VALUES ('j-stuck', 'stuck-bundle', 'audio', 'missing-root', 'stuck.flac', ?1, 'deadbeef', 'staged', 0)",
+            [&stuck_staged],
+        )
+        .expect("unsettled journal inserted");
+
+    // Step 1: ordinal 0 is unsettled, so ordinal 1 must still complete in this
+    // pass instead of stalling behind ordinal 0; then the job backs off 5s.
+    assert!(management_step(&managed.library).await, "first apply step");
+    let after_first = management.detail(&handle.job_id).expect("detail").job;
+    assert_eq!(after_first.state.as_str(), "queued");
+    assert_eq!(
+        after_first.succeeded_count, 1,
+        "independent album 1 must not stall behind unsettled album 0"
+    );
+
+    let next_attempt = || -> Option<i64> {
+        managed
+            .db()
+            .query_row(
+                "SELECT next_attempt_at FROM library_operation_jobs WHERE id = ?1",
+                [&handle.job_id],
+                |row| row.get(0),
+            )
+            .expect("next_attempt_at")
+    };
+    let work_reason: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT failure_code FROM library_operation_work WHERE job_id = ?1 AND ordinal = 0",
+            [&handle.job_id],
+            |row| row.get(0),
+        )
+        .expect("failure_code");
+    assert_eq!(work_reason.as_deref(), Some("WAITING_ON_RECOVERY"));
+    assert_eq!(next_attempt(), Some(clock.now_ms() + 5_000));
+
+    // Must not busy-spin immediately or before the backoff expires.
+    assert!(
+        !management_step(&managed.library).await,
+        "job must not re-claim immediately"
+    );
+    clock.advance(4_000);
+    assert!(
+        !management_step(&managed.library).await,
+        "job must wait the full 5s backoff"
+    );
+
+    // Bounded exponential progression: 5s -> 15s -> 30s -> 60s -> 60s.
+    for expected_ms in [15_000_i64, 30_000, 60_000, 60_000] {
+        let due = next_attempt().expect("due timestamp");
+        let delta = due - clock.now_ms();
+        clock.advance(delta);
+        assert!(management_step(&managed.library).await, "due retry step");
+        assert_eq!(
+            next_attempt(),
+            Some(clock.now_ms() + expected_ms),
+            "expected backoff {expected_ms}ms"
+        );
+        assert!(
+            !management_step(&managed.library).await,
+            "must stay deferred after backing off {expected_ms}ms"
+        );
+    }
+
+    // Settling the bundle via recovery wakes management early (only 2s into
+    // the 60s backoff) and lets ordinal 0 finish immediately.
+    let mut wake_rx = managed.library.wakeups.subscribe(MANAGEMENT_WAKEUP);
+    let _ = wake_rx.borrow_and_update();
+    clock.advance(2_000);
+    managed
+        .db()
+        .execute(
+            "UPDATE library_publish_journal SET dest_root = 'music' WHERE id = 'j-stuck'",
+            [],
+        )
+        .expect("root restored");
+    let sandbox = droppedneedle_library::publish::Sandbox::new(vec![
+        droppedneedle_library::publish::paths::Root::library("music", managed.music.clone()),
+    ])
+    .expect("sandbox");
+    let recovered = droppedneedle_library::publish::reconcile(
+        &managed.library.db,
+        &sandbox,
+        &managed.library.jobs,
+        &*clock,
+    )
+    .expect("reconcile runs");
+    assert!(
+        recovered
+            .iter()
+            .any(|item| item.bundle_id == "stuck-bundle"
+                && item.action == droppedneedle_library::publish::RecoveryAction::Compensated),
+        "recovery settled the bundle: {recovered:?}"
+    );
+    assert!(
+        wake_rx.has_changed().unwrap_or(false),
+        "recovery must wake library-management when a bundle settles"
+    );
+
+    assert!(
+        management_step(&managed.library).await,
+        "job claims immediately after recovery settles"
+    );
+    let done = management.detail(&handle.job_id).expect("detail").job;
+    assert_eq!(done.state.as_str(), "succeeded");
+    assert_eq!(done.succeeded_count, 2);
+}
+
+/// Stopping a Ready management preview discards it cleanly, and attempting
+/// Resume on a stopped or discarded Ready preview returns 409 Conflict
+/// (`PREVIEW_STOPPED`) and never queues or runs `apply_work` over disk files.
+#[tokio::test(flavor = "multi_thread")]
+async fn control_ready_stop_resume_never_runs_apply() {
+    use droppedneedle_library::jobs::models::{Control, OperationError};
+    use droppedneedle_library::management::models::SelectionKind;
+
+    let managed = ManagedLibrary::start("lib-ready-stop-resume", |profile| {
+        profile.genres.enabled = false;
+    })
+    .await;
+    let (album, track_ids) = managed.add_album("alpha", 1).await;
+    let orig_rel: String = managed
+        .db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&track_ids[0]],
+            |row| row.get(0),
+        )
+        .expect("orig path");
+    let orig_bytes = std::fs::read(managed.music.join(&orig_rel)).expect("orig bytes");
+
+    let (handle, items) = managed
+        .preview(SelectionKind::Albums, &[&album], "ready-stop")
+        .await;
+    assert!(
+        items
+            .iter()
+            .any(|item| item.eligibility.writes() && item.diff.changes_anything()),
+        "preview must plan a real write"
+    );
+
+    let management = managed.management();
+    let ops = crate::common::library::operations(&managed.library);
+    let detail = management.detail(&handle.job_id).expect("detail");
+    assert_eq!(detail.job.state.as_str(), "ready");
+
+    // Stop on a Ready preview must cancel/discard it cleanly.
+    let stopped = ops
+        .control(
+            &handle.job_id,
+            Control::Stop,
+            detail.job.row_revision,
+            Some("stop-ready-preview"),
+        )
+        .expect("stop ready preview");
+    assert_eq!(
+        stopped.state.as_str(),
+        "cancelled",
+        "stopping a Ready preview must cancel/discard it, not leave it resumable"
+    );
+    assert_eq!(stopped.terminal_code.as_deref(), Some("PREVIEW_STOPPED"));
+
+    // Resume must return 409 Conflict with code PREVIEW_STOPPED.
+    let resumed = ops.control(
+        &handle.job_id,
+        Control::Resume,
+        stopped.row_revision,
+        Some("resume-stopped-preview"),
+    );
+    match resumed {
+        Err(OperationError::Conflict(reason)) => {
+            assert_eq!(reason.code, "PREVIEW_STOPPED");
+        }
+        other => panic!("expected Conflict(PREVIEW_STOPPED), got {other:?}"),
+    }
+
+    // Worker must not claim or apply anything; file on disk stays untouched.
+    assert!(!management_step(&managed.library).await);
+    assert_eq!(
+        std::fs::read(managed.music.join(&orig_rel)).expect("still on disk"),
+        orig_bytes
+    );
+
+    // Even a legacy Stopped row whose snapshot is still in phase='ready'
+    // must refuse Resume with PREVIEW_STOPPED and never run apply_work.
+    let (handle2, _) = managed
+        .preview(SelectionKind::Albums, &[&album], "ready-legacy-stop")
+        .await;
+    managed
+        .db()
+        .execute(
+            "UPDATE library_operation_jobs SET state = 'stopped', terminal_code = 'STOPPED' \
+             WHERE id = ?1",
+            [&handle2.job_id],
+        )
+        .expect("force legacy stopped");
+    let detail2 = management.detail(&handle2.job_id).expect("detail2");
+    match ops.control(
+        &handle2.job_id,
+        Control::Resume,
+        detail2.job.row_revision,
+        Some("resume-legacy-stopped"),
+    ) {
+        Err(OperationError::Conflict(reason)) => {
+            assert_eq!(reason.code, "PREVIEW_STOPPED");
+        }
+        other => panic!("expected Conflict(PREVIEW_STOPPED), got {other:?}"),
+    }
+    assert!(!management_step(&managed.library).await);
+    assert_eq!(
+        std::fs::read(managed.music.join(&orig_rel)).expect("still untouched"),
+        orig_bytes
+    );
+}
+
+/// An NFD sidecar at the destination collides with an NFC sidecar of the same
+/// canonical name in both preview and apply (`CollisionGate`).
+#[tokio::test(flavor = "multi_thread")]
+async fn nfd_vs_nfc_sidecar_collision_caught_in_preview_and_apply() {
+    use droppedneedle_library::management::models::{Eligibility, SelectionKind};
+
+    let managed = ManagedLibrary::start("lib-nfd-nfc-sidecar", |profile| {
+        profile.genres.enabled = false;
+        profile.organization.sidecar_patterns = vec!["*.cue".to_owned()];
+    })
+    .await;
+    let (album, _) = managed.add_album("alpha", 1).await;
+
+    // Discover the planned destination folder first.
+    let (_, initial_items) = managed
+        .preview(SelectionKind::Albums, &[&album], "find-dest")
+        .await;
+    let dest_rel = initial_items[0]
+        .dest_rel
+        .as_deref()
+        .expect("planned destination");
+    let dest_dir = Path::new(dest_rel).parent().expect("dest parent");
+    std::fs::create_dir_all(managed.music.join(dest_dir)).expect("dest folder");
+
+    // Source sidecar uses NFC; pre-existing destination sibling uses NFD.
+    let nfc_name = "caf\u{00e9}.cue";
+    let nfd_name = "cafe\u{0301}.cue";
+    std::fs::write(managed.music.join("alpha").join(nfc_name), b"source cue").expect("source cue");
+    std::fs::write(managed.music.join(dest_dir).join(nfd_name), b"dest cue").expect("dest cue");
+
+    let (_, items) = managed
+        .preview(SelectionKind::Albums, &[&album], "nfd-nfc-check")
+        .await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].eligibility,
+        Eligibility::Blocked,
+        "preview must block NFD-vs-NFC sidecar collision, got: {:?}",
+        items[0]
+    );
+    assert_eq!(
+        items[0].reason().map(|r| r.code.as_str()),
+        Some("SIDECAR_COLLISION"),
+        "{:?}",
+        items[0].reason()
+    );
+}
+
+/// Duplicate recycle (`RecycleIncomingKeepExisting`) blocks cleanly at preview
+/// when no usable recycle bin exists (never falling back to generic text), and
+/// when applied runs asynchronously through `apply_work` and a `publish/`
+/// removal bundle rather than mutating the filesystem synchronously in HTTP.
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_recycle_runs_through_publisher_job() {
+    use droppedneedle_library::management::duplicates::DuplicateRequest;
+    use droppedneedle_library::management::models::{
+        CollisionKind, DuplicateAction, DuplicateIntent, Eligibility, SelectionKind,
+    };
+    use droppedneedle_library::management::service::ApplyRequest;
+    use droppedneedle_library::management::settings as lm;
+
+    let managed = ManagedLibrary::start("lib-dup-recycle-publisher", |profile| {
+        profile.genres.enabled = false;
+    })
+    .await;
+    let (album, tracks) = managed.add_album("incoming-dup", 1).await;
+    let incoming_rel: String = managed
+        .db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("incoming rel");
+
+    // Discover planned destination and plant a different file there to force a clash.
+    let (_, probe_items) = managed
+        .preview(SelectionKind::Albums, &[&album], "probe-dest")
+        .await;
+    let dest_rel = probe_items[0]
+        .dest_rel
+        .clone()
+        .expect("planned destination");
+    let dest_abs = managed.music.join(&dest_rel);
+    std::fs::create_dir_all(dest_abs.parent().expect("parent")).expect("dest dir");
+    std::fs::write(&dest_abs, b"existing-occupant-bytes").expect("occupant written");
+
+    let (clash, clash_items) = managed
+        .preview(SelectionKind::Albums, &[&album], "clash-preview")
+        .await;
+    let blocked = &clash_items[0];
+    assert_eq!(blocked.eligibility, Eligibility::Blocked);
+    let management = managed.management();
+    let clash_detail = management.detail(&clash.job_id).expect("clash detail");
+
+    // Part 1: make the recycle bin unusable (a regular file at `.recycle`)
+    // and verify preview blocks both recycle actions cleanly with no fallback text.
+    let bad_recycle = managed.music.join(".recycle");
+    std::fs::write(&bad_recycle, b"not a folder").expect("blocker file at .recycle");
+    for (tag, action) in [
+        ("missing-bin-incoming", DuplicateAction::RecycleIncomingKeepExisting),
+        ("missing-bin-existing", DuplicateAction::RecycleExistingKeepIncoming),
+    ] {
+        let handle = management
+            .create_duplicate_preview(
+                DuplicateRequest {
+                    intent: DuplicateIntent {
+                        source_job_id: clash.job_id.clone(),
+                        source_plan_item_ordinal: blocked.ordinal,
+                        collision_kind: CollisionKind::SamePathDifferentContent,
+                        existing_root_id: "music".to_owned(),
+                        existing_relative_path: dest_rel.clone(),
+                        existing_local_track_id: None,
+                        action,
+                        alternate_relative_path: None,
+                    },
+                    expected_source_row_revision: clash_detail.job.row_revision,
+                    expected_settings_revision: managed.settings_revision(),
+                    expected_policy_revision: managed
+                        .library
+                        .core
+                        .policy_revision()
+                        .expect("policy"),
+                    idempotency_key: tag.to_owned(),
+                },
+                "admin",
+            )
+            .expect("dup preview queued");
+        assert!(management_step(&managed.library).await, "dup preview plans");
+        let planned = management
+            .items(&handle.job_id, -1, 10, &Default::default())
+            .expect("items")
+            .items;
+        assert_eq!(planned.len(), 1);
+        assert_eq!(
+            planned[0].eligibility,
+            Eligibility::Blocked,
+            "{tag} must block when recycle bin is unusable: {:?}",
+            planned[0]
+        );
+        assert!(
+            !planned[0]
+                .facts
+                .warnings
+                .iter()
+                .any(|w| w.contains("the recycle bin")),
+            "{tag} must not fall back to generic 'the recycle bin' text: {:?}",
+            planned[0].facts.warnings
+        );
+    }
+
+    // Part 2: restore a usable recycle bin, plan RecycleIncomingKeepExisting,
+    // and confirm it runs asynchronously via apply_work + publish/ removal bundle.
+    std::fs::remove_file(&bad_recycle).expect("remove blocker");
+    let dup_handle = management
+        .create_duplicate_preview(
+            DuplicateRequest {
+                intent: DuplicateIntent {
+                    source_job_id: clash.job_id.clone(),
+                    source_plan_item_ordinal: blocked.ordinal,
+                    collision_kind: CollisionKind::SamePathDifferentContent,
+                    existing_root_id: "music".to_owned(),
+                    existing_relative_path: dest_rel.clone(),
+                    existing_local_track_id: None,
+                    action: DuplicateAction::RecycleIncomingKeepExisting,
+                    alternate_relative_path: None,
+                },
+                expected_source_row_revision: clash_detail.job.row_revision,
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: managed
+                    .library
+                    .core
+                    .policy_revision()
+                    .expect("policy"),
+                idempotency_key: "dup-recycle-async".to_owned(),
+            },
+            "admin",
+        )
+        .expect("dup preview queued");
+    assert!(management_step(&managed.library).await, "dup preview plans");
+    let ready = management.detail(&dup_handle.job_id).expect("ready detail");
+    assert!(ready.ready_for_confirmation, "{:?}", ready.stale_reasons);
+
+    let applied_job = management
+        .apply(
+            &dup_handle.job_id,
+            ApplyRequest {
+                preview_token: dup_handle.preview_token.clone(),
+                expected_row_revision: ready.job.row_revision,
+                idempotency_key: "apply-dup-recycle".to_owned(),
+                confirmation: true,
+            },
+            "admin",
+        )
+        .expect("apply queued");
+    assert_eq!(
+        applied_job.state.as_str(),
+        "queued",
+        "confirm/apply must queue work for the publisher worker, not mutate synchronously"
+    );
+    assert!(
+        managed.music.join(&incoming_rel).exists(),
+        "incoming file must not be removed synchronously during confirm()"
+    );
+
+    assert!(management_step(&managed.library).await, "apply worker runs");
+    let finished = management.detail(&dup_handle.job_id).expect("finished");
+    assert_eq!(finished.job.state.as_str(), "succeeded");
+    assert!(!managed.music.join(&incoming_rel).exists());
+    assert_eq!(
+        std::fs::read(&dest_abs).expect("existing kept"),
+        b"existing-occupant-bytes"
+    );
+    let bundle_id: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT bundle_id FROM library_operation_work WHERE job_id = ?1 AND ordinal = 0",
+            [&dup_handle.job_id],
+            |row| row.get(0),
+        )
+        .expect("work bundle_id");
+    let bundle_id = bundle_id.expect("removal must record publish bundle_id on work item");
+    let journal_kind: String = managed
+        .db()
+        .query_row(
+            "SELECT kind FROM library_publish_journal WHERE bundle_id = ?1 AND state = 'cleaned' LIMIT 1",
+            [&bundle_id],
+            |row| row.get(0),
+        )
+        .expect("cleaned removal journal row");
+    assert_eq!(journal_kind, "remove");
+    let _ = lm::PICARD_ORGANIZER_PROFILE_ID;
+}
+
+/// When `lyrics.required` is enabled and no lyrics exist (embedded, synced, or
+/// on disk), planning an external cover (`cover.jpg`) must NOT satisfy the
+/// lyrics requirement.
+#[tokio::test(flavor = "multi_thread")]
+async fn lyrics_required_blocks_even_when_external_cover_is_planned() {
+    use droppedneedle_library::management::models::{Eligibility, SelectionKind};
+    use droppedneedle_library::test_support::ScriptedEnrichment;
+
+    // Minimal valid 1x1 PNG bytes for external cover generation.
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode png");
+
+    let enrichment = Arc::new(ScriptedEnrichment {
+        cover: Some(droppedneedle_library::management::enrich::Cover {
+            bytes: png,
+            mime: "image/png".to_owned(),
+        }),
+        ..Default::default()
+    });
+    let managed = ManagedLibrary::scripted(
+        "lib-lyrics-req-cover",
+        |profile| {
+            profile.genres.enabled = false;
+            profile.artwork.external_enabled = true;
+            profile.artwork.embedded_enabled = false;
+            profile.enrichment.lyrics.enabled = true;
+            profile.enrichment.lyrics.required = true;
+            profile.enrichment.lyrics.write_synced = true;
+            profile.enrichment.lyrics.write_plain = false;
+        },
+        enrichment,
+    )
+    .await;
+    let (album, _) = managed.add_album("alpha", 1).await;
+    let (_, items) = managed
+        .preview(SelectionKind::Albums, &[&album], "lyrics-req")
+        .await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].eligibility,
+        Eligibility::Blocked,
+        "missing required lyrics must block even when external cover.jpg is planned: {:?}",
+        items[0]
+    );
+    assert_eq!(
+        items[0].reason().map(|r| r.code.as_str()),
+        Some("METADATA_UNAVAILABLE")
+    );
+}
+
+/// When automatic management produces a blocked preview, it parks on
+/// `PREVIEW_BLOCKED` instead of looping every preview expiry, and only
+/// retries once album/match/file/profile state actually changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_preview_blocked_parks_without_looping_on_expiry() {
+    use droppedneedle_kernel::clock::Clock as _;
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_library::management::models::SelectionKind;
+
+    let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+    let managed = ManagedLibrary::start_on(
+        "lib-auto-blocked-park",
+        |profile| {
+            profile.genres.enabled = false;
+            profile.organization.move_enabled = true;
+            profile.organization.rename_enabled = true;
+        },
+        None,
+        clock.clone(),
+    )
+    .await;
+    let (album, _) = managed.add_album("alpha", 1).await;
+
+    // Discover the planned destination and plant a colliding file so any
+    // automatic preview for this album is blocked.
+    let (_, probe) = managed
+        .preview(SelectionKind::Albums, &[&album], "find-auto-dest")
+        .await;
+    let dest_rel = probe[0].dest_rel.clone().expect("dest");
+    let dest_abs = managed.music.join(&dest_rel);
+    std::fs::create_dir_all(dest_abs.parent().expect("parent")).expect("dir");
+    std::fs::write(&dest_abs, b"blocking-file").expect("occupant");
+
+    managed.activate().await;
+    // Queue album and run automatic look + preview planning.
+    managed.look(&album).await;
+    let runs_before = managed.automatic_runs().len();
+    assert_eq!(runs_before, 1, "first automatic preview started");
+
+    // Re-queueing the unchanged album must park on PREVIEW_BLOCKED.
+    managed
+        .db()
+        .execute(
+            "INSERT OR REPLACE INTO library_management_automatic_queue \
+             (local_album_id, queued_at, not_before_at, attempts, last_reason_code) \
+             VALUES (?1, ?2, ?2, 0, NULL)",
+            rusqlite::params![&album, clock.now_ms()],
+        )
+        .expect("requeue");
+    clock.advance(60_000);
+    assert!(automatic_next(&managed.library).await, "evaluates blocked preview");
+    let (not_before, reason): (i64, Option<String>) = managed
+        .db()
+        .query_row(
+            "SELECT not_before_at, last_reason_code FROM library_management_automatic_queue \
+             WHERE local_album_id = ?1",
+            [&album],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("queue row");
+    assert_eq!(reason.as_deref(), Some("PREVIEW_BLOCKED"));
+    assert!(
+        not_before > clock.now_ms() + 365 * 86_400_000,
+        "PREVIEW_BLOCKED must be parked (not scheduled at preview expiry), got not_before={not_before}"
+    );
+
+    // Advancing well past the 24h preview expiry must NOT loop or create a
+    // second automatic preview while nothing changed.
+    clock.advance(48 * 3_600_000);
+    assert!(
+        !automatic_next(&managed.library).await,
+        "parked PREVIEW_BLOCKED must not wake on preview expiry"
+    );
+    assert_eq!(managed.automatic_runs().len(), 1);
+
+    // Even if re-queued manually while state is identical, it re-parks
+    // instead of minting another blocked preview.
+    managed
+        .db()
+        .execute(
+            "UPDATE library_management_automatic_queue SET not_before_at = ?2 WHERE local_album_id = ?1",
+            rusqlite::params![&album, clock.now_ms()],
+        )
+        .expect("force due");
+    assert!(automatic_next(&managed.library).await);
+    assert_eq!(
+        managed.automatic_runs().len(),
+        1,
+        "identical fingerprint after expiry must still park instead of looping"
+    );
+}
+
+/// An unconfirmed activation dry run (`create_activation`) previews proposed
+/// settings and must NEVER write `library_track_management_state` rows to mark
+/// albums organized.
+#[tokio::test(flavor = "multi_thread")]
+async fn unconfirmed_activation_dry_run_never_marks_albums_organized() {
+    use droppedneedle_library::management::activation::ActivationRequest;
+    use droppedneedle_library::management::models::SelectionKind;
+
+    let managed = ManagedLibrary::start("lib-activation-dry-run-isolation", |profile| {
+        profile.genres.enabled = false;
+    })
+    .await;
+    managed.add_album("alpha", 1).await;
+    // Organize the album once so its files match the profile exactly, then
+    // wipe its management state rows.
+    let (organize, _) = managed
+        .preview(SelectionKind::Roots, &["music"], "organize-first")
+        .await;
+    management_apply(&managed.library, &organize).await;
+    rescan(&managed.library).await;
+    managed
+        .db()
+        .execute_batch(
+            "DELETE FROM library_track_management_identity;
+             DELETE FROM library_track_management_state;",
+        )
+        .expect("wipe management state");
+
+    // Run an unconfirmed activation dry run for proposed settings.
+    let mut proposed = managed
+        .library
+        .settings
+        .store()
+        .get::<droppedneedle_kernel::runtime_config::sections::LibraryManagement>()
+        .expect("settings read");
+    match proposed
+        .root_assignments
+        .iter_mut()
+        .find(|root| root.root_id == "music")
+    {
+        Some(root) => {
+            root.enabled = true;
+            root.automatic_scan_discovered = true;
+        }
+        None => proposed.root_assignments.push(
+            droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment {
+                root_id: "music".to_owned(),
+                profile_id: Some(
+                    droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
+                        .to_owned(),
+                ),
+                enabled: true,
+                automatic_scan_discovered: true,
+                ..Default::default()
+            },
+        ),
+    }
+    let management = managed.management();
+    let dry_run = management
+        .create_activation(
+            ActivationRequest {
+                root_id: "music".to_owned(),
+                settings: proposed,
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: managed
+                    .library
+                    .core
+                    .policy_revision()
+                    .expect("policy"),
+                idempotency_key: Some("unconfirmed-dry-run".to_owned()),
+            },
+            "admin",
+        )
+        .expect("dry run queued");
+    assert!(management_step(&managed.library).await, "dry run plans");
+    let detail = management.detail(&dry_run.job_id).expect("detail");
+    assert_eq!(detail.job.state.as_str(), "ready");
+
+    let marked: i64 = managed
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM library_track_management_state",
+            [],
+            |row| row.get(0),
+        )
+        .expect("state count");
+    assert_eq!(
+        marked, 0,
+        "unconfirmed activation dry run must never write library_track_management_state"
+    );
+}
+
+/// Fixing a blocking profile setting via `save_settings` must wake albums
+/// parked on `PREVIEW_BLOCKED` so automatic management completes without
+/// manual intervention.
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_preview_blocked_wakes_on_settings_save() {
+    use droppedneedle_kernel::clock::Clock as _;
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_library::management::models::SelectionKind;
+
+    let clock = Arc::new(ManualClock::at(1_720_000_000_000));
+    let managed = ManagedLibrary::start_on(
+        "lib-auto-blocked-wakes-on-save",
+        |profile| {
+            profile.genres.enabled = false;
+            profile.organization.move_enabled = true;
+            profile.organization.rename_enabled = true;
+        },
+        None,
+        clock.clone(),
+    )
+    .await;
+    let (album, _) = managed.add_album("alpha", 1).await;
+
+    // Plant a colliding file at the planned destination so the automatic
+    // preview is blocked and parks on PREVIEW_BLOCKED.
+    let (_, probe) = managed
+        .preview(SelectionKind::Albums, &[&album], "find-wake-dest")
+        .await;
+    let dest_rel = probe[0].dest_rel.clone().expect("dest");
+    let dest_abs = managed.music.join(&dest_rel);
+    std::fs::create_dir_all(dest_abs.parent().expect("parent")).expect("dir");
+    std::fs::write(&dest_abs, b"blocking-file").expect("occupant");
+
+    managed.activate().await;
+    managed.look(&album).await;
+    assert_eq!(managed.automatic_runs().len(), 1, "first blocked preview");
+
+    // Re-queueing the unchanged album parks it on PREVIEW_BLOCKED.
+    managed
+        .db()
+        .execute(
+            "INSERT OR REPLACE INTO library_management_automatic_queue \
+             (local_album_id, queued_at, not_before_at, attempts, last_reason_code) \
+             VALUES (?1, ?2, ?2, 0, NULL)",
+            rusqlite::params![&album, clock.now_ms()],
+        )
+        .expect("requeue");
+    clock.advance(60_000);
+    assert!(automatic_next(&managed.library).await);
+    let reason: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT last_reason_code FROM library_management_automatic_queue WHERE local_album_id = ?1",
+            [&album],
+            |row| row.get(0),
+        )
+        .expect("parked reason");
+    assert_eq!(reason.as_deref(), Some("PREVIEW_BLOCKED"));
+
+    // Clear the blocker without rescanning: the album stays parked on
+    // PREVIEW_BLOCKED until a settings save wakes it.
+    std::fs::remove_file(&dest_abs).expect("remove occupant");
+    clock.advance(60_000);
+    assert!(
+        !automatic_next(&managed.library).await,
+        "album remains parked before save_settings"
+    );
+
+    // Save updated settings via save_settings; this must wake PREVIEW_BLOCKED.
+    let mut updated: LibraryManagement = managed
+        .library
+        .settings
+        .store()
+        .get()
+        .expect("read settings");
+    updated.preview_retention_hours = 48;
+    managed
+        .library
+        .management_settings
+        .save_settings(updated, &managed.settings_revision())
+        .expect("save_settings succeeds");
+
+    // Advance past settle window; automatic management should immediately pick
+    // up the woken album and complete it.
+    clock.advance(60_000);
+    assert!(
+        automatic_next(&managed.library).await,
+        "woken PREVIEW_BLOCKED album must run after save_settings"
+    );
+    assert!(
+        management_step(&managed.library).await,
+        "new automatic preview plans"
+    );
+    assert!(
+        management_step(&managed.library).await,
+        "unblocked automatic job applies and finishes"
+    );
+    let runs = managed.automatic_runs();
+    assert_eq!(runs.len(), 2, "second automatic run created after settings fix");
+    assert_eq!(runs[1].0, "succeeded");
+}

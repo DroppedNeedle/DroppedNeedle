@@ -213,6 +213,13 @@ pub(super) CANCEL_READY = "UPDATE library_operation_jobs SET state = 'cancelled'
 /// A released job waits until `:at` before a claim takes it again.
 pub(super) RETRY_AT = "UPDATE library_operation_jobs SET next_attempt_at = :at \
          WHERE id = :id AND state = 'queued'";
+/// Clear backoff on queued management jobs waiting on publish recovery so
+/// they claim immediately once a bundle settles.
+pub(super) WAKE_WAITING_ON_RECOVERY = "UPDATE library_operation_jobs SET next_attempt_at = NULL \
+         WHERE kind = 'library_management' AND state = 'queued' \
+         AND next_attempt_at IS NOT NULL \
+         AND id IN (SELECT job_id FROM library_operation_work \
+             WHERE state = 'pending' AND failure_code = :reason)";
 /// End a ready job that has nothing to write, as done.
 pub(super) COMPLETE_READY = "UPDATE library_operation_jobs SET state = 'succeeded', \
          terminal_code = :code, terminal_at = :now, expected_work_count = 0, \
@@ -251,6 +258,14 @@ pub(super) CONTROL_STOP_NOW = "UPDATE library_operation_jobs SET state = 'stoppe
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL, updated_at = :now, \
          row_revision = row_revision + 1, event_revision = event_revision + 1 \
          WHERE id = :id AND row_revision = :revision";
+/// Cancel and discard a ready management preview so it can never be resumed.
+pub(super) CONTROL_DISCARD_PREVIEW = "UPDATE library_operation_jobs SET state = 'cancelled', \
+         control_request = 'none', terminal_code = 'PREVIEW_STOPPED', terminal_at = :now, \
+         lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL, updated_at = :now, \
+         row_revision = row_revision + 1, event_revision = event_revision + 1 \
+         WHERE id = :id AND row_revision = :revision";
+/// Current phase of a management job snapshot, if any.
+pub(super) MANAGEMENT_PHASE = "SELECT phase FROM library_management_job_snapshots WHERE job_id = ?1";
 /// Queue a job again from the start.
 pub(super) CONTROL_RESTART = "UPDATE library_operation_jobs SET state = 'queued', \
          control_request = 'none', terminal_code = NULL, terminal_at = NULL, \
@@ -268,7 +283,7 @@ pub(super) CONTROL_RETRY_FAILED = "UPDATE library_operation_jobs SET state = 'qu
 /// Queue a job again where it left off.
 pub(super) CONTROL_CONTINUE = "UPDATE library_operation_jobs SET state = 'queued', \
          control_request = 'none', terminal_code = NULL, terminal_at = NULL, \
-         updated_at = :now, row_revision = row_revision + 1, \
+         next_attempt_at = NULL, updated_at = :now, row_revision = row_revision + 1, \
          event_revision = event_revision + 1 \
          WHERE id = :id AND row_revision = :revision";
 /// Every work item of a job back to pending, its outcome and bundle
@@ -286,9 +301,13 @@ pub(super) WORK_RESET_FAILED = "UPDATE library_operation_work SET state = 'pendi
 /// A job's next pending work item.
 pub(super) NEXT_WORK = "SELECT ordinal FROM library_operation_work \
          WHERE job_id = :job AND state = 'pending' ORDER BY ordinal LIMIT 1";
+/// A job's next pending work item at or after `:min_ordinal`.
+pub(super) NEXT_WORK_FROM = "SELECT ordinal FROM library_operation_work \
+         WHERE job_id = :job AND state = 'pending' AND ordinal >= :min_ordinal \
+         ORDER BY ordinal LIMIT 1";
 /// Start one work item.
 pub(super) START_WORK = "UPDATE library_operation_work SET state = 'running', \
-         updated_at = :now, row_revision = row_revision + 1 \
+         failure_code = NULL, updated_at = :now, row_revision = row_revision + 1 \
          WHERE job_id = :job AND ordinal = :ordinal";
 /// Record one work item's outcome.
 pub(super) FINISH_WORK = "UPDATE library_operation_work SET state = :state, \

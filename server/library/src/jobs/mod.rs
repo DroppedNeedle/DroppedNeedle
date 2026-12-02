@@ -82,6 +82,10 @@ impl OperationJob {
     pub fn is_reidentification(&self) -> bool {
         self.kind == OperationKind::ExplicitReidentification.as_str()
     }
+
+    pub fn is_management(&self) -> bool {
+        self.kind == OperationKind::LibraryManagement.as_str()
+    }
 }
 
 fn map_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationJob> {
@@ -125,6 +129,16 @@ pub fn wake(wakeups: &WorkWakeups, kind: OperationKind) {
 pub fn job(conn: &Connection, job_id: &str) -> rusqlite::Result<Option<OperationJob>> {
     conn.prepare_cached(sql::JOB_BY_ID.text())?
         .query_row(params![job_id], map_job)
+        .optional()
+}
+
+/// The management snapshot phase of `job_id`, if any.
+pub fn management_phase(
+    conn: &Connection,
+    job_id: &str,
+) -> rusqlite::Result<Option<ManagementPhase>> {
+    conn.prepare_cached(sql::MANAGEMENT_PHASE.text())?
+        .query_row(params![job_id], |row| row.get(0))
         .optional()
 }
 
@@ -590,6 +604,8 @@ pub enum ControlChange {
     Request(ControlRequest),
     /// Stop now: nothing is running the job.
     StopNow,
+    /// Cancel and discard a ready management preview so it cannot be resumed.
+    DiscardPreview,
     /// Queue it again from the start, every work item pending.
     Restart,
     /// Queue it again for its failed work.
@@ -620,6 +636,7 @@ pub fn control(
             return Ok(changed == 1);
         }
         ControlChange::StopNow => sql::CONTROL_STOP_NOW,
+        ControlChange::DiscardPreview => sql::CONTROL_DISCARD_PREVIEW,
         ControlChange::Restart => {
             tx.prepare_cached(sql::WORK_RESET_ALL.text())?
                 .execute(named_params! { ":job": job_id, ":now": crate::clock::ms(now) })?;
@@ -642,11 +659,53 @@ pub fn control(
 // Work items.
 // ---------------------------------------------------------------------------
 
+/// Clear backoff on queued management jobs waiting on publish recovery so
+/// they claim immediately once a bundle settles.
+pub fn wake_waiting_on_recovery(tx: &Transaction<'_>, reason: &str) -> rusqlite::Result<usize> {
+    tx.prepare_cached(sql::WAKE_WAITING_ON_RECOVERY.text())?
+        .execute(named_params! { ":reason": reason })
+}
+
+/// Put a job's running work item back to pending with `reason`, without
+/// releasing the job lease itself, so another independent item may run.
+pub fn defer_running_work(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    reason: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
+    work_back_to_pending(tx, job_id, Some(reason), now)
+}
+
 /// Start the job's next pending work item: its ordinal.
 pub fn claim_work(tx: &Transaction<'_>, job_id: &str, now: f64) -> rusqlite::Result<Option<i64>> {
     let ordinal: Option<i64> = tx
         .prepare_cached(sql::NEXT_WORK.text())?
         .query_row(named_params! { ":job": job_id }, |row| row.get(0))
+        .optional()?;
+    if let Some(ordinal) = ordinal {
+        tx.prepare_cached(sql::START_WORK.text())?.execute(
+            named_params! { ":job": job_id, ":ordinal": ordinal, ":now": crate::clock::ms(now) },
+        )?;
+    }
+    Ok(ordinal)
+}
+
+/// Start the job's next pending work item at or after `min_ordinal`: its
+/// ordinal. Used when an earlier work item is deferred so independent later
+/// items can still make progress.
+pub fn claim_work_from(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    min_ordinal: i64,
+    now: f64,
+) -> rusqlite::Result<Option<i64>> {
+    let ordinal: Option<i64> = tx
+        .prepare_cached(sql::NEXT_WORK_FROM.text())?
+        .query_row(
+            named_params! { ":job": job_id, ":min_ordinal": min_ordinal },
+            |row| row.get(0),
+        )
         .optional()?;
     if let Some(ordinal) = ordinal {
         tx.prepare_cached(sql::START_WORK.text())?.execute(

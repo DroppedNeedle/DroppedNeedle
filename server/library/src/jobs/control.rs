@@ -9,6 +9,7 @@ use crate::jobs::ControlRequest;
 use crate::jobs::OperationJob;
 use crate::jobs::OperationState;
 use crate::jobs::models::Control;
+use crate::reasons::{self, Reason};
 
 /// Terminal code a failed job may be resumed from: the provider was down,
 /// so trying again can succeed.
@@ -23,8 +24,12 @@ pub enum ControlPlan {
     Request(ControlRequest),
     /// Stop now: nothing is running the job.
     StopNow,
+    /// Cancel and discard a ready management preview so it cannot be resumed.
+    DiscardPreview,
     /// Put the job back in the queue.
     Requeue(Requeue),
+    /// Refuse the control with a 409 conflict reason.
+    Refuse(Reason),
 }
 
 /// How much of a requeued job starts over.
@@ -41,6 +46,12 @@ pub enum Requeue {
 pub fn plan(job: &OperationJob, control: Control) -> ControlPlan {
     match control {
         Control::Resume => match job.state {
+            OperationState::Cancelled
+                if job.is_management()
+                    && job.terminal_code.as_deref() == Some(reasons::PREVIEW_STOPPED.code) =>
+            {
+                ControlPlan::Refuse(reasons::PREVIEW_STOPPED)
+            }
             OperationState::Paused => ControlPlan::Requeue(Requeue::Continue),
             OperationState::Stopped if job.is_reidentification() => {
                 ControlPlan::Requeue(Requeue::Restart)
@@ -57,6 +68,15 @@ pub fn plan(job: &OperationJob, control: Control) -> ControlPlan {
             }
             OperationState::Queued | OperationState::Paused if control == Control::Stop => {
                 ControlPlan::StopNow
+            }
+            // Stopping a Ready management preview discards it cleanly so it
+            // can never be resumed into apply_work.
+            OperationState::Ready if control == Control::Stop && job.is_management() => {
+                ControlPlan::DiscardPreview
+            }
+            // A ready management preview holds no worker to pause.
+            OperationState::Ready if control == Control::Pause && job.is_management() => {
+                ControlPlan::Unchanged
             }
             // A job waiting on an administrator (a repair report's Apply)
             // holds no worker.

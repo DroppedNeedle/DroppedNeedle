@@ -194,7 +194,7 @@ pub fn skip_reason(code: &str) -> ItemReason {
         "PREVIEW_BLOCKED" => reason(
             code,
             "The last automatic run for this album has files that can't be managed.",
-            "Open it on the operations page; each file says why. It is tried again when that preview expires.",
+            "Open it on the operations page; each file says why. Automatic management leaves it alone until the album, its match, or its profile changes.",
         ),
         "RELEASE_NOT_SELECTED" => reasons::release_not_selected(),
         "CUSTOM_EDITION" => reason(
@@ -1156,14 +1156,21 @@ impl Management {
                 (OperationState::Queued | OperationState::Running | OperationState::Paused, _) => {
                     return Ok(Verdict::Done("ALREADY_QUEUED"));
                 }
-                // A preview nothing blocks is still here only when the
-                // database was too busy to start it: it starts now. A
-                // blocked one waits for review until it expires.
-                (OperationState::Ready, ManagementPhase::Ready) if expires > now => {
-                    if self.apply_automatic(&existing, &snapshot.summary())? {
+                // A preview with blockers parks under this state fingerprint
+                // (even after it expires) so automatic management never loops
+                // every preview expiry; any album/match/file/profile change
+                // produces a new fingerprint key. A ready preview with no
+                // blockers is still here only when the database was too busy
+                // to start it: apply it now while it has not expired.
+                (OperationState::Ready, ManagementPhase::Ready) => {
+                    let summary = snapshot.summary();
+                    if summary.blocked_count > 0 || summary.stale_count > 0 {
+                        return Ok(Verdict::Park("PREVIEW_BLOCKED"));
+                    }
+                    if expires > now && self.apply_automatic(&existing, &summary)? {
                         return Ok(Verdict::Done("ALREADY_QUEUED"));
                     }
-                    return Ok(Verdict::RetryAt("PREVIEW_BLOCKED", expires));
+                    key = format!("{key}:{}", now as i64);
                 }
                 (OperationState::Succeeded, _) => return Ok(Verdict::Done("ALREADY_QUEUED")),
                 // Expired, failed, stopped or discarded: try once more

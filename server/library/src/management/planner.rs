@@ -540,7 +540,14 @@ fn destination(
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
         _ => Path::new(name).to_path_buf(),
     };
-    Ok(Some((dest_root, dest.to_string_lossy().into_owned())))
+    let dest_rel = dest.to_string_lossy().into_owned();
+    script::check_path_limits(
+        &dest_rel,
+        &organization.compatibility,
+        &root.path.to_string_lossy(),
+    )
+    .map_err(|_| reasons::path_too_long())?;
+    Ok(Some((dest_root, dest_rel)))
 }
 
 /// The folder part of a relative path, as sidecar planning names it.
@@ -615,10 +622,10 @@ fn ttml_at_destination(
     let patterns: Vec<Vec<char>> = organization
         .sidecar_patterns
         .iter()
-        .map(|pattern| caseless::default_case_fold_str(pattern).chars().collect())
+        .map(|pattern| crate::publish::paths::fold_component(pattern).chars().collect())
         .collect();
     usable(&track.root_id, &track.relative_path)
-        .is_some_and(|name| sidecar_match(&patterns, &caseless::default_case_fold_str(&name)))
+        .is_some_and(|name| sidecar_match(&patterns, &crate::publish::paths::fold_component(&name)))
 }
 
 /// Plan one file. Errors are the file's reason to be left alone. A file
@@ -859,6 +866,7 @@ fn plan_file(
     }
     item.diff.path_changed = moves;
     let mut outputs = Vec::new();
+    let mut wrote_lyrics = false;
     let lyrics_settings = &ctx.pinned.profile.enrichment.lyrics;
     let lrc_rel = std::path::Path::new(&dest_rel)
         .with_extension("lrc")
@@ -901,6 +909,7 @@ fn plan_file(
                 synced.as_bytes(),
             )?;
             outputs.push(output);
+            wrote_lyrics = true;
         }
     }
     if extras.cover_owner.as_deref() == Some(track.id.as_str())
@@ -913,7 +922,7 @@ fn plan_file(
             .desired
             .get(TagField::Lyrics.name())
             .is_some_and(|values| values.iter().any(|value| !value.trim().is_empty()));
-        if !embedded && outputs.is_empty() && !lrc_there && !ttml_there {
+        if !embedded && !wrote_lyrics && !lrc_there && !ttml_there {
             return Err(reasons::metadata_unavailable("lyrics"));
         }
     }
@@ -1614,7 +1623,9 @@ fn sidecar_is_cover(dest_rel: &str, cover_patterns: &[Vec<char>]) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    let folded: Vec<char> = caseless::default_case_fold_str(filename).chars().collect();
+    let folded: Vec<char> = crate::publish::paths::fold_component(filename)
+        .chars()
+        .collect();
     folded.starts_with(&['c', 'o', 'v', 'e', 'r', '.'])
         || cover_patterns.iter().any(|pattern| glob(pattern, &folded))
 }
@@ -1665,7 +1676,7 @@ pub(super) fn resolve_preview_collisions(
 
     let cover_patterns: Vec<Vec<char>> = local_file_patterns
         .iter()
-        .map(|pattern| caseless::default_case_fold_str(pattern).chars().collect())
+        .map(|pattern| crate::publish::paths::fold_component(pattern).chars().collect())
         .collect();
 
     // Drop cross-album and intra-album duplicate generated outputs.
@@ -2227,17 +2238,33 @@ pub(crate) fn acoustid_values(
 const MAX_SIDECARS: usize = 1_000;
 const MAX_SIDECAR_ENTRIES: usize = 10_000;
 
-/// Shell-style match with `*` and `?`, on already case-folded text.
+/// Shell-style match with `*` and `?`, on already NFC + case-folded text.
+/// Iterative two-pointer matching avoids exponential backtracking on patterns
+/// with many `*` wildcards (O(N*M) worst case, O(1) extra space).
 pub(crate) fn glob(pattern: &[char], text: &[char]) -> bool {
-    match (pattern.first(), text.first()) {
-        (None, None) => true,
-        (Some('*'), _) => {
-            glob(&pattern[1..], text) || (!text.is_empty() && glob(pattern, &text[1..]))
+    let (mut p, mut t) = (0, 0);
+    let mut star_p: Option<usize> = None;
+    let mut star_t: usize = 0;
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star_p = Some(p);
+            star_t = t;
+            p += 1;
+        } else if let Some(sp) = star_p {
+            p = sp + 1;
+            star_t += 1;
+            t = star_t;
+        } else {
+            return false;
         }
-        (Some('?'), Some(_)) => glob(&pattern[1..], &text[1..]),
-        (Some(p), Some(t)) if p == t => glob(&pattern[1..], &text[1..]),
-        _ => false,
     }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 /// True when a sidecar pattern matches `relative` (folded). Patterns with
@@ -2283,7 +2310,7 @@ pub(crate) fn sidecar_candidates(
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            let folded = caseless::default_case_fold_str(&relative);
+            let folded = crate::publish::paths::fold_component(&relative);
             if kind.is_dir() {
                 if deep {
                     pending.push(relative);
@@ -2358,7 +2385,7 @@ fn plan_folder_sidecars(
     }
     if source_dir.is_empty() {
         items[index].facts.warnings.push(
-            "Files that travel with albums (cover.jpg, .cue sheets) are not moved for an album              at the top of a library folder."
+            "Files that travel with albums (cover.jpg, .cue sheets) are not moved for an album at the top of a library folder."
                 .to_owned(),
         );
         if items[index].eligibility == Eligibility::Eligible {
@@ -2369,7 +2396,7 @@ fn plan_folder_sidecars(
     let patterns: Vec<Vec<char>> = organization
         .sidecar_patterns
         .iter()
-        .map(|pattern| caseless::default_case_fold_str(pattern).chars().collect())
+        .map(|pattern| crate::publish::paths::fold_component(pattern).chars().collect())
         .collect();
     let deep = patterns.iter().any(|pattern| pattern.contains(&'/'));
     let Ok(source_path) = ctx
@@ -2451,17 +2478,18 @@ fn plan_folder_sidecars(
     }
 }
 
-/// True when another name in the folder folds to the same name.
+/// True when another name in the folder folds to the same name under
+/// Unicode NFC + case-folding (matching [`CollisionGate`]).
 fn folded_sibling_exists(path: &Path) -> bool {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
     else {
         return false;
     };
-    let wanted = caseless::default_case_fold_str(name);
+    let wanted = crate::publish::paths::fold_component(name);
     std::fs::read_dir(parent).is_ok_and(|entries| {
         entries.filter_map(Result::ok).any(|entry| {
             entry.file_name().to_str().is_some_and(|other| {
-                other != name && caseless::default_case_fold_str(other) == wanted
+                other != name && crate::publish::paths::fold_component(other) == wanted
             })
         })
     })
@@ -2690,7 +2718,10 @@ pub fn plan_album(
             removal: None,
             from_match: false,
         };
-        let probe = crate::adapters::FsSpaceProbe::new(ctx.parts.root_dirs.clone());
+        let probe = crate::adapters::FsSpaceProbe::for_library(
+            ctx.parts.root_dirs.clone(),
+            ctx.parts.core.blobs.dir().path().to_path_buf(),
+        );
         if DiskPreflight::check(&bundle, &probe).is_err() {
             for item in items.iter_mut().filter(|item| item.desired.plan.is_some()) {
                 item.block(reasons::insufficient_space());
@@ -2796,4 +2827,33 @@ pub fn bundle_plans(items: &[PlannedItem]) -> Vec<PlanItem> {
         .filter(|item| item.eligibility.writes())
         .filter_map(|item| item.desired.plan.clone())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_linear_time_on_pathological_pattern() {
+        // Basic correctness cases first.
+        let chars = |s: &str| s.chars().collect::<Vec<char>>();
+        assert!(glob(&chars("*.cue"), &chars("album.cue")));
+        assert!(glob(&chars("a?c*e"), &chars("abczzzze")));
+        assert!(!glob(&chars("a?c*e"), &chars("abczzzzf")));
+        assert!(glob(&chars("***"), &chars("")));
+        assert!(glob(&chars(""), &chars("")));
+        assert!(!glob(&chars(""), &chars("a")));
+
+        // Pathological backtracking case: exponential on recursive glob,
+        // sub-millisecond on iterative two-pointer glob.
+        let pattern: Vec<char> = format!("{}*b", "*a".repeat(11)).chars().collect();
+        let text: Vec<char> = "a".repeat(30).chars().collect();
+        let start = std::time::Instant::now();
+        assert!(!glob(&pattern, &text));
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(50),
+            "glob took {elapsed:?} on pathological pattern"
+        );
+    }
 }

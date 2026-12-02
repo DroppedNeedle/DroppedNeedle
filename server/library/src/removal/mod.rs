@@ -544,6 +544,7 @@ impl Mutations {
                     release_group_mbid,
                     stop_wanted,
                 }),
+            bundle_id: None,
         };
         let done = self.remove_tracks(&tracks, delete_files, &removal)?;
         Ok(Removed {
@@ -607,6 +608,7 @@ impl Mutations {
                 track_id: track_id.to_owned(),
                 revision: expected_revision,
             }),
+            bundle_id: None,
         };
         let done = self.remove_tracks(&[track], delete_file, &removal)?;
         Ok(Removed {
@@ -618,16 +620,18 @@ impl Mutations {
         })
     }
 
-    /// Move the file a duplicate resolution sends to the recycle bin, and
-    /// take its track out of the catalog. The track must still be at
-    /// `root_id:relative_path` and its file must still hold `sha256`, the
-    /// bytes the preview read; otherwise nothing is removed.
-    pub(crate) fn recycle_duplicate(
+    /// Move the file a duplicate resolution sends to the recycle bin under the
+    /// management worker's pre-recorded `bundle_id`, and take its track out of
+    /// the catalog. The track must still be at `root_id:relative_path` and its
+    /// file must still hold `sha256`, the bytes the preview read; otherwise
+    /// nothing is removed.
+    pub(crate) fn recycle_duplicate_bundle(
         &self,
         track_id: &str,
         (root_id, relative_path): (&str, &str),
         sha256: &str,
         actor: &str,
+        bundle_id: &str,
     ) -> Result<Removed, MutationError> {
         let track = self.indexed_track(track_id, None)?;
         if track.root_id != root_id || track.relative_path != relative_path {
@@ -637,12 +641,13 @@ impl Mutations {
         let removal = Removal {
             reason_code: "FILE_RECYCLED",
             actor,
-            entry: RemovalEntry::Now,
+            entry: RemovalEntry::Wait,
             expect_sha256: Some(sha256),
             undo_album: Some(&album_id),
             album_removed: None,
             seen: None,
             guard: None,
+            bundle_id: Some(bundle_id),
         };
         let done = self.remove_tracks(&[track], true, &removal)?;
         Ok(Removed {
@@ -726,6 +731,7 @@ impl Mutations {
             album_removed: None,
             seen: None,
             guard: None,
+            bundle_id: None,
         };
         let done = self.remove_tracks(&tracks, true, &removal)?;
         Ok(Removed {
@@ -1016,6 +1022,7 @@ impl Mutations {
                 removal.album_removed.clone(),
                 removal.guard.clone(),
                 removal.entry,
+                removal.bundle_id,
             )
             .map_err(|refused| {
                 // The commit refuses rows that changed since the check
@@ -1287,6 +1294,9 @@ struct Removal<'a> {
     /// The rows the removal was asked against, checked again in its
     /// commit.
     guard: Option<Guard>,
+    /// Caller-provided publish bundle id (used by management apply work so
+    /// the work row and publish journal share one bundle id).
+    bundle_id: Option<&'a str>,
 }
 
 impl Removal<'_> {

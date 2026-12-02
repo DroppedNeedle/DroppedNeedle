@@ -6995,3 +6995,93 @@ fn undo_takes_away_the_lyrics_a_move_generated() {
     );
     assert_eq!(track_row(&open_db(&fix), "track-b").0, "staging/b.flac");
 }
+
+/// A read-only (`0444` / `0400`) audio file can still be retagged cleanly:
+/// staging keeps the temp writable until tag save + verification finish,
+/// then restores the original permission bits before placement.
+#[test]
+fn readonly_0444_file_retags_and_preserves_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fix = fixture("readonly-0444");
+    write_fixture_source(&fix, "music", "staging/s.flac", "management_full.flac");
+    let dest = fix.sandbox.resolve("music", "staging/s.flac").unwrap();
+    let mut publisher = open_publisher(&fix);
+    for bits in [0o444_u32, 0o400_u32] {
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(bits)).unwrap();
+        let title = format!("Retagged readonly {bits:o}");
+        let (bundle, docs) = retag_bundle(
+            &fix,
+            &format!("bundle-ro-{bits:o}"),
+            "staging/s.flac",
+            &title,
+        );
+        let (sealed, live) = seal(&bundle);
+        publisher.publish(&sealed, &live, &docs).unwrap();
+
+        let tag = tags::read::read_tag_only(track_file(&dest), tags::AudioFormat::Flac).unwrap();
+        assert_eq!(tag.title, title);
+        let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, bits, "mode must be preserved for {bits:o}");
+    }
+    // Restore writable permissions so temp dir cleanup succeeds everywhere.
+    let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o644));
+}
+
+/// When recovery retries post-commit cleanup and a bin failure leaves rows
+/// in `CleanupPending`, recovery must NOT report `CleanupFinished`.
+#[test]
+fn recovery_preserves_cleanup_pending_on_bin_error() {
+    use droppedneedle_library::publish::bin::{CONFIGURED_BIN_ID, fresh_entry};
+
+    let fix = fixture("recovery-cleanup-pending");
+    let bin = std::fs::canonicalize(&fix.dir)
+        .unwrap()
+        .join("missing-bin-dir");
+    let opened_sandbox = Sandbox::new(vec![
+        Root::library("music", fix.dir.join("music")),
+        Root::library("incoming", fix.dir.join("incoming")),
+        Root::bin(CONFIGURED_BIN_ID, bin.clone()),
+    ])
+    .unwrap();
+    let mut publisher = Publisher::new(
+        opened_sandbox.clone(),
+        restart(&fix),
+        FixedSpace(u64::MAX),
+        jobs(&restart(&fix)),
+        std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+        blobs(&fix),
+    );
+    let (mut bundle, docs) = two_track_bundle(&fix, PlanKind::Move);
+    let entry = fresh_entry(&bin, "a.flac", std::time::SystemTime::now()).unwrap();
+    replace_into(&fix, &mut bundle, &entry);
+    let (sealed, live) = seal(&bundle);
+    let outcome = publisher.publish(&sealed, &live, &docs).unwrap();
+    assert_eq!(outcome, PublishOutcome::CleanupPending);
+
+    // Retry recovery while the recycle bin directory is still missing:
+    // cleanup fails and rows remain CleanupPending, so reconcile must NOT
+    // falsely claim CleanupFinished.
+    let retry = reconcile(&restart(&fix), &opened_sandbox).unwrap();
+    assert_eq!(retry.len(), 1, "{retry:?}");
+    assert_eq!(
+        retry[0].action,
+        publish::RecoveryAction::CleanupPending,
+        "recovery must report CleanupPending while rows remain CleanupPending"
+    );
+    let conn = open_db(&fix);
+    assert!(
+        JournalStore::new(&conn)
+            .bundle(&bundle.id)
+            .unwrap()
+            .iter()
+            .any(|row| row.state == JournalState::CleanupPending),
+        "journal row must stay CleanupPending"
+    );
+
+    // Once the bin directory exists, the next recovery pass completes cleanup.
+    std::fs::create_dir(&bin).unwrap();
+    let finished = reconcile(&restart(&fix), &opened_sandbox).unwrap();
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(finished[0].action, publish::RecoveryAction::CleanupFinished);
+}

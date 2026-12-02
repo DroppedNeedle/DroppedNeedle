@@ -274,7 +274,8 @@ droppedneedle_kernel::sql! {
          FROM library_management_plan_items WHERE job_id = ?1 \
          GROUP BY bundle_ordinal \
          HAVING SUM(eligibility NOT IN ('eligible', 'warning')) = 0 \
-         AND SUM(json_extract(desired_document_json, '$.plan') IS NOT NULL) > 0 \
+         AND (SUM(json_extract(desired_document_json, '$.plan') IS NOT NULL) > 0 \
+             OR SUM(json_extract(desired_document_json, '$.recycle_incoming') = 1) > 0) \
          ORDER BY bundle_ordinal";
     pub(super) BEGIN_APPLY = "UPDATE library_management_job_snapshots SET mode = ?2, phase = ?3, \
          apply_idempotency_key = ?4, updated_at = ?5, row_revision = row_revision + 1 \
