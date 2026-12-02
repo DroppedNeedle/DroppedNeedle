@@ -201,6 +201,23 @@ pub trait LandingLibrary: Send + Sync {
         release_group_mbid: &'a str,
     ) -> BoxFuture<'a, Result<Option<String>, DbError>>;
 
+    /// Like [`Self::chosen_edition`], also reporting whether the edition was
+    /// chosen manually by a person or automatically as best fit.
+    fn chosen_edition_with_basis<'a>(
+        &'a self,
+        release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Option<crate::edition::ChosenEdition>, DbError>> {
+        Box::pin(async move {
+            Ok(self
+                .chosen_edition(release_group_mbid)
+                .await?
+                .map(|release_mbid| crate::edition::ChosenEdition {
+                    release_mbid,
+                    basis: crate::edition::EditionBasis::Manual,
+                }))
+        })
+    }
+
     /// Tracks the library already holds for a release group; with
     /// `album`, only in that library album (followed to the album it was
     /// merged into).

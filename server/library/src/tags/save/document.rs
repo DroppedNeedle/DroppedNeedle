@@ -126,8 +126,18 @@ pub(super) fn read_pictures(
             Ok(out)
         }
         AudioFormat::Ogg => {
-            let file = lofty::ogg::VorbisFile::read_from(&mut reader, options).map_err(failed)?;
-            Ok(with_info(file.vorbis_comments().pictures()))
+            let is_opus =
+                super::vorbis::ogg_is_opus(bytes).map_err(|reason| Refusal::SaveFailed {
+                    reason: format!("pictures unreadable: {reason}"),
+                })?;
+            if is_opus {
+                let file = lofty::ogg::OpusFile::read_from(&mut reader, options).map_err(failed)?;
+                Ok(with_info(file.vorbis_comments().pictures()))
+            } else {
+                let file =
+                    lofty::ogg::VorbisFile::read_from(&mut reader, options).map_err(failed)?;
+                Ok(with_info(file.vorbis_comments().pictures()))
+            }
         }
         AudioFormat::Opus => {
             let file = lofty::ogg::OpusFile::read_from(&mut reader, options).map_err(failed)?;

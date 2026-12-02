@@ -193,6 +193,15 @@ droppedneedle_kernel::sql! {
              updated_at = ?2, row_revision = row_revision + 1 WHERE id = ?1";
     pub(super) TOUCH_ALBUM = "UPDATE local_albums SET updated_at = ?2, \
              row_revision = row_revision + 1 WHERE id = ?1";
+    pub(super) READ_ALBUM_GROUPING_LOCK = "SELECT grouping_locked = 1 AS grouping_locked, \
+             row_revision FROM local_albums WHERE id = ?1 AND retired_into_album_id IS NULL";
+    pub(super) row AlbumGroupingLockRow for [READ_ALBUM_GROUPING_LOCK] {
+        grouping_locked: bool,
+        row_revision: i64,
+    }
+    pub(super) SET_ALBUM_GROUPING_LOCK = "UPDATE local_albums SET grouping_locked = ?2, \
+             updated_at = ?3, row_revision = row_revision + 1 \
+             WHERE id = ?1 AND retired_into_album_id IS NULL AND row_revision = ?4";
     pub(super) ADD_SPLIT_ALBUM = "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
          album_artist_name, album_artist_name_folded, album_artist_id, album_artist_sort_name, \
          year, original_release_date, primary_genre, is_compilation, grouping_source, \

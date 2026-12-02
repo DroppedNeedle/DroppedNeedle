@@ -663,12 +663,18 @@ async fn a_persons_match_joins_an_album_retagged_without_its_ids() {
                     evidence_kinds: Vec::new(),
                     recording_mbid: Some(format!("rec-{}", index + 1)),
                     release_track_mbid: Some(format!("rt-{}", index + 1)),
+                    diff: None,
                 })
                 .collect(),
             score: 1.0,
             reason_code: "EDITION_UNCERTAIN".to_owned(),
             distance: 0.0,
             penalties: Vec::new(),
+            release_date: None,
+            country: None,
+            media_formats: Vec::new(),
+            disambiguation: None,
+            total_tracks: None,
         }],
     )
     .unwrap();
@@ -2735,11 +2741,17 @@ async fn an_approval_continues_a_track_once_its_files_are_placed() {
                 evidence_kinds: Vec::new(),
                 recording_mbid: Some("rec-copy".to_owned()),
                 release_track_mbid: Some(release_track.clone()),
+                diff: None,
             }],
             score: 1.0,
             reason_code: "EDITION_CLEARED_CONFLICT".to_owned(),
             distance: 0.0,
             penalties: Vec::new(),
+            release_date: None,
+            country: None,
+            media_formats: Vec::new(),
+            disambiguation: None,
+            total_tracks: None,
         }],
     )
     .unwrap();

@@ -1461,12 +1461,18 @@ async fn an_approved_release_is_placed_and_its_undo_survives() {
                     evidence_kinds: Vec::new(),
                     recording_mbid: Some(on_release.recording_id.clone()),
                     release_track_mbid: Some(on_release.id.clone()),
+                    diff: None,
                 })
                 .collect(),
             score: 1.0,
             reason_code: "EDITION_UNCERTAIN".to_owned(),
             distance: 0.0,
             penalties: Vec::new(),
+            release_date: None,
+            country: None,
+            media_formats: Vec::new(),
+            disambiguation: None,
+            total_tracks: None,
         }],
     )
     .unwrap();
@@ -1565,12 +1571,18 @@ async fn an_approved_release_that_is_not_listed_stays_chosen() {
                     evidence_kinds: Vec::new(),
                     recording_mbid: Some(on_release.recording_id.clone()),
                     release_track_mbid: Some(on_release.id.clone()),
+                    diff: None,
                 })
                 .collect(),
             score: 1.0,
             reason_code: "EDITION_UNCERTAIN".to_owned(),
             distance: 0.0,
             penalties: Vec::new(),
+            release_date: None,
+            country: None,
+            media_formats: Vec::new(),
+            disambiguation: None,
+            total_tracks: None,
         }],
     )
     .unwrap();

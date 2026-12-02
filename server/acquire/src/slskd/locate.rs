@@ -97,6 +97,18 @@ impl Locator {
             candidate.is_file().then_some(candidate)
         };
 
+        // 0. Parent + disc/sub folder: {mount}/{parts[len-3]}/{parts[len-2]}/{basename}.
+        // Checked before leaf-only so `Box Set/Disc 1/01.flac` prefers
+        // `{mount}/Box Set/Disc 1/` over an unrelated `{mount}/Disc 1/`.
+        if parts.len() >= 3 {
+            let grand = mount.join(parts[parts.len() - 3]);
+            if !is_link(&grand)
+                && let Some(nested) = find_direct_exact(&grand.join(parts[parts.len() - 2]))
+                && direct_hit_usable(&nested)
+            {
+                return Some(nested);
+            }
+        }
         // 1. slskd's common layout: {mount}/{leaf remote folder}/{filename}.
         if parts.len() >= 2
             && let Some(leaf) = find_direct_exact(&mount.join(parts[parts.len() - 2]))
@@ -112,14 +124,17 @@ impl Locator {
         }
         // 3. Peers that file by username: walk {mount}/{username}/ at any
         // depth (scoped so a same-named track from another peer cannot
-        // be picked up).
+        // be picked up), preferring candidates whose parent folders match
+        // the remote path suffix before bare basename fallback.
         let user_root = if username.is_empty() {
             None
         } else {
             within_mount(&mount.join(username)).filter(|root| root.is_dir())
         };
         if let Some(root) = &user_root
-            && let Some(hit) = walk_find(root, &mount, &|entry| entry.file_name() == basename)
+            && let Some(hit) = walk_find_preferring_parents(root, &mount, &parts, &|entry| {
+                entry.file_name() == basename
+            })
         {
             return Some(hit);
         }
@@ -146,7 +161,7 @@ impl Locator {
         if let (Some(want), Some(root)) = (expected_size, &user_root)
             && root.is_dir()
         {
-            let hit = walk_find(root, &mount, &|entry| {
+            let hit = walk_find_preferring_parents(root, &mount, &parts, &|entry| {
                 entry
                     .metadata()
                     .map(|meta| meta.len() as i64 == want)
@@ -157,8 +172,9 @@ impl Locator {
             }
         }
         // 6. Whole-mount exact-name fallback for a file nested deeper than
-        // the cheap steps look. Validates byte size when known.
-        let hit = walk_find(&mount, &mount, &|entry| {
+        // the cheap steps look. Validates byte size when known and prefers
+        // candidates matching the remote parent folders.
+        let hit = walk_find_preferring_parents(&mount, &mount, &parts, &|entry| {
             if entry.file_name() != basename {
                 return false;
             }
@@ -179,6 +195,25 @@ impl Locator {
         // cross peers merely because an unrelated same-sized file happens to
         // be encountered first.
         let mut budget = EntryBudget::new(MAX_WALK_ENTRIES);
+        if parts.len() >= 3 {
+            let grand = mount.join(parts[parts.len() - 3]);
+            if !is_link(&grand) {
+                match find_normalised_in_directory(
+                    &grand.join(parts[parts.len() - 2]),
+                    &mount,
+                    &normalised_basename,
+                    expected_size,
+                    &mut budget,
+                ) {
+                    AliasOutcome::Hit(path) => return Some(path),
+                    AliasOutcome::FailClosed(kind, count) => {
+                        log_unlocatable(&mount, basename, size, kind, count);
+                        return None;
+                    }
+                    AliasOutcome::NotFound => {}
+                }
+            }
+        }
         if parts.len() >= 2 {
             match find_normalised_in_directory(
                 &mount.join(parts[parts.len() - 2]),
@@ -215,6 +250,7 @@ impl Locator {
             match walk_find_normalised(
                 root,
                 &mount,
+                &parts,
                 basename,
                 &normalised_basename,
                 expected_size,
@@ -231,6 +267,7 @@ impl Locator {
         match walk_find_normalised(
             &mount,
             &mount,
+            &parts,
             basename,
             &normalised_basename,
             expected_size,
@@ -909,12 +946,44 @@ enum AliasOutcome {
     NotFound,
 }
 
-/// Find the first matching regular file under `root`.
+/// How many trailing remote parent folders `candidate` matches (2 when both
+/// grandparent and immediate parent match, 1 when immediate parent matches,
+/// 0 otherwise).
+fn parent_suffix_rank(candidate: &Path, parts: &[&str]) -> usize {
+    if parts.len() < 2 {
+        return 0;
+    }
+    let Some(parent_name) = candidate
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy())
+    else {
+        return 0;
+    };
+    if !matches_sanitised_folder(&parent_name, parts[parts.len() - 2]) {
+        return 0;
+    }
+    if parts.len() >= 3
+        && let Some(grand_name) = candidate
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy())
+        && matches_sanitised_folder(&grand_name, parts[parts.len() - 3])
+    {
+        return 2;
+    }
+    1
+}
+
+/// Find the best matching regular file under `root`, preferring candidates
+/// whose trailing parent folder(s) match `parts` over bare basename hits.
 /// Bounded, confined to the resolved mount, and keyed by resolved directory
 /// paths so in-mount symlink loops cannot revisit forever.
-fn walk_find(
+fn walk_find_preferring_parents(
     root: &Path,
     mount: &Path,
+    parts: &[&str],
     predicate: &dyn Fn(&std::fs::DirEntry) -> bool,
 ) -> Option<PathBuf> {
     let mount = mount.canonicalize().ok()?;
@@ -925,6 +994,14 @@ fn walk_find(
     let mut stack = vec![root];
     let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
     let mut seen = 0;
+    let mut best: Option<(usize, PathBuf)> = None;
+    let max_possible_rank = if parts.len() >= 3 {
+        2
+    } else if parts.len() >= 2 {
+        1
+    } else {
+        0
+    };
     while let Some(current) = stack.pop() {
         let current = current.canonicalize().ok()?;
         if !current.starts_with(&mount) || !current.is_dir() || !seen_dirs.insert(current.clone()) {
@@ -934,7 +1011,7 @@ fn walk_find(
         for entry in entries.flatten() {
             seen += 1;
             if seen > MAX_WALK_ENTRIES {
-                return None;
+                return best.map(|(_, path)| path);
             }
             if is_link(&entry.path()) {
                 continue;
@@ -950,10 +1027,22 @@ fn walk_find(
             if !resolved.is_file() || !predicate(&entry) {
                 continue;
             }
-            return Some(resolved);
+            let rank = parent_suffix_rank(&resolved, parts);
+            if max_possible_rank == 0 {
+                return Some(resolved);
+            }
+            let replace = match &best {
+                None => true,
+                Some((best_rank, best_path)) => {
+                    rank > *best_rank || (rank == *best_rank && resolved < *best_path)
+                }
+            };
+            if replace {
+                best = Some((rank, resolved));
+            }
         }
     }
-    None
+    best.map(|(_, path)| path)
 }
 
 /// Whether `path` is itself a symbolic link. A finished download is never
@@ -1023,9 +1112,41 @@ fn find_normalised_in_directory(
 /// stays not-found, several fail closed as ambiguous. The ungated retry keeps
 /// non-exact aliases only: an exact-named file whose bytes mismatch is a stale
 /// file from another peer's folder (issue #397), never a Unicode-drift alias.
+fn pick_unique_preferring_parents(matches: HashSet<PathBuf>, parts: &[&str]) -> AliasOutcome {
+    if matches.is_empty() {
+        return AliasOutcome::NotFound;
+    }
+    if matches.len() == 1 {
+        return match matches.into_iter().next() {
+            Some(hit) => AliasOutcome::Hit(hit),
+            None => AliasOutcome::NotFound,
+        };
+    }
+    let best_rank = matches
+        .iter()
+        .map(|path| parent_suffix_rank(path, parts))
+        .max()
+        .unwrap_or(0);
+    if best_rank > 0 {
+        let preferred: Vec<PathBuf> = matches
+            .into_iter()
+            .filter(|path| parent_suffix_rank(path, parts) == best_rank)
+            .collect();
+        if preferred.len() == 1 {
+            return match preferred.into_iter().next() {
+                Some(hit) => AliasOutcome::Hit(hit),
+                None => AliasOutcome::NotFound,
+            };
+        }
+        return AliasOutcome::FailClosed(FailKind::Ambiguous, preferred.len());
+    }
+    AliasOutcome::FailClosed(FailKind::Ambiguous, matches.len())
+}
+
 fn walk_find_normalised(
     root: &Path,
     mount: &Path,
+    parts: &[&str],
     basename: &str,
     normalised_basename: &str,
     expected_size: Option<i64>,
@@ -1081,23 +1202,14 @@ fn walk_find_normalised(
                 }
                 matches.insert(resolved);
             }
-            if matches.len() > 1 {
-                return AliasOutcome::FailClosed(FailKind::Ambiguous, matches.len());
-            }
         }
     }
-    if let Some(hit) = matches.into_iter().next() {
-        return AliasOutcome::Hit(hit);
-    }
-    if expected_size.is_some() {
-        if ungated.len() == 1 {
-            return AliasOutcome::Hit(ungated.into_iter().next().unwrap_or_default());
+    match pick_unique_preferring_parents(matches, parts) {
+        AliasOutcome::NotFound if expected_size.is_some() => {
+            pick_unique_preferring_parents(ungated, parts)
         }
-        if ungated.len() > 1 {
-            return AliasOutcome::FailClosed(FailKind::Ambiguous, ungated.len());
-        }
+        outcome => outcome,
     }
-    AliasOutcome::NotFound
 }
 
 /// Log a fail-closed miss with the minimal shape:
@@ -1651,5 +1763,72 @@ mod tests {
             .locate_for_removal("alice", r"@@music\Locked\01.flac", Some(6))
             .expect_err("unreadable album folder must surface I/O error");
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn locate_file_distinguishes_multidisc_parent_and_leaf_folders() {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("locate-multidisc")
+            .expect("scratch");
+        let mount = scratch
+            .path()
+            .canonicalize()
+            .expect("canon")
+            .join("downloads");
+        std::fs::create_dir_all(&mount).expect("mount");
+
+        // Unrelated top-level Disc 1/01.flac plus Box Set/Disc 1 & Disc 2.
+        let top_disc1 = mount.join("Disc 1/01.flac");
+        let box_disc1 = mount.join("Box Set/Disc 1/01.flac");
+        let box_disc2 = mount.join("Box Set/Disc 2/01.flac");
+        for (path, bytes) in [
+            (&top_disc1, b"top-11" as &[u8]),
+            (&box_disc1, b"box-11"),
+            (&box_disc2, b"box-22"),
+        ] {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, bytes).expect("write");
+        }
+
+        // Deep peer layout with same-size files across Disc 1 and Disc 2.
+        let peer_disc1 = mount.join("peer/Nested/Anthology/Disc 1/01.flac");
+        let peer_disc2 = mount.join("peer/Nested/Anthology/Disc 2/01.flac");
+        for path in [&peer_disc1, &peer_disc2] {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, b"same-size").expect("write");
+        }
+
+        // NFC alias across Disc 1 and Disc 2 under deep folder.
+        let nfc_disc1 = mount.join("peer/Cafe/Disc 1/01 Cafe\u{0301}.flac");
+        let nfc_disc2 = mount.join("peer/Cafe/Disc 2/01 Cafe\u{0301}.flac");
+        for path in [&nfc_disc1, &nfc_disc2] {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, b"nfc-audio").expect("write");
+        }
+
+        let locator = Locator::new(mount.clone(), None);
+        assert_eq!(
+            locator.locate_file("alice", r"@@music\Box Set\Disc 1\01.flac", Some(6)),
+            Some(box_disc1),
+            "step 0 must prefer Box Set/Disc 1 over unrelated top-level Disc 1"
+        );
+        assert_eq!(
+            locator.locate_file("alice", r"@@music\Box Set\Disc 2\01.flac", Some(6)),
+            Some(box_disc2),
+            "step 0 must resolve Box Set/Disc 2 directly"
+        );
+        assert_eq!(
+            locator.locate_file("peer", r"@@share\Anthology\Disc 2\01.flac", Some(9)),
+            Some(peer_disc2),
+            "recursive peer walk must prefer Disc 2 parent suffix over Disc 1"
+        );
+        assert_eq!(
+            locator.locate_file(
+                "peer",
+                "@@share\\Cafe\\Disc 2\\01 Caf\u{00e9}.flac",
+                Some(9)
+            ),
+            Some(nfc_disc2),
+            "NFC walk must disambiguate Disc 2 by parent suffix"
+        );
     }
 }

@@ -64,6 +64,84 @@ pub const INDEX_PAGE_SIZE: usize = 5_000;
 /// [`INDEX_CHECKPOINT_EVERY`] rows; only the SQLite flush is coarser, so
 /// a crash re-offers at most one window next run.
 pub const INDEX_FLUSH_EVERY: usize = 256;
+/// Upper cap on a single directory-aligned index window before splitting mid-directory.
+pub const MAX_DIRECTORY_WINDOW: usize = 4 * INDEX_FLUSH_EVERY;
+
+/// Split sorted inventory rows into windows targeting `flush_every` rows
+/// without cutting across a `(root_id, grouping_directory)` folder unless a
+/// single folder alone exceeds `max_window`.
+pub(super) fn directory_aligned_chunks(
+    rows: &[ScanInventoryItem],
+    flush_every: usize,
+    max_window: usize,
+) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < rows.len() {
+        let mut end = start;
+        while end < rows.len() {
+            let group_root = &rows[end].root_id;
+            let group_dir = crate::scan::naming::grouping_directory(&rows[end].relative_path);
+            let mut group_end = end + 1;
+            while group_end < rows.len()
+                && rows[group_end].root_id == *group_root
+                && crate::scan::naming::grouping_directory(&rows[group_end].relative_path)
+                    == group_dir
+            {
+                group_end += 1;
+            }
+            let group_len = group_end - end;
+            if end == start {
+                if group_len > max_window {
+                    end += max_window;
+                    break;
+                }
+                end = group_end;
+                if end - start >= flush_every {
+                    break;
+                }
+            } else if group_end - start <= flush_every {
+                end = group_end;
+            } else {
+                break;
+            }
+        }
+        ranges.push((start, end));
+        start = end;
+    }
+    ranges
+}
+
+/// Hold back the trailing partial `(root_id, grouping_directory)` run from a
+/// full inventory page so a page boundary never splits one folder across two
+/// pages, unless the trailing folder alone reached `max_window` or spans the
+/// whole batch.
+pub(super) fn hold_back_trailing_directory(
+    batch: &mut Vec<ScanInventoryItem>,
+    max_window: usize,
+) -> Vec<ScanInventoryItem> {
+    let Some(last) = batch.last() else {
+        return Vec::new();
+    };
+    let tail_root = last.root_id.clone();
+    let tail_dir = crate::scan::naming::grouping_directory(&last.relative_path);
+    let mut tail_start = batch.len();
+    while tail_start > 0 {
+        let item = &batch[tail_start - 1];
+        if item.root_id == tail_root
+            && crate::scan::naming::grouping_directory(&item.relative_path) == tail_dir
+        {
+            tail_start -= 1;
+        } else {
+            break;
+        }
+    }
+    if tail_start > 0 && batch.len() - tail_start < max_window {
+        batch.split_off(tail_start)
+    } else {
+        Vec::new()
+    }
+}
 /// Bound on stale retries when settling control.
 pub const SETTLE_STALE_MAX_RETRIES: u32 = 10;
 /// Counter-event throttle.
@@ -1174,9 +1252,11 @@ impl<T: TagReader + 'static> LibraryScanCoordinator<T> {
         stop: &RunStop,
     ) -> Result<IndexCounts, Halt> {
         let mut counts = IndexCounts::default();
-        let mut after: Option<(String, String)> = None;
+        let mut fetch_after: Option<(String, String)> = None;
+        let mut committed_after: Option<(String, String)> = None;
+        let mut carry: Vec<ScanInventoryItem> = Vec::new();
         loop {
-            let cursor = after.clone();
+            let cursor = fetch_after.clone();
             let run_id = run.id.clone();
             // A page that will not read is a store error, not end-of-run:
             // the run fails instead of completing short.
@@ -1188,15 +1268,26 @@ impl<T: TagReader + 'static> LibraryScanCoordinator<T> {
                     store.inventory_page(stop, &run_id, after, INDEX_PAGE_SIZE)
                 })
                 .await?;
-            if page.is_empty() {
+            let short_page = page.len() < INDEX_PAGE_SIZE;
+            if let Some(last) = page.last() {
+                fetch_after = Some((last.root_id.clone(), last.relative_path.clone()));
+            }
+            let mut batch = std::mem::take(&mut carry);
+            batch.extend(page);
+            if batch.is_empty() {
                 break;
             }
-            let short_page = page.len() < INDEX_PAGE_SIZE;
+            // Hold back the trailing partial directory when another page may
+            // follow so a page boundary never splits one folder across windows.
+            if !short_page {
+                carry = hold_back_trailing_directory(&mut batch, MAX_DIRECTORY_WINDOW);
+            }
             // Unchanged files whose rows lack what only the file can tell
             // (edition hints no scan stored, or whether the length was
             // measured) are read for that alone.
             let unchanged: Vec<String> = if run.kind == ScanKind::Incremental {
-                page.iter()
+                batch
+                    .iter()
                     .filter(|item| {
                         item.comparison_result == Verdict::Unchanged
                             && item.effective_policy != super::models::EffectivePolicy::Excluded
@@ -1209,12 +1300,15 @@ impl<T: TagReader + 'static> LibraryScanCoordinator<T> {
             let unread = self
                 .on_store(stop, move |store, stop| store.unread(stop, &unchanged))
                 .await?;
-            for rows in page.chunks(INDEX_FLUSH_EVERY) {
+            for (start, end) in
+                directory_aligned_chunks(&batch, INDEX_FLUSH_EVERY, MAX_DIRECTORY_WINDOW)
+            {
+                let rows = &batch[start..end];
                 let Some(window) = self
                     .read_window(
                         run,
                         rows,
-                        after.clone(),
+                        committed_after.clone(),
                         frozen_policy_revision,
                         &unread,
                         &mut counts,
@@ -1240,12 +1334,12 @@ impl<T: TagReader + 'static> LibraryScanCoordinator<T> {
                 counts.identification_enqueued += outcome.enqueued;
                 counts.indexed = counts.indexed.saturating_sub(outcome.failed.len());
                 counts.errored += outcome.failed.len();
-                after = Some(through);
+                committed_after = Some(through);
                 let (fresh, _, _) = self.store.reread_run(stop, &run.id)?;
                 self.publish(&fresh, "scan.progress", true);
                 self.log_progress(&fresh, "progress", false);
             }
-            if short_page {
+            if short_page && carry.is_empty() {
                 break;
             }
         }
@@ -2210,5 +2304,48 @@ mod tests {
             coordinator.request_run(&unknown),
             Err(ScanRequestError::UnknownRoots)
         );
+    }
+
+    fn inv_item(root: &str, path: &str) -> ScanInventoryItem {
+        ScanInventoryItem {
+            root_id: root.to_owned(),
+            relative_path: path.to_owned(),
+            absolute_path: format!("/music/{path}"),
+            file_size_bytes: 1000,
+            file_mtime_ns: 1,
+            stat_revision: "stat-1".to_owned(),
+            effective_policy: super::super::models::EffectivePolicy::Automatic,
+            comparison_result: Verdict::New,
+            policy_revision: "rev-1".to_owned(),
+            local_track_id: None,
+            scope_relative_path: ".".to_owned(),
+        }
+    }
+
+    #[test]
+    fn directory_aligned_windowing_keeps_folders_together_across_chunks_and_pages() {
+        let mut page1 = vec![
+            inv_item("r1", "A/Album1/01.flac"),
+            inv_item("r1", "A/Album1/02.flac"),
+            inv_item("r1", "A/Album1/03.flac"),
+            inv_item("r1", "B/Album2/01.flac"),
+            inv_item("r1", "B/Album2/02.flac"),
+        ];
+        // Chunk size 4 must not split B/Album2 across two windows.
+        let ranges = super::directory_aligned_chunks(&page1, 4, 16);
+        assert_eq!(ranges, vec![(0, 3), (3, 5)]);
+
+        // Page boundary holds back trailing partial directory B/Album2.
+        let carry = super::hold_back_trailing_directory(&mut page1, 16);
+        assert_eq!(page1.len(), 3);
+        assert_eq!(carry.len(), 2);
+        assert_eq!(carry[0].relative_path, "B/Album2/01.flac");
+
+        // A single giant folder exceeding max_window splits at max_window.
+        let giant: Vec<ScanInventoryItem> = (0..10)
+            .map(|i| inv_item("r1", &format!("Giant/Album/{i:02}.flac")))
+            .collect();
+        let giant_ranges = super::directory_aligned_chunks(&giant, 2, 4);
+        assert_eq!(giant_ranges, vec![(0, 4), (4, 8), (8, 10)]);
     }
 }

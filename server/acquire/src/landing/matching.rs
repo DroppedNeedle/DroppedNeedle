@@ -200,12 +200,20 @@ pub fn local_album(files: &[LandedFile], target: &Target) -> LocalAlbum {
             .filter(|name| !name.is_empty())
             .unwrap_or(file.tag.artist.trim())
     }));
+    let folder = files.iter().find_map(|file| {
+        file.path
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+    });
     LocalAlbum {
         title: album_name.unwrap_or_else(|| target.album_title.clone()),
         artist: artist_tag.unwrap_or_else(|| target.artist_name.clone()),
         year: files.iter().find_map(|file| file.tag.year).or(target.year),
         is_compilation: files.iter().any(|file| file.tag.compilation),
         tracks,
+        folder,
         ..LocalAlbum::default()
     }
 }
