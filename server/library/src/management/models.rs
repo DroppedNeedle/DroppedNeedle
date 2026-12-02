@@ -726,6 +726,18 @@ pub struct Summary {
     #[schema(required = true)]
     #[serde(default)]
     pub bundle_count: i64,
+    /// Unfiltered album bundles ready to apply (no blocked/stale items, at least one change).
+    #[schema(required = true)]
+    #[serde(default)]
+    pub ready_bundle_count: i64,
+    /// Unfiltered album bundles with at least one blocked or stale item.
+    #[schema(required = true)]
+    #[serde(default)]
+    pub needs_call_bundle_count: i64,
+    /// Unfiltered album bundles in the plan that already match rules (no changes).
+    #[schema(required = true)]
+    #[serde(default)]
+    pub organized_bundle_count: i64,
     #[schema(required = true)]
     #[serde(default)]
     pub eligible_count: i64,
@@ -1090,6 +1102,8 @@ pub struct HistoryItem {
     pub selection: serde_json::Value,
     pub summary: Summary,
     pub expires_at: Option<f64>,
+    pub undo_available_count: i64,
+    pub undo_expires_at: Option<f64>,
 }
 
 /// History filters.

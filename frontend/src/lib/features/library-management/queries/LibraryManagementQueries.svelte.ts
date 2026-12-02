@@ -1,5 +1,8 @@
-import { operationsQuery } from '$lib/features/library-management/queries/listQueries';
-import { previewItemsQuery } from '$lib/features/library-management/queries/listQueries';
+import {
+	operationsQuery,
+	previewAlbumsQuery,
+	previewItemsQuery
+} from '$lib/features/library-management/queries/listQueries';
 import { v3 } from '$lib/api/v3/endpoint';
 import {
 	createInfiniteQuery,
@@ -12,6 +15,7 @@ import type { Getter } from 'runed';
 import { api } from '$lib/api/client';
 import {
 	toHistory,
+	toPlanAlbumPage,
 	toPlanItemPage,
 	toPreviewDetail,
 	toResultPage,
@@ -22,6 +26,8 @@ import { LibraryManagementQueryKeyFactory } from './LibraryManagementQueryKeyFac
 import type {
 	LibraryManagementHistoryParams,
 	LibraryManagementOperationHistoryResponse,
+	LibraryManagementPlanAlbumPageResponse,
+	LibraryManagementPlanAlbumParams,
 	LibraryManagementPlanItemPageResponse,
 	LibraryManagementPlanItemParams,
 	LibraryManagementPreviewDetailResponse,
@@ -29,12 +35,24 @@ import type {
 	LibraryManagementResultPageResponse,
 	LibraryManagementTagEditorContext,
 	ManagementItemScope,
+	ManagementOverviewResponse,
+	ManagementSampleReceiptResponse,
+	SamplePreviewRequest,
 	ScriptPreviewKind
 } from './types';
 
 type PreviewQuery = { state: { data?: LibraryManagementPreviewDetailResponse } };
+type OverviewQuery = { state: { data?: ManagementOverviewResponse } };
 type ResultsQuery = {
 	state: { data?: { pages: LibraryManagementResultPageResponse[] } };
+};
+
+const TERMINAL_JOB_STATES = ['failed', 'cancelled', 'discarded', 'stopped', 'succeeded'];
+
+const activeOverviewRefetchInterval = (query: OverviewQuery): number | false => {
+	const active = query.state.data?.active_job;
+	if (!active) return false;
+	return TERMINAL_JOB_STATES.includes(active.state) ? false : 2000;
 };
 
 const activePreviewRefetchInterval = (jobId: string | null, query: PreviewQuery) => {
@@ -232,6 +250,17 @@ export const getLibraryManagementOperationsQuery = (
 		};
 	});
 
+export const fetchLibraryManagementOperation = async (
+	jobId: string,
+	signal?: AbortSignal
+): Promise<LibraryManagementPreviewDetailResponse> =>
+	toPreviewDetail(
+		await api.v3.GET(
+			v3('/api/v3/library/management/operations/{job_id}', { path: { job_id: jobId } }),
+			{ signal }
+		)
+	);
+
 export const getLibraryManagementOperationQuery = (
 	getUserId: Getter<string | null | undefined>,
 	getJobId: Getter<string | null>
@@ -242,15 +271,7 @@ export const getLibraryManagementOperationQuery = (
 			enabled: Boolean(jobId),
 			refetchInterval: (query: PreviewQuery) => activePreviewRefetchInterval(jobId, query),
 			queryKey: LibraryManagementQueryKeyFactory.operation(getUserId(), jobId ?? ''),
-			queryFn: async ({ signal }) =>
-				toPreviewDetail(
-					await api.v3.GET(
-						v3('/api/v3/library/management/operations/{job_id}', { path: { job_id: jobId ?? '' } }),
-						{
-							signal
-						}
-					)
-				)
+			queryFn: ({ signal }) => fetchLibraryManagementOperation(jobId ?? '', signal)
 		};
 	});
 
@@ -380,5 +401,81 @@ export const getScriptPreviewQuery = (kind: Getter<ScriptPreviewKind>, source: G
 			),
 		placeholderData: keepPreviousData,
 		staleTime: Infinity
+	}));
+};
+
+export const getLibraryManagementOverviewQuery = (
+	getUserId: Getter<string | null | undefined>,
+	enabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => ({
+		enabled: enabled(),
+		refetchInterval: (query: OverviewQuery) => activeOverviewRefetchInterval(query),
+		queryKey: LibraryManagementQueryKeyFactory.overview(getUserId()),
+		queryFn: ({ signal }): Promise<ManagementOverviewResponse> =>
+			api.v3.GET(v3('/api/v3/library/management/overview'), { signal })
+	}));
+
+export const getLibraryManagementPreviewAlbumsQuery = (
+	getUserId: Getter<string | null | undefined>,
+	getJobId: Getter<string | null>,
+	getParams: Getter<LibraryManagementPlanAlbumParams> = () => ({})
+) =>
+	createInfiniteQuery(() => {
+		const jobId = getJobId();
+		const params = getParams();
+		const limit = params.limit ?? 50;
+		return {
+			enabled: Boolean(jobId),
+			queryKey: LibraryManagementQueryKeyFactory.previewAlbums(getUserId(), jobId ?? '', params),
+			initialPageParam: undefined as string | undefined,
+			queryFn: async ({ pageParam, signal }) =>
+				toPlanAlbumPage(
+					await api.v3.GET(
+						v3('/api/v3/library/management/previews/{job_id}/albums', {
+							path: { job_id: jobId ?? '' },
+							query: previewAlbumsQuery({
+								...params,
+								cursor: pageParam,
+								limit
+							})
+						}),
+						{ signal }
+					)
+				),
+			getNextPageParam: (lastPage: LibraryManagementPlanAlbumPageResponse) =>
+				lastPage.next_cursor ?? undefined
+		};
+	});
+
+/** How long edits must pause before a live sample receipt is requested again. */
+export const SAMPLE_RECEIPT_PAUSE_MS = 300;
+
+export const getLibraryManagementSampleReceiptQuery = (
+	getUserId: Getter<string | null | undefined>,
+	getRequest: Getter<SamplePreviewRequest | null>,
+	enabled: Getter<boolean> = () => true
+) => {
+	let settled = $state<{ request: SamplePreviewRequest | null; fingerprint: string }>({
+		request: getRequest(),
+		fingerprint: getRequest() ? JSON.stringify(getRequest()) : ''
+	});
+	$effect(() => {
+		const next = getRequest();
+		const fingerprint = next ? JSON.stringify(next) : '';
+		const timer = setTimeout(() => {
+			settled = { request: next, fingerprint };
+		}, SAMPLE_RECEIPT_PAUSE_MS);
+		return () => clearTimeout(timer);
+	});
+	return createQuery(() => ({
+		enabled: enabled() && Boolean(settled.request),
+		queryKey: LibraryManagementQueryKeyFactory.sampleReceipt(getUserId(), settled.fingerprint),
+		queryFn: ({ signal }): Promise<ManagementSampleReceiptResponse> => {
+			const body = settled.request;
+			if (!body) throw new Error('Missing sample preview request');
+			return api.v3.POST(v3('/api/v3/library/management/preview-sample'), body, { signal });
+		},
+		placeholderData: keepPreviousData
 	}));
 };

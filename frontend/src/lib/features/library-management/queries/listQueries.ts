@@ -1,4 +1,8 @@
-import type { LibraryManagementHistoryParams, LibraryManagementPlanItemParams } from './types';
+import type {
+	LibraryManagementHistoryParams,
+	LibraryManagementPlanAlbumParams,
+	LibraryManagementPlanItemParams
+} from './types';
 
 export function previewItemsQuery(params: LibraryManagementPlanItemParams) {
 	return {
@@ -12,6 +16,19 @@ export function previewItemsQuery(params: LibraryManagementPlanItemParams) {
 		audio_format: params.audioFormat,
 		change_kind: params.changeKind,
 		scope: params.scope
+	};
+}
+
+export function previewAlbumsQuery(params: LibraryManagementPlanAlbumParams) {
+	return {
+		cursor: params.cursor,
+		after_bundle_ordinal: params.afterBundleOrdinal,
+		limit: params.limit,
+		bucket: params.bucket,
+		risk: params.risk,
+		root_id: params.rootId,
+		change_kind: params.changeKind,
+		search: params.search?.trim() || undefined
 	};
 }
 

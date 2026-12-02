@@ -27,6 +27,7 @@ const album: AlbumDetailView = {
 	row_revision: 5,
 	listing_revision: 1,
 	can_forget: false,
+	grouping_locked: false,
 	pending_review_id: null,
 	contribution_id: null,
 	contribution_state: null
@@ -82,10 +83,15 @@ const h = vi.hoisted(() => ({
 	previewData: undefined as MembershipPreviewResponse | undefined,
 	preview: vi.fn(),
 	apply: vi.fn(),
+	setLock: vi.fn(),
 	previewKinds: [] as string[],
 	applyKinds: [] as string[]
 }));
 
+vi.mock('$lib/stores/authStore.svelte', () => ({
+	authStore: { isAdmin: true, user: { id: 'admin-1' } },
+	LAST_USER_ID_KEY: 'msr:last_user_id'
+}));
 vi.mock('$lib/features/library/queries/LibraryQueries.svelte', () => ({
 	getLibraryAlbumsQuery: () => ({ data: { items: [] } }),
 	getLibraryAlbumDetailQuery: () => ({ data: undefined, refetch: vi.fn() })
@@ -111,10 +117,14 @@ vi.mock('$lib/features/library/queries/LibraryCatalogMutations.svelte', () => ({
 	createApplyAlbumMembershipMutation: (kind: string) => {
 		h.applyKinds.push(kind);
 		return { mutateAsync: h.apply, isPending: false };
-	}
+	},
+	createSetAlbumGroupingLockMutation: () => ({
+		mutateAsync: h.setLock,
+		isPending: false
+	})
 }));
 
-import AlbumOrganizationDialog from './AlbumOrganizationDialog.svelte';
+import AlbumGroupingDialog from './AlbumGroupingDialog.svelte';
 
 async function openSplitAndPreview(dialog: { start: (action: 'split') => void }): Promise<void> {
 	dialog.start('split');
@@ -129,12 +139,18 @@ beforeEach(() => {
 	h.applyKinds = [];
 	h.preview.mockResolvedValue(previewResult);
 	h.apply.mockResolvedValue({ kind: 'split' });
+	h.setLock.mockResolvedValue({
+		local_album_id: album.id,
+		grouping_locked: true,
+		album_revision: 6,
+		catalog_revision: 12
+	});
 });
 
-describe('AlbumOrganizationDialog', () => {
+describe('AlbumGroupingDialog', () => {
 	it('keeps a stale grouping open and returns to Preview', async () => {
 		h.apply.mockRejectedValue(new Error('stale revision'));
-		const view = await render(AlbumOrganizationDialog, {
+		const view = await render(AlbumGroupingDialog, {
 			props: { album, tracks }
 		} as unknown as Parameters<typeof render>[1]);
 		await openSplitAndPreview(view.component as unknown as { start: (action: 'split') => void });
@@ -155,7 +171,7 @@ describe('AlbumOrganizationDialog', () => {
 			edition_label: '1998 · US · CD',
 			sample_track_title: 'One Week'
 		};
-		const view = await render(AlbumOrganizationDialog, {
+		const view = await render(AlbumGroupingDialog, {
 			props: { album, tracks, siblingCopies: [album, sibling] }
 		} as unknown as Parameters<typeof render>[1]);
 
@@ -167,5 +183,42 @@ describe('AlbumOrganizationDialog', () => {
 		});
 		await expect.element(radio).toBeVisible();
 		await expect.element(radio).toBeChecked();
+	});
+
+	it('lets an admin toggle Lock track grouping from the dialog', async () => {
+		const view = await render(AlbumGroupingDialog, {
+			props: { album, tracks }
+		} as unknown as Parameters<typeof render>[1]);
+
+		(view.component as unknown as { start: (action: 'split') => void }).start('split');
+
+		await expect
+			.element(
+				page.getByText(
+					'Changes how tracks are grouped in DroppedNeedle. Does not touch files on disk.'
+				)
+			)
+			.toBeVisible();
+		const toggle = page.getByRole('checkbox', { name: 'Lock track grouping' });
+		await expect.element(toggle).not.toBeChecked();
+		await toggle.click();
+
+		expect(h.setLock).toHaveBeenCalledWith({
+			albumId: 'album-1',
+			locked: true,
+			expectedAlbumRevision: 5
+		});
+
+		// Subsequent preview uses the bumped revision (6), not the stale initial revision (5).
+		await page.getByRole('checkbox', { name: /1.1 Track 1/ }).click();
+		await page.getByRole('button', { name: 'Preview changes' }).click();
+		expect(h.preview).toHaveBeenCalledWith(
+			expect.objectContaining({
+				albumId: 'album-1',
+				request: expect.objectContaining({
+					expected_album_revisions: { 'album-1': 6 }
+				})
+			})
+		);
 	});
 });

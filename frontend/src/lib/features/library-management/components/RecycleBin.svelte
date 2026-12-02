@@ -246,6 +246,8 @@
 		title="Empty the recycle bin?"
 		confirmLabel="Empty"
 		tone="danger"
+		paper
+		phrase="CONFIRM"
 		pending={summary.isFetching}
 		canConfirm={!summary.data || somethingToDelete}
 		onconfirm={runEmpty}

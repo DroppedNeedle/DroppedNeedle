@@ -157,3 +157,24 @@ export function createApplyArtistMergeMutation() {
 			})
 	}));
 }
+
+export function createSetAlbumGroupingLockMutation() {
+	return createAppMutation(() => ({
+		mutationFn: (input: { albumId: string; locked: boolean; expectedAlbumRevision: number }) =>
+			api.v3.PUT(
+				v3('/api/v3/library/albums/{album_id}/grouping-lock', {
+					path: { album_id: input.albumId }
+				}),
+				{
+					locked: input.locked,
+					expected_album_revision: input.expectedAlbumRevision
+				}
+			),
+		effects: () => [catalogChanged(authStore.user?.id)],
+		onError: (error) =>
+			toastStore.show({
+				message: errorMessage(error, 'Could not update the track grouping lock'),
+				type: 'error'
+			})
+	}));
+}

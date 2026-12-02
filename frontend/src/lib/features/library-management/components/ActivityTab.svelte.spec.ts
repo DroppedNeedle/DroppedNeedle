@@ -1,0 +1,332 @@
+import { page } from 'vitest/browser';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'vitest-browser-svelte';
+
+const nowSec = Math.floor(Date.now() / 1000);
+const pastSec = nowSec - 86400 * 3;
+const futureSec = nowSec + 86400 * 20;
+
+const manualOp = {
+	operation: {
+		id: 'op-1',
+		row_revision: 4,
+		state: 'succeeded',
+		succeeded_count: 8,
+		failed_count: 0,
+		skipped_count: 0,
+		created_at: nowSec - 600,
+		updated_at: nowSec - 500
+	},
+	phase: 'complete',
+	mode: 'apply',
+	origin: 'manual',
+	profile_name: 'Standard',
+	bundle_count: 2,
+	// Preview expiry is in the past, while undo retention is still active.
+	expires_at: pastSec,
+	undo_available_count: 8,
+	undo_expires_at: futureSec
+};
+
+const failedOp = {
+	operation: {
+		id: 'op-failed',
+		row_revision: 2,
+		state: 'failed',
+		succeeded_count: 4,
+		failed_count: 2,
+		skipped_count: 0,
+		created_at: nowSec - 1200,
+		updated_at: nowSec - 1100
+	},
+	phase: 'complete',
+	mode: 'apply',
+	origin: 'manual',
+	profile_name: 'Standard',
+	bundle_count: 1,
+	expires_at: pastSec,
+	undo_available_count: 0,
+	undo_expires_at: null
+};
+
+const restoreOp = {
+	operation: {
+		id: 'op-restore',
+		row_revision: 3,
+		state: 'succeeded',
+		succeeded_count: 5,
+		failed_count: 0,
+		skipped_count: 0,
+		created_at: nowSec - 1800,
+		updated_at: nowSec - 1700
+	},
+	phase: 'complete',
+	mode: 'baseline_restore',
+	origin: 'manual',
+	profile_name: 'Standard',
+	bundle_count: 1,
+	expires_at: null,
+	undo_available_count: 0,
+	undo_expires_at: null
+};
+
+const autoOp1 = {
+	operation: {
+		id: 'op-auto-1',
+		row_revision: 5,
+		state: 'succeeded',
+		succeeded_count: 10,
+		failed_count: 0,
+		skipped_count: 0,
+		created_at: nowSec - 400,
+		updated_at: nowSec - 350
+	},
+	phase: 'complete',
+	mode: 'apply',
+	origin: 'acquisition',
+	profile_name: 'Standard',
+	bundle_count: 1,
+	expires_at: pastSec,
+	undo_available_count: 10,
+	undo_expires_at: futureSec
+};
+
+const autoOp2 = {
+	operation: {
+		id: 'op-auto-2',
+		row_revision: 6,
+		state: 'succeeded',
+		succeeded_count: 12,
+		failed_count: 0,
+		skipped_count: 0,
+		created_at: nowSec - 300,
+		updated_at: nowSec - 250
+	},
+	phase: 'complete',
+	mode: 'apply',
+	origin: 'scan_discovered',
+	profile_name: 'Standard',
+	bundle_count: 2,
+	expires_at: pastSec,
+	undo_available_count: 12,
+	undo_expires_at: futureSec
+};
+
+const scanRun = {
+	id: 'scan-1',
+	kind: 'incremental',
+	state: 'succeeded',
+	counters: {
+		new_count: 3,
+		changed_count: 1,
+		missing_count: 0,
+		errored_count: 0
+	},
+	queued_at: nowSec - 300,
+	started_at: nowSec - 290,
+	terminal_at: nowSec - 200
+};
+
+const h = vi.hoisted(() => ({
+	ops: {
+		data: { pages: [{ items: [] as unknown[] }] } as Record<string, unknown> | undefined,
+		isPending: false,
+		isError: false,
+		error: null as unknown,
+		hasNextPage: false,
+		isFetchingNextPage: false,
+		fetchNextPage: vi.fn(),
+		refetch: vi.fn()
+	},
+	scans: {
+		data: { pages: [{ items: [] as unknown[] }] } as Record<string, unknown> | undefined,
+		isPending: false,
+		isError: false,
+		error: null as unknown,
+		hasNextPage: false,
+		isFetchingNextPage: false,
+		fetchNextPage: vi.fn(),
+		refetch: vi.fn()
+	},
+	undo: vi.fn(),
+	replanFailed: vi.fn(),
+	rememberToken: vi.fn(),
+	onOpenPreview: vi.fn()
+}));
+
+vi.mock('$lib/stores/authStore.svelte', () => ({
+	authStore: { isAdmin: true, user: { id: 'admin-1' } },
+	LAST_USER_ID_KEY: 'msr:last_user_id'
+}));
+vi.mock('$lib/utils/uuid', () => ({ createUuid: () => 'undo-key-1' }));
+vi.mock('$lib/features/library-management/queries/LibraryManagementPreviewTokens', () => ({
+	rememberLibraryManagementPreviewToken: (...args: unknown[]) => h.rememberToken(...args)
+}));
+vi.mock('$lib/features/library-management/queries/LibraryManagementQueries.svelte', () => ({
+	getLibraryManagementOperationsQuery: () => h.ops,
+	getLibraryManagementOperationQuery: () => ({ data: undefined, isPending: false, isError: false }),
+	getLibraryManagementOperationResultsQuery: () => ({
+		data: undefined,
+		isPending: false,
+		isError: false
+	}),
+	getLibraryManagementSettingsQuery: () => ({
+		data: { settings_revision: 's1', undo_retention_days: 90, profiles: [], root_assignments: [] }
+	})
+}));
+vi.mock('$lib/features/library-management/queries/LibraryPolicyQueries.svelte', () => ({
+	getTargetLibrarySettingsQuery: () => ({ data: { policy_revision: 'p1', library_roots: [] } })
+}));
+vi.mock('$lib/features/library-management/queries/LibraryOperationQueries.svelte', () => ({
+	getLibraryRunHistoryQuery: () => h.scans,
+	getLibraryRunQuery: () => ({ data: undefined, isPending: false, isError: false }),
+	getLibraryRunFailuresQuery: () => ({ data: undefined, isPending: false, isError: false })
+}));
+vi.mock('$lib/features/library-management/queries/LibraryManagementMutations.svelte', () => ({
+	createUndoLibraryManagementOperationMutation: () => ({ mutateAsync: h.undo, isPending: false }),
+	createReplanFailedManagementJobMutation: () => ({
+		mutateAsync: h.replanFailed,
+		isPending: false
+	}),
+	createPreviewLibraryManagementBaselinePurgeMutation: () => ({
+		mutateAsync: vi.fn(),
+		isPending: false
+	}),
+	createPurgeLibraryManagementBaselinesMutation: () => ({
+		mutateAsync: vi.fn(),
+		isPending: false
+	}),
+	createLibraryManagementBaselineRestorePreviewMutation: () => ({
+		mutateAsync: vi.fn(),
+		isPending: false
+	})
+}));
+
+import ActivityTab from './ActivityTab.svelte';
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	h.ops.data = { pages: [{ items: [manualOp, failedOp, restoreOp] }] };
+	h.ops.isError = false;
+	h.ops.error = null;
+	h.scans.data = { pages: [{ items: [scanRun] }] };
+	h.scans.isError = false;
+	h.scans.error = null;
+	h.undo.mockResolvedValue({ status: 'queued', bundle_count: 1 });
+	h.replanFailed.mockResolvedValue({ job_id: 'retry-1', preview_token: 'tok-retry' });
+});
+
+describe('ActivityTab', () => {
+	it('renders interleaved scans and organize runs, leads with albums, and filters by type', async () => {
+		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+
+		await expect.element(page.getByText('Scanned library')).toBeVisible();
+		await expect.element(page.getByText('Organized 2 albums')).toBeVisible();
+		await expect.element(page.getByText('Restored originals (1 album)')).toBeVisible();
+		await expect.element(page.getByRole('link', { name: 'Recycle Bin' })).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Purge original backups' }))
+			.not.toBeInTheDocument();
+
+		// Only manualOp has undo_available_count > 0 and apply mode; baseline_restore and failedOp hide Undo.
+		expect(page.getByRole('button', { name: 'Undo...' }).all()).toHaveLength(1);
+
+		await page.getByRole('radio', { name: 'Scans' }).click();
+		await expect.element(page.getByText('Scanned library')).toBeVisible();
+		await expect.element(page.getByText('Organized 2 albums')).not.toBeInTheDocument();
+
+		await page.getByRole('radio', { name: 'Organized' }).click();
+		await expect.element(page.getByText('Organized 2 albums')).toBeVisible();
+		await expect.element(page.getByText('Scanned library')).not.toBeInTheDocument();
+	});
+
+	it('groups same-day non-manual automatic runs without a group-level Undo button', async () => {
+		h.ops.data = { pages: [{ items: [autoOp1, autoOp2] }] };
+		h.scans.data = { pages: [{ items: [] }] };
+		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+
+		await expect.element(page.getByText('Auto-organized 3 albums')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Latest run' })).toBeVisible();
+		// No Undo button while collapsed
+		await expect.element(page.getByRole('button', { name: 'Undo...' })).not.toBeInTheDocument();
+
+		// Expanding shows per-run Undo buttons
+		await page.getByRole('button', { name: 'Show runs' }).click();
+		expect(page.getByRole('button', { name: 'Undo...' }).all()).toHaveLength(2);
+	});
+
+	it('triggers 1-click Undo and opens MixedUndoSheet when the backend reports needs_review', async () => {
+		h.undo.mockResolvedValueOnce({
+			status: 'needs_review',
+			blocked_bundles: [
+				{
+					bundle_ordinal: 1,
+					local_album_id: 'a1',
+					album_title: 'Kid A',
+					artist_name: 'Radiohead',
+					reason_detail: 'Edited externally'
+				}
+			],
+			clean_bundles: [
+				{
+					bundle_ordinal: 2,
+					local_album_id: 'a2',
+					album_title: 'Amnesiac',
+					artist_name: 'Radiohead'
+				}
+			]
+		});
+
+		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+
+		await page.getByRole('button', { name: 'Undo...' }).first().click();
+		await expect.element(page.getByRole('button', { name: 'Undo changes' })).toBeVisible();
+		await page.getByRole('button', { name: 'Undo changes' }).click();
+
+		expect(h.undo).toHaveBeenCalledWith({
+			jobId: 'op-1',
+			request: {
+				expected_operation_row_revision: 4,
+				idempotency_key: 'undo-key-1',
+				mode: 'direct'
+			}
+		});
+
+		await expect.element(page.getByText('Kid A')).toBeVisible();
+		await page.getByRole('button', { name: 'Undo 1 clean album' }).click();
+		expect(h.undo).toHaveBeenLastCalledWith({
+			jobId: 'op-1',
+			request: {
+				expected_operation_row_revision: 4,
+				idempotency_key: 'undo-key-1',
+				mode: 'direct',
+				bundle_ordinals: [2]
+			}
+		});
+	});
+
+	it('retries failed albums via Re-plan failed', async () => {
+		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+
+		await page.getByRole('button', { name: 'Retry' }).click();
+		expect(h.replanFailed).toHaveBeenCalledWith({
+			jobId: 'op-failed',
+			request: { idempotency_key: 'undo-key-1' }
+		});
+		expect(h.rememberToken).toHaveBeenCalledWith('retry-1', 'tok-retry');
+		expect(h.onOpenPreview).toHaveBeenCalledWith('retry-1');
+	});
+
+	it('surfaces query errors instead of a false empty state', async () => {
+		h.ops.data = undefined;
+		h.ops.isError = true;
+		h.ops.error = new Error('Network error');
+		h.scans.data = undefined;
+		h.scans.isError = true;
+		h.scans.error = new Error('Network error');
+
+		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+		await expect.element(page.getByText(/No activity recorded yet/)).not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: /try again/i })).toBeVisible();
+	});
+});

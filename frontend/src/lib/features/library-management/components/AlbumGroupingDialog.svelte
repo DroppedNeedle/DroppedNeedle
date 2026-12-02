@@ -3,6 +3,9 @@
 	import Card from '$lib/ui/Card.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import { authStore } from '$lib/stores/authStore.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import type { AlbumDetailView, AlbumView, TrackView } from '$lib/features/library/queries/types';
 	import type { MembershipPreviewResponse } from '$lib/features/library-management/queries/LibraryOperationsTypes';
 	import { formatCopyMeta } from '$lib/features/library/components/edition/editionCopy';
@@ -13,6 +16,7 @@
 	import {
 		createApplyAlbumMembershipMutation,
 		createPreviewAlbumMembershipMutation,
+		createSetAlbumGroupingLockMutation,
 		type MembershipPreviewInput
 	} from '$lib/features/library/queries/LibraryCatalogMutations.svelte';
 
@@ -63,6 +67,42 @@
 	const mergeApply = createApplyAlbumMembershipMutation('merge');
 	const moveApply = createApplyAlbumMembershipMutation('move');
 	const resetApply = createApplyAlbumMembershipMutation('reset');
+	const setGroupingLock = createSetAlbumGroupingLockMutation();
+
+	const liveAlbum = $derived(sourceAlbum.data ?? album);
+	let groupingLocked = $derived(liveAlbum.grouping_locked);
+	let latestRevision = $derived(liveAlbum.row_revision);
+	let lockError = $state<string | null>(null);
+
+	async function toggleGroupingLock(next: boolean): Promise<void> {
+		const previous = groupingLocked;
+		groupingLocked = next;
+		lockError = null;
+		try {
+			const updated = await setGroupingLock.mutateAsync({
+				albumId: liveAlbum.id,
+				locked: next,
+				expectedAlbumRevision: latestRevision
+			});
+			if (typeof updated?.album_revision === 'number') {
+				latestRevision = updated.album_revision;
+			}
+			await sourceAlbum.refetch();
+			toastStore.show({
+				message: next
+					? 'Track grouping locked. Rescans will keep these tracks together.'
+					: 'Track grouping unlocked.',
+				type: 'success'
+			});
+		} catch (error) {
+			groupingLocked = previous;
+			lockError =
+				error instanceof Error && error.message
+					? error.message
+					: 'Could not update track grouping lock.';
+			reloadRevisions();
+		}
+	}
 
 	const previewMutation = $derived(
 		action === 'split'
@@ -124,7 +164,7 @@
 	}
 
 	function request(): MembershipPreviewInput {
-		const revisions: Record<string, number> = { [album.id]: album.row_revision };
+		const revisions: Record<string, number> = { [album.id]: latestRevision };
 		if (targetAlbum.data) revisions[targetAlbum.data.id] = targetAlbum.data.row_revision;
 		return {
 			track_ids: selectedTrackIds,
@@ -214,10 +254,23 @@
 <Modal
 	bind:open={shown}
 	{title}
-	description="This changes local album membership only. It will not move files or rewrite tags."
+	description="Changes how tracks are grouped in DroppedNeedle. Does not touch files on disk."
 	size="xl"
 	focusTitle
 >
+	{#if authStore.isAdmin}
+		<div class="mb-4 rounded-box border border-base-content/10 px-3 py-2.5">
+			<ToggleRow
+				label="Lock track grouping"
+				description="Keep automatic rescans from splitting or regrouping this album."
+				bind:checked={() => groupingLocked, (next) => void toggleGroupingLock(next)}
+				disabled={setGroupingLock.isPending}
+			/>
+			{#if lockError}
+				<p class="mt-2 text-xs text-error" role="alert">{lockError}</p>
+			{/if}
+		</div>
+	{/if}
 	{#if stalePreview}
 		<div class="alert alert-warning text-sm">
 			The local grouping changed after this preview. Review the current tracks and preview the

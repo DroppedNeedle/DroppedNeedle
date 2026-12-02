@@ -98,7 +98,10 @@ describe('the recycle bin page', () => {
 		await page.getByRole('button', { name: 'Empty recycle bin' }).click();
 		await expect.element(page.getByText('Delete 2 files (2.0 MB) for good?')).toBeVisible();
 		await expect.element(page.getByText('1 file stays: held, in use or not found.')).toBeVisible();
-		await page.getByRole('button', { name: 'Empty', exact: true }).click();
+		const emptyButton = page.getByRole('button', { name: 'Empty', exact: true });
+		await expect.element(emptyButton).toBeDisabled();
+		await page.getByRole('textbox').fill('CONFIRM');
+		await emptyButton.click();
 
 		await expect.poll(() => api.calls('POST /api/v3/library/recycle-bin/empty').length).toBe(1);
 		const [call] = api.calls('POST /api/v3/library/recycle-bin/empty');

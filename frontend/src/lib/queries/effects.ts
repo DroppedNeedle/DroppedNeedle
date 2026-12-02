@@ -560,7 +560,8 @@ export const EFFECTS = {
 		{ key: LibraryQueryKeyFactory.albumPrefix(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.unconfirmedPrefix(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.stats(userId) },
-		{ key: LibraryQueryKeyFactory.reviewsPrefix() }
+		{ key: LibraryQueryKeyFactory.reviewsPrefix() },
+		{ everyScope: ['library-management'] }
 	],
 	/** One release group's album page: header, tracklist, editions and where to buy it. */
 	albumGroupChanged: (userId: UserId, group: string): Sweep[] => [

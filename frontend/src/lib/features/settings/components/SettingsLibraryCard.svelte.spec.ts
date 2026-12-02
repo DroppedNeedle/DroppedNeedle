@@ -69,4 +69,22 @@ describe('the library folders card', () => {
 		await expect.element(page.getByText(OVERLAP)).not.toBeInTheDocument();
 		await expect.element(page.getByText(MISSING)).not.toBeInTheDocument();
 	});
+
+	it('renders the four granular import toggles with their saved values', async () => {
+		fakeApi(routes([]));
+		await renderWithQuery(SettingsLibraryCard, {});
+
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Write tags on import' }))
+			.toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Embed cover art on import' }))
+			.not.toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Save cover image beside tracks' }))
+			.not.toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Move sidecar files on import' }))
+			.toBeChecked();
+	});
 });

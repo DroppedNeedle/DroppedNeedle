@@ -1,9 +1,12 @@
 import type { components } from '$lib/api/v3/openapi';
 import type {
 	LibraryManagementOperationHistoryResponse,
+	LibraryManagementPlanAlbum,
+	LibraryManagementPlanAlbumPageResponse,
 	LibraryManagementPlanItem,
 	LibraryManagementPlanItemPageResponse,
 	LibraryManagementPreviewDetailResponse,
+	LibraryManagementReplanAlbumResponse,
 	LibraryManagementResultPageResponse,
 	LibraryManagementTagEditorContext,
 	LibraryManagementTagEditValue
@@ -12,7 +15,10 @@ import type {
 type JobView = components['schemas']['ManagementJobView'];
 type TagEditorView = components['schemas']['ManagementTagEditorView'];
 type PlanItemView = components['schemas']['ManagementPlanItemView'];
+type PlanAlbumView = components['schemas']['ManagementPlanAlbumView'];
 type PlanItemPage = components['schemas']['Page_ManagementPlanItemView'];
+type PlanAlbumPage = components['schemas']['Page_ManagementPlanAlbumView'];
+type ReplanAlbumView = components['schemas']['ManagementReplanAlbumResponse'];
 type ResultPage = components['schemas']['Page_ManagementResultItemView'];
 type HistoryPage = components['schemas']['Page_ManagementHistoryItemView'];
 
@@ -41,6 +47,28 @@ export function toPlanItemPage(page: PlanItemPage): LibraryManagementPlanItemPag
 	return {
 		items: (page.items ?? []).map(toPlanItem),
 		next_cursor: page.next_cursor ?? null
+	};
+}
+
+export function toPlanAlbum(view: PlanAlbumView): LibraryManagementPlanAlbum {
+	return {
+		...view,
+		items: (view.items ?? []).map(toPlanItem)
+	};
+}
+
+export function toPlanAlbumPage(page: PlanAlbumPage): LibraryManagementPlanAlbumPageResponse {
+	return {
+		items: (page.items ?? []).map(toPlanAlbum),
+		next_cursor: page.next_cursor ?? null,
+		total: page.total ?? null
+	};
+}
+
+export function toReplanAlbumResponse(view: ReplanAlbumView): LibraryManagementReplanAlbumResponse {
+	return {
+		...view,
+		album: toPlanAlbum(view.album)
 	};
 }
 

@@ -294,8 +294,8 @@
 				undo that here. Other similar names never merge.
 			</p>
 		</div>
-		<Button href={withBasePath('/library/management?tab=scanning')} variant="ghost" size="sm">
-			Back to Scan &amp; identify
+		<Button href={withBasePath('/library/management?tab=activity')} variant="ghost" size="sm">
+			Back to Activity
 		</Button>
 	</header>
 

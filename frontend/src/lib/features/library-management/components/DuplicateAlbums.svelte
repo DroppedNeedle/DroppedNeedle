@@ -25,6 +25,13 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 
+	interface Props {
+		/** Omit the outer PageShell when rendered inside Check albums tabs. */
+		embedded?: boolean;
+	}
+
+	let { embedded = false }: Props = $props();
+
 	const duplicates = getDuplicateAlbumsQuery();
 	const groups = $derived(duplicates.data?.pages.flatMap((page) => page.items) ?? []);
 
@@ -75,12 +82,7 @@
 	}
 </script>
 
-<PageShell
-	title="Duplicates"
-	subtitle={authStore.isAdmin
-		? 'Albums you have more than once. Open any copy or merge copies on the album page.'
-		: 'Albums you have more than once. Nothing here changes them.'}
->
+{#snippet content()}
 	<QueryBoundary query={duplicates} what="the duplicates list" isEmpty={() => groups.length === 0}>
 		{#snippet empty()}
 			<Card variant="bordered" padding="lg">
@@ -179,4 +181,17 @@
 			</div>
 		{/if}
 	</QueryBoundary>
-</PageShell>
+{/snippet}
+
+{#if embedded}
+	{@render content()}
+{:else}
+	<PageShell
+		title="Duplicates"
+		subtitle={authStore.isAdmin
+			? 'Albums you have more than once. Open any copy or merge copies on the album page.'
+			: 'Albums you have more than once. Nothing here changes them.'}
+	>
+		{@render content()}
+	</PageShell>
+{/if}

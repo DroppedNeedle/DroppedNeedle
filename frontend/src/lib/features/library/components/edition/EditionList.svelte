@@ -7,6 +7,10 @@
 		name: string;
 		facts: string;
 		fit: string | null;
+		/** Match percentage (0-100) from MusicBrainz candidate scoring, when known. */
+		matchPercent?: number | null;
+		/** Plain-language differences explaining why the match is below 100%. */
+		penalties?: string[];
 		current: boolean;
 		bestGuess: boolean;
 	}
@@ -19,6 +23,7 @@
 </script>
 
 <script lang="ts">
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import { coverPath } from '$lib/api/covers';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -111,10 +116,22 @@
 	<span class="min-w-0 flex-1">
 		<span class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
 			<span class="font-medium">{row.name}</span>
+			{#if row.matchPercent != null}
+				<StatusChip size="xs" tone={row.matchPercent >= 90 ? 'success' : 'warning'}>
+					{row.matchPercent}% match
+				</StatusChip>
+			{/if}
 			{#if row.current}<span class="badge badge-primary badge-xs">{currentLabel}</span>{/if}
 			{#if row.bestGuess}<span class="badge badge-warning badge-xs">Best guess</span>{/if}
 		</span>
 		{#if row.facts}<span class="block text-xs text-muted">{row.facts}</span>{/if}
 		{#if row.fit}<span class="block text-xs text-base-content/75">{row.fit}</span>{/if}
+		{#if row.penalties?.length}
+			<span class="mt-1 flex flex-col gap-0.5 text-xs text-muted">
+				{#each row.penalties as penalty, index (`${row.key}-penalty-${index}`)}
+					<span>· {penalty}</span>
+				{/each}
+			</span>
+		{/if}
 	</span>
 {/snippet}

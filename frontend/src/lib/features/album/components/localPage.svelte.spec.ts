@@ -40,7 +40,8 @@ const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
 	date_added: 1,
 	row_revision: 3,
 	listing_revision: 1,
-	can_forget: false
+	can_forget: false,
+	grouping_locked: false
 };
 
 const track: RouteData<'GET /api/v3/library/albums/{id}/tracks'>['items'][number] = {

@@ -1,0 +1,298 @@
+import { page } from 'vitest/browser';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'vitest-browser-svelte';
+
+const h = vi.hoisted(() => ({
+	overview: {
+		data: {
+			organized_albums: 48,
+			waiting_clean_albums: 12,
+			needs_call_albums: 3,
+			stale_rules_albums: 2,
+			active_job: null,
+			recent_undoable_apply: null,
+			roots: [
+				{
+					root_id: 'root-1',
+					label: 'Music',
+					organized_albums: 48,
+					waiting_clean_albums: 12,
+					needs_call_albums: 3,
+					stale_rules_albums: 2
+				}
+			]
+		},
+		isPending: false,
+		isError: false,
+		error: null,
+		isFetching: false,
+		refetch: vi.fn()
+	} as Record<string, unknown>,
+	tryFiveOp: {
+		data: undefined as Record<string, unknown> | undefined,
+		isPending: false,
+		isError: false,
+		error: null,
+		refetch: vi.fn()
+	},
+	fetchOperation: vi.fn(),
+	settings: {
+		data: {
+			settings_revision: 'set-1',
+			retention_days: 30,
+			profiles: [{ id: 'prof-1', name: 'Standard' }],
+			root_assignments: [{ root_id: 'root-1', profile_id: 'prof-1' }]
+		}
+	},
+	policy: {
+		data: {
+			policy_revision: 'pol-1',
+			library_roots: [{ id: 'root-1', label: 'Music', path: '/music' }]
+		} as Record<string, unknown> | undefined
+	},
+	directOrganize: vi.fn(),
+	createPreview: vi.fn(),
+	replanFailed: vi.fn(),
+	undoRun: vi.fn(),
+	rememberToken: vi.fn(),
+	onPreviewChange: vi.fn()
+}));
+
+vi.mock('$lib/stores/authStore.svelte', () => ({
+	authStore: { isAdmin: true, user: { id: 'admin-1' } },
+	LAST_USER_ID_KEY: 'msr:last_user_id'
+}));
+vi.mock('./NeedsCallQueue.svelte', () => ({ default: () => null }));
+vi.mock('./PreviewReviewWorkspace.svelte', () => ({ default: () => null }));
+vi.mock('$lib/utils/uuid', () => ({ createUuid: () => 'uuid-1' }));
+vi.mock('$lib/features/library-management/queries/LibraryManagementPreviewTokens', () => ({
+	rememberLibraryManagementPreviewToken: (...args: unknown[]) => h.rememberToken(...args)
+}));
+vi.mock('$lib/features/library-management/queries/LibraryManagementQueries.svelte', () => ({
+	getLibraryManagementOverviewQuery: () => h.overview,
+	getLibraryManagementSettingsQuery: () => h.settings,
+	getLibraryManagementOperationQuery: () => h.tryFiveOp,
+	fetchLibraryManagementOperation: (...args: unknown[]) => h.fetchOperation(...args)
+}));
+vi.mock('$lib/features/library-management/queries/LibraryPolicyQueries.svelte', () => ({
+	getTargetLibrarySettingsQuery: () => h.policy
+}));
+vi.mock('$lib/features/library-management/queries/LibraryManagementMutations.svelte', () => ({
+	createDirectOrganizeMutation: () => ({ mutateAsync: h.directOrganize, isPending: false }),
+	createLibraryManagementPreviewMutation: () => ({
+		mutateAsync: h.createPreview,
+		isPending: false
+	}),
+	createReplanFailedManagementJobMutation: () => ({
+		mutateAsync: h.replanFailed,
+		isPending: false
+	}),
+	createUndoLibraryManagementOperationMutation: () => ({
+		mutateAsync: h.undoRun,
+		isPending: false
+	})
+}));
+vi.mock('$lib/features/library/queries/LibraryQueries.svelte', () => ({
+	getLibraryStatsQuery: () => ({
+		data: { guess_count: 1, not_found_count: 2, looks_wrong_count: 0, review_count: 0 },
+		isPending: false,
+		isError: false
+	})
+}));
+vi.mock('$lib/features/library/queries/LibraryReviewQueries.svelte', () => ({
+	getLibraryUnconfirmedQuery: () => ({
+		data: { pages: [{ items: [] }] },
+		isPending: false,
+		isError: false,
+		hasNextPage: false,
+		isFetchingNextPage: false
+	})
+}));
+
+import OrganizeTab from './OrganizeTab.svelte';
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	sessionStorage.clear();
+	h.overview.data = {
+		organized_albums: 48,
+		waiting_clean_albums: 12,
+		needs_call_albums: 3,
+		stale_rules_albums: 2,
+		active_job: null,
+		recent_undoable_apply: null,
+		roots: [
+			{
+				root_id: 'root-1',
+				label: 'Music',
+				organized_albums: 48,
+				waiting_clean_albums: 12,
+				needs_call_albums: 3,
+				stale_rules_albums: 2
+			}
+		]
+	};
+	h.overview.isPending = false;
+	h.overview.isError = false;
+	h.overview.error = null;
+	h.policy.data = {
+		policy_revision: 'pol-1',
+		library_roots: [{ id: 'root-1', label: 'Music', path: '/music' }]
+	};
+	h.tryFiveOp.data = {
+		job_id: 'job-try-5',
+		state: 'succeeded',
+		operation_row_revision: 9,
+		succeeded_count: 5,
+		undo_available_count: 5,
+		summary: { bundle_count: 5 }
+	};
+	h.tryFiveOp.isError = false;
+	h.fetchOperation.mockResolvedValue({
+		job_id: 'job-try-5',
+		state: 'succeeded',
+		operation_row_revision: 9,
+		succeeded_count: 5,
+		undo_available_count: 5,
+		summary: { bundle_count: 5 }
+	});
+	h.directOrganize.mockResolvedValue({
+		job_id: 'job-try-5',
+		selected_album_count: 5,
+		operation: { id: 'job-try-5', row_revision: 3, state: 'queued' }
+	});
+	h.createPreview.mockResolvedValue({
+		job_id: 'prev-1',
+		preview_token: 'tok-1'
+	});
+	h.undoRun.mockResolvedValue({ status: 'applied', bundle_count: 5 });
+});
+
+describe('OrganizeTab', () => {
+	it('confirms Try it on 5 albums with a paper dialog and sends live revision on confirmed Undo', async () => {
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect.element(page.getByText('48', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('12', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('3', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('2 organized albums match older rules.')).toBeVisible();
+
+		await page.getByRole('button', { name: 'Try it on 5 albums' }).click();
+		await expect
+			.element(page.getByRole('heading', { name: 'Try organizing 5 albums?' }))
+			.toBeVisible();
+		await expect.element(page.getByRole('textbox')).not.toBeInTheDocument();
+		await page.getByRole('dialog').getByRole('button', { name: 'Organize 5 albums' }).click();
+
+		expect(h.directOrganize).toHaveBeenCalledWith({
+			selection: { kind: 'roots', ids: ['root-1'] },
+			profile_id: null,
+			limit: 5,
+			idempotency_key: 'uuid-1'
+		});
+
+		await expect.element(page.getByText(/Organized 5 albums/)).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Try it on 5 albums' }))
+			.not.toBeInTheDocument();
+		await page.getByRole('button', { name: 'Undo', exact: true }).click();
+		await expect.element(page.getByRole('heading', { name: 'Undo those 5 albums?' })).toBeVisible();
+		await page.getByRole('dialog').getByRole('button', { name: 'Undo changes' }).click();
+
+		expect(h.undoRun).toHaveBeenCalledWith({
+			jobId: 'job-try-5',
+			request: {
+				expected_operation_row_revision: 9,
+				idempotency_key: 'uuid-1',
+				mode: 'direct'
+			}
+		});
+	});
+
+	it('ignores unrelated recent_undoable_apply and shows Dismiss when Try-5 status query errors', async () => {
+		(h.overview.data as Record<string, unknown>).recent_undoable_apply = {
+			job_id: 'other-run-99',
+			mode: 'apply',
+			operation_row_revision: 4,
+			profile_name: 'Standard',
+			succeeded_count: 20,
+			undo_available_count: 20,
+			completed_at: 100
+		};
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+		await expect.element(page.getByRole('button', { name: 'Try it on 5 albums' })).toBeVisible();
+		await expect.element(page.getByText(/Check them in your player/)).not.toBeInTheDocument();
+
+		h.tryFiveOp.data = undefined;
+		h.tryFiveOp.isError = true;
+		sessionStorage.setItem('dn:mgmt:try-five', JSON.stringify({ jobId: 'job-err', count: 5 }));
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+		await expect.element(page.getByText(/Could not check the sample run status/)).toBeVisible();
+		await page.getByRole('button', { name: 'Dismiss' }).click();
+		await expect
+			.element(page.getByText(/Could not check the sample run status/))
+			.not.toBeInTheDocument();
+	});
+
+	it('disables Undo while Try-5 is still running and opens MixedUndoSheet on needs_review', async () => {
+		h.tryFiveOp.data = {
+			job_id: 'job-try-5',
+			state: 'running',
+			operation_row_revision: 4,
+			succeeded_count: 0,
+			summary: { bundle_count: 5 }
+		};
+		sessionStorage.setItem('dn:mgmt:try-five', JSON.stringify({ jobId: 'job-try-5', count: 5 }));
+
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+		await expect.element(page.getByText('Organizing 5 albums...')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+	});
+
+	it('falls back to overview roots when policy roots have not loaded yet', async () => {
+		h.policy.data = undefined;
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await page.getByRole('button', { name: 'Organize 12 albums' }).click();
+		await page.getByRole('dialog').getByRole('button', { name: 'Organize 12 albums' }).click();
+		expect(h.directOrganize).toHaveBeenCalledWith({
+			selection: { kind: 'roots', ids: ['root-1'] },
+			profile_id: null,
+			limit: null,
+			idempotency_key: 'uuid-1'
+		});
+	});
+
+	it('confirms Organize all without a typed CONFIRM phrase', async () => {
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await page.getByRole('button', { name: 'Organize 12 albums' }).click();
+		await expect.element(page.getByRole('heading', { name: 'Organize 12 albums?' })).toBeVisible();
+		await expect.element(page.getByRole('textbox')).not.toBeInTheDocument();
+
+		await page.getByRole('dialog').getByRole('button', { name: 'Organize 12 albums' }).click();
+		expect(h.directOrganize).toHaveBeenCalledWith({
+			selection: { kind: 'roots', ids: ['root-1'] },
+			profile_id: null,
+			limit: null,
+			idempotency_key: 'uuid-1'
+		});
+	});
+
+	it('builds a review preview when Review them first is clicked', async () => {
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await page.getByRole('button', { name: 'Review them first' }).click();
+		expect(h.createPreview).toHaveBeenCalledWith({
+			selection: { kind: 'roots', ids: ['root-1'] },
+			profile_id: 'prof-1',
+			expected_settings_revision: 'set-1',
+			expected_policy_revision: 'pol-1',
+			include_organized: false,
+			fetch_online: false,
+			idempotency_key: 'uuid-1'
+		});
+		expect(h.rememberToken).toHaveBeenCalledWith('prev-1', 'tok-1');
+		expect(h.onPreviewChange).toHaveBeenCalledWith('prev-1');
+	});
+});

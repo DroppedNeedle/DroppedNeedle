@@ -4,17 +4,21 @@ import { authStore } from '$lib/stores/authStore.svelte';
 
 import { api } from '$lib/api/client';
 import { ApiError } from '$lib/api/errors';
-import { toPreviewDetail } from './libraryManagementAdapters';
+import { toPreviewDetail, toReplanAlbumResponse } from './libraryManagementAdapters';
 import type { OperationResponse } from '$lib/features/library-management/queries/LibraryOperationsTypes';
 import { operationControlUrl } from '$lib/features/library-management/queries/LibraryOperationMutations.svelte';
 import { toastStore } from '$lib/stores/toast';
 
 import type {
 	LibraryManagementActivationConfirmRequest,
+	LibraryManagementActivationPreflightRequest,
+	LibraryManagementActivationPreflightResponse,
 	LibraryManagementActivationPreviewRequest,
 	LibraryManagementApplyRequest,
 	LibraryManagementBaselinePurgeRequest,
 	LibraryManagementBaselineRestorePreviewRequest,
+	LibraryManagementDirectOrganizeRequest,
+	LibraryManagementDirectOrganizeResponse,
 	LibraryManagementDuplicateResolutionPreviewRequest,
 	LibraryManagementDiscardRequest,
 	LibraryManagementPreviewCreateRequest,
@@ -26,10 +30,16 @@ import type {
 	LibraryManagementProfileExportRequest,
 	LibraryManagementProfileImportPreviewRequest,
 	LibraryManagementProfileImportRequest,
+	LibraryManagementReplanAlbumRequest,
+	LibraryManagementReplanAlbumResponse,
+	LibraryManagementReplanFailedRequest,
 	LibraryManagementSettingsImpactRequest,
 	LibraryManagementSettingsUpdateRequest,
 	LibraryManagementTagEditPreviewRequest,
-	LibraryManagementUndoPreviewRequest
+	LibraryManagementTagEditResponse,
+	LibraryManagementUndoPreviewRequest,
+	LibraryManagementUndoRequest,
+	LibraryManagementUndoResponse
 } from './types';
 
 const showActionError = (fallback: string) => (error: Error) => {
@@ -127,12 +137,29 @@ export const createLibraryManagementActivationPreviewMutation = () =>
 		onError: showActionError('Could not queue the activation preview')
 	}));
 
+export const createPreflightManagementActivationMutation = () =>
+	createAppMutation(() => ({
+		effects: () => [],
+		mutationFn: (
+			request: LibraryManagementActivationPreflightRequest
+		): Promise<LibraryManagementActivationPreflightResponse> =>
+			api.v3.POST(v3('/api/v3/settings/library-management/activation/preflight'), request),
+		onError: showActionError('Could not run activation sample check')
+	}));
+
 export const createConfirmLibraryManagementActivationMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (request: LibraryManagementActivationConfirmRequest) =>
 			api.v3.POST(v3('/api/v3/settings/library-management/activation-confirmations'), request),
 		effects: catalog,
-		onSuccess: showQueued('File organization activated'),
+		onSuccess: (result) => {
+			toastStore.show({
+				message: result.organize_job_id
+					? 'Automatic organization activated and existing albums queued'
+					: 'File organization activated',
+				type: 'success'
+			});
+		},
 		onError: showActionError('Could not activate file organization')
 	}));
 
@@ -170,7 +197,8 @@ export const createApplyLibraryManagementPreviewMutation = (options?: { silent?:
 				v3('/api/v3/library/management/previews/{job_id}/apply', { path: { job_id: input.jobId } }),
 				{
 					...input.request,
-					confirmation: input.request.confirmation ?? false
+					confirmation: input.request.confirmation ?? false,
+					...(input.request.selection !== undefined ? { selection: input.request.selection } : {})
 				}
 			),
 		effects: catalog,
@@ -181,6 +209,101 @@ export const createApplyLibraryManagementPreviewMutation = (options?: { silent?:
 			// The apply dialog replaces a refused token and tries once more.
 			if (error instanceof ApiError && error.code === 'PREVIEW_TOKEN_INVALID') return;
 			if (!options?.silent) showActionError('Could not apply this management preview')(error);
+		}
+	}));
+
+export const createReplanLibraryManagementAlbumMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: async (input: {
+			jobId: string;
+			albumId: string;
+			request: LibraryManagementReplanAlbumRequest;
+		}): Promise<LibraryManagementReplanAlbumResponse> =>
+			toReplanAlbumResponse(
+				await api.v3.POST(
+					v3('/api/v3/library/management/previews/{job_id}/albums/{album_id}/replan', {
+						path: { job_id: input.jobId, album_id: input.albumId }
+					}),
+					input.request
+				)
+			),
+		effects: catalog,
+		onError: showActionError('Could not update this album in the preview')
+	}));
+
+export const createReplanFailedManagementJobMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (input: {
+			jobId: string;
+			request: LibraryManagementReplanFailedRequest;
+		}): Promise<LibraryManagementPreviewCreatedResponse> =>
+			api.v3.POST(
+				v3('/api/v3/library/management/jobs/{job_id}/replan-failed', {
+					path: { job_id: input.jobId }
+				}),
+				input.request
+			),
+		effects: catalog,
+		onSuccess: showQueued('Retry preview queued for failed albums'),
+		onError: showActionError('Could not prepare a retry for failed albums')
+	}));
+
+export const createDirectOrganizeMutation = (options?: { silent?: boolean }) =>
+	createAppMutation(() => ({
+		mutationFn: (
+			request: LibraryManagementDirectOrganizeRequest
+		): Promise<LibraryManagementDirectOrganizeResponse> =>
+			api.v3.POST(v3('/api/v3/library/management/organize'), request),
+		effects: catalog,
+		onSuccess: (result) => {
+			if (!options?.silent) {
+				const count = result.selected_album_count;
+				toastStore.show({
+					message: `Organizing ${count} ${count === 1 ? 'album' : 'albums'}`,
+					type: 'success'
+				});
+			}
+		},
+		onError: (error: Error) => {
+			if (!options?.silent) showActionError('Could not start organizing albums')(error);
+		}
+	}));
+
+export const createLibraryManagementTagEditMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (
+			request: LibraryManagementTagEditPreviewRequest
+		): Promise<LibraryManagementTagEditResponse> =>
+			api.v3.POST(v3('/api/v3/library/management/tag-edits'), request),
+		effects: catalog,
+		onError: showActionError('Could not save tag changes')
+	}));
+
+export const createUndoLibraryManagementOperationMutation = (options?: { silent?: boolean }) =>
+	createAppMutation(() => ({
+		mutationFn: (input: {
+			jobId: string;
+			request: LibraryManagementUndoRequest;
+		}): Promise<LibraryManagementUndoResponse> =>
+			api.v3.POST(
+				v3('/api/v3/library/management/operations/{job_id}/undo', {
+					path: { job_id: input.jobId }
+				}),
+				input.request
+			),
+		effects: catalog,
+		onSuccess: (result) => {
+			if (options?.silent) return;
+			if (result.status === 'queued') {
+				const count = result.bundle_count;
+				toastStore.show({
+					message: `Undoing ${count} ${count === 1 ? 'album' : 'albums'}`,
+					type: 'success'
+				});
+			}
+		},
+		onError: (error: Error) => {
+			if (!options?.silent) showActionError('Could not undo this run')(error);
 		}
 	}));
 
