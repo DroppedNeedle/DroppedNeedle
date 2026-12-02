@@ -536,7 +536,9 @@ impl Management {
             activation_dry_run: true,
             enrichment_mode: PlanEnrichmentMode::LocalCacheOnly,
             persist_side_effects: false,
+            hash_source_files: false,
             force_local_tags: false,
+            persisted_blobs: std::sync::Mutex::default(),
         };
 
         let mut sampled_albums = Vec::with_capacity(picked_with_tracks.len());

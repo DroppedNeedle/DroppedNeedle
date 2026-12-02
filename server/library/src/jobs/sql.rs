@@ -205,7 +205,19 @@ pub(super) FINISH = "UPDATE library_operation_jobs SET state = :state, \
 /// An owner's running job has planned its work and waits for a person.
 pub(super) PARK_READY = "UPDATE library_operation_jobs SET state = 'ready', \
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL, \
-         updated_at = :now, expected_work_count = 0, row_revision = row_revision + 1, \
+         updated_at = :now, expected_work_count = 0, completed_count = 0, \
+         row_revision = row_revision + 1, event_revision = event_revision + 1 \
+         WHERE id = :id AND state = 'running' AND lease_owner = :owner";
+/// Set the total album count for a running preview's planning phase without
+/// bumping `row_revision` (so pause/stop controls keep their revision).
+pub(super) SET_PLANNING_TOTAL = "UPDATE library_operation_jobs \
+         SET expected_work_count = :expected, completed_count = 0, updated_at = :now, \
+         event_revision = event_revision + 1 \
+         WHERE id = :id AND state = 'running' AND lease_owner = :owner";
+/// Update how many albums a running preview has planned so far without
+/// bumping `row_revision`.
+pub(super) UPDATE_PLANNING_PROGRESS = "UPDATE library_operation_jobs \
+         SET completed_count = :completed, updated_at = :now, \
          event_revision = event_revision + 1 \
          WHERE id = :id AND state = 'running' AND lease_owner = :owner";
 /// An owner's running job has checked its work and waits for a

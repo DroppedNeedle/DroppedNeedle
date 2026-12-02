@@ -149,6 +149,7 @@ pub struct ManagementSampleReceiptResponse {
     pub album_title: String,
     pub artist_name: Option<String>,
     pub year: Option<i64>,
+    pub album_has_cover: bool,
     pub track_count: usize,
     pub is_synthetic: bool,
     pub will_fetch_on_apply: Vec<String>,
@@ -247,12 +248,19 @@ impl Management {
             activation_dry_run: false,
             enrichment_mode: PlanEnrichmentMode::LocalCacheOnly,
             persist_side_effects: false,
+            hash_source_files: false,
             force_local_tags: false,
+            persisted_blobs: std::sync::Mutex::default(),
         };
         let items = planner::plan_album(&ctx, &scope, &tracks, 0, 0, true, None)?;
-        let (title, artist_name, year) = match meta {
-            Some(meta) => (meta.title, meta.album_artist_name, meta.year),
-            None => (scope.album_id.clone(), None, None),
+        let (title, artist_name, year, has_cover) = match meta {
+            Some(meta) => (
+                meta.title,
+                meta.album_artist_name,
+                meta.year,
+                meta.has_cover,
+            ),
+            None => (scope.album_id.clone(), None, None, false),
         };
         Ok(build_real_receipt(
             &pinned.profile,
@@ -260,6 +268,7 @@ impl Management {
             title,
             artist_name,
             year,
+            has_cover,
             &items,
         ))
     }
@@ -459,6 +468,7 @@ fn build_real_receipt(
     album_title: String,
     artist_name: Option<String>,
     year: Option<i64>,
+    album_has_cover: bool,
     items: &[PlannedItem],
 ) -> ManagementSampleReceiptResponse {
     let will_fetch_on_apply = album_will_fetch_on_apply(items);
@@ -579,6 +589,7 @@ fn build_real_receipt(
         album_title,
         artist_name,
         year,
+        album_has_cover,
         track_count: items.len(),
         is_synthetic: false,
         will_fetch_on_apply: will_fetch_on_apply.clone(),
@@ -898,6 +909,7 @@ fn build_synthetic_receipt(pinned: &PinnedProfile) -> ManagementSampleReceiptRes
         album_title: example.release.title.clone(),
         artist_name,
         year,
+        album_has_cover: false,
         track_count: 1,
         is_synthetic: true,
         will_fetch_on_apply,

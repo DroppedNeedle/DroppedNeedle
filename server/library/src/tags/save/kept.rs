@@ -2,12 +2,7 @@
 //! at all, and the items it leaves as they are because undo could not
 //! put them back exactly.
 
-use super::document::read_pictures;
-use super::id3::Id3;
-use super::mp4::Mp4;
-use super::vorbis::Vorbis;
-use super::{Refusal, TagFormat};
-use crate::tags::{AudioFormat, TagsError, TrackFile, format_for_path};
+use crate::tags::{TagsError, TrackFile};
 
 /// Why a save leaves a tag item as it is: a scrub does not remove it,
 /// and no edit may replace it.
@@ -59,40 +54,5 @@ impl TagsKept {
 /// Read-only containers report nothing, as untagged files do unless a
 /// picture write would lose one of their pictures.
 pub fn tags_kept(at: TrackFile<'_>, pictures: PicturesPlan) -> Result<TagsKept, TagsError> {
-    let path = at.path();
-    let format = format_for_path(path)?;
-    let kept: KeptFn = match format {
-        AudioFormat::Mp3 => kept_as::<Id3>,
-        AudioFormat::Flac | AudioFormat::Ogg | AudioFormat::Opus => kept_as::<Vorbis>,
-        AudioFormat::M4a => kept_as::<Mp4>,
-        AudioFormat::Aac | AudioFormat::Wav => return Ok(TagsKept::default()),
-    };
-    let bytes = at.read().map_err(|source| TagsError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
-    kept(format, &bytes, pictures).map_err(|refusal| TagsError::TagRead {
-        path: path.display().to_string(),
-        reason: refusal.to_string(),
-    })
-}
-
-type KeptFn = fn(AudioFormat, &[u8], PicturesPlan) -> Result<TagsKept, Refusal>;
-
-fn kept_as<F: TagFormat>(
-    format: AudioFormat,
-    bytes: &[u8],
-    pictures: PicturesPlan,
-) -> Result<TagsKept, Refusal> {
-    let kept = match F::parse(format, bytes)? {
-        Some(truth) => F::kept(truth, pictures)?,
-        None => TagsKept::default(),
-    };
-    if kept.refusal.is_none() && pictures == PicturesPlan::Written {
-        let held = read_pictures(bytes, format)?;
-        if let Some(reason) = F::pictures_refusal(&held) {
-            return Ok(TagsKept::refused(reason));
-        }
-    }
-    Ok(kept)
+    super::inspect::inspect_file(at, false)?.tags_kept(pictures)
 }

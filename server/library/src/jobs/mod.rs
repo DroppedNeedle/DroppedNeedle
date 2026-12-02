@@ -570,6 +570,42 @@ pub fn park_ready(
     Ok(changed == 1)
 }
 
+/// Record how many albums `owner`'s running preview job is planning.
+pub fn set_planning_total(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    owner: &str,
+    expected: i64,
+    now: f64,
+) -> rusqlite::Result<()> {
+    tx.prepare_cached(sql::SET_PLANNING_TOTAL.text())?
+        .execute(named_params! {
+            ":id": job_id,
+            ":owner": owner,
+            ":expected": expected,
+            ":now": crate::clock::ms(now),
+        })
+        .map(drop)
+}
+
+/// Record how many albums `owner`'s running preview job has planned so far.
+pub fn update_planning_progress(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    owner: &str,
+    completed: i64,
+    now: f64,
+) -> rusqlite::Result<()> {
+    tx.prepare_cached(sql::UPDATE_PLANNING_PROGRESS.text())?
+        .execute(named_params! {
+            ":id": job_id,
+            ":owner": owner,
+            ":completed": completed,
+            ":now": crate::clock::ms(now),
+        })
+        .map(drop)
+}
+
 /// `owner`'s running job checked its work and waits for a person, its
 /// counts kept and `code` saying why. False when it no longer held the
 /// job.

@@ -555,7 +555,7 @@ pub(super) fn save_parse_options(tag_at_start: bool, head: &[u8]) -> lofty::conf
 const MAX_PADDING_AFTER_TAG: usize = 64 * 1024;
 
 /// lofty's own window (`ParseOptions::DEFAULT_MAX_JUNK_BYTES`).
-const DEFAULT_JUNK_WINDOW: usize = lofty::config::ParseOptions::DEFAULT_MAX_JUNK_BYTES;
+pub(super) const DEFAULT_JUNK_WINDOW: usize = lofty::config::ParseOptions::DEFAULT_MAX_JUNK_BYTES;
 
 /// Timestamp ids that alias across ID3 versions: the merge emits v2.4
 /// ids that the writer converts on v2.3 saves, so each family is cleared

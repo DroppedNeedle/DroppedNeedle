@@ -20359,6 +20359,7 @@ export interface components {
         };
         /** @description 9-aspect stateless draft profile receipt. */
         ManagementSampleReceiptResponse: {
+            album_has_cover: boolean;
             album_title: string;
             artist_name?: string | null;
             blockers: string[];

@@ -1803,3 +1803,177 @@ async fn undo_counts_and_history_exclude_already_undone_bundles() {
     assert_eq!(row_after.undo_available_count, 0);
     assert_eq!(row_after.undo_expires_at, None);
 }
+
+#[tokio::test]
+async fn preview_activity_mode_progress_and_stateless_preflight() {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
+    use droppedneedle_library::activity::feed::WorkKind;
+    use droppedneedle_library::management::activation::ActivationPreflightRequest;
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::sample::SamplePreviewRequest;
+    use droppedneedle_library::management::service::PreviewRequest;
+
+    let managed = ManagedLibrary::start("preview-progress-activity", |_| {}).await;
+    let mut album_ids = Vec::new();
+    for idx in 1..=6 {
+        let (album_id, _) = managed.add_album(&format!("Progress Album {idx}"), 1).await;
+        album_ids.push(album_id);
+    }
+    let management = managed.management();
+
+    // Queue a 6-album preview without stepping it yet, so it is live in the activity feed.
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("get settings");
+    let profile_id = current.settings.default_profile_id.clone();
+    let expected_profile_name = current
+        .settings
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .expect("default profile")
+        .name
+        .clone();
+    let policy_rev = managed
+        .library
+        .core
+        .policy_revision()
+        .expect("policy revision");
+    let handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: album_ids.clone(),
+                    catalog_filter: None,
+                },
+                profile_id: profile_id.clone(),
+                expected_settings_revision: current.settings_revision.clone(),
+                expected_policy_revision: policy_rev.clone(),
+                idempotency_key: Some("preview-activity-progress".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: false,
+            },
+            "admin",
+        )
+        .expect("create preview");
+
+    // (a) Activity feed joins library_management_job_snapshots and reports mode="preview",
+    // phase="planning", and the pinned profile name.
+    let queued_feed = tokio::task::spawn_blocking({
+        let activity = managed.library.activity.clone();
+        move || activity.library_activity(true)
+    })
+    .await
+    .expect("spawn_blocking activity")
+    .expect("activity feed");
+    let work = queued_feed
+        .work_items
+        .iter()
+        .find(|item| item.id == handle.job_id)
+        .expect("preview job present in activity feed");
+    assert_eq!(work.kind, WorkKind::LibraryManagement);
+    assert_eq!(work.mode.as_deref(), Some("preview"));
+    assert_eq!(work.phase.as_deref(), Some("planning"));
+    assert_eq!(
+        work.profile_name.as_deref(),
+        Some(expected_profile_name.as_str())
+    );
+
+    // (b) Running plan_preview records expected_work_count and incremental completed_count
+    // updates via event_revision bumps (claim + set_planning_total + batch 5 + batch 6 + park).
+    let before = management.detail(&handle.job_id).expect("queued detail");
+    let initial_event_rev = before.job.event_revision;
+    assert!(management_step(&managed.library).await);
+    let ready = management.detail(&handle.job_id).expect("ready detail");
+    assert_eq!(ready.job.state.as_str(), "ready");
+    assert_eq!(ready.summary.bundle_count, 6);
+    assert!(
+        ready.job.event_revision >= initial_event_rev + 4,
+        "expected incremental planning progress bumps in event_revision (before={initial_event_rev}, after={})",
+        ready.job.event_revision
+    );
+
+    // Verify persisted preview items keep exact non-empty source SHA-256 fingerprints.
+    let page = management
+        .items(&handle.job_id, -1, 50, &Default::default())
+        .expect("items");
+    assert_eq!(page.items.len(), 6);
+    for item in &page.items {
+        assert_eq!(
+            item.fingerprint.len(),
+            64,
+            "persisted preview must keep full source SHA-256"
+        );
+    }
+
+    // (c) Stateless activation preflight succeeds cleanly (skipping full-file source hashing)
+    // and sample receipt exposes album_has_cover.
+    let mut proposed = current.settings.clone();
+    proposed.root_assignments.retain(|a| a.root_id != "music");
+    proposed
+        .root_assignments
+        .push(LibraryManagementRootAssignment {
+            root_id: "music".to_owned(),
+            enabled: true,
+            profile_id: Some(profile_id.clone()),
+            automatic_scan_discovered: false,
+            automatic_acquisitions: true,
+            automatic_drop_imports: false,
+            ..LibraryManagementRootAssignment::default()
+        });
+    let preflight = tokio::task::spawn_blocking({
+        let management = management.clone();
+        let expected_settings_revision = current.settings_revision.clone();
+        move || {
+            management.activation_preflight(
+                ActivationPreflightRequest {
+                    root_id: "music".to_owned(),
+                    settings: proposed,
+                    expected_settings_revision,
+                    expected_policy_revision: policy_rev,
+                    sample_size: Some(5),
+                },
+                "admin",
+            )
+        }
+    })
+    .await
+    .expect("spawn_blocking preflight")
+    .expect("activation preflight");
+    assert_eq!(preflight.sampled_albums.len(), 5);
+    assert_eq!(preflight.total_root_albums, 6);
+
+    let profile = current
+        .settings
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .expect("default profile")
+        .clone();
+    let receipt = tokio::task::spawn_blocking({
+        let management = management.clone();
+        let album_id = album_ids[0].clone();
+        move || {
+            management.preview_sample(SamplePreviewRequest {
+                profile,
+                naming_scripts: None,
+                tagging_scripts: None,
+                local_album_id: Some(album_id),
+                root_id: None,
+            })
+        }
+    })
+    .await
+    .expect("spawn_blocking preview_sample")
+    .expect("sample receipt");
+    assert_eq!(
+        receipt.local_album_id.as_deref(),
+        Some(album_ids[0].as_str())
+    );
+    assert!(!receipt.album_has_cover);
+}

@@ -67,7 +67,7 @@ pub fn mixed_v23_detail(report: &Id3ByteReport) -> Option<String> {
     }
 }
 
-fn syncsafe_u32(bytes: &[u8]) -> u32 {
+pub(super) fn syncsafe_u32(bytes: &[u8]) -> u32 {
     bytes
         .iter()
         .fold(0u32, |acc, byte| (acc << 7) | u32::from(byte & 0x7F))

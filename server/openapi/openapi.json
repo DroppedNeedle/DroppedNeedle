@@ -61251,6 +61251,7 @@
         "description": "9-aspect stateless draft profile receipt.",
         "required": [
           "album_title",
+          "album_has_cover",
           "track_count",
           "is_synthetic",
           "will_fetch_on_apply",
@@ -61267,6 +61268,9 @@
           "identity_and_credits"
         ],
         "properties": {
+          "album_has_cover": {
+            "type": "boolean"
+          },
           "album_title": {
             "type": "string"
           },

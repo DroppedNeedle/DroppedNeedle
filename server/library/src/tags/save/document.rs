@@ -44,16 +44,7 @@ pub struct FieldDocument {
 /// Read a file's [`FieldDocument`]. Read-only containers report nothing:
 /// there is nothing to write back.
 pub fn read_document(at: TrackFile<'_>) -> Result<FieldDocument, TagsError> {
-    let path = at.path();
-    let format = format_for_path(path)?;
-    if matches!(format, AudioFormat::Aac | AudioFormat::Wav) {
-        return Ok(FieldDocument::default());
-    }
-    let bytes = at.read().map_err(|source| TagsError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
-    read_document_bytes(path, &bytes)
+    super::inspect::inspect_file(at, false)?.field_document()
 }
 
 /// Parse a [`FieldDocument`] from bytes already read from `path`.
@@ -95,14 +86,34 @@ pub(super) fn read_pictures(
     bytes: &[u8],
     format: AudioFormat,
 ) -> Result<Vec<PictureSpec>, Refusal> {
-    use lofty::file::AudioFile as _;
-    use lofty::ogg::OggPictureStorage as _;
-    fn failed<E: std::error::Error>(error: E) -> Refusal {
-        Refusal::SaveFailed {
-            reason: format!("pictures unreadable: {}", error_chain(&error)),
+    let mut reader = std::io::Cursor::new(bytes);
+    match format {
+        AudioFormat::Flac => read_pictures_flac(&mut reader),
+        AudioFormat::Ogg => {
+            let is_opus =
+                super::vorbis::ogg_is_opus(bytes).map_err(|reason| Refusal::SaveFailed {
+                    reason: format!("pictures unreadable: {reason}"),
+                })?;
+            read_pictures_ogg(&mut reader, is_opus)
         }
+        AudioFormat::Opus => read_pictures_ogg(&mut reader, true),
+        AudioFormat::Mp3 => {
+            let tag_at_start = matches!(parse_id3_deep(bytes), Ok(Some(_)));
+            read_pictures_mp3(&mut reader, tag_at_start, bytes)
+        }
+        AudioFormat::M4a => read_pictures_mp4(&mut reader),
+        AudioFormat::Aac | AudioFormat::Wav => Ok(Vec::new()),
     }
-    let spec = |picture: &lofty::picture::Picture, info: Option<[u32; 4]>| PictureSpec {
+}
+
+fn picture_read_failed<E: std::error::Error>(error: E) -> Refusal {
+    Refusal::SaveFailed {
+        reason: format!("pictures unreadable: {}", error_chain(&error)),
+    }
+}
+
+fn picture_spec(picture: &lofty::picture::Picture, info: Option<[u32; 4]>) -> PictureSpec {
+    PictureSpec {
         kind: picture.pic_type().as_u8(),
         mime: picture
             .mime_type()
@@ -111,98 +122,118 @@ pub(super) fn read_pictures(
         description: picture.description().unwrap_or_default().to_owned(),
         data: picture.data().to_vec(),
         info,
-    };
-    let with_info = |list: &[(lofty::picture::Picture, lofty::picture::PictureInformation)]| {
-        list.iter()
-            .map(|(picture, info)| {
-                spec(
-                    picture,
-                    Some([info.width, info.height, info.color_depth, info.num_colors]),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let options = lofty::config::ParseOptions::new().read_properties(false);
-    let mut reader = std::io::Cursor::new(bytes);
-    match format {
-        AudioFormat::Flac => {
-            let file = lofty::flac::FlacFile::read_from(&mut reader, options).map_err(failed)?;
-            // Pictures sit in their own blocks; any inside the comment
-            // block come after them, as lofty writes them back.
-            let mut out = with_info(file.pictures());
-            if let Some(comments) = file.vorbis_comments() {
-                out.extend(with_info(comments.pictures()));
-            }
-            Ok(out)
-        }
-        AudioFormat::Ogg => {
-            let is_opus =
-                super::vorbis::ogg_is_opus(bytes).map_err(|reason| Refusal::SaveFailed {
-                    reason: format!("pictures unreadable: {reason}"),
-                })?;
-            if is_opus {
-                let file = lofty::ogg::OpusFile::read_from(&mut reader, options).map_err(failed)?;
-                Ok(with_info(file.vorbis_comments().pictures()))
-            } else {
-                let file =
-                    lofty::ogg::VorbisFile::read_from(&mut reader, options).map_err(failed)?;
-                Ok(with_info(file.vorbis_comments().pictures()))
-            }
-        }
-        AudioFormat::Opus => {
-            let file = lofty::ogg::OpusFile::read_from(&mut reader, options).map_err(failed)?;
-            Ok(with_info(file.vorbis_comments().pictures()))
-        }
-        AudioFormat::Mp3 | AudioFormat::M4a => {
-            let (tag_type, file_type) = if format == AudioFormat::Mp3 {
-                (TagType::Id3v2, lofty::file::FileType::Mpeg)
-            } else {
-                (TagType::Mp4Ilst, lofty::file::FileType::Mp4)
-            };
-            // The format is known, as it is to the save's own read from the
-            // path; guessing it from the bytes fails on an MP3 whose ID3v2
-            // tag is followed by padding outside its size. The save still
-            // checks the type from the bytes, with its own window, so a
-            // file that check would not recognise is unreadable here.
-            if format == AudioFormat::Mp3 {
-                let tag_at_start = matches!(parse_id3_deep(bytes), Ok(Some(_)));
-                let guessed = lofty::probe::Probe::new(std::io::Cursor::new(bytes))
-                    .options(save_parse_options(tag_at_start, bytes))
-                    .guess_file_type()
-                    .map_err(failed)?
-                    .file_type();
-                if guessed != Some(file_type) {
-                    return Err(Refusal::SaveFailed {
-                        reason:
-                            "pictures unreadable: the save would not recognise the file as an MP3"
-                                .to_owned(),
-                    });
-                }
-            }
-            let tagged = lofty::probe::Probe::with_file_type(&mut reader, file_type)
-                .options(options)
-                .read()
-                .map_err(failed)?;
-            let mut out: Vec<PictureSpec> = tagged
-                .tag(tag_type)
-                .map(|tag| {
-                    tag.pictures()
-                        .iter()
-                        .map(|picture| spec(picture, None))
-                        .collect()
-                })
-                .unwrap_or_default();
-            // MP4 stores no picture type; the first `covr` is the front
-            // cover by convention (iTunes, Picard).
-            if format == AudioFormat::M4a {
-                for (index, picture) in out.iter_mut().enumerate() {
-                    picture.kind = if index == 0 { 3 } else { 0 };
-                }
-            }
-            Ok(out)
-        }
-        AudioFormat::Aac | AudioFormat::Wav => Ok(Vec::new()),
     }
+}
+
+fn pictures_with_info(
+    list: &[(lofty::picture::Picture, lofty::picture::PictureInformation)],
+) -> Vec<PictureSpec> {
+    list.iter()
+        .map(|(picture, info)| {
+            picture_spec(
+                picture,
+                Some([info.width, info.height, info.color_depth, info.num_colors]),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn read_pictures_flac<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+) -> Result<Vec<PictureSpec>, Refusal> {
+    use lofty::file::AudioFile as _;
+    use lofty::ogg::OggPictureStorage as _;
+    let options = lofty::config::ParseOptions::new().read_properties(false);
+    let file = lofty::flac::FlacFile::read_from(reader, options).map_err(picture_read_failed)?;
+    // Pictures sit in their own blocks; any inside the comment
+    // block come after them, as lofty writes them back.
+    let mut out = pictures_with_info(file.pictures());
+    if let Some(comments) = file.vorbis_comments() {
+        out.extend(pictures_with_info(comments.pictures()));
+    }
+    Ok(out)
+}
+
+pub(super) fn read_pictures_ogg<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+    is_opus: bool,
+) -> Result<Vec<PictureSpec>, Refusal> {
+    use lofty::file::AudioFile as _;
+    use lofty::ogg::OggPictureStorage as _;
+    let options = lofty::config::ParseOptions::new().read_properties(false);
+    if is_opus {
+        let file = lofty::ogg::OpusFile::read_from(reader, options).map_err(picture_read_failed)?;
+        Ok(pictures_with_info(file.vorbis_comments().pictures()))
+    } else {
+        let file =
+            lofty::ogg::VorbisFile::read_from(reader, options).map_err(picture_read_failed)?;
+        Ok(pictures_with_info(file.vorbis_comments().pictures()))
+    }
+}
+
+pub(super) fn read_pictures_mp3<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+    tag_at_start: bool,
+    head: &[u8],
+) -> Result<Vec<PictureSpec>, Refusal> {
+    let options = lofty::config::ParseOptions::new().read_properties(false);
+    // The format is known, as it is to the save's own read from the
+    // path; guessing it from the bytes fails on an MP3 whose ID3v2
+    // tag is followed by padding outside its size. The save still
+    // checks the type from the bytes, with its own window, so a
+    // file that check would not recognise is unreadable here.
+    let guessed = lofty::probe::Probe::new(&mut *reader)
+        .options(save_parse_options(tag_at_start, head))
+        .guess_file_type()
+        .map_err(picture_read_failed)?
+        .file_type();
+    if guessed != Some(lofty::file::FileType::Mpeg) {
+        return Err(Refusal::SaveFailed {
+            reason: "pictures unreadable: the save would not recognise the file as an MP3"
+                .to_owned(),
+        });
+    }
+    reader
+        .seek(std::io::SeekFrom::Start(0))
+        .map_err(picture_read_failed)?;
+    let tagged = lofty::probe::Probe::with_file_type(reader, lofty::file::FileType::Mpeg)
+        .options(options)
+        .read()
+        .map_err(picture_read_failed)?;
+    Ok(tagged
+        .tag(TagType::Id3v2)
+        .map(|tag| {
+            tag.pictures()
+                .iter()
+                .map(|picture| picture_spec(picture, None))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+pub(super) fn read_pictures_mp4<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+) -> Result<Vec<PictureSpec>, Refusal> {
+    let options = lofty::config::ParseOptions::new().read_properties(false);
+    let tagged = lofty::probe::Probe::with_file_type(reader, lofty::file::FileType::Mp4)
+        .options(options)
+        .read()
+        .map_err(picture_read_failed)?;
+    let mut out: Vec<PictureSpec> = tagged
+        .tag(TagType::Mp4Ilst)
+        .map(|tag| {
+            tag.pictures()
+                .iter()
+                .map(|picture| picture_spec(picture, None))
+                .collect()
+        })
+        .unwrap_or_default();
+    // MP4 stores no picture type; the first `covr` is the front
+    // cover by convention (iTunes, Picard).
+    for (index, picture) in out.iter_mut().enumerate() {
+        picture.kind = if index == 0 { 3 } else { 0 };
+    }
+    Ok(out)
 }
 
 /// File each field read into the document.

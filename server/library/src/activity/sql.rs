@@ -66,10 +66,16 @@ droppedneedle_kernel::sql! {
              LEFT JOIN local_artists ar ON ar.id = a.album_artist_id \
              WHERE j.state IN ('queued','running','deferred') AND j.failure_code IS NOT NULL \
              ORDER BY j.priority, j.created_at, j.rowid LIMIT ?1";
-    pub(super) OPERATION_WORK = "SELECT j.id, j.kind, s.purpose, s.phase, \
+    pub(super) OPERATION_WORK = "SELECT j.id, j.kind, \
+         COALESCE(s.purpose, ms.mode) AS purpose, \
+         COALESCE(s.phase, ms.phase) AS phase, \
+         json_extract(ms.profile_snapshot_json, '$.profile.name') AS profile_name, \
          j.state, j.expected_work_count, j.completed_count, j.succeeded_count, \
          j.failed_count, j.skipped_count, j.started_at, j.updated_at \
-         FROM library_operation_jobs j LEFT JOIN library_repair_snapshots s ON s.job_id = j.id \
+         FROM library_operation_jobs j \
+         LEFT JOIN library_repair_snapshots s ON s.job_id = j.id \
+         LEFT JOIN library_management_job_snapshots ms ON ms.job_id = j.id \
+         AND j.kind = 'library_management' \
          WHERE j.state IN ('queued','running','paused') \
          ORDER BY j.updated_at DESC, j.id DESC LIMIT 20";
     pub(super) STREAM_REVISION = "SELECT value FROM library_event_stream_revisions WHERE stream_kind = ?1";
@@ -112,6 +118,7 @@ droppedneedle_kernel::sql! {
         kind: OperationKind,
         purpose: Option<String>,
         phase: Option<String>,
+        profile_name: Option<String>,
         state: OperationState,
         expected_work_count: i64,
         completed_count: i64,

@@ -815,6 +815,12 @@ fn stream(
     })
 }
 
+/// Prove a path names a symlink-free regular file and return its byte size
+/// without reading or hashing its contents.
+pub fn stat_regular_file(path: &Path) -> Result<u64, PublishError> {
+    open_regular(path).map(|(_, stat)| stat.size)
+}
+
 /// Prove a path names a symlink-free regular file and hash it, reading it
 /// in pieces: no file is ever held whole in memory.
 pub fn hash_regular_file(path: &Path) -> Result<Hashed, PublishError> {

@@ -213,18 +213,57 @@ pub fn seal_revision(revision: &str) -> u64 {
     u64::from_str_radix(&hex[..16], 16).unwrap_or(0)
 }
 
-/// Tagging scripts compiled once per job.
-pub struct CompiledScripts(Vec<(TaggingScript, Result<Vec<Statement>, script::ScriptFault>)>);
+/// One path rule's condition and template compiled once per job.
+pub struct CompiledPathRule {
+    pub name: String,
+    pub condition: Result<script::Expr, script::ScriptFault>,
+    pub template: Result<Vec<script::Segment>, script::ScriptFault>,
+}
+
+/// Tagging scripts, naming templates, and path rules compiled once per job.
+pub struct CompiledScripts {
+    tagging: Vec<(TaggingScript, Result<Vec<Statement>, script::ScriptFault>)>,
+    pub naming: Result<Vec<script::Segment>, script::ScriptFault>,
+    pub multi_disc_naming: Option<Result<Vec<script::Segment>, script::ScriptFault>>,
+    pub path_rules: Vec<CompiledPathRule>,
+}
 
 impl CompiledScripts {
     pub fn new(pinned: &PinnedProfile) -> Self {
-        Self(
-            pinned
-                .tagging_scripts
-                .iter()
-                .map(|script| (script.clone(), script::compile_tagging(&script.source)))
-                .collect(),
-        )
+        let tagging = pinned
+            .tagging_scripts
+            .iter()
+            .map(|script| (script.clone(), script::compile_tagging(&script.source)))
+            .collect();
+        let naming = script::compile_naming(&pinned.naming_script.source);
+        let multi_disc_naming = pinned
+            .multi_disc_naming_script
+            .as_ref()
+            .map(|script| script::compile_naming(&script.source));
+        let path_rules = pinned
+            .profile
+            .organization
+            .path_rules
+            .iter()
+            .map(|rule| {
+                let name = if rule.label.is_empty() {
+                    rule.id.clone()
+                } else {
+                    rule.label.clone()
+                };
+                CompiledPathRule {
+                    name,
+                    condition: script::compile_expression(&rule.condition, 1, 1),
+                    template: script::compile_naming(&rule.template),
+                }
+            })
+            .collect();
+        Self {
+            tagging,
+            naming,
+            multi_disc_naming,
+            path_rules,
+        }
     }
 }
 
@@ -908,7 +947,7 @@ pub fn plan_tags(
                 protected.insert(spelling.to_owned());
             }
         }
-        for (script, program) in &scripts.0 {
+        for (script, program) in &scripts.tagging {
             let program = program
                 .as_ref()
                 .map_err(|fault| reasons::script_failed(&script.name, &fault.to_string()))?;

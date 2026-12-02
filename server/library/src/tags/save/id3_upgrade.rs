@@ -202,15 +202,10 @@ pub(super) fn frames_kept_once(tag: &DeepId3, pictures: PicturesPlan) -> Option<
 /// joins several values of one text frame with "/", and a read gives
 /// them back as one value.
 pub fn id3_lands_as_v23(at: TrackFile<'_>) -> Result<bool, TagsError> {
-    let path = at.path();
-    if format_for_path(path)? != AudioFormat::Mp3 {
+    if format_for_path(at.path())? != AudioFormat::Mp3 {
         return Ok(false);
     }
-    let bytes = at.read().map_err(|source| TagsError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
-    id3_lands_as_v23_bytes(path, &bytes)
+    super::inspect::inspect_file(at, false)?.id3_lands_as_v23()
 }
 
 /// Whether `bytes` from `path` will land as ID3v2.3 on save.

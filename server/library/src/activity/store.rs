@@ -313,10 +313,14 @@ pub struct OperationWork {
     pub id: String,
     pub kind: OperationKind,
     /// A repair's purpose (`existing_matches`, `management_readiness`,
-    /// `catalog_identity_hygiene`).
+    /// `catalog_identity_hygiene`) or a management job's mode (`preview`,
+    /// `apply`, `undo`, `restore`).
     pub purpose: Option<String>,
-    /// A repair's phase: `dry_run` (checking) or `apply`.
+    /// A repair's phase (`dry_run`, `apply`) or a management job's phase
+    /// (`planning`, `applying`, `undoing`, `restoring`).
     pub phase: Option<String>,
+    /// Pinned profile name for a management job, when present.
+    pub profile_name: Option<String>,
     pub state: OperationState,
     pub expected: u64,
     pub completed: u64,
@@ -338,6 +342,7 @@ pub fn operation_work(conn: &Connection) -> rusqlite::Result<Vec<OperationWork>>
                 kind: job.kind,
                 purpose: job.purpose,
                 phase: job.phase,
+                profile_name: job.profile_name,
                 state: job.state,
                 expected: count(job.expected_work_count),
                 completed: count(job.completed_count),
