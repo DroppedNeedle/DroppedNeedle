@@ -41,12 +41,15 @@ use super::scan::coordinator::{
 use super::scan::pool::{BlockingPool, IO_WORKERS, cpu_workers};
 use super::scan::roots::RootRegistry;
 use super::scan::sqlite_store::SqliteScanStore;
-use super::scan::watcher::{DirtyScopes, WatcherState, WorkWakeups};
+use super::scan::watcher::{DirtyScopes, WatcherState, WatcherSync, WorkWakeups};
 use super::scans::Scans;
 use super::service::{Identification, ServiceError};
 use super::settings::LibrarySettings;
 use super::sound::SoundAnalysis;
+pub use crate::corrections::continuation::{NoopTrackRetargeter, TrackRetargeter};
 use crate::jobs::service::Operations;
+use crate::publish::paths::{CollisionKey, collision_key};
+use crate::publish::planner::{PlanBundle, PlanItem};
 use crate::publish::session::{PublishCell, Publishing};
 use crate::removal::Mutations;
 use droppedneedle_kernel::ids::IdGenerator;
@@ -55,6 +58,362 @@ use droppedneedle_kernel::runtime_config::{Live, Plain};
 
 /// Scan coordinator over the wired seams.
 pub type ScanCoordinator = LibraryScanCoordinator<LoftyTagReader>;
+
+#[derive(Debug, Default)]
+struct RootCounts {
+    scanning: usize,
+    publishing: usize,
+}
+
+/// Per-root activity tracker coordinating scans, publishes, and the folder
+/// watcher so activity on one root never blocks unrelated roots.
+#[derive(Debug, Clone, Default)]
+pub struct RootActivityGate {
+    inner: Arc<std::sync::Mutex<HashMap<String, RootCounts>>>,
+}
+
+/// RAII guard decrementing `publishing` counts for a bundle's roots on drop.
+pub struct PublishRootGuard {
+    gate: RootActivityGate,
+    roots: Vec<String>,
+}
+
+/// RAII guard decrementing `scanning` counts for a scan's roots on drop.
+pub struct ScanRootGuard {
+    gate: RootActivityGate,
+    roots: Vec<String>,
+}
+
+impl RootActivityGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn enter_publish(&self, roots: impl IntoIterator<Item = String>) -> PublishRootGuard {
+        let mut unique: Vec<String> = roots.into_iter().collect();
+        unique.sort();
+        unique.dedup();
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for root in &unique {
+            map.entry(root.clone()).or_default().publishing += 1;
+        }
+        PublishRootGuard {
+            gate: self.clone(),
+            roots: unique,
+        }
+    }
+
+    pub fn enter_scan(&self, roots: impl IntoIterator<Item = String>) -> ScanRootGuard {
+        let mut unique: Vec<String> = roots.into_iter().collect();
+        unique.sort();
+        unique.dedup();
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for root in &unique {
+            map.entry(root.clone()).or_default().scanning += 1;
+        }
+        ScanRootGuard {
+            gate: self.clone(),
+            roots: unique,
+        }
+    }
+
+    pub fn is_scanning_any(&self, roots: &[String]) -> bool {
+        let map = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        roots
+            .iter()
+            .any(|root| map.get(root).is_some_and(|counts| counts.scanning > 0))
+    }
+
+    pub fn is_publishing(&self, root_id: &str) -> bool {
+        let map = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.get(root_id).is_some_and(|counts| counts.publishing > 0)
+    }
+}
+
+impl Drop for PublishRootGuard {
+    fn drop(&mut self) {
+        let mut map = self
+            .gate
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for root in &self.roots {
+            if let Some(counts) = map.get_mut(root) {
+                counts.publishing = counts.publishing.saturating_sub(1);
+                if counts.scanning == 0 && counts.publishing == 0 {
+                    map.remove(root);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ScanRootGuard {
+    fn drop(&mut self) {
+        let mut map = self
+            .gate
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for root in &self.roots {
+            if let Some(counts) = map.get_mut(root) {
+                counts.scanning = counts.scanning.saturating_sub(1);
+                if counts.scanning == 0 && counts.publishing == 0 {
+                    map.remove(root);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct InFlightState {
+    track_ids: std::collections::HashSet<String>,
+    source_paths: std::collections::HashSet<CollisionKey>,
+    dest_paths: std::collections::HashSet<CollisionKey>,
+}
+
+/// In-flight publish conflict registry. Prevents concurrent publishes from
+/// overlapping on any track id, source path, or destination path while
+/// allowing disjoint bundles to stage and place in parallel. Never held
+/// across filesystem I/O or database calls.
+#[derive(Debug, Clone, Default)]
+pub struct InFlightRegistry {
+    inner: Arc<std::sync::Mutex<InFlightState>>,
+}
+
+/// RAII guard releasing claimed track ids and paths on drop.
+pub struct InFlightGuard {
+    registry: InFlightRegistry,
+    track_ids: Vec<String>,
+    source_paths: Vec<CollisionKey>,
+    dest_paths: Vec<CollisionKey>,
+}
+
+impl InFlightRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Claim `track_ids`, `source_paths`, and `dest_paths` for one publish.
+    /// Fails with a collision error if any track id overlaps an active
+    /// publish or if any source/destination path overlaps an active publish's
+    /// source or destination paths.
+    pub fn try_claim(
+        &self,
+        track_ids: impl IntoIterator<Item = String>,
+        source_paths: impl IntoIterator<Item = CollisionKey>,
+        dest_paths: impl IntoIterator<Item = CollisionKey>,
+    ) -> Result<InFlightGuard, crate::publish::PublishError> {
+        let mut tracks: Vec<String> = track_ids.into_iter().collect();
+        tracks.sort();
+        tracks.dedup();
+        let mut sources: Vec<CollisionKey> = source_paths.into_iter().collect();
+        sources.sort();
+        sources.dedup();
+        let mut dests: Vec<CollisionKey> = dest_paths.into_iter().collect();
+        dests.sort();
+        dests.dedup();
+
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let conflict = tracks.iter().any(|id| state.track_ids.contains(id))
+            || sources
+                .iter()
+                .any(|key| state.source_paths.contains(key) || state.dest_paths.contains(key))
+            || dests
+                .iter()
+                .any(|key| state.source_paths.contains(key) || state.dest_paths.contains(key));
+        if conflict {
+            return Err(crate::publish::PublishError::Collision(
+                "another managed write is already in progress for one of these files".into(),
+            ));
+        }
+        for id in &tracks {
+            state.track_ids.insert(id.clone());
+        }
+        for key in &sources {
+            state.source_paths.insert(key.clone());
+        }
+        for key in &dests {
+            state.dest_paths.insert(key.clone());
+        }
+        Ok(InFlightGuard {
+            registry: self.clone(),
+            track_ids: tracks,
+            source_paths: sources,
+            dest_paths: dests,
+        })
+    }
+
+    /// Claim every track id, source path, and destination path touched by
+    /// `items`.
+    pub fn try_claim_items(
+        &self,
+        items: &[PlanItem],
+    ) -> Result<InFlightGuard, crate::publish::PublishError> {
+        let mut tracks = Vec::new();
+        let mut sources = Vec::new();
+        let mut dests = Vec::new();
+        for item in items {
+            tracks.push(item.track_id.clone());
+            if let Some(replaced) = &item.replaces
+                && let Some(replaced_id) = &replaced.track_id
+            {
+                tracks.push(replaced_id.clone());
+            }
+            sources.push(collision_key(&item.source_root, &item.source_rel));
+            dests.push(collision_key(&item.dest_root, &item.dest_rel));
+            for sidecar in &item.sidecars {
+                sources.push(collision_key(&sidecar.source_root, &sidecar.source_rel));
+                dests.push(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
+            }
+            for output in &item.outputs {
+                dests.push(collision_key(&output.dest_root, &output.dest_rel));
+            }
+            for removal in &item.removals {
+                dests.push(collision_key(&removal.dest_root, &removal.dest_rel));
+            }
+        }
+        self.try_claim(tracks, sources, dests)
+    }
+
+    /// Claim every track id, source path, and destination path touched by
+    /// `bundle`.
+    pub fn try_claim_bundle(
+        &self,
+        bundle: &PlanBundle,
+    ) -> Result<InFlightGuard, crate::publish::PublishError> {
+        let mut tracks = Vec::new();
+        let mut sources = Vec::new();
+        let mut dests = Vec::new();
+        for item in &bundle.items {
+            tracks.push(item.track_id.clone());
+            if let Some(replaced) = &item.replaces
+                && let Some(replaced_id) = &replaced.track_id
+            {
+                tracks.push(replaced_id.clone());
+            }
+            sources.push(collision_key(&item.source_root, &item.source_rel));
+            dests.push(collision_key(&item.dest_root, &item.dest_rel));
+            for sidecar in &item.sidecars {
+                sources.push(collision_key(&sidecar.source_root, &sidecar.source_rel));
+                dests.push(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
+            }
+            for output in &item.outputs {
+                dests.push(collision_key(&output.dest_root, &output.dest_rel));
+            }
+            for removal in &item.removals {
+                dests.push(collision_key(&removal.dest_root, &removal.dest_rel));
+            }
+        }
+        if let Some(removal) = &bundle.removal {
+            for item in &removal.items {
+                tracks.push(item.track_id.clone());
+                sources.push(collision_key(&item.seal.root_id, &item.seal.relative_path));
+                dests.push(collision_key(&item.seal.root_id, &item.seal.relative_path));
+            }
+            for sidecar in &removal.sidecars {
+                sources.push(collision_key(&sidecar.root_id, &sidecar.relative_path));
+                dests.push(collision_key(&sidecar.root_id, &sidecar.relative_path));
+            }
+        }
+        if let Some(put_back) = &bundle.put_back {
+            for item in &put_back.items {
+                if let Some(track_id) = &item.track_id {
+                    tracks.push(track_id.clone());
+                }
+                dests.push(collision_key(&item.root_id, &item.relative_path));
+            }
+        }
+        if let Some(added) = &bundle.added {
+            dests.push(collision_key(
+                &added.file.root_id,
+                &added.file.relative_path,
+            ));
+        }
+        self.try_claim(tracks, sources, dests)
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .registry
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for id in &self.track_ids {
+            state.track_ids.remove(id);
+        }
+        for key in &self.source_paths {
+            state.source_paths.remove(key);
+        }
+        for key in &self.dest_paths {
+            state.dest_paths.remove(key);
+        }
+    }
+}
+
+/// Every distinct root id touched by `items`.
+pub(crate) fn items_roots(items: &[PlanItem]) -> Vec<String> {
+    let mut roots = Vec::new();
+    for item in items {
+        roots.push(item.source_root.clone());
+        roots.push(item.dest_root.clone());
+        for sidecar in &item.sidecars {
+            roots.push(sidecar.source_root.clone());
+            roots.push(sidecar.dest_root.clone());
+        }
+        for output in &item.outputs {
+            roots.push(output.dest_root.clone());
+        }
+        for removal in &item.removals {
+            roots.push(removal.dest_root.clone());
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+/// Every distinct root id touched by `bundle`.
+pub(crate) fn bundle_roots(bundle: &PlanBundle) -> Vec<String> {
+    let mut roots = items_roots(&bundle.items);
+    if let Some(removal) = &bundle.removal {
+        for item in &removal.items {
+            roots.push(item.seal.root_id.clone());
+        }
+        for sidecar in &removal.sidecars {
+            roots.push(sidecar.root_id.clone());
+        }
+    }
+    if let Some(put_back) = &bundle.put_back {
+        for item in &put_back.items {
+            roots.push(item.root_id.clone());
+        }
+    }
+    if let Some(added) = &bundle.added {
+        roots.push(added.file.root_id.clone());
+    }
+    roots.sort();
+    roots.dedup();
+    roots
+}
 
 /// What identification and contributions ask the outside services
 /// through: [`Endpoints::live`] in production, scripted ports in a test.
@@ -195,7 +554,11 @@ pub struct LibraryCore {
     pub(crate) root_dirs: RootDirs,
     pub(crate) dirty: DirtyScopes,
     pub(crate) wakeups: WorkWakeups,
-    pub(crate) publish: Arc<std::sync::Mutex<PublishCell>>,
+    pub(crate) watcher_sync: WatcherSync,
+    pub(crate) root_activity: RootActivityGate,
+    pub(crate) in_flight: InFlightRegistry,
+    pub(crate) track_retargeter: Arc<dyn TrackRetargeter>,
+    pub(crate) publish: Arc<std::sync::RwLock<PublishCell>>,
     pub(crate) placement: crate::publish::session::RootPlacement,
     pub(crate) held_bundles: crate::publish::session::HeldBundles,
     pub(crate) bins: super::publish::bin::BinSource,
@@ -210,11 +573,14 @@ pub struct LibraryCore {
 impl LibraryCore {
     /// Load the roots and open nothing yet: the cell opens on its first
     /// refresh. A commit queues its follow-up work on `queue`; a
-    /// configured recycle bin stays clear of `download_trees`.
+    /// configured recycle bin stays clear of `download_trees`; track
+    /// continuations and empty-album forgets keep playback events aligned
+    /// through `track_retargeter`.
     pub fn build(
         platform: &droppedneedle_kernel::platform::Platform,
         queue: droppedneedle_kernel::jobs::queue::JobQueue,
         download_trees: super::publish::bin::DownloadTrees,
+        track_retargeter: Arc<dyn TrackRetargeter>,
     ) -> Result<Self, String> {
         let settings =
             LibrarySettings::new(&platform.settings, platform.config.timezone.as_deref());
@@ -243,12 +609,17 @@ impl LibraryCore {
         let blobs = super::publish::BlobStore::new(droppedneedle_kernel::db::UndoDir::new(
             platform.config.undo_dir(),
         ));
+        let watcher_sync = WatcherSync::new();
+        let root_activity = RootActivityGate::new();
+        let in_flight = InFlightRegistry::new();
         let publish = PublishCell::new(
             platform.db.clone(),
             bins.clone(),
             queue,
             platform.clock.clone(),
             blobs.clone(),
+            watcher_sync.clone(),
+            track_retargeter.clone(),
         );
         Ok(Self {
             ids: platform.ids.clone(),
@@ -257,14 +628,103 @@ impl LibraryCore {
             root_dirs,
             dirty: DirtyScopes::new(),
             wakeups: WorkWakeups::from_shared(platform.db.topic_wakeups()),
+            watcher_sync,
+            root_activity,
+            in_flight,
+            track_retargeter,
             placement: publish.placement(),
-            publish: Arc::new(std::sync::Mutex::new(publish)),
+            publish: Arc::new(std::sync::RwLock::new(publish)),
             held_bundles: crate::publish::session::HeldBundles::new(platform.db.clone()),
             bins,
             clock: platform.clock.clone(),
             blobs,
             root_problems_at,
         })
+    }
+
+    /// Live post-cleanup folder digest channel to the folder watcher.
+    pub fn watcher_sync(&self) -> &WatcherSync {
+        &self.watcher_sync
+    }
+
+    /// Per-root scan/publish activity tracker.
+    pub fn root_activity(&self) -> &RootActivityGate {
+        &self.root_activity
+    }
+
+    /// In-flight publish conflict registry.
+    pub fn in_flight(&self) -> &InFlightRegistry {
+        &self.in_flight
+    }
+
+    /// Acquire a shared read guard on `publish`, briefly upgrading to a write
+    /// lock only when `registry` calls for a session refresh. Concurrent
+    /// non-overlapping publishes share the read guard.
+    pub(crate) fn read_open_publish(
+        &self,
+        registry: &RootRegistry,
+    ) -> Result<std::sync::RwLockReadGuard<'_, PublishCell>, crate::publish::PublishError> {
+        loop {
+            {
+                let guard = self
+                    .publish
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let session = guard.session(registry);
+                if !guard.needs_refresh(&session) && !(session.is_empty() && guard.cell.is_some()) {
+                    return Ok(guard);
+                }
+            }
+            {
+                let mut guard = self
+                    .publish
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let session = guard.session(registry);
+                guard.refresh_to(session, &self.root_dirs)?;
+            }
+        }
+    }
+
+    /// Non-blocking counterpart to [`Self::read_open_publish`]: returns
+    /// `Ok(None)` when another caller holds the exclusive write lock or
+    /// refreshed the session concurrently between the write and read re-acquire.
+    pub(crate) fn try_read_open_publish(
+        &self,
+        registry: &RootRegistry,
+    ) -> Result<Option<std::sync::RwLockReadGuard<'_, PublishCell>>, crate::publish::PublishError>
+    {
+        {
+            let guard = match self.publish.try_read() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            };
+            let session = guard.session(registry);
+            if !guard.needs_refresh(&session) && !(session.is_empty() && guard.cell.is_some()) {
+                return Ok(Some(guard));
+            }
+        }
+        {
+            let mut guard = match self.publish.try_write() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            };
+            let session = guard.session(registry);
+            guard.refresh_to(session, &self.root_dirs)?;
+        }
+        let guard = match self.publish.try_read() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+        };
+        let session = guard.session(registry);
+        if !guard.needs_refresh(&session) && !(session.is_empty() && guard.cell.is_some()) {
+            Ok(Some(guard))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Re-read the roots from the settings and swap them in when they
@@ -392,7 +852,7 @@ pub struct LibrarySetup {
     /// Contribution verification worker.
     pub contrib_worker: Arc<VerificationWorker>,
     /// Publish cell (empty until a usable root exists).
-    pub publish: Arc<std::sync::Mutex<PublishCell>>,
+    pub publish: Arc<std::sync::RwLock<PublishCell>>,
     /// Placement modes of the open publish session, readable without the
     /// cell.
     pub placement: crate::publish::session::RootPlacement,
@@ -503,15 +963,23 @@ impl LibrarySetup {
         let db = &platform.db;
         let settings =
             LibrarySettings::new(&platform.settings, platform.config.timezone.as_deref());
-        let scan_store = Arc::new(SqliteScanStore::new(db.clone(), platform.clock.clone()));
         let LibraryPorts {
             enrichment,
             scan_completed,
             core,
         } = ports;
+        let scan_store = Arc::new(SqliteScanStore::retargeting(
+            db.clone(),
+            platform.clock.clone(),
+            core.track_retargeter.clone(),
+        ));
         let registry = core.registry.clone();
         let root_dirs = core.root_dirs.clone();
-        let identify_store = Arc::new(SqliteIdentifyStore::new(db.clone(), platform.clock.clone()));
+        let identify_store = Arc::new(SqliteIdentifyStore::retargeting(
+            db.clone(),
+            platform.clock.clone(),
+            core.track_retargeter.clone(),
+        ));
         // Walks, watcher snapshots and tag reads on one pool; Chromaprint
         // and release matching on another, so identification never holds
         // the permits a scan waits on.
@@ -519,7 +987,7 @@ impl LibrarySetup {
         let cpu = BlockingPool::new(cpu_workers());
         let wakeups = core.wakeups.clone();
         let scan_changed = wakeups.clone();
-        let coordinator = Arc::new(ScanCoordinator::new(
+        let coordinator = Arc::new(ScanCoordinator::new_gated(
             scan_store.clone(),
             io.clone(),
             Arc::new(LoftyTagReader),
@@ -540,6 +1008,7 @@ impl LibrarySetup {
                 }
             })),
             wakeups.clone(),
+            core.root_activity.clone(),
         ));
         let providers = make_providers(ProviderParts {
             store: identify_store.clone(),

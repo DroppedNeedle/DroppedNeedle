@@ -85,7 +85,7 @@ pub(crate) struct SessionRoots {
 }
 
 impl SessionRoots {
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.library.is_empty() && self.remove_only.is_empty()
     }
 }
@@ -104,6 +104,10 @@ pub struct PublishCell {
     jobs: JobQueue,
     /// The undo folder each publisher keeps before-states in.
     blobs: BlobStore,
+    /// Live post-cleanup folder digest channel to the folder watcher.
+    watcher_sync: crate::scan::watcher::WatcherSync,
+    /// Cross-area port keeping playback events aligned on continuation.
+    track_retargeter: Arc<dyn crate::corrections::continuation::TrackRetargeter>,
     pub(crate) cell: Option<OpenPublish>,
     placement: RootPlacement,
     /// The roots last left out of the session, so each change is logged
@@ -448,12 +452,15 @@ impl PublishCell {
     /// An unopened cell over the application database, taking its
     /// recycle bins from `bins` and queueing a commit's follow-up work on
     /// `jobs`, with before-states kept in `blobs`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         db: Db,
         bins: BinSource,
         jobs: JobQueue,
         clock: Arc<dyn Clock>,
         blobs: BlobStore,
+        watcher_sync: crate::scan::watcher::WatcherSync,
+        track_retargeter: Arc<dyn crate::corrections::continuation::TrackRetargeter>,
     ) -> Self {
         Self {
             db,
@@ -461,6 +468,8 @@ impl PublishCell {
             bins,
             jobs,
             blobs,
+            watcher_sync,
+            track_retargeter,
             cell: None,
             placement: RootPlacement::default(),
             left_out: std::sync::Mutex::default(),
@@ -520,8 +529,14 @@ impl PublishCell {
         let Some(open) = self.cell.as_ref() else {
             return Ok(Vec::new());
         };
-        let results =
-            crate::publish::recovery::reconcile(&self.db, &open.sandbox, &self.jobs, &*self.clock)?;
+        let results = crate::publish::recovery::reconcile_synced(
+            &self.db,
+            &open.sandbox,
+            &self.jobs,
+            &*self.clock,
+            &self.watcher_sync,
+            self.track_retargeter.as_ref(),
+        )?;
         self.log_waiting(&results);
         Ok(results)
     }
@@ -641,16 +656,24 @@ impl PublishCell {
         // Recovery runs before the new session takes publishes. The
         // journal lives in the application database, so root order never
         // decides where it is.
-        let recoveries =
-            crate::publish::recovery::reconcile(&self.db, &sandbox, &self.jobs, &*self.clock)?;
+        let recoveries = crate::publish::recovery::reconcile_synced(
+            &self.db,
+            &sandbox,
+            &self.jobs,
+            &*self.clock,
+            &self.watcher_sync,
+            self.track_retargeter.as_ref(),
+        )?;
         self.log_waiting(&recoveries);
-        let publisher = Publisher::new(
+        let publisher = Publisher::new_synced(
             sandbox.clone(),
             self.db.clone(),
             FsSpaceProbe::for_library(space_roots.clone(), self.blobs.dir().path().to_path_buf()),
             self.jobs.clone(),
             Arc::clone(&self.clock),
             self.blobs.clone(),
+            self.watcher_sync.clone(),
+            self.track_retargeter.clone(),
         );
         self.placement.follow(Some(sandbox.clone()));
         self.cell = Some(OpenPublish {
@@ -664,6 +687,12 @@ impl PublishCell {
     pub(crate) fn open(&mut self) -> Result<&mut OpenPublish, PublishError> {
         self.cell
             .as_mut()
+            .ok_or_else(|| PublishError::Journal("no usable library root is configured".into()))
+    }
+
+    pub(crate) fn open_ref(&self) -> Result<&OpenPublish, PublishError> {
+        self.cell
+            .as_ref()
             .ok_or_else(|| PublishError::Journal("no usable library root is configured".into()))
     }
 
@@ -811,7 +840,8 @@ impl crate::wiring::LibraryCore {
         bytes: &mut Option<Vec<u8>>,
         terms: impl FnOnce() -> crate::publish::publisher::AddTerms<'a>,
     ) -> Option<Result<AddedPluginFile, PluginFileRefusal>> {
-        let mut cell = match self.publish.try_lock() {
+        let _root_guard = self.root_activity.enter_publish([first.to_owned()]);
+        let mut cell = match self.publish.try_write() {
             Ok(cell) => cell,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return None,
@@ -963,6 +993,59 @@ impl crate::wiring::LibraryCore {
         self.dirty.mark(root_id);
         self.wakeups.notify("scan");
     }
+}
+
+/// True when a committed publish bundle may have changed album art, lyrics
+/// marks, file paths (which can leave folder art or sidecar lyrics stale),
+/// or track presence/audio, so the album sweep / loudness / scan loops should
+/// wake. Same-path text-only tag edits refresh `local_tracks` inline and carry
+/// forward cached analyses, so they need no sweep wakeup when cleanup
+/// completed cleanly.
+pub(crate) fn bundle_needs_sweep(bundle: &PlanBundle, outcome: &PublishOutcome) -> bool {
+    if *outcome == PublishOutcome::CleanupPending
+        || bundle.removal.is_some()
+        || bundle.put_back.is_some()
+        || bundle.added.is_some()
+    {
+        return true;
+    }
+    bundle.items.iter().any(|item| {
+        item.adopt.is_some()
+            || item.replaces.is_some()
+            || item.source_root != item.dest_root
+            || item.source_rel != item.dest_rel
+            || !item.outputs.is_empty()
+            || !item.removals.is_empty()
+            || !item.sidecars.is_empty()
+            || item.managed_updates.iter().any(|update| {
+                matches!(
+                    update,
+                    crate::publish::tags_seam::TagUpdate::Pictures(_)
+                        | crate::publish::tags_seam::TagUpdate::Field {
+                            field: crate::tags::TagField::Lyrics,
+                            ..
+                        }
+                        | crate::publish::tags_seam::TagUpdate::Spelling {
+                            field: crate::tags::TagField::Lyrics,
+                            ..
+                        }
+                )
+            })
+    })
+}
+
+/// True when a committed publish bundle still needs a follow-up scan: cleanup
+/// stayed pending, a file was added, or a non-`from_match` bundle modified
+/// tags/pictures so `commit_bundle` left `stat_revision` unsynced for
+/// re-identification and skipped `WatcherSync`.
+pub(crate) fn bundle_needs_rescan(bundle: &PlanBundle, outcome: &PublishOutcome) -> bool {
+    *outcome == PublishOutcome::CleanupPending
+        || bundle.added.is_some()
+        || (!bundle.from_match
+            && bundle
+                .items
+                .iter()
+                .any(|item| item.adopt.is_none() && !item.managed_updates.is_empty()))
 }
 
 /// A bundle sealed with the pinned revisions, for a publish no person
@@ -1220,7 +1303,7 @@ impl Publishing {
             let registry = core.live_registry();
             let mut cell = core
                 .publish
-                .lock()
+                .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let recoveries = cell
                 .refresh(&registry, &core.root_dirs)
@@ -1583,15 +1666,11 @@ impl Publishing {
         }
         let registry = self.core.live_registry();
         let sandbox = {
-            let mut cell = self
+            let cell = self
                 .core
-                .publish
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let session = cell.session(&registry);
-            cell.refresh_to(session, &self.core.root_dirs)
+                .read_open_publish(&registry)
                 .map_err(publish_error)?;
-            cell.open().map_err(publish_error)?.sandbox.clone()
+            cell.open_ref().map_err(publish_error)?.sandbox.clone()
         };
         // Accepted album identity first: without an exact release the
         // whole bundle blocks before any file is touched.
@@ -1778,22 +1857,37 @@ impl Publishing {
                 message: "Preview expired; plan it again".to_owned(),
             });
         }
-        let mut cell = self
+        let _root_guard = self
             .core
-            .publish
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let registry = self.core.live_registry();
-        cell.refresh(&registry, &self.core.root_dirs)
+            .root_activity
+            .enter_publish(crate::wiring::bundle_roots(&entry.sealed.bundle));
+        let _in_flight = self
+            .core
+            .in_flight
+            .try_claim_bundle(&entry.sealed.bundle)
             .map_err(publish_error)?;
-        let open = cell.open().map_err(publish_error)?;
+        let registry = self.core.live_registry();
+        let cell = self
+            .core
+            .read_open_publish(&registry)
+            .map_err(publish_error)?;
+        let open = cell.open_ref().map_err(publish_error)?;
         let live = self.seal_live(&open.sandbox, &entry.sealed.bundle, &token_hash)?;
         open.publisher.set_undo_retention_days(retention);
         let outcome = open
             .publisher
             .publish_as(&entry.sealed, &live, &entry.docs, applied_by)
             .map_err(publish_error)?;
-        self.core.sweep_soon();
+        if bundle_needs_rescan(&entry.sealed.bundle, &outcome) {
+            for item in &entry.sealed.bundle.items {
+                self.core.dirty.mark(&item.source_root);
+                self.core.dirty.mark(&item.dest_root);
+            }
+            self.core.wakeups.notify("scan");
+        }
+        if bundle_needs_sweep(&entry.sealed.bundle, &outcome) {
+            self.core.sweep_soon();
+        }
         Ok(AppliedBundle {
             bundle_id: entry.sealed.bundle.id.clone(),
             outcome,
@@ -1901,7 +1995,7 @@ impl Publishing {
         let mut cell = self
             .core
             .publish
-            .lock()
+            .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let registry = self.core.live_registry();
         let session = cell.session(&registry);
@@ -1918,14 +2012,8 @@ impl Publishing {
     /// the root set changed. Blocking.
     pub(crate) fn publish_sandbox(&self) -> Result<Sandbox, PublishError> {
         let registry = self.core.live_registry();
-        let mut cell = self
-            .core
-            .publish
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let session = cell.session(&registry);
-        cell.refresh_to(session, &self.core.root_dirs)?;
-        Ok(cell.open()?.sandbox.clone())
+        let cell = self.core.read_open_publish(&registry)?;
+        Ok(cell.open_ref()?.sandbox.clone())
     }
 
     /// Probe one root now, under the session the saved library folders
@@ -1941,7 +2029,7 @@ impl Publishing {
         let mut cell = self
             .core
             .publish
-            .lock()
+            .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let registry = self.core.live_registry();
         let session = cell.session(&registry);
@@ -1974,59 +2062,76 @@ impl Publishing {
     ) -> Result<RemovalDone, crate::publish::remove::Refusal> {
         use crate::publish::JournalState;
         use crate::publish::remove::{self, Refusal};
-        let mut cell = match entry {
-            RemovalEntry::Wait => self
-                .core
-                .publish
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-            RemovalEntry::Now => match self.core.publish.try_lock() {
-                Ok(cell) => cell,
-                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => return Err(Refusal::Busy),
-            },
+        let (bundle, track_ids, policy_revision) = {
+            let registry = self.core.live_registry();
+            let cell = match entry {
+                RemovalEntry::Wait => self.core.read_open_publish(&registry)?,
+                RemovalEntry::Now => self
+                    .core
+                    .try_read_open_publish(&registry)?
+                    .ok_or(Refusal::Busy)?,
+            };
+            if switched_off(&registry) {
+                return Err(Refusal::LibraryOff);
+            }
+            let open = cell.open_ref().map_err(|_| Refusal::OutsideRoot)?;
+            let bundle_id = caller_bundle_id
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let mut removal = remove::plan(
+                &self.db,
+                &open.sandbox,
+                &bundle_id,
+                targets,
+                sidecars,
+                reason_code,
+                actor,
+                undo,
+                self.core.clock.now_system(),
+            )?;
+            removal.album_removed = album_removed;
+            removal.guard = guard;
+            let track_ids: Vec<String> = removal
+                .items
+                .iter()
+                .map(|item| item.track_id.clone())
+                .collect();
+            let policy_revision = policy_revision_u64(&registry);
+            let bundle = PlanBundle {
+                id: bundle_id,
+                items: Vec::new(),
+                profile_revision: PINNED_REVISION,
+                naming_revision: PINNED_REVISION,
+                policy_revision,
+                put_back: None,
+                added: None,
+                removal: Some(removal),
+                from_match: false,
+                commit_as_undone: false,
+            };
+            (bundle, track_ids, policy_revision)
         };
+        let _root_guard = self
+            .core
+            .root_activity
+            .enter_publish(crate::wiring::bundle_roots(&bundle));
+        let _in_flight = self
+            .core
+            .in_flight
+            .try_claim_bundle(&bundle)
+            .map_err(|_| Refusal::Busy)?;
         let registry = self.core.live_registry();
+        let cell = match entry {
+            RemovalEntry::Wait => self.core.read_open_publish(&registry)?,
+            RemovalEntry::Now => self
+                .core
+                .try_read_open_publish(&registry)?
+                .ok_or(Refusal::Busy)?,
+        };
         if switched_off(&registry) {
             return Err(Refusal::LibraryOff);
         }
-        let session = cell.session(&registry);
-        cell.refresh_to(session, &self.core.root_dirs)?;
-        let open = cell.open().map_err(|_| Refusal::OutsideRoot)?;
-        let bundle_id = caller_bundle_id
-            .map(str::to_owned)
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let mut removal = remove::plan(
-            &self.db,
-            &open.sandbox,
-            &bundle_id,
-            targets,
-            sidecars,
-            reason_code,
-            actor,
-            undo,
-            self.core.clock.now_system(),
-        )?;
-        removal.album_removed = album_removed;
-        removal.guard = guard;
-        let track_ids: Vec<String> = removal
-            .items
-            .iter()
-            .map(|item| item.track_id.clone())
-            .collect();
-        let policy_revision = policy_revision_u64(&registry);
-        let bundle = PlanBundle {
-            id: bundle_id,
-            items: Vec::new(),
-            profile_revision: PINNED_REVISION,
-            naming_revision: PINNED_REVISION,
-            policy_revision,
-            put_back: None,
-            added: None,
-            removal: Some(removal),
-            from_match: false,
-            commit_as_undone: false,
-        };
+        let open = cell.open_ref().map_err(|_| Refusal::OutsideRoot)?;
         let token_hash = sha256_hex(self.core.ids.new_id().as_bytes());
         let sealed = SealedPreview::seal(
             bundle,
@@ -2115,44 +2220,62 @@ impl Publishing {
     ) -> Result<Vec<String>, crate::publish::put_back::Refusal> {
         use crate::publish::put_back::{self, Refusal};
         let (roots, prehashed) = put_back::prepare(&self.db, removal_id, album_id)?;
-        let mut cell = match self.core.publish.try_lock() {
-            Ok(cell) => cell,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return Err(Refusal::Busy),
+        let (bundle, missing, policy_revision) = {
+            let registry = self.core.live_registry();
+            let cell = self
+                .core
+                .try_read_open_publish(&registry)?
+                .ok_or(Refusal::Busy)?;
+            if switched_off(&registry) {
+                return Err(Refusal::LibraryOff);
+            }
+            let open = cell.open_ref().map_err(|_| Refusal::OutsideRoot)?;
+            let bundle_id = uuid::Uuid::new_v4().to_string();
+            let plan = put_back::plan(
+                &self.db,
+                &open.sandbox,
+                &registry,
+                &bundle_id,
+                removal_id,
+                album_id,
+                Some(actor),
+                &roots,
+                &prehashed,
+            )?;
+            let missing = plan.missing.clone();
+            let policy_revision = policy_revision_u64(&registry);
+            let bundle = PlanBundle {
+                id: bundle_id,
+                items: Vec::new(),
+                profile_revision: PINNED_REVISION,
+                naming_revision: PINNED_REVISION,
+                policy_revision,
+                removal: None,
+                put_back: Some(plan),
+                added: None,
+                from_match: false,
+                commit_as_undone: false,
+            };
+            (bundle, missing, policy_revision)
         };
+        let _root_guard = self
+            .core
+            .root_activity
+            .enter_publish(crate::wiring::bundle_roots(&bundle));
+        let _in_flight = self
+            .core
+            .in_flight
+            .try_claim_bundle(&bundle)
+            .map_err(|_| Refusal::Busy)?;
         let registry = self.core.live_registry();
+        let cell = self
+            .core
+            .try_read_open_publish(&registry)?
+            .ok_or(Refusal::Busy)?;
         if switched_off(&registry) {
             return Err(Refusal::LibraryOff);
         }
-        let session = cell.session(&registry);
-        cell.refresh_to(session, &self.core.root_dirs)?;
-        let open = cell.open().map_err(|_| Refusal::OutsideRoot)?;
-        let bundle_id = uuid::Uuid::new_v4().to_string();
-        let plan = put_back::plan(
-            &self.db,
-            &open.sandbox,
-            &registry,
-            &bundle_id,
-            removal_id,
-            album_id,
-            Some(actor),
-            &roots,
-            &prehashed,
-        )?;
-        let missing = plan.missing.clone();
-        let policy_revision = policy_revision_u64(&registry);
-        let bundle = PlanBundle {
-            id: bundle_id,
-            items: Vec::new(),
-            profile_revision: PINNED_REVISION,
-            naming_revision: PINNED_REVISION,
-            policy_revision,
-            removal: None,
-            put_back: Some(plan),
-            added: None,
-            from_match: false,
-            commit_as_undone: false,
-        };
+        let open = cell.open_ref().map_err(|_| Refusal::OutsideRoot)?;
         let token_hash = sha256_hex(self.core.ids.new_id().as_bytes());
         let sealed = SealedPreview::seal(
             bundle,
@@ -2207,14 +2330,14 @@ impl Publishing {
         commit_as_undone: bool,
     ) -> Result<AppliedBundle, PublishError> {
         let retention = self.undo_retention_days()?;
-        let mut cell = self
+        let _root_guard = self
             .core
-            .publish
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .root_activity
+            .enter_publish(crate::wiring::items_roots(&plan_items));
+        let _in_flight = self.core.in_flight.try_claim_items(&plan_items)?;
         let registry = self.core.live_registry();
-        cell.refresh(&registry, &self.core.root_dirs)?;
-        let open = cell.open()?;
+        let cell = self.core.read_open_publish(&registry)?;
+        let open = cell.open_ref()?;
         let mut docs = BTreeMap::new();
         let mut stats = BTreeMap::new();
         for item in &plan_items {
@@ -2276,7 +2399,9 @@ impl Publishing {
             override_of,
         )?;
         let outcome = open.publisher.publish(&sealed, &live, &docs)?;
-        self.core.sweep_soon();
+        if bundle_needs_sweep(&sealed.bundle, &outcome) {
+            self.core.sweep_soon();
+        }
         Ok(AppliedBundle {
             bundle_id: sealed.bundle.id.clone(),
             outcome,
@@ -2306,15 +2431,6 @@ impl Publishing {
         bundle_id: &str,
         only_by: Option<&str>,
     ) -> Result<AppliedBundle, ServiceError> {
-        let mut cell = self
-            .core
-            .publish
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let registry = self.core.live_registry();
-        cell.refresh(&registry, &self.core.root_dirs)
-            .map_err(publish_error)?;
-        let open = cell.open().map_err(publish_error)?;
         if let Some(caller) = only_by {
             let applied_by = self
                 .db
@@ -2335,44 +2451,79 @@ impl Publishing {
             })
             .map_err(publish_error)?;
         if !matches!(added, Err(crate::publish::add::TakeBackRefusal::NotAnAdd)) {
+            let (_root_guard, _in_flight) = match &added {
+                Ok(plan) => {
+                    let root_guard = self
+                        .core
+                        .root_activity
+                        .enter_publish([plan.file.root_id.clone()]);
+                    let in_flight = self
+                        .core
+                        .in_flight
+                        .try_claim(
+                            [],
+                            [],
+                            [crate::publish::paths::collision_key(
+                                &plan.file.root_id,
+                                &plan.file.relative_path,
+                            )],
+                        )
+                        .map_err(publish_error)?;
+                    (Some(root_guard), Some(in_flight))
+                }
+                Err(_) => (None, None),
+            };
+            let registry = self.core.live_registry();
+            let cell = self
+                .core
+                .read_open_publish(&registry)
+                .map_err(publish_error)?;
+            let open = cell.open_ref().map_err(publish_error)?;
             return self.take_back(open, &registry, added);
         }
-        let files = self.undo_files_in(open, bundle_id, &|_| PINNED_OVERRIDE)?;
-        // A file whose saved copy is gone can never be undone, so it does
-        // not hold the rest of the bundle back.
-        let held = files
-            .blocked
-            .iter()
-            .any(|(_, skip)| !matches!(skip, UndoSkip::CopyMissing));
-        if held || files.eligible.is_empty() {
-            return Err(ServiceError::Conflict {
-                message: format!("Undo blocked: {}", undo_blocks(&files.blocked)),
-            });
-        }
-        let mut plan_items = Vec::new();
-        let mut docs = BTreeMap::new();
-        for file in files.eligible {
-            let path = open
-                .sandbox
-                .resolve_no_symlink(&file.plan.source_root, &file.plan.source_rel)
+        let (plan_items, docs) = {
+            let registry = self.core.live_registry();
+            let cell = self
+                .core
+                .read_open_publish(&registry)
                 .map_err(publish_error)?;
-            let root = open
-                .sandbox
-                .root_dir(&file.plan.source_root)
-                .map_err(publish_error)?;
-            docs.insert(
-                file.plan.track_id.clone(),
-                crate::publish::staging::document_for_write(
-                    TrackFile::new(root, &path),
-                    &file.plan.managed_updates,
-                )
-                .map_err(publish_error)?,
-            );
-            plan_items.push(file.plan);
-        }
-        let applied = self.publish_restoration(&mut cell, plan_items, docs, true)?;
-        drop(cell);
-        Ok(applied)
+            let open = cell.open_ref().map_err(publish_error)?;
+            let files = self.undo_files_in(open, bundle_id, &|_| PINNED_OVERRIDE)?;
+            // A file whose saved copy is gone can never be undone, so it does
+            // not hold the rest of the bundle back.
+            let held = files
+                .blocked
+                .iter()
+                .any(|(_, skip)| !matches!(skip, UndoSkip::CopyMissing));
+            if held || files.eligible.is_empty() {
+                return Err(ServiceError::Conflict {
+                    message: format!("Undo blocked: {}", undo_blocks(&files.blocked)),
+                });
+            }
+            let mut plan_items = Vec::new();
+            let mut docs = BTreeMap::new();
+            for file in files.eligible {
+                let path = open
+                    .sandbox
+                    .resolve_no_symlink(&file.plan.source_root, &file.plan.source_rel)
+                    .map_err(publish_error)?;
+                let root = open
+                    .sandbox
+                    .root_dir(&file.plan.source_root)
+                    .map_err(publish_error)?;
+                docs.insert(
+                    file.plan.track_id.clone(),
+                    crate::publish::staging::document_for_write(
+                        TrackFile::new(root, &path),
+                        &file.plan.managed_updates,
+                    )
+                    .map_err(publish_error)?,
+                );
+                plan_items.push(file.plan);
+            }
+            (plan_items, docs)
+        };
+        self.publish_restoration(plan_items, docs, true)
     }
 
     /// Undo a bundle that added a file: take the file away while it still
@@ -2380,7 +2531,7 @@ impl Publishing {
     /// and the guards.
     fn take_back(
         &self,
-        open: &mut OpenPublish,
+        open: &OpenPublish,
         registry: &RootRegistry,
         planned: Result<crate::publish::add::Added, crate::publish::add::TakeBackRefusal>,
     ) -> Result<AppliedBundle, ServiceError> {
@@ -2461,16 +2612,12 @@ impl Publishing {
         bundle_id: &str,
         override_of: &dyn Fn(&str) -> u64,
     ) -> Result<UndoFiles, ServiceError> {
-        let mut cell = self
-            .core
-            .publish
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let registry = self.core.live_registry();
-        let session = cell.session(&registry);
-        cell.refresh_to(session, &self.core.root_dirs)
+        let cell = self
+            .core
+            .read_open_publish(&registry)
             .map_err(publish_error)?;
-        let open = cell.open().map_err(publish_error)?;
+        let open = cell.open_ref().map_err(publish_error)?;
         self.undo_files_in(open, bundle_id, override_of)
     }
 
@@ -2899,43 +3046,43 @@ impl Publishing {
                 message: "Restore needs at least one track".to_owned(),
             });
         }
-        let mut cell = self
-            .core
-            .publish
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let registry = self.core.live_registry();
-        cell.refresh(&registry, &self.core.root_dirs)
-            .map_err(publish_error)?;
-        let open = cell.open().map_err(publish_error)?;
-        let files = self.baseline_files_in(open, track_ids, &|_| PINNED_OVERRIDE)?;
-        let held = files
-            .blocked
-            .iter()
-            .any(|(_, skip)| !matches!(skip, BaselineSkip::CopyMissing));
-        if held || files.eligible.is_empty() {
-            return Err(ServiceError::Conflict {
-                message: format!(
-                    "Baseline restore blocked: {}",
-                    baseline_blocks(&files.blocked)
-                ),
-            });
-        }
-        let mut plan_items = Vec::new();
-        let mut docs = BTreeMap::new();
-        for file in files.eligible {
-            docs.insert(
-                file.plan.track_id.clone(),
-                Self::live_doc_for_write(
-                    &open.sandbox,
-                    &file.plan.source_root,
-                    &file.plan.source_rel,
-                    &file.plan.managed_updates,
-                )?,
-            );
-            plan_items.push(file.plan);
-        }
-        self.publish_restoration(&mut cell, plan_items, docs, false)
+        let (plan_items, docs) = {
+            let registry = self.core.live_registry();
+            let cell = self
+                .core
+                .read_open_publish(&registry)
+                .map_err(publish_error)?;
+            let open = cell.open_ref().map_err(publish_error)?;
+            let files = self.baseline_files_in(open, track_ids, &|_| PINNED_OVERRIDE)?;
+            let held = files
+                .blocked
+                .iter()
+                .any(|(_, skip)| !matches!(skip, BaselineSkip::CopyMissing));
+            if held || files.eligible.is_empty() {
+                return Err(ServiceError::Conflict {
+                    message: format!(
+                        "Baseline restore blocked: {}",
+                        baseline_blocks(&files.blocked)
+                    ),
+                });
+            }
+            let mut plan_items = Vec::new();
+            let mut docs = BTreeMap::new();
+            for file in files.eligible {
+                docs.insert(
+                    file.plan.track_id.clone(),
+                    Self::live_doc_for_write(
+                        &open.sandbox,
+                        &file.plan.source_root,
+                        &file.plan.source_rel,
+                        &file.plan.managed_updates,
+                    )?,
+                );
+                plan_items.push(file.plan);
+            }
+            (plan_items, docs)
+        };
+        self.publish_restoration(plan_items, docs, false)
     }
 
     /// What restoring these tracks to their first-management baselines
@@ -2945,16 +3092,12 @@ impl Publishing {
         track_ids: &[String],
         override_of: &dyn Fn(&str) -> u64,
     ) -> Result<BaselineFiles, ServiceError> {
-        let mut cell = self
-            .core
-            .publish
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let registry = self.core.live_registry();
-        let session = cell.session(&registry);
-        cell.refresh_to(session, &self.core.root_dirs)
+        let cell = self
+            .core
+            .read_open_publish(&registry)
             .map_err(publish_error)?;
-        let open = cell.open().map_err(publish_error)?;
+        let open = cell.open_ref().map_err(publish_error)?;
         self.baseline_files_in(open, track_ids, override_of)
     }
 
@@ -3337,24 +3480,36 @@ impl Publishing {
         Ok(files)
     }
     /// Seal and publish an internally planned restoration bundle
-    /// (undo or baseline restore). The caller holds the publish
-    /// lock plus the write guards; the seal and the commit run
-    /// under both.
+    /// (undo or baseline restore), claiming the root-activity and
+    /// in-flight guards before opening the publish cell.
     fn publish_restoration(
         &self,
-        cell: &mut PublishCell,
         plan_items: Vec<PlanItem>,
         docs: BTreeMap<String, TagDocument>,
         commit_as_undone: bool,
     ) -> Result<AppliedBundle, ServiceError> {
         let retention = self.undo_retention_days().map_err(publish_error)?;
-        let open = cell.open().map_err(publish_error)?;
+        let _root_guard = self
+            .core
+            .root_activity
+            .enter_publish(crate::wiring::items_roots(&plan_items));
+        let _in_flight = self
+            .core
+            .in_flight
+            .try_claim_items(&plan_items)
+            .map_err(publish_error)?;
+        let registry = self.core.live_registry();
+        let cell = self
+            .core
+            .read_open_publish(&registry)
+            .map_err(publish_error)?;
+        let open = cell.open_ref().map_err(publish_error)?;
         let mut bundle = PlanBundle {
             id: self.core.ids.new_id(),
             items: plan_items,
             profile_revision: PINNED_REVISION,
             naming_revision: PINNED_REVISION,
-            policy_revision: policy_revision_u64(&self.core.live_registry()),
+            policy_revision: policy_revision_u64(&registry),
             put_back: None,
             added: None,
             removal: None,
@@ -3387,13 +3542,20 @@ impl Publishing {
             .publisher
             .publish(&sealed, &live, &docs)
             .map_err(publish_error)?;
-        // The scan the sweep wakes reads the files back, so their tags and
-        // sizes show and a new preview is not refused as changed.
-        for item in &sealed.bundle.items {
-            self.core.dirty.mark(&item.source_root);
-            self.core.dirty.mark(&item.dest_root);
+        // Clean `from_match` commits and pure moves refreshed `local_tracks`
+        // inline and patched the folder watcher after cleanup; bundles with
+        // pending cleanup or non-`from_match` tag edits still mark dirty and
+        // wake the scan loop so re-identification runs even without a watcher.
+        if bundle_needs_rescan(&sealed.bundle, &outcome) {
+            for item in &sealed.bundle.items {
+                self.core.dirty.mark(&item.source_root);
+                self.core.dirty.mark(&item.dest_root);
+            }
+            self.core.wakeups.notify("scan");
         }
-        self.core.sweep_soon();
+        if bundle_needs_sweep(&sealed.bundle, &outcome) {
+            self.core.sweep_soon();
+        }
         Ok(AppliedBundle {
             bundle_id: sealed.bundle.id.clone(),
             outcome,

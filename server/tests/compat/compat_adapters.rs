@@ -75,6 +75,7 @@ impl StreamEngine for StubEngine {
             total_len: if transcoded { 0 } else { bytes.len() as u64 },
             transcoded,
             estimated_len: transcoded.then_some(4_000),
+            etag: None,
             body: MediaBody::Bytes(bytes),
             lease: None,
         })

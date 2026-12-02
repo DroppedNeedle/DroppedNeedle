@@ -499,85 +499,220 @@ impl Imports {
                 })?;
         }
 
-        let mut cell = self
-            .core
-            .publish
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Read under the lock, so an import that waited out another write
-        // sees the switch as it is now. It waits like a missing folder.
-        if crate::publish::session::switched_off(&self.core.live_registry()) {
-            tracing::info!("a landing waits: the library is switched off");
-            return Err(ImportError::LibraryOff);
-        }
-        cell.refresh(&registry, &self.core.root_dirs)
-            .map_err(store_fault)?;
-        self.ensure_staging_settled(&mut cell, &task_dir)?;
-        let open = cell.open().map_err(store_fault)?;
-        // The album the files join and the folder of each joined file's
-        // copy, in one read.
-        let (lock_join, joined, folders) = join_lookup.read(&self.db, "import.join_state")?;
-        if lock_join != join || joined != early_joined || folders != early_folders {
-            tracing::info!(
-                task_dir,
-                "a landing is planned again: the album it joins changed"
-            );
-            return Err(ImportError::LibraryChanged(
-                "the album these files join changed".to_owned(),
-            ));
-        }
-        // Read under the lock, so two uploads of one album never both go
-        // in as local-only albums.
-        if let Some(local) = local {
-            self.ensure_no_local_twin(&task_dir, local)?;
-        }
-        let staged_dir =
-            finalize_root_and_policies(&ctx, &open.sandbox, &folders, &mut root, &mut placements)?;
-        let bundle_id = self.core.ids.new_id();
-        let resolve_ctx = ResolveContext {
-            import,
-            root: &root,
-            bundle_id: &bundle_id,
-            replaced_snapshot: &replaced_snapshot,
-            join: join.as_ref(),
-            joined: joined.as_ref(),
-            replaced: &replaced,
-        };
-        let mut resolved =
-            self.resolve_placements_and_removals(&resolve_ctx, &open.sandbox, placements)?;
-        if resolved.placements.is_empty() {
-            return Ok(ImportedAlbum {
-                bundle_id: String::new(),
-                album_id: String::new(),
-                paths: Vec::new(),
-                skipped: resolved.skipped,
-                blocked: resolved.blocked,
-                tags_kept: 0,
-            });
-        }
-        let sidecar_dests = self.sidecar_dests(
-            &root,
-            &open.sandbox,
-            &resolved.placements,
-            sidecars,
-            &mut resolved.claimed,
+        self.ensure_staging_settled(&registry, &task_dir)?;
+        let mut initial_roots = vec![root.id.clone()];
+        initial_roots.extend(
+            replaced_snapshot
+                .indexed
+                .iter()
+                .map(|copy| copy.root_id.clone()),
         );
-        let result = self.stage_and_publish_bundle(
-            open,
-            PublishInput {
-                ctx: &ctx,
+        let _initial_root_guard = self.core.root_activity.enter_publish(initial_roots);
+
+        let (resolved, sidecar_dests, staged_dir, bundle_id, result) = if let Some(local) = local {
+            // Hold the exclusive write lock across the local-twin check and
+            // publish so two concurrent uploads of one album never both land
+            // as local-only albums.
+            let mut cell = self
+                .core
+                .publish
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if crate::publish::session::switched_off(&self.core.live_registry()) {
+                tracing::info!("a landing waits: the library is switched off");
+                return Err(ImportError::LibraryOff);
+            }
+            cell.refresh(&registry, &self.core.root_dirs)
+                .map_err(store_fault)?;
+            let open = cell.open_ref().map_err(store_fault)?;
+            let (lock_join, joined, folders) = join_lookup.read(&self.db, "import.join_state")?;
+            if lock_join != join || joined != early_joined || folders != early_folders {
+                tracing::info!(
+                    task_dir,
+                    "a landing is planned again: the album it joins changed"
+                );
+                return Err(ImportError::LibraryChanged(
+                    "the album these files join changed".to_owned(),
+                ));
+            }
+            self.ensure_no_local_twin(&task_dir, local)?;
+            let staged_dir = finalize_root_and_policies(
+                &ctx,
+                &open.sandbox,
+                &folders,
+                &mut root,
+                &mut placements,
+            )?;
+            let _final_root_guard = self.core.root_activity.enter_publish([root.id.clone()]);
+            let bundle_id = self.core.ids.new_id();
+            let resolve_ctx = ResolveContext {
+                import,
                 root: &root,
                 bundle_id: &bundle_id,
-                staged_dir: &staged_dir,
-                join: &join,
+                replaced_snapshot: &replaced_snapshot,
+                join: join.as_ref(),
+                joined: joined.as_ref(),
                 replaced: &replaced,
-                placements: &resolved.placements,
-                removals: resolved.removals,
+            };
+            let mut resolved =
+                self.resolve_placements_and_removals(&resolve_ctx, &open.sandbox, placements)?;
+            if resolved.placements.is_empty() {
+                return Ok(ImportedAlbum {
+                    bundle_id: String::new(),
+                    album_id: String::new(),
+                    paths: Vec::new(),
+                    skipped: resolved.skipped,
+                    blocked: resolved.blocked,
+                    tags_kept: 0,
+                });
+            }
+            let sidecar_dests = self.sidecar_dests(
+                &root,
+                &open.sandbox,
+                &resolved.placements,
                 sidecars,
-                sidecar_dests: &sidecar_dests,
-                open_source,
-            },
-        );
+                &mut resolved.claimed,
+            );
+            let result = self.stage_and_publish_bundle(
+                open,
+                PublishInput {
+                    ctx: &ctx,
+                    root: &root,
+                    bundle_id: &bundle_id,
+                    staged_dir: &staged_dir,
+                    join: &join,
+                    replaced: &replaced,
+                    placements: &resolved.placements,
+                    removals: resolved.removals.clone(),
+                    sidecars,
+                    sidecar_dests: &sidecar_dests,
+                    open_source,
+                },
+            );
+            (resolved, sidecar_dests, staged_dir, bundle_id, result)
+        } else {
+            let (resolved, sidecar_dests, staged_dir, bundle_id) = {
+                let cell = self
+                    .core
+                    .read_open_publish(&registry)
+                    .map_err(store_fault)?;
+                if crate::publish::session::switched_off(&self.core.live_registry()) {
+                    tracing::info!("a landing waits: the library is switched off");
+                    return Err(ImportError::LibraryOff);
+                }
+                let open = cell.open_ref().map_err(store_fault)?;
+                let (lock_join, joined, folders) =
+                    join_lookup.read(&self.db, "import.join_state")?;
+                if lock_join != join || joined != early_joined || folders != early_folders {
+                    tracing::info!(
+                        task_dir,
+                        "a landing is planned again: the album it joins changed"
+                    );
+                    return Err(ImportError::LibraryChanged(
+                        "the album these files join changed".to_owned(),
+                    ));
+                }
+                let staged_dir = finalize_root_and_policies(
+                    &ctx,
+                    &open.sandbox,
+                    &folders,
+                    &mut root,
+                    &mut placements,
+                )?;
+                let bundle_id = self.core.ids.new_id();
+                let resolve_ctx = ResolveContext {
+                    import,
+                    root: &root,
+                    bundle_id: &bundle_id,
+                    replaced_snapshot: &replaced_snapshot,
+                    join: join.as_ref(),
+                    joined: joined.as_ref(),
+                    replaced: &replaced,
+                };
+                let mut resolved =
+                    self.resolve_placements_and_removals(&resolve_ctx, &open.sandbox, placements)?;
+                if resolved.placements.is_empty() {
+                    return Ok(ImportedAlbum {
+                        bundle_id: String::new(),
+                        album_id: String::new(),
+                        paths: Vec::new(),
+                        skipped: resolved.skipped,
+                        blocked: resolved.blocked,
+                        tags_kept: 0,
+                    });
+                }
+                let sidecar_dests = self.sidecar_dests(
+                    &root,
+                    &open.sandbox,
+                    &resolved.placements,
+                    sidecars,
+                    &mut resolved.claimed,
+                );
+                (resolved, sidecar_dests, staged_dir, bundle_id)
+            };
+            let _final_root_guard = self.core.root_activity.enter_publish([root.id.clone()]);
+            let claimed_tracks: Vec<String> = resolved
+                .placements
+                .iter()
+                .map(|placement| placement.track_id.clone())
+                .chain(
+                    resolved
+                        .removals
+                        .iter()
+                        .map(|removal| removal.track_id.clone()),
+                )
+                .collect();
+            let claimed_dests: Vec<super::publish::CollisionKey> = resolved
+                .placements
+                .iter()
+                .map(|placement| {
+                    super::publish::paths::collision_key(&root.id, &placement.dest_rel)
+                })
+                .chain(
+                    sidecar_dests
+                        .iter()
+                        .map(|(_, _, dest)| super::publish::paths::collision_key(&root.id, dest)),
+                )
+                .chain(resolved.removals.iter().map(|removal| {
+                    super::publish::paths::collision_key(
+                        &removal.seal.root_id,
+                        &removal.seal.relative_path,
+                    )
+                }))
+                .collect();
+            let _in_flight = self
+                .core
+                .in_flight
+                .try_claim(claimed_tracks, [], claimed_dests)
+                .map_err(|error| ImportError::Occupied(error.to_string()))?;
+            let cell = self
+                .core
+                .read_open_publish(&registry)
+                .map_err(store_fault)?;
+            if crate::publish::session::switched_off(&self.core.live_registry()) {
+                tracing::info!("a landing waits: the library is switched off");
+                return Err(ImportError::LibraryOff);
+            }
+            let open = cell.open_ref().map_err(store_fault)?;
+            let result = self.stage_and_publish_bundle(
+                open,
+                PublishInput {
+                    ctx: &ctx,
+                    root: &root,
+                    bundle_id: &bundle_id,
+                    staged_dir: &staged_dir,
+                    join: &join,
+                    replaced: &replaced,
+                    placements: &resolved.placements,
+                    removals: resolved.removals.clone(),
+                    sidecars,
+                    sidecar_dests: &sidecar_dests,
+                    open_source,
+                },
+            );
+            (resolved, sidecar_dests, staged_dir, bundle_id, result)
+        };
+        let _ = (&sidecar_dests, &bundle_id);
         // A publish that did not settle waits for recovery, which reads the
         // provenance record: the folder stays until the leftover sweep.
         match self.db.read_blocking("import.staging_settled", |conn| {
@@ -596,7 +731,6 @@ impl Imports {
         }
         let bundle = result?;
         self.core.sweep_soon();
-        drop(cell);
 
         // The commit sealed the match on this album and queued it for
         // automatic management.
@@ -814,7 +948,7 @@ impl Imports {
     /// the next pass plans afresh and finds the files owned.
     fn ensure_staging_settled(
         &self,
-        cell: &mut crate::publish::session::PublishCell,
+        registry: &RootRegistry,
         task_dir: &str,
     ) -> Result<(), ImportError> {
         let settled = self
@@ -826,7 +960,16 @@ impl Imports {
         if settled {
             return Ok(());
         }
-        cell.retry_held().map_err(store_fault)?;
+        {
+            let mut cell = self
+                .core
+                .publish
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cell.refresh(registry, &self.core.root_dirs)
+                .map_err(store_fault)?;
+            cell.retry_held().map_err(store_fault)?;
+        }
         let attention = self
             .db
             .read_blocking("import.staging_needs_attention", |conn| {
@@ -1065,7 +1208,7 @@ impl Imports {
     /// bundle and publish it atomically.
     fn stage_and_publish_bundle(
         &self,
-        open: &mut crate::publish::session::OpenPublish,
+        open: &crate::publish::session::OpenPublish,
         input: PublishInput<'_>,
     ) -> Result<PlanBundle, ImportError> {
         let fault = |message: String| ImportError::LocalFault(message);

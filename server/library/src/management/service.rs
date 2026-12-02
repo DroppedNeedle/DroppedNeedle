@@ -106,7 +106,7 @@ pub(crate) struct ManagementParts {
     pub(crate) mutations: crate::removal::Mutations,
     pub(crate) jobs: droppedneedle_kernel::jobs::queue::JobQueue,
     pub(crate) wakeups: crate::scan::watcher::WorkWakeups,
-    pub(crate) publish: Arc<std::sync::Mutex<crate::publish::session::PublishCell>>,
+    pub(crate) publish: Arc<std::sync::RwLock<crate::publish::session::PublishCell>>,
     pub(crate) placement: crate::publish::session::RootPlacement,
     pub(crate) held_bundles: crate::publish::session::HeldBundles,
     pub(crate) leftover_files: crate::publish::session::LeftoverFiles,
@@ -1151,11 +1151,12 @@ impl Management {
     }
 
     /// Requeue the management jobs whose worker vanished, then claim and
-    /// run the next queued one under `worker`, never while a scan runs or
-    /// the library is switched off. True when a job was worked on.
-    /// Blocking.
+    /// run the next queued one under `worker`, never while the library is
+    /// switched off. Planning yields while any scan runs; applying yields
+    /// only when a scan touches the album's own roots. True when a job was
+    /// worked on. Blocking.
     pub fn run_next(&self, worker: &str) -> Result<bool, ManagementError> {
-        if !self.parts.coordinator.current().is_empty() || self.library_off() {
+        if self.library_off() {
             return Ok(false);
         }
         let now = self.parts.clock.now_secs();
@@ -1173,8 +1174,25 @@ impl Management {
         else {
             return Ok(false);
         };
-        let outcome = match phase {
-            Some(ManagementPhase::Planning) => self.plan(&job_id, worker),
+        let outcome: Result<bool, ManagementError> = match phase {
+            Some(ManagementPhase::Planning) => {
+                if !self.parts.coordinator.current().is_empty() {
+                    self.parts.db.write_blocking(
+                        Lane::Background,
+                        "management.plan_release_for_scan",
+                        |tx| {
+                            Ok::<_, ManagementError>(jobs::release(
+                                tx,
+                                &job_id,
+                                worker,
+                                self.parts.clock.now_secs(),
+                            )?)
+                        },
+                    )?;
+                    return Ok(false);
+                }
+                self.plan(&job_id, worker).map(|()| true)
+            }
             Some(
                 ManagementPhase::Applying | ManagementPhase::Undoing | ManagementPhase::Restoring,
             ) => self.apply_work(&job_id, worker),
@@ -1239,7 +1257,7 @@ impl Management {
             }
         };
         match outcome {
-            Ok(()) => Ok(true),
+            Ok(worked) => Ok(worked),
             // Waiting is not the job's fault (a busy database, or no recycle
             // bin known yet): it goes back to the queue as it stood, as at a
             // shutdown, with why it waits on its work, and the worker waits
@@ -1324,13 +1342,88 @@ impl Management {
             })
     }
 
-    /// Have the scan read the library folders a run's published albums
-    /// wrote in, soon, so their tags and sizes show and a new preview is
-    /// not refused as changed. Asked when the run ends, never between
-    /// albums: a scan that starts hands the run back to the queue. Also
-    /// asked at a shutdown and when this worker lost the job's lease; then
-    /// another worker may still be running it, and the scan pauses that
-    /// run before its next album.
+    /// Mark dirty the roots of bundles in `job_id` that still need a scan:
+    /// either cleanup stayed unsettled (`state != Cleaned`), or a tag-editing
+    /// bundle was not `from_match` (so `commit_bundle` left `stat_revision`
+    /// unsynced for re-identification and skipped `WatcherSync`). Cleanly
+    /// settled `from_match` bundles and pure moves already refreshed
+    /// `local_tracks` inline and patched the folder watcher after cleanup.
+    fn scan_unsettled_written_roots(&self, job_id: &str) {
+        let roots = self
+            .parts
+            .db
+            .read_blocking("management.unsettled_written_roots", |conn| {
+                let mut roots = std::collections::BTreeSet::new();
+                for (_, bundle_id) in store::applied_bundles(conn, job_id)? {
+                    let journals = JournalStore::new(conn)
+                        .bundle(&bundle_id)
+                        .map_err(|error| ManagementError::Store(error.to_string()))?;
+                    let unsettled = journals
+                        .iter()
+                        .any(|journal| journal.state != crate::publish::JournalState::Cleaned);
+                    let audio_tags_changed = journals.iter().any(|journal| {
+                        journal.kind == crate::publish::JournalKind::Audio
+                            && journal.source_sha256.as_deref()
+                                != Some(journal.staged_sha256.as_str())
+                    });
+                    let needs_identify_rescan = if !unsettled && audio_tags_changed {
+                        match crate::publish::operations::operation_json(conn, &bundle_id) {
+                            Ok(Some(json)) => {
+                                match serde_json::from_str::<crate::publish::PlanBundle>(&json) {
+                                    Ok(bundle) => !bundle.from_match,
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            %error,
+                                            job_id,
+                                            bundle_id,
+                                            "recorded publish bundle unreadable; marking roots dirty for scan"
+                                        );
+                                        true
+                                    }
+                                }
+                            }
+                            Ok(None) => true,
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    job_id,
+                                    bundle_id,
+                                    "recorded publish bundle lookup failed; marking roots dirty for scan"
+                                );
+                                true
+                            }
+                        }
+                    } else {
+                        false
+                    };
+                    if !unsettled && !needs_identify_rescan {
+                        continue;
+                    }
+                    for journal in journals {
+                        roots.insert(journal.dest_root);
+                        if let Some((root, _)) = journal.source {
+                            roots.insert(root);
+                        }
+                    }
+                }
+                Ok::<_, ManagementError>(roots)
+            });
+        match roots {
+            Ok(roots) if roots.is_empty() => {}
+            Ok(roots) => {
+                for root in &roots {
+                    self.parts.core.dirty.mark(root);
+                }
+                self.parts.wakeups.notify("scan");
+            }
+            Err(error) => {
+                tracing::warn!(%error, job_id, "unsettled written folders unreadable; the next scan reads them");
+            }
+        }
+    }
+
+    /// Have the scan read every library folder a failed run's published albums
+    /// wrote in, so nothing left partial waits for the watcher.
     fn scan_written_roots(&self, job_id: &str) {
         // One snapshot, so the bundles and their journals agree.
         let roots = self
@@ -2170,7 +2263,11 @@ impl Management {
     /// unsettled publish recovery is skipped in favour of independent
     /// albums; when only unsettled albums remain, the job yields with
     /// bounded exponential backoff until recovery wakes it.
-    fn apply_work(&self, job_id: &str, worker: &str) -> Result<(), ManagementError> {
+    /// Run the applying work items of `job_id`. Returns `Ok(true)` when work
+    /// ran or the job finished, and `Ok(false)` when the job yielded without
+    /// progress (e.g. a scan is active on the next album's roots or the
+    /// library switched off), so the caller rests instead of busy-spinning.
+    fn apply_work(&self, job_id: &str, worker: &str) -> Result<bool, ManagementError> {
         let snapshot = self.snapshot(job_id)?;
         let undo = snapshot.job_mode().is_some_and(JobMode::restores);
         let whole_profile = profile_run(&snapshot);
@@ -2189,12 +2286,10 @@ impl Management {
         loop {
             if self.checkpoint(job_id, worker)? {
                 self.clear_recovery_defers(job_id);
-                self.scan_written_roots(job_id);
-                return Ok(());
+                self.scan_unsettled_written_roots(job_id);
+                return Ok(worked_any);
             }
-            // A scan starting or the library being switched off hands the
-            // job back between albums; it goes on when that is over.
-            if !self.parts.coordinator.current().is_empty() || self.library_off() {
+            if self.library_off() {
                 self.parts.db.write_blocking(
                     Lane::Background,
                     "management.apply_work_release",
@@ -2207,7 +2302,7 @@ impl Management {
                         )?)
                     },
                 )?;
-                return Ok(());
+                return Ok(false);
             }
             let now = self.parts.clock.now_secs();
             let Some(ordinal) =
@@ -2241,7 +2336,7 @@ impl Management {
                             )?)
                         },
                     )?;
-                    return Ok(());
+                    return Ok(worked_any);
                 }
                 self.clear_recovery_defers(job_id);
                 let refreshes = self.refresh_targets(&snapshot);
@@ -2255,9 +2350,65 @@ impl Management {
                         Ok::<_, ManagementError>(())
                     },
                 )?;
-                self.scan_written_roots(job_id);
-                return Ok(());
+                self.scan_unsettled_written_roots(job_id);
+                return Ok(true);
             };
+            // Per-root scan check: only yield if a scan is currently active or
+            // queued on one of this album's own source/destination roots.
+            let album_roots = self
+                .parts
+                .db
+                .read_blocking("management.album_roots", |conn| {
+                    let mut roots = Vec::new();
+                    for item in store::bundle_items(conn, job_id, ordinal)? {
+                        if !item.source_root.is_empty() {
+                            roots.push(item.source_root);
+                        }
+                        if let Some(dest) = item.dest_root
+                            && !dest.is_empty()
+                        {
+                            roots.push(dest);
+                        }
+                    }
+                    if let Some(target) = &snapshot.target_root_id
+                        && !target.is_empty()
+                    {
+                        roots.push(target.clone());
+                    }
+                    roots.sort();
+                    roots.dedup();
+                    Ok::<_, ManagementError>(roots)
+                })?;
+            let root_scanning = !album_roots.is_empty()
+                && (self.parts.core.root_activity.is_scanning_any(&album_roots)
+                    || match self.parts.coordinator.current_scan_roots() {
+                        Ok(roots) => roots
+                            .iter()
+                            .any(|root| album_roots.iter().any(|album_root| album_root == root)),
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                job_id,
+                                "active scan roots unreadable; yielding management job"
+                            );
+                            true
+                        }
+                    });
+            if root_scanning {
+                self.parts.db.write_blocking(
+                    Lane::Background,
+                    "management.apply_work_release",
+                    |tx| {
+                        Ok::<_, ManagementError>(jobs::release(
+                            tx,
+                            job_id,
+                            worker,
+                            self.parts.clock.now_secs(),
+                        )?)
+                    },
+                )?;
+                return Ok(false);
+            }
             let Some((failure, bundle_id, mut result)) =
                 self.apply_album(&snapshot, ordinal, undo, organizes)?
             else {

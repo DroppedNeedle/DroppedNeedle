@@ -230,6 +230,7 @@ pub struct LibraryScanCoordinator<T: TagReader> {
     resolvers: Arc<dyn ResolverSource>,
     events: ScanEventPublisher,
     wakeups: WorkWakeups,
+    root_activity: crate::wiring::RootActivityGate,
     clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
     idgen: Arc<dyn Fn() -> String + Send + Sync>,
     pending_control: Mutex<HashSet<String>>,
@@ -273,6 +274,29 @@ impl<T: TagReader + 'static> LibraryScanCoordinator<T> {
         events: ScanEventPublisher,
         wakeups: WorkWakeups,
     ) -> Self {
+        Self::new_gated(
+            store,
+            pool,
+            tags,
+            resolvers,
+            clock,
+            events,
+            wakeups,
+            crate::wiring::RootActivityGate::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_gated(
+        store: Arc<SqliteScanStore>,
+        pool: BlockingPool,
+        tags: Arc<T>,
+        resolvers: Arc<dyn ResolverSource>,
+        clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
+        events: ScanEventPublisher,
+        wakeups: WorkWakeups,
+        root_activity: crate::wiring::RootActivityGate,
+    ) -> Self {
         let inventory = InventoryScanner::new(Arc::clone(&store), pool.clone(), Arc::clone(&clock));
         Self {
             store,
@@ -282,6 +306,7 @@ impl<T: TagReader + 'static> LibraryScanCoordinator<T> {
             resolvers,
             events,
             wakeups,
+            root_activity,
             clock,
             idgen: Arc::new(default_id),
             pending_control: Mutex::new(HashSet::new()),
@@ -507,6 +532,19 @@ impl<T: TagReader + 'static> LibraryScanCoordinator<T> {
                 tracing::error!(%error, "scan runs unreadable; answering as if a scan is active");
                 vec![self.missing_run("unreadable", FailureCode::UnexpectedWorkerFailure)]
             })
+    }
+
+    /// The root ids targeted by any currently queued or active scan run.
+    pub(crate) fn current_scan_roots(&self) -> Result<HashSet<String>, ScanStoreError> {
+        let mut roots = HashSet::new();
+        for run in self.store.list_current_waiting(&RunStop::never())? {
+            match self.store.get_run(&run.id) {
+                Ok((_, scopes, _)) => roots.extend(scopes.into_iter().map(|s| s.root_id)),
+                Err(ScanStoreError::NotFound { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(roots)
     }
 
     pub fn history(&self, limit: usize) -> Result<Vec<ScanRun>, ScanStoreError> {
@@ -852,6 +890,9 @@ impl<T: TagReader + 'static> LibraryScanCoordinator<T> {
                 .fail_active(&run, FailureCode::UnexpectedWorkerFailure)
                 .await;
         }
+        let _scan_root_guard = self
+            .root_activity
+            .enter_scan(scopes.iter().map(|scope| scope.root_id.clone()));
         let frozen_policy_revision = scopes[0].policy_revision.clone();
         if run.state == RunState::Running(Phase::Discovering) {
             self.log_progress(&run, "phase_discovery_start", true);

@@ -60,6 +60,7 @@ impl Canned {
             total_len: self.bytes.len() as u64,
             transcoded: self.transcoded,
             estimated_len: self.estimated_len,
+            etag: None,
             body: MediaBody::Bytes(self.bytes),
             lease: None,
         }

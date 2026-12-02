@@ -63,6 +63,18 @@ pub(super) fn reset(
         entry.1 |= created;
     }
 
+    for (dest, (ids, _)) in &landing {
+        if dest == &album.id || ids.is_empty() {
+            continue;
+        }
+        let moved_tracks_json = serde_json::to_string(ids)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        tx.execute(
+            crate::corrections::sql::MOVE_TRACK_PLAYLIST_ALBUM_ROWS.text(),
+            params![album.id, dest, moved_tracks_json],
+        )?;
+    }
+
     let mut retired = Vec::new();
     let mut scattered = None;
     if album_track_ids(tx, &album.id)?.is_empty() {

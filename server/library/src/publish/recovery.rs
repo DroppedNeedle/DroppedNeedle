@@ -341,7 +341,36 @@ pub fn reconcile(
     jobs: &JobQueue,
     clock: &dyn Clock,
 ) -> Result<Vec<BundleRecovery>, PublishError> {
-    reconcile_with(db, sandbox, jobs, clock, Seams::default())
+    reconcile_with(
+        db,
+        sandbox,
+        jobs,
+        clock,
+        Seams::default(),
+        &crate::scan::watcher::WatcherSync::default(),
+        &crate::corrections::continuation::NoopTrackRetargeter,
+    )
+}
+
+/// [`reconcile`] wired to a live [`crate::scan::watcher::WatcherSync`] and
+/// [`crate::corrections::continuation::TrackRetargeter`].
+pub fn reconcile_synced(
+    db: &Db,
+    sandbox: &Sandbox,
+    jobs: &JobQueue,
+    clock: &dyn Clock,
+    watcher_sync: &crate::scan::watcher::WatcherSync,
+    track_retargeter: &dyn crate::corrections::continuation::TrackRetargeter,
+) -> Result<Vec<BundleRecovery>, PublishError> {
+    reconcile_with(
+        db,
+        sandbox,
+        jobs,
+        clock,
+        Seams::default(),
+        watcher_sync,
+        track_retargeter,
+    )
 }
 
 pub(crate) fn reconcile_with(
@@ -350,13 +379,22 @@ pub(crate) fn reconcile_with(
     jobs: &JobQueue,
     clock: &dyn Clock,
     seams: Seams,
+    watcher_sync: &crate::scan::watcher::WatcherSync,
+    track_retargeter: &dyn crate::corrections::continuation::TrackRetargeter,
 ) -> Result<Vec<BundleRecovery>, PublishError> {
     gate(db)?;
     let bundles = active_bundles(db)?;
     let mut results = Vec::new();
     for bundle_id in bundles {
         let (action, waiting_root) = match reconcile_bundle(
-            db, sandbox, jobs, clock, &bundle_id, seams,
+            db,
+            sandbox,
+            jobs,
+            clock,
+            &bundle_id,
+            seams,
+            watcher_sync,
+            track_retargeter,
         ) {
             Ok(Settled::Waiting(root)) => (
                 RecoveryAction::Deferred(format!(
@@ -427,6 +465,7 @@ enum Settled {
 /// naming a root that is not usable now (removed, excluded, or not
 /// mounted) waits as it is: the root may come back, and the bundle may
 /// hold a hidden backup there.
+#[allow(clippy::too_many_arguments)]
 fn reconcile_bundle(
     db: &Db,
     sandbox: &Sandbox,
@@ -434,6 +473,8 @@ fn reconcile_bundle(
     clock: &dyn Clock,
     bundle_id: &str,
     seams: Seams,
+    watcher_sync: &crate::scan::watcher::WatcherSync,
+    track_retargeter: &dyn crate::corrections::continuation::TrackRetargeter,
 ) -> Result<Settled, PublishError> {
     let operation = long_read(db, "publish.bundle_operation", |conn| {
         super::operations::operation_json(conn, bundle_id)
@@ -450,6 +491,7 @@ fn reconcile_bundle(
     let now_ms = clock.now_ms();
     let temps = BTreeMap::new();
     let known = paths::Known::default();
+    let staged_meta = BTreeMap::new();
     let run = Run {
         db,
         sandbox,
@@ -462,6 +504,9 @@ fn reconcile_bundle(
         known_removals: false,
         temps: &temps,
         known: &known,
+        staged_meta: &staged_meta,
+        watcher_sync,
+        track_retargeter,
         hooks: Hooks::default(),
     };
     Ok(Settled::Done(

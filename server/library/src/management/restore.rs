@@ -394,7 +394,7 @@ impl Management {
         let publishing = self
             .parts
             .publish
-            .lock()
+            .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let check = self
             .parts

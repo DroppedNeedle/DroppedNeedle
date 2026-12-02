@@ -557,8 +557,19 @@ droppedneedle_kernel::sql! {
     /// `UNIQUE(root_id, relative_path)` before Pass 2 writes the final path.
     pub(super) PARK_TRACK_PLACE = "UPDATE local_tracks SET relative_path = ?2, file_path = ?3, \
          path_hash = ?4 WHERE id = ?1";
-    pub(super) WRITE_TRACK_PLACE = "UPDATE local_tracks SET root_id = ?2, relative_path = ?3, file_path = ?4, \
-         path_hash = ?5, row_revision = row_revision + 1 WHERE id = ?1";
+    /// Read a track's pre-commit `stat_revision` before updating its row, so
+    /// audio-unchanged publishes can carry loudness and sound caches forward.
+    pub(super) TRACK_STAT_REVISION = "SELECT stat_revision FROM local_tracks WHERE id = ?1";
+    /// Pure-move placement refresh: updates only path and stat columns so no
+    /// genre, artwork, format, FTS, or artist-count triggers fire.
+    pub(super) WRITE_TRACK_PLACE = "UPDATE local_tracks SET root_id = ?2, relative_path = ?3, \
+         file_path = ?4, path_hash = ?5, file_size_bytes = ?6, file_mtime_ns = ?7, \
+         stat_revision = ?8, stat_revision_kind = 'exact', row_revision = row_revision + 1 \
+         WHERE id = ?1";
+    /// Fallback pure-move placement when the placed file's stat could not be read.
+    pub(super) WRITE_TRACK_PLACE_NO_STAT = "UPDATE local_tracks SET root_id = ?2, \
+         relative_path = ?3, file_path = ?4, path_hash = ?5, row_revision = row_revision + 1 \
+         WHERE id = ?1";
     /// Whether any non-retired track (`indexed`, `excluded`, or `missing`)
     /// outside the JSON array of track ids (`?3`) sits under folder prefix `?2`
     /// in root `?1` (case-insensitively).

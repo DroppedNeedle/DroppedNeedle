@@ -14,6 +14,7 @@ use super::router::*;
 use super::views::{ByteOutcome, Principal, TICKS_PER_SECOND};
 use crate::subsonic::stream::download_filename;
 use droppedneedle_media::stream::engine::StreamParams;
+use droppedneedle_media::stream::framing::StreamConditions;
 use droppedneedle_media::stream::transcode::{HLS_SEGMENT_FORMAT, TrackInfo, decide};
 
 // ===== Streaming + PlaybackInfo =====
@@ -66,12 +67,12 @@ async fn play(
     state: &JellyfinState,
     internal: &str,
     params: &StreamParams,
-    range: Option<&str>,
+    conditions: StreamConditions<'_>,
     head: bool,
 ) -> Response {
     let outcome = state
         .engine
-        .play_jellyfin(internal, params, range, head)
+        .play_jellyfin_conditional(internal, params, conditions, head)
         .await;
     if head {
         head_outcome_response(&outcome)
@@ -194,7 +195,14 @@ pub(super) async fn hls_segment(
         max_bitrate_kbps: ceiling_kbps(params::qint(&q, "audioBitRate", 0)),
         ..StreamParams::default()
     };
-    play(state, &internal, &params, None, false).await
+    play(
+        state,
+        &internal,
+        &params,
+        StreamConditions::default(),
+        false,
+    )
+    .await
 }
 
 /// `GET /Items/{id}/File`: the original file with Range support. Finamp
@@ -317,11 +325,11 @@ async fn original_file(
         Ok(internal) => internal,
         Err(denied) => return *denied,
     };
-    let range = header(headers, "range");
+    let conditions = StreamConditions::from_headers(headers);
     let mut outcome = state
         .engine
         .for_caller(&caller.id)
-        .play_jellyfin(&internal, &StreamParams::original(), range, head)
+        .play_jellyfin_conditional(&internal, &StreamParams::original(), conditions, head)
         .await;
     if download && matches!(outcome.status, 200 | 206) {
         // A row deleted since the bytes were opened still downloads, under
@@ -449,7 +457,14 @@ pub(super) async fn universal(
         start_seconds: params::qint(&q, "StartTimeTicks", 0) as f64 / TICKS_PER_SECOND as f64,
         estimate_content_length: false,
     };
-    play(state, &internal, &params, header(headers, "range"), head).await
+    play(
+        state,
+        &internal,
+        &params,
+        StreamConditions::from_headers(headers),
+        head,
+    )
+    .await
 }
 
 /// `/stream[.ext]`: `static=true` (case-insensitive) asks for the original
@@ -477,7 +492,14 @@ pub(super) async fn audio_stream(
             estimate_content_length: false,
         }
     };
-    play(state, &internal, &params, header(headers, "range"), head).await
+    play(
+        state,
+        &internal,
+        &params,
+        StreamConditions::from_headers(headers),
+        head,
+    )
+    .await
 }
 
 /// GET+POST PlaybackInfo. `DirectStreamUrl` embeds

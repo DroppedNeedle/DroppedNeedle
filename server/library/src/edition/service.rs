@@ -91,13 +91,14 @@ impl Operations {
                     .write_blocking(Lane::Foreground, "operations.choose_edition", |tx| {
                         choice::guard_revision(tx, &album, expected_identity_revision)?;
                         looks_wrong::clear(tx, &album)?;
-                        let chosen = choice::choose(
+                        let chosen = choice::choose_retargeting(
                             tx,
                             &album,
                             &candidate,
                             actor.as_deref(),
                             use_anyway,
                             ops.clock.now_secs(),
+                            ops.store.track_retargeter(),
                         )?;
                         Ok::<_, OperationError>(chosen)
                     })?;
@@ -424,6 +425,7 @@ impl Operations {
                         &candidate,
                         ops.clock.now_secs(),
                         ops.clock.now_ms(),
+                        ops.store.track_retargeter(),
                     )?;
                     // The match makes the edition the person's choice.
                     Ok::<_, OperationError>(looks_wrong::clear(tx, &album)?)
@@ -494,7 +496,13 @@ impl Operations {
                 .write_blocking(Lane::Foreground, "operations.confirm_match", |tx| {
                     choice::guard_revision(tx, album_id, expected_identity_revision)?;
                     looks_wrong::clear(tx, album_id)?;
-                    choice::confirm(tx, album_id, actor, self.clock.now_secs())
+                    choice::confirm_retargeting(
+                        tx,
+                        album_id,
+                        actor,
+                        self.clock.now_secs(),
+                        self.store.track_retargeter(),
+                    )
                 })?;
         self.store.link_after_command(&survivor);
         Ok(survivor)
@@ -569,13 +577,20 @@ impl Operations {
                         &pending,
                         &choice::offer_on(&candidate, &pending.release_mbid),
                         now,
+                        self.store.track_retargeter(),
                     )
                     .map(|_| ())
                     .map_err(OperationError::from),
                     Ok(candidate) => choice::offer(&candidate).and_then(|offer| {
-                        crate::identity::remap::place_choice(tx, &pending, &offer, now)
-                            .map(|_| ())
-                            .map_err(OperationError::from)
+                        crate::identity::remap::place_choice(
+                            tx,
+                            &pending,
+                            &offer,
+                            now,
+                            self.store.track_retargeter(),
+                        )
+                        .map(|_| ())
+                        .map_err(OperationError::from)
                     }),
                     Err(error) => Err(error),
                 };

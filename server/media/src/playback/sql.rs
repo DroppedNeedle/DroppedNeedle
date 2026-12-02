@@ -81,6 +81,14 @@ droppedneedle_kernel::sql! {
     /// Up to 500 playback events that ended before `?1` (unix ms).
     pub(super) PRUNE_OLD_EVENTS_CHUNK = "DELETE FROM media_playback_events \
          WHERE id IN (SELECT id FROM media_playback_events WHERE ended_at < ?1 LIMIT 500)";
+    /// Retarget playback events from continued track `?1` to `?2`.
+    pub(super) RETARGET_EVENT_TRACK = "UPDATE media_playback_events \
+         SET local_track_id = ?2 WHERE local_track_id = ?1";
+    /// Detach playback events for forgotten track ids (`?1`, JSON array),
+    /// preserving the event rows.
+    pub(super) DETACH_EVENT_TRACKS = "UPDATE media_playback_events \
+         SET local_track_id = NULL \
+         WHERE local_track_id IN (SELECT value FROM json_each(?1))";
     /// Record a delivered scrobble and clear any stored delivery error.
     pub(super) RECORD_SCROBBLE_SUCCESS = "INSERT INTO media_scrobble_status \
          (user_id, service, last_scrobbled_at, last_error_code, last_error_at, updated_at) \

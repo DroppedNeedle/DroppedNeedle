@@ -4035,6 +4035,7 @@ fn a_match_by_hand_ends_once_the_album_leaves_its_release() {
                 by_user_id: "curator-1",
                 now: 1.0,
             },
+            &droppedneedle_library::wiring::NoopTrackRetargeter,
         )?)
     });
     assert_eq!(approved, Ok(()));
@@ -4063,6 +4064,7 @@ fn a_match_by_hand_ends_once_the_album_leaves_its_release() {
                 use_anyway: false,
             },
             2.0,
+            &droppedneedle_library::wiring::NoopTrackRetargeter,
         )?)
     });
     assert_eq!(placed, Ok((2, 0)));
@@ -5298,6 +5300,7 @@ async fn person_commands_leave_what_their_rule_says() {
                 use_anyway: false,
             },
             1.0,
+            &droppedneedle_library::wiring::NoopTrackRetargeter,
         )?)
     });
     check(

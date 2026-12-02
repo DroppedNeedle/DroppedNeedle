@@ -1020,6 +1020,7 @@ pub fn auto_accept(
     album_id: &str,
     verdict: &Verdict,
     now: f64,
+    retargeter: &dyn crate::corrections::continuation::TrackRetargeter,
 ) -> Result<Option<String>, OperationError> {
     let (Some(candidate), Some(guard)) = (
         verdict.payload.candidate.as_ref(),
@@ -1045,7 +1046,7 @@ pub fn auto_accept(
         input_revision: guard.input_revision.clone(),
         identity_revision: guard.identity_revision.clone(),
     };
-    let Some(survivor) = crate::edition::choice::accept_automatic(
+    let Some(survivor) = crate::edition::choice::accept_automatic_retargeting(
         tx,
         album_id,
         candidate,
@@ -1053,6 +1054,7 @@ pub fn auto_accept(
         Some(job_id),
         Some(&expected),
         now,
+        retargeter,
     )?
     else {
         return Ok(None);

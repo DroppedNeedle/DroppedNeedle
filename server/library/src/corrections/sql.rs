@@ -286,6 +286,13 @@ droppedneedle_kernel::sql! {
     pub(super) DROP_AUTOMATIC_QUEUE_ROW = "DELETE FROM library_management_automatic_queue WHERE local_album_id = ?1";
     pub(super) MOVE_ALBUM_TRACKS = "UPDATE local_tracks SET local_album_id = ?2 WHERE local_album_id = ?1";
     pub(super) MOVE_ALBUM_PLAYLIST_ROWS = "UPDATE catalog_playlist_tracks SET album_id = ?2 WHERE album_id = ?1";
+    /// Rewrite playlist rows for specific tracks (`?3`, JSON array of
+    /// `library_file_id`s) moving off live album `?1` onto `?2`, only when
+    /// `album_id` still equals `?1` (never overwriting MBID `album_id`s).
+    pub(super) MOVE_TRACK_PLAYLIST_ALBUM_ROWS = "UPDATE catalog_playlist_tracks \
+             SET album_id = ?2 \
+             WHERE album_id = ?1 \
+               AND library_file_id IN (SELECT value FROM json_each(?3))";
     /// Whether a curator grouped album `?1` by hand.
     pub(super) GROUPED_BY_HAND = "SELECT EXISTS(SELECT 1 FROM local_albums \
              WHERE id = ?1 AND grouping_source = 'manual')";

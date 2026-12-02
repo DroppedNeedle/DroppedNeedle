@@ -15,7 +15,9 @@ use super::reads::{read_album_identity, read_track_identity, stored_release};
 use super::release::ReleaseIdentity;
 use super::sql;
 use super::{DecisionSource, PROVIDER, write_match_flag};
-use crate::corrections::continuation::{Scope, continue_tracks};
+use crate::corrections::continuation::{
+    NoopTrackRetargeter, Scope, TrackRetargeter, continue_tracks,
+};
 use crate::identify::models::{AlbumIdentity, TrackIdentity};
 use crate::identify::queue::offer_album;
 
@@ -71,6 +73,16 @@ pub fn adopt_import(
     files: &[ImportedFile<'_>],
     now: f64,
 ) -> rusqlite::Result<()> {
+    adopt_import_retargeting(tx, files, now, &NoopTrackRetargeter)
+}
+
+/// [`adopt_import`] wired to a live [`TrackRetargeter`].
+pub(crate) fn adopt_import_retargeting(
+    tx: &Transaction<'_>,
+    files: &[ImportedFile<'_>],
+    now: f64,
+    retargeter: &dyn TrackRetargeter,
+) -> rusqlite::Result<()> {
     let mut albums = Vec::with_capacity(files.len());
     for file in files {
         albums.push(track_album(tx, file.track_id)?);
@@ -104,7 +116,7 @@ pub fn adopt_import(
         .map(|on| on.as_deref() == Some(album.as_str()))
         .collect();
     let sealed = savepoint(tx, "adopt_import", || {
-        seal(tx, &album, files, &on_album, now)
+        seal(tx, &album, files, &on_album, now, retargeter)
     })?;
     match sealed {
         Ok(()) => Ok(()),
@@ -130,6 +142,7 @@ fn seal(
     files: &[ImportedFile<'_>],
     on_album: &[bool],
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
     let Some(first) = files.first() else {
         return Ok(());
@@ -246,7 +259,7 @@ fn seal(
     }
     // Once, after the last identity and flag write.
     if wrote {
-        continue_tracks(tx, Scope::Album(album), now)?;
+        continue_tracks(tx, Scope::Album(album), now, retargeter)?;
     }
     Ok(())
 }

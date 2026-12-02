@@ -497,3 +497,116 @@ async fn local_downloads_journey() {
     assert_eq!(headers[header::WWW_AUTHENTICATE], "Bearer");
     fixture.app.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn download_track_honours_etag_if_match_and_if_range() {
+    use axum::body::Body;
+    use axum::http::{HeaderValue, Request};
+
+    let fixture = fixture().await;
+    let send_req = |req: Request<Body>| {
+        let app = &fixture.app;
+        async move {
+            let response = app.request(req).await;
+            let status = response.status();
+            let headers = response.headers().clone();
+            let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .expect("body reads")
+                .to_vec();
+            (status, headers, bytes)
+        }
+    };
+
+    // 1) Initial download emits a strong ETag.
+    let (status, headers, body) = fixture
+        .send(Some(&fixture.user), "GET", "/download/local/track/t2", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, CLOSER);
+    let etag = headers[header::ETAG]
+        .to_str()
+        .expect("ascii etag")
+        .to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+
+    // 2) Matching If-Match -> 200; mismatched -> 412.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v3/download/local/track/t2")
+        .header("host", "test.local")
+        .header(header::AUTHORIZATION, &fixture.user)
+        .header(header::IF_MATCH, &etag)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = send_req(req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, CLOSER);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v3/download/local/track/t2")
+        .header("host", "test.local")
+        .header(header::AUTHORIZATION, &fixture.user)
+        .header(header::IF_MATCH, "\"stale-etag\"")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, _) = send_req(req).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+
+    // 3) Multiple If-Match header lines (RFC 9110 §5.3) -> 200; non-ASCII -> 412.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v3/download/local/track/t2")
+        .header("host", "test.local")
+        .header(header::AUTHORIZATION, &fixture.user)
+        .header(header::IF_MATCH, "\"other\"")
+        .header(header::IF_MATCH, &etag)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, _) = send_req(req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v3/download/local/track/t2")
+        .header("host", "test.local")
+        .header(header::AUTHORIZATION, &fixture.user)
+        .header(
+            header::IF_MATCH,
+            HeaderValue::from_bytes(b"\"\xff\"").unwrap(),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, _) = send_req(req).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+
+    // 4) Matching If-Range + Range -> 206; mismatched If-Range + Range -> 200 full body.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v3/download/local/track/t2")
+        .header("host", "test.local")
+        .header(header::AUTHORIZATION, &fixture.user)
+        .header(header::RANGE, "bytes=0-4")
+        .header(header::IF_RANGE, &etag)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = send_req(req).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body, &CLOSER[..5]);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v3/download/local/track/t2")
+        .header("host", "test.local")
+        .header(header::AUTHORIZATION, &fixture.user)
+        .header(header::RANGE, "bytes=0-4")
+        .header(header::IF_RANGE, "\"stale-etag\"")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = send_req(req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, CLOSER);
+
+    fixture.app.stop().await;
+}

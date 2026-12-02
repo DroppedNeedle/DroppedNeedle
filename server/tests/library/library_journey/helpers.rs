@@ -414,6 +414,7 @@ pub(super) fn ambiguous_from(facts: &LocalAlbumFacts) -> RecallResult {
         .tracks
         .iter()
         .filter_map(|track| track.release_mbid.clone())
+        .filter(|mbid| mbid != REL_1 && mbid != REL_2)
         .collect();
     let release = |group: &str, id: &str| Release {
         id: id.to_owned(),

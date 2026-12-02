@@ -189,6 +189,86 @@ impl DirtyScopes {
 /// Folder digests of one root, keyed by the folder's path in the root.
 pub type Digests = HashMap<String, FolderDigest>;
 
+/// Post-cleanup folder digest updates produced by a publish or recovery pass.
+#[derive(Debug, Clone)]
+pub struct FolderDigestPatch {
+    pub root_id: String,
+    pub updates: Vec<(String, Option<FolderDigest>)>,
+}
+
+/// Live channel from publish/recovery to the folder watcher. Separate from
+/// `WatcherState`'s mutex so a publish thread never blocks behind an active
+/// directory walk.
+#[derive(Debug, Clone, Default)]
+pub struct WatcherSync {
+    inner: Arc<Mutex<Vec<FolderDigestPatch>>>,
+}
+
+impl WatcherSync {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record post-cleanup folder digest updates for the watcher's next poll.
+    pub fn push(&self, patch: FolderDigestPatch) {
+        if patch.updates.is_empty() {
+            return;
+        }
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(patch);
+    }
+
+    /// Drain all queued patches in push order.
+    pub fn drain(&self) -> Vec<FolderDigestPatch> {
+        let mut queue = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *queue)
+    }
+
+    /// Apply all queued patches to `state`, updating `recorded`, `seen`, and
+    /// `asked`, invalidating only the touched folders in `FolderRecord`, and
+    /// clearing `pending_since` if no root still wants a scan.
+    pub fn apply_to(&self, state: &mut WatcherState) {
+        let patches = self.drain();
+        if patches.is_empty() {
+            return;
+        }
+        for patch in patches {
+            let Some(watch) = state.roots.get_mut(&patch.root_id) else {
+                continue;
+            };
+            let mut changed_dirs = Vec::with_capacity(patch.updates.len());
+            for (folder, digest) in patch.updates {
+                changed_dirs.push(folder.clone());
+                match digest {
+                    Some(value) => {
+                        watch.recorded.insert(folder.clone(), value);
+                        watch.seen.insert(folder.clone(), value);
+                        if let Some((_, ref mut asked)) = watch.asked {
+                            asked.insert(folder, value);
+                        }
+                    }
+                    None => {
+                        watch.recorded.remove(&folder);
+                        watch.seen.remove(&folder);
+                        if let Some((_, ref mut asked)) = watch.asked {
+                            asked.remove(&folder);
+                        }
+                    }
+                }
+            }
+            watch.folders.invalidate_dirs(&changed_dirs);
+        }
+        if !state.roots.values().any(wants_scan) {
+            state.pending_since = None;
+        }
+    }
+}
+
 /// Most folders one root names in a request; past it the watcher asks for
 /// the whole root, which is one walk instead of many.
 pub const MAX_FOLDER_SCOPES: usize = 100;
@@ -486,9 +566,12 @@ pub async fn poll_once(
     root_paths: &HashMap<String, PathBuf>,
     pool: &BlockingPool,
     store: &Arc<SqliteScanStore>,
+    watcher_sync: &WatcherSync,
+    root_activity: &crate::wiring::RootActivityGate,
     now: f64,
     stop: &CancellationToken,
 ) -> WatcherAction {
+    watcher_sync.apply_to(state);
     let window = settings.batch_window_seconds.max(0.0);
     let enabled = settings.enabled && registry.enabled();
     if enabled {
@@ -504,7 +587,10 @@ pub async fn poll_once(
             }
             let starts = walk_starts(&scheduled, root_id);
             let known = matches!(state.roots.get(root_id), Some(watch) if watch.path == *root_path);
-            if starts.is_empty() || scanning.contains(root_id) {
+            if starts.is_empty()
+                || scanning.contains(root_id)
+                || root_activity.is_publishing(root_id)
+            {
                 // Not walked this pass: what is on record stays, and the
                 // scan the watcher asked for still settles.
                 if let Some(watch) = state.roots.get_mut(root_id).filter(|_| known) {
@@ -616,6 +702,10 @@ pub async fn poll_once(
             state.last_quick_secs = secs;
         }
     }
+    // Drain any post-cleanup publish patches pushed while a root walk was
+    // in flight so `recorded`, `seen`, `asked`, and `pending_since` reconcile
+    // before deciding whether to schedule a scan.
+    watcher_sync.apply_to(state);
     let gap = state.gap(settings);
     match state.pending_since {
         None => WatcherAction::Idle { sleep_secs: gap },

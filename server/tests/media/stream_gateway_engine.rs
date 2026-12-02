@@ -23,7 +23,7 @@ use stream::engine::{
     AudioSource, ChunkStream, Conversion, MediaBody, StreamEngine, StreamFault, StreamMedia,
     StreamOpen, StreamParams,
 };
-use stream::framing::file_range;
+use stream::framing::{file_range, open_file_range};
 use stream::gateway::{Gateway, OUTSIDE_MESSAGE, RemoteMedia, RemoteReader};
 use stream::leases::{
     CapacityExhausted, DIRECT_PRINCIPAL_LIMIT, DirectGate, GateLimits, OwnedDirectLease,
@@ -125,15 +125,14 @@ fn engine(
     root.gateway(remote, transcoder, ffmpeg_present)
 }
 
-/// Whole bytes of a local direct open, read through its file body.
+/// Whole bytes of a local direct open, read through its open file handle.
 async fn file_bytes(media: StreamMedia) -> Vec<u8> {
-    let MediaBody::File(path) = media.body else {
-        panic!("a local direct read streams from the file");
+    let chunks = match media.body {
+        MediaBody::OpenFile(file) => open_file_range(file, 0, media.total_len),
+        MediaBody::File(path) => file_range(path, 0, media.total_len),
+        other => panic!("a local direct read streams from the file, got {other:?}"),
     };
-    file_range(path, 0, media.total_len)
-        .map(|chunk| chunk.unwrap())
-        .concat()
-        .await
+    chunks.map(|chunk| chunk.unwrap()).concat().await
 }
 
 /// One open request with default (direct) params.
@@ -362,10 +361,14 @@ async fn streaming_open_reads_lazily() {
         .await
         .unwrap();
     assert_eq!(direct.total_len, 10);
-    let MediaBody::File(path) = direct.body else {
-        panic!("direct reads stream from the file");
+    assert!(
+        direct.etag.is_some(),
+        "direct local reads carry a strong ETag"
+    );
+    let MediaBody::OpenFile(file) = direct.body else {
+        panic!("direct reads stream from the open file handle");
     };
-    let slice: Vec<u8> = file_range(path, 2, 3)
+    let slice: Vec<u8> = open_file_range(file, 2, 3)
         .map(|chunk| chunk.unwrap())
         .concat()
         .await;
@@ -746,4 +749,132 @@ async fn media_concurrent_streams_under_caps() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, bytes);
     }
+}
+
+#[tokio::test]
+async fn direct_play_etag_if_match_if_range_and_open_fd_survival() {
+    let root = StreamFolder::new("etag-conditionals").await;
+    let payload: Vec<u8> = (0..64u8).collect();
+    root.put("song.flac", &payload);
+    let app = stream_app(engine(
+        &root,
+        FakeRemote::default(),
+        FakeTranscoder::succeeding(vec![]),
+        false,
+    ));
+
+    // 1) GET and HEAD return the same strong quoted ETag.
+    let (status, headers, body) =
+        call_raw(app.clone(), "GET", "/stream/local/song.flac", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, payload);
+    let etag = stream_header(&headers, "etag").expect("direct GET carries ETag");
+    assert!(
+        etag.starts_with('"') && etag.ends_with('"') && !etag.starts_with("W/"),
+        "ETag must be a strong quoted tag, got {etag}"
+    );
+    let (head_status, head_headers, head_body) =
+        call_raw(app.clone(), "HEAD", "/stream/local/song.flac", &[]).await;
+    assert_eq!(head_status, StatusCode::OK);
+    assert!(head_body.is_empty());
+    assert_eq!(stream_header(&head_headers, "etag"), Some(etag.clone()));
+
+    // 2) If-Match: exact match, comma list, and wildcard succeed.
+    for value in [etag.as_str(), "*", &format!("\"other-tag\", {etag}")] {
+        let (status, _, got) = call_raw(
+            app.clone(),
+            "GET",
+            "/stream/local/song.flac",
+            &[("if-match", value)],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "If-Match={value}");
+        assert_eq!(got, payload, "If-Match={value}");
+    }
+
+    // 3) If-Match mismatch and weak ETag return 412 BEFORE Range evaluation
+    // (even when Range is out-of-bounds).
+    let weak = format!("W/{etag}");
+    for bad in ["\"stale-etag\"", weak.as_str()] {
+        let (status, _, _) = call_raw(
+            app.clone(),
+            "GET",
+            "/stream/local/song.flac",
+            &[("if-match", bad), ("range", "bytes=9999-")],
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::PRECONDITION_FAILED,
+            "If-Match={bad} must 412 before Range 416"
+        );
+    }
+
+    // 4) If-Range exact match honours Range (206 for valid, 416 for OOB).
+    let (status, headers, slice) = call_raw(
+        app.clone(),
+        "GET",
+        "/stream/local/song.flac",
+        &[("if-range", etag.as_str()), ("range", "bytes=4-11")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(slice, &payload[4..12]);
+    assert_eq!(stream_header(&headers, "etag"), Some(etag.clone()));
+    assert_eq!(
+        stream_header(&headers, "content-range"),
+        Some("bytes 4-11/64".to_owned())
+    );
+    let (status, _, _) = call_raw(
+        app.clone(),
+        "GET",
+        "/stream/local/song.flac",
+        &[("if-range", etag.as_str()), ("range", "bytes=9999-")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+
+    // 5) If-Range mismatch, weak ETag, or HTTP-date ignores Range (even stale
+    // OOB Range) and falls back to 200 OK full file with ETag.
+    for fallback in [
+        "\"stale-etag\"",
+        weak.as_str(),
+        "Wed, 21 Oct 2015 07:28:00 GMT",
+    ] {
+        let (status, headers, got) = call_raw(
+            app.clone(),
+            "GET",
+            "/stream/local/song.flac",
+            &[("if-range", fallback), ("range", "bytes=9999-")],
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "If-Range={fallback} must fall back to 200 full file"
+        );
+        assert_eq!(got, payload);
+        assert_eq!(stream_header(&headers, "etag"), Some(etag.clone()));
+    }
+
+    // 6) Open-fd survival: unlinking and replacing the file at its path after
+    // open_stream still streams the exact original bytes from the pinned inode.
+    let gw = engine(
+        &root,
+        FakeRemote::default(),
+        FakeTranscoder::succeeding(vec![]),
+        false,
+    );
+    let media = gw
+        .open_stream(open(AudioSource::Local, "song.flac"), false)
+        .await
+        .expect("opens direct stream");
+    let path = root.path().join("song.flac");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, b"REPLACED-NEW-INODE-BYTES").unwrap();
+    assert_eq!(
+        file_bytes(media).await,
+        payload,
+        "pinned OpenFile fd must survive concurrent unlink+replace"
+    );
 }

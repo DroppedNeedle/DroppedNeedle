@@ -14,6 +14,8 @@
 //! file. Anything else, a multi-range request included, is 416 with
 //! `Content-Range: bytes */N`.
 
+use std::borrow::Cow;
+
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use futures_util::StreamExt as _;
 
@@ -81,6 +83,156 @@ pub fn range_header(headers: &HeaderMap) -> Option<&str> {
         .map(|value| value.to_str().unwrap_or(""))
 }
 
+/// The `If-Match` header(s) as text, joining multiple `If-Match` header lines
+/// per RFC 9110 Section 5.3. Any non-ASCII value fails closed to an empty
+/// string, which never matches a strong entity-tag (412).
+pub fn if_match_header(headers: &HeaderMap) -> Option<Cow<'_, str>> {
+    let mut values = headers.get_all(header::IF_MATCH).iter();
+    let first = values.next()?;
+    let Ok(first_str) = first.to_str() else {
+        return Some(Cow::Borrowed(""));
+    };
+    let Some(second) = values.next() else {
+        return Some(Cow::Borrowed(first_str));
+    };
+    let Ok(second_str) = second.to_str() else {
+        return Some(Cow::Borrowed(""));
+    };
+    let mut joined = String::with_capacity(first_str.len() + 2 + second_str.len());
+    joined.push_str(first_str);
+    joined.push_str(", ");
+    joined.push_str(second_str);
+    for value in values {
+        let Ok(text) = value.to_str() else {
+            return Some(Cow::Borrowed(""));
+        };
+        joined.push_str(", ");
+        joined.push_str(text);
+    }
+    Some(Cow::Owned(joined))
+}
+
+/// The `If-Range` header as text. Non-ASCII bytes read as an empty string,
+/// which never matches a strong entity-tag (falls back to 200 full file).
+pub fn if_range_header(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::IF_RANGE)
+        .map(|value| value.to_str().unwrap_or(""))
+}
+
+/// Conditional request headers affecting direct-play framing.
+#[derive(Debug, Clone, Default)]
+pub struct StreamConditions<'a> {
+    /// `Range` header, if present.
+    pub range: Option<&'a str>,
+    /// `If-Match` header(s), joined per RFC 9110 Section 5.3 if present.
+    pub if_match: Option<Cow<'a, str>>,
+    /// `If-Range` header, if present.
+    pub if_range: Option<&'a str>,
+}
+
+impl<'a> StreamConditions<'a> {
+    /// Extract `Range`, `If-Match`, and `If-Range` from HTTP request headers.
+    pub fn from_headers(headers: &'a HeaderMap) -> Self {
+        Self {
+            range: range_header(headers),
+            if_match: if_match_header(headers),
+            if_range: if_range_header(headers),
+        }
+    }
+}
+
+/// Compute a strong quoted `ETag` from an already-opened file's `fstat`
+/// metadata (`"ino-len-mtime_ns"` in hex).
+pub(crate) fn file_etag(metadata: &std::fs::Metadata) -> String {
+    let len = metadata.len();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let ino = metadata.ino();
+        let mtime_ns = i128::from(metadata.mtime())
+            .saturating_mul(1_000_000_000)
+            .saturating_add(i128::from(metadata.mtime_nsec()));
+        format!("\"{ino:x}-{len:x}-{:x}\"", mtime_ns as u128)
+    }
+    #[cfg(not(unix))]
+    {
+        let mtime_ns = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0u128, |span| span.as_nanos());
+        format!("\"0-{len:x}-{mtime_ns:x}\"")
+    }
+}
+
+/// Strong RFC 9110 entity-tag: `"..."` with no `W/` prefix and no interior `"`.
+fn is_strong_etag(tag: &str) -> bool {
+    tag.len() >= 2
+        && tag.starts_with('"')
+        && tag.ends_with('"')
+        && !tag[1..tag.len() - 1].contains('"')
+}
+
+/// Evaluate RFC 9110 Section 13.1.1 `If-Match` using strong comparison.
+/// Returns `true` when the request may proceed, `false` when it must answer 412.
+pub fn if_match_satisfied(header: Option<&str>, current_etag: Option<&str>) -> bool {
+    let Some(raw) = header else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    let Some(current) = current_etag.filter(|tag| is_strong_etag(tag)) else {
+        return false;
+    };
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b',') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut in_quotes = false;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    in_quotes = !in_quotes;
+                    i += 1;
+                }
+                b',' if !in_quotes => break,
+                _ => i += 1,
+            }
+        }
+        let item = trimmed[start..i].trim();
+        if is_strong_etag(item) && item == current {
+            return true;
+        }
+    }
+    false
+}
+
+/// Evaluate RFC 9110 Section 13.1.5 `If-Range` using strong comparison.
+/// Returns `true` when a `Range` header may be honoured; `false` when `Range`
+/// must be ignored and the full 200 representation returned instead.
+pub fn if_range_matches(header: Option<&str>, current_etag: Option<&str>) -> bool {
+    let Some(raw) = header else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    if !is_strong_etag(trimmed) {
+        return false;
+    }
+    let Some(current) = current_etag.filter(|tag| is_strong_etag(tag)) else {
+        return false;
+    };
+    trimmed == current
+}
+
 /// A framed stream answer: status, framing headers and body.
 #[derive(Debug)]
 pub struct Framed {
@@ -124,7 +276,7 @@ impl std::fmt::Debug for FramedBody {
 /// headers with no body.
 pub fn frame(
     media: StreamMedia,
-    range: Option<&str>,
+    conditions: StreamConditions<'_>,
     head_only: bool,
     want_estimate: bool,
 ) -> Result<Framed, StreamError> {
@@ -133,9 +285,14 @@ pub fn frame(
         total_len,
         transcoded,
         estimated_len,
+        etag,
         body,
         lease,
     } = media;
+    // RFC 9110 Section 13.1.1: evaluate `If-Match` before `Range`/`If-Range`.
+    if !if_match_satisfied(conditions.if_match.as_deref(), etag.as_deref()) {
+        return Err(StreamError::PreconditionFailed);
+    }
     let hold = move |chunks: ChunkStream| match lease {
         Some(lease) => lease.hold(chunks),
         None => chunks,
@@ -165,6 +322,9 @@ pub fn frame(
                 MediaBody::Bytes(bytes) => FramedBody::Bytes(bytes),
                 MediaBody::Chunks(chunks) => FramedBody::Stream(hold(chunks)),
                 MediaBody::File(path) => FramedBody::Stream(hold(file_range(path, 0, total_len))),
+                MediaBody::OpenFile(file) => {
+                    FramedBody::Stream(hold(open_file_range(file, 0, total_len)))
+                }
                 MediaBody::Spans(open) => FramedBody::Stream(hold(open(0, total_len))),
                 MediaBody::Empty => FramedBody::Empty,
             }
@@ -175,9 +335,21 @@ pub fn frame(
             body,
         });
     }
-    let span = DirectSpan::for_request(range, total_len)
+    // RFC 9110 Section 13.1.5: an `If-Range` mismatch ignores `Range` and
+    // returns the full 200 representation even if `Range` would be 416.
+    let effective_range = if if_range_matches(conditions.if_range, etag.as_deref()) {
+        conditions.range
+    } else {
+        None
+    };
+    let span = DirectSpan::for_request(effective_range, total_len)
         .ok_or(StreamError::Unsatisfiable { total_len })?;
     span.write_headers(&mut headers);
+    if let Some(ref tag) = etag
+        && let Ok(value) = HeaderValue::from_str(tag)
+    {
+        headers.insert(header::ETAG, value);
+    }
     let body = if head_only {
         FramedBody::Empty
     } else {
@@ -289,6 +461,9 @@ fn direct_body(
             Ok(FramedBody::Bytes(slice.to_vec()))
         }
         MediaBody::File(path) => Ok(FramedBody::Stream(hold(file_range(path, start, len)))),
+        MediaBody::OpenFile(file) => {
+            Ok(FramedBody::Stream(hold(open_file_range(file, start, len))))
+        }
         MediaBody::Spans(open) => Ok(FramedBody::Stream(hold(open(start, len)))),
         MediaBody::Chunks(_) | MediaBody::Empty => {
             Err(StreamError::internal("engine returned no direct body"))
@@ -298,6 +473,56 @@ fn direct_body(
 
 /// Read size of one file chunk.
 const FILE_CHUNK: u64 = 64 * 1024;
+
+/// Stream `len` bytes from an already-opened file handle starting at `start`.
+/// Keeps the original open inode across concurrent path renames or unlinks.
+/// A file that ends early fails the stream instead of sending short.
+pub fn open_file_range(file: std::fs::File, start: u64, len: u64) -> ChunkStream {
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+
+    struct Cursor {
+        file: tokio::fs::File,
+        start: u64,
+        seeked: bool,
+        remaining: u64,
+    }
+    async fn next(mut cursor: Cursor) -> std::io::Result<(Vec<u8>, Cursor)> {
+        if !cursor.seeked {
+            cursor
+                .file
+                .seek(std::io::SeekFrom::Start(cursor.start))
+                .await?;
+            cursor.seeked = true;
+        }
+        let want = usize::try_from(cursor.remaining.min(FILE_CHUNK)).unwrap_or(0);
+        let mut buf = vec![0u8; want];
+        let read = cursor.file.read(&mut buf).await?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "file ended before the advertised length",
+            ));
+        }
+        buf.truncate(read);
+        cursor.remaining = cursor.remaining.saturating_sub(read as u64);
+        Ok((buf, cursor))
+    }
+    let cursor = Cursor {
+        file: tokio::fs::File::from_std(file),
+        start,
+        seeked: start == 0,
+        remaining: len,
+    };
+    futures_util::stream::unfold(Some(cursor), |state| async move {
+        let cursor = state.filter(|cursor| cursor.remaining > 0)?;
+        Some(match next(cursor).await {
+            Ok((buf, cursor)) => (Ok(buf), Some(cursor)),
+            Err(error) => (Err(error), None),
+        })
+    })
+    .fuse()
+    .boxed()
+}
 
 /// Stream `len` bytes of `located` from `start`. The file is opened, beneath
 /// its folder, when the stream is first polled. A file that ends early
@@ -374,6 +599,7 @@ mod tests {
             total_len: 0,
             transcoded: true,
             estimated_len: Some(bytes.len() as u64),
+            etag: None,
             body: MediaBody::Bytes(bytes),
             lease: None,
         }
@@ -381,13 +607,15 @@ mod tests {
 
     #[test]
     fn transcode_sets_length_only_with_estimate() {
-        let estimated = frame(transcode_media(), None, false, true).expect("frames");
+        let estimated =
+            frame(transcode_media(), StreamConditions::default(), false, true).expect("frames");
         assert_eq!(
             estimated.headers.get(header::CONTENT_LENGTH),
             Some(&HeaderValue::from_static("25"))
         );
 
-        let plain = frame(transcode_media(), None, false, false).expect("frames");
+        let plain =
+            frame(transcode_media(), StreamConditions::default(), false, false).expect("frames");
         assert_eq!(plain.headers.get(header::CONTENT_LENGTH), None);
         assert_eq!(
             plain.headers.get(header::ACCEPT_RANGES),
@@ -404,12 +632,13 @@ mod tests {
             total_len: 3,
             transcoded: false,
             estimated_len: None,
+            etag: None,
             body: MediaBody::Spans(Box::new(|_, _| {
                 futures_util::stream::iter(vec![Ok(b"ab".to_vec()), Ok(b"c".to_vec())]).boxed()
             })),
             lease: Some(lease),
         };
-        let framed = frame(media, None, false, false).expect("frames");
+        let framed = frame(media, StreamConditions::default(), false, false).expect("frames");
         assert_eq!(gate.active(), 1, "held while the body waits");
         let FramedBody::Stream(mut chunks) = framed.body else {
             panic!("a span streams");
@@ -466,5 +695,51 @@ mod tests {
         }
         assert_eq!(parse_range("bytes=0-", 0), None);
         assert_eq!(parse_range("bytes=-5", 0), None);
+    }
+
+    #[test]
+    fn if_match_joins_multiple_headers_and_fails_closed_on_non_ascii() {
+        let mut headers = HeaderMap::new();
+        headers.append(header::IF_MATCH, HeaderValue::from_static("\"other\""));
+        headers.append(header::IF_MATCH, HeaderValue::from_static("\"match-me\""));
+        let joined = if_match_header(&headers).expect("joined header");
+        assert!(if_match_satisfied(Some(&joined), Some("\"match-me\"")));
+        assert!(!if_match_satisfied(Some(&joined), Some("\"nope\"")));
+
+        // Any non-ASCII value in a multi-header If-Match must fail closed.
+        let mut bad = HeaderMap::new();
+        bad.append(header::IF_MATCH, HeaderValue::from_static("\"match-me\""));
+        bad.append(
+            header::IF_MATCH,
+            HeaderValue::from_bytes(b"\"\xff\"").expect("raw header bytes"),
+        );
+        let bad_val = if_match_header(&bad).expect("present bad header");
+        assert!(!if_match_satisfied(Some(&bad_val), Some("\"match-me\"")));
+    }
+
+    #[test]
+    fn transcode_if_match_wildcard_passes_and_specific_etag_fails_412() {
+        let mut star = HeaderMap::new();
+        star.insert(header::IF_MATCH, HeaderValue::from_static("*"));
+        let ok = frame(
+            transcode_media(),
+            StreamConditions::from_headers(&star),
+            false,
+            false,
+        );
+        assert!(ok.is_ok(), "If-Match: * must succeed for transcodes");
+
+        let mut specific = HeaderMap::new();
+        specific.insert(header::IF_MATCH, HeaderValue::from_static("\"any-tag\""));
+        let err = frame(
+            transcode_media(),
+            StreamConditions::from_headers(&specific),
+            false,
+            false,
+        );
+        assert!(
+            matches!(err, Err(StreamError::PreconditionFailed)),
+            "specific If-Match on a transcode with no ETag must return 412, got {err:?}"
+        );
     }
 }

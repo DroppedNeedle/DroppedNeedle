@@ -94,9 +94,20 @@ pub fn stage_tags(
     managed_updates: &TagUpdates,
     pictures: Option<&[super::super::tags::save::PictureSpec]>,
 ) -> Result<String, PublishError> {
+    stage_tags_with_bytes(temp, managed_updates, pictures, None).map(|saved| saved.sha256)
+}
+
+/// [`stage_tags`], passing pre-read source bytes when available and returning
+/// the full [`super::super::tags::save::SavedInPlace`] (including parsed
+/// post-edit scan metadata and whether audio bytes were verified unchanged).
+pub fn stage_tags_with_bytes(
+    temp: &Path,
+    managed_updates: &TagUpdates,
+    pictures: Option<&[super::super::tags::save::PictureSpec]>,
+    original_bytes: Option<Vec<u8>>,
+) -> Result<super::super::tags::save::SavedInPlace, PublishError> {
     let edits = tag_edits(managed_updates);
-    super::super::tags::save::save_in_place(temp, &edits, pictures)
-        .map(|saved| saved.sha256)
+    super::super::tags::save::save_in_place_with_bytes(temp, &edits, pictures, original_bytes)
         .map_err(|error| map_tags_error(temp, error))
 }
 
