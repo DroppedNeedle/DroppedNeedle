@@ -1140,6 +1140,8 @@ impl Management {
                 &pinned,
                 &mut release,
                 true,
+                super::enrich::PlanEnrichmentMode::LiveFetch,
+                true,
             )
             .unavailable()
         {
@@ -1176,6 +1178,7 @@ impl Management {
                 std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
                 true,
                 true,
+                super::enrich::PlanEnrichmentMode::LiveFetch,
                 &mut super::enrich::AlbumExtras::default(),
             );
             if lookup == planner::AcoustIdLookup::Unavailable {

@@ -22,11 +22,18 @@ use crate::jobs::OperationState;
 use crate::jobs::{ControlRequest, ManagementPhase};
 use crate::management::after_apply::ExternalRefresh;
 use crate::management::models::{
-    Eligibility, HistoryFilter, HistoryItem, ItemFilter, ItemScope, JobDetail, ManagementError,
-    PlannedItem, PreviewHandle, ResultItem, ResultState, Selection, Summary,
+    AlbumBucket, AlbumFilter, AlbumRiskTier, ApplySelection, Eligibility, HistoryFilter,
+    HistoryItem, ItemFilter, ItemScope, JobDetail, ManagementError, PlannedAlbum, PlannedItem,
+    PreviewHandle, ReplanAction, ResultItem, ResultState, Selection, Summary,
 };
+use crate::management::overview::ManagementOverviewResponse;
 use crate::management::reasons::ItemReason;
-use crate::management::service::{ApplyRequest, HISTORY_MAX, Management, PAGE_MAX, PreviewRequest};
+use crate::management::replan::ReplanAlbumResult;
+use crate::management::sample::{ManagementSampleReceiptResponse, SamplePreviewRequest};
+use crate::management::service::{
+    ALBUM_PAGE_DEFAULT, ALBUM_PAGE_MAX, ApplyRequest, DirectOrganizeHandle, DirectOrganizeRequest,
+    HISTORY_MAX, Management, PAGE_MAX, PreviewRequest,
+};
 use crate::wiring::LibraryServices;
 use droppedneedle_auth::Admin;
 use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootOverrides;
@@ -34,13 +41,19 @@ use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootOverrid
 /// Management routes.
 pub fn routes() -> Routes<LibraryServices> {
     Routes::new()
+        .admin(routes!(get_management_overview))
         .admin(routes!(create_management_preview))
         .admin(routes!(get_management_preview))
         .admin(routes!(list_management_preview_items))
+        .admin(routes!(list_management_preview_albums))
+        .admin(routes!(replan_management_preview_album))
         .admin(routes!(get_management_preview_artwork))
         .admin(routes!(discard_management_preview))
         .admin(routes!(apply_management_preview))
         .admin(routes!(reissue_management_preview))
+        .admin(routes!(replan_failed_management_job))
+        .admin(routes!(direct_organize_management))
+        .admin(routes!(preview_management_sample))
         .admin(routes!(list_management_operations))
         .admin(routes!(get_management_operation))
         .admin(routes!(list_management_operation_results))
@@ -54,10 +67,11 @@ impl From<ManagementError> for ApiError {
             ManagementError::Invalid(message) => ApiError::invalid_input(message),
             ManagementError::Conflict(message) => ApiError::conflict(message),
             ManagementError::Forbidden(message) => ApiError::forbidden(message),
-            // An apply that would begin past the preview's expiry is
-            // refused as the expiry check before it is.
+            // An apply that would begin past the preview's expiry or a CAS
+            // mismatch on inline re-plan is refused with 409 Conflict.
             ManagementError::Refused(reason)
-                if reason == crate::management::service::PREVIEW_EXPIRED =>
+                if reason == crate::management::service::PREVIEW_EXPIRED
+                    || reason == crate::management::service::STALE_REVISION =>
             {
                 super::error::refused(axum::http::StatusCode::CONFLICT, reason)
             }
@@ -99,6 +113,10 @@ pub struct ManagementPreviewCreateBody {
     /// unchanged since. A preview of one album always plans it.
     #[serde(default)]
     pub include_organized: bool,
+    /// Fetch uncached online metadata, artwork, lyrics, ReplayGain, and AcoustID
+    /// during preview planning. Defaults to false (fast local-cache-only preview).
+    #[serde(default)]
+    pub fetch_online: bool,
 }
 
 /// A new preview and the token that applies it. Keep the token: it is
@@ -297,6 +315,8 @@ pub struct ManagementPlanItemView {
     pub capability: serde_json::Value,
     #[schema(value_type = Vec<Object>)]
     pub collisions: Vec<serde_json::Value>,
+    /// Uncached enrichment sources deferred during fast local-cache-only preview.
+    pub will_fetch_on_apply: Vec<String>,
 }
 
 impl From<PlannedItem> for ManagementPlanItemView {
@@ -331,6 +351,7 @@ impl From<PlannedItem> for ManagementPlanItemView {
             })
             .into_iter()
             .collect();
+        let will_fetch_on_apply = item.diff.deferred_sources.clone();
         Self {
             ordinal: item.ordinal,
             bundle_ordinal: item.bundle_ordinal,
@@ -352,6 +373,39 @@ impl From<PlannedItem> for ManagementPlanItemView {
             diff: serde_json::to_value(&item.diff).unwrap_or_default(),
             capability: serde_json::to_value(&item.facts).unwrap_or_default(),
             collisions,
+            will_fetch_on_apply,
+        }
+    }
+}
+
+/// One album bundle in a preview, with display metadata and all of its planned files.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ManagementPlanAlbumView {
+    pub bundle_ordinal: i64,
+    pub local_album_id: Option<String>,
+    pub title: String,
+    pub album_artist_name: Option<String>,
+    pub year: Option<i64>,
+    pub has_cover: bool,
+    pub bucket: AlbumBucket,
+    pub risk: AlbumRiskTier,
+    pub will_fetch_on_apply: Vec<String>,
+    pub items: Vec<ManagementPlanItemView>,
+}
+
+impl From<PlannedAlbum> for ManagementPlanAlbumView {
+    fn from(album: PlannedAlbum) -> Self {
+        Self {
+            bundle_ordinal: album.bundle_ordinal,
+            local_album_id: album.local_album_id,
+            title: album.title,
+            album_artist_name: album.album_artist_name,
+            year: album.year,
+            has_cover: album.has_cover,
+            bucket: album.bucket,
+            risk: album.risk,
+            will_fetch_on_apply: album.will_fetch_on_apply,
+            items: album.items.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -456,6 +510,8 @@ pub enum ChangeKind {
     Path,
     Sidecars,
     Artwork,
+    Lyrics,
+    Replaygain,
     /// Files with nothing to change.
     NoChange,
 }
@@ -467,9 +523,32 @@ impl ChangeKind {
             Self::Path => "path",
             Self::Sidecars => "sidecars",
             Self::Artwork => "artwork",
+            Self::Lyrics => "lyrics",
+            Self::Replaygain => "replaygain",
             Self::NoChange => "no_change",
         }
     }
+}
+
+/// Paging through a preview's album bundles.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ManagementPreviewAlbumsQuery {
+    /// `next_cursor` from the previous page.
+    pub cursor: Option<String>,
+    /// Keyset cursor: return album bundles strictly after this `bundle_ordinal`.
+    pub after_bundle_ordinal: Option<i64>,
+    /// Album bundles per page, 1 to 100 (default 25); more is read as 100.
+    pub limit: Option<u32>,
+    #[param(inline)]
+    pub bucket: Option<AlbumBucket>,
+    #[param(inline)]
+    pub risk: Option<AlbumRiskTier>,
+    pub root_id: Option<String>,
+    #[param(inline)]
+    pub change_kind: Option<ChangeKind>,
+    /// Case-insensitive substring filter on album title or album artist name.
+    pub search: Option<String>,
 }
 
 /// Paging through a job's results.
@@ -511,6 +590,78 @@ pub struct ManagementApplyBody {
     /// Must be true: the administrator confirmed the change.
     #[serde(default)]
     pub confirmation: bool,
+    /// Optional selective bundle selection (defaults to all writable bundles).
+    #[serde(default)]
+    pub selection: Option<ApplySelection>,
+}
+
+/// Re-plan a single album inline inside a ready preview.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagementReplanAlbumBody {
+    pub expected_operation_row_revision: i64,
+    pub action: ReplanAction,
+}
+
+/// Outcome of an inline single-album re-plan.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ManagementReplanAlbumResponse {
+    pub album: ManagementPlanAlbumView,
+    pub summary: Summary,
+    pub operation_row_revision: i64,
+}
+
+impl From<ReplanAlbumResult> for ManagementReplanAlbumResponse {
+    fn from(result: ReplanAlbumResult) -> Self {
+        Self {
+            album: result.album.into(),
+            summary: result.summary,
+            operation_row_revision: result.operation_row_revision,
+        }
+    }
+}
+
+/// Spawn a fresh preview containing only the failed live albums of a completed job.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagementReplanFailedBody {
+    pub idempotency_key: String,
+}
+
+/// Plan and apply up to `limit` clean confirmed albums directly with automatic safety gates.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagementDirectOrganizeBody {
+    pub selection: Selection,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    /// Optional cap on how many clean confirmed albums to include in this run.
+    #[serde(default)]
+    pub limit: Option<usize>,
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub target_root_id: Option<String>,
+    #[serde(default)]
+    pub overrides: Option<LibraryManagementRootOverrides>,
+}
+
+/// Handle returned when a direct-organize run is queued.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ManagementDirectOrganizeResponse {
+    pub job_id: String,
+    pub selected_album_count: usize,
+    pub created_at: f64,
+    pub existing: bool,
+    pub operation: OperationView,
+}
+
+impl From<DirectOrganizeHandle> for ManagementDirectOrganizeResponse {
+    fn from(handle: DirectOrganizeHandle) -> Self {
+        Self {
+            job_id: handle.job_id,
+            selected_album_count: handle.selected_album_count,
+            created_at: handle.created_at,
+            existing: handle.existing,
+            operation: job_view(&handle.job),
+        }
+    }
 }
 
 /// Discard a preview.
@@ -529,6 +680,26 @@ pub struct ManagementUndoPreviewBody {
 // ---------------------------------------------------------------------------
 // Handlers.
 // ---------------------------------------------------------------------------
+
+/// Live DB-only overview of Library Management pipeline counts, per-root
+/// summaries, active job, and recent undoable apply handle.
+#[utoipa::path(
+    get,
+    tag = "library management",
+    path = "/api/v3/library/management/overview",
+    responses(
+        (status = 200, description = "Library management overview", body = ManagementOverviewResponse),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+    )
+)]
+pub async fn get_management_overview(
+    State(management): State<Management>,
+    _caller: Admin,
+) -> Result<Json<ManagementOverviewResponse>, ApiError> {
+    let overview = blocking(move || management.overview()).await?;
+    Ok(Json(overview))
+}
 
 /// Make a management preview. Planning runs in the background; poll the
 /// preview until it is ready.
@@ -559,6 +730,7 @@ pub async fn create_management_preview(
         target_root_id: body.target_root_id.filter(|root| !root.is_empty()),
         overrides: body.overrides,
         include_organized: body.include_organized,
+        fetch_online: body.fetch_online,
     };
     let handle = blocking(move || management.create_preview(request, caller.user_id())).await?;
     Ok(Json(handle.into()))
@@ -636,6 +808,85 @@ pub async fn list_management_preview_items(
 fn ordinal_paging(limit: Option<u32>, cursor: Option<&str>) -> Result<(i64, i64), ApiError> {
     let paging = PageRequest::<i64>::read(limit, cursor, 100, PAGE_MAX as usize)?;
     Ok((paging.after.unwrap_or(-1), paging.limit as i64))
+}
+
+/// A page of a preview's planned files grouped by album bundle.
+#[utoipa::path(
+    get,
+    tag = "library management",
+    path = "/api/v3/library/management/previews/{job_id}/albums",
+    params(("job_id" = String, Path, description = "Management job id"), ManagementPreviewAlbumsQuery),
+    responses(
+        (status = 200, description = "Album-grouped planned files", body = Page<ManagementPlanAlbumView>),
+        (status = 400, description = "Bad filter or cursor"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Unknown job"),
+    )
+)]
+pub async fn list_management_preview_albums(
+    State(management): State<Management>,
+    _caller: Admin,
+    Path(job_id): Path<String>,
+    ValidQuery(query): ValidQuery<ManagementPreviewAlbumsQuery>,
+) -> Result<Json<Page<ManagementPlanAlbumView>>, ApiError> {
+    let paging = PageRequest::<i64>::read(
+        query.limit,
+        query.cursor.as_deref(),
+        ALBUM_PAGE_DEFAULT,
+        ALBUM_PAGE_MAX as usize,
+    )?;
+    let after = paging.after.or(query.after_bundle_ordinal).unwrap_or(-1);
+    let filter = AlbumFilter {
+        bucket: query.bucket,
+        risk: query.risk,
+        root_id: query.root_id.filter(|value| !value.trim().is_empty()),
+        change_kind: query.change_kind.map(|kind| kind.as_str().to_owned()),
+        search: query.search.filter(|value| !value.trim().is_empty()),
+    };
+    let limit = paging.limit as i64;
+    let page = blocking(move || management.albums(&job_id, after, limit, &filter)).await?;
+    Ok(Json(Page::new(
+        page.albums.into_iter().map(Into::into).collect(),
+        page.next_after_bundle_ordinal,
+    )))
+}
+
+/// Re-plan a single album in place inside a ready preview.
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/library/management/previews/{job_id}/albums/{album_id}/replan",
+    params(
+        ("job_id" = String, Path, description = "Management job id"),
+        ("album_id" = String, Path, description = "Local album id"),
+    ),
+    request_body = ManagementReplanAlbumBody,
+    responses(
+        (status = 200, description = "Re-planned album bundle", body = ManagementReplanAlbumResponse),
+        (status = 400, description = "Bad action or alternate path"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Unknown job or album"),
+        (status = 409, description = "Stale revision, expired preview, or library off"),
+    )
+)]
+pub async fn replan_management_preview_album(
+    State(management): State<Management>,
+    _caller: Admin,
+    Path((job_id, album_id)): Path<(String, String)>,
+    ValidJson(body): ValidJson<ManagementReplanAlbumBody>,
+) -> Result<Json<ManagementReplanAlbumResponse>, ApiError> {
+    let result = blocking(move || {
+        management.replan_preview_album(
+            &job_id,
+            &album_id,
+            body.expected_operation_row_revision,
+            body.action,
+        )
+    })
+    .await?;
+    Ok(Json(result.into()))
 }
 
 /// The cover art one planned file embeds or writes, as the preview lists
@@ -742,9 +993,96 @@ pub async fn apply_management_preview(
         expected_row_revision: body.expected_operation_row_revision,
         idempotency_key: body.idempotency_key,
         confirmation: body.confirmation,
+        selection: body.selection,
     };
     let job = blocking(move || management.apply(&job_id, request, caller.user_id())).await?;
     Ok(Json(job_view(&job)))
+}
+
+/// Spawn a fresh preview containing only the live albums that failed in a
+/// completed job.
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/library/management/jobs/{job_id}/replan-failed",
+    params(("job_id" = String, Path, description = "Completed management job id")),
+    request_body = ManagementReplanFailedBody,
+    responses(
+        (status = 200, description = "Re-plan preview queued", body = ManagementPreviewCreatedResponse),
+        (status = 400, description = "Bad body"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Unknown job"),
+        (status = 409, description = "Job not finished, no failed live albums remain, or library off"),
+    )
+)]
+pub async fn replan_failed_management_job(
+    State(management): State<Management>,
+    caller: Admin,
+    Path(job_id): Path<String>,
+    ValidJson(body): ValidJson<ManagementReplanFailedBody>,
+) -> Result<Json<ManagementPreviewCreatedResponse>, ApiError> {
+    let handle = blocking(move || {
+        management.replan_failed(&job_id, &body.idempotency_key, caller.user_id())
+    })
+    .await?;
+    Ok(Json(handle.into()))
+}
+
+/// Plan and directly apply up to `limit` clean confirmed albums with full
+/// safety gates and undo journals.
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/library/management/organize",
+    request_body = ManagementDirectOrganizeBody,
+    responses(
+        (status = 200, description = "Direct organize job queued", body = ManagementDirectOrganizeResponse),
+        (status = 400, description = "Bad selection, profile, limit or destination"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 409, description = "No clean albums available, conflicting idempotency key, or library off"),
+    )
+)]
+pub async fn direct_organize_management(
+    State(management): State<Management>,
+    caller: Admin,
+    ValidJson(body): ValidJson<ManagementDirectOrganizeBody>,
+) -> Result<Json<ManagementDirectOrganizeResponse>, ApiError> {
+    let request = DirectOrganizeRequest {
+        selection: body.selection,
+        profile_id: body.profile_id,
+        limit: body.limit,
+        idempotency_key: body.idempotency_key,
+        target_root_id: body.target_root_id.filter(|root| !root.is_empty()),
+        overrides: body.overrides,
+    };
+    let handle = blocking(move || management.direct_organize(request, caller.user_id())).await?;
+    Ok(Json(handle.into()))
+}
+
+/// Stateless draft preview of an unsaved profile and optional scripts against
+/// a real matched album (or a built-in example when the library has none).
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/library/management/preview-sample",
+    request_body = SamplePreviewRequest,
+    responses(
+        (status = 200, description = "Stateless 9-aspect sample receipt", body = ManagementSampleReceiptResponse),
+        (status = 400, description = "Invalid profile or draft script"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Requested album not found"),
+    )
+)]
+pub async fn preview_management_sample(
+    State(management): State<Management>,
+    _caller: Admin,
+    ValidJson(body): ValidJson<SamplePreviewRequest>,
+) -> Result<Json<ManagementSampleReceiptResponse>, ApiError> {
+    let receipt = blocking(move || management.preview_sample(body)).await?;
+    Ok(Json(receipt))
 }
 
 /// A new confirmation token for your own ready preview.

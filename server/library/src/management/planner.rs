@@ -177,6 +177,14 @@ pub struct PlanContext<'a> {
     /// settings: obeys `profile.identity.unmatched_albums` instead of treating
     /// the preview as an explicit manual local-tags run.
     pub activation_dry_run: bool,
+    /// Whether planning uses local caches only or fetches uncached enrichments live.
+    pub enrichment_mode: super::enrich::PlanEnrichmentMode,
+    /// When `false`, planning performs zero DB or blob writes (skips
+    /// `link_album_artists`, `blobs.keep`, and `graft_extras`).
+    pub persist_side_effects: bool,
+    /// When `true`, plan directly from the album's local tags (`local:<album_id>`)
+    /// even if a match or match flag exists (used by inline `UseLocalTags` replan).
+    pub force_local_tags: bool,
 }
 
 /// Most time one run spends measuring loudness, over all its albums.
@@ -338,7 +346,7 @@ fn album_state(
                 == droppedneedle_kernel::runtime_config::sections::UnmatchedAlbumsPolicy::LocalTags);
     let local_state =
         |identity_rev: u64, fallback_reason: ItemReason| -> Result<AlbumState, ManagementError> {
-            if !allow_local {
+            if !allow_local && !ctx.force_local_tags {
                 return Ok(AlbumState::Blocked(fallback_reason));
             }
             let release = db.read_blocking("management.local_release", |conn| {
@@ -355,6 +363,12 @@ fn album_state(
                 None => AlbumState::Blocked(fallback_reason),
             })
         };
+    if ctx.force_local_tags {
+        let rev = store
+            .album_identity(album_id)?
+            .map_or(0, |id| id.row_revision);
+        return local_state(rev, reasons::identity_not_accepted());
+    }
     let Some(identity) = store.album_identity(album_id)? else {
         return local_state(0, reasons::identity_not_accepted());
     };
@@ -970,6 +984,7 @@ fn plan_file(
         effective_release,
         release_track,
         extras.automatic,
+        ctx.enrichment_mode,
     );
     let tag_plan = profile::plan_tags(
         ctx.pinned,
@@ -1059,6 +1074,7 @@ fn plan_file(
         item.diff.deferred_sources.push("cover".to_owned());
     }
     if extras.acoustid_waiting.contains(&track.id)
+        || extras.acoustid_deferred.contains(&track.id)
         || extras
             .acoustid_notes
             .iter()
@@ -1069,6 +1085,14 @@ fn plan_file(
     if extras.replaygain_deferred.contains(&track.id) {
         item.diff.deferred_sources.push("replaygain".to_owned());
     }
+    if ctx.enrichment_mode == super::enrich::PlanEnrichmentMode::LocalCacheOnly
+        && (extras.credits == super::enrich::Credits::Unavailable
+            || extras.names == super::enrich::Credits::Unavailable)
+    {
+        item.diff.deferred_sources.push("musicbrainz".to_owned());
+    }
+    item.diff.deferred_sources.sort();
+    item.diff.deferred_sources.dedup();
     item.diff.field_mutations = tag_plan.mutations;
     item.diff.tags_changed = !tag_plan.updates.is_empty() || normalize_file;
     if (item.diff.tags_changed || item.diff.artwork_changed) && !normalize_file {
@@ -1290,12 +1314,17 @@ fn keep_blob(ctx: &PlanContext<'_>, bytes: &[u8]) -> Result<String, ItemReason> 
 }
 
 /// Store `bytes` in the blob store with a reference held by the planning
-/// job: the file first, then the reference.
+/// job: the file first, then the reference. When `persist_side_effects` is
+/// false (stateless draft preview), computes the hash in memory without
+/// writing to disk or SQLite.
 fn keep_bytes(
     ctx: &PlanContext<'_>,
     name: &'static str,
     bytes: &[u8],
 ) -> Result<String, ManagementError> {
+    if !ctx.persist_side_effects {
+        return Ok(sha256_hex(bytes));
+    }
     use crate::publish::snapshots::{BlobOwner, SnapshotStore};
     ctx.parts
         .core
@@ -1903,6 +1932,25 @@ pub(super) struct ClaimedDestinations {
     claimed_album_roots: HashMap<crate::publish::CollisionKey, String>,
 }
 
+impl ClaimedDestinations {
+    /// Seed claimed destinations from already-planned writable bundles
+    /// (for example, every other bundle in a preview during inline single-album replan).
+    pub(super) fn seed_bundle(&mut self, local_file_patterns: &[String], items: &[PlannedItem]) {
+        if items.iter().any(|item| !item.eligibility.writes()) {
+            return;
+        }
+        let cover_patterns: Vec<Vec<char>> = local_file_patterns
+            .iter()
+            .map(|pattern| {
+                crate::publish::paths::fold_component(pattern)
+                    .chars()
+                    .collect()
+            })
+            .collect();
+        commit_claimed_bundle(self, &cover_patterns, items);
+    }
+}
+
 /// True when a sidecar filename is a cover file (`cover.*` or matching one of
 /// the profile's `local_file_patterns`).
 fn sidecar_is_cover(dest_rel: &str, cover_patterns: &[Vec<char>]) -> bool {
@@ -2027,6 +2075,18 @@ pub(super) fn resolve_preview_collisions(
         });
     }
 
+    commit_claimed_bundle(claimed, &cover_patterns, items);
+}
+
+fn commit_claimed_bundle(
+    claimed: &mut ClaimedDestinations,
+    cover_patterns: &[Vec<char>],
+    items: &[PlannedItem],
+) {
+    let album_id = items
+        .first()
+        .map(|item| item.album_id.clone())
+        .unwrap_or_default();
     // Commit surviving claims so later albums in this preview see them,
     // including every writable album's destination track folders and common
     // multi-disc parent folder regardless of whether it writes a cover.
@@ -2059,7 +2119,7 @@ pub(super) fn resolve_preview_collisions(
             claimed
                 .paths
                 .insert(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
-            if sidecar_is_cover(&sidecar.dest_rel, &cover_patterns) {
+            if sidecar_is_cover(&sidecar.dest_rel, cover_patterns) {
                 let key = folder_collision_key(&sidecar.dest_root, &sidecar.dest_rel);
                 claimed.cover_folders.insert(key.clone());
                 if !item.album_id.is_empty() {
@@ -2122,6 +2182,7 @@ const MAX_REPLAYGAIN_TRACKS: usize = 500;
 /// they are.
 fn measure_replaygain(
     ctx: &PlanContext<'_>,
+    album_id: &str,
     tracks: &[CatalogTrack],
     whole_album: bool,
     extras: &mut super::enrich::AlbumExtras,
@@ -2165,6 +2226,81 @@ fn measure_replaygain(
         if complete {
             return;
         }
+    }
+    if ctx.enrichment_mode == super::enrich::PlanEnrichmentMode::LocalCacheOnly {
+        // Local-only preview never decodes audio: use stored loudness rows from
+        // SQLite if every track already has one for its current stat revision,
+        // otherwise mark ReplayGain as deferred for apply.
+        let stored: HashMap<String, (f64, loudness::BlockSummary)> = ctx
+            .parts
+            .db
+            .read_blocking("management.stored_loudness", |conn| {
+                let mut stmt =
+                    conn.prepare_cached(crate::management::sql::ALBUM_STORED_LOUDNESS.text())?;
+                let rows = stmt.query_map(
+                    params![album_id],
+                    crate::management::sql::StoredLoudnessRow::read,
+                )?;
+                let mut out = HashMap::new();
+                for row in rows {
+                    let row = row?;
+                    if let Ok(summary) = loudness::BlockSummary::decode(&row.blocks) {
+                        out.insert(row.id, (row.peak, summary));
+                    }
+                }
+                Ok::<_, ManagementError>(out)
+            })
+            .unwrap_or_default();
+        let album_mode = settings.album_aware && whole_album;
+        if album_mode {
+            if tracks.iter().all(|track| stored.contains_key(&track.id)) {
+                let mut merged = loudness::BlockSummary::default();
+                let mut peak = 0.0f64;
+                for track in tracks {
+                    if let Some((track_peak, summary)) = stored.get(&track.id) {
+                        merged.merge(summary);
+                        peak = peak.max(*track_peak);
+                    }
+                }
+                let album = merged
+                    .loudness()
+                    .map(|value| (loudness::gain_text(value), loudness::peak_text(peak)));
+                for track in tracks {
+                    if let Some((peak, summary)) = stored.get(&track.id)
+                        && let Some(value) = summary.loudness()
+                    {
+                        extras.files.entry(track.id.clone()).or_default().replaygain =
+                            Some(super::enrich::ReplayGainValues {
+                                track_gain: loudness::gain_text(value),
+                                track_peak: loudness::peak_text(*peak),
+                                album_gain: album.as_ref().map(|(gain, _)| gain.clone()),
+                                album_peak: album.as_ref().map(|(_, peak)| peak.clone()),
+                            });
+                    }
+                }
+                return;
+            }
+            for track in tracks {
+                extras.replaygain_deferred.insert(track.id.clone());
+            }
+            return;
+        }
+        for track in tracks {
+            if let Some((peak, summary)) = stored.get(&track.id)
+                && let Some(value) = summary.loudness()
+            {
+                extras.files.entry(track.id.clone()).or_default().replaygain =
+                    Some(super::enrich::ReplayGainValues {
+                        track_gain: loudness::gain_text(value),
+                        track_peak: loudness::peak_text(*peak),
+                        album_gain: None,
+                        album_peak: None,
+                    });
+            } else {
+                extras.replaygain_deferred.insert(track.id.clone());
+            }
+        }
+        return;
     }
     if tracks.len() > MAX_REPLAYGAIN_TRACKS {
         extras.replaygain_note = Some(format!(
@@ -2364,9 +2500,10 @@ pub(crate) fn acoustid_values(
     until: std::time::Instant,
     ids_only: bool,
     background: bool,
+    mode: super::enrich::PlanEnrichmentMode,
     extras: &mut super::enrich::AlbumExtras,
 ) -> AcoustIdLookup {
-    use super::enrich::{AcoustIdAnswer, AcoustIdPrint};
+    use super::enrich::{AcoustIdAnswer, AcoustIdPrint, PlanEnrichmentMode};
     use droppedneedle_providers::acoustid::{MAX_BATCH, Unanswered};
 
     let port = &*parts.enrichment;
@@ -2450,6 +2587,34 @@ pub(crate) fn acoustid_values(
             }
         }
         if !want_print && !want_id {
+            continue;
+        }
+        if mode == PlanEnrichmentMode::LocalCacheOnly {
+            let stored = path.symlink_metadata().ok().and_then(|meta| {
+                let revision = crate::scan::exact_stat_revision(
+                    meta.len(),
+                    crate::scan::mtime_ns_from_metadata(&meta),
+                );
+                parts
+                    .identify_store
+                    .fingerprint(subject.track_id, &revision)
+                    .ok()
+                    .flatten()
+            });
+            if want_print {
+                if let Some((print, _)) = &stored {
+                    extras
+                        .files
+                        .entry(subject.track_id.to_owned())
+                        .or_default()
+                        .acoustid_print = Some(print.clone());
+                } else {
+                    extras.acoustid_deferred.insert(subject.track_id.to_owned());
+                }
+            }
+            if want_id {
+                extras.acoustid_deferred.insert(subject.track_id.to_owned());
+            }
             continue;
         }
         let Ok(meta) = path.symlink_metadata() else {
@@ -3619,6 +3784,40 @@ pub fn plan_album(
     person: bool,
     edition: Option<&EditionPin>,
 ) -> Result<Vec<PlannedItem>, ManagementError> {
+    let mut items = plan_album_raw(
+        ctx,
+        scope,
+        tracks,
+        bundle_ordinal,
+        first_ordinal,
+        person,
+        edition,
+    )?;
+    if !items.is_empty()
+        && items
+            .iter()
+            .all(|item| item.eligibility == Eligibility::Blocked)
+    {
+        return Ok(items);
+    }
+    check_collisions(ctx, &mut items);
+    finalize_album_plan(ctx, &scope.album_id, &mut items)?;
+    Ok(items)
+}
+
+/// Plan one album's files, album cover, and sidecars without running
+/// collision checks, disk preflight, or bundle-wide blocking. Inline
+/// collision resolution uses this so colliding items still retain their
+/// planned `PlanItem` before a resolution is applied.
+pub(super) fn plan_album_raw(
+    ctx: &PlanContext<'_>,
+    scope: &AlbumScope,
+    tracks: &[CatalogTrack],
+    bundle_ordinal: i64,
+    first_ordinal: i64,
+    person: bool,
+    edition: Option<&EditionPin>,
+) -> Result<Vec<PlannedItem>, ManagementError> {
     let mut items: Vec<PlannedItem> = tracks
         .iter()
         .enumerate()
@@ -3668,12 +3867,15 @@ pub fn plan_album(
         &mut release,
         !person,
         exact,
+        ctx.enrichment_mode,
+        ctx.persist_side_effects,
     );
     // Link the album's artists from its match, with any names the lookup
     // just stored, so a run that writes their ids and new names keeps
     // them. No merge here: it would move the album's revision under the
-    // plan. Skip for unmatched local-tags releases.
-    if !super::custom::is_local(&release)
+    // plan. Skip for unmatched local-tags releases and stateless previews.
+    if ctx.persist_side_effects
+        && !super::custom::is_local(&release)
         && let Err(error) = ctx.parts.identify_store.link_album_artists(&scope.album_id)
     {
         tracing::warn!(
@@ -3684,7 +3886,13 @@ pub fn plan_album(
     }
     extras.cover_owner = tracks.first().map(|track| track.id.clone());
     // A selection of single files is not the whole album.
-    measure_replaygain(ctx, tracks, scope.track_ids.is_none(), &mut extras);
+    measure_replaygain(
+        ctx,
+        &scope.album_id,
+        tracks,
+        scope.track_ids.is_none(),
+        &mut extras,
+    );
     let mut saved = ctx.parts.db.read_blocking("management.overrides", |conn| {
         let mut all = Vec::with_capacity(tracks.len());
         for track in tracks {
@@ -3715,6 +3923,7 @@ pub fn plan_album(
         ctx.analysis_until,
         false,
         !person,
+        ctx.enrichment_mode,
         &mut extras,
     );
     for ((item, track), overrides) in items.iter_mut().zip(tracks).zip(&saved) {
@@ -3744,15 +3953,24 @@ pub fn plan_album(
     plan_album_cover(ctx, &extras, tracks, &mut items, album_root.as_ref());
     plan_sidecars(ctx, &scope.album_id, &mut items, album_root.as_ref());
     drop_shadowed_outputs(&mut items);
-    check_collisions(ctx, &mut items);
+    Ok(items)
+}
+
+/// Apply takeover warnings, disk preflight, and bundle-wide blocking to a
+/// planned album's items.
+pub(super) fn finalize_album_plan(
+    ctx: &PlanContext<'_>,
+    album_id: &str,
+    items: &mut [PlannedItem],
+) -> Result<(), ManagementError> {
     // A person's preview of the album itself still plans, and says what
     // applying it does.
     if ctx.tag_edit.is_none()
         && ctx.parts.db.read_blocking("management.is_marked", |conn| {
-            Ok::<_, ManagementError>(takeover::is_marked(conn, &scope.album_id)?)
+            Ok::<_, ManagementError>(takeover::is_marked(conn, album_id)?)
         })?
     {
-        for item in &mut items {
+        for item in items.iter_mut() {
             item.facts
                 .warnings
                 .push(reasons::TAKEN_OVER_WARNING.to_owned());
@@ -3799,7 +4017,11 @@ pub fn plan_album(
             item.block(reasons::bundle_blocked());
         }
     }
-    Ok(items)
+    Ok(())
+}
+
+pub(super) fn path_reason_for(error: &PublishError) -> ItemReason {
+    path_reason(error)
 }
 
 /// Plan one file of an album on its own, without the album-wide checks
@@ -3836,8 +4058,16 @@ pub fn plan_one(
                 &mut release,
                 false,
                 false,
+                ctx.enrichment_mode,
+                ctx.persist_side_effects,
             );
-            measure_replaygain(ctx, std::slice::from_ref(track), false, &mut extras);
+            measure_replaygain(
+                ctx,
+                &scope.album_id,
+                std::slice::from_ref(track),
+                false,
+                &mut extras,
+            );
             acoustid_values(
                 ctx.parts,
                 ctx.sandbox,
@@ -3853,6 +4083,7 @@ pub fn plan_one(
                 // Duplicate resolution is a person's: their priority, as
                 // the gather above.
                 false,
+                ctx.enrichment_mode,
                 &mut extras,
             );
             if let Err(reason) = plan_file(

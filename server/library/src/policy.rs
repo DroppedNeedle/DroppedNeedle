@@ -540,6 +540,61 @@ pub fn revision(settings: &TypedLibrary) -> String {
     stable_hash(&payload)
 }
 
+/// Content revision of a single library root (id, path, policy, and rules
+/// sorted by depth then path). Unrelated roots and settings are excluded so
+/// editing another root does not stale previews or activations pinned here.
+pub fn root_revision(root: &LibraryRoot) -> String {
+    let mut rules = root.rules.clone();
+    rules.sort_by(|a, b| {
+        (a.relative_path.matches('/').count(), &a.relative_path)
+            .cmp(&(b.relative_path.matches('/').count(), &b.relative_path))
+    });
+    let payload = serde_json::json!({
+        "id": root.id,
+        "path": root.path,
+        "policy": policy_name(root.policy),
+        "rules": rules.iter().map(|rule| {
+            serde_json::json!({
+                "id": rule.id,
+                "relative_path": rule.relative_path,
+                "policy": policy_name(rule.policy),
+            })
+        }).collect::<Vec<_>>(),
+    });
+    stable_hash(&payload)
+}
+
+/// Content revision of a live [`crate::scan::roots::LibraryRoot`], byte-identical
+/// to [`root_revision`] for the same normalized root.
+pub fn scan_root_revision(root: &crate::scan::roots::LibraryRoot) -> String {
+    let mut rules = root.rules.clone();
+    rules.sort_by(|a, b| {
+        (a.relative_path.matches('/').count(), &a.relative_path)
+            .cmp(&(b.relative_path.matches('/').count(), &b.relative_path))
+    });
+    let payload = serde_json::json!({
+        "id": root.id,
+        "path": root.path.to_string_lossy(),
+        "policy": effective_policy_name(root.policy),
+        "rules": rules.iter().map(|rule| {
+            serde_json::json!({
+                "id": rule.id,
+                "relative_path": rule.relative_path,
+                "policy": effective_policy_name(rule.policy),
+            })
+        }).collect::<Vec<_>>(),
+    });
+    stable_hash(&payload)
+}
+
+fn effective_policy_name(policy: crate::scan::models::EffectivePolicy) -> &'static str {
+    match policy {
+        crate::scan::models::EffectivePolicy::LocalMetadata => "local_metadata",
+        crate::scan::models::EffectivePolicy::Automatic => "automatic",
+        crate::scan::models::EffectivePolicy::Excluded => "excluded",
+    }
+}
+
 fn policy_name(policy: IdentificationPolicy) -> &'static str {
     match policy {
         IdentificationPolicy::LocalMetadata => "local_metadata",

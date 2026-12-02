@@ -380,7 +380,7 @@ droppedneedle_kernel::sql! {
          t.embedded_release_group_mbid, t.membership_locked = 1 AS locked, \
          COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked \
          FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id \
-         WHERE t.root_id = ?1 AND t.availability = 'indexed' \
+         WHERE t.root_id = ?1 AND +t.availability = 'indexed' \
          AND instr(substr(t.relative_path, instr(t.relative_path, '/') + 1), '/') = 0";
     pub(super) TRACK_EXISTS = "SELECT EXISTS(SELECT 1 FROM local_tracks WHERE id = ?1)";
     pub(super) WRITE_TRACK_ROW = "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \

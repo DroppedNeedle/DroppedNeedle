@@ -1510,6 +1510,25 @@ impl Publishing {
             })
     }
 
+    /// Synthetic `local:<album_id>` identity for one track using live album
+    /// and track identity revisions.
+    fn resolve_local_identity(
+        &self,
+        album_id: &str,
+        track_id: &str,
+    ) -> Result<ReleaseIdentity, ServiceError> {
+        let album = self.identify_store.album_identity(album_id)?;
+        let track = self.identify_store.track_identity(track_id)?;
+        Ok(ReleaseIdentity {
+            release_mbid: format!("{}{album_id}", crate::management::custom::LOCAL_PREFIX),
+            release_group_mbid: String::new(),
+            recording_mbid: String::new(),
+            release_track_mbid: String::new(),
+            album_identity_revision: album.map_or(0, |album| album.row_revision),
+            mapping_revision: track.map_or(0, |track| track.row_revision),
+        })
+    }
+
     /// Accepted identity for one track, or the synthetic `local:<album_id>`
     /// identity when the album has no accepted MusicBrainz identity or track
     /// mapping.
@@ -1520,18 +1539,7 @@ impl Publishing {
     ) -> Result<ReleaseIdentity, ServiceError> {
         match self.resolve_identity(album_id, track_id) {
             Ok(identity) => Ok(identity),
-            Err(ServiceError::Conflict { .. }) => {
-                let album = self.identify_store.album_identity(album_id)?;
-                let track = self.identify_store.track_identity(track_id)?;
-                Ok(ReleaseIdentity {
-                    release_mbid: format!("{}{album_id}", crate::management::custom::LOCAL_PREFIX),
-                    release_group_mbid: String::new(),
-                    recording_mbid: String::new(),
-                    release_track_mbid: String::new(),
-                    album_identity_revision: album.map_or(0, |album| album.row_revision),
-                    mapping_revision: track.map_or(0, |track| track.row_revision),
-                })
-            }
+            Err(ServiceError::Conflict { .. }) => self.resolve_local_identity(album_id, track_id),
             Err(error) => Err(error),
         }
     }
@@ -1541,6 +1549,18 @@ impl Publishing {
     /// the track has left the catalog. A store that could not be read is an
     /// error, never "gone".
     fn live_identity(&self, track_id: &str) -> Result<Option<ReleaseIdentity>, ServiceError> {
+        self.live_identity_for(track_id, false)
+    }
+
+    /// Live identity for one track, forcing the synthetic `local:<album_id>`
+    /// form when `local` is true so `UseLocalTags` undo matches the identity
+    /// recorded at apply time even when the album has an accepted MusicBrainz
+    /// match.
+    fn live_identity_for(
+        &self,
+        track_id: &str,
+        local: bool,
+    ) -> Result<Option<ReleaseIdentity>, ServiceError> {
         let gone = |error: &ServiceError| {
             matches!(
                 error,
@@ -1554,7 +1574,12 @@ impl Publishing {
             Err(error) if gone(&error) => return Ok(None),
             Err(error) => return Err(error),
         };
-        match self.resolve_identity_or_local(&album_id, track_id) {
+        let resolved = if local {
+            self.resolve_local_identity(&album_id, track_id)
+        } else {
+            self.resolve_identity_or_local(&album_id, track_id)
+        };
+        match resolved {
             Ok(identity) => Ok(Some(identity)),
             Err(error) if gone(&error) => Ok(None),
             Err(error) => Err(error),
@@ -1979,15 +2004,21 @@ impl Publishing {
                     .map_err(|_| changed())?,
             );
             let album_id = self.track_album(&item.track_id).map_err(|_| changed())?;
-            identities.insert(
-                item.track_id.clone(),
+            let identity = if item
+                .identity
+                .release_mbid
+                .starts_with(crate::management::custom::LOCAL_PREFIX)
+            {
+                self.resolve_local_identity(&album_id, &item.track_id)
+            } else {
                 self.resolve_identity_or_local(&album_id, &item.track_id)
-                    .map_err(|_| {
-                        PublishError::Validation(
-                            format!("Identity for track {} changed", item.track_id).into(),
-                        )
-                    })?,
-            );
+            }
+            .map_err(|_| {
+                PublishError::Validation(
+                    format!("Identity for track {} changed", item.track_id).into(),
+                )
+            })?;
+            identities.insert(item.track_id.clone(), identity);
             overrides.insert(item.track_id.clone(), override_of(&item.track_id));
         }
         Ok(SealRecheck {
@@ -2883,7 +2914,13 @@ impl Publishing {
                     root_id, rel_path, ..
                 }) => match Self::live_fingerprint(&open.sandbox, &root_id, &rel_path) {
                     Ok(fingerprint) => self
-                        .live_identity(&input.track_id)?
+                        .live_identity_for(
+                            &input.track_id,
+                            input
+                                .identity
+                                .release_mbid
+                                .starts_with(crate::management::custom::LOCAL_PREFIX),
+                        )?
                         .map(|identity| (root_id, rel_path, fingerprint, identity)),
                     Err(_) => None,
                 },

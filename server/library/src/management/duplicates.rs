@@ -121,7 +121,7 @@ fn no_recycle_bin_reason(root_id: &str) -> ItemReason {
 }
 
 /// A plain relative path inside a library folder, or why not.
-fn safe_relative(raw: &str) -> Result<String, ManagementError> {
+pub(super) fn safe_relative(raw: &str) -> Result<String, ManagementError> {
     let trimmed = raw.trim().trim_start_matches('/');
     let bad = trimmed.is_empty()
         || trimmed.contains('\\')
@@ -257,7 +257,7 @@ impl Management {
     /// Verify that `root_id` has a usable recycle bin with enough free space
     /// (including 64 MiB headroom) for `bytes_needed`. Walks ancestors without
     /// stepping past broken symlinks or non-directory blockers.
-    fn preflight_recycle_bin(
+    pub(super) fn preflight_recycle_bin(
         &self,
         root_id: &str,
         bytes_needed: u64,
@@ -429,6 +429,9 @@ impl Management {
             analysis_until: std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
             wide: false,
             activation_dry_run: false,
+            enrichment_mode: super::enrich::PlanEnrichmentMode::LiveFetch,
+            persist_side_effects: true,
+            force_local_tags: false,
         };
         let albums = self
             .parts

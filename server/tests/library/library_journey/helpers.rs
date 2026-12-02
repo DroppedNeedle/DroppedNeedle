@@ -1009,6 +1009,7 @@ pub(super) async fn management_run(
                 expected_row_revision: detail.job.row_revision,
                 idempotency_key: format!("apply-{}", handle.job_id),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )
@@ -1052,6 +1053,7 @@ pub(super) async fn management_apply(
                 expected_row_revision: detail.job.row_revision,
                 idempotency_key: format!("apply-{}", handle.job_id),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )
@@ -1559,6 +1561,7 @@ impl ManagedLibrary {
                     target_root_id: None,
                     overrides: None,
                     include_organized,
+                    fetch_online: true,
                 },
                 "admin",
             )
@@ -1632,6 +1635,7 @@ impl ManagedLibrary {
                     target_root_id: None,
                     overrides: Some(overrides),
                     include_organized: false,
+                    fetch_online: true,
                 },
                 "admin",
             )
@@ -1840,6 +1844,7 @@ impl ManagedLibrary {
                 target_root_id: None,
                 overrides: None,
                 include_organized: false,
+                fetch_online: true,
             },
         )
         .await

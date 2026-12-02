@@ -239,6 +239,125 @@ pub struct DuplicateIntent {
     pub alternate_relative_path: Option<String>,
 }
 
+/// Which albums of a ready preview to apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ApplySelection {
+    /// Apply every writable bundle except those listed in `exclude_bundle_ordinals`.
+    AllWritable {
+        #[serde(default)]
+        exclude_bundle_ordinals: Vec<i64>,
+    },
+    /// Apply only the exact listed writable `bundle_ordinals`.
+    SelectedBundles { bundle_ordinals: Vec<i64> },
+}
+
+impl Default for ApplySelection {
+    fn default() -> Self {
+        Self::AllWritable {
+            exclude_bundle_ordinals: Vec::new(),
+        }
+    }
+}
+
+impl ApplySelection {
+    /// Sort, deduplicate, and enforce [`MAX_SELECTION_IDS`] and non-empty
+    /// constraints.
+    pub fn normalize(self) -> Result<Self, ManagementError> {
+        match self {
+            Self::AllWritable {
+                mut exclude_bundle_ordinals,
+            } => {
+                exclude_bundle_ordinals.sort_unstable();
+                exclude_bundle_ordinals.dedup();
+                if exclude_bundle_ordinals.len() > MAX_SELECTION_IDS {
+                    return Err(ManagementError::Invalid(format!(
+                        "At most {MAX_SELECTION_IDS} albums can be excluded in one apply."
+                    )));
+                }
+                Ok(Self::AllWritable {
+                    exclude_bundle_ordinals,
+                })
+            }
+            Self::SelectedBundles {
+                mut bundle_ordinals,
+            } => {
+                bundle_ordinals.sort_unstable();
+                bundle_ordinals.dedup();
+                if bundle_ordinals.is_empty() {
+                    return Err(ManagementError::Invalid(
+                        "Pick at least one album to apply.".to_owned(),
+                    ));
+                }
+                if bundle_ordinals.len() > MAX_SELECTION_IDS {
+                    return Err(ManagementError::Invalid(format!(
+                        "At most {MAX_SELECTION_IDS} albums can be selected explicitly; use all_writable with exclusions instead."
+                    )));
+                }
+                Ok(Self::SelectedBundles { bundle_ordinals })
+            }
+        }
+    }
+}
+
+/// Bucket classification for an album bundle in a preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumBucket {
+    Ready,
+    NeedsCall,
+    Organized,
+}
+
+impl AlbumBucket {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::NeedsCall => "needs_call",
+            Self::Organized => "organized",
+        }
+    }
+}
+
+/// Risk classification for an album bundle in a preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumRiskTier {
+    WorthALook,
+    Routine,
+}
+
+impl AlbumRiskTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WorthALook => "worth_a_look",
+            Self::Routine => "routine",
+        }
+    }
+}
+
+/// Inline single-album replan action on a ready preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReplanAction {
+    /// Re-read live DB identity and files and replan with the pinned profile.
+    ReplanCurrentIdentity,
+    /// Replan using the album's local file tags (`local:<album_id>`).
+    UseLocalTags,
+    /// Replan this single bundle allowing overwrite of external edits (emits warning).
+    OverrideExternalEdit,
+    /// Enable tag-only structural normalization without moving or renaming files.
+    NormalizeTags,
+    /// Resolve destination path collisions inline on this bundle.
+    CollisionResolution {
+        action: DuplicateAction,
+        #[serde(default)]
+        alternate_relative_path: Option<String>,
+    },
+    /// Exclude this album from apply without marking it blocked.
+    SkipAlbum,
+}
+
 /// What a job carries besides its selection and profile, stored as the
 /// snapshot's `intent_json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +374,19 @@ pub struct JobIntent {
     /// A preview of more than one album leaves out the albums already
     /// organized under its pins (see [`super::organized`]).
     pub skip_organized: bool,
+    /// True when the preview was asked to fetch uncached online enrichments live.
+    pub fetch_online: bool,
+    /// Per-root policy revisions (`root_id -> policy::root_revision`) for only
+    /// the source and destination roots touched by this job.
+    pub touched_root_policy_revisions: BTreeMap<String, String>,
+    /// Content revision of the pinned tagging scripts in execution order.
+    pub tagging_revision: String,
+    /// Normalized apply selection recorded when apply began (for idempotency replay).
+    pub applied_selection: Option<ApplySelection>,
+    /// True for a Direct Organize job that transitions clean bundles directly into apply.
+    pub direct_apply: bool,
+    /// Optional cap on candidate albums for Direct Organize.
+    pub album_limit: Option<usize>,
 }
 
 /// The edition a tag write was asked for, with the identity revision the
@@ -571,25 +703,33 @@ pub struct Summary {
 
 impl Summary {
     pub fn count(&mut self, item: &PlannedItem) {
-        self.item_count += 1;
+        self.apply_delta(item, 1);
+    }
+
+    pub fn uncount(&mut self, item: &PlannedItem) {
+        self.apply_delta(item, -1);
+    }
+
+    fn apply_delta(&mut self, item: &PlannedItem, delta: i64) {
+        self.item_count = (self.item_count + delta).max(0);
         match item.eligibility {
-            Eligibility::Eligible => self.eligible_count += 1,
-            Eligibility::Warning => self.warning_count += 1,
-            Eligibility::Blocked => self.blocked_count += 1,
-            Eligibility::Stale => self.stale_count += 1,
+            Eligibility::Eligible => self.eligible_count = (self.eligible_count + delta).max(0),
+            Eligibility::Warning => self.warning_count = (self.warning_count + delta).max(0),
+            Eligibility::Blocked => self.blocked_count = (self.blocked_count + delta).max(0),
+            Eligibility::Stale => self.stale_count = (self.stale_count + delta).max(0),
         }
         if item.eligibility.writes() {
             if !item.diff.changes_anything() {
-                self.no_change_count += 1;
+                self.no_change_count = (self.no_change_count + delta).max(0);
             }
             if item.diff.tags_changed {
-                self.tag_change_count += 1;
+                self.tag_change_count = (self.tag_change_count + delta).max(0);
             }
             if item.diff.path_changed {
-                self.path_change_count += 1;
+                self.path_change_count = (self.path_change_count + delta).max(0);
             }
             if !item.diff.sidecars.is_empty() {
-                self.sidecar_change_count += 1;
+                self.sidecar_change_count = (self.sidecar_change_count + delta).max(0);
             }
             if item.diff.artwork_changed
                 || item
@@ -603,18 +743,29 @@ impl Summary {
                     .iter()
                     .any(|file| file.kind == "artwork")
             {
-                self.artwork_change_count += 1;
+                self.artwork_change_count = (self.artwork_change_count + delta).max(0);
             }
-            self.estimated_temporary_bytes += i64::try_from(item.estimated_bytes).unwrap_or(0);
+            let bytes = i64::try_from(item.estimated_bytes).unwrap_or(0);
+            self.estimated_temporary_bytes =
+                (self.estimated_temporary_bytes + bytes * delta).max(0);
         }
         if let Some(reason) = item.reason() {
-            *self.reasons.entry(reason.code.clone()).or_default() += 1;
+            adjust_map_count(&mut self.reasons, &reason.code, delta);
         }
-        *self.roots.entry(item.source_root.clone()).or_default() += 1;
-        *self
-            .formats
-            .entry(item.facts.audio_format.clone())
-            .or_default() += 1;
+        adjust_map_count(&mut self.roots, &item.source_root, delta);
+        adjust_map_count(&mut self.formats, &item.facts.audio_format, delta);
+        for source in &item.diff.deferred_sources {
+            adjust_map_count(&mut self.deferred_sources, source, delta);
+        }
+    }
+}
+
+fn adjust_map_count(map: &mut BTreeMap<String, i64>, key: &str, delta: i64) {
+    let next = map.get(key).copied().unwrap_or(0) + delta;
+    if next <= 0 {
+        map.remove(key);
+    } else {
+        map.insert(key.to_owned(), next);
     }
 }
 
@@ -667,6 +818,97 @@ pub struct ItemPage {
     pub items: Vec<PlannedItem>,
     pub next_after_ordinal: Option<i64>,
     pub has_more: bool,
+}
+
+/// Filters for the album-grouped preview page.
+#[derive(Debug, Clone, Default)]
+pub struct AlbumFilter {
+    pub bucket: Option<AlbumBucket>,
+    pub risk: Option<AlbumRiskTier>,
+    pub root_id: Option<String>,
+    pub change_kind: Option<String>,
+    pub search: Option<String>,
+}
+
+/// One album bundle in a preview, with display metadata and all of its planned files.
+#[derive(Debug, Clone)]
+pub struct PlannedAlbum {
+    pub bundle_ordinal: i64,
+    pub local_album_id: Option<String>,
+    pub title: String,
+    pub album_artist_name: Option<String>,
+    pub year: Option<i64>,
+    pub has_cover: bool,
+    pub bucket: AlbumBucket,
+    pub risk: AlbumRiskTier,
+    pub will_fetch_on_apply: Vec<String>,
+    pub items: Vec<PlannedItem>,
+}
+
+/// One page of album-grouped preview bundles.
+#[derive(Debug, Clone)]
+pub struct AlbumPage {
+    pub albums: Vec<PlannedAlbum>,
+    pub next_after_bundle_ordinal: Option<i64>,
+    pub has_more: bool,
+}
+
+/// Classify a bundle's bucket from its planned items.
+pub fn classify_album_bucket(items: &[PlannedItem]) -> AlbumBucket {
+    if items
+        .iter()
+        .any(|item| matches!(item.eligibility, Eligibility::Blocked | Eligibility::Stale))
+    {
+        return AlbumBucket::NeedsCall;
+    }
+    let has_writing = items.iter().any(|item| {
+        item.eligibility.writes() && (item.diff.changes_anything() || item.desired.recycle_incoming)
+    });
+    if has_writing {
+        AlbumBucket::Ready
+    } else {
+        AlbumBucket::Organized
+    }
+}
+
+/// Classify a bundle's risk tier from its planned items (mirrors `ITEM_WORTH_A_LOOK` in SQL).
+pub fn classify_album_risk(items: &[PlannedItem]) -> AlbumRiskTier {
+    let worth_a_look = items.iter().any(|item| {
+        matches!(
+            item.eligibility,
+            Eligibility::Blocked | Eligibility::Stale | Eligibility::Warning
+        ) || item
+            .dest_root
+            .as_deref()
+            .is_some_and(|dest| dest != item.source_root)
+            || !item.diff.scrubbed_raw_tags.is_empty()
+            || item
+                .desired
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.outputs.iter().any(|out| out.replaces.is_some()))
+            || item
+                .diff
+                .field_mutations
+                .iter()
+                .any(|m| matches!(m.name.as_str(), "artist" | "album_artist" | "album"))
+    });
+    if worth_a_look {
+        AlbumRiskTier::WorthALook
+    } else {
+        AlbumRiskTier::Routine
+    }
+}
+
+/// Deduplicated sorted union of `deferred_sources` across all items in a bundle.
+pub fn album_will_fetch_on_apply(items: &[PlannedItem]) -> Vec<String> {
+    let mut sources: Vec<String> = items
+        .iter()
+        .flat_map(|item| item.diff.deferred_sources.iter().cloned())
+        .collect();
+    sources.sort();
+    sources.dedup();
+    sources
 }
 
 /// Filters for the planned-file page.

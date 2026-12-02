@@ -498,6 +498,101 @@ impl ArtworkService {
         }
     }
 
+    /// Cache-only lookup for [`Self::front_cover`]: reads local art and the
+    /// on-disk artwork cache without starting any remote fetch or writing
+    /// resized renditions.
+    /// Returns `Some(Some(cover))` on hit, `Some(None)` when every source is
+    /// already known missing, or `None` when a remote fetch would be needed.
+    pub async fn peek_front_cover(
+        &self,
+        release_mbid: &str,
+        release_group_mbid: &str,
+    ) -> Option<Option<CoverBytes>> {
+        for (entity, raw_mbid) in [
+            (EntityKind::Release, release_mbid),
+            (EntityKind::ReleaseGroup, release_group_mbid),
+        ] {
+            let mbid = raw_mbid.trim().to_ascii_lowercase();
+            if !is_valid_mbid(&mbid) {
+                continue;
+            }
+            let prefer_local = prefers_local(&self.settings);
+            if prefer_local && let Some(cover) = self.local_for(entity, &mbid, None).await {
+                return Some(Some(cover));
+            }
+            match self.peek_remote_cover(entity, &mbid).await {
+                Some(Some(cover)) => return Some(Some(cover)),
+                Some(None) => {}
+                None => return None,
+            }
+            if !prefer_local && let Some(cover) = self.local_for(entity, &mbid, None).await {
+                return Some(Some(cover));
+            }
+            if entity == EntityKind::ReleaseGroup
+                && let Some(cover) = self
+                    .cached_image(
+                        &audiodb_cover_key(&mbid),
+                        AUDIODB_SOURCE,
+                        CoverOrigin::Remote,
+                    )
+                    .await
+            {
+                return Some(Some(cover));
+            }
+        }
+        Some(None)
+    }
+
+    /// Cache-only lookup for [`Self::edition_front_cover`]: reads only the
+    /// on-disk Cover Art Archive cache without starting any remote fetch.
+    /// Returns `Some(Some(cover))` on hit, `Some(None)` on invalid MBID or
+    /// cached miss, or `None` when uncached.
+    pub async fn peek_edition_front_cover(&self, release_mbid: &str) -> Option<Option<CoverBytes>> {
+        let mbid = release_mbid.trim().to_ascii_lowercase();
+        if !is_valid_mbid(&mbid) {
+            return Some(None);
+        }
+        self.peek_remote_cover(EntityKind::Release, &mbid).await
+    }
+
+    /// Cache-only check for one archive cover (original size only, zero disk
+    /// writes): `Some(Some(cover))` on hit, `Some(None)` on unexpired miss,
+    /// `None` when uncached or unreachable.
+    async fn peek_remote_cover(
+        &self,
+        entity: EntityKind,
+        mbid: &str,
+    ) -> Option<Option<CoverBytes>> {
+        let (file, _) = archive_source(None);
+        let key = format!("caa:{}:{mbid}:{}", entity.path(), file.label());
+        let shared_miss = caa_miss_key(entity, mbid);
+        match self.cache.key(&key).await {
+            Some(KeyEntry::Hit { hash, content_type }) => {
+                if let Some(bytes) = self.cache.blob(&hash).await {
+                    return Some(Some(CoverBytes {
+                        bytes,
+                        content_type,
+                        source: CAA_SOURCE.to_owned(),
+                        origin: CoverOrigin::Remote,
+                        hash,
+                        version: None,
+                    }));
+                }
+            }
+            Some(KeyEntry::Miss { until }) if until > self.cache.unix_now() => {
+                return Some(None);
+            }
+            _ => {}
+        }
+        if matches!(
+            self.cache.key(&shared_miss).await,
+            Some(KeyEntry::Miss { until }) if until > self.cache.unix_now()
+        ) {
+            return Some(None);
+        }
+        None
+    }
+
     /// Whether TheAudioDB's thumbnail for a release group is settled.
     pub async fn audiodb_cover_cached(&self, mbid: &str) -> bool {
         self.settled(&audiodb_cover_key(mbid)).await

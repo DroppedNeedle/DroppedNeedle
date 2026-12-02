@@ -11,6 +11,7 @@ use super::takeover::Cause;
 use crate::jobs::sql::dead_preview;
 use crate::jobs::{ManagementPhase, OperationState, WorkState};
 use crate::publish::sql::HAS_BYTES_RECORD;
+use crate::{accepted, match_flagged, owned_album};
 
 droppedneedle_kernel::sql_choice! {
     /// What a kept tag value sits on.
@@ -518,6 +519,14 @@ droppedneedle_kernel::sql! {
                  WHERE json_extract(g.value, '$.kind') = 'artwork') \
                OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.removed_generated') g \
                  WHERE json_extract(g.value, '$.kind') = 'artwork'))) \
+           OR (?8 = 'lyrics' AND (EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.generated') g \
+                 WHERE json_extract(g.value, '$.kind') = 'lyrics') \
+               OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.removed_generated') g \
+                 WHERE json_extract(g.value, '$.kind') = 'lyrics') \
+               OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.field_mutations') m \
+                 WHERE json_extract(m.value, '$.name') = 'lyrics'))) \
+           OR (?8 = 'replaygain' AND EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.field_mutations') m \
+                 WHERE substr(json_extract(m.value, '$.name'), 1, 11) = 'replaygain_')) \
            OR (?8 = 'no_change' AND NOT " + ITEM_CHANGES + ")))) \
          AND (?10 IS NULL OR (?10 = 'changing') = " + ITEM_CHANGES + ") \
          AND (?11 IS NULL OR (a.id IS NOT NULL \
@@ -565,6 +574,272 @@ droppedneedle_kernel::sql! {
                  GROUP_CONCAT(source_rel, char(10)) AS source_paths \
                  FROM library_publish_journal WHERE " + JOURNAL_NEEDS_ATTENTION + " \
                  GROUP BY bundle_id ORDER BY bundle_id LIMIT ?1";
+    /// Pipeline counts per library root over live owned albums, computed
+    /// strictly in SQLite without disk I/O. `?1` is a JSON array of root pin
+    /// objects `{root_id, policy, profile_id, profile_revisions, naming_revision, tagging_scripts_key}`.
+    pub(super) OVERVIEW_ROOT_COUNTS = "WITH root_pins AS ( \
+            SELECT json_extract(value, '$.root_id') AS root_id, \
+                   json_extract(value, '$.policy') AS policy, \
+                   json_extract(value, '$.profile_id') AS profile_id, \
+                   json_extract(value, '$.profile_revisions') AS profile_revisions, \
+                   json_extract(value, '$.naming_revision') AS naming_revision, \
+                   COALESCE(json_extract(value, '$.tagging_scripts_key'), '') AS tagging_scripts_key \
+            FROM json_each(?1) \
+        ), \
+        root_profile_revs AS ( \
+            SELECT rp.root_id, pr.value AS profile_rev \
+            FROM root_pins rp, json_each(rp.profile_revisions) pr \
+        ), \
+        job_scripts AS ( \
+            SELECT js.job_id, \
+                   COALESCE( \
+                       (SELECT group_concat(json_extract(ts.value, '$.id') || ':' || json_extract(ts.value, '$.revision'), char(10)) \
+                        FROM (SELECT value FROM json_each(js.profile_snapshot_json, '$.tagging_scripts') ORDER BY CAST(key AS INTEGER)) ts), \
+                       '' \
+                   ) AS tagging_scripts_key \
+            FROM library_management_job_snapshots js \
+            WHERE js.job_id IN ( \
+                SELECT DISTINCT last_operation_job_id \
+                FROM library_track_management_state \
+                WHERE last_operation_job_id IS NOT NULL \
+            ) \
+        ), \
+        album_track_stats AS ( \
+            SELECT t.local_album_id AS album_id, \
+                   COUNT(*) AS track_count, \
+                   SUM(CASE WHEN COALESCE( \
+                       rp.profile_id <> '' \
+                       AND s.last_outcome = 'succeeded' \
+                       AND s.applied_profile_id = rp.profile_id \
+                       AND rpr.profile_rev IS NOT NULL \
+                       AND s.applied_naming_script_revision = rp.naming_revision \
+                       AND jsc.job_id IS NOT NULL AND jsc.tagging_scripts_key = rp.tagging_scripts_key \
+                       AND s.managed_root_id = t.root_id \
+                       AND i.applied_album_identity_revision = COALESCE(ae.row_revision, 0) \
+                       AND i.applied_track_identity_revision = COALESCE(te.row_revision, 0) \
+                       AND ( \
+                           (ae.release_mbid IS NOT NULL AND i.applied_release_mbid = ae.release_mbid) \
+                           OR (ae.release_mbid IS NULL AND c.manifest_id IS NOT NULL AND i.applied_release_mbid = 'custom:' || c.manifest_id) \
+                           OR (ae.release_mbid IS NULL AND c.manifest_id IS NULL) \
+                       ) \
+                       AND ( \
+                           (te.release_track_mbid IS NOT NULL AND i.applied_release_track_mbid = te.release_track_mbid) \
+                           OR (te.release_track_mbid IS NULL AND c.manifest_id IS NOT NULL AND i.applied_release_track_mbid = 'custom:' || c.manifest_id) \
+                           OR (te.release_track_mbid IS NULL AND c.manifest_id IS NULL) \
+                       ), \
+                       0 \
+                   ) = 0 THEN 1 ELSE 0 END) AS unorganized_tracks, \
+                   SUM(CASE WHEN COALESCE( \
+                       rp.profile_id <> '' \
+                       AND s.last_outcome = 'succeeded' \
+                       AND ( \
+                           s.applied_profile_id IS NOT rp.profile_id \
+                           OR rpr.profile_rev IS NULL \
+                           OR s.applied_naming_script_revision IS NOT rp.naming_revision \
+                           OR jsc.job_id IS NULL \
+                           OR jsc.tagging_scripts_key IS NOT rp.tagging_scripts_key \
+                       ), \
+                       0 \
+                   ) = 1 THEN 1 ELSE 0 END) AS stale_rule_tracks \
+            FROM root_pins rp \
+            JOIN local_tracks t ON t.root_id = rp.root_id AND +t.availability = 'indexed' \
+            JOIN local_albums a ON a.id = t.local_album_id AND " + (owned_album!("a")) + " \
+            LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
+            LEFT JOIN library_custom_edition_active c ON c.local_album_id = a.id \
+            LEFT JOIN library_track_management_state s ON s.local_track_id = t.id \
+            LEFT JOIN library_track_management_identity i ON i.local_track_id = t.id \
+            LEFT JOIN local_track_external_identities te ON te.local_track_id = t.id AND te.provider = 'musicbrainz' \
+            LEFT JOIN root_profile_revs rpr ON rpr.root_id = rp.root_id AND rpr.profile_rev = s.applied_profile_revision \
+            LEFT JOIN job_scripts jsc ON jsc.job_id = s.last_operation_job_id \
+            GROUP BY t.local_album_id \
+        ), \
+        album_flags AS ( \
+            SELECT a.root_id AS root_id, \
+                   (ae.local_album_id IS NOT NULL AND " + (accepted!("ae")) + ") AS is_matched, \
+                   (" + (match_flagged!("a.id")) + ") AS is_flagged, \
+                   (c.manifest_id IS NOT NULL) AS is_custom, \
+                   EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) AS is_excluded, \
+                   EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) AS is_taken_over, \
+                   EXISTS (SELECT 1 FROM library_management_automatic_queue q WHERE q.local_album_id = a.id AND q.last_reason_code IS NOT NULL AND q.last_reason_code <> 'SOURCES_DEFERRED') AS has_queue_error, \
+                   COALESCE(rp.policy, '') AS root_policy, \
+                   (rp.root_id IS NOT NULL AND COALESCE(rp.profile_id, '') <> '' \
+                    AND NOT EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) \
+                    AND NOT EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) \
+                    AND COALESCE(ats.track_count, 0) > 0 \
+                    AND COALESCE(ats.unorganized_tracks, 1) = 0) AS is_organized, \
+                   (rp.root_id IS NOT NULL AND COALESCE(rp.profile_id, '') <> '' \
+                    AND COALESCE(ats.stale_rule_tracks, 0) > 0) AS has_stale_rules \
+            FROM local_albums a \
+            LEFT JOIN root_pins rp ON rp.root_id = a.root_id \
+            LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
+            LEFT JOIN library_custom_edition_active c ON c.local_album_id = a.id \
+            LEFT JOIN album_track_stats ats ON ats.album_id = a.id \
+            WHERE " + (owned_album!("a")) + " \
+        ) \
+        SELECT root_id, \
+               COUNT(*) AS total_albums, \
+               COALESCE(SUM(CASE WHEN is_matched THEN 1 ELSE 0 END), 0) AS matched_albums, \
+               COALESCE(SUM(CASE WHEN NOT is_excluded AND root_policy NOT IN ('local_metadata', 'excluded') AND ((NOT is_matched AND NOT is_custom) OR is_flagged) THEN 1 ELSE 0 END), 0) AS needs_identification_albums, \
+               COALESCE(SUM(CASE WHEN is_organized THEN 1 ELSE 0 END), 0) AS organized_albums, \
+               COALESCE(SUM(CASE WHEN NOT is_excluded AND NOT is_taken_over AND NOT is_organized AND has_stale_rules THEN 1 ELSE 0 END), 0) AS stale_rules_albums, \
+               COALESCE(SUM(CASE WHEN (is_matched OR (is_custom AND NOT is_flagged)) AND NOT is_excluded AND NOT is_taken_over AND root_policy NOT IN ('local_metadata', 'excluded') AND NOT is_organized AND NOT has_queue_error THEN 1 ELSE 0 END), 0) AS waiting_clean_albums, \
+               COALESCE(SUM(CASE WHEN NOT is_excluded AND root_policy NOT IN ('local_metadata', 'excluded') AND (is_taken_over OR has_queue_error OR is_flagged) THEN 1 ELSE 0 END), 0) AS needs_call_albums, \
+               COALESCE(SUM(CASE WHEN is_excluded THEN 1 ELSE 0 END), 0) AS excluded_albums \
+        FROM album_flags \
+        GROUP BY root_id";
+    /// Most recent active/running management job for the overview card.
+    pub(super) OVERVIEW_ACTIVE_JOB = "SELECT j.id, s.mode, s.phase, j.state, j.expected_work_count, \
+        j.completed_count, j.succeeded_count, j.failed_count, j.created_at, j.updated_at \
+        FROM library_operation_jobs j \
+        JOIN library_management_job_snapshots s ON s.job_id = j.id \
+        WHERE j.kind = 'library_management' \
+          AND j.state IN ('queued', 'running', 'paused') \
+        ORDER BY j.created_at DESC, j.id DESC LIMIT 1";
+    /// Recent completed apply jobs that have not been fully undone yet.
+    pub(super) OVERVIEW_RECENT_UNDOABLE_APPLIES = "SELECT j.id, s.mode, s.profile_snapshot_json, \
+        j.succeeded_count, j.row_revision, COALESCE(j.terminal_at, j.updated_at) AS completed_at \
+        FROM library_operation_jobs j \
+        JOIN library_management_job_snapshots s ON s.job_id = j.id \
+        WHERE j.kind = 'library_management' \
+          AND s.mode IN ('apply', 'automatic_apply') \
+          AND s.phase = 'complete' \
+          AND j.state IN ('succeeded', 'failed') \
+          AND j.succeeded_count > 0 \
+          AND NOT EXISTS ( \
+              SELECT 1 FROM library_management_job_snapshots us \
+              JOIN library_operation_jobs uj ON uj.id = us.job_id \
+              WHERE us.linked_operation_job_id = j.id \
+                AND us.mode = 'undo' \
+                AND uj.state = 'succeeded' \
+                AND us.phase = 'complete' \
+          ) \
+        ORDER BY COALESCE(j.terminal_at, j.updated_at) DESC, j.id DESC LIMIT 5";
+    /// Whether a planned item qualifies as worth-a-look risk: blocked/stale/warning,
+    /// cross-root move, scrubbed raw tags, edition cover replacement, or artist/album mutation.
+    pub(super) fragment ITEM_WORTH_A_LOOK = "(i.eligibility IN ('blocked', 'stale', 'warning') \
+        OR (i.destination_root_id IS NOT NULL AND i.destination_root_id <> i.expected_root_id) \
+        OR COALESCE(json_array_length(i.diff_json, '$.scrubbed_raw_tags'), 0) > 0 \
+        OR EXISTS (SELECT 1 FROM json_each(i.desired_document_json, '$.plan.outputs') o \
+            WHERE json_extract(o.value, '$.replaces') IS NOT NULL) \
+        OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.field_mutations') m \
+            WHERE json_extract(m.value, '$.name') IN ('artist', 'album_artist', 'album')))";
+    /// Keyset-paginated bundle ordinals for a preview's album view:
+    /// `?1` job_id, `?2` after_bundle_ordinal, `?3` bucket, `?4` risk,
+    /// `?5` root_id, `?6` change_kind, `?7` search LIKE pattern, `?8` limit+1.
+    pub(super) PREVIEW_ALBUM_BUNDLES = "SELECT i.bundle_ordinal \
+        FROM library_management_plan_items i \
+        LEFT JOIN local_albums a ON a.id = i.local_album_id \
+        WHERE i.job_id = ?1 \
+          AND i.bundle_ordinal > ?2 \
+          AND (?7 IS NULL OR (a.id IS NOT NULL AND (a.title_folded LIKE ?7 ESCAPE '\\' OR COALESCE(a.album_artist_name_folded, '') LIKE ?7 ESCAPE '\\'))) \
+        GROUP BY i.bundle_ordinal \
+        HAVING (?3 IS NULL \
+            OR (?3 = 'ready' AND SUM(CASE WHEN i.eligibility IN ('blocked', 'stale') THEN 1 ELSE 0 END) = 0 \
+                AND SUM(CASE WHEN " + ITEM_CHANGES + " OR COALESCE(json_extract(i.desired_document_json, '$.recycle_incoming'), 0) = 1 THEN 1 ELSE 0 END) > 0) \
+            OR (?3 = 'needs_call' AND SUM(CASE WHEN i.eligibility IN ('blocked', 'stale') THEN 1 ELSE 0 END) > 0) \
+            OR (?3 = 'organized' AND SUM(CASE WHEN i.eligibility IN ('blocked', 'stale') THEN 1 ELSE 0 END) = 0 \
+                AND SUM(CASE WHEN " + ITEM_CHANGES + " OR COALESCE(json_extract(i.desired_document_json, '$.recycle_incoming'), 0) = 1 THEN 1 ELSE 0 END) = 0)) \
+          AND (?4 IS NULL \
+            OR (?4 = 'worth_a_look' AND SUM(CASE WHEN " + ITEM_WORTH_A_LOOK + " THEN 1 ELSE 0 END) > 0) \
+            OR (?4 = 'routine' AND SUM(CASE WHEN " + ITEM_WORTH_A_LOOK + " THEN 1 ELSE 0 END) = 0)) \
+          AND (?5 IS NULL OR SUM(CASE WHEN i.expected_root_id = ?5 THEN 1 ELSE 0 END) > 0) \
+          AND (?6 IS NULL \
+            OR (?6 = 'no_change' AND SUM(CASE WHEN " + ITEM_CHANGES + " OR COALESCE(json_extract(i.desired_document_json, '$.recycle_incoming'), 0) = 1 THEN 1 ELSE 0 END) = 0) \
+            OR (?6 <> 'no_change' AND SUM(CASE WHEN i.eligibility IN ('eligible', 'warning') AND ( \
+                (?6 = 'tags' AND COALESCE(json_extract(i.diff_json, '$.tags_changed'), 0) = 1) \
+                OR (?6 = 'path' AND COALESCE(json_extract(i.diff_json, '$.path_changed'), 0) = 1) \
+                OR (?6 = 'sidecars' AND COALESCE(json_array_length(i.diff_json, '$.sidecars'), 0) > 0) \
+                OR (?6 = 'artwork' AND (COALESCE(json_extract(i.diff_json, '$.artwork_changed'), 0) = 1 \
+                    OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.generated') g WHERE json_extract(g.value, '$.kind') = 'artwork') \
+                    OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.removed_generated') g WHERE json_extract(g.value, '$.kind') = 'artwork'))) \
+                OR (?6 = 'lyrics' AND (EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.generated') g WHERE json_extract(g.value, '$.kind') = 'lyrics') \
+                    OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.removed_generated') g WHERE json_extract(g.value, '$.kind') = 'lyrics') \
+                    OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.field_mutations') m WHERE json_extract(m.value, '$.name') = 'lyrics'))) \
+                OR (?6 = 'replaygain' AND EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.field_mutations') m WHERE substr(json_extract(m.value, '$.name'), 1, 11) = 'replaygain_')) \
+            ) THEN 1 ELSE 0 END) > 0)) \
+        ORDER BY i.bundle_ordinal \
+        LIMIT ?8";
+    /// All plan items for a set of bundle ordinals (`?2` JSON array) with album display metadata.
+    pub(super) PREVIEW_BUNDLES_ITEMS = "SELECT " + ITEM_COLUMNS + ", \
+        a.title AS album_title, a.album_artist_name AS album_artist_name, a.year AS album_year, \
+        EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id) AS has_cover \
+        FROM library_management_plan_items i \
+        LEFT JOIN local_albums a ON a.id = i.local_album_id \
+        WHERE i.job_id = ?1 \
+          AND i.bundle_ordinal IN (SELECT value FROM json_each(?2)) \
+        ORDER BY i.bundle_ordinal, i.ordinal";
+    /// Stored ReplayGain measurements matching current track stat revisions for album `?1`.
+    pub(super) ALBUM_STORED_LOUDNESS = "SELECT t.id, m.peak, m.blocks \
+        FROM local_tracks t \
+        JOIN library_loudness_measurements m \
+          ON m.local_track_id = t.id AND m.stat_revision = t.stat_revision \
+        WHERE t.local_album_id = ?1 AND +t.availability = 'indexed' \
+          AND m.outcome = 'measured' AND m.peak IS NOT NULL AND m.blocks IS NOT NULL";
+    /// Update `intent_json` on a management job snapshot.
+    pub(super) SET_INTENT = "UPDATE library_management_job_snapshots SET intent_json = ?2, \
+        updated_at = ?3, row_revision = row_revision + 1 WHERE job_id = ?1";
+    /// Distinct roots holding indexed tracks for albums in JSON array `?1`.
+    pub(super) DISTINCT_ROOTS_OF_ALBUMS = "SELECT DISTINCT root_id FROM local_tracks \
+        WHERE local_album_id IN (SELECT value FROM json_each(?1)) AND +availability = 'indexed'";
+    /// Distinct live albums whose work row in job `?1` failed.
+    pub(super) FAILED_LIVE_ALBUMS = "SELECT DISTINCT p.local_album_id \
+        FROM library_operation_work w \
+        JOIN library_management_plan_items p ON p.job_id = w.job_id AND p.bundle_ordinal = w.ordinal \
+        JOIN local_albums a ON a.id = p.local_album_id \
+        WHERE w.job_id = ?1 AND w.state = 'failed' \
+          AND p.local_album_id IS NOT NULL \
+          AND " + (owned_album!("a")) + " \
+        ORDER BY p.bundle_ordinal";
+    /// Whether album `?1` is a clean confirmed candidate for Direct Organize:
+    /// live, accepted match, not excluded, not taken over.
+    pub(super) ALBUM_CLEAN_CONFIRMED = "SELECT EXISTS ( \
+        SELECT 1 FROM local_albums a \
+        JOIN local_album_external_identities e ON e.local_album_id = a.id AND e.provider = 'musicbrainz' \
+        WHERE a.id = ?1 AND " + (owned_album!("a")) + " \
+          AND " + (accepted!("e")) + " \
+          AND NOT EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) \
+          AND NOT EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) \
+    )";
+    /// Find the bundle ordinal for album `?2` inside preview `?1`.
+    pub(super) FIND_ALBUM_BUNDLE = "SELECT MIN(bundle_ordinal) FROM library_management_plan_items \
+        WHERE job_id = ?1 AND local_album_id = ?2";
+    /// All plan items of other writable bundles in preview `?1` excluding bundle `?2`.
+    pub(super) OTHER_WRITABLE_BUNDLE_ITEMS = "SELECT " + ITEM_COLUMNS + " \
+        FROM library_management_plan_items i \
+        LEFT JOIN local_albums a ON a.id = i.local_album_id \
+        WHERE i.job_id = ?1 AND i.bundle_ordinal <> ?2 \
+          AND i.eligibility IN ('eligible', 'warning') \
+          AND NOT EXISTS ( \
+              SELECT 1 FROM library_management_plan_items b \
+              WHERE b.job_id = i.job_id AND b.bundle_ordinal = i.bundle_ordinal \
+                AND b.eligibility NOT IN ('eligible', 'warning') \
+          ) \
+        ORDER BY i.bundle_ordinal, i.ordinal";
+    /// Highest ordinal currently used in preview `?1`, or -1 when empty.
+    pub(super) MAX_PLAN_ORDINAL = "SELECT COALESCE(MAX(ordinal), -1) \
+        FROM library_management_plan_items WHERE job_id = ?1";
+    /// Delete every plan item of bundle `?2` in preview `?1`.
+    pub(super) DELETE_BUNDLE_ITEMS = "DELETE FROM library_management_plan_items \
+        WHERE job_id = ?1 AND bundle_ordinal = ?2";
+    /// Update `summary_json` and bump `row_revision` on snapshot `?1`.
+    pub(super) UPDATE_SNAPSHOT_SUMMARY = "UPDATE library_management_job_snapshots \
+        SET summary_json = ?2, updated_at = ?3, row_revision = row_revision + 1 \
+        WHERE job_id = ?1";
+    /// Display metadata for album `?1`.
+    pub(super) ALBUM_DISPLAY_META = "SELECT a.title, a.album_artist_name, a.year, \
+        EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id) AS has_cover \
+        FROM local_albums a WHERE a.id = ?1";
+    /// Pick one live matched album for stateless draft preview, optionally restricted to root `?1`.
+    pub(super) PICK_SAMPLE_MATCHED_ALBUM = "SELECT a.id, a.row_revision \
+        FROM local_albums a \
+        JOIN local_album_external_identities e ON e.local_album_id = a.id AND e.provider = 'musicbrainz' \
+        WHERE " + (owned_album!("a")) + " \
+          AND " + (accepted!("e")) + " \
+          AND (?1 IS NULL OR a.root_id = ?1) \
+        ORDER BY a.updated_at DESC, a.id LIMIT 1";
+    /// Look up one live album by id `?1`.
+    pub(super) ALBUM_BY_ID_IF_LIVE = "SELECT a.id, a.row_revision \
+        FROM local_albums a WHERE a.id = ?1 AND " + (owned_album!("a"));
     /// Drop one field's kept value on a subject.
     family DROP_OVERRIDE = drop_override;
     /// Change one field's kept value when it differs, recording who.
@@ -775,7 +1050,7 @@ droppedneedle_kernel::sql! {
         id: String,
         proposed_settings_revision: Option<String>,
     }
-    pub(super) row ItemRow for [ITEMS_PAGE, BUNDLE_ITEMS] {
+    pub(super) row ItemRow for [ITEMS_PAGE, BUNDLE_ITEMS, OTHER_WRITABLE_BUNDLE_ITEMS] {
         ordinal: i64,
         bundle_ordinal: i64,
         local_album_id: Option<String>,
@@ -794,6 +1069,71 @@ droppedneedle_kernel::sql! {
         capability_json: String,
         reason_code: Option<String>,
     }
+    pub(super) row PreviewBundleItemRow for [PREVIEW_BUNDLES_ITEMS] {
+        ordinal: i64,
+        bundle_ordinal: i64,
+        local_album_id: Option<String>,
+        local_track_id: Option<String>,
+        local_artist_id: Option<String>,
+        expected_album_revision: Option<i64>,
+        expected_root_id: String,
+        expected_relative_path: String,
+        destination_root_id: Option<String>,
+        destination_relative_path: Option<String>,
+        eligibility: Eligibility,
+        estimated_temporary_bytes: i64,
+        expected_file_fingerprint: String,
+        desired_document_json: String,
+        diff_json: String,
+        capability_json: String,
+        reason_code: Option<String>,
+        album_title: Option<String>,
+        album_artist_name: Option<String>,
+        album_year: Option<i64>,
+        has_cover: bool,
+    }
+    pub(super) row OverviewRootCountRow for [OVERVIEW_ROOT_COUNTS] {
+        root_id: String,
+        total_albums: i64,
+        matched_albums: i64,
+        needs_identification_albums: i64,
+        organized_albums: i64,
+        stale_rules_albums: i64,
+        waiting_clean_albums: i64,
+        needs_call_albums: i64,
+        excluded_albums: i64,
+    }
+    pub(super) row OverviewActiveJobRow for [OVERVIEW_ACTIVE_JOB] {
+        id: String,
+        mode: String,
+        phase: ManagementPhase,
+        state: OperationState,
+        expected_work_count: i64,
+        completed_count: i64,
+        succeeded_count: i64,
+        failed_count: i64,
+        created_at: Millis,
+        updated_at: Millis,
+    }
+    pub(super) row OverviewUndoableApplyRow for [OVERVIEW_RECENT_UNDOABLE_APPLIES] {
+        id: String,
+        mode: String,
+        profile_snapshot_json: String,
+        succeeded_count: i64,
+        row_revision: i64,
+        completed_at: Millis,
+    }
+    pub(super) row StoredLoudnessRow for [ALBUM_STORED_LOUDNESS] {
+        id: String,
+        peak: f64,
+        blocks: Vec<u8>,
+    }
+    pub(super) row AlbumDisplayMetaRow for [ALBUM_DISPLAY_META] {
+        title: String,
+        album_artist_name: Option<String>,
+        year: Option<i64>,
+        has_cover: bool,
+    }
     pub(super) row AttentionBundleRow for [
         ATTENTION_BUNDLES,
         crate::publish::sql::RETRYING_BUNDLES,
@@ -803,7 +1143,13 @@ droppedneedle_kernel::sql! {
         sample_paths: Option<String>,
         source_paths: Option<String>,
     }
-    pub(super) row AlbumScopeRow for [ALBUMS_OF_ROOTS, ALBUMS_OF_IDS, ALBUMS_OF_ARTISTS] {
+    pub(super) row AlbumScopeRow for [
+        ALBUMS_OF_ROOTS,
+        ALBUMS_OF_IDS,
+        ALBUMS_OF_ARTISTS,
+        PICK_SAMPLE_MATCHED_ALBUM,
+        ALBUM_BY_ID_IF_LIVE,
+    ] {
         id: String,
         row_revision: i64,
     }
