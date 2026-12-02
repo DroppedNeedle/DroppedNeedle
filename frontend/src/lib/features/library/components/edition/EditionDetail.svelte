@@ -177,6 +177,11 @@
 		{#snippet children(plan)}
 			{@const missing = trulyMissing(plan)}
 			{@const versions = plan.other_version_count}
+			{@const editionFacts = [
+				plan.edition.label,
+				plan.edition.catalog_number,
+				plan.edition.barcode
+			].filter((fact): fact is string => Boolean(fact))}
 			<header class="flex items-start gap-4">
 				<AlbumImage
 					customUrl={coverPath('release', plan.release_mbid, 250)}
@@ -200,9 +205,11 @@
 							.join(' · ')}
 					</p>
 					<p class="text-xs text-muted">
-						{#each [plan.edition.label, plan.edition.catalog_number, plan.edition.barcode].filter(Boolean) as fact (fact)}
-							<span>{fact} · </span>
-						{/each}
+						{#if editionFacts.length > 0}
+							<span>
+								{musicBrainzLink ? `${editionFacts.join(' · ')} · ` : editionFacts.join(' · ')}
+							</span>
+						{/if}
 						{#if musicBrainzLink}
 							<a
 								class="link inline-flex items-center gap-1"

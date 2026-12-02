@@ -499,7 +499,7 @@
 							</div>
 
 							<div class="mt-4 space-y-3 border-t border-base-content/10 pt-4">
-								<div class="flex flex-wrap items-end gap-2">
+								<div class="flex flex-col gap-2 sm:flex-row sm:items-end">
 									<div class="min-w-0 flex-1">
 										<SelectField
 											label="Edit naming script"
@@ -507,23 +507,25 @@
 											bind:value={editingNamingScriptId}
 										/>
 									</div>
-									<Button
-										variant="outline"
-										size="sm"
-										icon={Plus}
-										onclick={() => addNamingScript(false)}
-									>
-										New
-									</Button>
-									<Button
-										variant="outline"
-										size="sm"
-										icon={Copy}
-										disabled={!currentNamingScript}
-										onclick={() => addNamingScript(true)}
-									>
-										Duplicate
-									</Button>
+									<div class="flex shrink-0 items-center gap-2">
+										<Button
+											variant="outline"
+											size="sm"
+											icon={Plus}
+											onclick={() => addNamingScript(false)}
+										>
+											New
+										</Button>
+										<Button
+											variant="outline"
+											size="sm"
+											icon={Copy}
+											disabled={!currentNamingScript}
+											onclick={() => addNamingScript(true)}
+										>
+											Duplicate
+										</Button>
+									</div>
 								</div>
 								{#if currentNamingScript}
 									<TextField
@@ -949,7 +951,7 @@
 								paths.
 							</p>
 							<div class="mt-3 space-y-3">
-								<div class="flex flex-wrap items-end gap-2">
+								<div class="flex flex-col gap-2 sm:flex-row sm:items-end">
 									<div class="min-w-0 flex-1">
 										<SelectField
 											label="Edit tagging script"
@@ -960,23 +962,25 @@
 											bind:value={editingTaggingScriptId}
 										/>
 									</div>
-									<Button
-										variant="outline"
-										size="sm"
-										icon={Plus}
-										onclick={() => addTaggingScript(false)}
-									>
-										New
-									</Button>
-									<Button
-										variant="outline"
-										size="sm"
-										icon={Copy}
-										disabled={!currentTaggingScript}
-										onclick={() => addTaggingScript(true)}
-									>
-										Duplicate
-									</Button>
+									<div class="flex shrink-0 items-center gap-2">
+										<Button
+											variant="outline"
+											size="sm"
+											icon={Plus}
+											onclick={() => addTaggingScript(false)}
+										>
+											New
+										</Button>
+										<Button
+											variant="outline"
+											size="sm"
+											icon={Copy}
+											disabled={!currentTaggingScript}
+											onclick={() => addTaggingScript(true)}
+										>
+											Duplicate
+										</Button>
+									</div>
 								</div>
 								{#if currentTaggingScript}
 									<div class="flex flex-wrap items-center justify-between gap-2">

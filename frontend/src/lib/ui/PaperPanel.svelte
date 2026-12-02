@@ -12,20 +12,26 @@
 
 	interface Props {
 		head?: Snippet;
-		/** Layout only: margin, width. */
+		/** Layout only: margin, width, max-height. */
 		class?: string;
+		/** Keep the sheet framed and scroll the body inside when max-height constrains it. */
+		scrollBody?: boolean;
 		children: Snippet;
 	}
 
-	let { head, class: className = '', children }: Props = $props();
+	let { head, class: className = '', scrollBody = false, children }: Props = $props();
 </script>
 
-<div class="dn-paper {className}">
+<div class="dn-paper {className}" class:dn-paper--scroll={scrollBody}>
 	<div class="dn-paper__sheet" data-theme={themeStore.paper}>
 		{#if head}
 			<div class="dn-paper__head">{@render head()}</div>
 		{/if}
-		{@render children()}
+		{#if scrollBody}
+			<div class="dn-paper__body">{@render children()}</div>
+		{:else}
+			{@render children()}
+		{/if}
 	</div>
 </div>
 
@@ -36,6 +42,11 @@
 		--paper-edge: var(--dn-paper-border);
 	}
 
+	.dn-paper--scroll {
+		display: flex;
+		flex-direction: column;
+	}
+
 	.dn-paper__sheet {
 		overflow: hidden;
 		border: 1px solid var(--paper-edge);
@@ -44,10 +55,26 @@
 		color: var(--dn-paper-content);
 	}
 
+	.dn-paper--scroll > .dn-paper__sheet {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+		max-height: inherit;
+	}
+
 	.dn-paper__head {
 		border-bottom: 1px solid var(--dn-paper-border);
 	}
+	.dn-paper--scroll .dn-paper__head {
+		flex: none;
+	}
 	.dn-paper__head > :global(* + *) {
 		border-top: 1px solid var(--dn-paper-border);
+	}
+
+	.dn-paper__body {
+		min-height: 0;
+		flex: 1;
+		overflow-y: auto;
 	}
 </style>

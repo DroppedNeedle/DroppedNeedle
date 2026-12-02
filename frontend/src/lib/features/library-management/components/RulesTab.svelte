@@ -58,6 +58,7 @@
 	import TextField from '$lib/ui/TextField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import UnsavedChangesGuard from '$lib/ui/UnsavedChangesGuard.svelte';
+	import { same } from '$lib/ui/settingsSection.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import ActivationSampleSheet from './ActivationSampleSheet.svelte';
 	import LibraryManagementRootPlacement from './LibraryManagementRootPlacement.svelte';
@@ -229,7 +230,7 @@
 		preset: LibraryManagementProfile,
 		group: PresetGroupKey
 	): boolean {
-		return JSON.stringify($state.snapshot(current[group])) !== JSON.stringify(preset[group]);
+		return !same($state.snapshot(current[group]), preset[group]);
 	}
 
 	const presetDiffGroups = $derived.by((): PresetGroupKey[] => {
@@ -1166,7 +1167,7 @@
 
 						<!-- Desktop Sticky Right Column: PaperPanel Live Receipt -->
 						<aside
-							class="hidden xl:sticky xl:top-6 xl:block xl:max-h-[calc(100vh-3rem)] xl:overflow-y-auto"
+							class="hidden xl:sticky xl:top-6 xl:block"
 							aria-label="Live album preview receipt"
 						>
 							<RulesReceiptPanel
@@ -1175,6 +1176,7 @@
 								taggingScripts={draft.tagging_scripts}
 								bind:selectedAlbumId={selectedSampleAlbumId}
 								bind:receipt={liveReceipt}
+								sticky
 							/>
 						</aside>
 					</div>
@@ -1661,7 +1663,7 @@
 												{:else if isUpgrade}
 													<StatusChip size="xs" tone="info">Preset update</StatusChip>
 												{:else}
-													<StatusChip size="xs">Customized</StatusChip>
+													<StatusChip size="xs">Custom</StatusChip>
 												{/if}
 											</div>
 											<p class="mt-0.5 text-xs text-muted">{info.description}</p>

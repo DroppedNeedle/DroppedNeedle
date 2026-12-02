@@ -175,7 +175,9 @@ describe('OrganizeTab', () => {
 		await expect.element(page.getByText('48', { exact: true })).toBeVisible();
 		await expect.element(page.getByText('12', { exact: true })).toBeVisible();
 		await expect.element(page.getByText('3', { exact: true })).toBeVisible();
-		await expect.element(page.getByText('2 organized albums match older rules.')).toBeVisible();
+		await expect
+			.element(page.getByText('2 albums were organized under older rules.'))
+			.toBeVisible();
 
 		await page.getByRole('button', { name: 'Try it on 5 albums' }).click();
 		await expect
