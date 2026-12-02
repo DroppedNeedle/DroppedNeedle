@@ -1600,6 +1600,180 @@ async fn a_recording_held_on_another_album_links_its_song() {
 }
 
 #[tokio::test]
+async fn recent_releases_and_unseen_count_exclude_future_releases() {
+    use droppedneedle_kernel::test_support::ManualClock;
+    use std::sync::Arc;
+
+    let ms = |year: i32, month: u8, day: u8| -> i64 {
+        let month = time::Month::try_from(month).unwrap();
+        time::Date::from_calendar_date(year, month, day)
+            .unwrap()
+            .with_hms(12, 0, 0)
+            .unwrap()
+            .assume_utc()
+            .unix_timestamp()
+            * 1_000
+    };
+
+    let rig = Rig::open().await;
+    let clock = Arc::new(ManualClock::at(ms(2026, 12, 1)));
+    let state = CollectionsState::new(
+        CollectionsDb::new(rig.runtime.db().clone(), clock.clone()),
+        droppedneedle_catalog::local::store::LocalCatalog::new(rig.runtime.db().clone()),
+        droppedneedle_kernel::jobs::queue::JobQueue::new(rig.runtime.db().clone(), clock.clone()),
+    );
+    let app = collections::routes().with_state(state).into_router();
+
+    let artist = "11111111-1111-4111-8111-111111111111";
+    let disc_old = ms(2026, 10, 2);
+    let disc_past = ms(2026, 11, 20);
+    let disc_undated = ms(2026, 11, 25);
+    let disc_future = ms(2026, 11, 30);
+    let disc_today = ms(2026, 12, 1);
+
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed follow releases",
+            move |tx| {
+                tx.execute(
+                    "INSERT INTO acquire_followed_artists \
+                     (user_id, artist_mbid, artist_mbid_lower, artist_name, auto_download, \
+                      followed_at, updated_at) \
+                     VALUES ('u-ada', ?1, ?1, 'Aurora', 0, 1, 1)",
+                    rusqlite::params![artist],
+                )?;
+                let rows: &[(&str, &str, Option<&str>, i64)] = &[
+                    ("rg-old", "Old Record", Some("2026-10-01"), disc_old),
+                    ("rg-past", "Recent Record", Some("2026-11-20"), disc_past),
+                    ("rg-today", "Today Record", Some("2026-12-01"), disc_today),
+                    ("rg-undated", "Undated Record", None, disc_undated),
+                    (
+                        "rg-future",
+                        "Future Record",
+                        Some("2026-12-15"),
+                        disc_future,
+                    ),
+                ];
+                for &(rg, title, date, discovered_at) in rows {
+                    tx.execute(
+                        "INSERT INTO acquire_new_release_feed \
+                         (release_group_mbid_lower, release_group_mbid, artist_mbid_lower, \
+                          artist_name, title, first_release_date, discovered_at) \
+                         VALUES (?1, ?1, ?2, 'Aurora', ?3, ?4, ?5)",
+                        rusqlite::params![rg, artist, title, date, discovered_at],
+                    )?;
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+
+    let item_ids = |body: &Value| -> Vec<String> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["release_group_mbid"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // On 2026-12-01: Last 30 days keeps today, past-in-window and undated,
+    // and leaves out both future-dated and older-than-window releases.
+    let (status, recent) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/recent?days=30&limit=50",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recent}");
+    assert_eq!(recent["total"], 3, "{recent}");
+    assert_eq!(item_ids(&recent), ["rg-today", "rg-past", "rg-undated"]);
+
+    // Unseen count counts the 4 released rows, not the unreleased future one.
+    let (status, unseen) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/unseen-count",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{unseen}");
+    assert_eq!(unseen["count"], 4, "{unseen}");
+
+    // Visiting on 2026-12-05 clears the badge while rg-future is still unreleased.
+    clock.set(ms(2026, 12, 5));
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        "/api/v3/following/new-releases/seen",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, unseen) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/unseen-count",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(unseen["count"], 0, "{unseen}");
+
+    // On release day (2026-12-15), rg-future enters Last 30 days and becomes unseen.
+    clock.set(ms(2026, 12, 15));
+    let (_, recent) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/recent?days=30&limit=50",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(recent["total"], 4, "{recent}");
+    assert_eq!(
+        item_ids(&recent),
+        ["rg-future", "rg-today", "rg-past", "rg-undated"]
+    );
+    let (_, unseen) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/unseen-count",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(unseen["count"], 1, "{unseen}");
+
+    // Marking seen on release day clears it back to zero.
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        "/api/v3/following/new-releases/seen",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, unseen) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/unseen-count",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(unseen["count"], 0, "{unseen}");
+}
+
+#[tokio::test]
 async fn store_faults_render_fixed_500_envelopes() {
     let rig = Rig::open().await;
     // Every read below fails inside SQLite on a table that is not there.
