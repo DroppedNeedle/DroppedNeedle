@@ -934,16 +934,13 @@ fn validate_settings(settings: Option<&Value>, report: &mut ValidationReport) {
         match name.as_str() {
             "advanced_settings" => validate_allowlist(name, section, &path, ADVANCED_KEPT, report),
             "_internal" => validate_allowlist(name, section, &path, INTERNAL_KEPT, report),
-            "indexers" => {
-                if !section.is_array() {
-                    report.errors.push(ValidationIssue::new(
-                        "INDEXERS_NOT_ARRAY",
-                        path.clone(),
-                        "indexers must be a JSON array so priority order survives".to_owned(),
-                    ));
-                }
+            "indexers" if !section.is_array() => {
+                report.errors.push(ValidationIssue::new(
+                    "INDEXERS_NOT_ARRAY",
+                    path.clone(),
+                    "indexers must be a JSON array so priority order survives".to_owned(),
+                ));
             }
-            "lastfm_settings" => validate_lastfm(section, &path, report),
             _ => {}
         }
         check_secret_leaves(name, section, &path, report);
@@ -973,35 +970,14 @@ fn validate_allowlist(
     }
 }
 
-fn validate_lastfm(section: &Value, path: &str, report: &mut ValidationReport) {
-    let Some(object) = section.as_object() else {
-        return;
-    };
-    for (field, value) in object {
-        if field == "enabled" {
-            continue;
-        }
-        if let Some(text) = value.as_str()
-            && !text.is_empty()
-        {
-            report.errors.push(ValidationIssue::new(
-                "SECRET_NOT_SEALED",
-                format!("{path}.{field}"),
-                "lastfm secrets must arrive sealed".to_owned(),
-            ));
-        }
-    }
-}
-
 fn check_secret_leaves(
     section_name: &str,
     section: &Value,
     path: &str,
     report: &mut ValidationReport,
 ) {
-    // Every Last.fm field but its switch must arrive sealed: validate_lastfm.
     for (owner, leaf, _) in SECRETS {
-        if *owner != section_name || section_name == "lastfm_settings" {
+        if *owner != section_name {
             continue;
         }
         for (leaf_path, value) in resolve_leaf(section, leaf) {
