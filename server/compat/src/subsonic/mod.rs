@@ -41,6 +41,7 @@
 //! | getPlayQueue/savePlayQueue | playQueue/ok | yes | <=500; current consistency |
 //! | getPlayQueueByIndex/savePlayQueueByIndex | playQueueByIndex/ok | yes | extension indexBasedQueue:1 |
 //! | getBookmarks/createBookmark/deleteBookmark | bookmarks/ok | yes | pinned bookmark fields |
+//! | createShare/getShares/updateShare/deleteShare | shares/ok | yes | off until an admin turns shares on; admins and trusted users make them ([`share`]) |
 //! | getArtistInfo[2]/getAlbumInfo[2] | artistInfo[2]/albumInfo | yes | projected MBIDs + sized open picture links; similar artists the library holds, from kept rows |
 //! | getAvatar | bytes | yes, self-only | non-self -> 403-as-text |
 //! | getLyricsBySongId | lyricsList | yes | extension songLyrics:1; `enhanced` gives songLyrics:2 |
@@ -124,6 +125,7 @@ pub mod params;
 pub mod picture;
 pub mod principal;
 pub mod records;
+pub mod share;
 pub mod store;
 pub mod stream;
 pub mod value;
@@ -265,6 +267,10 @@ pub static ENDPOINTS: &[Endpoint] = &[
     Endpoint::envelope("getbookmarks", |c| Box::pin(library::get_bookmarks(c))),
     Endpoint::envelope("createbookmark", |c| Box::pin(library::create_bookmark(c))),
     Endpoint::envelope("deletebookmark", |c| Box::pin(library::delete_bookmark(c))),
+    Endpoint::envelope("createshare", |c| Box::pin(share::create_share(c))),
+    Endpoint::envelope("getshares", |c| Box::pin(share::get_shares(c))),
+    Endpoint::envelope("updateshare", |c| Box::pin(share::update_share(c))),
+    Endpoint::envelope("deleteshare", |c| Box::pin(share::delete_share(c))),
     Endpoint::envelope("getartistinfo2", |c| Box::pin(library::artist_info(c))),
     Endpoint::envelope("getartistinfo", |c| Box::pin(library::artist_info(c))),
     Endpoint::envelope("getalbuminfo2", |c| Box::pin(library::album_info(c))),
@@ -335,6 +341,10 @@ pub struct Settings {
     pub ffmpeg_available: bool,
     /// The admin's setting for who may download library files.
     pub download_access: DownloadAccess,
+    /// Whether share links are on.
+    pub shares_enabled: bool,
+    /// The longest a share link lasts, in days.
+    pub share_max_days: i64,
 }
 
 impl Default for Settings {
@@ -350,6 +360,8 @@ impl Default for Settings {
             transcode_max_bitrate_kbps: 320,
             ffmpeg_available: false,
             download_access: DownloadAccess::Everyone,
+            shares_enabled: false,
+            share_max_days: 365,
         }
     }
 }
@@ -401,6 +413,9 @@ pub struct Ctx<'a> {
     pub now_unix: f64,
     /// The address the app reached this server at, for picture links.
     pub picture_base: Option<String>,
+    /// The address share links are built on: the first https address the
+    /// admin stated, else the one the app used.
+    pub share_base: Option<String>,
 }
 
 impl Ctx<'_> {

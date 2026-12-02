@@ -73,6 +73,8 @@ impl LiveSettings {
             transcode_max_bitrate_kbps: apps.transcode_max_bitrate_kbps,
             ffmpeg_available: self.ffmpeg_available,
             download_access: self.download_access(),
+            shares_enabled: apps.shares_enabled,
+            share_max_days: apps.share_max_days,
         }
     }
 

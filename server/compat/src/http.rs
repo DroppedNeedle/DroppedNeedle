@@ -27,11 +27,10 @@ use axum::routing::get;
 use crate::jellyfin::QueryTokens;
 use crate::settings::LiveSettings;
 use crate::setup::CompatAudio;
-use crate::shared::address::{ListenerConfig, base_address};
+use crate::shared::address::{ListenerConfig, base_address, share_address};
 use crate::shared::{auth, cors, path_case, ratelimit, redact};
 use crate::subsonic::error::SubsonicError;
 use crate::subsonic::params::{MAX_REQUEST_PARAMETER_BYTES, SubsonicParameters};
-use crate::subsonic::picture;
 use crate::subsonic::principal::SubsonicVerifier;
 use crate::subsonic::store::SubsonicStore;
 use crate::subsonic::value::{
@@ -40,6 +39,7 @@ use crate::subsonic::value::{
 use crate::subsonic::{
     Credentials, Ctx, Settings, classify, endpoint, failure, normalize_endpoint,
 };
+use crate::subsonic::{picture, share};
 use droppedneedle_auth::compat_auth::jellyfin::extract_token;
 use droppedneedle_auth::compat_auth::prod::{CompatPasswords, SecretMatch};
 use droppedneedle_auth::compat_auth::subsonic::decode_subsonic_password;
@@ -317,6 +317,8 @@ pub async fn limits_layer(
             .extensions()
             .get::<MatchedPath>()
             .is_some_and(|matched| auth::jellyfin_is_anonymous(&method, matched.as_str()))
+    } else if crate::subsonic::share::is_share_path(&path) {
+        true
     } else {
         auth::subsonic_is_public(path.rsplit('/').next().unwrap_or(""))
     };
@@ -529,6 +531,12 @@ pub fn subsonic_routes(state: SubsonicState) -> CompatRoutes {
                 .head(subsonic_dispatch),
         )
         .at(picture::PATH, get(subsonic_picture).head(subsonic_picture))
+        .at("/share/{token}", get(share_page).head(share_page))
+        .at("/share/{token}/{index}", get(share_song).head(share_song))
+        .at(
+            "/share/{token}/{index}/cover",
+            get(share_cover).head(share_cover),
+        )
         .method_not_allowed_fallback(subsonic_method_not_allowed)
         .with_state(state)
 }
@@ -573,6 +581,96 @@ async fn subsonic_picture(
         picture::Opened::Closed => StatusCode::NOT_FOUND.into_response(),
         picture::Opened::Failed => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// A share's answer as a response: an empty 404 for every refusal.
+fn share_response(opened: share::Opened, head: bool) -> Response {
+    match opened {
+        share::Opened::Page(rendered) => rendered_response(&rendered, head),
+        share::Opened::Closed => StatusCode::NOT_FOUND.into_response(),
+        share::Opened::Failed => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The parts of a share address: the share id, the song index when there
+/// is one, and the signature. A path that does not decode is `None`, so it
+/// gets the same empty 404 as any other refusal.
+fn share_parts(
+    path: Result<Path<Vec<String>>, axum::extract::rejection::PathRejection>,
+    raw_query: Option<&str>,
+) -> Option<(String, Option<usize>, String)> {
+    let Path(parts) = path.ok()?;
+    let sig = share::sig_of(raw_query)?;
+    match parts.as_slice() {
+        [id] => Some((id.clone(), None, sig)),
+        [id, index] => Some((id.clone(), Some(index.parse().ok()?), sig)),
+        _ => None,
+    }
+}
+
+/// A share's page: no sign-in, only a signed share link (see [`share`]).
+async fn share_page(
+    State(state): State<SubsonicState>,
+    path: Result<Path<Vec<String>>, axum::extract::rejection::PathRejection>,
+    RawQuery(raw_query): RawQuery,
+    request: Request,
+) -> Response {
+    let head = request.method() == axum::http::Method::HEAD;
+    let Some((id, None, sig)) = share_parts(path, raw_query.as_deref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let settings = state.settings.subsonic();
+    share_response(
+        share::page(&state.store, &settings, &id, &sig, head).await,
+        head,
+    )
+}
+
+/// One of a share's songs, with ranges.
+async fn share_song(
+    State(state): State<SubsonicState>,
+    path: Result<Path<Vec<String>>, axum::extract::rejection::PathRejection>,
+    RawQuery(raw_query): RawQuery,
+    request: Request,
+) -> Response {
+    let head = request.method() == axum::http::Method::HEAD;
+    let Some((id, Some(index), sig)) = share_parts(path, raw_query.as_deref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let range = header(request.headers(), "range").map(str::to_owned);
+    let request = share::SongRequest {
+        id: &id,
+        sig: &sig,
+        index,
+        range: range.as_deref(),
+        head_only: head,
+    };
+    let opened = share::song(
+        &state.store,
+        &state.audio,
+        &state.settings.subsonic(),
+        request,
+    )
+    .await;
+    share_response(opened, head)
+}
+
+/// The cover of one of a share's songs.
+async fn share_cover(
+    State(state): State<SubsonicState>,
+    path: Result<Path<Vec<String>>, axum::extract::rejection::PathRejection>,
+    RawQuery(raw_query): RawQuery,
+    request: Request,
+) -> Response {
+    let head = request.method() == axum::http::Method::HEAD;
+    let Some((id, Some(index), sig)) = share_parts(path, raw_query.as_deref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let settings = state.settings.subsonic();
+    share_response(
+        share::cover(&state.store, &settings, &id, &sig, index).await,
+        head,
+    )
 }
 
 /// Flatten a JSON object body into scalar params (reportPlayback only).
@@ -642,6 +740,7 @@ async fn subsonic_dispatch(
     request: Request,
 ) -> Response {
     let picture_base = base_address(&request, &state.listener, &state.settings);
+    let share_base = share_address(&state.settings, &state.listener, picture_base.as_deref());
     let (parts, body) = request.into_parts();
     let method = parts.method.to_string();
     let head_only = method == "HEAD";
@@ -801,6 +900,7 @@ async fn subsonic_dispatch(
         body,
         now_unix: state.clock.now_ms() as f64 / 1000.0,
         picture_base,
+        share_base,
     };
     match crate::subsonic::run(method_entry, &ctx).await {
         Ok(rendered) => rendered_response(&rendered, head_only),

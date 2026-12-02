@@ -603,6 +603,35 @@ pub struct SBookmark {
     pub comment: Option<String>,
 }
 
+/// Share (OpenSubsonic `share`: id, url, username, created, visitCount and
+/// the songs are always present; description, expires and lastVisited only
+/// when set).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SShare {
+    /// Share id.
+    pub id: String,
+    /// The link anyone can open.
+    pub url: String,
+    /// What the person wrote about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Owner username.
+    pub username: String,
+    /// Created timestamp ISO.
+    pub created: String,
+    /// When the link stops working, ISO.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    /// Last time someone opened the page, ISO.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_visited: Option<String>,
+    /// How many times the page was opened.
+    pub visit_count: i64,
+    /// The shared songs.
+    pub entry: Vec<SChild>,
+}
+
 /// Legacy flat lyrics.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SLyrics {

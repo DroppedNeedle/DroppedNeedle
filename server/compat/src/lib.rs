@@ -73,6 +73,7 @@ pub mod queues;
 pub mod settings;
 pub mod setup;
 pub mod shared;
+pub mod shares;
 pub mod sound;
 pub mod sql;
 pub mod subsonic;

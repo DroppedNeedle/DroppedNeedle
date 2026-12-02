@@ -12,7 +12,7 @@
 //! canonical form.
 
 /// Path prefixes this canonicalization covers.
-pub const PREFIXES: [&str; 2] = ["/subsonic", "/jellyfin"];
+pub const PREFIXES: [&str; 3] = ["/subsonic", "/jellyfin", "/share/"];
 
 /// Whether a path falls under compat case handling (matched
 /// case-insensitively).

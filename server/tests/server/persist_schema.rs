@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 214);
+    assert_eq!(table_names(&connection).len(), 216);
     assert_eq!(
         scalar(
             &connection,
@@ -545,6 +545,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0193_library_publish_swaps_and_sidecars.sql",
         "8c8d40ec1ac74a862d3c115c133614b41d9b3a64f04ea5a39d26691f8a70b653",
+    ),
+    (
+        "0194_compat_shares.sql",
+        "0a9905923c6c6a98c3f9e3fdd6f5d5518b8a5d9aa9f676c2cb46ff0f54b83ed4",
     ),
 ];
 
@@ -5749,6 +5753,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_cached_pages", "user_id", "auth_users", "CASCADE"),
     ("catalog_discover_activity", "user_id", "auth_users", "CASCADE"),
     ("catalog_discover_candidate_paths", "user_id", "auth_users", "CASCADE"),
+    ("compat_share_tracks", "share_id", "compat_shares", "CASCADE"),
+    ("compat_shares", "user_id", "auth_users", "CASCADE"),
     (
         "catalog_discover_candidate_paths",
         "user_id, release_group_mbid_lower",
@@ -8836,5 +8842,89 @@ fn library_publish_swaps_and_sidecars_upgrade_preserves_journal_and_triggers() {
             )
             .is_err(),
         "negative size rejected"
+    );
+}
+
+/// 0194 adds `compat_shares` and `compat_share_tracks`, empty and STRICT:
+/// a share goes with its owner's account and its songs with the share.
+#[test]
+fn shares_upgrade_adds_two_empty_tables() {
+    let dir = ScratchDir::new("shares-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 194)
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 193);
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, role, created_at)
+                 VALUES ('u1', 'One', 'trusted', 1), ('u2', 'Two', 'admin', 1);",
+        )
+        .unwrap();
+    let before_schema = schema_rows(&connection);
+    let users = table_rows(&connection, "auth_users", "rowid, *");
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 194);
+    assert_eq!(table_rows(&connection, "auth_users", "rowid, *"), users);
+    let mut after_schema = schema_rows(&connection);
+    for added in ["compat_shares", "compat_share_tracks"] {
+        let table_sql = after_schema
+            .iter()
+            .find(|(_, name, _, _)| name == added)
+            .and_then(|(_, _, _, sql)| sql.clone());
+        assert!(
+            table_sql
+                .as_deref()
+                .is_some_and(|sql| sql.ends_with("STRICT")),
+            "{added}: {table_sql:?}"
+        );
+        assert_eq!(
+            scalar(&connection, &format!("SELECT COUNT(*) FROM {added}")),
+            0,
+            "{added} starts empty"
+        );
+    }
+    after_schema
+        .retain(|(_, _, table, _)| table != "compat_shares" && table != "compat_share_tracks");
+    assert_eq!(after_schema, before_schema, "nothing else changes");
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO compat_shares (id, user_id, created_at, expires_at) VALUES
+                 (1, 'u1', 1, 2), (2, 'u2', 1, 2);
+             INSERT INTO compat_share_tracks (share_id, position, file_id) VALUES
+                 (1, 0, 't1'), (1, 1, 't2'), (2, 0, 't1');",
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO compat_shares (user_id, created_at, expires_at) VALUES ('ghost', 1, 2)",
+                [],
+            )
+            .is_err(),
+        "a share needs an account"
+    );
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT share_id || ':' || file_id FROM compat_share_tracks",
+            []
+        ),
+        ["2:t1"],
+        "shares and their songs cascade with their account"
     );
 }

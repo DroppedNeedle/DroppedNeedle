@@ -22,6 +22,11 @@ impl CompatQueues {
         Self { db }
     }
 
+    /// Share links over the same database.
+    pub fn shares(&self) -> crate::shares::CompatShares {
+        crate::shares::CompatShares::new(self.db.clone())
+    }
+
     /// Saved queue for a user (empty when never saved). The head and its
     /// items are one answer, so they share one read.
     pub async fn get_queue(&self, user_id: &str) -> Result<QueueState, StoreError> {

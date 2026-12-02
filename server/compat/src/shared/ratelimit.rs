@@ -234,7 +234,7 @@ fn subsonic_endpoint(low: &str) -> Option<&str> {
 
 /// Media paths skip the token buckets: Subsonic
 /// `stream`/`download`, Jellyfin `/audio/*`, `/items/{id}/file` and
-/// `/items/{id}/download`.
+/// `/items/{id}/download`, and a share's songs.
 /// Matched case-insensitively on the canonical path.
 pub fn is_media_request(path: &str) -> bool {
     let low = path.to_lowercase();
@@ -244,6 +244,9 @@ pub fn is_media_request(path: &str) -> bool {
     if low.starts_with("/jellyfin/audio/") {
         return true;
     }
+    if let ["", "share", token, index] = low.split('/').collect::<Vec<_>>().as_slice() {
+        return !token.is_empty() && index.parse::<usize>().is_ok();
+    }
     let segs: Vec<&str> = low.split('/').collect();
     matches!(
         segs.as_slice(),
@@ -252,13 +255,16 @@ pub fn is_media_request(path: &str) -> bool {
 }
 
 /// Artwork paths skip the token buckets too: Subsonic `getCoverArt`,
-/// `getAvatar` and the open picture address, Jellyfin
+/// `getAvatar`, the open picture address and a share's covers, Jellyfin
 /// `/items/{id}/images/*`. A client paints a grid of covers at once, so a
 /// request budget would only produce blank tiles.
 pub fn is_artwork_request(path: &str) -> bool {
     let low = path.to_lowercase();
     if low == crate::subsonic::picture::PATH {
         return true;
+    }
+    if let ["", "share", token, _, "cover"] = low.split('/').collect::<Vec<_>>().as_slice() {
+        return !token.is_empty();
     }
     if let Some(endpoint) = subsonic_endpoint(&low) {
         return matches!(endpoint, "getcoverart" | "getavatar");
@@ -296,6 +302,9 @@ pub const SUBSONIC_WRITES: &[&str] = &[
     "saveplayqueuebyindex",
     "createbookmark",
     "deletebookmark",
+    "createshare",
+    "updateshare",
+    "deleteshare",
     "startscan",
 ];
 
