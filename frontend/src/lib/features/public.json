@@ -173,10 +173,13 @@
 		"queries/types.ts"
 	],
 	"search": [
+		"components/SearchNotice.svelte",
+		"components/searchStatus.ts",
 		"queries/SearchQueryKeyFactory.ts",
 		"queries/SearchV3Adapters.ts",
 		"queries/SearchV3Queries.svelte.ts",
 		"queries/enrichment.ts",
+		"queries/types.ts",
 		"queries/unifiedSearchQuery.ts"
 	],
 	"settings": [
