@@ -882,12 +882,6 @@ droppedneedle_kernel::sql! {
         source_mbid_lower: String,
         release_group_mbid: Option<String>,
     }
-    /// Remember one release to release-group answer.
-    pub(super) SAVE_RESOLUTION = "INSERT INTO catalog_mbid_resolutions \
-             (source_mbid_lower, source_mbid, release_group_mbid) \
-         VALUES (?1, ?1, ?2) \
-         ON CONFLICT(source_mbid_lower) DO UPDATE SET \
-             release_group_mbid = excluded.release_group_mbid";
     /// Remember one genre learned for an artist.
     pub(super) LEARN_ARTIST_GENRE = "INSERT INTO catalog_artist_genres \
              (artist_mbid, genre_folded, genre, learned_at) \
