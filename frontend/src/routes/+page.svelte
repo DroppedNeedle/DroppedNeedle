@@ -25,6 +25,7 @@
 	import HomeEntryCards from '$lib/features/home/components/HomeEntryCards.svelte';
 	import HomeEmptyLibrary from '$lib/features/home/components/HomeEmptyLibrary.svelte';
 	import DiscoverTeaserBand from '$lib/features/discover/components/DiscoverTeaserBand.svelte';
+	import YearHomeTicket from '$lib/features/year/components/YearHomeTicket.svelte';
 	import { getHomeQuery } from '$lib/features/home/queries/home.svelte';
 	import { useDiscoverActivity } from '$lib/features/discover/queries/DiscoverDemand.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -115,20 +116,25 @@
 				Discover music, explore your library, and find new favorites.
 			</p>
 		</div>
-		<div class="flex shrink-0 items-center justify-between gap-4 md:flex-col md:items-end md:pt-2">
-			{#if isUpdating || homeData?.refreshing}
-				<LiveUpdatingBadge label="Refreshing" />
-			{:else if lastUpdated && !loading}
-				<span class="header-meta text-muted">Updated {formatLastUpdated(lastUpdated)}</span>
-			{/if}
-			<a
-				href={withBasePath('/settings?tab=home')}
-				class="header-meta customise ml-auto md:ml-0"
-				title="Choose which sections appear here"
+		<div class="flex flex-col gap-4 md:shrink-0 md:flex-row md:items-center md:gap-5 lg:gap-6">
+			<div
+				class="order-1 flex shrink-0 items-center justify-between gap-4 md:order-2 md:flex-col md:items-end md:pt-2"
 			>
-				<Settings class="size-4" aria-hidden="true" />
-				Customise
-			</a>
+				{#if isUpdating || homeData?.refreshing}
+					<LiveUpdatingBadge label="Refreshing" />
+				{:else if lastUpdated && !loading}
+					<span class="header-meta text-muted">Updated {formatLastUpdated(lastUpdated)}</span>
+				{/if}
+				<a
+					href={withBasePath('/settings?tab=home')}
+					class="header-meta customise ml-auto md:ml-0"
+					title="Choose which sections appear here"
+				>
+					<Settings class="size-4" aria-hidden="true" />
+					Customise
+				</a>
+			</div>
+			<YearHomeTicket class="order-2 md:order-1" />
 		</div>
 	</header>
 
