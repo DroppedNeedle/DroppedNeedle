@@ -69,6 +69,25 @@ impl<T: SlskdHttp> SlskdClient<T> {
         ))
     }
 
+    /// [`Self::check`] for the calls slskd passes on to the Soulseek
+    /// server. While its server connection is not connected and logged in,
+    /// slskd refuses them with 409 "The server connection must be connected
+    /// and logged in to ..." (the search text seen from a live slskd in
+    /// #533). That is slskd being away, not a bad request, so it answers
+    /// unavailable and the task waits instead of failing.
+    fn check_logged_in(reply: &HttpReply) -> Result<(), ClientError> {
+        if reply.status == 409
+            && String::from_utf8_lossy(&reply.body).contains("must be connected and logged in")
+        {
+            return Err(ClientError::Unavailable {
+                service: Service::Slskd,
+                detail: "slskd is running but not logged in to the Soulseek network (HTTP 409)"
+                    .to_owned(),
+            });
+        }
+        Self::check(reply)
+    }
+
     fn decode<B: DeserializeOwned>(reply: &HttpReply) -> Result<B, ClientError> {
         serde_json::from_slice(&reply.body)
             .map_err(|err| ClientError::decode(Service::Slskd, err.to_string()))
@@ -142,7 +161,7 @@ impl<T: SlskdHttp> SlskdClient<T> {
         let reply = self
             .with_rate_limit_retry(|| self.http.post(&path, body.clone()))
             .await?;
-        Self::check(&reply)?;
+        Self::check_logged_in(&reply)?;
         Self::decode(&reply)
     }
 
@@ -227,7 +246,7 @@ impl<T: SlskdHttp> SlskdClient<T> {
         let reply = self
             .with_rate_limit_retry(|| self.http.post(&["searches"], bytes.clone()))
             .await?;
-        Self::check(&reply)?;
+        Self::check_logged_in(&reply)?;
         Self::decode(&reply)
     }
 

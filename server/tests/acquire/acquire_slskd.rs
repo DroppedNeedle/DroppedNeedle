@@ -1289,3 +1289,39 @@ async fn a_logged_out_slskd_is_away_not_empty() {
         health.message
     );
 }
+
+/// While its Soulseek server connection is down, slskd refuses searches
+/// and enqueues with 409 "must be connected and logged in", even while
+/// `/application` still says it is logged in. That is slskd being away:
+/// both answer unavailable, so the task waits instead of failing as "no
+/// source".
+#[tokio::test]
+async fn a_slskd_refusing_while_disconnected_is_away() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let repo = repository(&mock);
+    let files = [EnqueueFile {
+        username: "alice".to_owned(),
+        filename: "a.flac".to_owned(),
+        size: 10,
+    }];
+    for state in ["Disconnected", "Disconnecting", "Connected, LoggingIn"] {
+        mock.refuse_while(Some(state));
+        let err = repo
+            .search_album("Radiohead", "OK Computer", Some(1997))
+            .await
+            .expect_err("search refused");
+        assert!(
+            matches!(err, ClientError::Unavailable { .. }),
+            "{state}: {err:?}"
+        );
+        let err = repo.enqueue(&files).await.expect_err("enqueue refused");
+        assert!(
+            matches!(err, ClientError::Unavailable { .. }),
+            "{state}: {err:?}"
+        );
+    }
+    mock.refuse_while(None);
+    repo.enqueue(&files)
+        .await
+        .expect("connected again, it enqueues");
+}

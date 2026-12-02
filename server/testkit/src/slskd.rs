@@ -116,6 +116,9 @@ struct MockState {
     fail_removals: bool,
     /// Logged out of the Soulseek network: every search finds nothing.
     logged_out: bool,
+    /// The server connection's state while slskd refuses searches and
+    /// enqueues with its 409, or `None` to take them.
+    refusing: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -314,6 +317,9 @@ async fn start_search(
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(state) = &guard.refusing {
+            return refused(&format!("perform a search (currently: {state})"));
+        }
         if guard.fail_next_search {
             guard.fail_next_search = false;
             return (
@@ -432,6 +438,17 @@ async fn search_responses(
 }
 
 /// Plain array body `[{filename, size}]` -> 201 `{Enqueued, Failed}` (v2).
+/// slskd's 409 while its Soulseek server connection is not connected and
+/// logged in. The search text is the one a live slskd answered (#533); the
+/// enqueue text follows the same pattern and was not captured.
+fn refused(what: &str) -> Response {
+    (
+        StatusCode::CONFLICT,
+        format!("The server connection must be connected and logged in to {what}"),
+    )
+        .into_response()
+}
+
 async fn enqueue(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -446,6 +463,9 @@ async fn enqueue(
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(state) = &guard.refusing {
+            return refused(&format!("download files (currently: {state})"));
+        }
         if guard.fail_next_enqueue {
             guard.fail_next_enqueue = false;
             return (
@@ -726,6 +746,18 @@ impl MockSlskd {
             .logged_out = logged_out;
     }
 
+    /// Refuse searches and enqueues with slskd's 409 while the server
+    /// connection is in `state` (such as `Disconnected`), or take them
+    /// again with `None`. `/application` is left as it is: slskd can still
+    /// say it is logged in while it drops the connection.
+    pub fn refuse_while(&self, state: Option<&str>) {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .refusing = state.map(str::to_owned);
+    }
+
     /// The next search answers 429 once (slskd single-op limit).
     pub fn fail_next_search(&self) {
         self.state
@@ -881,6 +913,7 @@ impl MockSlskd {
         guard.queue_enqueued = false;
         guard.fail_removals = false;
         guard.logged_out = false;
+        guard.refusing = None;
         self.statuses.reset();
     }
 }
