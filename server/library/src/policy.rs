@@ -326,6 +326,10 @@ pub fn normalize(settings: &TypedLibrary) -> Result<TypedLibrary, SettingsError>
         naming_script: settings.naming_script.clone(),
         acoustid_api_key: settings.acoustid_api_key.clone(),
         enabled: settings.enabled,
+        import_write_tags: settings.import_write_tags,
+        import_embed_artwork: settings.import_embed_artwork,
+        import_external_cover: settings.import_external_cover,
+        import_move_sidecars: settings.import_move_sidecars,
     })
 }
 

@@ -21,9 +21,9 @@ use super::models::{
 };
 use super::reasons::{self, ItemReason};
 use super::sql::{
-    self, AlbumDisplayMetaRow, AlbumScopeRow, AppliedBundle, BundleJournalState, ItemRow, LiveUndo,
-    PreviewBundleItemRow, RefreshJobs, SnapshotRow, TrackStateRow, UndoCountsRow, WorkOutcome,
-    WritableBundle,
+    self, ActivationPreflightAlbumRow, AlbumDisplayMetaRow, AlbumScopeRow, AppliedBundle,
+    BundleJournalState, ItemRow, LiveUndo, PreviewBundleItemRow, RefreshJobs, SnapshotRow,
+    TrackStateRow, UndoCountsRow, WorkOutcome, WritableBundle,
 };
 use crate::clock::at_secs;
 use crate::jobs::{
@@ -173,6 +173,67 @@ pub fn insert_job(
             now: job.now,
         },
     )?;
+    insert_snapshot_row(tx, job, ManagementPhase::Planning)
+}
+
+/// Create a job already in `Ready` state with all its planned items stored in
+/// the same transaction so no worker claims it before `begin()` transitions it.
+pub fn insert_ready_job(
+    tx: &Transaction<'_>,
+    job: &NewJob<'_>,
+    items: &[PlannedItem],
+) -> Result<OperationJob, super::models::ManagementError> {
+    jobs::insert_ready(
+        tx,
+        &NewJobRow {
+            id: job.id,
+            kind: OperationKind::LibraryManagement,
+            requested_by: job.requested_by,
+            idempotency_key: job.idempotency_key,
+            catalog_revision: Some(job.catalog_revision),
+            expected_work_count: 0,
+            now: job.now,
+        },
+    )?;
+    insert_snapshot_row(tx, job, ManagementPhase::Ready)?;
+    let snap = snapshot(tx, job.id)?.ok_or_else(|| {
+        super::models::ManagementError::Store("inserted ready management job missing".to_owned())
+    })?;
+    if !items.is_empty() {
+        insert_items(tx, job.id, &snap, items, job.now)?;
+    }
+    Ok(snap.job)
+}
+
+/// Create a completed job snapshot (used when a single-pass auto-managed import
+/// writes files directly under the folder's pinned profile).
+pub fn insert_completed_job(
+    tx: &Transaction<'_>,
+    job: &NewJob<'_>,
+    terminal_code: &str,
+    work_count: i64,
+) -> Result<(), super::models::ManagementError> {
+    jobs::insert_completed(
+        tx,
+        &NewJobRow {
+            id: job.id,
+            kind: OperationKind::LibraryManagement,
+            requested_by: job.requested_by,
+            idempotency_key: job.idempotency_key,
+            catalog_revision: Some(job.catalog_revision),
+            expected_work_count: work_count,
+            now: job.now,
+        },
+        terminal_code,
+    )?;
+    insert_snapshot_row(tx, job, ManagementPhase::Complete)
+}
+
+fn insert_snapshot_row(
+    tx: &Transaction<'_>,
+    job: &NewJob<'_>,
+    phase: ManagementPhase,
+) -> Result<(), super::models::ManagementError> {
     tx.execute(
         crate::management::sql::INSERT_JOB.text(),
         params![
@@ -196,7 +257,7 @@ pub fn insert_job(
             serde_json::to_string(job.summary)?,
             job.origin.as_str(),
             job.proposed_settings_revision,
-            ManagementPhase::Planning,
+            phase,
         ],
     )?;
     Ok(())
@@ -747,6 +808,56 @@ pub fn album_by_id_if_live(
         .query_row(params![album_id], AlbumScopeRow::read)
         .optional()
         .map(|opt| opt.map(|r| (r.id, r.row_revision)))
+}
+
+/// Candidate album metadata for stateless activation preflight sampling.
+#[derive(Debug, Clone)]
+pub struct PreflightAlbumCandidate {
+    pub id: String,
+    pub row_revision: i64,
+    pub title: String,
+    pub album_artist_name: Option<String>,
+    pub year: Option<i64>,
+    pub is_compilation: bool,
+    pub has_cover: bool,
+    pub max_disc: i64,
+    pub track_count: i64,
+    pub is_matched: bool,
+    pub is_unconfirmed: bool,
+    pub is_organized: bool,
+}
+
+/// All live albums in `root_id` with lightweight stratification signals for
+/// stateless activation preflight (strictly read-only).
+pub fn activation_preflight_albums(
+    conn: &Connection,
+    root_id: &str,
+    profile_id: &str,
+    profile_revision: &str,
+    naming_revision: &str,
+) -> rusqlite::Result<Vec<PreflightAlbumCandidate>> {
+    let mut stmt = conn.prepare_cached(sql::ACTIVATION_PREFLIGHT_ALBUMS.text())?;
+    let rows = stmt.query_map(
+        params![root_id, profile_id, profile_revision, naming_revision],
+        ActivationPreflightAlbumRow::read,
+    )?;
+    rows.map(|row| {
+        row.map(|r| PreflightAlbumCandidate {
+            id: r.id,
+            row_revision: r.row_revision,
+            title: r.title,
+            album_artist_name: r.album_artist_name,
+            year: r.year,
+            is_compilation: r.is_compilation,
+            has_cover: r.has_cover,
+            max_disc: r.max_disc,
+            track_count: r.track_count,
+            is_matched: r.is_matched,
+            is_unconfirmed: r.is_unconfirmed,
+            is_organized: r.is_organized,
+        })
+    })
+    .collect()
 }
 
 /// Album bundles of a ready job that have something to write: ordinal,

@@ -7,16 +7,23 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use droppedneedle_kernel::db::Lane;
 use rusqlite::{OptionalExtension as _, params};
 
+use super::enrich::PlanEnrichmentMode;
 use super::models::{
     JobIntent, JobMode, ManagementError, Origin, OverrideMode, PreviewHandle, Selection,
-    SelectionKind, TagCardinality, TagEditField, TagEditIntent, TagEditMode, TagScope,
+    SelectionKind, Summary, TagCardinality, TagEditField, TagEditIntent, TagEditMode, TagScope,
 };
-use super::profile;
+use super::planner::{self, PlanContext};
+use super::profile::{self, CompiledScripts};
 use super::reasons;
-use super::service::{JobSpec, Management};
+use super::selection::{self, AlbumScope};
+use super::service::{JobSpec, Management, stale};
 use super::sql::{EditSubject, SavedOverride};
+use super::store::{self, NewJob};
+use crate::jobs::{self, ManagementPhase, OperationJob, OperationKind, OperationState};
+use crate::publish::publisher::read_revision;
 use crate::tags::fields::FieldKind;
 use crate::tags::{TagEdit, TagField, save};
 
@@ -174,7 +181,7 @@ pub struct EditorContext {
     pub fields: Vec<EditorField>,
 }
 
-/// An edit to preview.
+/// An edit to preview or apply immediately.
 pub struct TagEditRequest {
     pub local_track_id: String,
     pub mode: TagEditMode,
@@ -183,6 +190,18 @@ pub struct TagEditRequest {
     /// (field name, value). A reset ignores the value.
     pub fields: Vec<(String, serde_json::Value)>,
     pub idempotency_key: Option<String>,
+}
+
+/// Result of submitting a tag edit (either queued preview or immediate apply).
+#[derive(Debug, Clone)]
+pub struct TagEditHandle {
+    pub job_id: String,
+    pub operation_row_revision: i64,
+    pub state: OperationState,
+    pub preview_token: String,
+    pub created_at: f64,
+    pub expires_at: f64,
+    pub existing: bool,
 }
 
 struct Subject {
@@ -342,15 +361,40 @@ impl Management {
         request: TagEditRequest,
         actor: &str,
     ) -> Result<PreviewHandle, ManagementError> {
+        let handle = self.submit_tag_edit(request, false, actor)?;
+        Ok(PreviewHandle {
+            job_id: handle.job_id,
+            preview_token: handle.preview_token,
+            created_at: handle.created_at,
+            expires_at: handle.expires_at,
+            existing: handle.existing,
+        })
+    }
+
+    /// Turn a tag edit into a preview, or when `apply_immediately` is true,
+    /// plan synchronously (1 track / 1 album, pure local tags, `LocalCacheOnly`),
+    /// and atomically write the job, plan items, and queued apply work (or
+    /// complete a no-op override save/reset) inside a single transaction before
+    /// waking the management worker. Never writes files directly inside the
+    /// request handler. Blocking.
+    pub fn submit_tag_edit(
+        &self,
+        request: TagEditRequest,
+        apply_immediately: bool,
+        actor: &str,
+    ) -> Result<TagEditHandle, ManagementError> {
         let subject = self.subject(&request.local_track_id)?;
         if request.fields.is_empty() || request.fields.len() > TagField::ALL.len() {
             return Err(ManagementError::Invalid(
                 "Pick at least one tag to edit.".to_owned(),
             ));
         }
-        let saved = self.saved_overrides(&subject)?;
-        let mut names = Vec::new();
-        let mut fields = Vec::new();
+        // Parse and validate caller-supplied fields first so idempotent replay
+        // runs before checking live override state (which may have been
+        // created/mutated/deleted by the completed edit).
+        let mut names = Vec::with_capacity(request.fields.len());
+        let mut parsed_fields: Vec<(String, TagScope, Vec<String>)> =
+            Vec::with_capacity(request.fields.len());
         for (name, value) in &request.fields {
             let field = TagField::from_name(name).ok_or_else(|| {
                 ManagementError::Invalid(format!("\"{name}\" is not a tag the editor can change."))
@@ -361,21 +405,79 @@ impl Management {
                 )));
             }
             names.push(name.clone());
-            let scope = scope(field);
-            let existing = saved.get(&(scope, name.clone()));
+            let field_scope = scope(field);
             let values = if request.mode == TagEditMode::ResetCanonical {
-                if existing.is_none() {
-                    return Err(ManagementError::Invalid(format!(
-                        "{name} has no saved value to reset."
-                    )));
-                }
                 Vec::new()
             } else {
                 values_of(field, value)?
             };
+            parsed_fields.push((name.clone(), field_scope, values));
+        }
+
+        let stored = self.settings()?;
+        let registry = self.check_revisions(
+            &stored,
+            &request.expected_settings_revision,
+            &request.expected_policy_revision,
+        )?;
+        let pinned = profile::tag_edit_profile(&stored, &subject.root_id, &names)?;
+        let selection = Selection {
+            kind: SelectionKind::Tracks,
+            ids: vec![subject.track_id.clone()],
+            catalog_filter: None,
+        };
+        let selection_json = serde_json::to_string(&selection)?;
+        let revisions = profile::revisions(&stored, &pinned, registry.fingerprint());
+        let caller_intent = TagEditIntent {
+            local_track_id: subject.track_id.clone(),
+            local_album_id: subject.album_id.clone(),
+            mode: request.mode,
+            fields: parsed_fields
+                .iter()
+                .map(|(field_name, subject_kind, values)| TagEditField {
+                    field_name: field_name.clone(),
+                    subject_kind: *subject_kind,
+                    values: values.clone(),
+                    override_id: None,
+                    expected_override_row_revision: None,
+                    previous: None,
+                })
+                .collect(),
+        };
+
+        // Check idempotent replay upfront for both preview and immediate paths
+        // before inspecting live override rows.
+        self.refuse_while_off()?;
+        if let Some(key) = request.idempotency_key.as_deref()
+            && let Some(existing_id) = self
+                .parts
+                .db
+                .read_blocking("management.tag_edit_job_for_key", |conn| {
+                    Ok::<_, ManagementError>(store::job_for_key(conn, key)?)
+                })?
+        {
+            return self.replay_tag_edit(
+                &existing_id,
+                apply_immediately,
+                &selection_json,
+                &revisions,
+                &caller_intent,
+                actor,
+            );
+        }
+
+        let saved = self.saved_overrides(&subject)?;
+        let mut fields = Vec::with_capacity(parsed_fields.len());
+        for (name, field_scope, values) in parsed_fields {
+            let existing = saved.get(&(field_scope, name.clone()));
+            if request.mode == TagEditMode::ResetCanonical && existing.is_none() {
+                return Err(ManagementError::Invalid(format!(
+                    "{name} has no saved value to reset."
+                )));
+            }
             fields.push(TagEditField {
-                field_name: name.clone(),
-                subject_kind: scope,
+                field_name: name,
+                subject_kind: field_scope,
                 values,
                 override_id: existing.map(|(id, _, _)| id.clone()),
                 expected_override_row_revision: existing.map(|(_, _, revision)| *revision),
@@ -399,39 +501,281 @@ impl Management {
                 },
             });
         }
-        let stored = self.settings()?;
-        let registry = self.check_revisions(
-            &stored,
-            &request.expected_settings_revision,
-            &request.expected_policy_revision,
-        )?;
-        let pinned = profile::tag_edit_profile(&stored, &subject.root_id, &names)?;
-        let selection = Selection {
-            kind: SelectionKind::Tracks,
-            ids: vec![subject.track_id.clone()],
-            catalog_filter: None,
+        let tag_edit_intent = TagEditIntent {
+            local_track_id: subject.track_id.clone(),
+            local_album_id: subject.album_id.clone(),
+            mode: request.mode,
+            fields,
         };
-        self.start_job(JobSpec {
-            mode: JobMode::Preview,
-            origin: Origin::Manual,
-            actor: Some(actor),
-            idempotency_key: request.idempotency_key.as_deref(),
-            revisions: profile::revisions(&stored, &pinned, registry.fingerprint()),
-            selection_json: serde_json::to_string(&selection)?,
+        let intent = JobIntent {
+            direct_apply: apply_immediately,
+            tag_edit: Some(tag_edit_intent.clone()),
+            ..JobIntent::default()
+        };
+
+        if !apply_immediately {
+            let handle = self.start_job(JobSpec {
+                mode: JobMode::Preview,
+                origin: Origin::Manual,
+                actor: Some(actor),
+                idempotency_key: request.idempotency_key.as_deref(),
+                revisions,
+                selection_json,
+                pinned: &pinned,
+                target_root_id: None,
+                linked_job_id: None,
+                intent,
+                proposed_settings_revision: None,
+                retention_hours: stored.preview_retention_hours,
+            })?;
+            let job = self
+                .parts
+                .db
+                .read_blocking("management.tag_edit_job", |conn| {
+                    jobs::job(conn, &handle.job_id)?.ok_or(ManagementError::NotFound(
+                        "This management job does not exist.",
+                    ))
+                })?;
+            return Ok(TagEditHandle {
+                job_id: handle.job_id,
+                operation_row_revision: job.row_revision,
+                state: job.state,
+                preview_token: handle.preview_token,
+                created_at: handle.created_at,
+                expires_at: handle.expires_at,
+                existing: handle.existing,
+            });
+        }
+
+        // Plan synchronously in this blocking task (1 track / 1 album, pure
+        // local tags, LocalCacheOnly, zero network, zero file writes).
+        let album_wide = tag_edit_intent
+            .fields
+            .iter()
+            .any(|field| field.subject_kind == TagScope::Album);
+        let scope = AlbumScope {
+            album_id: subject.album_id.clone(),
+            album_revision: subject.album_revision,
+            track_ids: (!album_wide).then(|| vec![subject.track_id.clone()]),
+        };
+        let tracks = self
+            .parts
+            .db
+            .read_blocking("management.tag_edit_tracks", |conn| {
+                selection::tracks(conn, &scope)
+            })?;
+        if tracks.is_empty() {
+            return Err(ManagementError::NotFound(
+                "This track is not in the library.",
+            ));
+        }
+        let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
+            ManagementError::Conflict(format!("No library folder can be written: {error}"))
+        })?;
+        let scripts = CompiledScripts::new(&pinned);
+        let job_id = self.parts.ids.new_id();
+        let ctx = PlanContext {
+            parts: &self.parts,
             pinned: &pinned,
-            target_root_id: None,
-            linked_job_id: None,
-            intent: JobIntent {
-                tag_edit: Some(TagEditIntent {
-                    local_track_id: subject.track_id,
-                    local_album_id: subject.album_id,
-                    mode: request.mode,
-                    fields,
-                }),
-                ..JobIntent::default()
+            scripts: &scripts,
+            sandbox: &sandbox,
+            registry: &registry,
+            target_root: None,
+            manage_unconfirmed: planner::manage_unconfirmed(&self.parts),
+            tag_edit: Some(&tag_edit_intent),
+            job_id: &job_id,
+            analysis_until: std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
+            wide: false,
+            activation_dry_run: false,
+            enrichment_mode: PlanEnrichmentMode::LocalCacheOnly,
+            persist_side_effects: false,
+            force_local_tags: false,
+        };
+        let items = planner::plan_album(&ctx, &scope, &tracks, 0, 0, true, None)?;
+        if let Some(blocked) = items.iter().find(|item| !item.eligibility.writes()) {
+            let message = blocked
+                .reason()
+                .map(|reason| reason.message.clone())
+                .filter(|msg| !msg.is_empty())
+                .unwrap_or_else(|| "This tag edit cannot be applied right now.".to_owned());
+            return Err(ManagementError::Conflict(message));
+        }
+        let has_changes = items.iter().any(|item| item.diff.changes_anything());
+        if !has_changes && request.mode == TagEditMode::WriteOnce {
+            return Err(ManagementError::Conflict(
+                "Nothing in this tag edit would change the file.".to_owned(),
+            ));
+        }
+
+        let mut summary = Summary {
+            bundle_count: 1,
+            selected_item_count: Some(1),
+            ..Summary::default()
+        };
+        for item in &items {
+            summary.count(item);
+        }
+        summary.expanded_track_count = summary.item_count;
+
+        let mut full_intent = intent;
+        full_intent.tagging_revision = profile::tagging_scripts_revision(&pinned.tagging_scripts);
+        full_intent.touched_root_policy_revisions =
+            self.touched_root_revisions(&registry, &selection, None)?;
+        let profile_json = serde_json::to_string(&pinned)?;
+        let catalog_revision = self
+            .parts
+            .db
+            .read_blocking("management.catalog_revision", |conn| {
+                read_revision(conn).map_err(|error| ManagementError::Store(error.to_string()))
+            })?;
+        let now = self.parts.clock.now_secs();
+        let expires_at = now + stored.preview_retention_hours.max(1) as f64 * 3600.0;
+        let apply_key = request
+            .idempotency_key
+            .as_deref()
+            .map(|key| format!("tag-edit-apply:{key}"))
+            .unwrap_or_else(|| format!("tag-edit-apply:{job_id}"));
+        let mut bundles: Vec<(i64, String, i64)> = Vec::new();
+        for item in &items {
+            if item.eligibility.writes()
+                && item.desired.plan.is_some()
+                && !bundles
+                    .iter()
+                    .any(|(ordinal, _, _)| *ordinal == item.bundle_ordinal)
+            {
+                bundles.push((
+                    item.bundle_ordinal,
+                    item.album_id.clone(),
+                    item.album_revision,
+                ));
+            }
+        }
+
+        enum TagEditCommit {
+            Existing(String),
+            Committed { job: OperationJob, wake: bool },
+        }
+        let committed = self.parts.db.write_blocking(
+            Lane::Foreground,
+            "management.commit_immediate_tag_edit",
+            |tx| {
+                if let Some(key) = request.idempotency_key.as_deref()
+                    && let Some(existing_id) = store::job_for_key(tx, key)?
+                {
+                    return Ok::<_, ManagementError>(TagEditCommit::Existing(existing_id));
+                }
+                store::insert_ready_job(
+                    tx,
+                    &NewJob {
+                        id: &job_id,
+                        requested_by: Some(actor),
+                        idempotency_key: request.idempotency_key.as_deref(),
+                        mode: JobMode::Preview.as_str(),
+                        selection_json: &selection_json,
+                        profile_snapshot_json: &profile_json,
+                        revisions: &revisions,
+                        catalog_revision: i64::try_from(catalog_revision).unwrap_or(i64::MAX),
+                        now,
+                        expires_at,
+                        target_root_id: None,
+                        linked_job_id: None,
+                        summary: &summary,
+                        origin: Origin::Manual,
+                        intent: &full_intent,
+                        proposed_settings_revision: None,
+                    },
+                    &items,
+                )?;
+                let wake = if bundles.is_empty() {
+                    store::save_tag_edit(tx, &tag_edit_intent, &job_id, Some(actor), now)?;
+                    store::complete_without_work(tx, &job_id, "TAG_EDIT_SAVED", now)?;
+                    store::record_apply_key(tx, &job_id, &apply_key)?;
+                    false
+                } else {
+                    store::begin_apply(
+                        tx,
+                        &job_id,
+                        JobMode::Apply.as_str(),
+                        ManagementPhase::Applying,
+                        &apply_key,
+                        &bundles,
+                        now,
+                    )?;
+                    true
+                };
+                let job = jobs::job(tx, &job_id)?.ok_or(ManagementError::NotFound(
+                    "This management job does not exist.",
+                ))?;
+                Ok(TagEditCommit::Committed { job, wake })
             },
-            proposed_settings_revision: None,
-            retention_hours: stored.preview_retention_hours,
+        )?;
+        match committed {
+            TagEditCommit::Existing(existing_id) => self.replay_tag_edit(
+                &existing_id,
+                apply_immediately,
+                &selection_json,
+                &revisions,
+                &caller_intent,
+                actor,
+            ),
+            TagEditCommit::Committed { job, wake } => {
+                if wake {
+                    jobs::wake(&self.parts.wakeups, OperationKind::LibraryManagement);
+                }
+                Ok(TagEditHandle {
+                    preview_token: self.issue_token(&job_id, Some(actor), expires_at),
+                    job_id,
+                    operation_row_revision: job.row_revision,
+                    state: job.state,
+                    created_at: now,
+                    expires_at,
+                    existing: false,
+                })
+            }
+        }
+    }
+
+    /// Verify and return an idempotent replay for an existing tag-edit job,
+    /// comparing caller-supplied parameters and mode (`apply_immediately`).
+    fn replay_tag_edit(
+        &self,
+        existing_id: &str,
+        apply_immediately: bool,
+        selection_json: &str,
+        revisions: &super::models::Revisions,
+        caller_intent: &TagEditIntent,
+        actor: &str,
+    ) -> Result<TagEditHandle, ManagementError> {
+        let snapshot = self.snapshot(existing_id)?;
+        let existing_intent = snapshot.intent();
+        let same = matches!(snapshot.job_mode(), Some(JobMode::Preview | JobMode::Apply))
+            && snapshot.selection_json == selection_json
+            && snapshot.profile_revision == revisions.profile
+            && snapshot.settings_revision == revisions.settings
+            && existing_intent.direct_apply == apply_immediately
+            && existing_intent
+                .tag_edit
+                .as_ref()
+                .is_some_and(|edit| edit.same_caller_edit(caller_intent))
+            && snapshot.job.requested_by_user_id.as_deref() == Some(actor);
+        if !same {
+            return Err(stale(
+                "This request key was already used for a different tag edit.",
+            ));
+        }
+        let expires_at = snapshot
+            .preview_expires_at
+            .unwrap_or(snapshot.job.created_at);
+        Ok(TagEditHandle {
+            preview_token: self.issue_token(existing_id, Some(actor), expires_at),
+            job_id: existing_id.to_owned(),
+            operation_row_revision: snapshot.job.row_revision,
+            state: snapshot.job.state,
+            created_at: snapshot
+                .preview_created_at
+                .unwrap_or(snapshot.job.created_at),
+            expires_at,
+            existing: true,
         })
     }
 }

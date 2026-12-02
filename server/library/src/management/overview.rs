@@ -11,8 +11,8 @@ use super::models::ManagementError;
 use super::profile;
 use super::service::Management;
 use super::settings::{
-    activation_is_current, active_automatic, migration_carry_applies, naming_policy_revision,
-    pin_naming_scripts, pin_profile, profile_revision,
+    activation_is_current_for_root, active_automatic, migration_carry_applies_for_root,
+    naming_policy_revision, pin_naming_scripts, pin_profile, profile_revision,
 };
 use super::sql::{OverviewActiveJobRow, OverviewRootCountRow, OverviewUndoableApplyRow};
 use super::store;
@@ -128,8 +128,18 @@ impl Management {
             .library
             .get()
             .map_err(|error| ManagementError::Store(error.to_string()))?;
-        let policy_valid = crate::policy::normalize(&library).is_ok();
+        let normalized_library = crate::policy::normalize(&library).ok();
+        let policy_valid = normalized_library.is_some();
         let policy_rev = crate::policy::stored_revision(&library);
+        let root_policy_revs: BTreeMap<String, String> = normalized_library
+            .as_ref()
+            .map(|norm| {
+                norm.library_roots
+                    .iter()
+                    .map(|root| (root.id.clone(), crate::policy::root_revision(root)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let today_day = self.parts.clock.today_day();
 
         let mut root_pins: Vec<RootPinPayload> = Vec::with_capacity(library.library_roots.len());
@@ -163,6 +173,10 @@ impl Management {
                 Some(pairs.join("\n"))
             });
 
+            let root_policy_rev = root_policy_revs
+                .get(&root.id)
+                .cloned()
+                .unwrap_or_else(|| crate::policy::root_revision(root));
             let activation_state = if !active_automatic(Some(&assignment)) {
                 RootActivationState::Off
             } else if !policy_valid
@@ -171,9 +185,17 @@ impl Management {
                 || resolved_tagging_key.is_none()
             {
                 RootActivationState::Blocked
-            } else if activation_is_current(&stored, &assignment, &policy_rev)
-                || migration_carry_applies(&stored, &assignment, &policy_rev)
-            {
+            } else if activation_is_current_for_root(
+                &stored,
+                &assignment,
+                Some(&root_policy_rev),
+                &policy_rev,
+            ) || migration_carry_applies_for_root(
+                &stored,
+                &assignment,
+                Some(&root_policy_rev),
+                &policy_rev,
+            ) {
                 RootActivationState::Active
             } else {
                 RootActivationState::Stale

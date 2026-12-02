@@ -16,7 +16,10 @@
 //! ones; a stored script the compiler refuses is kept and fails per item.
 
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
-pub use normalize::{complete_fields, migration_carry, normalize, validate_preset_provenance};
+pub use normalize::{
+    complete_fields, migration_carry, migration_carry_with_roots, normalize,
+    validate_preset_provenance,
+};
 pub(crate) use script::{
     LanguageFault, check_naming_language, check_tagging_language, naming_variables,
     tagging_variables, validate_naming_language, validate_path_rule_condition,
@@ -33,8 +36,9 @@ mod script;
 pub mod service;
 
 pub use activation::{
-    ActivationHealth, activation_health, activation_is_current, migration_carry_applies,
-    pin_naming_scripts, pin_profile, validate_root_assignments,
+    ActivationHealth, activation_health, activation_is_current, activation_is_current_for_root,
+    migration_carry_applies, migration_carry_applies_for_root, pin_naming_scripts, pin_profile,
+    validate_root_assignments,
 };
 pub use bundle::{
     EncodedProfileBundle, MAX_MANAGEMENT_NAME_LENGTH, MAX_PROFILE_BUNDLE_BYTES,
@@ -47,7 +51,8 @@ pub use bundle::{
     unique_import_name,
 };
 pub use impact::{
-    ChangeImpact, active_automatic, classify, is_restrictive_profile_change, scope_payload,
+    ChangeImpact, DriftKind, active_automatic, classify, classify_assignment_drift, classify_drift,
+    classify_overrides_drift, scope_payload,
 };
 pub use presets::{
     COMPLETE_LIBRARY_ORGANIZER_PROFILE_ID, EVERYTHING_PROFILE_ID, LEGACY_DEFAULT_SIDECAR_PATTERNS,

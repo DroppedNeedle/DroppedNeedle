@@ -5099,6 +5099,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/management/operations/{job_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo an applied operation directly when clean, or return a needs-review
+         *     breakdown when any bundle is blocked; in `preview` mode, queue a standard
+         *     undo preview.
+         */
+        post: operations["undo_management_operation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/management/operations/{job_id}/undo-preview": {
         parameters: {
             query?: never;
@@ -5389,6 +5410,26 @@ export interface paths {
         put?: never;
         /** Preview a tag edit; apply it like any preview. */
         post: operations["create_management_tag_edit_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/tag-edits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit a tag edit: queue a preview or apply immediately through the
+         *     management worker when `apply_immediately` is true.
+         */
+        post: operations["create_management_tag_edit"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9704,7 +9745,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Save settings that turn automatic management on, with their dry runs. */
+        /**
+         * Save settings that turn automatic management on, with their sample checks
+         *     or dry runs.
+         */
         post: operations["confirm_management_activation"];
         delete?: never;
         options?: never;
@@ -9757,6 +9801,26 @@ export interface paths {
         get: operations["get_management_activation_preview"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/settings/library-management/activation/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stateless sample check for turning on automatic management for one library
+         *     folder. Strictly read-only: writes no jobs, plan rows, or blobs.
+         */
+        post: operations["preflight_management_activation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11215,6 +11279,46 @@ export interface components {
             message: string;
             /** @description Whether the action applied. */
             success: boolean;
+        };
+        /** @description One sampled album in a stateless activation preflight response. */
+        ActivationPreflightAlbumView: {
+            album_title: string;
+            artist_name?: string | null;
+            artwork_change_count: number;
+            blocked_count: number;
+            blockers: string[];
+            bucket: components["schemas"]["AlbumBucket"];
+            local_album_id: string;
+            path_change_count: number;
+            risk: components["schemas"]["AlbumRiskTier"];
+            sample_paths: components["schemas"]["SamplePathChangeView"][];
+            sample_tag_changes: components["schemas"]["SampleTagChangeView"][];
+            sidecar_change_count: number;
+            stratum: components["schemas"]["PreflightStratum"];
+            tag_change_count: number;
+            track_count: number;
+            warning_count: number;
+            warnings: string[];
+            will_fetch_on_apply: string[];
+            /** Format: int64 */
+            year?: number | null;
+        };
+        /**
+         * @description Stateless activation sample-check response. Nothing is written to the
+         *     database or disk.
+         */
+        ActivationPreflightResponse: {
+            /** Format: double */
+            expires_at: number;
+            naming_revision: string;
+            preflight_token: string;
+            profile_revision: string;
+            proposed_settings_revision: string;
+            root_id: string;
+            root_policy_revision: string;
+            sampled_albums: components["schemas"]["ActivationPreflightAlbumView"][];
+            total_root_albums: number;
+            waiting_unorganized_albums: number;
         };
         /** @description Bare count shape for badges. */
         ActiveCountResponse: {
@@ -18938,6 +19042,11 @@ export interface components {
              */
             managed_fields: components["schemas"]["ManagedFieldInfo"][];
             /**
+             * @description Direct organize job queued when `organize_existing` was requested
+             *     during activation confirmation.
+             */
+            organize_job_id?: string | null;
+            /**
              * @description Why the recycle bin path is not used, when it is not: each library
              *     folder's `.recycle` takes its place, or files wait for a folder
              *     that can't be reached. Set on the settings read and save only.
@@ -19223,6 +19332,30 @@ export interface components {
              * @default true
              */
             enabled: boolean;
+            /**
+             * @description Whether imports embed album cover art into audio files when automatic
+             *     management is off for the destination folder.
+             * @default false
+             */
+            import_embed_artwork: boolean;
+            /**
+             * @description Whether imports write an external `cover.*` file beside imported tracks
+             *     when automatic management is off for the destination folder.
+             * @default false
+             */
+            import_external_cover: boolean;
+            /**
+             * @description Whether imports move recognized sidecar files alongside imported tracks
+             *     when automatic management is off for the destination folder.
+             * @default true
+             */
+            import_move_sidecars: boolean;
+            /**
+             * @description Whether imports write release tags to audio files when automatic
+             *     management is off for the destination folder.
+             * @default true
+             */
+            import_write_tags: boolean;
             /**
              * @description Library roots.
              * @default []
@@ -19654,12 +19787,44 @@ export interface components {
              */
             source?: string | null;
         };
-        /** @description Save settings with the dry runs that confirm them. */
+        /**
+         * @description Save settings with the preflight sample checks and/or dry runs that confirm
+         *     them.
+         */
         ManagementActivationConfirmBody: {
             confirmation?: boolean;
             expected_settings_revision: string;
-            proofs: components["schemas"]["ManagementActivationProofBody"][];
+            /**
+             * @description When true, immediately queue a Direct Organize run for existing clean
+             *     albums in the confirmed library folders.
+             */
+            organize_existing?: boolean;
+            preflight_proof?: null | components["schemas"]["ManagementActivationPreflightProofBody"];
+            preflight_proofs?: components["schemas"]["ManagementActivationPreflightProofBody"][];
+            proofs?: components["schemas"]["ManagementActivationProofBody"][];
             settings: components["schemas"]["LibraryManagementSettings"];
+        };
+        /**
+         * @description Run a stateless sample check for turning on automatic management for one
+         *     library folder.
+         */
+        ManagementActivationPreflightBody: {
+            expected_policy_revision: string;
+            expected_settings_revision: string;
+            root_id: string;
+            sample_size?: number | null;
+            settings: components["schemas"]["LibraryManagementSettings"];
+        };
+        /** @description One stateless preflight sample check offered as proof. */
+        ManagementActivationPreflightProofBody: {
+            /** Format: double */
+            expires_at?: number | null;
+            naming_revision: string;
+            preflight_token: string;
+            profile_revision: string;
+            proposed_settings_revision: string;
+            root_id: string;
+            root_policy_revision: string;
         };
         /** @description Dry-run one library folder under proposed settings. */
         ManagementActivationPreviewBody: {
@@ -20312,14 +20477,32 @@ export interface components {
          * @enum {string}
          */
         ManagementTagEditMode: "save_override" | "write_once" | "reset_canonical";
-        /** @description Preview a tag edit. */
+        /** @description Preview or immediately apply a tag edit. */
         ManagementTagEditPreviewBody: {
+            /**
+             * @description Plan synchronously and immediately queue apply without a separate
+             *     confirmation round-trip.
+             */
+            apply_immediately?: boolean;
             expected_policy_revision: string;
             expected_settings_revision: string;
             fields: components["schemas"]["ManagementTagEditFieldBody"][];
             idempotency_key?: string | null;
             local_track_id: string;
             mode: components["schemas"]["ManagementTagEditMode"];
+        };
+        /** @description Response for submitting a tag edit (preview or immediate apply). */
+        ManagementTagEditResponse: {
+            /** Format: double */
+            created_at: number;
+            existing: boolean;
+            /** Format: double */
+            expires_at: number;
+            job_id: string;
+            /** Format: int64 */
+            operation_row_revision: number;
+            preview_token: string;
+            state: components["schemas"]["OperationState"];
         };
         /** @description One tag in the editor. */
         ManagementTagEditorFieldView: {
@@ -20400,11 +20583,65 @@ export interface components {
              */
             noticed_at: number;
         };
+        /** @description One blocked album bundle preventing a clean direct undo. */
+        ManagementUndoBlockedBundleView: {
+            album_title: string;
+            artist_name?: string | null;
+            /** Format: int64 */
+            bundle_ordinal: number;
+            local_album_id: string;
+            reason_code: string;
+            reason_detail: string;
+        };
+        /** @description Undo an applied job directly when clean, or create an undo preview. */
+        ManagementUndoBody: {
+            bundle_ordinals?: number[] | null;
+            /** Format: int64 */
+            expected_operation_row_revision: number;
+            idempotency_key: string;
+            mode?: components["schemas"]["UndoMode"];
+        };
+        /** @description One clean album bundle that can be undone directly. */
+        ManagementUndoCleanBundleView: {
+            album_title: string;
+            artist_name?: string | null;
+            /** Format: int64 */
+            bundle_ordinal: number;
+            local_album_id: string;
+        };
         /** @description Preview undoing an applied job. */
         ManagementUndoPreviewBody: {
             /** Format: int64 */
             expected_operation_row_revision: number;
             idempotency_key: string;
+        };
+        /** @description Result of an undo request. */
+        ManagementUndoResponse: {
+            bundle_count: number;
+            existing: boolean;
+            job_id: string;
+            /** Format: int64 */
+            operation_row_revision: number;
+            /** @enum {string} */
+            status: "queued";
+        } | {
+            bundle_count: number;
+            /** Format: double */
+            created_at: number;
+            existing: boolean;
+            /** Format: double */
+            expires_at: number;
+            job_id: string;
+            /** Format: int64 */
+            operation_row_revision: number;
+            preview_token: string;
+            /** @enum {string} */
+            status: "preview";
+        } | {
+            blocked_bundles: components["schemas"]["ManagementUndoBlockedBundleView"][];
+            clean_bundles: components["schemas"]["ManagementUndoCleanBundleView"][];
+            /** @enum {string} */
+            status: "needs_review";
         };
         /** @description Match a file by hand. */
         MatchFileBody: {
@@ -23616,6 +23853,12 @@ export interface components {
             /** @description `started`. */
             status: string;
         };
+        /**
+         * @description Sampling bucket that placed an album into a stateless activation preflight
+         *     receipt.
+         * @enum {string}
+         */
+        PreflightStratum: "multi_disc" | "compilation" | "with_artwork" | "unmatched" | "unconfirmed" | "standard" | "fill";
         /** @description Start an identity preparation. */
         PreparationCreateBody: {
             /** @description Makes a retried request return the same job. */
@@ -28637,6 +28880,11 @@ export interface components {
          * @enum {string}
          */
         TuningKind: "less_from_seed" | "more_from_seed" | "phase" | "less_of_kind" | "not_this_source";
+        /**
+         * @description Mode for undoing an applied management operation.
+         * @enum {string}
+         */
+        UndoMode: "direct" | "preview";
         /**
          * @description Unicode normalization for paths.
          * @enum {string}
@@ -43591,6 +43839,78 @@ export interface operations {
             };
         };
     };
+    undo_management_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Management job id */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementUndoBody"];
+            };
+        };
+        responses: {
+            /** @description Undo queued, previewed, or needs review */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementUndoResponse"];
+                };
+            };
+            /** @description Bad body or invalid bundle selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown job */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not a finished apply, already undone, undo in progress, or the library is off */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     create_management_undo_preview: {
         parameters: {
             query?: never;
@@ -44564,6 +44884,75 @@ export interface operations {
                 };
             };
             /** @description Settings or library folders changed, or the library is off */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_management_tag_edit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementTagEditPreviewBody"];
+            };
+        };
+        responses: {
+            /** @description Tag edit queued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementTagEditResponse"];
+                };
+            };
+            /** @description Invalid edit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown track */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Settings or library folders changed, edit blocked, or the library is off */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -55169,7 +55558,7 @@ export interface operations {
                     "application/json": components["schemas"]["LibraryManagementSettingsResponse"];
                 };
             };
-            /** @description Missing confirmation or proof, or a dry run token that is not valid */
+            /** @description Missing confirmation or proof, or a token that is not valid */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -55205,7 +55594,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description A dry run is stale or settings changed */
+            /** @description A sample check or dry run is stale or settings changed */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -55346,6 +55735,66 @@ export interface operations {
             };
             /** @description Unknown job */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preflight_management_activation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementActivationPreflightBody"];
+            };
+        };
+        responses: {
+            /** @description Stratified sample receipt and signed proof token */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivationPreflightResponse"];
+                };
+            };
+            /** @description The folder has no automatic trigger, or invalid settings */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Settings or library folders changed, or the library is off */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

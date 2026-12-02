@@ -139,6 +139,19 @@ pub fn activation_is_current(
     assignment: &LibraryManagementRootAssignment,
     library_policy_revision: &str,
 ) -> bool {
+    activation_is_current_for_root(settings, assignment, None, library_policy_revision)
+}
+
+/// Like [`activation_is_current`], accepting either the per-root policy
+/// revision (`root_policy_revision`) or the legacy global
+/// `library_policy_revision` so existing activations survive upgrades while
+/// edits to unrelated roots never stale this root.
+pub fn activation_is_current_for_root(
+    settings: &LibraryManagement,
+    assignment: &LibraryManagementRootAssignment,
+    root_policy_revision: Option<&str>,
+    library_policy_revision: &str,
+) -> bool {
     let (Some(pinned_profile), Some(pinned_naming), Some(pinned_policy)) = (
         assignment.activation_profile_revision.as_deref(),
         assignment.activation_naming_policy_revision.as_deref(),
@@ -146,7 +159,9 @@ pub fn activation_is_current(
     ) else {
         return false;
     };
-    if pinned_policy != library_policy_revision {
+    let policy_matches = root_policy_revision.is_some_and(|root_rev| pinned_policy == root_rev)
+        || pinned_policy == library_policy_revision;
+    if !policy_matches {
         return false;
     }
     if assignment
@@ -187,6 +202,16 @@ pub fn migration_carry_applies(
     assignment: &LibraryManagementRootAssignment,
     library_policy_revision: &str,
 ) -> bool {
+    migration_carry_applies_for_root(settings, assignment, None, library_policy_revision)
+}
+
+/// Per-root counterpart to [`migration_carry_applies`].
+pub fn migration_carry_applies_for_root(
+    settings: &LibraryManagement,
+    assignment: &LibraryManagementRootAssignment,
+    root_policy_revision: Option<&str>,
+    library_policy_revision: &str,
+) -> bool {
     let Ok(effective) = pin_profile(settings, assignment) else {
         return false;
     };
@@ -195,12 +220,18 @@ pub fn migration_carry_applies(
     crate::management::profile::pre_migration_revisions(&effective)
         .iter()
         .any(|revision| assignment.activation_profile_revision.as_deref() == Some(revision))
-        && activation_pins_match_except_profile(settings, assignment, library_policy_revision)
+        && activation_pins_match_except_profile(
+            settings,
+            assignment,
+            root_policy_revision,
+            library_policy_revision,
+        )
 }
 
 fn activation_pins_match_except_profile(
     settings: &LibraryManagement,
     assignment: &LibraryManagementRootAssignment,
+    root_policy_revision: Option<&str>,
     library_policy_revision: &str,
 ) -> bool {
     let (Some(pinned_naming), Some(pinned_policy)) = (
@@ -209,7 +240,9 @@ fn activation_pins_match_except_profile(
     ) else {
         return false;
     };
-    if pinned_policy != library_policy_revision {
+    let policy_matches = root_policy_revision.is_some_and(|root_rev| pinned_policy == root_rev)
+        || pinned_policy == library_policy_revision;
+    if !policy_matches {
         return false;
     }
     if assignment
@@ -336,6 +369,15 @@ pub fn activation_health(settings: &LibraryManagement, library: &TypedLibrary) -
             return health;
         }
     };
+    let root_revisions: BTreeMap<String, String> = crate::policy::normalize(library)
+        .map(|normalized| {
+            normalized
+                .library_roots
+                .iter()
+                .map(|root| (root.id.clone(), crate::policy::root_revision(root)))
+                .collect()
+        })
+        .unwrap_or_default();
     for assignment in &settings.root_assignments {
         if !active_automatic(Some(assignment)) {
             continue;
@@ -351,8 +393,9 @@ pub fn activation_health(settings: &LibraryManagement, library: &TypedLibrary) -
             health.blocked_root_ids.push(assignment.root_id.clone());
             continue;
         }
-        if activation_is_current(settings, assignment, &policy_revision)
-            || migration_carry_applies(settings, assignment, &policy_revision)
+        let root_rev = root_revisions.get(&assignment.root_id).map(String::as_str);
+        if activation_is_current_for_root(settings, assignment, root_rev, &policy_revision)
+            || migration_carry_applies_for_root(settings, assignment, root_rev, &policy_revision)
         {
             continue;
         }

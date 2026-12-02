@@ -176,6 +176,41 @@ pub fn insert(tx: &Transaction<'_>, new: &NewJob<'_>) -> rusqlite::Result<()> {
         .map(drop)
 }
 
+/// Insert a job that is already planned and ready for apply.
+pub fn insert_ready(tx: &Transaction<'_>, new: &NewJob<'_>) -> rusqlite::Result<()> {
+    tx.prepare_cached(sql::INSERT_READY_JOB.text())?
+        .execute(named_params! {
+            ":id": new.id,
+            ":kind": new.kind,
+            ":requested_by": new.requested_by,
+            ":catalog_revision": new.catalog_revision,
+            ":work_count": new.expected_work_count,
+            ":key": new.idempotency_key,
+            ":now": crate::clock::ms(new.now),
+        })
+        .map(drop)
+}
+
+/// Insert a job that is already completed (single-pass import bookkeeping).
+pub fn insert_completed(
+    tx: &Transaction<'_>,
+    new: &NewJob<'_>,
+    code: &str,
+) -> rusqlite::Result<()> {
+    tx.prepare_cached(sql::INSERT_COMPLETED_JOB.text())?
+        .execute(named_params! {
+            ":id": new.id,
+            ":kind": new.kind,
+            ":requested_by": new.requested_by,
+            ":catalog_revision": new.catalog_revision,
+            ":work_count": new.expected_work_count,
+            ":code": code,
+            ":key": new.idempotency_key,
+            ":now": crate::clock::ms(new.now),
+        })
+        .map(drop)
+}
+
 /// Record a job of `kind` that is already done with `code`, under
 /// idempotency key `key`: a marker that something happened once. Nothing
 /// when the key is taken.

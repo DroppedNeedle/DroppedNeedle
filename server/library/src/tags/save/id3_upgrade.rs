@@ -1,6 +1,8 @@
 //! A v2.3 tag holding v2.4 frames, or several genres in one `TCON`,
 //! saved whole as ID3v2.4.
 
+use std::path::Path;
+
 use super::Refusal;
 use super::document::FieldRead;
 use super::id3::{date_parts, frame_key, id3_read_as, id3_text, key_multiset, raw_map, text_map};
@@ -208,7 +210,15 @@ pub fn id3_lands_as_v23(at: TrackFile<'_>) -> Result<bool, TagsError> {
         path: path.display().to_string(),
         source,
     })?;
-    let tag = parse_id3_deep(&bytes).map_err(|refusal| TagsError::TagRead {
+    id3_lands_as_v23_bytes(path, &bytes)
+}
+
+/// Whether `bytes` from `path` will land as ID3v2.3 on save.
+pub fn id3_lands_as_v23_bytes(path: &Path, bytes: &[u8]) -> Result<bool, TagsError> {
+    if format_for_path(path)? != AudioFormat::Mp3 {
+        return Ok(false);
+    }
+    let tag = parse_id3_deep(bytes).map_err(|refusal| TagsError::TagRead {
         path: path.display().to_string(),
         reason: refusal.to_string(),
     })?;

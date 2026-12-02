@@ -59,10 +59,10 @@ pub mod raw_header;
 mod v2_captured;
 mod vorbis;
 
-pub use document::{FieldDocument, read_document, read_fields};
+pub use document::{FieldDocument, read_document, read_document_bytes, read_fields};
 pub use edit::accepts;
 pub use id3_bytes::{Id3ByteReport, inspect_id3_bytes, mixed_v23_detail};
-pub use id3_upgrade::id3_lands_as_v23;
+pub use id3_upgrade::{id3_lands_as_v23, id3_lands_as_v23_bytes};
 pub use kept::{LeftAlone, PicturesPlan, TagsKept, tags_kept};
 pub use raw_header::{RawHeaderKind, RawHeaderSnapshot};
 pub use v2_captured::{CapturedAtom, CapturedTags, CapturedValue, document_from_captured};

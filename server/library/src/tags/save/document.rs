@@ -2,6 +2,7 @@
 //! from the native homes the writer uses.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use lofty::file::TaggedFileExt as _;
 use lofty::tag::TagType;
@@ -45,6 +46,19 @@ pub struct FieldDocument {
 pub fn read_document(at: TrackFile<'_>) -> Result<FieldDocument, TagsError> {
     let path = at.path();
     let format = format_for_path(path)?;
+    if matches!(format, AudioFormat::Aac | AudioFormat::Wav) {
+        return Ok(FieldDocument::default());
+    }
+    let bytes = at.read().map_err(|source| TagsError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    read_document_bytes(path, &bytes)
+}
+
+/// Parse a [`FieldDocument`] from bytes already read from `path`.
+pub fn read_document_bytes(path: &Path, bytes: &[u8]) -> Result<FieldDocument, TagsError> {
+    let format = format_for_path(path)?;
     let mut document = FieldDocument::default();
     let list: ListFn = match format {
         AudioFormat::Mp3 => list_as::<Id3>,
@@ -52,16 +66,12 @@ pub fn read_document(at: TrackFile<'_>) -> Result<FieldDocument, TagsError> {
         AudioFormat::M4a => list_as::<Mp4>,
         AudioFormat::Aac | AudioFormat::Wav => return Ok(document),
     };
-    let bytes = at.read().map_err(|source| TagsError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
     let unreadable = |refusal: Refusal| TagsError::TagRead {
         path: path.display().to_string(),
         reason: refusal.to_string(),
     };
-    list(format, &bytes, &mut document).map_err(unreadable)?;
-    document.pictures = read_pictures(&bytes, format).map_err(unreadable)?;
+    list(format, bytes, &mut document).map_err(unreadable)?;
+    document.pictures = read_pictures(bytes, format).map_err(unreadable)?;
     Ok(document)
 }
 

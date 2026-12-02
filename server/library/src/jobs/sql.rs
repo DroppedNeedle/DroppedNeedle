@@ -72,6 +72,18 @@ pub(super) INSERT_JOB = "INSERT INTO library_operation_jobs (id, kind, state, \
          created_at, updated_at) \
          VALUES (:id, :kind, 'queued', :requested_by, :catalog_revision, :work_count, :key, \
          :now, :now)";
+/// A new job that is already planned and ready for apply.
+pub(super) INSERT_READY_JOB = "INSERT INTO library_operation_jobs (id, kind, state, \
+         requested_by_user_id, input_catalog_revision, expected_work_count, idempotency_key, \
+         created_at, updated_at) \
+         VALUES (:id, :kind, 'ready', :requested_by, :catalog_revision, :work_count, :key, \
+         :now, :now)";
+/// A new job that is already completed (single-pass import bookkeeping).
+pub(super) INSERT_COMPLETED_JOB = "INSERT INTO library_operation_jobs (id, kind, state, \
+         requested_by_user_id, input_catalog_revision, expected_work_count, completed_count, \
+         succeeded_count, terminal_code, idempotency_key, created_at, updated_at, terminal_at) \
+         VALUES (:id, :kind, 'succeeded', :requested_by, :catalog_revision, :work_count, \
+         :work_count, :work_count, :code, :key, :now, :now, :now)";
 /// A job of a kind that is already done, under an idempotency key;
 /// nothing when the key is taken.
 pub(super) INSERT_DONE = "INSERT INTO library_operation_jobs (id, kind, state, \

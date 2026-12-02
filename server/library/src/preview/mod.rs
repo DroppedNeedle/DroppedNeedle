@@ -31,6 +31,8 @@ pub const CORRECTION: Purpose = Purpose("catalog-correction-preview");
 pub const REVIEW_BULK: Purpose = Purpose("review-bulk-preview");
 /// Library Management previews and activation dry runs.
 pub const MANAGEMENT: Purpose = Purpose("library-management-preview");
+/// Stateless activation sample-check preflights.
+pub const ACTIVATION_PREFLIGHT: Purpose = Purpose("library-management-activation-preflight");
 
 /// When a token stops confirming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
