@@ -2091,6 +2091,7 @@ async fn an_expired_preview_never_applied_loses_its_plan_a_day_later() {
                 target_root_id: None,
                 overrides: None,
                 include_organized: false,
+                fetch_online: true,
             },
             "admin",
         )
@@ -2111,6 +2112,7 @@ async fn an_expired_preview_never_applied_loses_its_plan_a_day_later() {
                     expected_row_revision: revision(&job(name)),
                     idempotency_key: format!("apply-{name}"),
                     confirmation: true,
+                    selection: None,
                 },
                 "admin",
             )
@@ -2274,6 +2276,7 @@ async fn an_expired_preview_never_applied_loses_its_plan_a_day_later() {
             expected_row_revision: revision(&job("ready")),
             idempotency_key: "apply-late".to_owned(),
             confirmation: true,
+            selection: None,
         },
         "admin",
     );
@@ -2441,6 +2444,7 @@ async fn a_busy_database_leaves_a_management_job_runnable() {
                 target_root_id: None,
                 overrides: None,
                 include_organized: false,
+                fetch_online: true,
             },
             "admin",
         )
@@ -2537,6 +2541,7 @@ async fn each_library_worker_recovers_and_wakes() {
                 target_root_id: None,
                 overrides: None,
                 include_organized: false,
+                fetch_online: true,
             },
             "admin",
         )
@@ -2625,6 +2630,7 @@ async fn each_library_worker_recovers_and_wakes() {
                     target_root_id: None,
                     overrides: None,
                     include_organized: false,
+                    fetch_online: true,
                 },
                 "admin",
             )
@@ -3087,6 +3093,7 @@ async fn library_management_preview_apply_undo() {
             target_root_id: None,
             overrides: None,
             include_organized: false,
+            fetch_online: true,
         };
 
     // The tie was decided as a best guess: its files wait, and say why.
@@ -3177,6 +3184,7 @@ async fn library_management_preview_apply_undo() {
             expected_row_revision: detail.job.row_revision,
             idempotency_key: "apply-1".to_owned(),
             confirmation: true,
+            selection: None,
         },
         "admin",
     );
@@ -3189,6 +3197,7 @@ async fn library_management_preview_apply_undo() {
                 expected_row_revision: detail.job.row_revision,
                 idempotency_key: "apply-1".to_owned(),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )
@@ -3227,6 +3236,7 @@ async fn library_management_preview_apply_undo() {
                 expected_row_revision: undo_detail.job.row_revision,
                 idempotency_key: "undo-apply-1".to_owned(),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )
@@ -3882,6 +3892,7 @@ async fn library_management_tools_journey() {
                     target_root_id: None,
                     overrides: None,
                     include_organized: false,
+                    fetch_online: true,
                 },
                 "admin",
             )
@@ -4097,6 +4108,7 @@ async fn library_management_tools_journey() {
                     .row_revision,
                 idempotency_key: "apply-once".to_owned(),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )
@@ -4177,6 +4189,7 @@ async fn library_management_tools_journey() {
         target_root_id: None,
         overrides: None,
         include_organized: false,
+        fetch_online: true,
     };
     let ready = management
         .create_preview(album_preview("before-off"), "admin")
@@ -4196,6 +4209,7 @@ async fn library_management_tools_journey() {
             expected_row_revision: ready_revision,
             idempotency_key: "apply-while-off".to_owned(),
             confirmation: true,
+            selection: None,
         },
         "admin",
     ));
@@ -4283,6 +4297,7 @@ async fn library_management_tools_journey() {
                 .row_revision,
             idempotency_key: "apply-dry-run".to_owned(),
             confirmation: true,
+            selection: None,
         },
         "admin",
     );
@@ -4408,6 +4423,7 @@ async fn library_management_tools_journey() {
                 target_root_id: None,
                 overrides: None,
                 include_organized: false,
+                fetch_online: true,
             },
             "admin",
         )
@@ -4451,6 +4467,7 @@ async fn library_management_tools_journey() {
                 .row_revision,
             idempotency_key: format!("apply-{}", handle.job_id),
             confirmation: true,
+            selection: None,
         }
     };
     let stop = |job_id: &str| {
@@ -4691,6 +4708,7 @@ async fn library_management_custom_edition_journey() {
         target_root_id: None,
         overrides: None,
         include_organized: false,
+        fetch_online: true,
     };
     let handle = management
         .create_preview(preview("custom-1"), "admin")
@@ -4870,6 +4888,7 @@ async fn library_management_artwork_journey() {
         target_root_id: None,
         overrides: None,
         include_organized: false,
+        fetch_online: true,
     };
     let managed_path = || {
         let rel: String = db()
@@ -5264,6 +5283,7 @@ async fn unsettled_bundle_backs_off_without_spinning() {
                 expected_row_revision: detail.job.row_revision,
                 idempotency_key: "apply-unsettled".to_owned(),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )
@@ -5695,6 +5715,7 @@ async fn duplicate_recycle_runs_through_publisher_job() {
                 expected_row_revision: ready.job.row_revision,
                 idempotency_key: "apply-dup-recycle".to_owned(),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )

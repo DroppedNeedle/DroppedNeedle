@@ -4056,6 +4056,7 @@ async fn import_and_management_name_a_file_alike() {
                     target_root_id: None,
                     overrides: None,
                     include_organized: false,
+                    fetch_online: true,
                 },
                 "admin",
             )

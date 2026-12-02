@@ -15,8 +15,8 @@ use crate::artwork::{ArtworkService, CoverPending};
 use crate::lyrics::{LyricsError, OnlineLyrics};
 use crate::metadata::upstream::Upstream;
 use droppedneedle_library::management::enrich::{
-    AcoustIdAnswer, AcoustIdPrint, Cover, EnrichmentPort, ExtrasWanted, GenreAnswer, LyricsFound,
-    LyricsQuery, normalize_lrc,
+    AcoustIdAnswer, AcoustIdPrint, CachePeek, Cover, EnrichmentPort, ExtrasWanted, GenreAnswer,
+    LyricsFound, LyricsQuery, normalize_lrc,
 };
 use droppedneedle_library::management::genre::Candidate;
 use droppedneedle_library::matching::model::ReleaseExtras;
@@ -172,6 +172,39 @@ impl EnrichmentPort for LiveEnrichment {
         })
     }
 
+    fn peek_listenbrainz_genres<'a>(
+        &'a self,
+        release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Vec<Candidate>>> {
+        Box::pin(async move {
+            if self.upstream.listenbrainz_switched_off() {
+                return CachePeek::Off;
+            }
+            let key =
+                droppedneedle_providers::listenbrainz::release_group_genres_key(release_group_mbid);
+            match self
+                .upstream
+                .cache()
+                .peek::<droppedneedle_providers::listenbrainz::ReleaseGroupMetadata>(&key)
+                .await
+            {
+                Some(Some(metadata)) => CachePeek::Hit(
+                    metadata
+                        .release_group_tags
+                        .iter()
+                        .map(|tag| Candidate {
+                            name: tag.tag.clone(),
+                            count: Some(tag.count),
+                            curated: tag.genre_mbid.is_some(),
+                        })
+                        .collect(),
+                ),
+                Some(None) => CachePeek::Hit(Vec::new()),
+                None => CachePeek::Uncached,
+            }
+        })
+    }
+
     fn lyrics<'a>(
         &'a self,
         query: &'a LyricsQuery,
@@ -190,6 +223,26 @@ impl EnrichmentPort for LiveEnrichment {
                 }
                 Err(LyricsError::Resting) => Err(LRCLIB_RESTING.to_owned()),
                 Err(LyricsError::Failed(error)) => Err(format!("LRCLIB did not answer: {error}")),
+            }
+        })
+    }
+
+    fn peek_lyrics<'a>(
+        &'a self,
+        query: &'a LyricsQuery,
+    ) -> BoxFuture<'a, CachePeek<Option<LyricsFound>>> {
+        Box::pin(async move {
+            let lookup = crate::lyrics::LyricsQuery {
+                title: &query.title,
+                artist: &query.artist,
+                album: &query.album,
+                duration_secs: query.duration_seconds,
+            };
+            match self.lyrics.kept(lookup).await {
+                Some(candidate) => {
+                    CachePeek::Hit(candidate.and_then(|candidate| lyrics_answer(query, candidate)))
+                }
+                None => CachePeek::Uncached,
             }
         })
     }
@@ -224,6 +277,26 @@ impl EnrichmentPort for LiveEnrichment {
         })
     }
 
+    fn peek_front_cover<'a>(
+        &'a self,
+        release_mbid: &'a str,
+        release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Option<Cover>>> {
+        Box::pin(async move {
+            match self
+                .artwork
+                .peek_front_cover(release_mbid, release_group_mbid)
+                .await
+            {
+                Some(found) => CachePeek::Hit(found.map(|cover| Cover {
+                    bytes: cover.bytes,
+                    mime: cover.content_type,
+                })),
+                None => CachePeek::Uncached,
+            }
+        })
+    }
+
     fn edition_cover<'a>(
         &'a self,
         release_mbid: &'a str,
@@ -247,6 +320,21 @@ impl EnrichmentPort for LiveEnrichment {
                     mime: cover.content_type,
                 })),
                 Err(CoverPending) => Err("the cover is still being fetched".to_owned()),
+            }
+        })
+    }
+
+    fn peek_edition_cover<'a>(
+        &'a self,
+        release_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Option<Cover>>> {
+        Box::pin(async move {
+            match self.artwork.peek_edition_front_cover(release_mbid).await {
+                Some(found) => CachePeek::Hit(found.map(|cover| Cover {
+                    bytes: cover.bytes,
+                    mime: cover.content_type,
+                })),
+                None => CachePeek::Uncached,
             }
         })
     }

@@ -1345,6 +1345,7 @@ async fn an_edition_tag_write_planned_after_another_choice_writes_nothing() {
             expected_row_revision: detail.job.row_revision,
             idempotency_key: "apply-pinned".to_owned(),
             confirmation: true,
+            selection: None,
         },
         "admin",
     );

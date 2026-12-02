@@ -154,7 +154,7 @@ pub fn pin_assignment(
         naming_script,
         multi_disc_naming_script,
         tagging_scripts,
-        overrides: None,
+        overrides: assignment.overrides.clone(),
     })
 }
 
@@ -176,6 +176,20 @@ pub fn pre_migration_revisions(profile: &LibraryManagementProfile) -> Vec<String
             settings::profile_revision(&pre_migration)
         })
         .collect()
+}
+
+/// Content revision of an ordered list of tagging scripts.
+pub fn tagging_scripts_revision(scripts: &[TaggingScript]) -> String {
+    let payload = serde_json::json!(
+        scripts
+            .iter()
+            .map(|script| serde_json::json!({
+                "id": script.id,
+                "revision": script.revision,
+            }))
+            .collect::<Vec<_>>()
+    );
+    crate::policy::stable_hash(&payload)
 }
 
 /// The revisions a preview pins.

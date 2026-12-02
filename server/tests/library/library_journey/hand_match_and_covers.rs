@@ -532,6 +532,7 @@ async fn a_translating_profile_writes_english_artist_names() {
                 expected_row_revision: undo_detail.job.row_revision,
                 idempotency_key: "names-undo-apply".to_owned(),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )

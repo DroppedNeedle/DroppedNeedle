@@ -11,10 +11,12 @@ use std::sync::Arc;
 
 use droppedneedle_kernel::db::Lane;
 
+use super::enrich::PlanEnrichmentMode;
 use super::models::{
-    HistoryFilter, HistoryItem, ItemFilter, ItemPage, ItemScope, JobDetail, JobIntent, JobMode,
-    ManagementError, Origin, PinnedProfile, PlannedItem, PreviewHandle, ResultPage, Revisions,
-    Selection, SelectionKind, Summary, TagEditMode, TagScope,
+    AlbumFilter, AlbumPage, ApplySelection, HistoryFilter, HistoryItem, ItemFilter, ItemPage,
+    ItemScope, JobDetail, JobIntent, JobMode, MAX_SELECTION_IDS, ManagementError, Origin,
+    PinnedProfile, PlannedItem, PreviewHandle, ResultPage, Revisions, Selection, SelectionKind,
+    Summary, TagEditMode, TagScope,
 };
 use super::organized::{self, AppliedScripts, FileAt, OrganizedPins};
 use super::planner::{self, PlanContext};
@@ -38,6 +40,10 @@ use droppedneedle_kernel::runtime_config::sections::{
 
 /// Largest page of planned files or results.
 pub const PAGE_MAX: i64 = 200;
+/// Largest page of album-grouped preview bundles.
+pub const ALBUM_PAGE_MAX: i64 = 100;
+/// Default page size for album-grouped preview bundles.
+pub const ALBUM_PAGE_DEFAULT: usize = 25;
 /// Largest page of history.
 pub const HISTORY_MAX: i64 = 50;
 /// Albums a preview leaves out as organized between two checks for a
@@ -56,6 +62,9 @@ pub struct PreviewRequest {
     /// Plan albums already organized too, when the preview spans more
     /// than one album.
     pub include_organized: bool,
+    /// When `false`, plan from local DB and local caches only (no outbound
+    /// HTTP or CPU audio decode). When `true`, fetch uncached enrichments live.
+    pub fetch_online: bool,
 }
 
 /// Everything a new job pins.
@@ -80,6 +89,29 @@ pub struct ApplyRequest {
     pub expected_row_revision: i64,
     pub idempotency_key: String,
     pub confirmation: bool,
+    /// Optional subset or exclusion list of writable bundles to apply.
+    pub selection: Option<ApplySelection>,
+}
+
+/// A request to directly organize clean confirmed albums without a separate
+/// manual confirmation step, under full automatic safety gates.
+pub struct DirectOrganizeRequest {
+    pub selection: Selection,
+    pub profile_id: Option<String>,
+    pub target_root_id: Option<String>,
+    pub overrides: Option<LibraryManagementRootOverrides>,
+    pub limit: Option<usize>,
+    pub idempotency_key: String,
+}
+
+/// Handle returned by Direct Organize.
+#[derive(Debug, Clone)]
+pub struct DirectOrganizeHandle {
+    pub job_id: String,
+    pub selected_album_count: usize,
+    pub created_at: f64,
+    pub existing: bool,
+    pub job: OperationJob,
 }
 
 /// Reason recorded on a work item waiting for publish recovery to settle an
@@ -131,6 +163,13 @@ pub(super) const UNDO_COPY_MISSING: &str = "UNDO_COPY_MISSING";
 pub(super) fn stale(message: &str) -> ManagementError {
     ManagementError::Conflict(message.to_owned())
 }
+
+/// Refusal when a preview's optimistic concurrency revision does not match.
+pub const STALE_REVISION: crate::reasons::Reason = crate::reasons::Reason {
+    code: "STALE_REVISION",
+    message: "This preview changed since the page loaded.",
+    action: "Reload the preview and try again.",
+};
 
 /// The refusal of an apply that would begin after its preview expired. It
 /// is not a conflict: automatic management reads a conflict as nothing to
@@ -406,6 +445,7 @@ impl Management {
             linked_job_id: None,
             intent: JobIntent {
                 skip_organized: !request.include_organized,
+                fetch_online: request.fetch_online,
                 ..JobIntent::default()
             },
             proposed_settings_revision: None,
@@ -413,11 +453,62 @@ impl Management {
         })
     }
 
+    /// Compute per-root policy revisions (`root_id -> scan_root_revision`) for
+    /// the roots touched by `selection` and optional `target_root_id`.
+    pub(super) fn touched_root_revisions(
+        &self,
+        registry: &RootRegistry,
+        selection: &Selection,
+        target_root_id: Option<&str>,
+    ) -> Result<std::collections::BTreeMap<String, String>, ManagementError> {
+        let mut root_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        if selection.kind == SelectionKind::Roots {
+            root_ids.extend(selection.ids.iter().cloned());
+        } else {
+            let roots = self
+                .parts
+                .db
+                .read_blocking("management.touched_roots", |conn| {
+                    let albums = selection::albums(conn, selection)?;
+                    let album_ids: Vec<String> =
+                        albums.into_iter().map(|scope| scope.album_id).collect();
+                    Ok::<_, ManagementError>(store::distinct_roots_of_albums(conn, &album_ids)?)
+                })?;
+            root_ids.extend(roots);
+        }
+        if let Some(target) = target_root_id.filter(|id| !id.is_empty()) {
+            root_ids.insert(target.to_owned());
+        }
+        let mut revisions = std::collections::BTreeMap::new();
+        for root_id in root_ids {
+            if let Some(root) = registry.resolve(&root_id) {
+                revisions.insert(root_id, crate::policy::scan_root_revision(root));
+            }
+        }
+        Ok(revisions)
+    }
+
     /// Queue a new job, or hand back the one an earlier request with the
     /// same idempotency key made (with a fresh token) when it asked for
     /// the same thing. Blocking.
-    pub(super) fn start_job(&self, spec: JobSpec<'_>) -> Result<PreviewHandle, ManagementError> {
+    pub(super) fn start_job(
+        &self,
+        mut spec: JobSpec<'_>,
+    ) -> Result<PreviewHandle, ManagementError> {
         self.refuse_while_off()?;
+        if spec.intent.tagging_revision.is_empty() {
+            spec.intent.tagging_revision =
+                profile::tagging_scripts_revision(&spec.pinned.tagging_scripts);
+        }
+        if spec.intent.touched_root_policy_revisions.is_empty()
+            && !spec.mode.restores()
+            && spec.proposed_settings_revision.is_none()
+            && let Ok(selection) = serde_json::from_str::<Selection>(&spec.selection_json)
+        {
+            let registry = self.parts.core.live_registry();
+            spec.intent.touched_root_policy_revisions =
+                self.touched_root_revisions(&registry, &selection, spec.target_root_id)?;
+        }
         let profile_json = serde_json::to_string(spec.pinned)?;
         let now = self.parts.clock.now_secs();
         // A job no person asked for is the automatic worker's.
@@ -435,16 +526,20 @@ impl Management {
                 })?
         {
             let snapshot = self.snapshot(&existing)?;
+            let existing_intent = snapshot.intent();
             let same = snapshot.mode == spec.mode.as_str()
                 && snapshot.selection_json == spec.selection_json
                 && snapshot.profile_revision == spec.revisions.profile
                 && snapshot.settings_revision == spec.revisions.settings
                 && snapshot.target_root_id.as_deref() == spec.target_root_id
                 && snapshot.linked_job_id.as_deref() == spec.linked_job_id
-                && snapshot.intent().tag_edit == spec.intent.tag_edit
-                && snapshot.intent().duplicate == spec.intent.duplicate
-                && snapshot.intent().edition == spec.intent.edition
-                && snapshot.intent().skip_organized == spec.intent.skip_organized
+                && existing_intent.tag_edit == spec.intent.tag_edit
+                && existing_intent.duplicate == spec.intent.duplicate
+                && existing_intent.edition == spec.intent.edition
+                && existing_intent.skip_organized == spec.intent.skip_organized
+                && existing_intent.fetch_online == spec.intent.fetch_online
+                && existing_intent.direct_apply == spec.intent.direct_apply
+                && existing_intent.album_limit == spec.intent.album_limit
                 && snapshot.job.requested_by_user_id.as_deref() == spec.actor;
             if !same {
                 return Err(stale(
@@ -509,25 +604,179 @@ impl Management {
     }
 
     /// Why a ready job can no longer be applied as planned.
+    /// Scoped to ONLY the pinned profile/naming/tagging revisions and touched
+    /// roots' policy revisions, so editing unrelated roots, profiles, scripts,
+    /// or retention never stales active previews or aborts in-flight applies.
     pub(super) fn stale_reasons(&self, snapshot: &Snapshot) -> Vec<String> {
         if snapshot.job_mode().is_some_and(JobMode::restores) {
             return Vec::new();
         }
+        // Activation dry runs prove a specific full settings snapshot.
+        if snapshot.proposed_settings_revision.is_some() {
+            let mut found = Vec::new();
+            match self.readable_settings() {
+                Some(stored) => {
+                    if crate::management::settings::settings_revision(&stored)
+                        != snapshot.settings_revision
+                    {
+                        found.push(
+                            "Library Management settings changed after this preview was made."
+                                .to_owned(),
+                        );
+                    }
+                }
+                None => found.push("Library Management settings could not be read.".to_owned()),
+            }
+            if self.parts.core.live_registry().fingerprint() != snapshot.policy_revision {
+                found.push(
+                    "The library folders or their rules changed after this preview was made."
+                        .to_owned(),
+                );
+            }
+            return found;
+        }
+        let intent = snapshot.intent();
+        let registry = self.parts.core.live_registry();
         let mut found = Vec::new();
-        match self.readable_settings() {
-            Some(stored) => {
-                if crate::management::settings::settings_revision(&stored)
-                    != snapshot.settings_revision
-                {
+
+        // Tag-edit jobs check touched root policy revisions (which catches
+        // root removal, policy change, or new Excluded path rules under the
+        // touched root without staling on unrelated roots).
+        if intent.tag_edit.is_some() {
+            if !intent.touched_root_policy_revisions.is_empty() {
+                let root_changed =
+                    intent
+                        .touched_root_policy_revisions
+                        .iter()
+                        .any(|(root_id, expected_rev)| {
+                            registry.resolve(root_id).is_none_or(|root| {
+                                root.policy == crate::scan::models::EffectivePolicy::Excluded
+                                    || crate::policy::scan_root_revision(root) != *expected_rev
+                            })
+                        });
+                if root_changed {
                     found.push(
-                        "Library Management settings changed after this preview was made."
+                        "A library folder or rule used by this tag edit changed after the preview was made."
                             .to_owned(),
                     );
                 }
+            } else if registry.fingerprint() != snapshot.policy_revision {
+                found.push(
+                    "The library folders or their rules changed after this preview was made."
+                        .to_owned(),
+                );
             }
+            return found;
+        }
+
+        // Profile/naming/tagging revisions scoped to the pinned profile only.
+        match self.readable_settings() {
+            Some(stored) => match Self::pinned(snapshot) {
+                Ok(pinned) => {
+                    if snapshot.origin != Origin::Manual.as_str() {
+                        let disabled = intent
+                            .touched_root_policy_revisions
+                            .keys()
+                            .any(|root_id| !profile::root_assignment(&stored, root_id).enabled);
+                        if disabled {
+                            found.push(
+                                "Automatic management was turned off for this library folder."
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                    let live = if intent.edition.is_some() {
+                        intent
+                            .touched_root_policy_revisions
+                            .keys()
+                            .next()
+                            .map(|root_id| profile::tags_only(&stored, root_id))
+                            .unwrap_or_else(|| {
+                                profile::pin(&stored, &pinned.profile.id, pinned.overrides.clone())
+                            })
+                    } else if snapshot.origin != Origin::Manual.as_str() {
+                        intent
+                            .touched_root_policy_revisions
+                            .keys()
+                            .next()
+                            .map(|root_id| {
+                                profile::pin_assignment(
+                                    &stored,
+                                    &profile::root_assignment(&stored, root_id),
+                                )
+                            })
+                            .unwrap_or_else(|| {
+                                profile::pin(&stored, &pinned.profile.id, pinned.overrides.clone())
+                            })
+                    } else {
+                        profile::pin(&stored, &pinned.profile.id, pinned.overrides.clone())
+                    };
+                    match live {
+                        Ok(live_pinned) => {
+                            if live_pinned.profile.revision != snapshot.profile_revision {
+                                found.push(
+                                    "The management profile changed after this preview was made."
+                                        .to_owned(),
+                                );
+                            }
+                            let live_naming = crate::management::settings::naming_policy_revision(
+                                &live_pinned.naming_script,
+                                live_pinned.multi_disc_naming_script.as_ref(),
+                            );
+                            if live_naming != snapshot.naming_revision {
+                                found.push(
+                                    "The naming script changed after this preview was made."
+                                        .to_owned(),
+                                );
+                            }
+                            if !intent.tagging_revision.is_empty()
+                                && profile::tagging_scripts_revision(&live_pinned.tagging_scripts)
+                                    != intent.tagging_revision
+                            {
+                                found.push(
+                                    "The tagging scripts changed after this preview was made."
+                                        .to_owned(),
+                                );
+                            }
+                        }
+                        Err(_) => found.push(
+                            "The management profile or one of its scripts was removed after this preview was made."
+                                .to_owned(),
+                        ),
+                    }
+                }
+                Err(_) => {
+                    if crate::management::settings::settings_revision(&stored)
+                        != snapshot.settings_revision
+                    {
+                        found.push(
+                            "Library Management settings changed after this preview was made."
+                                .to_owned(),
+                        );
+                    }
+                }
+            },
             None => found.push("Library Management settings could not be read.".to_owned()),
         }
-        if self.parts.core.live_registry().fingerprint() != snapshot.policy_revision {
+
+        // Touched-root policy revisions (with legacy fallback when empty).
+        if !intent.touched_root_policy_revisions.is_empty() {
+            let root_changed =
+                intent
+                    .touched_root_policy_revisions
+                    .iter()
+                    .any(|(root_id, expected_rev)| {
+                        registry.resolve(root_id).is_none_or(|root| {
+                            crate::policy::scan_root_revision(root) != *expected_rev
+                        })
+                    });
+            if root_changed {
+                found.push(
+                    "A library folder or rule used by this preview changed after the preview was made."
+                        .to_owned(),
+                );
+            }
+        } else if registry.fingerprint() != snapshot.policy_revision {
             found.push(
                 "The library folders or their rules changed after this preview was made."
                     .to_owned(),
@@ -646,6 +895,35 @@ impl Management {
         let limit = limit.clamp(1, PAGE_MAX);
         self.parts.db.read_blocking("management.items", |conn| {
             Ok(store::items_page(conn, job_id, after, limit, filter)?)
+        })
+    }
+
+    /// A page of album-grouped planned bundles after `after_bundle_ordinal`,
+    /// never splitting an album across pages. Runs in a single read snapshot.
+    /// Blocking.
+    pub fn albums(
+        &self,
+        job_id: &str,
+        after_bundle_ordinal: i64,
+        limit: i64,
+        filter: &AlbumFilter,
+    ) -> Result<AlbumPage, ManagementError> {
+        let limit = limit.clamp(1, ALBUM_PAGE_MAX);
+        // Single read snapshot so existence check, bundle keyset query, and
+        // bundle item + album metadata hydration agree.
+        self.parts.db.read_blocking("management.albums", |conn| {
+            if store::snapshot(conn, job_id)?.is_none() {
+                return Err(ManagementError::NotFound(
+                    "This management job does not exist.",
+                ));
+            }
+            Ok(store::albums_page(
+                conn,
+                job_id,
+                after_bundle_ordinal,
+                limit,
+                filter,
+            )?)
         })
     }
 
@@ -829,11 +1107,13 @@ impl Management {
                 "An apply request key is required.".to_owned(),
             ));
         }
+        let normalized_selection = request.selection.unwrap_or_default().normalize()?;
         self.refuse_while_off()?;
         let snapshot = self.snapshot(job_id)?;
         self.check_token(&snapshot, actor, &request.preview_token)?;
         refuse_activation(&snapshot)?;
-        // The same apply sent again answers with the job as it is now.
+        // The same apply sent again answers with the job as it is now, provided
+        // the selection matches the original apply request.
         if self
             .parts
             .db
@@ -843,6 +1123,12 @@ impl Management {
             .as_deref()
             == Some(request.idempotency_key.as_str())
         {
+            let recorded = snapshot.intent().applied_selection.unwrap_or_default();
+            if recorded != normalized_selection {
+                return Err(stale(
+                    "This apply request key was already used with a different album selection.",
+                ));
+            }
             return self.parts.db.read_blocking("management.apply_job", |conn| {
                 jobs::job(conn, job_id)?.ok_or(ManagementError::NotFound(
                     "This management job does not exist.",
@@ -872,6 +1158,7 @@ impl Management {
             mode,
             request.expected_row_revision,
             &request.idempotency_key,
+            Some(normalized_selection),
         )
     }
 
@@ -882,7 +1169,9 @@ impl Management {
         mode: JobMode,
         expected_row_revision: i64,
         idempotency_key: &str,
+        selection: Option<ApplySelection>,
     ) -> Result<OperationJob, ManagementError> {
+        let selection = selection.unwrap_or_default().normalize()?;
         let phase = match mode {
             JobMode::Undo => ManagementPhase::Undoing,
             JobMode::BaselineRestore => ManagementPhase::Restoring,
@@ -899,36 +1188,83 @@ impl Management {
         // the job's row revision moves, so the bundles stand when the
         // revision read with them and the one checked inside the write are
         // both the one the caller saw.
-        let bundles = self
+        let read = self
             .parts
             .db
             .read_blocking("management.writable_bundles", |conn| {
                 let revision = jobs::job(conn, job_id)?.map(|job| job.row_revision);
-                Ok::<_, ManagementError>(
-                    (revision == Some(expected_row_revision))
-                        .then(|| store::writable_bundles(conn, job_id))
-                        .transpose()?,
-                )
+                if revision != Some(expected_row_revision) {
+                    return Ok::<_, ManagementError>(None);
+                }
+                let writable = store::writable_bundles(conn, job_id)?;
+                let all_ordinals: std::collections::HashSet<i64> =
+                    store::bundle_ordinals(conn, job_id)?.into_iter().collect();
+                Ok(Some((writable, all_ordinals)))
             })?;
+        let filtered_bundles = match read {
+            None => None,
+            Some((writable, all_ordinals)) => {
+                let selected = match &selection {
+                    ApplySelection::AllWritable {
+                        exclude_bundle_ordinals,
+                    } => {
+                        let excluded: std::collections::HashSet<i64> =
+                            exclude_bundle_ordinals.iter().copied().collect();
+                        writable
+                            .into_iter()
+                            .filter(|(ordinal, _, _)| !excluded.contains(ordinal))
+                            .collect::<Vec<_>>()
+                    }
+                    ApplySelection::SelectedBundles { bundle_ordinals } => {
+                        let by_ordinal: std::collections::HashMap<i64, (i64, String, i64)> =
+                            writable.into_iter().map(|entry| (entry.0, entry)).collect();
+                        let mut chosen = Vec::with_capacity(bundle_ordinals.len());
+                        for ordinal in bundle_ordinals {
+                            if !all_ordinals.contains(ordinal) {
+                                return Err(ManagementError::Invalid(format!(
+                                    "Bundle {ordinal} does not exist in this preview."
+                                )));
+                            }
+                            let Some(entry) = by_ordinal.get(ordinal) else {
+                                return Err(ManagementError::Conflict(format!(
+                                    "Bundle {ordinal} is blocked or has nothing to write and cannot be selected for apply."
+                                )));
+                            };
+                            chosen.push(entry.clone());
+                        }
+                        chosen
+                    }
+                };
+                Some(selected)
+            }
+        };
+        let is_default_all = matches!(
+            &selection,
+            ApplySelection::AllWritable {
+                exclude_bundle_ordinals
+            } if exclude_bundle_ordinals.is_empty()
+        );
         let job = self.parts.db.write_blocking(lane, "management.begin", |tx| {
             let current = jobs::job(tx, job_id)?.ok_or(ManagementError::NotFound(
                 "This management job does not exist.",
             ))?;
-            let Some(bundles) = bundles.filter(|_| current.row_revision == expected_row_revision)
+            let Some(bundles) =
+                filtered_bundles.filter(|_| current.row_revision == expected_row_revision)
             else {
                 return Err(stale(
                     "This preview changed since the page loaded. Reload the page and try again.",
                 ));
             };
-            if let Some(snapshot) = store::snapshot(tx, job_id)? {
-                refuse_activation(&snapshot)?;
+            let snapshot = store::snapshot(tx, job_id)?;
+            if let Some(snapshot) = &snapshot {
+                refuse_activation(snapshot)?;
                 // Past its expiry the preview's plan may be cleared, so no
                 // apply begins on it.
                 if snapshot.preview_expires_at.is_some_and(|at| at <= now) {
                     return Err(ManagementError::Refused(PREVIEW_EXPIRED));
                 }
             }
-            if bundles.is_empty() && mode == JobMode::DuplicateResolution {
+            if bundles.is_empty() && mode == JobMode::DuplicateResolution && is_default_all {
                 // Keeping both files: the decision is the whole job.
                 store::complete_without_work(tx, job_id, "DUPLICATE_KEPT", now)?;
                 store::record_apply_key(tx, job_id, idempotency_key)?;
@@ -936,8 +1272,11 @@ impl Management {
                     "This management job does not exist.",
                 ));
             }
-            let edit = store::snapshot(tx, job_id)?.and_then(|snapshot| snapshot.intent().tag_edit);
+            let edit = snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.intent().tag_edit);
             if bundles.is_empty()
+                && is_default_all
                 && let Some(edit) = edit.filter(|edit| edit.mode != TagEditMode::WriteOnce)
             {
                 // The files already hold these values: only the kept
@@ -957,10 +1296,15 @@ impl Management {
             }
             if bundles.is_empty() {
                 return Err(ManagementError::Conflict(
-                    "Nothing in this preview can be written: every file is unchanged or blocked. \
+                    "Nothing in this preview can be written: every selected file is unchanged, excluded, or blocked. \
                      See each file's reason."
                         .to_owned(),
                 ));
+            }
+            if let Some(snapshot) = &snapshot {
+                let mut updated_intent = snapshot.intent();
+                updated_intent.applied_selection = Some(selection.clone());
+                store::set_intent(tx, job_id, &updated_intent, now)?;
             }
             store::begin_apply(
                 tx,
@@ -985,6 +1329,323 @@ impl Management {
         })?;
         jobs::wake(&self.parts.wakeups, OperationKind::LibraryManagement);
         Ok(job)
+    }
+
+    /// Spawn a fresh preview containing only the live albums whose work row
+    /// failed in completed job `job_id`. Blocking.
+    pub fn replan_failed(
+        &self,
+        job_id: &str,
+        idempotency_key: &str,
+        actor: &str,
+    ) -> Result<PreviewHandle, ManagementError> {
+        if idempotency_key.trim().is_empty() {
+            return Err(ManagementError::Invalid(
+                "A request key is required.".to_owned(),
+            ));
+        }
+        self.refuse_while_off()?;
+        let source = self.snapshot(job_id)?;
+        if source.job_mode().is_some_and(JobMode::restores) {
+            return Err(stale(
+                "Undo and restore jobs cannot be re-planned as profile previews.",
+            ));
+        }
+        if source.phase != ManagementPhase::Complete {
+            return Err(stale(
+                "Wait for this job to finish before re-planning its failed albums.",
+            ));
+        }
+        // Idempotent replay before re-querying failed albums or current settings.
+        if let Some(existing_id) = self
+            .parts
+            .db
+            .read_blocking("management.replan_failed_key", |conn| {
+                Ok::<_, ManagementError>(store::job_for_key(conn, idempotency_key)?)
+            })?
+        {
+            let existing = self.snapshot(&existing_id)?;
+            if existing.mode != JobMode::Preview.as_str()
+                || existing.linked_job_id.as_deref() != Some(job_id)
+                || existing.job.requested_by_user_id.as_deref() != Some(actor)
+            {
+                return Err(stale(
+                    "This request key was already used for a different preview. Make the preview again.",
+                ));
+            }
+            let expires_at = existing
+                .preview_expires_at
+                .unwrap_or(existing.job.created_at);
+            return Ok(PreviewHandle {
+                preview_token: self.issue_token(&existing_id, Some(actor), expires_at),
+                job_id: existing_id,
+                created_at: existing
+                    .preview_created_at
+                    .unwrap_or(existing.job.created_at),
+                expires_at,
+                existing: true,
+            });
+        }
+        let album_ids = self
+            .parts
+            .db
+            .read_blocking("management.failed_live_albums", |conn| {
+                Ok::<_, ManagementError>(store::failed_live_albums(conn, job_id)?)
+            })?;
+        if album_ids.is_empty() {
+            return Err(ManagementError::Conflict(
+                "No failed live albums remain in this job to re-plan.".to_owned(),
+            ));
+        }
+        if album_ids.len() > MAX_SELECTION_IDS {
+            return Err(ManagementError::Conflict(format!(
+                "Too many failed albums ({}) to re-plan in one preview (maximum {MAX_SELECTION_IDS}).",
+                album_ids.len()
+            )));
+        }
+        let stored = self.settings()?;
+        let registry = self.parts.core.live_registry();
+        let old_pinned = Self::pinned(&source)?;
+        let pinned = profile::pin(&stored, &old_pinned.profile.id, old_pinned.overrides)?;
+        let selection = Selection {
+            kind: SelectionKind::Albums,
+            ids: album_ids,
+            catalog_filter: None,
+        };
+        self.start_job(JobSpec {
+            mode: JobMode::Preview,
+            origin: Origin::Manual,
+            actor: Some(actor),
+            idempotency_key: Some(idempotency_key),
+            revisions: profile::revisions(&stored, &pinned, registry.fingerprint()),
+            selection_json: serde_json::to_string(&selection)?,
+            pinned: &pinned,
+            target_root_id: source.target_root_id.as_deref(),
+            linked_job_id: Some(job_id),
+            intent: JobIntent {
+                skip_organized: false,
+                fetch_online: source.intent().fetch_online,
+                ..JobIntent::default()
+            },
+            proposed_settings_revision: None,
+            retention_hours: stored.preview_retention_hours,
+        })
+    }
+
+    /// Select up to `request.limit` clean confirmed albums from `request.selection`,
+    /// plan them with full automatic safety gates (`wide = true`, external-edit
+    /// hold, collision checks, disk preflight, `LiveFetch`), and automatically
+    /// apply all clean writable bundles through the publish journal with undo.
+    /// Blocking.
+    pub fn direct_organize(
+        &self,
+        request: DirectOrganizeRequest,
+        actor: &str,
+    ) -> Result<DirectOrganizeHandle, ManagementError> {
+        if request.idempotency_key.trim().is_empty() {
+            return Err(ManagementError::Invalid(
+                "A request key is required.".to_owned(),
+            ));
+        }
+        if let Some(limit) = request.limit
+            && (limit == 0 || limit > MAX_SELECTION_IDS)
+        {
+            return Err(ManagementError::Invalid(format!(
+                "Limit must be between 1 and {MAX_SELECTION_IDS}."
+            )));
+        }
+        self.refuse_while_off()?;
+        let stored = self.settings()?;
+        let registry = self.parts.core.live_registry();
+        let selection = selection::normalize(request.selection)?;
+        let profile_id = request
+            .profile_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| stored.default_profile_id.clone());
+        let pinned = profile::pin(&stored, &profile_id, request.overrides)?;
+        if let Some(target) = request.target_root_id.as_deref() {
+            if registry
+                .resolve(target)
+                .is_none_or(|root| root.policy == crate::scan::models::EffectivePolicy::Excluded)
+            {
+                return Err(ManagementError::Invalid(
+                    "The destination library folder does not exist or is excluded.".to_owned(),
+                ));
+            }
+            if !pinned.profile.organization.move_enabled {
+                return Err(ManagementError::Invalid(
+                    "Moving files to another library folder needs file moving turned on in the profile."
+                        .to_owned(),
+                ));
+            }
+            if selection.kind == SelectionKind::Roots && selection.ids.iter().any(|id| id == target)
+            {
+                return Err(ManagementError::Invalid(
+                    "The destination folder must differ from every selected folder.".to_owned(),
+                ));
+            }
+        }
+
+        // Idempotent replay before recomputing candidates.
+        if let Some(existing_id) = self
+            .parts
+            .db
+            .read_blocking("management.direct_organize_key", |conn| {
+                Ok::<_, ManagementError>(store::job_for_key(conn, &request.idempotency_key)?)
+            })?
+        {
+            let snapshot = self.snapshot(&existing_id)?;
+            let existing_intent = snapshot.intent();
+            let existing_pinned = Self::pinned(&snapshot).ok();
+            let same_profile = existing_pinned.as_ref().is_some_and(|existing| {
+                existing.profile.id == pinned.profile.id && existing.overrides == pinned.overrides
+            });
+            if !existing_intent.direct_apply
+                || snapshot.job.requested_by_user_id.as_deref() != Some(actor)
+                || existing_intent.album_limit != request.limit
+                || snapshot.target_root_id.as_deref() != request.target_root_id.as_deref()
+                || !same_profile
+            {
+                return Err(stale(
+                    "This request key was already used for a different operation.",
+                ));
+            }
+            let selected_album_count = serde_json::from_str::<Selection>(&snapshot.selection_json)
+                .map(|s| s.ids.len())
+                .unwrap_or(0);
+            return Ok(DirectOrganizeHandle {
+                job_id: existing_id,
+                selected_album_count,
+                created_at: snapshot.job.created_at,
+                existing: true,
+                job: snapshot.job,
+            });
+        }
+
+        let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
+            ManagementError::Conflict(format!("No library folder can be written: {error}"))
+        })?;
+        let revisions = profile::revisions(&stored, &pinned, registry.fingerprint());
+        let organized_pins = OrganizedPins {
+            profile_id: &pinned.profile.id,
+            profile_revision: &revisions.profile,
+            older_profile_revisions: profile::pre_migration_revisions(&pinned.profile),
+            naming_revision: &revisions.naming,
+            tagging_scripts: organized::script_pins(&pinned.tagging_scripts),
+            expected_root: request.target_root_id.as_deref(),
+        };
+        let all_scopes = self
+            .parts
+            .db
+            .read_blocking("management.direct_organize_scopes", |conn| {
+                selection::albums(conn, &selection)
+            })?;
+        let cap = request
+            .limit
+            .unwrap_or(MAX_SELECTION_IDS)
+            .min(MAX_SELECTION_IDS);
+        let mut applied_scripts = AppliedScripts::default();
+        let mut candidate_ids: Vec<String> = Vec::new();
+
+        for scope in all_scopes {
+            if candidate_ids.len() >= cap {
+                break;
+            }
+            let (clean, tracks) =
+                self.parts
+                    .db
+                    .read_blocking("management.direct_organize_candidate", |conn| {
+                        let clean = store::album_clean_confirmed(conn, &scope.album_id)?
+                            && !crate::scan::sqlite_store::holds_new_files(conn, &scope.album_id)?;
+                        if !clean {
+                            return Ok::<_, ManagementError>((false, Vec::new()));
+                        }
+                        let tracks = selection::tracks(conn, &scope)?;
+                        Ok((true, tracks))
+                    })?;
+            if !clean || tracks.is_empty() {
+                continue;
+            }
+            let disallowed_policy = tracks.iter().any(|track| {
+                registry.resolve(&track.root_id).is_none_or(|root| {
+                    matches!(
+                        root.policy_for(&root.path.join(&track.relative_path)),
+                        crate::scan::models::EffectivePolicy::Excluded
+                            | crate::scan::models::EffectivePolicy::LocalMetadata
+                    )
+                })
+            });
+            if disallowed_policy {
+                continue;
+            }
+            let at: Vec<FileAt<'_>> = tracks
+                .iter()
+                .map(|track| FileAt {
+                    track_id: &track.id,
+                    root_id: &track.root_id,
+                    relative_path: &track.relative_path,
+                })
+                .collect();
+            if self.already_organized(
+                &scope.album_id,
+                &at,
+                &organized_pins,
+                &sandbox,
+                &mut applied_scripts,
+            )? {
+                continue;
+            }
+            candidate_ids.push(scope.album_id);
+        }
+
+        if candidate_ids.is_empty() {
+            return Err(ManagementError::Conflict(
+                "No clean confirmed albums are waiting to be organized in this selection."
+                    .to_owned(),
+            ));
+        }
+
+        let selected_album_count = candidate_ids.len();
+        let narrowed = Selection {
+            kind: SelectionKind::Albums,
+            ids: candidate_ids,
+            catalog_filter: None,
+        };
+        let handle = self.start_job(JobSpec {
+            mode: JobMode::Preview,
+            origin: Origin::Manual,
+            actor: Some(actor),
+            idempotency_key: Some(&request.idempotency_key),
+            revisions,
+            selection_json: serde_json::to_string(&narrowed)?,
+            pinned: &pinned,
+            target_root_id: request.target_root_id.as_deref(),
+            linked_job_id: None,
+            intent: JobIntent {
+                skip_organized: false,
+                fetch_online: true,
+                direct_apply: true,
+                album_limit: request.limit,
+                ..JobIntent::default()
+            },
+            proposed_settings_revision: None,
+            retention_hours: stored.preview_retention_hours,
+        })?;
+        let job = self
+            .parts
+            .db
+            .read_blocking("management.direct_job", |conn| {
+                jobs::job(conn, &handle.job_id)?.ok_or(ManagementError::NotFound(
+                    "This management job does not exist.",
+                ))
+            })?;
+        Ok(DirectOrganizeHandle {
+            job_id: handle.job_id,
+            selected_album_count,
+            created_at: handle.created_at,
+            existing: handle.existing,
+            job,
+        })
     }
 
     /// Plan putting an applied job back, as a new preview. Blocking.
@@ -1622,6 +2283,12 @@ impl Management {
                     );
                 }
             }
+        } else if finished
+            && !automatic
+            && snapshot.intent().direct_apply
+            && let Err(error) = self.apply_direct(job_id, &summary)
+        {
+            tracing::warn!(%error, job_id, "direct organize apply could not start");
         }
         Ok(())
     }
@@ -1692,6 +2359,7 @@ impl Management {
                     JobMode::AutomaticApply,
                     job.row_revision,
                     &format!("automatic-apply:{job_id}"),
+                    None,
                 )
             });
         match outcome {
@@ -1754,6 +2422,79 @@ impl Management {
         Ok(())
     }
 
+    /// Transition a direct-organize job from its ready plan into `JobMode::Apply`
+    /// for all clean writable bundles, leaving any blocked bundles untouched for
+    /// review.
+    fn apply_direct(&self, job_id: &str, summary: &Summary) -> Result<(), ManagementError> {
+        if self.library_off() {
+            tracing::info!(
+                job_id,
+                "the library is switched off; direct organize waits for review"
+            );
+            return Ok(());
+        }
+        let snapshot = self.snapshot(job_id)?;
+        let stale_reasons = self.stale_reasons(&snapshot);
+        if !stale_reasons.is_empty() {
+            tracing::info!(
+                job_id,
+                reasons = ?stale_reasons,
+                "direct organize plan became stale before apply; waiting for review"
+            );
+            return Ok(());
+        }
+        let outcome = self.begin(
+            job_id,
+            JobMode::Apply,
+            snapshot.job.row_revision,
+            &format!("direct-apply:{job_id}"),
+            None,
+        );
+        match outcome {
+            Ok(_) => {
+                tracing::info!(job_id, "direct organize applies clean bundles");
+                Ok(())
+            }
+            Err(ManagementError::Conflict(reason)) => {
+                if summary.blocked_count == 0 && summary.stale_count == 0 {
+                    tracing::info!(job_id, reason, "direct organize had nothing to write");
+                    self.finish_direct_unchanged(job_id)?;
+                } else {
+                    tracing::info!(
+                        job_id,
+                        blocked = summary.blocked_count,
+                        stale = summary.stale_count,
+                        "direct organize left blocked bundles waiting for review"
+                    );
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn finish_direct_unchanged(&self, job_id: &str) -> Result<(), ManagementError> {
+        let ordinals = self.parts.db.write_blocking(
+            Lane::Background,
+            "management.finish_direct_unchanged",
+            |tx| {
+                store::set_mode(tx, job_id, JobMode::Apply.as_str())?;
+                store::complete_without_work(
+                    tx,
+                    job_id,
+                    "MANAGEMENT_UNCHANGED",
+                    self.parts.clock.now_secs(),
+                )?;
+                Ok::<_, ManagementError>(store::bundle_ordinals(tx, job_id)?)
+            },
+        )?;
+        let snapshot = self.snapshot(job_id)?;
+        for ordinal in ordinals {
+            self.after_album(&snapshot, ordinal);
+        }
+        Ok(())
+    }
+
     /// Store one album's items. False when the job was paused, stopped
     /// or taken away, so planning stops.
     pub(super) fn keep_items(
@@ -1795,6 +2536,13 @@ impl Management {
             })?;
         let is_activation_dry_run =
             intent.activation_root_id.is_some() || snapshot.proposed_settings_revision.is_some();
+        let person = snapshot.origin == Origin::Manual.as_str();
+        let enrichment_mode =
+            if !person || intent.fetch_online || intent.direct_apply || is_activation_dry_run {
+                PlanEnrichmentMode::LiveFetch
+            } else {
+                PlanEnrichmentMode::LocalCacheOnly
+            };
         let ctx = PlanContext {
             parts: &self.parts,
             pinned: &pinned,
@@ -1808,17 +2556,22 @@ impl Management {
             analysis_until: std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
             // A folder, an artist or a filter is wide whatever it holds
             // today; albums or tracks are wide once they span two albums.
-            wide: albums
-                .iter()
-                .map(|scope| scope.album_id.as_str())
-                .collect::<std::collections::HashSet<_>>()
-                .len()
-                > 1
+            // Direct organize always enforces wide safety gates even for one album.
+            wide: intent.direct_apply
+                || albums
+                    .iter()
+                    .map(|scope| scope.album_id.as_str())
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    > 1
                 || matches!(
                     selection.kind,
                     SelectionKind::Roots | SelectionKind::Artists | SelectionKind::Filter
                 ),
             activation_dry_run: is_activation_dry_run,
+            enrichment_mode,
+            persist_side_effects: true,
+            force_local_tags: false,
         };
         // Files that move take their whole album along, so an album is
         // never split between its old and new folder. An
@@ -1840,7 +2593,6 @@ impl Management {
                 scope.track_ids = None;
             }
         }
-        let person = snapshot.origin == Origin::Manual.as_str();
         // A preview of one album always reads it, so previewing an album by
         // itself still writes over changes made outside the app.
         let skip_organized = intent.skip_organized && ctx.wide;
@@ -1967,7 +2719,7 @@ impl Management {
     /// yet: the check it runs blocks the album here, and where the folder
     /// is managed automatically the album is marked as it would be.
     /// Previewing the album by itself overwrites the change.
-    fn hold_changed(
+    pub(super) fn hold_changed(
         &self,
         album_id: &str,
         job_id: &str,
@@ -2685,8 +3437,7 @@ impl Management {
                     .starts_with(super::custom::LOCAL_PREFIX)
             });
         if let Some(reason) = gate {
-            let allowed = snapshot.intent().tag_edit.is_some()
-                || (is_local_bundle && reason.code == "UNMATCHED_ALBUM");
+            let allowed = snapshot.intent().tag_edit.is_some() || is_local_bundle;
             if !allowed {
                 return Err(reason.into());
             }

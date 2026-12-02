@@ -1597,6 +1597,7 @@ pub async fn apply_edition_tags(
         expected_row_revision: body.expected_row_revision,
         idempotency_key: body.idempotency_key,
         confirmation: true,
+        selection: None,
     };
     let found =
         blocking(move || management.apply_edition_tags(&album_id, &job_id, request, &caller))
