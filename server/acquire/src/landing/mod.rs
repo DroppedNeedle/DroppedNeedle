@@ -367,7 +367,10 @@ impl LandingService {
             target.release_mbid = Some(planned.release_mbid.trim().to_ascii_lowercase());
             target.release_preferred = false;
         } else if !target.release_group_mbid.is_empty() {
-            let pin = match library.chosen_edition(&target.release_group_mbid).await {
+            let pin = match library
+                .chosen_edition_with_basis(&target.release_group_mbid)
+                .await
+            {
                 Ok(pin) => pin,
                 Err(error) => {
                     tracing::warn!(task_id = %task.id, %error, "chosen edition unreadable");
@@ -379,15 +382,7 @@ impl LandingService {
                 }
             };
             if let Some(pin) = pin {
-                if target
-                    .release_mbid
-                    .as_deref()
-                    .is_some_and(|asked| asked != pin)
-                {
-                    tracing::info!(task_id = %task.id, %pin, "landing follows the album's chosen edition");
-                }
-                target.release_mbid = Some(pin);
-                target.release_preferred = false;
+                apply_chosen_edition(&mut target, pin, &task.id);
             }
         }
         // Sizes key on the exact reported file, never on a bare name: two
@@ -1704,6 +1699,32 @@ fn checks_json(checks: &[Check]) -> String {
     })
 }
 
+/// Apply the album's chosen edition to a landing target.
+fn apply_chosen_edition(target: &mut Target, pin: crate::edition::ChosenEdition, task_id: &str) {
+    let is_upgrade = target.origin == "upgrade";
+    let automatic = pin.basis == crate::edition::EditionBasis::BestFit;
+    if is_upgrade && automatic {
+        if target.release_mbid.is_none() {
+            target.release_mbid = Some(pin.release_mbid);
+        }
+        target.release_preferred = true;
+    } else {
+        if target
+            .release_mbid
+            .as_deref()
+            .is_some_and(|asked| asked != pin.release_mbid)
+        {
+            tracing::info!(
+                task_id = %task_id,
+                pin = %pin.release_mbid,
+                "landing follows the album's chosen edition"
+            );
+        }
+        target.release_mbid = Some(pin.release_mbid);
+        target.release_preferred = false;
+    }
+}
+
 fn non_empty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -1768,5 +1789,54 @@ fn hold_item(
             file_size: None,
             file_modified_at: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edition::{ChosenEdition, EditionBasis};
+
+    #[test]
+    fn upgrade_release_preferred_never_bypasses_manual_edition_pin() {
+        let manual_pin = ChosenEdition {
+            release_mbid: "manual-release-mbid".to_owned(),
+            basis: EditionBasis::Manual,
+        };
+        let mut target = Target {
+            origin: "upgrade".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            release_mbid: Some("other-release-mbid".to_owned()),
+            release_preferred: true,
+            ..Target::default()
+        };
+        apply_chosen_edition(&mut target, manual_pin, "task-1");
+        assert!(
+            !target.release_preferred,
+            "manual pin must enforce strict release_preferred = false on upgrade"
+        );
+        assert_eq!(
+            target.release_mbid.as_deref(),
+            Some("manual-release-mbid"),
+            "manual pin must override the upgrade target's release_mbid"
+        );
+
+        let auto_pin = ChosenEdition {
+            release_mbid: "auto-release-mbid".to_owned(),
+            basis: EditionBasis::BestFit,
+        };
+        let mut auto_target = Target {
+            origin: "upgrade".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            release_mbid: None,
+            release_preferred: false,
+            ..Target::default()
+        };
+        apply_chosen_edition(&mut auto_target, auto_pin, "task-2");
+        assert!(auto_target.release_preferred);
+        assert_eq!(
+            auto_target.release_mbid.as_deref(),
+            Some("auto-release-mbid")
+        );
     }
 }

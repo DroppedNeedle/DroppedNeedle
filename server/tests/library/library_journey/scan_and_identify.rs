@@ -26,6 +26,11 @@ fn file_edition_review(store: &SqliteIdentifyStore, album_id: &str) -> String {
         reason_code: "EDITION_CLEARED_CONFLICT".to_owned(),
         distance: 0.0,
         penalties: Vec::new(),
+        release_date: None,
+        country: None,
+        media_formats: Vec::new(),
+        disambiguation: None,
+        total_tracks: None,
     };
     let id = format!("rev-{album_id}");
     droppedneedle_library::test_support::file_review(

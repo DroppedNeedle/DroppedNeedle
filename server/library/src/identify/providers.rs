@@ -46,10 +46,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use super::evidence::local_album;
-use super::models::{LocalAlbumFacts, RecallResult};
+use super::models::{LocalAlbumFacts, LocalTrackFacts, RecallResult};
 use super::sources::{
-    AlbumQuery, ArtistAnswer, Edition, EditionPage, EditionQuery, FingerprintSource, Prioritised,
-    ReleaseAnswer, ReleaseHit, ReleaseSource, SourceError, Unanswered, group_editions,
+    AlbumQuery, ArtistAnswer, Edition, EditionPage, EditionQuery, FingerprintSource,
+    GroupEditionHints, Prioritised, ReleaseAnswer, ReleaseHit, ReleaseSource, SourceError,
+    Unanswered, group_editions_with_hints,
 };
 use super::sqlite::SqliteIdentifyStore;
 use super::stores::fresh_release;
@@ -306,23 +307,51 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
         if releases.is_empty()
             && let Some(group) = named.take()
         {
-            named = self.named_editions(&local, &mut releases, group).await?;
+            named = self
+                .named_editions(&local, facts, &mut releases, group)
+                .await?;
             listed.clone_from(&named);
         }
 
-        let hits = self.search(facts, local.tracks.len()).await?;
-        for hit in pick_hits(&hits, local.tracks.len(), &releases) {
-            if let Some(release) = self.release(&hit.id, Some(&hit.release_group_id)).await? {
-                push_new(&mut releases, release);
+        // Tier 0: direct barcode / catalog number lookup before title/artist
+        // text tiers. A strong hit skips Tiers 1-4.
+        let mut tier0_strong = false;
+        let (raw_barcode, raw_catno) = raw_barcode_and_catno(facts);
+        if raw_barcode.is_some() || raw_catno.is_some() {
+            let id_hits = self
+                .releases
+                .search_by_identifiers(raw_barcode.as_deref(), raw_catno.as_deref())
+                .await?;
+            for hit in pick_hits(&id_hits, local.tracks.len(), &releases) {
+                if let Some(release) = self.release(&hit.id, Some(&hit.release_group_id)).await? {
+                    push_new(&mut releases, release);
+                }
             }
+            self.score_new(&local, &releases, &mut scored, &no_aliases)
+                .await?;
+            tier0_strong = scored.iter().any(|matched| {
+                matched.conflicts.is_empty()
+                    && matched.names_agree
+                    && matched.library_distance() <= STRONG
+            });
         }
 
-        self.score_new(&local, &releases, &mut scored, &no_aliases)
-            .await?;
+        if !tier0_strong {
+            let hits = self.search(facts, local.tracks.len()).await?;
+            for hit in pick_hits(&hits, local.tracks.len(), &releases) {
+                if let Some(release) = self.release(&hit.id, Some(&hit.release_group_id)).await? {
+                    push_new(&mut releases, release);
+                }
+            }
+            self.score_new(&local, &releases, &mut scored, &no_aliases)
+                .await?;
+        }
+
         if let Some(group) = best_group(&releases, &scored)
             && listed.as_deref() != Some(group.as_str())
         {
-            let editions = group_editions(self.releases, &group).await?;
+            let hints = group_edition_hints(&local, facts);
+            let editions = group_editions_with_hints(self.releases, &group, &hints).await?;
             self.fetch_editions(&local, &mut releases, &group, &editions)
                 .await?;
         }
@@ -432,6 +461,7 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
     async fn named_editions(
         &self,
         local: &LocalAlbum,
+        facts: &LocalAlbumFacts,
         releases: &mut Vec<Release>,
         mut group: String,
     ) -> Result<Option<String>, SourceError> {
@@ -455,6 +485,16 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
                     );
                     return Ok(None);
                 }
+            }
+        }
+        if editions.len() >= super::sources::GROUP_EDITIONS_CAP {
+            let hints = group_edition_hints(local, facts);
+            if !hints.is_empty() {
+                let extra = self
+                    .releases
+                    .search_group_editions_filtered(&group, &hints)
+                    .await?;
+                super::sources::merge_unique_editions(&mut editions, extra);
             }
         }
         let fetched = self
@@ -535,29 +575,72 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
             if !near.is_empty() {
                 return Ok(near);
             }
+            // Tier 3.5: forgiving fuzzy search when Tiers 1-3 found nothing.
+            let fuzzy_title = if loose.is_empty() { title } else { &loose };
+            let fuzzy_hits: Vec<ReleaseHit> = self
+                .releases
+                .search_album_forgiving(query(fuzzy_title, false))
+                .await?
+                .into_iter()
+                .filter(|hit| {
+                    let found = strip_edition_words(&hit.title);
+                    [&stripped, &loose]
+                        .iter()
+                        .any(|wanted| string_dist(wanted, &found) <= NAME_GATE)
+                })
+                .collect();
+            if !fuzzy_hits.is_empty() {
+                return Ok(fuzzy_hits);
+            }
         }
         if artist.is_empty() && !per_track {
             return Ok(Vec::new());
         }
-        let mut tracks: Vec<_> = facts.tracks.iter().collect();
-        tracks.sort_by_key(|track| (track.disc_number, track.track_number));
-        let Some((recording, track)) = tracks
-            .iter()
-            .map(|track| (without_brackets(&track.title), track))
-            .find(|(title, _)| !title.is_empty())
-        else {
-            return Ok(Vec::new());
-        };
-        let artist = if per_track {
-            let own = before_featuring(track.artist_name.trim());
-            if is_placeholder(own) || is_various(own) {
-                return Ok(Vec::new());
+        // Tier 4: probe up to two most distinctive tracks (skipping generic
+        // titles like Intro/Outro/Track 01). Probe the second track only if
+        // the first returns 0 hits or more than 20 noisy hits.
+        let candidates = pick_distinctive_tracks(&facts.tracks, per_track);
+        let mut first_hits: Option<Vec<ReleaseHit>> = None;
+        for (recording, track) in candidates {
+            let track_artist = if per_track {
+                let own = before_featuring(track.artist_name.trim());
+                if is_placeholder(own) || is_various(own) {
+                    continue;
+                }
+                own
+            } else {
+                artist
+            };
+            let hits = self
+                .releases
+                .search_recording(&recording, track_artist)
+                .await?;
+            match first_hits {
+                None => {
+                    if !hits.is_empty() && hits.len() <= 20 {
+                        return Ok(hits);
+                    }
+                    first_hits = Some(hits);
+                }
+                Some(prev) => {
+                    if prev.is_empty() {
+                        return Ok(hits);
+                    }
+                    if hits.is_empty() {
+                        return Ok(prev);
+                    }
+                    // Prefer releases appearing in both probes when the first
+                    // probe was broad (> 20 hits).
+                    let second_ids: HashSet<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+                    let (mut shared, rest): (Vec<_>, Vec<_>) = prev
+                        .into_iter()
+                        .partition(|hit| second_ids.contains(hit.id.as_str()));
+                    shared.extend(rest);
+                    return Ok(shared);
+                }
             }
-            own
-        } else {
-            artist
-        };
-        self.releases.search_recording(&recording, artist).await
+        }
+        Ok(first_hits.unwrap_or_default())
     }
 
     /// Weigh more editions of `group` than search recall fetches (a few
@@ -992,6 +1075,149 @@ fn search_artist(facts: &LocalAlbumFacts) -> SearchArtist<'_> {
     }
 }
 
+/// Extract the most common raw digit-only barcode (preserving leading zeros)
+/// and raw trimmed catalog number (preserving punctuation) across tracks.
+fn raw_barcode_and_catno(facts: &LocalAlbumFacts) -> (Option<String>, Option<String>) {
+    fn common(values: impl Iterator<Item = Option<String>>) -> Option<String> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for value in values.flatten() {
+            match counts.iter_mut().find(|(seen, _)| *seen == value) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((value, 1)),
+            }
+        }
+        counts
+            .into_iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+            .map(|(value, _)| value)
+    }
+    let barcode = common(facts.tracks.iter().map(|track| {
+        let digits: String = track
+            .barcode
+            .as_deref()?
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        (!digits.is_empty()).then_some(digits)
+    }));
+    let catalog_number = common(facts.tracks.iter().map(|track| {
+        let trimmed = track.catalog_number.as_deref()?.trim();
+        let lowered = trimmed.to_ascii_lowercase();
+        (!trimmed.is_empty() && lowered != "none" && lowered != "[none]")
+            .then(|| trimmed.to_owned())
+    }));
+    (barcode, catalog_number)
+}
+
+/// Build targeted release-group search hints for groups exceeding the
+/// paginated listing window (300 editions).
+fn group_edition_hints(local: &LocalAlbum, facts: &LocalAlbumFacts) -> GroupEditionHints {
+    let (barcode, catalog_number) = raw_barcode_and_catno(facts);
+    GroupEditionHints {
+        barcode,
+        catalog_number,
+        track_count: (!local.tracks.is_empty()).then_some(local.tracks.len()),
+        format: local.hints.media.clone(),
+        country: local.hints.country.clone(),
+        date: facts.year.map(|year| year.to_string()),
+    }
+}
+
+/// True for generic track titles that match thousands of unrelated releases.
+pub(crate) fn is_generic_track_title(title: &str) -> bool {
+    let normalized = title
+        .trim()
+        .to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if normalized.is_empty() {
+        return true;
+    }
+    if matches!(
+        normalized.as_str(),
+        "intro"
+            | "outro"
+            | "interlude"
+            | "skit"
+            | "untitled"
+            | "prelude"
+            | "postlude"
+            | "overture"
+            | "finale"
+            | "reprise"
+            | "hidden track"
+            | "bonus track"
+    ) {
+        return true;
+    }
+    if let Some(rest) = normalized.strip_prefix("track ") {
+        let rest = rest.trim();
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+    }
+    false
+}
+
+/// Pick up to two most distinctive tracks for Tier 4 recording recall:
+/// skip generic titles, prefer longest clean titles (without brackets),
+/// deduplicate identical cleaned titles, and when searching per-track skip
+/// placeholder or Various Artists track credits before truncating to two.
+pub(crate) fn pick_distinctive_tracks(
+    tracks: &[LocalTrackFacts],
+    per_track: bool,
+) -> Vec<(String, &LocalTrackFacts)> {
+    let mut cleaned: Vec<(String, &LocalTrackFacts)> = tracks
+        .iter()
+        .filter(|track| {
+            if !per_track {
+                return true;
+            }
+            let own = before_featuring(track.artist_name.trim());
+            !is_placeholder(own) && !is_various(own)
+        })
+        .filter_map(|track| {
+            let clean = without_brackets(&track.title);
+            (!clean.is_empty()).then_some((clean, track))
+        })
+        .collect();
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+    fn dedup_take_two(items: Vec<(String, &LocalTrackFacts)>) -> Vec<(String, &LocalTrackFacts)> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::with_capacity(2);
+        for (clean, track) in items {
+            if seen.insert(fold(&clean)) {
+                out.push((clean, track));
+                if out.len() == 2 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+    let mut distinctive: Vec<(String, &LocalTrackFacts)> = cleaned
+        .iter()
+        .filter(|(clean, _)| !is_generic_track_title(clean))
+        .cloned()
+        .collect();
+    if distinctive.is_empty() {
+        cleaned.sort_by_key(|(_, track)| (track.disc_number, track.track_number));
+        return dedup_take_two(cleaned);
+    }
+    distinctive.sort_by(|(a_title, a_track), (b_title, b_track)| {
+        b_title
+            .chars()
+            .count()
+            .cmp(&a_title.chars().count())
+            .then_with(|| {
+                (a_track.disc_number, a_track.track_number)
+                    .cmp(&(b_track.disc_number, b_track.track_number))
+            })
+    });
+    dedup_take_two(distinctive)
+}
+
 /// The title before a trailing "(...)" or "[...]", when something is left.
 fn without_trailing_bracket(title: &str) -> &str {
     let trimmed = title.trim_end();
@@ -1104,5 +1330,446 @@ mod tests {
         // Junk symbols stand for no artist; a band's symbols do not.
         assert!(is_placeholder("????"));
         assert!(!is_placeholder("!!!"));
+    }
+
+    #[test]
+    fn distinctive_tracks_skip_generic_titles_and_prefer_longest() {
+        let track = |n: u32, title: &str| LocalTrackFacts {
+            local_track_id: format!("t{n}"),
+            title: title.to_owned(),
+            artist_name: "Artist".to_owned(),
+            track_number: n,
+            disc_number: 1,
+            ..LocalTrackFacts::default()
+        };
+        let tracks = vec![
+            track(1, "Intro"),
+            track(2, "Track 02"),
+            track(3, "Short"),
+            track(4, "The Longest Distinctive Title (Remastered)"),
+            track(5, "The Longest Distinctive Title (Live)"),
+            track(6, "Another Very Distinctive Track"),
+        ];
+        let picked = pick_distinctive_tracks(&tracks, false);
+        assert_eq!(picked.len(), 2);
+        assert_eq!(picked[0].0, "Another Very Distinctive Track");
+        assert_eq!(picked[1].0, "The Longest Distinctive Title");
+
+        // All generic falls back to ordered non-empty tracks.
+        let generic_only = vec![track(1, "Intro"), track(2, "Outro")];
+        let fallback = pick_distinctive_tracks(&generic_only, false);
+        assert_eq!(fallback.len(), 2);
+        assert_eq!(fallback[0].0, "Intro");
+
+        // In per_track mode, skip placeholder / VA artists before truncating.
+        let mut va_track = track(1, "Very Long Compilation Track Without Real Artist");
+        va_track.artist_name = "Various Artists".to_owned();
+        let mut real_a = track(2, "Real Artist Track One");
+        real_a.artist_name = "Artist A".to_owned();
+        let mut real_b = track(3, "Real Artist Track Two");
+        real_b.artist_name = "Artist B".to_owned();
+        let per_track_items = [va_track, real_a, real_b];
+        let per_track_picked = pick_distinctive_tracks(&per_track_items, true);
+        assert_eq!(per_track_picked.len(), 2);
+        assert_eq!(per_track_picked[0].0, "Real Artist Track One");
+        assert_eq!(per_track_picked[1].0, "Real Artist Track Two");
+    }
+
+    #[test]
+    fn recall_query_builders_cover_identifiers_forgiving_and_filtered_group() {
+        let id_q =
+            super::super::sources::build_identifier_query(Some("0-12345 67890-5"), Some("CAT-001"))
+                .expect("identifier query");
+        assert!(id_q.contains(r#"barcode:"012345678905""#));
+        assert!(id_q.contains(r#"catno:"CAT\-001""#));
+        assert_eq!(
+            super::super::sources::build_identifier_query(None, Some("[none]")),
+            None
+        );
+        assert_eq!(
+            super::super::sources::build_identifier_query(Some("none"), None),
+            None
+        );
+        assert_eq!(
+            super::super::sources::build_identifier_query(Some("N/A"), None),
+            None
+        );
+        let upc_q =
+            super::super::sources::build_identifier_query(Some("00602478153457"), Some("CAT-001"))
+                .expect("upc query");
+        assert!(
+            upc_q.contains(r#"barcode:"00602478153457""#),
+            "leading zeros must be preserved: {upc_q}"
+        );
+        assert!(upc_q.contains(r#"catno:"CAT\-001""#));
+
+        let facts_with_upc = LocalAlbumFacts {
+            local_album_id: "a-upc".to_owned(),
+            title: "Album".to_owned(),
+            album_artist_name: "Artist".to_owned(),
+            tracks: vec![LocalTrackFacts {
+                local_track_id: "t1".to_owned(),
+                title: "Song".to_owned(),
+                artist_name: "Artist".to_owned(),
+                barcode: Some("00602478153457".to_owned()),
+                catalog_number: Some("CAT-001".to_owned()),
+                ..LocalTrackFacts::default()
+            }],
+            ..LocalAlbumFacts::default()
+        };
+        let local_upc = local_album(&facts_with_upc, &HashMap::new());
+        let hints_upc = group_edition_hints(&local_upc, &facts_with_upc);
+        assert_eq!(hints_upc.barcode.as_deref(), Some("00602478153457"));
+        assert_eq!(hints_upc.catalog_number.as_deref(), Some("CAT-001"));
+
+        let placeholder_filtered = super::super::sources::build_filtered_group_query(
+            "11111111-1111-1111-1111-111111111111",
+            &GroupEditionHints {
+                barcode: Some("none".to_owned()),
+                ..GroupEditionHints::default()
+            },
+        );
+        assert_eq!(placeholder_filtered, None);
+
+        let fuzzy = super::super::sources::build_forgiving_release_query(AlbumQuery {
+            title: "Sunflwer",
+            artist: "Post Malne",
+            track_count: 10,
+            various: false,
+            words: false,
+        })
+        .expect("forgiving query");
+        assert!(fuzzy.contains("release:"));
+        assert!(fuzzy.contains("Sunflwer~"));
+        assert!(fuzzy.contains("artist:"));
+
+        let filtered = super::super::sources::build_filtered_group_query(
+            "11111111-1111-1111-1111-111111111111",
+            &GroupEditionHints {
+                barcode: Some("5099902987620".to_owned()),
+                catalog_number: Some("EMI 001".to_owned()),
+                track_count: Some(12),
+                format: Some("CD".to_owned()),
+                country: Some("GB".to_owned()),
+                date: Some("1997".to_owned()),
+            },
+        )
+        .expect("filtered group query");
+        assert!(filtered.starts_with("rgid:11111111-1111-1111-1111-111111111111 AND ("));
+        assert!(filtered.contains("tracks:12"));
+        assert!(filtered.contains(r#"country:"GB""#));
+    }
+
+    #[tokio::test]
+    async fn recall_tiers_and_large_group_filter_orchestrate_correctly() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FakeSource {
+            id_calls: AtomicUsize,
+            album_calls: AtomicUsize,
+            forgiving_calls: AtomicUsize,
+            recording_calls: AtomicUsize,
+            filtered_group_calls: AtomicUsize,
+            mode: &'static str,
+        }
+
+        impl ReleaseSource for FakeSource {
+            fn search<'a>(
+                &'a self,
+                _title: &'a str,
+                _artist: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn search_by_identifiers<'a>(
+                &'a self,
+                _barcode: Option<&'a str>,
+                _catno: Option<&'a str>,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                self.id_calls.fetch_add(1, Ordering::SeqCst);
+                let mode = self.mode;
+                Box::pin(async move {
+                    if mode == "tier0" {
+                        Ok(vec![ReleaseHit {
+                            id: "rel-tier0".to_owned(),
+                            release_group_id: "rg-tier0".to_owned(),
+                            score: 100,
+                            track_count: Some(1),
+                            title: "Target Album".to_owned(),
+                        }])
+                    } else {
+                        Ok(Vec::new())
+                    }
+                })
+            }
+
+            fn search_album<'a>(
+                &'a self,
+                _query: AlbumQuery<'a>,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                self.album_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn search_album_forgiving<'a>(
+                &'a self,
+                _query: AlbumQuery<'a>,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                self.forgiving_calls.fetch_add(1, Ordering::SeqCst);
+                let mode = self.mode;
+                Box::pin(async move {
+                    if mode == "tier35" {
+                        Ok(vec![ReleaseHit {
+                            id: "rel-fuzzy".to_owned(),
+                            release_group_id: "rg-fuzzy".to_owned(),
+                            score: 90,
+                            track_count: Some(1),
+                            title: "Target Album".to_owned(),
+                        }])
+                    } else {
+                        Ok(Vec::new())
+                    }
+                })
+            }
+
+            fn search_recording<'a>(
+                &'a self,
+                title: &'a str,
+                _artist: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                let call = self.recording_calls.fetch_add(1, Ordering::SeqCst);
+                let mode = self.mode;
+                let title = title.to_owned();
+                Box::pin(async move {
+                    if mode == "tier4_noisy" {
+                        if call == 0 {
+                            // 21 hits triggers second-track probe and intersection ranking.
+                            let mut hits: Vec<ReleaseHit> = (0..21)
+                                .map(|i| ReleaseHit {
+                                    id: format!("noise-{i}"),
+                                    release_group_id: format!("rg-noise-{i}"),
+                                    score: 80,
+                                    track_count: Some(2),
+                                    title: String::new(),
+                                })
+                                .collect();
+                            hits[15].id = "shared-rel".to_owned();
+                            Ok(hits)
+                        } else {
+                            assert_ne!(title, "Intro");
+                            Ok(vec![ReleaseHit {
+                                id: "shared-rel".to_owned(),
+                                release_group_id: "rg-shared".to_owned(),
+                                score: 95,
+                                track_count: Some(2),
+                                title: String::new(),
+                            }])
+                        }
+                    } else {
+                        Ok(Vec::new())
+                    }
+                })
+            }
+
+            fn search_editions<'a>(
+                &'a self,
+                query: &'a EditionQuery,
+            ) -> futures_util::future::BoxFuture<'a, Result<EditionPage, SourceError>> {
+                let offset = query.offset;
+                Box::pin(async move {
+                    Ok(EditionPage {
+                        total: 350,
+                        offset: u64::from(offset),
+                        items: vec![Edition {
+                            release_mbid: format!("page-{offset}"),
+                            release_group_mbid: "rg-huge".to_owned(),
+                            title: "Huge".to_owned(),
+                            artist_name: "Artist".to_owned(),
+                            date: None,
+                            country: None,
+                            status: None,
+                            media_formats: Vec::new(),
+                            track_count: 1,
+                            disc_count: 1,
+                            barcode: None,
+                            catalogue_number: None,
+                            label: None,
+                            packaging: None,
+                            disambiguation: None,
+                            score: 100,
+                        }],
+                    })
+                })
+            }
+
+            fn search_group_editions_filtered<'a>(
+                &'a self,
+                _group: &'a str,
+                _hints: &'a GroupEditionHints,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<Edition>, SourceError>>
+            {
+                self.filtered_group_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    Ok(vec![Edition {
+                        release_mbid: "filtered-hit".to_owned(),
+                        release_group_mbid: "rg-huge".to_owned(),
+                        title: "Huge".to_owned(),
+                        artist_name: "Artist".to_owned(),
+                        date: None,
+                        country: Some("JP".to_owned()),
+                        status: None,
+                        media_formats: vec!["CD".to_owned()],
+                        track_count: 1,
+                        disc_count: 1,
+                        barcode: Some("123456".to_owned()),
+                        catalogue_number: None,
+                        label: None,
+                        packaging: None,
+                        disambiguation: None,
+                        score: 100,
+                    }])
+                })
+            }
+
+            fn release<'a>(
+                &'a self,
+                _mbid: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Option<Release>, SourceError>>
+            {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn canonical_recording<'a>(
+                &'a self,
+                _mbid: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Option<String>, SourceError>>
+            {
+                Box::pin(async { Ok(None) })
+            }
+        }
+
+        // >300-edition group triggers filtered search and merges deduped result.
+        let source = FakeSource {
+            id_calls: AtomicUsize::new(0),
+            album_calls: AtomicUsize::new(0),
+            forgiving_calls: AtomicUsize::new(0),
+            recording_calls: AtomicUsize::new(0),
+            filtered_group_calls: AtomicUsize::new(0),
+            mode: "large",
+        };
+        let hints = GroupEditionHints {
+            country: Some("JP".to_owned()),
+            ..GroupEditionHints::default()
+        };
+        let editions = group_editions_with_hints(&source, "rg-huge", &hints)
+            .await
+            .expect("group editions");
+        assert_eq!(source.filtered_group_calls.load(Ordering::SeqCst), 1);
+        assert!(editions.iter().any(|e| e.release_mbid == "filtered-hit"));
+
+        // Tier 3.5 & Tier 4 intersection via Recall::search.
+        let db = droppedneedle_kernel::db::Db::scratch("recall-tiers").expect("db");
+        let store = Arc::new(SqliteIdentifyStore::new(
+            db,
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
+        ));
+        let cpu = BlockingPool::new(1);
+        struct NoAudio;
+        impl FingerprintSource for NoAudio {
+            fn identify<'a>(
+                &'a self,
+                _tracks: &'a [LocalTrackFacts],
+                _priority: RequestPriority,
+            ) -> futures_util::future::BoxFuture<
+                'a,
+                Result<
+                    super::super::sources::AudioMatches,
+                    super::super::sources::AcoustIdUnavailable,
+                >,
+            > {
+                Box::pin(async { Ok(super::super::sources::AudioMatches::default()) })
+            }
+        }
+
+        let fuzzy_src = FakeSource {
+            id_calls: AtomicUsize::new(0),
+            album_calls: AtomicUsize::new(0),
+            forgiving_calls: AtomicUsize::new(0),
+            recording_calls: AtomicUsize::new(0),
+            filtered_group_calls: AtomicUsize::new(0),
+            mode: "tier35",
+        };
+        let recall_fuzzy = Recall {
+            album: "a1",
+            releases: &fuzzy_src,
+            store: &store,
+            audio: &NoAudio,
+            cpu: &cpu,
+            priority: RequestPriority::BackgroundSync,
+            refused: Mutex::new(HashSet::new()),
+        };
+        let facts = LocalAlbumFacts {
+            local_album_id: "a1".to_owned(),
+            title: "Targt Album".to_owned(),
+            album_artist_name: "Artist".to_owned(),
+            tracks: vec![
+                LocalTrackFacts {
+                    local_track_id: "t1".to_owned(),
+                    title: "Intro".to_owned(),
+                    artist_name: "Artist".to_owned(),
+                    track_number: 1,
+                    disc_number: 1,
+                    ..LocalTrackFacts::default()
+                },
+                LocalTrackFacts {
+                    local_track_id: "t2".to_owned(),
+                    title: "Very Distinctive Track One".to_owned(),
+                    artist_name: "Artist".to_owned(),
+                    track_number: 2,
+                    disc_number: 1,
+                    ..LocalTrackFacts::default()
+                },
+                LocalTrackFacts {
+                    local_track_id: "t3".to_owned(),
+                    title: "Second Distinctive Track Title".to_owned(),
+                    artist_name: "Artist".to_owned(),
+                    track_number: 3,
+                    disc_number: 1,
+                    ..LocalTrackFacts::default()
+                },
+            ],
+            ..LocalAlbumFacts::default()
+        };
+        let fuzzy_hits = recall_fuzzy.search(&facts, 3).await.expect("fuzzy search");
+        assert_eq!(fuzzy_src.forgiving_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fuzzy_src.recording_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fuzzy_hits[0].id, "rel-fuzzy");
+
+        let tier4_src = FakeSource {
+            id_calls: AtomicUsize::new(0),
+            album_calls: AtomicUsize::new(0),
+            forgiving_calls: AtomicUsize::new(0),
+            recording_calls: AtomicUsize::new(0),
+            filtered_group_calls: AtomicUsize::new(0),
+            mode: "tier4_noisy",
+        };
+        let recall_t4 = Recall {
+            album: "a1",
+            releases: &tier4_src,
+            store: &store,
+            audio: &NoAudio,
+            cpu: &cpu,
+            priority: RequestPriority::BackgroundSync,
+            refused: Mutex::new(HashSet::new()),
+        };
+        let t4_hits = recall_t4.search(&facts, 3).await.expect("tier4 search");
+        assert_eq!(tier4_src.recording_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(t4_hits[0].id, "shared-rel", "intersection ranks first");
     }
 }

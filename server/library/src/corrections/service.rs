@@ -12,7 +12,8 @@ use super::artists;
 use super::membership::{self, Run};
 use super::models::{
     Applied, ApplyMeta, ArtistMergeOutcome, ArtistMergeRequest, CorrectionError, CorrectionKind,
-    MembershipKind, MembershipOutcome, MembershipRequest, PairJoinRequest, Previewed, RetagPair,
+    GroupingLockResponse, MembershipKind, MembershipOutcome, MembershipRequest, PairJoinRequest,
+    Previewed, RetagPair,
 };
 use super::reasons;
 use super::reset;
@@ -118,6 +119,84 @@ impl Corrections {
                 )?;
                 Ok(applied)
             })
+    }
+
+    /// Set or clear an album's grouping lock so rescans will not regroup its
+    /// tracks. Rejects stale revisions with a conflict.
+    pub fn set_album_grouping_lock(
+        &self,
+        album_id: &str,
+        locked: bool,
+        expected_album_revision: i64,
+        actor: &str,
+    ) -> Result<GroupingLockResponse, CorrectionError> {
+        let now = self.clock.now_secs();
+        let album_id = album_id.trim().to_owned();
+        let actor = actor.to_owned();
+        self.db.write_blocking(
+            Lane::Foreground,
+            "corrections.set_album_grouping_lock",
+            |tx| {
+                let Some(current) = tx
+                    .query_row(
+                        crate::corrections::sql::READ_ALBUM_GROUPING_LOCK.text(),
+                        params![album_id],
+                        crate::corrections::sql::AlbumGroupingLockRow::read,
+                    )
+                    .optional()?
+                else {
+                    return Err(CorrectionError::NotFound(reasons::ALBUM_NOT_FOUND));
+                };
+                if current.row_revision != expected_album_revision {
+                    return Err(CorrectionError::Conflict(reasons::REVISION_STALE));
+                }
+                let changed = tx.execute(
+                    crate::corrections::sql::SET_ALBUM_GROUPING_LOCK.text(),
+                    params![
+                        album_id,
+                        i64::from(locked),
+                        crate::clock::ms(now),
+                        expected_album_revision,
+                    ],
+                )?;
+                if changed != 1 {
+                    return Err(CorrectionError::Conflict(reasons::REVISION_STALE));
+                }
+                let album_revision = expected_album_revision + 1;
+                let catalog_revision = crate::catalog_revision::bump_catalog(tx)?;
+                let response = GroupingLockResponse {
+                    local_album_id: album_id.clone(),
+                    grouping_locked: locked,
+                    album_revision,
+                    catalog_revision,
+                };
+                crate::catalog_actions::record_action(
+                    tx,
+                    crate::catalog_actions::CatalogAction {
+                        actor: &actor,
+                        kind: ActionKind::Reset,
+                        album_id: &album_id,
+                        job_id: None,
+                        before: serde_json::json!({
+                            "grouping_locked": current.grouping_locked,
+                            "album_revision": current.row_revision,
+                        }),
+                        after: serde_json::json!({
+                            "grouping_locked": locked,
+                            "album_revision": album_revision,
+                            "catalog_revision": catalog_revision,
+                        }),
+                        reason: if locked {
+                            "GROUPING_LOCK_SET"
+                        } else {
+                            "GROUPING_LOCK_CLEARED"
+                        },
+                    },
+                    now,
+                )?;
+                Ok(response)
+            },
+        )
     }
 
     /// What an administrator's artist merge would do, and its token.

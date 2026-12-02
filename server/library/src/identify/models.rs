@@ -33,7 +33,7 @@ pub enum IdentificationOutcome {
 }
 
 /// One candidate the matcher scored.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CandidateEvidence {
     pub candidate_key: String,
     pub release_group_mbid: String,
@@ -50,6 +50,21 @@ pub struct CandidateEvidence {
     /// What the distance is made of, largest share first.
     #[serde(default)]
     pub penalties: Vec<PenaltyShare>,
+    /// Candidate release date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    /// Candidate country code (`US`, `GB`, `XW`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// Candidate medium formats (`CD`, `Digital Media`, ...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_formats: Vec<String>,
+    /// Candidate release disambiguation comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disambiguation: Option<String>,
+    /// Total tracks on the candidate release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tracks: Option<usize>,
 }
 
 impl CandidateEvidence {
@@ -68,6 +83,31 @@ impl CandidateEvidence {
     }
 }
 
+/// Track-level local-vs-candidate diff captured for transparent review and
+/// edition-picker display.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackDiff {
+    pub local_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_duration_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_duration_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_delta_secs: Option<f64>,
+    #[serde(default)]
+    pub local_disc_number: u32,
+    #[serde(default)]
+    pub local_track_number: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_disc_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_track_position: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_distance: Option<f64>,
+}
+
 /// Per-track evidence inside one candidate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackEvidence {
@@ -76,6 +116,9 @@ pub struct TrackEvidence {
     pub evidence_kinds: Vec<String>,
     pub recording_mbid: Option<String>,
     pub release_track_mbid: Option<String>,
+    /// Local-vs-candidate diff for this track, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<TrackDiff>,
 }
 
 /// The durable album identity row: what the library believes, and why.

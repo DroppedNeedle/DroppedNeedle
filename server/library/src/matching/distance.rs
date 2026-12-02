@@ -17,12 +17,13 @@ use super::strings::string_dist;
 pub fn weight(key: &str) -> f64 {
     match key {
         "artist" | "album" | "track_title" => 3.0,
-        "album_id" => 5.0,
+        "album_id" | "live_date" => 5.0,
         "recording_id" => 10.0,
         "tracks" | "track_artist" | "track_length" => 2.0,
         "media_count" | "year" | "track_index" => 1.0,
         "missing_tracks" => 0.6,
         "unmatched_tracks" => 0.9,
+        "track_artist_solo" => 0.5,
         _ => 0.5,
     }
 }

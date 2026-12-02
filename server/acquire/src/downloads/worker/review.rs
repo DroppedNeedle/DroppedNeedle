@@ -207,8 +207,7 @@ impl DownloadWorker {
             Some(plan)
                 if mode == ReviewMode::WhenUnsure
                     && target.release_preferred
-                    && target.wanted.is_empty()
-                    && !upgrade =>
+                    && target.wanted.is_empty() =>
             {
                 self.fit_other_edition(task, plan, &mut candidates).await
             }
@@ -276,7 +275,7 @@ impl DownloadWorker {
             }
             _ => JobPayload {
                 release_mbid,
-                release_preferred: false,
+                release_preferred: target.release_preferred,
                 tracks_total: (!target.tracklist.is_empty()).then_some(target.tracklist.len()),
                 candidates,
             },

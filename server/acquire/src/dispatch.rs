@@ -290,11 +290,21 @@ impl DownloadDispatch {
         let chosen = match release_mbid {
             None if !is_track => chosen_edition(self.journal.db().db(), key)
                 .await
-                .map_err(|error| DispatchError::from(StoreError::Db(error)))?
-                .map(|edition| edition.release_mbid),
+                .map_err(|error| DispatchError::from(StoreError::Db(error)))?,
             _ => None,
         };
-        let release_mbid = release_mbid.or(chosen.as_deref());
+        let release_preferred = release_mbid.is_none()
+            && request.origin == DispatchOrigin::Upgrade
+            && chosen
+                .as_ref()
+                .is_some_and(|edition| edition.basis == crate::edition::EditionBasis::BestFit);
+        let chosen_mbid = chosen.as_ref().map(|edition| edition.release_mbid.as_str());
+        let details_release_mbid = if release_preferred {
+            None
+        } else {
+            release_mbid.or(chosen_mbid)
+        };
+        let plan_release_mbid = release_mbid.or(chosen_mbid);
         let (release_group_mbid, recording_mbid) = if is_track {
             (String::new(), key.to_owned())
         } else {
@@ -311,12 +321,13 @@ impl DownloadDispatch {
             retry_count: 0,
         };
         let details = TaskDetails {
-            release_mbid: release_mbid.map(str::to_owned),
+            release_mbid: details_release_mbid.map(str::to_owned),
             track_title: is_track.then(|| request.title.clone()),
             ..TaskDetails::default()
         };
         let plan = TaskPlan {
-            release_mbid: release_mbid.map(str::to_owned),
+            release_mbid: plan_release_mbid.map(str::to_owned),
+            release_preferred,
             album_wanted: wanted,
             planned_album,
             album_version: matches!(

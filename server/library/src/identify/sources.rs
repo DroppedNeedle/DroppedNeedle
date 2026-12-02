@@ -35,7 +35,7 @@ use droppedneedle_providers::musicbrainz::models::Relation;
 use droppedneedle_providers::musicbrainz::{
     ArtistCreditName, Criticality, LiveSource, MbRelease, MusicBrainzClient, MusicBrainzView,
     RecordingSearchHit, ReleaseSearchHit, build_recording_query, build_release_match_query,
-    build_release_words_query, hit_score, is_valid_mbid,
+    build_release_words_query, escape_lucene_phrase, forgiving_term, hit_score, is_valid_mbid,
 };
 use droppedneedle_providers::{
     CacheKey, Fetched, PayloadKind, Policy, ProviderCacheStore, ProviderError,
@@ -141,6 +141,15 @@ pub trait ReleaseSource: Send + Sync {
         artist: &'a str,
     ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>;
 
+    /// Releases matching a barcode or catalog number directly (Tier 0 recall).
+    fn search_by_identifiers<'a>(
+        &'a self,
+        _barcode: Option<&'a str>,
+        _catno: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// Releases for identifying a local album. Sources with a search index
     /// rank releases with the local track count first, and Various Artists
     /// releases first for a compilation; the default is [`Self::search`].
@@ -152,6 +161,26 @@ pub trait ReleaseSource: Send + Sync {
             return Box::pin(async { Ok(Vec::new()) });
         }
         self.search(query.title, query.artist)
+    }
+
+    /// Fuzzy/forgiving release search (Tier 3.5 recall) when exact and
+    /// word queries find nothing.
+    fn search_album_forgiving<'a>(
+        &'a self,
+        _query: AlbumQuery<'a>,
+    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Targeted edition lookup within a large release group (`> 300` editions)
+    /// filtered by local hints (barcode, catalog number, track count, format,
+    /// country, date).
+    fn search_group_editions_filtered<'a>(
+        &'a self,
+        _group: &'a str,
+        _hints: &'a GroupEditionHints,
+    ) -> BoxFuture<'a, Result<Vec<Edition>, SourceError>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     /// Releases that carry a recording of this title by this artist,
@@ -248,6 +277,33 @@ pub enum ReleaseAnswer {
 /// Releases per page, and pages at most, when listing a group's editions.
 const GROUP_PAGE: u32 = 100;
 const GROUP_PAGES: u32 = 3;
+/// Maximum editions returned by paginated release-group listing before a
+/// targeted hint-filtered query supplements it.
+pub(crate) const GROUP_EDITIONS_CAP: usize = (GROUP_PAGES * GROUP_PAGE) as usize;
+
+/// Local file hints used to run a targeted edition search inside a release
+/// group whose edition count exceeds the paginated listing window (300).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupEditionHints {
+    pub barcode: Option<String>,
+    pub catalog_number: Option<String>,
+    pub track_count: Option<usize>,
+    pub format: Option<String>,
+    pub country: Option<String>,
+    pub date: Option<String>,
+}
+
+impl GroupEditionHints {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.barcode.is_none()
+            && self.catalog_number.is_none()
+            && self.track_count.filter(|&c| c > 0).is_none()
+            && self.format.is_none()
+            && self.country.is_none()
+            && self.date.is_none()
+    }
+}
 
 /// Every edition of release group `group`, from the release index: pages
 /// of [`GROUP_PAGE`] until an empty page or the index's total, at most
@@ -257,7 +313,7 @@ pub async fn group_editions(
     source: &(impl ReleaseSource + ?Sized),
     group: &str,
 ) -> Result<Vec<Edition>, SourceError> {
-    list_pages(group, |offset| async move {
+    let (editions, _) = list_pages(group, |offset| async move {
         source
             .search_editions(&EditionQuery {
                 title: String::new(),
@@ -268,12 +324,53 @@ pub async fn group_editions(
             })
             .await
     })
-    .await
+    .await?;
+    Ok(editions)
+}
+
+/// [`group_editions`], adding a targeted hint-filtered release query when the
+/// release group has more than `GROUP_PAGES * GROUP_PAGE` (300) editions and
+/// local files carry hints that narrow the search.
+pub async fn group_editions_with_hints(
+    source: &(impl ReleaseSource + ?Sized),
+    group: &str,
+    hints: &GroupEditionHints,
+) -> Result<Vec<Edition>, SourceError> {
+    let (mut editions, total) = list_pages(group, |offset| async move {
+        source
+            .search_editions(&EditionQuery {
+                title: String::new(),
+                artist: String::new(),
+                release_group_mbid: Some(group.to_owned()),
+                limit: GROUP_PAGE,
+                offset,
+            })
+            .await
+    })
+    .await?;
+    if total > GROUP_EDITIONS_CAP as u64 && !hints.is_empty() {
+        let extra = source.search_group_editions_filtered(group, hints).await?;
+        merge_unique_editions(&mut editions, extra);
+    }
+    Ok(editions)
+}
+
+/// Append editions whose release MBID is not already in `editions`.
+pub(crate) fn merge_unique_editions(editions: &mut Vec<Edition>, extra: Vec<Edition>) {
+    for edition in extra {
+        if !editions.iter().any(|known| {
+            known
+                .release_mbid
+                .eq_ignore_ascii_case(&edition.release_mbid)
+        }) {
+            editions.push(edition);
+        }
+    }
 }
 
 /// [`group_editions`]'s paging over `page`, which answers the page at an
-/// offset.
-async fn list_pages<E, F, Fut>(group: &str, mut page: F) -> Result<Vec<Edition>, E>
+/// offset, returning `(editions, total)`.
+async fn list_pages<E, F, Fut>(group: &str, mut page: F) -> Result<(Vec<Edition>, u64), E>
 where
     F: FnMut(u32) -> Fut,
     Fut: Future<Output = Result<EditionPage, E>>,
@@ -297,7 +394,7 @@ where
             "release group has more editions than are listed"
         );
     }
-    Ok(editions)
+    Ok((editions, total))
 }
 
 /// Search hits that name their release group, with their track totals.
@@ -378,6 +475,110 @@ const RELEASE_INCLUDES: [&str; 6] = [
     "release-groups",
 ];
 
+/// Build a Lucene query for barcode and/or catalog number lookup.
+pub(crate) fn build_identifier_query(barcode: Option<&str>, catno: Option<&str>) -> Option<String> {
+    let mut clauses = Vec::new();
+    if let Some(raw) = barcode {
+        let cleaned: String = raw.chars().filter(char::is_ascii_digit).collect();
+        if !cleaned.is_empty() {
+            clauses.push(format!(r#"barcode:"{}""#, escape_lucene_phrase(&cleaned)));
+        }
+    }
+    if let Some(raw) = catno {
+        let trimmed = raw.trim();
+        let lowered = trimmed.to_ascii_lowercase();
+        if !trimmed.is_empty() && lowered != "none" && lowered != "[none]" {
+            clauses.push(format!(r#"catno:"{}""#, escape_lucene_phrase(trimmed)));
+        }
+    }
+    (!clauses.is_empty()).then(|| clauses.join(" OR "))
+}
+
+/// Build a forgiving fuzzy Lucene query for release recall (Tier 3.5).
+pub(crate) fn build_forgiving_release_query(query: AlbumQuery<'_>) -> Option<String> {
+    let term = forgiving_term(query.title.trim())?;
+    let title_clause = format!("release:{term}");
+    let mut lucene = title_clause.clone();
+    let artist = query.artist.trim();
+    if !artist.is_empty() {
+        if let Some(artist_term) = forgiving_term(artist) {
+            lucene.push_str(&format!(" AND artist:{artist_term}"));
+        } else {
+            lucene.push_str(&format!(
+                r#" AND artist:"{}""#,
+                escape_lucene_phrase(artist)
+            ));
+        }
+    }
+    let mut boosts = Vec::new();
+    if query.track_count > 0 {
+        boosts.push(format!("tracks:{}^2", query.track_count));
+    }
+    if query.various {
+        boosts.push(format!(
+            r#"arid:"{}"^2"#,
+            escape_lucene_phrase(VARIOUS_ARTISTS_MBID)
+        ));
+    }
+    if !boosts.is_empty() {
+        lucene = format!("{lucene} AND ({} OR {title_clause})", boosts.join(" OR "));
+    }
+    Some(lucene)
+}
+
+/// Build a targeted Lucene query scoped to `rgid:<group>` with local hints.
+pub(crate) fn build_filtered_group_query(group: &str, hints: &GroupEditionHints) -> Option<String> {
+    let group = group.trim().to_ascii_lowercase();
+    if !is_valid_mbid(&group) {
+        return None;
+    }
+    let mut clauses = Vec::new();
+    if let Some(raw) = hints.barcode.as_deref() {
+        let cleaned: String = raw.chars().filter(char::is_ascii_digit).collect();
+        if !cleaned.is_empty() {
+            clauses.push(format!(r#"barcode:"{}""#, escape_lucene_phrase(&cleaned)));
+        }
+    }
+    if let Some(raw) = hints.catalog_number.as_deref() {
+        let trimmed = raw.trim();
+        let lowered = trimmed.to_ascii_lowercase();
+        if !trimmed.is_empty() && lowered != "none" && lowered != "[none]" {
+            clauses.push(format!(r#"catno:"{}""#, escape_lucene_phrase(trimmed)));
+        }
+    }
+    if let Some(count) = hints.track_count.filter(|&c| c > 0) {
+        clauses.push(format!("tracks:{count}"));
+    }
+    if let Some(format) = hints
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        clauses.push(format!(r#"format:"{}""#, escape_lucene_phrase(format)));
+    }
+    if let Some(country) = hints
+        .country
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        clauses.push(format!(r#"country:"{}""#, escape_lucene_phrase(country)));
+    }
+    if let Some(date) = hints
+        .date
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        clauses.push(format!(r#"date:"{}""#, escape_lucene_phrase(date)));
+    }
+    if clauses.is_empty() {
+        return None;
+    }
+    Some(format!("rgid:{group} AND ({})", clauses.join(" OR ")))
+}
+
 impl ReleaseSource for MusicBrainzView {
     fn search<'a>(
         &'a self,
@@ -387,6 +588,23 @@ impl ReleaseSource for MusicBrainzView {
         Box::pin(async move {
             let page = self
                 .search_releases(title, artist, SEARCH_LIMIT, Criticality::IdentityCritical)
+                .await
+                .map_err(|error| SourceError(error.to_string()))?;
+            Ok(release_hits(page.items))
+        })
+    }
+
+    fn search_by_identifiers<'a>(
+        &'a self,
+        barcode: Option<&'a str>,
+        catno: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+        Box::pin(async move {
+            let Some(lucene) = build_identifier_query(barcode, catno) else {
+                return Ok(Vec::new());
+            };
+            let page = self
+                .search_releases_query(&lucene, SEARCH_LIMIT, Criticality::IdentityCritical)
                 .await
                 .map_err(|error| SourceError(error.to_string()))?;
             Ok(release_hits(page.items))
@@ -413,6 +631,49 @@ impl ReleaseSource for MusicBrainzView {
                 .await
                 .map_err(|error| SourceError(error.to_string()))?;
             Ok(release_hits(page.items))
+        })
+    }
+
+    fn search_album_forgiving<'a>(
+        &'a self,
+        query: AlbumQuery<'a>,
+    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+        Box::pin(async move {
+            let Some(lucene) = build_forgiving_release_query(query) else {
+                return Ok(Vec::new());
+            };
+            match self
+                .search_releases_query(&lucene, SEARCH_LIMIT, Criticality::IdentityCritical)
+                .await
+            {
+                Ok(page) => Ok(release_hits(page.items)),
+                Err(ProviderError::BadRequest { status: 400, .. }) => Ok(Vec::new()),
+                Err(error) => Err(SourceError(error.to_string())),
+            }
+        })
+    }
+
+    fn search_group_editions_filtered<'a>(
+        &'a self,
+        group: &'a str,
+        hints: &'a GroupEditionHints,
+    ) -> BoxFuture<'a, Result<Vec<Edition>, SourceError>> {
+        Box::pin(async move {
+            let Some(lucene) = build_filtered_group_query(group, hints) else {
+                return Ok(Vec::new());
+            };
+            match self
+                .search_releases_query(&lucene, GROUP_PAGE, Criticality::IdentityCritical)
+                .await
+            {
+                Ok(page) => Ok(page
+                    .items
+                    .into_iter()
+                    .filter_map(edition_from_hit)
+                    .collect()),
+                Err(ProviderError::BadRequest { status: 400, .. }) => Ok(Vec::new()),
+                Err(error) => Err(SourceError(error.to_string())),
+            }
         })
     }
 
@@ -514,7 +775,7 @@ impl ReleaseSource for MusicBrainzView {
             })
             .await;
             match listed {
-                Ok(editions) => Ok(Some(editions)),
+                Ok((editions, _)) => Ok(Some(editions)),
                 Err(error) if error.is_retriable() => Err(SourceError(error.to_string())),
                 Err(error) => {
                     tracing::info!(
@@ -750,6 +1011,46 @@ impl ReleaseSource for CachedMusicBrainz {
         })
     }
 
+    fn search_by_identifiers<'a>(
+        &'a self,
+        barcode: Option<&'a str>,
+        catno: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+        Box::pin(async move {
+            let Some(namespace) = self.source.cache_namespace() else {
+                return self.view.search_by_identifiers(barcode, catno).await;
+            };
+            let limit = SEARCH_LIMIT.to_string();
+            let key = CacheKey::hashed(
+                CacheSource::MusicBrainz,
+                "identify_search_identifiers",
+                &[
+                    &namespace,
+                    barcode.unwrap_or(""),
+                    catno.unwrap_or(""),
+                    &limit,
+                ],
+            );
+            let view = self.view.clone();
+            let barcode = barcode.map(str::to_owned);
+            let catno = catno.map(str::to_owned);
+            let cached = self
+                .cache
+                .get_or_fetch(&key, Policy::SEARCH, self.priority, move |_| async move {
+                    let hits = view
+                        .search_by_identifiers(barcode.as_deref(), catno.as_deref())
+                        .await?;
+                    Ok(if hits.is_empty() {
+                        Fetched::Missing
+                    } else {
+                        Fetched::Found(hits)
+                    })
+                })
+                .await?;
+            Ok(cached.unwrap_or_default())
+        })
+    }
+
     fn search_album<'a>(
         &'a self,
         query: AlbumQuery<'a>,
@@ -795,6 +1096,111 @@ impl ReleaseSource for CachedMusicBrainz {
                         Fetched::Missing
                     } else {
                         Fetched::Found(hits)
+                    })
+                })
+                .await?;
+            Ok(cached.unwrap_or_default())
+        })
+    }
+
+    fn search_album_forgiving<'a>(
+        &'a self,
+        query: AlbumQuery<'a>,
+    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+        Box::pin(async move {
+            let Some(namespace) = self.source.cache_namespace() else {
+                return self.view.search_album_forgiving(query).await;
+            };
+            let tracks = query.track_count.to_string();
+            let various = if query.various { "1" } else { "0" };
+            let limit = SEARCH_LIMIT.to_string();
+            let key = CacheKey::hashed(
+                CacheSource::MusicBrainz,
+                "identify_search_album_forgiving",
+                &[
+                    &namespace,
+                    query.title,
+                    query.artist,
+                    &tracks,
+                    various,
+                    &limit,
+                ],
+            );
+            let view = self.view.clone();
+            let title = query.title.to_owned();
+            let artist = query.artist.to_owned();
+            let track_count = query.track_count;
+            let is_various = query.various;
+            let cached = self
+                .cache
+                .get_or_fetch(&key, Policy::SEARCH, self.priority, move |_| async move {
+                    let hits = view
+                        .search_album_forgiving(AlbumQuery {
+                            title: &title,
+                            artist: &artist,
+                            track_count,
+                            various: is_various,
+                            words: false,
+                        })
+                        .await?;
+                    Ok(if hits.is_empty() {
+                        Fetched::Missing
+                    } else {
+                        Fetched::Found(hits)
+                    })
+                })
+                .await?;
+            Ok(cached.unwrap_or_default())
+        })
+    }
+
+    fn search_group_editions_filtered<'a>(
+        &'a self,
+        group: &'a str,
+        hints: &'a GroupEditionHints,
+    ) -> BoxFuture<'a, Result<Vec<Edition>, SourceError>> {
+        Box::pin(async move {
+            let asked = group.trim().to_ascii_lowercase();
+            let Some(namespace) = self
+                .source
+                .cache_namespace()
+                .filter(|_| is_valid_mbid(&asked))
+            else {
+                return self
+                    .view
+                    .search_group_editions_filtered(&asked, hints)
+                    .await;
+            };
+            let tracks = hints
+                .track_count
+                .map(|count| count.to_string())
+                .unwrap_or_default();
+            let limit = GROUP_PAGE.to_string();
+            let key = CacheKey::hashed(
+                CacheSource::MusicBrainz,
+                "identify_group_editions_filtered",
+                &[
+                    &namespace,
+                    &asked,
+                    hints.barcode.as_deref().unwrap_or(""),
+                    hints.catalog_number.as_deref().unwrap_or(""),
+                    &tracks,
+                    hints.format.as_deref().unwrap_or(""),
+                    hints.country.as_deref().unwrap_or(""),
+                    hints.date.as_deref().unwrap_or(""),
+                    &limit,
+                ],
+            );
+            let view = self.view.clone();
+            let hints = hints.clone();
+            let cached = self
+                .cache
+                .get_or_fetch(&key, Policy::SEARCH, self.priority, move |_| async move {
+                    let editions = view.search_group_editions_filtered(&asked, &hints).await?;
+                    Ok(if editions.is_empty() {
+                        Fetched::Missing
+                    } else {
+                        Fetched::Found(editions)
                     })
                 })
                 .await?;

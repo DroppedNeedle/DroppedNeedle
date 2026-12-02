@@ -317,12 +317,14 @@ mod tests {
                     evidence_kinds: Vec::new(),
                     recording_mbid: Some(format!("rec{index}")),
                     release_track_mbid: Some(format!("rt{index}")),
+                    diff: None,
                 })
                 .collect(),
             score: 0.9,
             reason_code: String::new(),
             distance: 0.1,
             penalties: Vec::new(),
+            ..CandidateEvidence::default()
         };
         ReidentificationCandidate {
             candidate_key: "rg:rel".to_owned(),

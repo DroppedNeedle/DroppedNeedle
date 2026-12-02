@@ -2336,7 +2336,7 @@ impl Management {
                             )?)
                         },
                     )?;
-                    return Ok(worked_any);
+                    return Ok(true);
                 }
                 self.clear_recovery_defers(job_id);
                 let refreshes = self.refresh_targets(&snapshot);

@@ -53,6 +53,10 @@ pub struct AudioTag {
     pub track_number: u32,
     pub album_artist: Option<String>,
     pub disc_number: u32,
+    /// True when the file's tags explicitly carried a disc number
+    /// (`DISCNUMBER` / `TPOS` / `disk`), so folder-name disc fallback
+    /// only runs when the tag omitted it.
+    pub disc_number_tagged: bool,
     pub year: Option<i32>,
     pub genre: Option<String>,
     pub musicbrainz_release_group_id: Option<String>,
@@ -206,17 +210,32 @@ pub fn read_scan_metadata(
     Ok((tag, header))
 }
 
+/// Configure `probe` for `path`: use the extension's container type, except
+/// for `.ogg` / `.oga` (`AudioFormat::Ogg`), where Ogg containers can carry
+/// Opus as well as Vorbis so content sniffing (`guess_file_type`) picks the
+/// true codec. MP3 keeps its explicit `FileType::Mpeg` because MP3s with extra
+/// padding after ID3v2 rely on extension typing.
+fn configure_probe<R: std::io::Read + std::io::Seek>(
+    probe: Probe<R>,
+    path: &Path,
+) -> std::io::Result<Probe<R>> {
+    if format_for_path(path).ok() == Some(AudioFormat::Ogg) {
+        return probe.guess_file_type();
+    }
+    match FileType::from_path(path) {
+        Some(file_type) => Ok(probe.set_file_type(file_type)),
+        None => Ok(probe),
+    }
+}
+
 /// Parse a file's tags from an in-memory byte buffer using lofty's strict
 /// default mode (matching the write path's strict parse).
 pub(crate) fn read_tagged_from_bytes(
     bytes: &[u8],
     path: &Path,
 ) -> Result<TaggedFile, lofty::error::FileParseError> {
-    let mut probe = Probe::new(std::io::Cursor::new(bytes)).options(ParseOptions::new());
-    if let Some(file_type) = FileType::from_path(path) {
-        probe = probe.set_file_type(file_type);
-    }
-    probe.read()
+    let probe = Probe::new(std::io::Cursor::new(bytes)).options(ParseOptions::new());
+    configure_probe(probe, path)?.read()
 }
 
 /// Build the scan's `(AudioTag, HeaderInfo)` from an already-parsed
@@ -306,11 +325,8 @@ fn read_lenient(at: TrackFile<'_>) -> Result<TaggedFile, lofty::error::FileParse
         let mut reread = file.try_clone()?;
         let mut file = file.try_clone()?;
         file.rewind()?;
-        let mut probe = Probe::new(BufReader::new(file)).options(options);
-        if let Some(file_type) = FileType::from_path(path) {
-            probe = probe.set_file_type(file_type);
-        }
-        let tagged = probe.read()?;
+        let probe = Probe::new(BufReader::new(file)).options(options);
+        let tagged = configure_probe(probe, path)?.read()?;
         confirm_untagged_mp4(&tagged, &mut reread)?;
         Ok(tagged)
     };
@@ -486,12 +502,14 @@ fn tagged_from(file: &File, path: &Path) -> Result<TaggedFile, TagsError> {
         path: path.display().to_string(),
         reason,
     };
-    let file_type = FileType::from_path(path).ok_or_else(|| failed("unknown container".into()))?;
+    if format_for_path(path).ok() != Some(AudioFormat::Ogg) {
+        let _ = FileType::from_path(path).ok_or_else(|| failed("unknown container".into()))?;
+    }
     let read = |options: Option<ParseOptions>| -> Result<TaggedFile, FileParseError> {
         let mut file = file.try_clone()?;
         file.rewind()?;
         let mut reread = file.try_clone()?;
-        let probe = Probe::with_file_type(BufReader::new(file), file_type);
+        let probe = configure_probe(Probe::new(BufReader::new(file)), path)?;
         let tagged = match options {
             Some(options) => probe.options(options).read(),
             None => probe.read(),
@@ -572,9 +590,11 @@ fn audio_tag_from_values(
     let track_number = leading_int(&values_of(ItemKey::TrackNumber))
         .or_else(|| leading_int(&values_of(ItemKey::TrackTotal)))
         .unwrap_or(0);
-    let disc_number = leading_int(&values_of(ItemKey::DiscNumber))
+    let parsed_disc = leading_int(&values_of(ItemKey::DiscNumber))
         .or_else(|| leading_int(&values_of(ItemKey::DiscTotal)))
-        .unwrap_or(1);
+        .filter(|n| *n > 0);
+    let disc_number_tagged = parsed_disc.is_some();
+    let disc_number = parsed_disc.unwrap_or(1);
     AudioTag {
         title: first(ItemKey::TrackTitle).unwrap_or_default(),
         artist: first(ItemKey::TrackArtist).unwrap_or_default(),
@@ -582,9 +602,17 @@ fn audio_tag_from_values(
         album_artist: first(ItemKey::AlbumArtist),
         track_number,
         disc_number,
+        disc_number_tagged,
         year: year_of(&values_of(ItemKey::RecordingDate)),
         genre: join_all(&genres),
-        compilation: first(ItemKey::FlagCompilation).as_deref() == Some("1"),
+        compilation: first(ItemKey::FlagCompilation)
+            .as_deref()
+            .is_some_and(|val| {
+                matches!(
+                    val.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes"
+                )
+            }),
         release_type: first(ItemKey::MusicBrainzReleaseType),
         title_sort: first(ItemKey::TrackTitleSortOrder),
         artist_sort: artist_sort.clone(),
@@ -1046,5 +1074,35 @@ mod tests {
         let mut reader = Oversized { served: 0 };
         assert!(id3v23_tag_bytes(&mut reader).unwrap().is_none());
         assert_eq!(reader.served, 10);
+    }
+
+    #[test]
+    fn flag_compilation_parses_truthy_variants_case_insensitively() {
+        for truthy in ["1", " 1 ", "true", "TRUE", "True", "yes", " YES "] {
+            let tag = audio_tag_from_values(TagType::VorbisComments, |key| {
+                if key == ItemKey::FlagCompilation {
+                    vec![truthy.to_owned()]
+                } else {
+                    Vec::new()
+                }
+            });
+            assert!(tag.compilation, "{truthy:?}");
+        }
+        for falsy in ["0", "false", "no", ""] {
+            let tag = audio_tag_from_values(TagType::VorbisComments, |key| {
+                if key == ItemKey::FlagCompilation {
+                    vec![falsy.to_owned()]
+                } else {
+                    Vec::new()
+                }
+            });
+            assert!(!tag.compilation, "{falsy:?}");
+        }
+        let untagged_disc = tag_of(TagType::VorbisComments, &[(ItemKey::TrackTitle, "Song")]);
+        assert_eq!(untagged_disc.disc_number, 1);
+        assert!(!untagged_disc.disc_number_tagged);
+        let tagged_disc = tag_of(TagType::VorbisComments, &[(ItemKey::DiscNumber, "1/2")]);
+        assert_eq!(tagged_disc.disc_number, 1);
+        assert!(tagged_disc.disc_number_tagged);
     }
 }

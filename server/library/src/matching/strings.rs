@@ -131,19 +131,90 @@ fn strip_release_kind(value: &str) -> String {
         .join(" ")
 }
 
-/// Drop everything from a "feat." / "ft." / "featuring" word on.
-fn strip_featuring(value: &str) -> String {
-    let mut offset = 0;
-    for word in value.split(' ') {
-        let bare = word
-            .trim_start_matches(['(', '['])
-            .trim_end_matches([':', '.']);
-        if matches!(bare, "feat" | "ft" | "featuring") {
-            return value[..offset].trim_end().to_owned();
-        }
-        offset += word.len() + 1;
+/// A credit's text before a featured-artist marker, trimmed.
+///
+/// Cuts at the earliest whitespace, `(` or `[` boundary followed by
+/// `feat.`, `ft.`, `featuring`, `feat:`, `ft:`, `featuring:` (or bare
+/// `feat`/`ft` inside parentheses/brackets) and a non-empty guest credit.
+/// Never cuts at offset 0 (`"Feat. C"` stays intact), never cuts when the
+/// marker is the last token (`"Little Feat"` and `"A feat."` stay intact),
+/// and never cuts a bare unbracketed `"feat"` or `"ft"` (`"A feat C"`).
+#[must_use]
+pub fn strip_featuring_boundary(credit: &str) -> &str {
+    let trimmed = credit.trim();
+    if trimmed.is_empty() {
+        return trimmed;
     }
-    value.to_owned()
+    let bytes = trimmed.as_bytes();
+    let skip_ws = |start: usize| {
+        let rest = &trimmed[start..];
+        start + (rest.len() - rest.trim_start().len())
+    };
+    for (idx, ch) in trimmed.char_indices() {
+        if idx == 0 {
+            continue;
+        }
+        let (bracketed, marker_start) = if ch == '(' || ch == '[' {
+            (true, skip_ws(idx + 1))
+        } else if ch.is_whitespace() {
+            let next_start = skip_ws(idx + ch.len_utf8());
+            if next_start >= trimmed.len() {
+                break;
+            }
+            if matches!(bytes[next_start], b'(' | b'[') {
+                (true, skip_ws(next_start + 1))
+            } else {
+                (false, next_start)
+            }
+        } else {
+            continue;
+        };
+        let prefix = trimmed[..idx].trim_end();
+        if prefix.is_empty() {
+            continue;
+        }
+        let after_marker = &trimmed[marker_start..];
+        let markers: &[&str] = if bracketed {
+            &[
+                "featuring:",
+                "featuring",
+                "feat.",
+                "feat:",
+                "feat",
+                "ft.",
+                "ft:",
+                "ft",
+            ]
+        } else {
+            &["featuring:", "featuring", "feat.", "feat:", "ft.", "ft:"]
+        };
+        for marker in markers {
+            if after_marker.len() > marker.len()
+                && after_marker
+                    .get(..marker.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(marker))
+            {
+                let tail = &after_marker[marker.len()..];
+                if let Some(first) = tail.chars().next()
+                    && first.is_whitespace()
+                    && tail
+                        .trim()
+                        .trim_end_matches([')', ']'])
+                        .trim()
+                        .chars()
+                        .any(|c| !c.is_whitespace())
+                {
+                    return prefix;
+                }
+            }
+        }
+    }
+    trimmed
+}
+
+/// Drop everything from a "feat." / "ft." / "featuring" marker on.
+fn strip_featuring(value: &str) -> String {
+    strip_featuring_boundary(value).to_owned()
 }
 
 fn strip_enclosed(value: &str, open: char, close: char) -> String {
@@ -364,21 +435,10 @@ fn artist_tokens(credit: &str) -> Vec<String> {
     tokens
 }
 
-/// A credit's text before a "feat." / "ft." / "featuring" word, as
+/// A credit's text before a "feat." / "ft." / "featuring" marker, as
 /// written: "X feat. Y" and "X (feat. Y)" are "X".
 pub fn before_featuring(credit: &str) -> &str {
-    let mut offset = 0;
-    for word in credit.split(' ') {
-        let bare = word
-            .trim_start_matches(['(', '['])
-            .trim_end_matches([':', '.'])
-            .to_lowercase();
-        if offset > 0 && matches!(bare.as_str(), "feat" | "ft" | "featuring") {
-            return credit[..offset].trim_end();
-        }
-        offset += word.len() + 1;
-    }
-    credit.trim_end()
+    strip_featuring_boundary(credit)
 }
 
 /// Distance between two artist credits: none when both name the same
@@ -427,6 +487,85 @@ pub fn isrc_key(raw: &str) -> Option<String> {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
         && bytes[5..].iter().all(u8::is_ascii_digit);
     well_formed.then_some(key)
+}
+
+/// Extract a specific calendar date (`YYYY-MM-DD` or `YYYY.MM.DD`) from
+/// a title, folder name, disambiguation, or ISO release date.
+///
+/// Used to separate live recordings from different shows whose titles
+/// otherwise differ only by the date. Bare years and year-month strings
+/// return `None`.
+#[must_use]
+pub fn extract_live_date(text: &str) -> Option<(u16, u8, u8)> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 10 {
+        return None;
+    }
+    for start in 0..=bytes.len() - 10 {
+        if start > 0 && bytes[start - 1].is_ascii_digit() {
+            continue;
+        }
+        if start + 10 < bytes.len() && bytes[start + 10].is_ascii_digit() {
+            continue;
+        }
+        let sep = bytes[start + 4];
+        if (sep != b'-' && sep != b'.') || bytes[start + 7] != sep {
+            continue;
+        }
+        let y = &bytes[start..start + 4];
+        let m = &bytes[start + 5..start + 7];
+        let d = &bytes[start + 8..start + 10];
+        if !y.iter().all(u8::is_ascii_digit)
+            || !m.iter().all(u8::is_ascii_digit)
+            || !d.iter().all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        let Ok(year) = std::str::from_utf8(y)
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .ok_or(())
+        else {
+            continue;
+        };
+        let Ok(month) = std::str::from_utf8(m)
+            .ok()
+            .and_then(|s| s.parse::<u8>().ok())
+            .ok_or(())
+        else {
+            continue;
+        };
+        let Ok(day) = std::str::from_utf8(d)
+            .ok()
+            .and_then(|s| s.parse::<u8>().ok())
+            .ok_or(())
+        else {
+            continue;
+        };
+        if (1900..=2100).contains(&year)
+            && (1..=12).contains(&month)
+            && day >= 1
+            && day <= max_day_for_month(year, month)
+        {
+            return Some((year, month, day));
+        }
+    }
+    None
+}
+
+fn max_day_for_month(year: u16, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
@@ -487,5 +626,54 @@ mod tests {
         assert!(artist_subset("!!! & Foo", "Foo"));
         assert!(artist_subset("Foo & Foo", "Foo"));
         assert!(artist_subset("!!!", "!!!"));
+    }
+
+    #[test]
+    fn strip_featuring_boundary_protects_edge_cases() {
+        for (input, expected) in [
+            ("Feat. C", "Feat. C"),
+            ("  Feat. C  ", "Feat. C"),
+            ("(feat. C)", "(feat. C)"),
+            ("Little Feat", "Little Feat"),
+            ("Little Feat feat. C", "Little Feat"),
+            ("A feat.", "A feat."),
+            ("A feat C", "A feat C"),
+            ("A feat. B", "A"),
+            ("A ft. B", "A"),
+            ("A featuring B", "A"),
+            ("A (feat. B)", "A"),
+            ("A ( feat. B)", "A"),
+            ("A [ ft. B ]", "A"),
+            ("A (feat B)", "A"),
+            ("A [ft B]", "A"),
+            ("A(feat. B)", "A"),
+            ("A[ft. B]", "A"),
+            ("A feat: B", "A"),
+            ("Sigur Rós feat. Guest", "Sigur Rós"),
+        ] {
+            assert_eq!(strip_featuring_boundary(input), expected, "{input}");
+            assert_eq!(before_featuring(input), expected, "before: {input}");
+        }
+    }
+
+    #[test]
+    fn extract_live_date_reads_iso_and_dotted_dates() {
+        assert_eq!(
+            extract_live_date("Live at Brixton 1995-03-14"),
+            Some((1995, 3, 14))
+        );
+        assert_eq!(
+            extract_live_date("1977.05.08 Barton Hall"),
+            Some((1977, 5, 8))
+        );
+        assert_eq!(extract_live_date("1995-1998 Anthology"), None);
+        assert_eq!(extract_live_date("1995-03"), None);
+        assert_eq!(extract_live_date("1995"), None);
+        assert_eq!(extract_live_date("12345-01-02"), None);
+        assert_eq!(extract_live_date("2020-13-01"), None);
+        assert_eq!(extract_live_date("2020-02-29"), Some((2020, 2, 29)));
+        assert_eq!(extract_live_date("2021-02-29"), None);
+        assert_eq!(extract_live_date("2020-02-31"), None);
+        assert_eq!(extract_live_date("2020-04-31"), None);
     }
 }

@@ -34,30 +34,10 @@ pub fn untagged_album_artist(compilation: bool, artist: &str) -> &str {
 
 /// A credit without its featured part: "A feat. B", "A ft. B",
 /// "A featuring B", "A (feat. B)" and "A [ft. B]" are "A", whatever the case.
-/// "&", ",", " x ", "with", "vs" and a bare "feat" never cut.
+/// "&", ",", " x ", "with", "vs" and a bare unbracketed "feat" never cut.
 #[must_use]
 pub fn without_featured(credit: &str) -> &str {
-    const MARKERS: [&str; 9] = [
-        " feat. ",
-        " ft. ",
-        " featuring ",
-        "(feat. ",
-        "[feat. ",
-        "(ft. ",
-        "[ft. ",
-        "(featuring ",
-        "[featuring ",
-    ];
-    let lowered = credit.to_ascii_lowercase();
-    let cut = MARKERS
-        .iter()
-        .filter_map(|marker| lowered.find(marker))
-        .min();
-    let main = match cut {
-        Some(at) => credit[..at].trim(),
-        None => credit.trim(),
-    };
-    if main.is_empty() { credit.trim() } else { main }
+    crate::matching::strings::strip_featuring_boundary(credit)
 }
 
 /// A stable UUID-shaped id from a namespaced key.
@@ -278,15 +258,20 @@ fn folded_words(text: &str) -> String {
 }
 
 /// A medium format followed by a disc number, like `Copy Control CD 02`.
-fn is_numbered_medium(segment: &str) -> bool {
+fn parse_numbered_medium(segment: &str) -> Option<u32> {
     let words = folded_words(segment);
-    let Some((format, number)) = words.rsplit_once(' ') else {
-        return false;
-    };
-    number.chars().all(|ch| ch.is_ascii_digit()) && MEDIUM_FORMATS.contains(&format)
+    let (format, number) = words.rsplit_once(' ')?;
+    if !MEDIUM_FORMATS.contains(&format) || !number.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    number.parse::<u32>().ok().filter(|n| *n >= 1)
 }
 
-fn is_numbered_disc(segment: &str) -> bool {
+fn is_numbered_medium(segment: &str) -> bool {
+    parse_numbered_medium(segment).is_some()
+}
+
+fn parse_numbered_disc(segment: &str) -> Option<u32> {
     let mut depth = 0i32;
     for ch in segment.chars() {
         match ch {
@@ -294,24 +279,21 @@ fn is_numbered_disc(segment: &str) -> bool {
             ')' => {
                 depth -= 1;
                 if depth < 0 {
-                    return false;
+                    return None;
                 }
             }
             _ => {}
         }
     }
     if depth != 0 {
-        return false;
+        return None;
     }
     let lower = segment.to_lowercase();
     let mut rest = lower.as_str();
     rest = rest.strip_prefix('(').unwrap_or(rest);
-    let Some(after_word) = ["volume", "disc", "disk", "vol", "cd"]
+    let after_word = ["volume", "disc", "disk", "media", "vol", "cd"]
         .iter()
-        .find_map(|word| rest.strip_prefix(word))
-    else {
-        return false;
-    };
+        .find_map(|word| rest.strip_prefix(word))?;
     rest = after_word.strip_prefix(')').unwrap_or(after_word);
     rest = rest.trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '.' | '_' | '-'));
     rest = rest.strip_prefix('(').unwrap_or(rest);
@@ -320,11 +302,16 @@ fn is_numbered_disc(segment: &str) -> bool {
             .trim_start_matches(|ch: char| ch.is_ascii_digit())
             .len();
     if digits == 0 {
-        return false;
+        return None;
     }
+    let num = rest[..digits].parse::<u32>().ok().filter(|n| *n >= 1)?;
     rest = &rest[digits..];
     rest = rest.strip_prefix(')').unwrap_or(rest);
-    rest.is_empty()
+    rest.is_empty().then_some(num)
+}
+
+fn is_numbered_disc(segment: &str) -> bool {
+    parse_numbered_disc(segment).is_some()
 }
 
 /// Number words a disc folder may spell out.
@@ -332,20 +319,17 @@ const DISC_NUMBER_WORDS: [&str; 10] = [
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
 ];
 
-/// True for a folder named disc, disk or cd and a number, written in
-/// digits or as a word up to ten, with optionally ` of N`, a separator
-/// and a subtitle, or a bracketed suffix after it: `CD2`,
+/// Parse the disc number from a folder named disc, disk, media or cd and a
+/// number, written in digits or as a word up to ten, with optionally ` of N`,
+/// a separator and a subtitle, or a bracketed suffix after it: `CD2`,
 /// `Disc 1 - The Early Years`, `CD 1 of 2`, `Disc One`,
 /// `Disc 1 (Remastered)`, `CD2_Live`. Volumes are left out:
 /// `Vol. 1 - Greatest Hits` is often an album of its own.
-fn is_disc_folder_titled(segment: &str) -> bool {
+fn parse_disc_folder_titled(segment: &str) -> Option<u32> {
     let lower = segment.trim().to_lowercase();
-    let Some(after_word) = ["disc", "disk", "cd"]
+    let after_word = ["disc", "disk", "media", "cd"]
         .iter()
-        .find_map(|word| lower.strip_prefix(word))
-    else {
-        return false;
-    };
+        .find_map(|word| lower.strip_prefix(word))?;
     let rest = after_word
         .trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '.' | '_' | '-'));
     let separated = rest.len() < after_word.len();
@@ -353,18 +337,49 @@ fn is_disc_folder_titled(segment: &str) -> bool {
         - rest
             .trim_start_matches(|ch: char| ch.is_ascii_digit())
             .len();
-    let tail = if digits > 0 {
-        &rest[digits..]
+    let (num, tail) = if digits > 0 {
+        let num = rest[..digits].parse::<u32>().ok().filter(|n| *n >= 1)?;
+        (num, &rest[digits..])
     } else if separated
-        && let Some(tail) = DISC_NUMBER_WORDS
+        && let Some((index, tail)) = DISC_NUMBER_WORDS
             .iter()
-            .find_map(|word| rest.strip_prefix(word))
+            .enumerate()
+            .find_map(|(i, word)| rest.strip_prefix(word).map(|tail| (i, tail)))
     {
-        tail
+        (u32::try_from(index + 1).ok()?, tail)
     } else {
-        return false;
+        return None;
     };
-    disc_folder_tail(tail)
+    disc_folder_tail(tail).then_some(num)
+}
+
+fn is_disc_folder_titled(segment: &str) -> bool {
+    parse_disc_folder_titled(segment).is_some()
+}
+
+/// Extract a 1-based disc number from a disc folder name (`Disc 2`, `CD 02`,
+/// `Media 3`, `Disk Two`, `Disc 1 - Live`, `12" Vinyl 02`).
+#[must_use]
+pub fn parse_disc_number(segment: &str) -> Option<u32> {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    parse_numbered_disc(trimmed)
+        .or_else(|| parse_disc_folder_titled(trimmed))
+        .or_else(|| parse_numbered_medium(trimmed))
+}
+
+/// Extract a 1-based disc number from a relative file path's immediate
+/// parent folder, when that folder names a disc.
+#[must_use]
+pub fn disc_number_from_path(relative_path: &str) -> Option<u32> {
+    let parent = relative_path
+        .rsplit_once('/')
+        .map(|(parent, _)| parent)
+        .unwrap_or("");
+    let segment = parent.rsplit('/').next().unwrap_or(parent);
+    parse_disc_number(segment)
 }
 
 /// What may follow a disc folder's number: nothing, ` of N`, a separator
@@ -485,23 +500,28 @@ pub struct ParsedNames {
     pub album: Option<String>,
     pub title: Option<String>,
     pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
     pub year: Option<i32>,
 }
 
 /// Parse a catalog row's path as if its disc folder were transparent, so
 /// `Artist/Album/CD1/01 - Title.flac` parses like its `Artist/Album`
-/// siblings.
+/// siblings, while preserving the disc number extracted from the folder.
 pub fn parse_names_for_row(relative_path: &str) -> ParsedNames {
+    let disc_number = disc_number_from_path(relative_path);
     let folded = grouping_directory(relative_path);
     let parent = relative_path
         .rsplit_once('/')
         .map(|(parent, _)| parent)
         .unwrap_or("");
     let name = relative_path.rsplit('/').next().unwrap_or(relative_path);
-    if folded != "." && folded != parent {
-        return parse_names_from_path(&format!("{folded}/{name}"));
-    }
-    parse_names_from_path(relative_path)
+    let mut parsed = if folded != "." && folded != parent {
+        parse_names_from_path(&format!("{folded}/{name}"))
+    } else {
+        parse_names_from_path(relative_path)
+    };
+    parsed.disc_number = disc_number;
+    parsed
 }
 
 const SPLIT: &str = " - ";
@@ -642,6 +662,7 @@ pub fn parse_names_from_path(relative_path: &str) -> ParsedNames {
         album,
         title: (!title.is_empty()).then(|| title.to_owned()),
         track_number: track,
+        disc_number: parse_disc_number(parent),
         year,
     }
 }
@@ -753,7 +774,24 @@ mod tests {
         assert_eq!(parsed.album.as_deref(), Some("Album"));
         assert_eq!(parsed.title.as_deref(), Some("Title"));
         assert_eq!(parsed.track_number, Some(3));
+        assert_eq!(parsed.disc_number, Some(1));
         assert_eq!(parsed.year, Some(1999));
+
+        for (path, expected_disc) in [
+            ("Artist/Album/Disc 2/01 - Track.flac", Some(2)),
+            ("Artist/Album/CD 02/01 - Track.flac", Some(2)),
+            ("Artist/Album/Media 3/01 - Track.flac", Some(3)),
+            ("Artist/Album/Disk Two/01 - Track.flac", Some(2)),
+            ("Artist/Album/Disc 4 - Live/01 - Track.flac", Some(4)),
+            ("Artist/Album/CD 2 of 3/01 - Track.flac", Some(2)),
+            ("Artist/Album/12\" Vinyl 02/01 - Track.flac", Some(2)),
+            ("Artist/Album/Vol. 1 - Hits/01 - Track.flac", None),
+            ("Artist/Album/Discography/01 - Track.flac", None),
+            ("Artist/Album/01 - Track.flac", None),
+        ] {
+            let parsed = parse_names_for_row(path);
+            assert_eq!(parsed.disc_number, expected_disc, "{path}");
+        }
     }
 
     /// Capitals, spacing and the accents of Latin letters make no other

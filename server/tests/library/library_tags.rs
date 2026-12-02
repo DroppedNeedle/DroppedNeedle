@@ -5628,3 +5628,32 @@ fn mixed_v23_duplicates_and_case_colliding_txxx_handling() {
     let after = tags::read_document(track_file(&txxx_case)).expect("read after TXXX save");
     assert_eq!(after.values[&TagField::Barcode], vec!["999".to_owned()]);
 }
+
+/// An Opus stream stored with an `.ogg` extension must sniff its real codec
+/// across tag reads, header/cover-art reads, `tags_kept`, and `save_tags`.
+#[test]
+fn opus_in_ogg_sniffs_across_read_cover_kept_and_save_roundtrip() {
+    let dir = ScratchDir::new("opus-in-ogg");
+    let ogg_path = dir.join("track.ogg");
+    std::fs::copy(fixture("management_full.opus"), &ogg_path).expect("copy opus as .ogg");
+
+    let tf = track_file(&ogg_path);
+    let (read, header) = tags::read::read_scan_metadata(tf, AudioFormat::Ogg)
+        .expect("read Opus-in-.ogg scan metadata");
+    assert!(!read.title.is_empty(), "expected title from Opus-in-.ogg");
+    assert!(header.sample_rate.is_some());
+
+    let open = std::fs::File::open(&ogg_path).expect("open");
+    let cover = tags::read_cover_art_from(&open, &ogg_path).expect("read cover art");
+    assert!(cover.is_some(), "fixture carries embedded cover art");
+
+    let kept = tags::save::tags_kept(tf, PicturesPlan::Untouched).expect("tags_kept");
+    assert!(kept.refusal.is_none(), "refusal: {:?}", kept.refusal);
+
+    let edits = [TagEdit::set_title("Sniffed Opus Title")];
+    let saved = tags::save_tags(&ogg_path, &edits).expect("save_tags");
+    assert_eq!(saved.edits_applied, 1);
+
+    let reread = tags::read::read_tag_only(tf, AudioFormat::Ogg).expect("reread");
+    assert_eq!(reread.title, "Sniffed Opus Title");
+}

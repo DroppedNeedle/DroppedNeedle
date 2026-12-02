@@ -364,8 +364,24 @@ droppedneedle_kernel::sql! {
              WHERE t.root_id = ?1 AND t.relative_path = ?2";
     pub(super) MOVE_TRACK_PATH = "UPDATE local_tracks SET root_id = ?2, relative_path = ?3, path_hash = ?4, \
                  file_path = ?5, row_revision = row_revision + 1 WHERE id = ?1";
-    pub(super) TRACK_MEMBERSHIP = "SELECT membership_source, membership_locked = 1 AS locked, \
-         COALESCE(album_artist_name_folded, '') AS album_artist_folded FROM local_tracks WHERE id = ?1";
+    pub(super) TRACK_MEMBERSHIP = "SELECT t.membership_source, t.membership_locked = 1 AS locked, \
+         COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked, \
+         COALESCE(t.album_artist_name_folded, '') AS album_artist_folded \
+         FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id WHERE t.id = ?1";
+    pub(super) DIRECTORY_TRACKS_BELOW = "SELECT t.relative_path, t.tag_album_title, \
+         t.tag_album_artist_name, t.artist_name, t.embedded_release_mbid, \
+         t.embedded_release_group_mbid, t.membership_locked = 1 AS locked, \
+         COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked \
+         FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id \
+         WHERE t.root_id = ?1 AND t.availability = 'indexed' \
+         AND t.relative_path >= ?2 AND t.relative_path < ?3";
+    pub(super) DIRECTORY_TRACKS_ROOT = "SELECT t.relative_path, t.tag_album_title, \
+         t.tag_album_artist_name, t.artist_name, t.embedded_release_mbid, \
+         t.embedded_release_group_mbid, t.membership_locked = 1 AS locked, \
+         COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked \
+         FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id \
+         WHERE t.root_id = ?1 AND t.availability = 'indexed' \
+         AND instr(substr(t.relative_path, instr(t.relative_path, '/') + 1), '/') = 0";
     pub(super) TRACK_EXISTS = "SELECT EXISTS(SELECT 1 FROM local_tracks WHERE id = ?1)";
     pub(super) WRITE_TRACK_ROW = "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
          path_hash, file_size_bytes, file_mtime_ns, stat_revision, stat_revision_kind, \
@@ -1403,7 +1419,18 @@ droppedneedle_kernel::sql! {
     pub(super) row TrackMembership for [TRACK_MEMBERSHIP] {
         membership_source: GroupingSource,
         locked: bool,
+        album_grouping_locked: bool,
         album_artist_folded: String,
+    }
+    pub(super) row DirectoryTrackRow for [DIRECTORY_TRACKS_BELOW, DIRECTORY_TRACKS_ROOT] {
+        relative_path: String,
+        tag_album_title: Option<String>,
+        tag_album_artist_name: Option<String>,
+        artist_name: String,
+        embedded_release_mbid: Option<String>,
+        embedded_release_group_mbid: Option<String>,
+        locked: bool,
+        album_grouping_locked: bool,
     }
     pub(super) row AlbumPublishSyncRow for [READ_ALBUM_FOR_PUBLISH_SYNC] {
         grouping_source: GroupingSource,

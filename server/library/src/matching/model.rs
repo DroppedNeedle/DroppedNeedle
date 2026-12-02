@@ -44,6 +44,9 @@ pub struct LocalAlbum {
     pub tracks: Vec<LocalTrack>,
     /// What the tags say about the edition, album-wide.
     pub hints: EditionHints,
+    /// Grouping directory path (or folder name), used to extract live-show
+    /// dates when tags omit them.
+    pub folder: Option<String>,
 }
 
 /// Edition hints file tags carry: soft signals that tell editions with the
@@ -58,14 +61,14 @@ pub struct EditionHints {
     pub catalog_number: Option<String>,
     /// `RELEASECOUNTRY`, two letters.
     pub country: Option<String>,
-    /// `TOTALDISCS`, when the files say there is more than one disc.
+    /// `TOTALDISCS`, when tagged as 1 or more discs.
     pub total_discs: Option<u32>,
 }
 
 impl EditionHints {
     /// What one file's edition tags give matching: media, the barcode and
-    /// catalog number keys, a two-letter country, and a disc total of more
-    /// than one disc that is not below the file's own disc number. Blank
+    /// catalog number keys, a two-letter country, and a disc total of at least
+    /// one disc that is not below the file's own disc number. Blank
     /// tags give nothing. The scan uses the same rule to tell when a file
     /// gains a hint.
     pub fn of_file(
@@ -86,7 +89,7 @@ impl EditionHints {
             country: present(country)
                 .filter(|code| code.len() == 2)
                 .map(str::to_ascii_uppercase),
-            total_discs: total_discs.filter(|total| *total >= 2 && *total >= disc_number),
+            total_discs: total_discs.filter(|total| *total >= 1 && *total >= disc_number),
         }
     }
 

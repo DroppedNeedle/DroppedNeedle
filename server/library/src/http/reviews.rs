@@ -153,6 +153,11 @@ fn candidate_view(candidate: &CandidateEvidence) -> CandidateView {
         reason_code: candidate.reason_code.clone(),
         supported_tracks: candidate.supported_count(),
         contradictory_tracks: candidate.contradictory_count(),
+        release_date: candidate.release_date.clone(),
+        country: candidate.country.clone(),
+        media_formats: candidate.media_formats.clone(),
+        disambiguation: candidate.disambiguation.clone(),
+        total_tracks: candidate.total_tracks,
         track_evidence: Vec::new(),
     }
 }
@@ -173,6 +178,22 @@ fn evidence_view(row: &ReviewRow, candidate: &CandidateEvidence) -> Vec<TrackEvi
             evidence_kinds: evidence.evidence_kinds.clone(),
             recording_mbid: evidence.recording_mbid.clone(),
             release_track_mbid: evidence.release_track_mbid.clone(),
+            diff: evidence
+                .diff
+                .as_ref()
+                .map(|diff| super::models::TrackDiffView {
+                    local_track_id: evidence.local_track_id.clone(),
+                    local_title: diff.local_title.clone(),
+                    candidate_title: diff.candidate_title.clone(),
+                    local_duration_secs: diff.local_duration_secs,
+                    candidate_duration_secs: diff.candidate_duration_secs,
+                    duration_delta_secs: diff.duration_delta_secs,
+                    local_disc_number: diff.local_disc_number,
+                    local_track_number: diff.local_track_number,
+                    candidate_disc_number: diff.candidate_disc_number,
+                    candidate_track_position: diff.candidate_track_position,
+                    pair_distance: diff.pair_distance,
+                }),
         })
         .collect()
 }

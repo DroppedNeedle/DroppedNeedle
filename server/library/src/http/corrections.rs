@@ -27,8 +27,8 @@ use super::operations::ReasonView;
 use crate::corrections::Corrections;
 use crate::corrections::models::{
     Applied, ApplyMeta, ArtistMergeOutcome, ArtistMergeRequest, CorrectionError, EditionChangeKind,
-    IdentityChoice, MembershipKind, MembershipOutcome, MembershipRequest, PairJoinRequest,
-    ProviderChoice, RetagPair,
+    GroupingLockResponse, IdentityChoice, MembershipKind, MembershipOutcome, MembershipRequest,
+    PairJoinRequest, ProviderChoice, RetagPair,
 };
 use crate::wiring::LibraryServices;
 use droppedneedle_auth::Admin;
@@ -44,6 +44,7 @@ pub fn routes() -> Routes<LibraryServices> {
         .admin(routes!(apply_track_move))
         .admin(routes!(preview_grouping_reset))
         .admin(routes!(apply_grouping_reset))
+        .admin(routes!(set_album_grouping_lock))
         .admin(routes!(preview_artist_merge))
         .admin(routes!(apply_artist_merge))
         .admin(routes!(list_retag_pairs))
@@ -528,6 +529,50 @@ pub async fn apply_grouping_reset(
         caller.user_id().to_owned(),
     );
     apply_membership(corrections, request, meta).await
+}
+
+/// Request body for toggling an album's grouping lock.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct GroupingLockBody {
+    /// Whether automatic rescans are prevented from regrouping this album's tracks.
+    pub locked: bool,
+    /// Album revision as last seen by the caller.
+    pub expected_album_revision: i64,
+}
+
+/// Set or clear an album's grouping lock.
+#[utoipa::path(
+    put,
+    tag = "library management",
+    path = "/api/v3/library/albums/{album_id}/grouping-lock",
+    params(("album_id" = String, Path, description = "Local album id")),
+    request_body = GroupingLockBody,
+    responses(
+        (status = 200, description = "Grouping lock updated", body = GroupingLockResponse),
+        (status = 400, description = "Invalid request body"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Unknown album"),
+        (status = 409, description = "The album changed since the page loaded"),
+    )
+)]
+pub async fn set_album_grouping_lock(
+    State(corrections): State<Corrections>,
+    caller: Admin,
+    Path(album_id): Path<String>,
+    ValidJson(body): ValidJson<GroupingLockBody>,
+) -> Result<Json<GroupingLockResponse>, ApiError> {
+    let actor = caller.user_id().to_owned();
+    blocking(move || {
+        corrections.set_album_grouping_lock(
+            &album_id,
+            body.locked,
+            body.expected_album_revision,
+            &actor,
+        )
+    })
+    .await
+    .map(Json)
 }
 
 fn artist_request(

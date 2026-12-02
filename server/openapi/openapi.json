@@ -12372,6 +12372,105 @@
         ]
       }
     },
+    "/api/v3/library/albums/{album_id}/grouping-lock": {
+      "put": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Set or clear an album's grouping lock.",
+        "operationId": "set_album_grouping_lock",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "description": "Local album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupingLockBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Grouping lock updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupingLockResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown album",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The album changed since the page loaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/albums/{album_id}/history": {
       "get": {
         "tags": [
@@ -46083,10 +46182,31 @@
             "description": "Contradictory track count.",
             "minimum": 0
           },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate release country code, when known."
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate release disambiguation, when known."
+          },
           "distance": {
             "type": "number",
             "format": "double",
             "description": "Matcher distance, 0 for a perfect match. Albums identify on their\nown at 0.20 or less; reviews show candidates up to 0.35."
+          },
+          "media_formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Candidate medium formats, when known."
           },
           "penalties": {
             "type": "array",
@@ -46098,6 +46218,13 @@
           "reason_code": {
             "type": "string",
             "description": "Reason code."
+          },
+          "release_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate release date, when known."
           },
           "release_group_mbid": {
             "type": "string",
@@ -46118,6 +46245,14 @@
           "supported_tracks": {
             "type": "integer",
             "description": "Supported track count.",
+            "minimum": 0
+          },
+          "total_tracks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Total tracks on the candidate release, when known.",
             "minimum": 0
           },
           "track_evidence": {
@@ -50848,6 +50983,20 @@
           "album_title": {
             "type": "string"
           },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate country code, when known."
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate release disambiguation, when known."
+          },
           "distance": {
             "type": "number",
             "format": "double",
@@ -50858,12 +51007,26 @@
             "description": "Files the release accounts for.",
             "minimum": 0
           },
+          "media_formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Candidate medium formats, when known."
+          },
           "penalties": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PenaltyView"
             },
             "description": "What the distance is made of, largest share first."
+          },
+          "release_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate release date, when known."
           },
           "release_group_mbid": {
             "type": "string"
@@ -50878,6 +51041,21 @@
             "type": "number",
             "format": "double",
             "description": "One minus the distance."
+          },
+          "total_tracks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Total tracks on the candidate release, when known.",
+            "minimum": 0
+          },
+          "track_diffs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackDiffView"
+            },
+            "description": "Per-track local-vs-candidate diffs, when recorded."
           }
         }
       },
@@ -53736,6 +53914,51 @@
           "tag_name": {
             "type": "string",
             "description": "Release tag."
+          }
+        }
+      },
+      "GroupingLockBody": {
+        "type": "object",
+        "description": "Request body for toggling an album's grouping lock.",
+        "required": [
+          "locked",
+          "expected_album_revision"
+        ],
+        "properties": {
+          "expected_album_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Album revision as last seen by the caller."
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "Whether automatic rescans are prevented from regrouping this album's tracks."
+          }
+        }
+      },
+      "GroupingLockResponse": {
+        "type": "object",
+        "description": "Result of toggling an album's grouping lock.",
+        "required": [
+          "local_album_id",
+          "grouping_locked",
+          "album_revision",
+          "catalog_revision"
+        ],
+        "properties": {
+          "album_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "catalog_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "grouping_locked": {
+            "type": "boolean"
+          },
+          "local_album_id": {
+            "type": "string"
           }
         }
       },
@@ -77012,6 +77235,84 @@
           }
         }
       },
+      "TrackDiffView": {
+        "type": "object",
+        "description": "Track-level local-vs-candidate diff for transparent match inspection.",
+        "required": [
+          "local_track_id",
+          "local_title",
+          "local_disc_number",
+          "local_track_number"
+        ],
+        "properties": {
+          "candidate_disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "candidate_duration_secs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "candidate_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "candidate_track_position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "duration_delta_secs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "local_disc_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "local_duration_secs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "local_title": {
+            "type": "string"
+          },
+          "local_track_id": {
+            "type": "string"
+          },
+          "local_track_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "pair_distance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
       "TrackEvidenceView": {
         "type": "object",
         "description": "How one file fits a candidate release.",
@@ -77024,6 +77325,17 @@
         "properties": {
           "classification": {
             "$ref": "#/components/schemas/EvidenceClass"
+          },
+          "diff": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TrackDiffView"
+              }
+            ],
+            "description": "Local-vs-candidate diff for this track, when available."
           },
           "evidence_kinds": {
             "type": "array",

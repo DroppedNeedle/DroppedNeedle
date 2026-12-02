@@ -82,6 +82,7 @@ async fn plant_and_confirm_single_track(
             TagEdit::verbatim(TagField::Title, vec![track_title.to_owned()]),
             TagEdit::verbatim(TagField::TrackNumber, vec![track_number.to_string()]),
             TagEdit::verbatim(TagField::DiscNumber, vec!["1".to_owned()]),
+            TagEdit::verbatim(TagField::DiscTotal, vec!["1".to_owned()]),
             TagEdit::verbatim(TagField::MusicBrainzReleaseId, Vec::new()),
             TagEdit::verbatim(TagField::MusicBrainzReleaseGroupId, Vec::new()),
             TagEdit::verbatim(TagField::MusicBrainzRecordingId, Vec::new()),
@@ -1083,6 +1084,7 @@ fn plant_trilogy_track_with_album(
             TagEdit::verbatim(TagField::Title, vec![format!("Part {track_number}")]),
             TagEdit::verbatim(TagField::TrackNumber, vec![track_number.to_string()]),
             TagEdit::verbatim(TagField::DiscNumber, vec!["1".to_owned()]),
+            TagEdit::verbatim(TagField::DiscTotal, vec!["1".to_owned()]),
             TagEdit::verbatim(TagField::MusicBrainzReleaseId, Vec::new()),
             TagEdit::verbatim(TagField::MusicBrainzReleaseGroupId, Vec::new()),
             TagEdit::verbatim(TagField::MusicBrainzRecordingId, Vec::new()),
@@ -2238,4 +2240,205 @@ async fn replaygain_replace_warning_and_api_view_fields() {
     let job_view = ManagementJobView::from(detail);
     assert_eq!(job_view.stale_input_count, 1);
     assert_eq!(job_view.stale_sample_relative_paths, vec!["col-a/01.flac"]);
+}
+
+#[tokio::test]
+async fn grouping_lock_compilation_prepass_and_detach_sticky_rescan() {
+    use droppedneedle_library::corrections::models::CorrectionError;
+
+    let managed = ManagedLibrary::start("lm-group-lock-comp", |_| {}).await;
+    let plant = |folder: &str, name: &str, title: &str, artist: &str, album: &str| {
+        let dir = managed.music.join(folder);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join(name);
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library/flac_no_tags.flac"),
+            &path,
+        )
+        .expect("copy fixture");
+        save_tags(
+            &path,
+            &[
+                TagEdit::new(TagField::Title, vec![title.to_owned()]),
+                TagEdit::new(TagField::Artist, vec![artist.to_owned()]),
+                TagEdit::new(TagField::Album, vec![album.to_owned()]),
+                TagEdit::new(TagField::AlbumArtist, Vec::new()),
+                TagEdit::new(TagField::Compilation, Vec::new()),
+                TagEdit::new(TagField::DiscNumber, Vec::new()),
+                TagEdit::new(TagField::DiscTotal, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseGroupId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzRecordingId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+            ],
+        )
+        .expect("tag fixture");
+        format!("{folder}/{name}")
+    };
+
+    // 1. Directory compilation pre-pass groups 3 distinct base artists (no
+    // ALBUMARTIST, no compilation flag) into one Various Artists album.
+    let c1 = plant(
+        "comp-one",
+        "01.flac",
+        "One",
+        "Alice feat. Guest",
+        "Late Night Mix",
+    );
+    let c2 = plant("comp-one", "02.flac", "Two", "Bob", "Late Night Mix");
+    let c3 = plant("comp-one", "03.flac", "Three", "Charlie", "Late Night Mix");
+
+    // 2. Folder disc number fallback works even when all text tags are set.
+    let d2 = plant(
+        "disc-album/Disc 2",
+        "01.flac",
+        "Disc Two Opener",
+        "Solo Artist",
+        "Double Set",
+    );
+
+    // 3. Incremental compilation: first scan sees 2 tracks.
+    let i1 = plant("inc-comp", "01.flac", "Inc 1", "Delta", "Incremental Mix");
+    let i2 = plant("inc-comp", "02.flac", "Inc 2", "Echo", "Incremental Mix");
+
+    // 4. Separate album for grouping-lock & detach-sticky checks.
+    let lock_rel = plant(
+        "lock-album",
+        "01.flac",
+        "Stay Put",
+        "Keeper",
+        "Locked Record",
+    );
+
+    rescan(&managed.library).await;
+
+    let store = &managed.library.scan_store;
+    let db = managed.db();
+    let tc1 = store.track_at("music", &c1).unwrap().expect("c1");
+    let tc2 = store.track_at("music", &c2).unwrap().expect("c2");
+    let tc3 = store.track_at("music", &c3).unwrap().expect("c3");
+    let comp_album = managed.album_of(&tc1);
+    assert_eq!(managed.album_of(&tc2), comp_album);
+    assert_eq!(managed.album_of(&tc3), comp_album);
+    let comp_aa: String = db
+        .query_row(
+            "SELECT album_artist_name FROM local_albums WHERE id = ?1",
+            params![comp_album],
+            |row| row.get(0),
+        )
+        .expect("comp album artist");
+    assert_eq!(comp_aa, "Various Artists");
+
+    // Folder disc number extracted as 2 despite present tags and no DISCNUMBER.
+    let td2 = store.track_at("music", &d2).unwrap().expect("d2");
+    let disc_num: i64 = db
+        .query_row(
+            "SELECT disc_number FROM local_tracks WHERE id = ?1",
+            params![td2],
+            |row| row.get(0),
+        )
+        .expect("disc_number");
+    assert_eq!(disc_num, 2);
+
+    // Add 3rd track to inc-comp on Scan 2: DB-aware pre-pass combines DB tracks
+    // with incoming track and infers Various Artists.
+    let _ = (i1, i2);
+    let i3 = plant("inc-comp", "03.flac", "Inc 3", "Foxtrot", "Incremental Mix");
+    rescan(&managed.library).await;
+    let ti3 = store.track_at("music", &i3).unwrap().expect("i3");
+    let inc_aa: String = db
+        .query_row(
+            "SELECT album_artist_name FROM local_albums WHERE id = ?1",
+            params![managed.album_of(&ti3)],
+            |row| row.get(0),
+        )
+        .expect("inc album artist");
+    assert_eq!(inc_aa, "Various Artists");
+
+    // 4a. Grouping lock: stale revision -> Conflict (STALE_REVISION), valid -> locked.
+    let t_lock = store
+        .track_at("music", &lock_rel)
+        .unwrap()
+        .expect("lock track");
+    let lock_album = managed.album_of(&t_lock);
+    let initial_rev: i64 = db
+        .query_row(
+            "SELECT row_revision FROM local_albums WHERE id = ?1",
+            params![lock_album],
+            |row| row.get(0),
+        )
+        .expect("initial rev");
+    let corrections = crate::common::library::services(&managed.library).corrections;
+    let stale_err = corrections
+        .set_album_grouping_lock(&lock_album, true, initial_rev + 99, "admin")
+        .expect_err("stale revision must conflict");
+    assert!(
+        matches!(stale_err, CorrectionError::Conflict(reason) if reason.code == "STALE_REVISION"),
+        "got {stale_err:?}"
+    );
+    let locked_resp = corrections
+        .set_album_grouping_lock(&lock_album, true, initial_rev, "admin")
+        .expect("set grouping lock");
+    assert!(locked_resp.grouping_locked);
+    assert_eq!(locked_resp.album_revision, initial_rev + 1);
+    let action_reason: String = db
+        .query_row(
+            "SELECT reason_code FROM library_catalog_actions \
+             WHERE local_album_id = ?1 ORDER BY created_at DESC LIMIT 1",
+            params![lock_album],
+            |row| row.get(0),
+        )
+        .expect("catalog action recorded");
+    assert_eq!(action_reason, "GROUPING_LOCK_SET");
+
+    // 4b. Mark album DETACHED_BY_PERSON, retag the file's album title on disk,
+    // and rescan: track must stay on the grouping_locked album AND detach must
+    // stay sticky without clearing the reason_code.
+    db.execute(
+        "INSERT INTO library_album_match_state \
+         (local_album_id, state, reason_code, release_mbid, candidates_json, updated_at) \
+         VALUES (?1, 'unmatched', 'DETACHED_BY_PERSON', NULL, '[]', 1) \
+         ON CONFLICT(local_album_id) DO UPDATE SET state = 'unmatched', \
+         reason_code = 'DETACHED_BY_PERSON', release_mbid = NULL",
+        params![lock_album],
+    )
+    .expect("seed detached state");
+    save_tags(
+        &managed.music.join(&lock_rel),
+        &[TagEdit::new(
+            TagField::Album,
+            vec!["Completely Different Album".to_owned()],
+        )],
+    )
+    .expect("retag locked track");
+    rescan(&managed.library).await;
+
+    assert_eq!(
+        managed.album_of(&t_lock),
+        lock_album,
+        "rescan must never regroup a track on a grouping_locked = 1 album"
+    );
+    let detached_reason: String = db
+        .query_row(
+            "SELECT reason_code FROM library_album_match_state WHERE local_album_id = ?1",
+            params![lock_album],
+            |row| row.get(0),
+        )
+        .expect("match state still present");
+    assert_eq!(
+        detached_reason, "DETACHED_BY_PERSON",
+        "rescan must keep DETACHED_BY_PERSON sticky"
+    );
+    while managed.library.identification.identify_tick().await > 0 {}
+    let still_detached: String = db
+        .query_row(
+            "SELECT reason_code FROM library_album_match_state WHERE local_album_id = ?1",
+            params![lock_album],
+            |row| row.get(0),
+        )
+        .expect("match state after identify_tick");
+    assert_eq!(
+        still_detached, "DETACHED_BY_PERSON",
+        "automatic identify must not overwrite DETACHED_BY_PERSON"
+    );
 }

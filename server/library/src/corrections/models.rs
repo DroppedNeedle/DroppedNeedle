@@ -145,6 +145,15 @@ pub struct ArtistMergeRequest {
     pub provider_choice: ProviderChoice,
 }
 
+/// Result of toggling an album's grouping lock.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct GroupingLockResponse {
+    pub local_album_id: String,
+    pub grouping_locked: bool,
+    pub album_revision: i64,
+    pub catalog_revision: i64,
+}
+
 /// Where a set of tracks ends up.
 #[derive(Debug, Clone, Serialize)]
 pub struct AlbumGroup {

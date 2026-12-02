@@ -884,6 +884,15 @@ fn length_gap(local: &LocalAlbum, release: &Release, matched: &ReleaseMatch) -> 
 
 /// What the edition preferences read on one release.
 fn release_facts(release: &Release) -> EditionFacts<'_> {
+    let mut text = vec![release.title.as_str()];
+    if let Some(disambiguation) = release
+        .disambiguation
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        text.push(disambiguation);
+    }
     EditionFacts {
         status: release.status.as_deref(),
         formats: release
@@ -893,7 +902,7 @@ fn release_facts(release: &Release) -> EditionFacts<'_> {
             .collect(),
         country: release.country.as_deref(),
         date: release.date.as_deref(),
-        text: vec![release.title.as_str()],
+        text,
         types: release.secondary_types.iter().map(String::as_str).collect(),
     }
 }
@@ -1309,6 +1318,8 @@ mod tests {
 
         let mut no_recording = stray(named("r"));
         no_recording.tracks[1].recording_mbid = None;
+        let mut no_recording_distant = no_recording.clone();
+        no_recording_distant.tracks[1].duration_secs = Some(230.0);
         let mut not_on_r = stray(named("r"));
         not_on_r.tracks[1].recording_mbid = Some("recording-9".to_owned());
         let mut names_r2 = stray(named("r"));
@@ -1333,8 +1344,14 @@ mod tests {
         }
         let cases: Vec<(&str, LocalAlbum, Vec<Release>, Verdict)> = vec![
             (
-                "no recording id: the track id still vetoes",
+                "no recording id with unique title+duration match sets stale track id aside",
                 no_recording.clone(),
+                vec![r()],
+                Verdict::Identified(0),
+            ),
+            (
+                "no recording id without close title+duration match still vetoes",
+                no_recording_distant.clone(),
                 vec![r()],
                 Verdict::Contradictory,
             ),
@@ -1386,6 +1403,12 @@ mod tests {
         }
 
         let (_, matches) = scored(&no_recording, &[r()]);
+        assert!(matches[0].conflicts.is_empty());
+        assert_eq!(
+            matches[0].pair_for(1).map(|pair| pair.support),
+            Some(Support::TrackIdElsewhere)
+        );
+        let (_, matches) = scored(&no_recording_distant, &[r()]);
         assert_eq!(matches[0].conflicts[0].kind, ConflictKind::ReleaseTrack);
         let (_, matches) = scored(&not_on_r, &[r()]);
         assert_eq!(matches[0].conflicts[0].kind, ConflictKind::Recording);
@@ -2171,6 +2194,41 @@ mod tests {
             ),
             Verdict::Identified(0),
             "contradicting tagged release MBID disqualifies sibling"
+        );
+    }
+
+    #[test]
+    fn edition_preferences_match_release_disambiguation() {
+        let mut standard = release("g", "Night Shift", 3);
+        standard.id = "r-std".to_owned();
+        standard.country = Some("US".to_owned());
+        standard.status = Some("Official".to_owned());
+        standard.disambiguation = None;
+        let mut deluxe = release("g", "Night Shift", 3);
+        deluxe.id = "r-dlx".to_owned();
+        deluxe.country = Some("US".to_owned());
+        deluxe.status = Some("Official".to_owned());
+        deluxe.disambiguation = Some("Deluxe Edition".to_owned());
+
+        let local = local(3, 0, false);
+        let releases = [deluxe, standard];
+        let matches: Vec<_> = releases
+            .iter()
+            .map(|r| match_release(&local, r, &HashMap::new()))
+            .collect();
+        let prefs = Preferences::default();
+        assert_eq!(
+            decide(
+                &local,
+                &releases,
+                &matches,
+                EditionPrefs {
+                    preferences: Some(&prefs),
+                    ..EditionPrefs::default()
+                },
+            ),
+            Verdict::Identified(1),
+            "release.disambiguation should mark deluxe edition for original-album preference"
         );
     }
 }

@@ -3728,6 +3728,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/albums/{album_id}/grouping-lock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set or clear an album's grouping lock. */
+        put: operations["set_album_grouping_lock"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/albums/{album_id}/history": {
         parameters: {
             query?: never;
@@ -13718,12 +13735,18 @@ export interface components {
             candidate_key: string;
             /** @description Contradictory track count. */
             contradictory_tracks: number;
+            /** @description Candidate release country code, when known. */
+            country?: string | null;
+            /** @description Candidate release disambiguation, when known. */
+            disambiguation?: string | null;
             /**
              * Format: double
              * @description Matcher distance, 0 for a perfect match. Albums identify on their
              *     own at 0.20 or less; reviews show candidates up to 0.35.
              */
             distance: number;
+            /** @description Candidate medium formats, when known. */
+            media_formats?: string[];
             /**
              * @description What the distance is made of (`album`, `artist`, `tracks`,
              *     `missing_tracks`, `unmatched_tracks`, `album_id`, `year`,
@@ -13732,6 +13755,8 @@ export interface components {
             penalties: components["schemas"]["PenaltyView"][];
             /** @description Reason code. */
             reason_code: string;
+            /** @description Candidate release date, when known. */
+            release_date?: string | null;
             /** @description Release-group MBID. */
             release_group_mbid: string;
             /** @description Release MBID, when the candidate names an exact edition. */
@@ -13743,6 +13768,8 @@ export interface components {
             score: number;
             /** @description Supported track count. */
             supported_tracks: number;
+            /** @description Total tracks on the candidate release, when known. */
+            total_tracks?: number | null;
             /** @description How each of the album's files fits this release. */
             track_evidence: components["schemas"]["TrackEvidenceView"][];
         };
@@ -15853,6 +15880,10 @@ export interface components {
         EditionCandidateView: {
             album_artist_name: string;
             album_title: string;
+            /** @description Candidate country code, when known. */
+            country?: string | null;
+            /** @description Candidate release disambiguation, when known. */
+            disambiguation?: string | null;
             /**
              * Format: double
              * @description Matcher distance, 0 for a perfect match.
@@ -15860,8 +15891,12 @@ export interface components {
             distance: number;
             /** @description Files the release accounts for. */
             matched_files: number;
+            /** @description Candidate medium formats, when known. */
+            media_formats?: string[];
             /** @description What the distance is made of, largest share first. */
             penalties: components["schemas"]["PenaltyView"][];
+            /** @description Candidate release date, when known. */
+            release_date?: string | null;
             release_group_mbid: string;
             release_mbid?: string | null;
             /**
@@ -15869,6 +15904,10 @@ export interface components {
              * @description One minus the distance.
              */
             score: number;
+            /** @description Total tracks on the candidate release, when known. */
+            total_tracks?: number | null;
+            /** @description Per-track local-vs-candidate diffs, when recorded. */
+            track_diffs?: components["schemas"]["TrackDiffView"][];
         };
         /**
          * @description What happens to one album's edition.
@@ -17236,6 +17275,25 @@ export interface components {
             published_at: string;
             /** @description Release tag. */
             tag_name: string;
+        };
+        /** @description Request body for toggling an album's grouping lock. */
+        GroupingLockBody: {
+            /**
+             * Format: int64
+             * @description Album revision as last seen by the caller.
+             */
+            expected_album_revision: number;
+            /** @description Whether automatic rescans are prevented from regrouping this album's tracks. */
+            locked: boolean;
+        };
+        /** @description Result of toggling an album's grouping lock. */
+        GroupingLockResponse: {
+            /** Format: int64 */
+            album_revision: number;
+            /** Format: int64 */
+            catalog_revision: number;
+            grouping_locked: boolean;
+            local_album_id: string;
         };
         /** @description Answer to handing every album back. */
         HandBackAllResponse: {
@@ -27718,9 +27776,33 @@ export interface components {
             local_track_id: string;
             provider_position: string | null;
         };
+        /** @description Track-level local-vs-candidate diff for transparent match inspection. */
+        TrackDiffView: {
+            /** Format: int32 */
+            candidate_disc_number?: number | null;
+            /** Format: double */
+            candidate_duration_secs?: number | null;
+            candidate_title?: string | null;
+            /** Format: int32 */
+            candidate_track_position?: number | null;
+            /** Format: double */
+            duration_delta_secs?: number | null;
+            /** Format: int32 */
+            local_disc_number: number;
+            /** Format: double */
+            local_duration_secs?: number | null;
+            local_title: string;
+            local_track_id: string;
+            /** Format: int32 */
+            local_track_number: number;
+            /** Format: double */
+            pair_distance?: number | null;
+        };
         /** @description How one file fits a candidate release. */
         TrackEvidenceView: {
             classification: components["schemas"]["EvidenceClass"];
+            /** @description Local-vs-candidate diff for this track, when available. */
+            diff?: null | components["schemas"]["TrackDiffView"];
             /** @description What the verdict rests on (`recording_id`, `title`, `length`, ...). */
             evidence_kinds: string[];
             local_track_id: string;
@@ -38152,6 +38234,78 @@ export interface operations {
                 };
             };
             /** @description The edition changed since it was read, or again since the change (STALE_REVISION) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_album_grouping_lock: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local album id */
+                album_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupingLockBody"];
+            };
+        };
+        responses: {
+            /** @description Grouping lock updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupingLockResponse"];
+                };
+            };
+            /** @description Invalid request body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown album */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The album changed since the page loaded */
             409: {
                 headers: {
                     [name: string]: unknown;

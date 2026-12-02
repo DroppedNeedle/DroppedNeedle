@@ -290,6 +290,15 @@ impl LandingLibrary for LibraryLanding {
         })
     }
 
+    fn chosen_edition_with_basis<'a>(
+        &'a self,
+        release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Option<crate::edition::ChosenEdition>, DbError>> {
+        Box::pin(async move {
+            crate::edition::chosen_edition(&self.library.db, release_group_mbid).await
+        })
+    }
+
     fn owned<'a>(
         &'a self,
         release_group_mbid: &'a str,

@@ -399,6 +399,7 @@ pub(crate) fn open_review(
             reason_code: reason.code.to_owned(),
             distance: 0.0,
             penalties: Vec::new(),
+            ..CandidateEvidence::default()
         })
         .collect();
     let candidates = serde_json::to_string(&candidates)
