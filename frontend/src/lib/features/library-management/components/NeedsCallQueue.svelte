@@ -162,8 +162,7 @@
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div>
 				<h2 class="font-display text-lg uppercase text-title">
-					Needs your call{#if displayCount > 0}
-						({displayCount}){/if}
+					{displayCount > 0 ? `Needs your call (${displayCount})` : 'Needs your call'}
 				</h2>
 				<p class="text-xs text-muted">
 					Albums paused until you confirm an edition, use the files as they are now, or resolve a

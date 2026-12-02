@@ -217,6 +217,7 @@ function makeSampleReceipt(): ManagementSampleReceiptResponse {
 		album_title: 'OK Computer',
 		artist_name: 'Radiohead',
 		year: 1997,
+		album_has_cover: true,
 		track_count: 12,
 		local_album_id: 'alb-1',
 		is_synthetic: false,

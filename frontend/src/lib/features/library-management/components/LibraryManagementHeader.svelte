@@ -202,7 +202,7 @@
 			return runningWork.mode === 'undo'
 				? 'Undoing changes'
 				: runningWork.mode === 'preview'
-					? 'Building organize preview'
+					? 'Building review plan'
 					: 'Organizing library';
 		}
 		if (runningWork.kind === 'scan') return 'Scanning library';
@@ -215,6 +215,12 @@
 	const runningWorkDetail = $derived.by(() => {
 		if (!runningWork) return null;
 		return runningWork.scope_label || runningWork.profile_name || runningWork.phase || null;
+	});
+
+	const runningWorkProgress = $derived.by(() => {
+		if (!runningWork || !runningWork.total || runningWork.indeterminate) return null;
+		const unit = runningWork.unit ?? 'items';
+		return `${runningWork.processed.toLocaleString()} / ${runningWork.total.toLocaleString()} ${unit}`;
 	});
 
 	async function handleResolveBundle(bundleId: string): Promise<void> {
@@ -331,7 +337,9 @@
 				{#if progressPct !== null}
 					<progress class="progress progress-primary h-1.5 w-28" value={progressPct} max="100"
 					></progress>
-					<span class="font-mono text-xs text-muted">{progressPct}%</span>
+					<span class="font-mono text-xs tabular-nums text-muted">
+						{runningWorkProgress ? `${runningWorkProgress} · ${progressPct}%` : `${progressPct}%`}
+					</span>
 				{/if}
 			</div>
 			{#if canControlRunning}

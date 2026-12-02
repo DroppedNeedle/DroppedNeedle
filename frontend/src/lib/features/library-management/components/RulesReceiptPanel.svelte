@@ -33,6 +33,7 @@
 		taggingScripts: ManagementScriptSettings[];
 		selectedAlbumId?: string | null;
 		receipt?: ManagementSampleReceiptResponse | null;
+		sticky?: boolean;
 	}
 
 	let {
@@ -40,7 +41,8 @@
 		namingScripts,
 		taggingScripts,
 		selectedAlbumId = $bindable(null),
-		receipt = $bindable(null)
+		receipt = $bindable(null),
+		sticky = false
 	}: Props = $props();
 
 	let pickerOpen = $state(false);
@@ -119,21 +121,32 @@
 	}
 </script>
 
-<PaperPanel>
+<PaperPanel scrollBody={sticky} class={sticky ? 'max-h-[calc(100vh-3rem)]' : ''}>
 	{#snippet head()}
 		{@const current = receiptQuery.data}
+		{@const hasLocalCover = Boolean(
+			current && !current.is_synthetic && current.local_album_id && current.album_has_cover
+		)}
+		{@const hasCardFallbackCover = Boolean(
+			current &&
+			!current.is_synthetic &&
+			current.local_album_id &&
+			matchedAlbumCard &&
+			(matchedAlbumCard.cover_available ||
+				(matchedAlbumCard.release_group_mbid && !matchedAlbumCard.art_missing))
+		)}
 		<div class="space-y-3 p-4">
 			<div class="flex items-start gap-3">
 				<div class="relative size-12 shrink-0 overflow-hidden rounded-field border border-line">
-					{#if current && !current.is_synthetic && current.local_album_id && matchedAlbumCard}
+					{#if current && !current.is_synthetic && current.local_album_id && (hasLocalCover || hasCardFallbackCover)}
 						<AlbumImage
 							albumId={current.local_album_id}
-							mbid={matchedAlbumCard.release_group_mbid ?? ''}
+							mbid={matchedAlbumCard?.release_group_mbid ?? ''}
 							alt={current.album_title}
 							size="sm"
 							rounded="none"
-							available={matchedAlbumCard.cover_available}
-							artMissing={matchedAlbumCard.art_missing}
+							available={hasLocalCover || Boolean(matchedAlbumCard?.cover_available)}
+							artMissing={false}
 						/>
 					{:else}
 						<CoverPlaceholder
@@ -156,9 +169,13 @@
 					</h3>
 					<p class="truncate text-xs text-muted">
 						{#if current}
-							{current.artist_name ?? 'Unknown artist'}{#if current.year}
-								· {current.year}{/if} · {current.track_count}
-							{current.track_count === 1 ? 'track' : 'tracks'}
+							{[
+								current.artist_name ?? 'Unknown artist',
+								current.year ? String(current.year) : null,
+								`${current.track_count} ${current.track_count === 1 ? 'track' : 'tracks'}`
+							]
+								.filter(Boolean)
+								.join(' · ')}
 						{:else}
 							Checking your draft rules
 						{/if}
@@ -371,11 +388,14 @@
 									</p>
 									{#if data.tags.normalize_tags || data.tags.scrubbed_tag_count > 0}
 										<p>
-											{#if data.tags.normalize_tags}Normalize tags on{/if}{#if data.tags.normalize_tags && data.tags.scrubbed_tag_count > 0}
-												·
-											{/if}{#if data.tags.scrubbed_tag_count > 0}
-												{data.tags.scrubbed_tag_count} scrubbed
-											{/if}
+											{[
+												data.tags.normalize_tags ? 'Normalize tags on' : null,
+												data.tags.scrubbed_tag_count > 0
+													? `${data.tags.scrubbed_tag_count} scrubbed`
+													: null
+											]
+												.filter(Boolean)
+												.join(' · ')}
 										</p>
 									{/if}
 								{:else}

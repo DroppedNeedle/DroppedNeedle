@@ -247,25 +247,29 @@
 
 	async function startFullFolderPreview(): Promise<void> {
 		if (!proposedSettings || !activeRootId || !canStartFullPreview) return;
+		const rootId = activeRootId;
+		const seq = runSequence;
 		confirmError = '';
 		try {
 			const created = await fullPreviewMutation.mutateAsync({
 				settings: proposedSettings,
-				root_id: activeRootId,
+				root_id: rootId,
 				expected_settings_revision: expectedSettingsRevision,
 				expected_policy_revision: expectedPolicyRevision,
 				idempotency_key: createUuid()
 			});
-			fullPreviewReadyByRoot = { ...fullPreviewReadyByRoot, [activeRootId]: false };
+			if (seq !== runSequence) return;
+			fullPreviewReadyByRoot = { ...fullPreviewReadyByRoot, [rootId]: false };
 			fullPreviewTerminalErrorByRoot = {
 				...fullPreviewTerminalErrorByRoot,
-				[activeRootId]: false
+				[rootId]: false
 			};
 			fullPreviewJobByRoot = {
 				...fullPreviewJobByRoot,
-				[activeRootId]: { jobId: created.job_id, token: created.preview_token }
+				[rootId]: { jobId: created.job_id, token: created.preview_token }
 			};
 		} catch (error) {
+			if (seq !== runSequence) return;
 			confirmError =
 				error instanceof Error && error.message
 					? error.message

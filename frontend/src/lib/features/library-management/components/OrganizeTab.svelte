@@ -457,9 +457,8 @@
 							<TriangleAlert class="size-4 shrink-0 text-muted" aria-hidden="true" />
 							<span>
 								<strong>{loadedOverview.stale_rules_albums.toLocaleString()}</strong>
-								organized {loadedOverview.stale_rules_albums === 1
-									? 'album matches'
-									: 'albums match'} older rules.
+								{loadedOverview.stale_rules_albums === 1 ? 'album was' : 'albums were'} organized under
+								older rules.
 							</span>
 						</div>
 						<Button variant="ghost" size="xs" onclick={() => void runReviewFirst()}>

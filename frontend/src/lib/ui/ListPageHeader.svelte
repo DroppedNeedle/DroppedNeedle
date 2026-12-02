@@ -527,6 +527,10 @@
 		.dn-lph:not(.dn-lph--back) .dn-lph__title {
 			font-size: calc(clamp(2.75rem, 15vw, 3.75rem) * var(--dn-lph-scale, 1));
 		}
+		.dn-lph.dn-lph--compact .dn-lph__title,
+		.dn-lph.dn-lph--compact:not(.dn-lph--back) .dn-lph__title {
+			font-size: calc(clamp(2.125rem, 10.5vw, 3rem) * var(--dn-lph-scale, 1));
+		}
 		.dn-lph__backlink {
 			margin-bottom: 0.5rem;
 			font-size: 0.6875rem;
