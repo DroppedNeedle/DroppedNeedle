@@ -13,12 +13,66 @@ use droppedneedle_kernel::runtime_config::sections::{DownloadPolicy, QualityReci
 /// Words in a release title that name a format a recipe cannot list.
 const OTHER_FORMAT_WORDS: [&str; 7] = ["ogg", "vorbis", "opus", "aac", "m4a", "alac", "wav"];
 
+/// Sampling rates above CD's, in kHz as titles give them (88.2 as 88).
+const ABOVE_CD_RATES: [&str; 4] = ["88", "96", "176", "192"];
+
 /// A text's words, lowercased.
 fn words(text: &str) -> Vec<String> {
     text.split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_lowercase)
         .collect()
+}
+
+/// The words a release title says: its own, less those of the artist and
+/// title asked for, which say nothing about the release. An album called
+/// Opus does not make its release an Opus one.
+pub(crate) struct TitleWords(Vec<String>);
+
+impl TitleWords {
+    pub(crate) fn new(title: &str, names: &[&str]) -> Self {
+        let asked: Vec<String> = names.iter().flat_map(|name| words(name)).collect();
+        TitleWords(
+            words(title)
+                .into_iter()
+                .filter(|word| !asked.contains(word))
+                .collect(),
+        )
+    }
+
+    /// Whether the title has this word.
+    pub(crate) fn says(&self, word: &str) -> bool {
+        self.0.iter().any(|known| known == word)
+    }
+
+    /// Whether the title has these two words in a row.
+    fn says_pair(&self, first: &str, second: &str) -> bool {
+        self.0
+            .windows(2)
+            .any(|pair| pair[0] == first && pair[1] == second)
+    }
+
+    /// Whether the title says 24-bit or hi-res.
+    fn says_hi_res(&self) -> bool {
+        self.says("24bit")
+            || self.says_pair("24", "bit")
+            || self.says("hires")
+            || self.says_pair("hi", "res")
+    }
+
+    /// Whether the title says more than CD quality: 24-bit (also `24 bits`)
+    /// or hi-res, or a rate above 48 kHz (`24-96`, `24/192`, `96kHz`,
+    /// `192 kHz`).
+    pub(crate) fn says_above_cd(&self) -> bool {
+        self.says_hi_res()
+            || self.says("24bits")
+            || self.says_pair("24", "bits")
+            || ABOVE_CD_RATES.iter().any(|rate| {
+                self.says_pair("24", rate)
+                    || self.says_pair(rate, "khz")
+                    || self.says(&format!("{rate}khz"))
+            })
+    }
 }
 
 /// Audio quality tiers, best first.
@@ -185,23 +239,12 @@ impl UsenetPolicy {
     /// artist and title asked for) say nothing, so an album called Opus
     /// stands. Whatever the title does not say, the landing decides.
     pub fn accepts_title(&self, title: &str, names: &[&str]) -> bool {
-        let asked: Vec<String> = names.iter().flat_map(|name| words(name)).collect();
-        let said: Vec<String> = words(title)
-            .into_iter()
-            .filter(|word| !asked.contains(word))
-            .collect();
-        let says = |word: &str| said.iter().any(|known| known == word);
-        let says_pair = |first: &str, second: &str| {
-            said.windows(2)
-                .any(|pair| pair[0] == first && pair[1] == second)
-        };
-        let other_format = OTHER_FORMAT_WORDS.iter().any(|word| says(word));
-        if other_format && !says("flac") && !says("mp3") {
+        let said = TitleWords::new(title, names);
+        let other_format = OTHER_FORMAT_WORDS.iter().any(|word| said.says(word));
+        if other_format && !said.says("flac") && !said.says("mp3") {
             return false;
         }
-        let hi_res =
-            says("24bit") || says_pair("24", "bit") || says("hires") || says_pair("hi", "res");
-        !hi_res
+        !said.says_hi_res()
             || recipe_fit(&self.quality_recipe, "flac", None, Some(24), None) != RecipeFit::Outside
     }
 
