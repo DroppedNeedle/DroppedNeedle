@@ -144,7 +144,7 @@ async fn crud_roles_and_transports() {
     );
     assert_eq!(created["key"]["scope"].as_str().unwrap(), "stats_health");
     assert_eq!(created["key"]["created_by"].as_str().unwrap(), "admin");
-    assert_eq!(created["key"]["expired"].as_bool().unwrap(), false);
+    assert!(!created["key"]["expired"].as_bool().unwrap());
 
     // Companion session also cannot revoke.
     let (status, _, _) = call(
