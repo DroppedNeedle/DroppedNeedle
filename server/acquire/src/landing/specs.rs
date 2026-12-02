@@ -25,16 +25,18 @@ use serde::Serialize;
 use super::matching::{
     FoundRelease, MatchState, MatchSummary, album_tag, file_name_parts, is_various,
 };
-use super::probe::Landing;
+use super::probe::{LandedFile, Landing};
 use super::quality::{RecipeFit, names_format, recipe_fit};
 use crate::downloads::quarantine::QuarantineReason;
 use crate::reason::Reason;
 use droppedneedle_kernel::runtime_config::sections::{QualityRecipeEntry, recipe_for_range};
 use droppedneedle_library::matching::decide::{ACCEPT_ALBUM, ACCEPT_TRACK};
 use droppedneedle_library::matching::model::credit_text;
-use droppedneedle_library::matching::score::{NAME_GATE, SAME_MASTER_SECS, Support, TrackPair};
+use droppedneedle_library::matching::score::{
+    LENGTH_GRACE_SECS, LIBRARY_EXCLUDED, NAME_GATE, SAME_MASTER_SECS, Support, TrackPair,
+};
 use droppedneedle_library::matching::strings::{
-    artist_subset, basic_dist, fold, string_dist, strip_edition_words,
+    artist_dist, artist_subset, basic_dist, fold, isrc_key, string_dist, strip_edition_words,
 };
 
 /// What a rejection means for retry and failover.
@@ -967,8 +969,274 @@ impl ImportSpec for CloseAlbumMatch {
                 );
             }
         }
+        if let Some(proof) =
+            artist_mismatch_proof(subject.target, subject.landing, found, subject.heard)
+        {
+            return Verdict::note(proof.note().to_owned());
+        }
         Verdict::hold(Reason::WeakMatch, weak)
     }
+}
+
+/// Words in an artist tag that mark a tribute, cover, or karaoke release
+/// when absent from the release's own artist credit.
+const TRIBUTE_MARKERS: &[&str] = &["tribute", "karaoke", "cover", "covers"];
+
+/// What confirmed a download whose artist tag disagreed with the release's
+/// artist credit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtistMismatchProof {
+    /// The files' ISRCs matched the release's tracks.
+    Isrc,
+    /// AcoustID heard the release's recordings.
+    Audio,
+}
+
+impl ArtistMismatchProof {
+    fn note(self) -> &'static str {
+        match self {
+            ArtistMismatchProof::Isrc => {
+                "artist tag differed from the release credit, confirmed by ISRC"
+            }
+            ArtistMismatchProof::Audio => {
+                "artist tag differed from the release credit, confirmed by AcoustID"
+            }
+        }
+    }
+}
+
+/// The paired tracks that count toward artist-mismatch checks and proofs.
+/// For a track download, only the requested track's pair counts so extra
+/// files in the folder can never vouch for an unverified track. For an
+/// album download, only close, non-conflicting pairs count toward quorum.
+pub fn checked_pairs<'a>(
+    target: &Target,
+    landing: &Landing,
+    found: &'a FoundRelease,
+) -> Vec<&'a TrackPair> {
+    let conflicts = artist_conflicts(target, landing, found);
+    if target.is_track {
+        return found
+            .requested_pair(target)
+            .filter(|pair| pair.distance <= ACCEPT_TRACK && !conflicts.contains(&pair.local))
+            .into_iter()
+            .collect();
+    }
+    found
+        .scored
+        .pairs
+        .iter()
+        .filter(|pair| pair.distance <= ACCEPT_TRACK && !conflicts.contains(&pair.local))
+        .collect()
+}
+
+struct ArtistMismatch<'a> {
+    tagged_artist: String,
+    release_artist: String,
+    checked: Vec<&'a TrackPair>,
+}
+
+/// Whether a failed [`CloseAlbumMatch`] failed only because the checked files'
+/// artist tag disagrees with the release's artist credit, with a matching
+/// album title, no tribute/cover/karaoke marker, and distance within
+/// [`ACCEPT_ALBUM`] once the artist penalty share is removed.
+pub fn artist_only_mismatch(target: &Target, landing: &Landing, found: &FoundRelease) -> bool {
+    artist_mismatch(target, landing, found).is_some()
+}
+
+/// Evidence confirming an artist-only mismatch: first ISRC tags (zero
+/// network calls), else AcoustID recordings in `heard` (strict majority).
+pub fn artist_mismatch_proof(
+    target: &Target,
+    landing: &Landing,
+    found: &FoundRelease,
+    heard: Option<&HashMap<String, Vec<String>>>,
+) -> Option<ArtistMismatchProof> {
+    let mismatch = artist_mismatch(target, landing, found)?;
+    if isrc_confirms(&mismatch, landing, found) {
+        return Some(ArtistMismatchProof::Isrc);
+    }
+    let heard = heard?;
+    let (answered, agreed) =
+        mismatch
+            .checked
+            .iter()
+            .fold((0usize, 0usize), |(answered, agreed), pair| {
+                match heard.get(&pair.local.to_string()) {
+                    Some(recordings) if !recordings.is_empty() => {
+                        let wanted = found
+                            .release
+                            .tracks
+                            .get(pair.track)
+                            .map(|track| track.recording_id.as_str())
+                            .unwrap_or_default();
+                        let same = !wanted.is_empty()
+                            && recordings
+                                .iter()
+                                .any(|recording| recording.eq_ignore_ascii_case(wanted));
+                        (answered + 1, agreed + usize::from(same))
+                    }
+                    _ => (answered, agreed),
+                }
+            });
+    (agreed > 0 && agreed * 2 > answered).then_some(ArtistMismatchProof::Audio)
+}
+
+fn artist_mismatch<'a>(
+    target: &Target,
+    landing: &Landing,
+    found: &'a FoundRelease,
+) -> Option<ArtistMismatch<'a>> {
+    if found.scored.names_agree && found.scored.library_distance() <= ACCEPT_ALBUM {
+        return None;
+    }
+    let checked = checked_pairs(target, landing, found);
+    if checked.is_empty() {
+        return None;
+    }
+    let is_compilation = landing.audio.iter().any(|file| file.tag.compilation);
+    if is_compilation || found.release.is_various_artists() {
+        return None;
+    }
+    let release_artist = found.release.artist_text();
+    if release_artist.trim().is_empty() {
+        return None;
+    }
+    let tagged_artist = most_common(
+        checked
+            .iter()
+            .filter_map(|pair| landing.audio.get(pair.local))
+            .map(file_artist_tag),
+    )?;
+    if artist_dist(&tagged_artist, &release_artist) <= NAME_GATE {
+        return None;
+    }
+    let release_artist_words = folded_words(&release_artist);
+    let has_tribute =
+        has_unwanted_tribute_marker(&tagged_artist, &release_artist_words)
+            || checked.iter().any(|pair| {
+                landing.audio.get(pair.local).is_some_and(|file| {
+                    has_unwanted_tribute_marker(&file.tag.artist, &release_artist_words)
+                        || file.tag.album_artist.as_deref().is_some_and(|aa| {
+                            has_unwanted_tribute_marker(aa, &release_artist_words)
+                        })
+                })
+            });
+    if has_tribute {
+        return None;
+    }
+    let album_agrees = if target.is_track {
+        let file = landing.audio.get(checked[0].local)?;
+        let album = album_tag(file);
+        album.is_empty()
+            || string_dist(
+                &strip_edition_words(album),
+                &strip_edition_words(&found.release.title),
+            ) <= NAME_GATE
+    } else {
+        let local_title = most_common(landing.audio.iter().map(album_tag))
+            .unwrap_or_else(|| target.album_title.clone());
+        string_dist(
+            &strip_edition_words(&local_title),
+            &strip_edition_words(&found.release.title),
+        ) <= NAME_GATE
+    };
+    if !album_agrees {
+        return None;
+    }
+    let artist_share = found
+        .scored
+        .distance
+        .shares_excluding(LIBRARY_EXCLUDED)
+        .into_iter()
+        .find(|share| share.name == "artist")
+        .map_or(0.0, |share| share.share);
+    if found.scored.library_distance() - artist_share > ACCEPT_ALBUM {
+        return None;
+    }
+    Some(ArtistMismatch {
+        tagged_artist,
+        release_artist,
+        checked,
+    })
+}
+
+fn isrc_confirms(mismatch: &ArtistMismatch<'_>, landing: &Landing, found: &FoundRelease) -> bool {
+    if !(words_within(&mismatch.tagged_artist, &mismatch.release_artist)
+        || artist_subset(&mismatch.tagged_artist, &mismatch.release_artist))
+    {
+        return false;
+    }
+    let has_conflict = found.scored.pairs.iter().any(|pair| {
+        let (Some(file), Some(track)) = (
+            landing.audio.get(pair.local),
+            found.release.tracks.get(pair.track),
+        ) else {
+            return false;
+        };
+        let file_isrcs = normalized_isrcs(&file.tag.edition.isrcs);
+        let track_isrcs = normalized_isrcs(&track.isrcs);
+        !file_isrcs.is_empty() && !track_isrcs.is_empty() && file_isrcs.is_disjoint(&track_isrcs)
+    });
+    if has_conflict {
+        return false;
+    }
+    let mut matched = 0usize;
+    for pair in &mismatch.checked {
+        let (Some(file), Some(track)) = (
+            landing.audio.get(pair.local),
+            found.release.tracks.get(pair.track),
+        ) else {
+            continue;
+        };
+        let file_isrcs = normalized_isrcs(&file.tag.edition.isrcs);
+        let track_isrcs = normalized_isrcs(&track.isrcs);
+        if !file_isrcs.is_empty() && !file_isrcs.is_disjoint(&track_isrcs) {
+            if let (Some(seconds), Some(length_ms)) =
+                (file.header.duration_seconds, track.length_ms)
+                && (seconds - length_ms as f64 / 1000.0).abs() > LENGTH_GRACE_SECS
+            {
+                return false;
+            }
+            matched += 1;
+        }
+    }
+    matched > 0 && matched * 2 >= mismatch.checked.len()
+}
+
+fn file_artist_tag(file: &LandedFile) -> &str {
+    file.tag
+        .album_artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(file.tag.artist.trim())
+}
+
+fn most_common<'a>(values: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for value in values.filter(|value| !value.is_empty()) {
+        match counts.iter_mut().find(|(seen, _)| *seen == value) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((value, 1)),
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, count)| *count)
+        .map(|(value, _)| value.to_owned())
+}
+
+fn has_unwanted_tribute_marker(text: &str, release_artist_words: &[String]) -> bool {
+    let text_words = folded_words(text);
+    TRIBUTE_MARKERS.iter().any(|marker| {
+        text_words.iter().any(|word| word == marker)
+            && !release_artist_words.iter().any(|word| word == marker)
+    })
+}
+
+fn normalized_isrcs(raw: &[String]) -> HashSet<String> {
+    raw.iter().filter_map(|value| isrc_key(value)).collect()
 }
 
 /// For a track download whose files miss the release only because they
@@ -1790,5 +2058,702 @@ mod tests {
                 "{name} in {folder}/{stem}"
             );
         }
+    }
+
+    fn landed_track(
+        path: &str,
+        artist: &str,
+        album_artist: Option<&str>,
+        album: &str,
+        title: &str,
+        track_number: u32,
+        year: Option<i32>,
+        duration_seconds: Option<f64>,
+        isrcs: &[&str],
+    ) -> super::super::probe::LandedFile {
+        use droppedneedle_library::tags::read::{EditionTags, HeaderInfo};
+        use droppedneedle_library::tags::{AudioFormat, AudioTag};
+        super::super::probe::LandedFile {
+            path: PathBuf::from(path),
+            format: AudioFormat::Flac,
+            tag: AudioTag {
+                title: title.to_owned(),
+                artist: artist.to_owned(),
+                album: album.to_owned(),
+                album_artist: album_artist.map(str::to_owned),
+                track_number,
+                disc_number: 1,
+                year,
+                edition: EditionTags {
+                    isrcs: isrcs.iter().map(|value| (*value).to_owned()).collect(),
+                    ..EditionTags::default()
+                },
+                ..AudioTag::default()
+            },
+            header: HeaderInfo {
+                duration_seconds,
+                duration_measured: duration_seconds.is_some(),
+                ..HeaderInfo::default()
+            },
+            size_bytes: 1_000,
+        }
+    }
+
+    fn test_release(
+        artist: &str,
+        title: &str,
+        date: Option<&str>,
+        tracks: &[(&str, &str, u32, Option<u64>, &[&str])],
+    ) -> droppedneedle_library::matching::Release {
+        use droppedneedle_library::matching::{
+            CreditedArtist, Release, ReleaseMedium, ReleaseTrack,
+        };
+        Release {
+            id: "rel-1".to_owned(),
+            release_group_id: "rg-1".to_owned(),
+            title: title.to_owned(),
+            artists: vec![CreditedArtist {
+                id: "art-1".to_owned(),
+                name: artist.to_owned(),
+                sort_name: None,
+                join: String::new(),
+                disambiguation: None,
+            }],
+            date: date.map(str::to_owned),
+            media: vec![ReleaseMedium {
+                position: 1,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: tracks.len() as u32,
+            }],
+            tracks: tracks
+                .iter()
+                .map(|(rec, track_title, pos, length_ms, isrcs)| ReleaseTrack {
+                    id: format!("trk-{pos}"),
+                    recording_id: (*rec).to_owned(),
+                    title: (*track_title).to_owned(),
+                    artists: Vec::new(),
+                    disc: 1,
+                    position: *pos,
+                    absolute_position: *pos,
+                    length_ms: *length_ms,
+                    isrcs: isrcs.iter().map(|value| (*value).to_owned()).collect(),
+                    genres: Vec::new(),
+                })
+                .collect(),
+            ..Release::default()
+        }
+    }
+
+    fn close_album_verdict(
+        target: &Target,
+        landing: &Landing,
+        release: droppedneedle_library::matching::Release,
+        heard: Option<&HashMap<String, Vec<String>>>,
+    ) -> (Verdict, MatchSummary) {
+        let local = super::super::matching::local_album(&landing.audio, target);
+        let summary =
+            super::super::matching::choose(&local, vec![release], &HashMap::new(), target);
+        let policy = QualityPolicy::default();
+        let subject = Subject {
+            target,
+            landing,
+            policy: &policy,
+            matched: Some(&summary),
+            heard,
+        };
+        let verdict = CloseAlbumMatch.check(&subject);
+        (verdict, summary)
+    }
+
+    #[test]
+    fn artist_credit_mismatch_isrc_proof_and_denominator() {
+        let target = Target {
+            artist_name: "The Jimi Hendrix Experience".to_owned(),
+            album_title: "Electric Ladyland".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            is_track: true,
+            recording_mbid: Some("rec-6".to_owned()),
+            track_title: Some("All Along the Watchtower".to_owned()),
+            ..Target::default()
+        };
+        let rel = test_release(
+            "The Jimi Hendrix Experience",
+            "Electric Ladyland",
+            Some("1968-10-16"),
+            &[
+                (
+                    "rec-1",
+                    "And the Gods Made Love",
+                    1,
+                    Some(81_000),
+                    &["USQX90900099"],
+                ),
+                (
+                    "rec-6",
+                    "All Along the Watchtower",
+                    6,
+                    Some(242_000),
+                    &["USQX90900001"],
+                ),
+            ],
+        );
+
+        // Matching ISRC with reissue year + remaster album suffix: fails both
+        // names_agree and library_distance(), and normalized_excluding("artist")
+        // would exceed ACCEPT_ALBUM without preserving the denominator.
+        let landing = Landing {
+            audio: vec![landed_track(
+                "/dl/06 - All Along the Watchtower.flac",
+                "Jimi Hendrix",
+                Some("Jimi Hendrix"),
+                "Electric Ladyland (50th Anniversary Deluxe Edition)",
+                "All Along the Watchtower",
+                6,
+                Some(2010),
+                Some(241.0),
+                &["US-QX9-09-00001"],
+            )],
+            ..Landing::default()
+        };
+        let (verdict, summary) = close_album_verdict(&target, &landing, rel.clone(), None);
+        let found = summary.best().expect("release matched");
+        assert!(!found.scored.names_agree, "artist fails name gate");
+        assert!(
+            found.scored.library_distance() > ACCEPT_ALBUM,
+            "artist + reissue year + remaster pushes library_distance above ACCEPT_ALBUM"
+        );
+        assert!(
+            found
+                .scored
+                .distance
+                .normalized_excluding(&["missing_tracks", "artist"])
+                > ACCEPT_ALBUM,
+            "dropping artist from denominator would falsely exceed ACCEPT_ALBUM"
+        );
+        assert!(
+            matches!(&verdict, Verdict::Accept { note: Some(note) } if note.contains("ISRC")),
+            "expected ISRC confirmation note, got {verdict:?}"
+        );
+
+        // Length gap > 10s (LENGTH_GRACE_SECS) blocks ISRC proof.
+        let long_gap = Landing {
+            audio: vec![landed_track(
+                "/dl/06 - All Along the Watchtower.flac",
+                "Jimi Hendrix",
+                Some("Jimi Hendrix"),
+                "Electric Ladyland",
+                "All Along the Watchtower",
+                6,
+                Some(1968),
+                Some(255.0),
+                &["USQX90900001"],
+            )],
+            ..Landing::default()
+        };
+        let (verdict, _) = close_album_verdict(&target, &long_gap, rel.clone(), None);
+        assert!(
+            matches!(
+                verdict,
+                Verdict::Hold {
+                    code: Reason::WeakMatch,
+                    ..
+                }
+            ),
+            "length gap > 10s must not confirm by ISRC: {verdict:?}"
+        );
+
+        // Unrelated artist name cannot pass by ISRC, but can pass by AcoustID.
+        let other_artist = Landing {
+            audio: vec![landed_track(
+                "/dl/06 - All Along the Watchtower.flac",
+                "Some Other Credit",
+                Some("Some Other Credit"),
+                "Electric Ladyland",
+                "All Along the Watchtower",
+                6,
+                Some(1968),
+                Some(241.0),
+                &["USQX90900001"],
+            )],
+            ..Landing::default()
+        };
+        let (verdict, _) = close_album_verdict(&target, &other_artist, rel.clone(), None);
+        assert!(
+            matches!(
+                verdict,
+                Verdict::Hold {
+                    code: Reason::WeakMatch,
+                    ..
+                }
+            ),
+            "unrelated artist must not pass by ISRC: {verdict:?}"
+        );
+        let heard = HashMap::from([("0".to_owned(), vec!["rec-6".to_owned()])]);
+        let (verdict, _) = close_album_verdict(&target, &other_artist, rel, Some(&heard));
+        assert!(
+            matches!(&verdict, Verdict::Accept { note: Some(note) } if note.contains("AcoustID")),
+            "AcoustID confirms recording: {verdict:?}"
+        );
+
+        // Strict majority on Audio proof: 1/2 tie fails, 2/2 passes.
+        let album_target = Target {
+            artist_name: "The Jimi Hendrix Experience".to_owned(),
+            album_title: "Electric Ladyland".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            is_track: false,
+            ..Target::default()
+        };
+        let album_rel = test_release(
+            "The Jimi Hendrix Experience",
+            "Electric Ladyland",
+            Some("1968-10-16"),
+            &[
+                ("rec-1", "And the Gods Made Love", 1, Some(81_000), &[]),
+                ("rec-2", "Have You Ever Been", 2, Some(132_000), &[]),
+            ],
+        );
+        let album_landing = Landing {
+            audio: vec![
+                landed_track(
+                    "/dl/01.flac",
+                    "Jimi Hendrix",
+                    Some("Jimi Hendrix"),
+                    "Electric Ladyland",
+                    "And the Gods Made Love",
+                    1,
+                    Some(1968),
+                    Some(81.0),
+                    &[],
+                ),
+                landed_track(
+                    "/dl/02.flac",
+                    "Jimi Hendrix",
+                    Some("Jimi Hendrix"),
+                    "Electric Ladyland",
+                    "Have You Ever Been",
+                    2,
+                    Some(1968),
+                    Some(132.0),
+                    &[],
+                ),
+            ],
+            ..Landing::default()
+        };
+        let tie = HashMap::from([
+            ("0".to_owned(), vec!["rec-1".to_owned()]),
+            ("1".to_owned(), vec!["rec-wrong".to_owned()]),
+        ]);
+        let (verdict, _) =
+            close_album_verdict(&album_target, &album_landing, album_rel.clone(), Some(&tie));
+        assert!(
+            matches!(
+                verdict,
+                Verdict::Hold {
+                    code: Reason::WeakMatch,
+                    ..
+                }
+            ),
+            "1/2 tie must stay held: {verdict:?}"
+        );
+        let both = HashMap::from([
+            ("0".to_owned(), vec!["rec-1".to_owned()]),
+            ("1".to_owned(), vec!["rec-2".to_owned()]),
+        ]);
+        let (verdict, _) =
+            close_album_verdict(&album_target, &album_landing, album_rel, Some(&both));
+        assert!(
+            matches!(&verdict, Verdict::Accept { note: Some(note) } if note.contains("AcoustID")),
+            "2/2 strict majority passes: {verdict:?}"
+        );
+    }
+
+    #[test]
+    fn artist_credit_mismatch_tribute_and_multi_isrc_guards() {
+        let heard = HashMap::from([("0".to_owned(), vec!["rec-1".to_owned()])]);
+
+        // Tribute, cover, and karaoke markers are rejected even with copied ISRCs
+        // and AcoustID audio matches.
+        for (release_artist, tagged_artist) in [
+            (
+                "The Jimi Hendrix Experience",
+                "The Jimi Hendrix Tribute Band",
+            ),
+            ("Pink Floyd", "Pink Floyd Tribute Band"),
+            ("Pink Floyd", "Pink Floyd Karaoke"),
+            ("Pink Floyd", "Pink Floyd Covers"),
+        ] {
+            let target = Target {
+                artist_name: release_artist.to_owned(),
+                album_title: "Album".to_owned(),
+                release_group_mbid: "rg-1".to_owned(),
+                is_track: true,
+                recording_mbid: Some("rec-1".to_owned()),
+                track_title: Some("Song".to_owned()),
+                ..Target::default()
+            };
+            let rel = test_release(
+                release_artist,
+                "Album",
+                Some("1973"),
+                &[("rec-1", "Song", 1, Some(200_000), &["GBAYE7300001"])],
+            );
+            let landing = Landing {
+                audio: vec![landed_track(
+                    "/dl/01.flac",
+                    tagged_artist,
+                    Some(tagged_artist),
+                    "Album",
+                    "Song",
+                    1,
+                    Some(1973),
+                    Some(200.0),
+                    &["GBAYE7300001"],
+                )],
+                ..Landing::default()
+            };
+            let (verdict, _) = close_album_verdict(&target, &landing, rel, Some(&heard));
+            assert!(
+                matches!(
+                    verdict,
+                    Verdict::Hold {
+                        code: Reason::WeakMatch,
+                        ..
+                    }
+                ),
+                "{tagged_artist} must stay held: {verdict:?}"
+            );
+        }
+
+        // Multi-ISRC sets: intersecting matches; disjoint on any paired file blocks.
+        let album_target = Target {
+            artist_name: "The Jimi Hendrix Experience".to_owned(),
+            album_title: "Electric Ladyland".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            is_track: false,
+            ..Target::default()
+        };
+        let rel = test_release(
+            "The Jimi Hendrix Experience",
+            "Electric Ladyland",
+            Some("1968"),
+            &[
+                (
+                    "rec-1",
+                    "And the Gods Made Love",
+                    1,
+                    Some(81_000),
+                    &["USQX90900001", "GBAYE6800101"],
+                ),
+                (
+                    "rec-2",
+                    "Have You Ever Been",
+                    2,
+                    Some(132_000),
+                    &["GBAYE6800102", "GBAYE6800103"],
+                ),
+            ],
+        );
+        let intersecting = Landing {
+            audio: vec![
+                landed_track(
+                    "/dl/01.flac",
+                    "Jimi Hendrix",
+                    Some("Jimi Hendrix"),
+                    "Electric Ladyland",
+                    "And the Gods Made Love",
+                    1,
+                    Some(1968),
+                    Some(81.0),
+                    &["USQX90900099", "US-QX9-09-00001"],
+                ),
+                landed_track(
+                    "/dl/02.flac",
+                    "Jimi Hendrix",
+                    Some("Jimi Hendrix"),
+                    "Electric Ladyland",
+                    "Have You Ever Been",
+                    2,
+                    Some(1968),
+                    Some(132.0),
+                    &[],
+                ),
+            ],
+            ..Landing::default()
+        };
+        let (verdict, _) = close_album_verdict(&album_target, &intersecting, rel.clone(), None);
+        assert!(
+            matches!(&verdict, Verdict::Accept { note: Some(note) } if note.contains("ISRC")),
+            "intersecting multi-ISRC set passes: {verdict:?}"
+        );
+
+        let disjoint = Landing {
+            audio: vec![
+                landed_track(
+                    "/dl/01.flac",
+                    "Jimi Hendrix",
+                    Some("Jimi Hendrix"),
+                    "Electric Ladyland",
+                    "And the Gods Made Love",
+                    1,
+                    Some(1968),
+                    Some(81.0),
+                    &["USQX90900001"],
+                ),
+                landed_track(
+                    "/dl/02.flac",
+                    "Jimi Hendrix",
+                    Some("Jimi Hendrix"),
+                    "Electric Ladyland",
+                    "Have You Ever Been",
+                    2,
+                    Some(1968),
+                    Some(132.0),
+                    &["USQX90900098", "USQX90900099"],
+                ),
+            ],
+            ..Landing::default()
+        };
+        let (verdict, _) = close_album_verdict(&album_target, &disjoint, rel, None);
+        assert!(
+            matches!(
+                verdict,
+                Verdict::Hold {
+                    code: Reason::WeakMatch,
+                    ..
+                }
+            ),
+            "disjoint ISRC on track 2 must block ISRC proof: {verdict:?}"
+        );
+    }
+
+    #[test]
+    fn artist_credit_mismatch_scopes_track_downloads_and_preserves_album_version() {
+        let rel = test_release(
+            "The Jimi Hendrix Experience",
+            "Electric Ladyland",
+            Some("1968"),
+            &[
+                (
+                    "rec-1",
+                    "And the Gods Made Love",
+                    1,
+                    Some(81_000),
+                    &["USQX90900001"],
+                ),
+                (
+                    "rec-6",
+                    "All Along the Watchtower",
+                    6,
+                    Some(242_000),
+                    &["USQX90900006"],
+                ),
+            ],
+        );
+        let target = Target {
+            artist_name: "The Jimi Hendrix Experience".to_owned(),
+            album_title: "Electric Ladyland".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            is_track: true,
+            recording_mbid: Some("rec-6".to_owned()),
+            track_title: Some("All Along the Watchtower".to_owned()),
+            ..Target::default()
+        };
+
+        // Extra file (track 1) with matching ISRC + AcoustID cannot vouch for
+        // unverified requested track (track 6).
+        let extra_only = Landing {
+            audio: vec![
+                landed_track(
+                    "/dl/01.flac",
+                    "Jimi Hendrix",
+                    Some("Jimi Hendrix"),
+                    "Electric Ladyland",
+                    "And the Gods Made Love",
+                    1,
+                    Some(1968),
+                    Some(81.0),
+                    &["USQX90900001"],
+                ),
+                landed_track(
+                    "/dl/06.flac",
+                    "Jimi Hendrix",
+                    Some("Jimi Hendrix"),
+                    "Electric Ladyland",
+                    "All Along the Watchtower",
+                    6,
+                    Some(1968),
+                    Some(241.0),
+                    &[],
+                ),
+            ],
+            ..Landing::default()
+        };
+        let heard_extra = HashMap::from([("0".to_owned(), vec!["rec-1".to_owned()])]);
+        let (verdict, _) =
+            close_album_verdict(&target, &extra_only, rel.clone(), Some(&heard_extra));
+        assert!(
+            matches!(
+                verdict,
+                Verdict::Hold {
+                    code: Reason::WeakMatch,
+                    ..
+                }
+            ),
+            "extra file must not vouch for requested track: {verdict:?}"
+        );
+
+        // Extra paired file with a disjoint ISRC still blocks ISRC proof.
+        let extra_disjoint = Landing {
+            audio: vec![
+                landed_track(
+                    "/dl/01.flac",
+                    "Jimi Hendrix",
+                    Some("Jimi Hendrix"),
+                    "Electric Ladyland",
+                    "And the Gods Made Love",
+                    1,
+                    Some(1968),
+                    Some(81.0),
+                    &["GBAYE9999999"],
+                ),
+                landed_track(
+                    "/dl/06.flac",
+                    "Jimi Hendrix",
+                    Some("Jimi Hendrix"),
+                    "Electric Ladyland",
+                    "All Along the Watchtower",
+                    6,
+                    Some(1968),
+                    Some(241.0),
+                    &["USQX90900006"],
+                ),
+            ],
+            ..Landing::default()
+        };
+        let (verdict, _) = close_album_verdict(&target, &extra_disjoint, rel, None);
+        assert!(
+            matches!(
+                verdict,
+                Verdict::Hold {
+                    code: Reason::WeakMatch,
+                    ..
+                }
+            ),
+            "disjoint ISRC on extra paired file must block ISRC proof: {verdict:?}"
+        );
+
+        // Single-from-album: album_version runs before artist_mismatch_proof,
+        // and extra files with matching album tags cannot bypass AlbumVersionOnly.
+        let single_rel = test_release(
+            "Prince",
+            "When Doves Cry",
+            Some("1984"),
+            &[
+                (
+                    "rec-a",
+                    "When Doves Cry",
+                    1,
+                    Some(228_000),
+                    &["USWB18400001"],
+                ),
+                ("rec-b", "17 Days", 2, Some(234_000), &["USWB18400002"]),
+                (
+                    "rec-c",
+                    "When Doves Cry (7\" Edit)",
+                    3,
+                    Some(220_000),
+                    &["USWB18400003"],
+                ),
+            ],
+        );
+        let single_target = Target {
+            artist_name: "Prince".to_owned(),
+            album_title: "When Doves Cry".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            is_track: true,
+            recording_mbid: Some("rec-a".to_owned()),
+            track_title: Some("When Doves Cry".to_owned()),
+            album_copy_proven: true,
+            ..Target::default()
+        };
+        let single_landing = Landing {
+            audio: vec![
+                landed_track(
+                    "/dl/01.flac",
+                    "Prince & The Revolution",
+                    Some("Prince & The Revolution"),
+                    "Purple Rain",
+                    "When Doves Cry",
+                    1,
+                    Some(1984),
+                    Some(228.0),
+                    &["USWB18400001"],
+                ),
+                landed_track(
+                    "/dl/02.flac",
+                    "Prince & The Revolution",
+                    Some("Prince & The Revolution"),
+                    "When Doves Cry",
+                    "17 Days",
+                    2,
+                    Some(1984),
+                    Some(234.0),
+                    &["USWB18400002"],
+                ),
+                landed_track(
+                    "/dl/03.flac",
+                    "Prince & The Revolution",
+                    Some("Prince & The Revolution"),
+                    "When Doves Cry",
+                    "When Doves Cry (7\" Edit)",
+                    3,
+                    Some(1984),
+                    Some(220.0),
+                    &["USWB18400003"],
+                ),
+            ],
+            ..Landing::default()
+        };
+        let heard_a = HashMap::from([("0".to_owned(), vec!["rec-a".to_owned()])]);
+        let (verdict, _) = close_album_verdict(
+            &single_target,
+            &single_landing,
+            single_rel.clone(),
+            Some(&heard_a),
+        );
+        assert!(
+            matches!(
+                verdict,
+                Verdict::Hold {
+                    code: Reason::AlbumVersionOnly,
+                    ..
+                }
+            ),
+            "AlbumVersionOnly must not be bypassed: {verdict:?}"
+        );
+
+        // Even with album_copy_proven = false, extra files' matching album tags
+        // cannot sway the requested file's own album tag check.
+        let unproven_target = Target {
+            album_copy_proven: false,
+            ..single_target
+        };
+        let (verdict, _) = close_album_verdict(
+            &unproven_target,
+            &single_landing,
+            single_rel,
+            Some(&heard_a),
+        );
+        assert!(
+            matches!(
+                verdict,
+                Verdict::Hold {
+                    code: Reason::WeakMatch,
+                    ..
+                }
+            ),
+            "requested file's own mismatched album tag must stay held: {verdict:?}"
+        );
     }
 }

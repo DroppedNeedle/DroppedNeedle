@@ -9872,3 +9872,785 @@ async fn usenet_cleanup_unheld_copy_failure_preserves_attempt() {
         "SABnzbd history stays while attempt is preserved"
     );
 }
+
+/// Fingerprinting spy that records calls and file keys, answering from a
+/// per-file map (or an empty map when unconfigured).
+struct CountingFingerprints {
+    answers: HashMap<String, Vec<String>>,
+    calls: std::sync::atomic::AtomicUsize,
+    seen: std::sync::Mutex<Vec<Vec<String>>>,
+}
+
+impl CountingFingerprints {
+    fn new(answers: HashMap<String, Vec<String>>) -> Arc<Self> {
+        Arc::new(Self {
+            answers,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            seen: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn seen_files(&self) -> Vec<Vec<String>> {
+        self.seen.lock().expect("seen").clone()
+    }
+}
+
+impl FingerprintSource for CountingFingerprints {
+    fn identify<'a>(
+        &'a self,
+        _tracks: &'a [LocalTrackFacts],
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<AudioMatches, AcoustIdUnavailable>> {
+        Box::pin(async { Ok(AudioMatches::default()) })
+    }
+
+    fn identify_files<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, HeardFiles> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.seen
+            .lock()
+            .expect("seen")
+            .push(files.iter().map(|(id, _)| id.clone()).collect());
+        Box::pin(async move {
+            Ok(files
+                .iter()
+                .filter_map(|(id, _)| {
+                    self.answers
+                        .get(id)
+                        .map(|recordings| (id.clone(), recordings.clone()))
+                })
+                .collect())
+        })
+    }
+}
+
+/// MusicBrainz mock that resolves a map of retired recording MBIDs and records
+/// every `canonical_recording` call in order.
+struct CountingMerged {
+    releases: Releases,
+    merges: HashMap<String, String>,
+    lookups: std::sync::Mutex<Vec<String>>,
+}
+
+impl CountingMerged {
+    fn new(releases: Vec<Release>, merges: HashMap<String, String>) -> Arc<Self> {
+        Arc::new(Self {
+            releases: Releases(releases),
+            merges,
+            lookups: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn lookups(&self) -> Vec<String> {
+        self.lookups.lock().expect("lookups").clone()
+    }
+}
+
+impl ReleaseSource for CountingMerged {
+    fn search<'a>(
+        &'a self,
+        title: &'a str,
+        artist: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+        self.releases.search(title, artist)
+    }
+
+    fn release<'a>(&'a self, mbid: &'a str) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+        self.releases.release(mbid)
+    }
+
+    fn canonical_recording<'a>(
+        &'a self,
+        mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+        self.lookups.lock().expect("lookups").push(mbid.to_owned());
+        let answer = if !is_valid_mbid(mbid) {
+            Err(SourceError("not a MusicBrainz id".to_owned()))
+        } else if let Some(kept) = self.merges.get(mbid) {
+            Ok(Some(kept.clone()))
+        } else {
+            Ok(Some(mbid.to_owned()))
+        };
+        Box::pin(async move { answer })
+    }
+}
+
+fn tag_file(
+    dir: &Path,
+    name: &str,
+    fixture_name: &str,
+    artist: &str,
+    album: &str,
+    title: &str,
+    track: u32,
+    year: Option<&str>,
+    isrcs: &[&str],
+) -> PathBuf {
+    std::fs::create_dir_all(dir).expect("download dir");
+    let path = dir.join(name);
+    std::fs::copy(fixture(fixture_name), &path).expect("copy fixture");
+    let mut edits = vec![
+        TagEdit::new(TagField::Title, vec![title.to_owned()]),
+        TagEdit::new(TagField::Artist, vec![artist.to_owned()]),
+        TagEdit::new(TagField::AlbumArtist, vec![artist.to_owned()]),
+        TagEdit::new(TagField::Album, vec![album.to_owned()]),
+        TagEdit::new(TagField::TrackNumber, vec![track.to_string()]),
+        TagEdit::new(TagField::DiscNumber, vec!["1".to_owned()]),
+        TagEdit::new(
+            TagField::Isrc,
+            isrcs.iter().map(|value| (*value).to_owned()).collect(),
+        ),
+    ];
+    if let Some(year) = year {
+        edits.push(TagEdit::new(TagField::Date, vec![year.to_owned()]));
+    }
+    for field in [
+        TagField::MusicBrainzRecordingId,
+        TagField::MusicBrainzReleaseTrackId,
+        TagField::MusicBrainzReleaseId,
+        TagField::MusicBrainzReleaseGroupId,
+    ] {
+        edits.push(TagEdit::new(field, Vec::new()));
+    }
+    save_tags(&path, &edits).expect("tags save");
+    path
+}
+
+async fn land_credit_case(
+    task_id: &str,
+    artist_name: &str,
+    album_title: &str,
+    track_recording: Option<(&str, &str)>,
+    files_fn: impl FnOnce(&Path) -> Vec<PathBuf>,
+    source_fn: impl FnOnce(&[Option<u64>]) -> Arc<dyn ReleaseSource>,
+    fingerprints: Option<Arc<dyn FingerprintSource>>,
+) -> (droppedneedle_acquire::AcquireSetup, PathBuf, Grounds) {
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u-ada", "Ada", "user").await.expect("user");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let platform = TestPlatform::on(db.db(), &dir)
+        .settings(config)
+        .build()
+        .await;
+    save_policy(&platform.settings, |policy| {
+        policy.quality_min = "low".to_owned();
+        policy.quality_max = "lossless".to_owned();
+        policy.quality_recipe = droppedneedle_kernel::runtime_config::sections::recipe_for_range(
+            "low",
+            "lossless",
+            &[],
+        );
+    });
+    let (mut library, _) = library_at(&platform);
+    if let Some(fingerprints) = fingerprints {
+        library.imports.fingerprints = fingerprints;
+    }
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).expect("music root");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            music.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+    let downloads_dir = dir.join("downloads");
+    let files = files_fn(&downloads_dir);
+    let lengths: Vec<Option<u64>> = files.iter().map(|path| length_ms(path)).collect();
+    let releases = source_fn(&lengths);
+    let (acquire, _fixed) = acquire_serving(
+        &platform,
+        &library,
+        Arc::new(LibraryLanding::new(&library, every_priority(releases))),
+    );
+    let task = NewTask {
+        artist_name: artist_name.to_owned(),
+        album_title: album_title.to_owned(),
+        ..new_task(task_id, GOOD_GROUP)
+    };
+    let id = task_id.to_owned();
+    let track_info = track_recording.map(|(rec, title)| (rec.to_owned(), title.to_owned()));
+    acquire
+        .journal
+        .run("test.seed", move |store| match track_info {
+            Some((rec, title)) => {
+                store.insert_track_task(&task, &rec, 1.0)?;
+                let details = droppedneedle_acquire::downloads::store::TaskDetails {
+                    track_title: Some(title),
+                    ..Default::default()
+                };
+                store.set_task_details(&id, &details, 1.0)
+            }
+            None => store.insert_task(&task, 1.0),
+        })
+        .await
+        .expect("task");
+    let row = acquire.journal.read_task(task_id).await.unwrap().unwrap();
+    let landed = Landed {
+        mounts: vec![downloads_dir.into()],
+        files: files.into_iter().map(Reported::path).collect(),
+    };
+    acquire.landing.land(&row, None, landed, false).await;
+    (acquire, music, (platform, db))
+}
+
+fn check_note(
+    acquire: &droppedneedle_acquire::AcquireSetup,
+    task_id: &str,
+    spec: &str,
+) -> Option<String> {
+    let raw: String = acquire.db.db().one(
+        "SELECT checks_json FROM download_import_decisions WHERE task_id = ?1 \
+         ORDER BY decided_at DESC LIMIT 1",
+        rusqlite::params![task_id],
+    );
+    let checks: Vec<serde_json::Value> = serde_json::from_str(&raw).expect("checks json");
+    checks
+        .into_iter()
+        .find(|entry| entry["spec"].as_str() == Some(spec))
+        .and_then(|entry| entry["note"].as_str().map(str::to_owned))
+}
+
+#[tokio::test]
+async fn artist_credit_mismatch_confirms_by_isrc_or_acoustid() {
+    let rec_watchtower = "6d0b7a1e-0000-4000-8000-000000000009";
+    let rec_intro = "6d0b7a1e-0000-4000-8000-000000000008";
+    let hendrix_release = |lengths: &[Option<u64>], watchtower_isrcs: &[&str], gap_ms: u64| {
+        let mut rel = release(
+            GOOD_RELEASE,
+            GOOD_GROUP,
+            &["And the Gods Made Love", "All Along the Watchtower"],
+            &[lengths[0], lengths[0].map(|ms| ms + gap_ms)],
+        );
+        rel.title = "Electric Ladyland".to_owned();
+        rel.date = Some("1968-10-16".to_owned());
+        rel.artists[0].name = "The Jimi Hendrix Experience".to_owned();
+        rel.tracks[0].recording_id = rec_intro.to_owned();
+        rel.tracks[0].position = 1;
+        rel.tracks[0].absolute_position = 1;
+        rel.tracks[0].isrcs = vec!["USQX90900099".to_owned()];
+        rel.tracks[1].recording_id = rec_watchtower.to_owned();
+        rel.tracks[1].position = 6;
+        rel.tracks[1].absolute_position = 6;
+        rel.tracks[1].isrcs = watchtower_isrcs.iter().map(|s| (*s).to_owned()).collect();
+        rel
+    };
+
+    // 1. Single-track download tagged "Jimi Hendrix" / "Electric Ladyland (Remastered)"
+    // with reissue year 2010, 1s length gap, and matching ISRC imports cleanly with
+    // a close_album_match note and 0 AcoustID calls (no AcoustID key needed).
+    let case = "isrc proof with reissue year and remaster suffix";
+    let (acquire, music, _grounds) = land_credit_case(
+        "t-credit-isrc",
+        "The Jimi Hendrix Experience",
+        "Electric Ladyland",
+        Some((rec_watchtower, "All Along the Watchtower")),
+        |downloads| {
+            vec![tag_file(
+                &downloads.join("hendrix"),
+                "06 - All Along the Watchtower.flac",
+                "flac_full_01.flac",
+                "Jimi Hendrix",
+                "Electric Ladyland (50th Anniversary Deluxe Edition)",
+                "All Along the Watchtower",
+                6,
+                Some("2010"),
+                &["US-QX9-09-00001"],
+            )]
+        },
+        |lengths| {
+            Arc::new(Releases(vec![hendrix_release(
+                lengths,
+                &["USQX90900001"],
+                1_000,
+            )]))
+        },
+        None,
+    )
+    .await;
+    assert_eq!(
+        decisions(&acquire, "t-credit-isrc"),
+        vec![("imported".to_owned(), None)],
+        "{case}"
+    );
+    assert_eq!(files_under(&music, "flac").len(), 1, "{case}");
+    assert!(
+        check_note(&acquire, "t-credit-isrc", "close_album_match")
+            .as_deref()
+            .is_some_and(|note| note.contains("ISRC")),
+        "{case}"
+    );
+
+    // 2. Same download without ISRCs using unmeasured-duration MP3 confirms via
+    // AcoustID + merged recording MBID in 1 AcoustID call total (reused by intake).
+    let case = "acoustid merged recording on unmeasured mp3";
+    let fp_merged_mp3 =
+        CountingFingerprints::new(HashMap::from([("0".to_owned(), vec![RETIRED.to_owned()])]));
+    let mut mb_merged_mp3: Option<Arc<CountingMerged>> = None;
+    let (acquire, music, _grounds) = land_credit_case(
+        "t-credit-acoustid-mp3",
+        "The Jimi Hendrix Experience",
+        "Electric Ladyland",
+        Some((rec_watchtower, "All Along the Watchtower")),
+        |downloads| {
+            vec![tag_file(
+                &downloads.join("hendrix-mp3"),
+                "06 - All Along the Watchtower.mp3",
+                "mp3_vbr_no_xing.mp3",
+                "Jimi Hendrix",
+                "Electric Ladyland",
+                "All Along the Watchtower",
+                6,
+                Some("1968"),
+                &[],
+            )]
+        },
+        |lengths| {
+            let rel = hendrix_release(lengths, &[], 1_000);
+            let source = CountingMerged::new(
+                vec![rel],
+                HashMap::from([(RETIRED.to_owned(), rec_watchtower.to_owned())]),
+            );
+            mb_merged_mp3 = Some(source.clone());
+            source
+        },
+        Some(fp_merged_mp3.clone()),
+    )
+    .await;
+    assert_eq!(
+        decisions(&acquire, "t-credit-acoustid-mp3"),
+        vec![("imported".to_owned(), None)],
+        "{case}"
+    );
+    assert_eq!(files_under(&music, "mp3").len(), 1, "{case}");
+    assert_eq!(
+        fp_merged_mp3.calls(),
+        1,
+        "{case}: AcoustID must be called only once and reused by intake"
+    );
+    assert!(
+        check_note(&acquire, "t-credit-acoustid-mp3", "close_album_match")
+            .as_deref()
+            .is_some_and(|note| note.contains("AcoustID")),
+        "{case}"
+    );
+    assert_eq!(
+        mb_merged_mp3.expect("source").lookups(),
+        vec![RETIRED.to_owned()],
+        "{case}"
+    );
+
+    // 3. Same merged-ID path with a 5s duration gap (> 3s SAME_MASTER_SECS,
+    // <= 10s LENGTH_GRACE_SECS): Some(proof) prevents false FingerprintMismatch.
+    let case = "acoustid merged recording with >3s gap";
+    let fp_gap =
+        CountingFingerprints::new(HashMap::from([("0".to_owned(), vec![RETIRED.to_owned()])]));
+    let (acquire, music, _grounds) = land_credit_case(
+        "t-credit-acoustid-gap",
+        "The Jimi Hendrix Experience",
+        "Electric Ladyland",
+        Some((rec_watchtower, "All Along the Watchtower")),
+        |downloads| {
+            vec![tag_file(
+                &downloads.join("hendrix-gap"),
+                "06 - All Along the Watchtower.flac",
+                "flac_full_01.flac",
+                "Jimi Hendrix",
+                "Electric Ladyland",
+                "All Along the Watchtower",
+                6,
+                Some("1968"),
+                &[],
+            )]
+        },
+        |lengths| {
+            let rel = hendrix_release(lengths, &[], 5_000);
+            CountingMerged::new(
+                vec![rel],
+                HashMap::from([(RETIRED.to_owned(), rec_watchtower.to_owned())]),
+            )
+        },
+        Some(fp_gap.clone()),
+    )
+    .await;
+    assert_eq!(
+        decisions(&acquire, "t-credit-acoustid-gap"),
+        vec![("imported".to_owned(), None)],
+        "{case}"
+    );
+    assert_eq!(files_under(&music, "flac").len(), 1, "{case}");
+    assert_eq!(fp_gap.calls(), 1, "{case}");
+
+    // 4. Tribute band stays held as WeakMatch even with copied ISRCs and AcoustID,
+    // and never calls AcoustID.
+    let case = "tribute band stays held with copied isrc";
+    let fp_tribute = CountingFingerprints::new(HashMap::from([(
+        "0".to_owned(),
+        vec![rec_watchtower.to_owned()],
+    )]));
+    let (acquire, music, _grounds) = land_credit_case(
+        "t-credit-tribute",
+        "The Jimi Hendrix Experience",
+        "Electric Ladyland",
+        Some((rec_watchtower, "All Along the Watchtower")),
+        |downloads| {
+            vec![tag_file(
+                &downloads.join("tribute"),
+                "06 - All Along the Watchtower.flac",
+                "flac_full_01.flac",
+                "The Jimi Hendrix Tribute Band",
+                "Electric Ladyland",
+                "All Along the Watchtower",
+                6,
+                Some("1968"),
+                &["USQX90900001"],
+            )]
+        },
+        |lengths| {
+            Arc::new(Releases(vec![hendrix_release(
+                lengths,
+                &["USQX90900001"],
+                1_000,
+            )]))
+        },
+        Some(fp_tribute.clone()),
+    )
+    .await;
+    assert_eq!(
+        decisions(&acquire, "t-credit-tribute"),
+        vec![("held".to_owned(), Some("weak_match".to_owned()))],
+        "{case}"
+    );
+    assert!(files_under(&music, "flac").is_empty(), "{case}");
+    assert_eq!(
+        fp_tribute.calls(),
+        0,
+        "{case}: tribute must not query AcoustID"
+    );
+
+    // 5. Wrong recording from AcoustID and unconfigured AcoustID both stay held as WeakMatch.
+    let case = "wrong recording heard";
+    let fp_wrong = CountingFingerprints::new(HashMap::from([(
+        "0".to_owned(),
+        vec!["fe000616-c72c-43d4-8cba-a4083e99636b".to_owned()],
+    )]));
+    let (acquire, music, _grounds) = land_credit_case(
+        "t-credit-wrong-audio",
+        "The Jimi Hendrix Experience",
+        "Electric Ladyland",
+        Some((rec_watchtower, "All Along the Watchtower")),
+        |downloads| {
+            vec![tag_file(
+                &downloads.join("wrong-audio"),
+                "06 - All Along the Watchtower.flac",
+                "flac_full_01.flac",
+                "Jimi Hendrix",
+                "Electric Ladyland",
+                "All Along the Watchtower",
+                6,
+                Some("1968"),
+                &[],
+            )]
+        },
+        |lengths| Arc::new(Releases(vec![hendrix_release(lengths, &[], 1_000)])),
+        Some(fp_wrong),
+    )
+    .await;
+    assert_eq!(
+        decisions(&acquire, "t-credit-wrong-audio"),
+        vec![("held".to_owned(), Some("weak_match".to_owned()))],
+        "{case}"
+    );
+    assert!(files_under(&music, "flac").is_empty(), "{case}");
+
+    let case = "unconfigured acoustid stays held";
+    let (acquire, music, _grounds) = land_credit_case(
+        "t-credit-no-acoustid",
+        "The Jimi Hendrix Experience",
+        "Electric Ladyland",
+        Some((rec_watchtower, "All Along the Watchtower")),
+        |downloads| {
+            vec![tag_file(
+                &downloads.join("no-acoustid"),
+                "06 - All Along the Watchtower.flac",
+                "flac_full_01.flac",
+                "Jimi Hendrix",
+                "Electric Ladyland",
+                "All Along the Watchtower",
+                6,
+                Some("1968"),
+                &[],
+            )]
+        },
+        |lengths| Arc::new(Releases(vec![hendrix_release(lengths, &[], 1_000)])),
+        None,
+    )
+    .await;
+    assert_eq!(
+        decisions(&acquire, "t-credit-no-acoustid"),
+        vec![("held".to_owned(), Some("weak_match".to_owned()))],
+        "{case}"
+    );
+    assert!(files_under(&music, "flac").is_empty(), "{case}");
+
+    // 6. AcoustID outage defers with acoustid_unavailable.
+    let case = "acoustid outage defers";
+    let outage = Outage::new(AcoustIdUnavailable::Unreachable);
+    let (acquire, music, _grounds) = land_credit_case(
+        "t-credit-outage",
+        "The Jimi Hendrix Experience",
+        "Electric Ladyland",
+        Some((rec_watchtower, "All Along the Watchtower")),
+        |downloads| {
+            vec![tag_file(
+                &downloads.join("outage"),
+                "06 - All Along the Watchtower.flac",
+                "flac_full_01.flac",
+                "Jimi Hendrix",
+                "Electric Ladyland",
+                "All Along the Watchtower",
+                6,
+                Some("1968"),
+                &[],
+            )]
+        },
+        |lengths| Arc::new(Releases(vec![hendrix_release(lengths, &[], 1_000)])),
+        Some(outage),
+    )
+    .await;
+    assert_eq!(
+        decisions(&acquire, "t-credit-outage"),
+        vec![(
+            "deferred".to_owned(),
+            Some("acoustid_unavailable".to_owned())
+        )],
+        "{case}"
+    );
+    assert!(files_under(&music, "flac").is_empty(), "{case}");
+
+    // 7. Multi-file track download: extra file with matching ISRC/AcoustID cannot
+    // vouch for unverified requested file, and AcoustID only fingerprints the requested file.
+    let case = "multi-file track download scopes fingerprinting to requested file";
+    let fp_multi = CountingFingerprints::new(HashMap::from([
+        ("0".to_owned(), vec![rec_intro.to_owned()]),
+        (
+            "1".to_owned(),
+            vec!["fe000616-c72c-43d4-8cba-a4083e99636b".to_owned()],
+        ),
+    ]));
+    let (acquire, music, _grounds) = land_credit_case(
+        "t-credit-multi-track",
+        "The Jimi Hendrix Experience",
+        "Electric Ladyland",
+        Some((rec_watchtower, "All Along the Watchtower")),
+        |downloads| {
+            let folder = downloads.join("multi");
+            vec![
+                tag_file(
+                    &folder,
+                    "01 - And the Gods Made Love.flac",
+                    "flac_full_01.flac",
+                    "Jimi Hendrix",
+                    "Electric Ladyland",
+                    "And the Gods Made Love",
+                    1,
+                    Some("1968"),
+                    &["USQX90900099"],
+                ),
+                tag_file(
+                    &folder,
+                    "06 - All Along the Watchtower.flac",
+                    "flac_full_02.flac",
+                    "Jimi Hendrix",
+                    "Electric Ladyland",
+                    "All Along the Watchtower",
+                    6,
+                    Some("1968"),
+                    &[],
+                ),
+            ]
+        },
+        |lengths| {
+            let mut rel = hendrix_release(lengths, &[], 0);
+            rel.tracks[1].length_ms = lengths[1];
+            Arc::new(Releases(vec![rel]))
+        },
+        Some(fp_multi.clone()),
+    )
+    .await;
+    assert_eq!(
+        decisions(&acquire, "t-credit-multi-track"),
+        vec![("held".to_owned(), Some("weak_match".to_owned()))],
+        "{case}"
+    );
+    assert!(files_under(&music, "flac").is_empty(), "{case}");
+    assert_eq!(
+        fp_multi.seen_files(),
+        vec![vec!["1".to_owned()]],
+        "{case}: only the requested file (index 1) may be fingerprinted"
+    );
+
+    // 8. heard_through_merges skips already-matched pairs and respects the 15-lookup cap.
+    let case = "merge lookups skip already-matched pairs and cap at 15";
+    let track_count = 22usize;
+    let titles: Vec<String> = (1..=track_count)
+        .map(|n| format!("Track Number {n:02}"))
+        .collect();
+    let wanted_ids: Vec<String> = (1..=track_count)
+        .map(|n| format!("6d0b7a1e-0000-4000-8000-0000000100{n:02}"))
+        .collect();
+    let retired_ids: Vec<String> = (1..=track_count)
+        .map(|n| format!("6d0b7a1e-0000-4000-8000-0000000200{n:02}"))
+        .collect();
+    let extra_on_matched = "6d0b7a1e-0000-4000-8000-000000090001";
+    let mut answers = HashMap::new();
+    let mut merges = HashMap::new();
+    for i in 0..track_count {
+        if i < 3 {
+            answers.insert(
+                i.to_string(),
+                vec![wanted_ids[i].clone(), extra_on_matched.to_owned()],
+            );
+        } else {
+            answers.insert(i.to_string(), vec![retired_ids[i].clone()]);
+            merges.insert(retired_ids[i].clone(), wanted_ids[i].clone());
+        }
+    }
+    let fp_cap = CountingFingerprints::new(answers);
+    let mut mb_cap: Option<Arc<CountingMerged>> = None;
+    let titles_for_files = titles.clone();
+    let titles_for_release = titles.clone();
+    let wanted_for_release = wanted_ids.clone();
+    let (acquire, music, _grounds) = land_credit_case(
+        "t-credit-merge-cap",
+        "The Jimi Hendrix Experience",
+        "Electric Ladyland",
+        None,
+        |downloads| {
+            let folder = downloads.join("cap-album");
+            titles_for_files
+                .iter()
+                .enumerate()
+                .map(|(i, title)| {
+                    tag_file(
+                        &folder,
+                        &format!("{:02} - {title}.flac", i + 1),
+                        "flac_full_01.flac",
+                        "Jimi Hendrix",
+                        "Electric Ladyland",
+                        title,
+                        (i + 1) as u32,
+                        Some("1968"),
+                        &[],
+                    )
+                })
+                .collect()
+        },
+        |lengths| {
+            let refs: Vec<&str> = titles_for_release.iter().map(String::as_str).collect();
+            let mut rel = release(GOOD_RELEASE, GOOD_GROUP, &refs, lengths);
+            rel.title = "Electric Ladyland".to_owned();
+            rel.date = Some("1968-10-16".to_owned());
+            rel.artists[0].name = "The Jimi Hendrix Experience".to_owned();
+            for (track, rec) in rel.tracks.iter_mut().zip(&wanted_for_release) {
+                track.recording_id = rec.clone();
+            }
+            let source = CountingMerged::new(vec![rel], merges);
+            mb_cap = Some(source.clone());
+            source
+        },
+        Some(fp_cap),
+    )
+    .await;
+    assert_eq!(
+        decisions(&acquire, "t-credit-merge-cap"),
+        vec![("imported".to_owned(), None)],
+        "{case}"
+    );
+    assert_eq!(files_under(&music, "flac").len(), track_count, "{case}");
+    let lookups = mb_cap.expect("source").lookups();
+    assert_eq!(
+        lookups.len(),
+        15,
+        "{case}: must cap canonical_recording lookups at 15, got {lookups:?}"
+    );
+    assert!(
+        !lookups.contains(&extra_on_matched.to_owned())
+            && wanted_ids[..3].iter().all(|id| !lookups.contains(id)),
+        "{case}: already-matched pairs must be skipped: {lookups:?}"
+    );
+
+    // 9. heard_through_merges stops early once strict majority becomes impossible.
+    let case = "merge lookups stop early when strict majority becomes impossible";
+    let early_titles = ["One", "Two", "Three", "Four"];
+    let mut early_answers = HashMap::new();
+    for i in 0..4 {
+        early_answers.insert(
+            i.to_string(),
+            vec![format!("6d0b7a1e-0000-4000-8000-00000003000{i}")],
+        );
+    }
+    let fp_early = CountingFingerprints::new(early_answers);
+    let mut mb_early: Option<Arc<CountingMerged>> = None;
+    let (acquire, music, _grounds) = land_credit_case(
+        "t-credit-early-stop",
+        "The Jimi Hendrix Experience",
+        "Electric Ladyland",
+        None,
+        |downloads| {
+            let folder = downloads.join("early-album");
+            early_titles
+                .iter()
+                .enumerate()
+                .map(|(i, title)| {
+                    tag_file(
+                        &folder,
+                        &format!("{:02} - {title}.flac", i + 1),
+                        "flac_full_01.flac",
+                        "Jimi Hendrix",
+                        "Electric Ladyland",
+                        title,
+                        (i + 1) as u32,
+                        Some("1968"),
+                        &[],
+                    )
+                })
+                .collect()
+        },
+        |lengths| {
+            let mut rel = release(GOOD_RELEASE, GOOD_GROUP, &early_titles, lengths);
+            rel.title = "Electric Ladyland".to_owned();
+            rel.date = Some("1968-10-16".to_owned());
+            rel.artists[0].name = "The Jimi Hendrix Experience".to_owned();
+            let source = CountingMerged::new(vec![rel], HashMap::new());
+            mb_early = Some(source.clone());
+            source
+        },
+        Some(fp_early),
+    )
+    .await;
+    assert_eq!(
+        decisions(&acquire, "t-credit-early-stop"),
+        vec![("held".to_owned(), Some("weak_match".to_owned()))],
+        "{case}"
+    );
+    assert!(files_under(&music, "flac").is_empty(), "{case}");
+    let early_lookups = mb_early.expect("source").lookups();
+    assert_eq!(
+        early_lookups.len(),
+        2,
+        "{case}: after 2 non-matches out of 4, strict majority is impossible: {early_lookups:?}"
+    );
+}
