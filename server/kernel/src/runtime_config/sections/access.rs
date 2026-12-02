@@ -336,6 +336,10 @@ pub struct ConnectApps {
     pub advertise_server_name: String,
     /// Advertised server version.
     pub advertise_server_version: String,
+    /// Let admins and trusted users make share links that anyone can open.
+    pub shares_enabled: bool,
+    /// The longest a share link lasts, in days (1-3650).
+    pub share_max_days: i64,
 }
 
 impl Default for ConnectApps {
@@ -348,6 +352,8 @@ impl Default for ConnectApps {
             transcode_max_bitrate_kbps: 320,
             advertise_server_name: "DroppedNeedle".to_owned(),
             advertise_server_version: "10.10.6".to_owned(),
+            shares_enabled: false,
+            share_max_days: 365,
         }
     }
 }
@@ -363,6 +369,7 @@ impl Section for ConnectApps {
             32,
             1411,
         )?;
+        check_range(Self::KEY, "share_max_days", self.share_max_days, 1, 3650)?;
         if self.transcode_default_format == AudioFormat::Flac {
             return Err(ConfigError::Validation {
                 section: Self::KEY,

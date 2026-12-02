@@ -52,3 +52,20 @@ pub fn base_address(
     }
     Some(format!("{}{}", origin.serialized(), listener.base_path))
 }
+
+/// The address share links are built on: the first `https` public address
+/// the admin stated, base path included, else `base`, the address the app
+/// used. A link is sent to people outside the network, so a stated public
+/// address beats the LAN address an app may use.
+pub fn share_address(
+    settings: &LiveSettings,
+    listener: &ListenerConfig,
+    base: Option<&str>,
+) -> Option<String> {
+    settings
+        .public_addresses()
+        .into_iter()
+        .find(|address| address.is_https())
+        .map(|address| format!("{}{}", address.serialized(), listener.base_path))
+        .or_else(|| base.map(str::to_owned))
+}

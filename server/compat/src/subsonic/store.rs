@@ -13,6 +13,7 @@ use crate::library::{CompatError, CompatLibrary, ImageBytes, SoundSeed, cover_ve
 use crate::playback::{CompatPlayback, Reporter};
 use crate::queues::CompatQueues;
 use crate::settings::LiveSettings;
+use crate::shares::CompatShares;
 use crate::sound::CompatSound;
 use crate::subsonic::advanced;
 use crate::subsonic::ids::{IdKind, without_cover_version};
@@ -21,6 +22,7 @@ use crate::subsonic::records::{
     AlbumSort, BookmarkRecord, ClientInfo, LastScan, NowPlayingRow, PlaylistDetail, PlaylistEntry,
     PlaylistRecord, PlaylistSummary, QueueState, ScanStatusData, TranscodeDecisionData,
 };
+use crate::subsonic::share::ShareSigner;
 use crate::subsonic::views::{ViewAlbum, ViewArtist, ViewGenre, ViewRating, ViewTrack};
 use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_catalog::collections::service::{SavedPlaylist, Visible};
@@ -224,11 +226,13 @@ fn saved_record(saved: SavedPlaylist) -> PlaylistRecord {
 pub struct SubsonicStore {
     library: CompatLibrary,
     queues: CompatQueues,
+    shares: CompatShares,
     playback: CompatPlayback,
     users: UsersDeps,
     scan: Scans,
     crypto: Arc<Crypto>,
     pictures: PictureSigner,
+    share_links: ShareSigner,
     settings: LiveSettings,
     caller: Option<String>,
 }
@@ -246,15 +250,27 @@ impl SubsonicStore {
     ) -> Self {
         Self {
             library,
+            shares: queues.shares(),
             queues,
             playback,
             users,
             scan,
             pictures: PictureSigner::new(Arc::clone(&crypto)),
+            share_links: ShareSigner::new(Arc::clone(&crypto)),
             crypto,
             settings,
             caller: None,
         }
+    }
+
+    /// Share links.
+    pub fn shares(&self) -> &CompatShares {
+        &self.shares
+    }
+
+    /// Signs and checks share links.
+    pub fn share_links(&self) -> &ShareSigner {
+        &self.share_links
     }
 
     /// The platform clock the users deps carry.

@@ -10,5 +10,6 @@ mod compat_jellyfin_library;
 mod compat_library_journeys;
 mod compat_reference;
 mod compat_shared;
+mod compat_shares;
 mod compat_subsonic_library;
 mod compat_wiring;

@@ -44,6 +44,7 @@ catalog_user_play_marks kept: songs a Jellyfin app marked played or unplayed, wh
 compat_bookmarks kept: positions a music app saved to resume from
 compat_play_queues kept: the play queue a music app saved
 compat_play_queue_items kept: the songs in that saved play queue
+compat_shares kept: share links they made, which they delete themselves
 
 # Their library, playlists and marks.
 catalog_user_favorites kept: hearts on artists, albums and songs

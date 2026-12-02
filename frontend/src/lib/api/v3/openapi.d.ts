@@ -14369,6 +14369,17 @@ export interface components {
              */
             jellyfin_enabled: boolean;
             /**
+             * Format: int64
+             * @description The longest a share link lasts, in days (1-3650).
+             * @default 365
+             */
+            share_max_days: number;
+            /**
+             * @description Let admins and trusted users make share links that anyone can open.
+             * @default false
+             */
+            shares_enabled: boolean;
+            /**
              * @description Serve the Subsonic API.
              * @default false
              */

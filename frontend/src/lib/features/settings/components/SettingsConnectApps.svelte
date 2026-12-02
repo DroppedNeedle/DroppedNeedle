@@ -35,7 +35,8 @@
 			// A cleared number field binds to null; never send null.
 			normalize: (draft) => ({
 				...draft,
-				transcode_max_bitrate_kbps: draft.transcode_max_bitrate_kbps ?? 320
+				transcode_max_bitrate_kbps: draft.transcode_max_bitrate_kbps ?? 320,
+				share_max_days: draft.share_max_days ?? 365
 			})
 		}
 	);
@@ -118,6 +119,24 @@
 								error={section.fieldError('transcode_max_bitrate_kbps', 'Max bitrate (kbps)')}
 							/>
 						</div>
+					{/if}
+
+					<div class="divider my-0"></div>
+
+					<ToggleRow
+						label="Share links"
+						description="Admins and trusted users who may download can send a link to songs from Subsonic apps. Anyone with the link can play the original files, with no account, until it expires or is deleted. Only addresses under /share/ need to be reachable from outside."
+						bind:checked={draft.shares_enabled}
+					/>
+
+					{#if draft.shares_enabled}
+						<NumberField
+							label="Longest a link lasts (days)"
+							min={1}
+							max={3650}
+							bind:value={draft.share_max_days}
+							error={section.fieldError('share_max_days', 'Longest a link lasts (days)')}
+						/>
 					{/if}
 
 					<SaveBar {...section.bar} />

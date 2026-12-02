@@ -48177,6 +48177,17 @@
             "description": "Serve the Jellyfin API.",
             "default": false
           },
+          "share_max_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The longest a share link lasts, in days (1-3650).",
+            "default": 365
+          },
+          "shares_enabled": {
+            "type": "boolean",
+            "description": "Let admins and trusted users make share links that anyone can open.",
+            "default": false
+          },
           "subsonic_enabled": {
             "type": "boolean",
             "description": "Serve the Subsonic API.",
