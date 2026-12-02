@@ -123,36 +123,42 @@ export const createImportLibraryManagementProfileMutation = () =>
 		effects: catalog
 	}));
 
-export const createLibraryManagementActivationPreviewMutation = () =>
+export const createLibraryManagementActivationPreviewMutation = (options?: { silent?: boolean }) =>
 	createAppMutation(() => ({
 		mutationFn: (request: LibraryManagementActivationPreviewRequest) =>
 			api.v3.POST(v3('/api/v3/settings/library-management/activation-previews'), request),
 		onSuccess: (result) => {
+			if (options?.silent) return;
 			toastStore.show({
 				message: result.existing ? 'Active dry run resumed' : 'Activation dry run queued',
 				type: 'success'
 			});
 		},
 		effects: catalog,
-		onError: showActionError('Could not queue the activation preview')
+		onError: (error: Error) => {
+			if (!options?.silent) showActionError('Could not queue the activation preview')(error);
+		}
 	}));
 
-export const createPreflightManagementActivationMutation = () =>
+export const createPreflightManagementActivationMutation = (options?: { silent?: boolean }) =>
 	createAppMutation(() => ({
 		effects: () => [],
 		mutationFn: (
 			request: LibraryManagementActivationPreflightRequest
 		): Promise<LibraryManagementActivationPreflightResponse> =>
 			api.v3.POST(v3('/api/v3/settings/library-management/activation/preflight'), request),
-		onError: showActionError('Could not run activation sample check')
+		onError: (error: Error) => {
+			if (!options?.silent) showActionError('Could not run activation sample check')(error);
+		}
 	}));
 
-export const createConfirmLibraryManagementActivationMutation = () =>
+export const createConfirmLibraryManagementActivationMutation = (options?: { silent?: boolean }) =>
 	createAppMutation(() => ({
 		mutationFn: (request: LibraryManagementActivationConfirmRequest) =>
 			api.v3.POST(v3('/api/v3/settings/library-management/activation-confirmations'), request),
 		effects: catalog,
 		onSuccess: (result) => {
+			if (options?.silent) return;
 			toastStore.show({
 				message: result.organize_job_id
 					? 'Automatic organization activated and existing albums queued'
@@ -160,7 +166,9 @@ export const createConfirmLibraryManagementActivationMutation = () =>
 				type: 'success'
 			});
 		},
-		onError: showActionError('Could not activate file organization')
+		onError: (error: Error) => {
+			if (!options?.silent) showActionError('Could not activate file organization')(error);
+		}
 	}));
 
 export const createLibraryManagementPreviewMutation = (options?: { silent?: boolean }) =>

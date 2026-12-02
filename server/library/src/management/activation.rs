@@ -151,7 +151,10 @@ pub struct ActivationConfirm {
 /// A settings refusal as a management one.
 fn settings_error(error: SettingsError) -> ManagementError {
     match error {
-        SettingsError::InvalidInput { message } => ManagementError::Invalid(message),
+        SettingsError::InvalidInput { message }
+        | SettingsError::ActivationConfirmationRequired { message } => {
+            ManagementError::Invalid(message)
+        }
         refused @ SettingsError::InvalidField { .. } => {
             ManagementError::Invalid(refused.to_string())
         }

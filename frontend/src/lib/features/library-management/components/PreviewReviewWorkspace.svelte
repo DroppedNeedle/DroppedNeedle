@@ -296,12 +296,9 @@
 	}
 
 	async function handleRefresh(): Promise<void> {
+		if (!onrefresh) return;
 		try {
-			if (onrefresh) {
-				await onrefresh();
-			} else {
-				await Promise.all([previewQuery.refetch(), albumsQuery.refetch()]);
-			}
+			await onrefresh();
 		} catch (error) {
 			toastStore.show({
 				message: error instanceof Error ? error.message : 'Could not refresh this preview.',

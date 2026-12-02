@@ -632,6 +632,25 @@ Run from the repo root. `make help` lists every target.
   `server/scripts/library-file-gate.sh` (in `make check` and CI) refuses a
   rename, copy, link or remove in `library/src` outside `publish/`, except
   the lines it lists with their reasons.
+- Single-write import coordination: `TypedLibrary` keeps independent per-aspect
+  import switches (`import_write_tags`, `import_embed_artwork`,
+  `import_external_cover`, `import_move_sidecars`) separate from the import
+  naming script and decoupled from `LocalMetadata`, and coordinates with
+  automatic Library Management so imports write once.
+- Unmatched local-tag management: manual organization and the tag editor
+  operate on unmatched albums through the synthetic `local:<album_id>` manifest
+  in `library/src/management/custom.rs` without minting fake MusicBrainz IDs;
+  automatic runs skip unmatched albums unless `unmatched_albums` is
+  `local_tags`.
+- Inline publish freshness and cache carry-forward: `commit_bundle` refreshes
+  `local_tracks` inline, updates `library_folder_digests` and live
+  `WatcherState` after cleanup, and carries forward
+  `library_loudness_measurements` and `library_sound_analyses` across pure
+  moves and `AudioDigest`-verified tag writes.
+- Safe tag healing and swap placement: intra-album track swaps and shifts stage
+  through `.swap-bak` / `SwapSource` before `RENAME_NOREPLACE`; opt-in
+  `normalize_tags` requires `AudioDigest` verification and stores header-only
+  raw bytes in `UndoDir`.
 - Manual Apply uses the exact sealed preview and rejects stale state.
 - A preview that was never applied loses its plan items a day after it
   expires; its job, snapshot and History stay.
@@ -1201,18 +1220,22 @@ Run from the repo root. `make help` lists every target.
 - UI: Tailwind v4 with the daisyUI themes and the named colours (muted,
   title, action, paper, focus, edge, line) in `src/theme.css`, no new hex
   colors elsewhere. Build on `src/lib/ui` (`Button`, `IconButton`, `Card`,
-  `Input`, `Modal`, `CardTitle`, `CardActions`, `ConfirmDialog`, `Field`,
+  `Input`, `Modal`, `CardTitle`, `CardActions`, `ConfirmDialog` (`phrase` for
+  typed confirmation, `paper` stock for file-write confirms), `Field`,
   `TextField`, `NumberField`, `SecretField`, `PasswordField`, `SelectField`,
   `TextAreaField`, `CodeField` (a CSS editor, CodeMirror loaded on first
   use), `ToggleRow` (`leading` puts the switch before its label, for a slim
-  row), `RadioCards`, `SegmentedChoice` (two or three short options side by
-  side, one radio group; `look="caps"` in mono capitals, for a page header),
-  `StatusChip`, `SectionHead` (a shelf's title row), `ListPageHeader` (a
-  browse page's title, count, lede or a hub's tagline, ticket and record,
-  with an optional brush stroke after the title; `backStyle="link"` puts a
-  mono caps back link over the title, `compact` suits a working page,
-  `facts` puts a figure and two lines on the ticket, which a phone leaves
-  out), `SaveBar`, `AsyncButton`, `QueryBoundary`, `RatingStars` (`quiet`
+  row; `control` and `reserveControl` place a dependent control under the
+  label without shifting vertical rhythm), `RadioCards`, `SegmentedChoice`
+  (two or three short options side by side, one radio group; `look="caps"`
+  in mono capitals, for a page header), `StatusChip`, `SectionHead` (a
+  shelf's title row), `ListPageHeader` (a browse page's title, count, lede
+  or a hub's tagline, ticket and record, with an optional brush stroke
+  after the title; `backStyle="link"` puts a mono caps back link over the
+  title, `compact` suits a working page, `facts` puts a figure and two
+  lines on the ticket, which a phone leaves out), `SaveBar` (`tone` for
+  primary or warning actions, `sticky` pin to the foot of the scroll view
+  while dirty), `AsyncButton`, `QueryBoundary`, `RatingStars` (`quiet`
   in list rows), `StatRow` (counts split by rules, an `accent` one in the
   title colour), `JumpTabs` (a page's sticky section strip; `look="pills"`
   fills the current link, `actions` sit at its end, `look="rail"` stands it
@@ -1277,6 +1300,12 @@ Run from the repo root. `make help` lists every target.
   from `$lib/ui/motion`.
 - Never mark something as selected, current or highlighted with a coloured
   stripe on its left edge (a `border-left` accent or an inset left shadow).
+- Library Management containers and confirms: read-only inspection uses
+  `SideDrawer`; resolving editions, customizing rules, activation sample
+  checks, mixed undo and restore use `Modal size="sheet"`; file-write confirms
+  use `ConfirmDialog` with `paper` and `tone="warning"`; typed `CONFIRM` is
+  reserved strictly for irreversible deletions (`Purge original backups` and
+  `Empty Recycle Bin`).
 - In-app links and `goto` go through `withBasePath`; lint refuses a bare root
   path.
 - A library view says `art_missing` when the server knows the cover routes
