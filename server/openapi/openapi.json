@@ -42180,12 +42180,17 @@
             "required": [
               "row_revision",
               "listing_revision",
+              "grouping_locked",
               "can_forget"
             ],
             "properties": {
               "can_forget": {
                 "type": "boolean",
                 "description": "True when the album has no files and can be forgotten by an admin."
+              },
+              "grouping_locked": {
+                "type": "boolean",
+                "description": "True when automatic rescans leave this album's track grouping fixed."
               },
               "listing_revision": {
                 "type": "integer",
@@ -60080,15 +60085,21 @@
           "profile_revision",
           "activation_preview",
           "selection",
+          "bundle_count",
           "eligible_count",
           "warning_count",
-          "blocked_count"
+          "blocked_count",
+          "undo_available_count"
         ],
         "properties": {
           "activation_preview": {
             "type": "boolean"
           },
           "blocked_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bundle_count": {
             "type": "integer",
             "format": "int64"
           },
@@ -60132,6 +60143,17 @@
               "string",
               "null"
             ]
+          },
+          "undo_available_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "undo_expires_at": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
           },
           "warning_count": {
             "type": "integer",
@@ -61418,6 +61440,9 @@
         "required": [
           "item_count",
           "bundle_count",
+          "ready_bundle_count",
+          "needs_call_bundle_count",
+          "organized_bundle_count",
           "eligible_count",
           "warning_count",
           "blocked_count",
@@ -61493,6 +61518,11 @@
               "type": "string"
             }
           },
+          "needs_call_bundle_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unfiltered album bundles with at least one blocked or stale item."
+          },
           "no_change_count": {
             "type": "integer",
             "format": "int64"
@@ -61502,6 +61532,11 @@
             "format": "int64",
             "description": "Albums left out because they are already organized."
           },
+          "organized_bundle_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unfiltered album bundles in the plan that already match rules (no changes)."
+          },
           "organized_file_count": {
             "type": "integer",
             "format": "int64",
@@ -61510,6 +61545,11 @@
           "path_change_count": {
             "type": "integer",
             "format": "int64"
+          },
+          "ready_bundle_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unfiltered album bundles ready to apply (no blocked/stale items, at least one change)."
           },
           "reasons": {
             "type": "object",
@@ -64863,15 +64903,21 @@
                 "profile_revision",
                 "activation_preview",
                 "selection",
+                "bundle_count",
                 "eligible_count",
                 "warning_count",
-                "blocked_count"
+                "blocked_count",
+                "undo_available_count"
               ],
               "properties": {
                 "activation_preview": {
                   "type": "boolean"
                 },
                 "blocked_count": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "bundle_count": {
                   "type": "integer",
                   "format": "int64"
                 },
@@ -64915,6 +64961,17 @@
                     "string",
                     "null"
                   ]
+                },
+                "undo_available_count": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "undo_expires_at": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
                 },
                 "warning_count": {
                   "type": "integer",

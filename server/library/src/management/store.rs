@@ -9,6 +9,8 @@
 //! history reads through the same queries. Plain SQL on a caller's
 //! connection; the service owns the transactions.
 
+use std::collections::HashMap;
+
 use crate::management::sql::OverrideSubject;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
@@ -492,6 +494,32 @@ pub fn bundle_items(
     let mut statement = conn.prepare_cached(crate::management::sql::BUNDLE_ITEMS.text())?;
     let rows = statement.query_map(params![job_id, bundle_ordinal], map_item)?;
     rows.collect()
+}
+
+/// Unfiltered album-bundle counts per review bucket for a preview job.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PreviewBucketCounts {
+    pub ready: i64,
+    pub needs_call: i64,
+    pub organized: i64,
+}
+
+/// Count album bundles in each review bucket for `job_id` without view filters.
+pub fn preview_album_bucket_counts(
+    conn: &Connection,
+    job_id: &str,
+) -> rusqlite::Result<PreviewBucketCounts> {
+    conn.query_row(
+        sql::PREVIEW_ALBUM_BUCKET_COUNTS.text(),
+        params![job_id],
+        |row| {
+            Ok(PreviewBucketCounts {
+                ready: row.get(0)?,
+                needs_call: row.get(1)?,
+                organized: row.get(2)?,
+            })
+        },
+    )
 }
 
 /// One page of album-grouped bundles after `after_bundle_ordinal`.
@@ -1311,10 +1339,34 @@ pub fn baseline_available(conn: &Connection, job_id: &str) -> rusqlite::Result<i
     )
 }
 
+/// Batched undo availability for a page of history jobs.
+fn history_undo_availability(
+    conn: &Connection,
+    job_ids: &[String],
+    today: i64,
+) -> rusqlite::Result<HashMap<String, (i64, Option<i64>)>> {
+    if job_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids_json = serde_json::to_string(job_ids).unwrap_or_else(|_| "[]".to_owned());
+    let mut stmt = conn.prepare_cached(sql::HISTORY_UNDO_AVAILABILITY.text())?;
+    let rows = stmt.query_map(
+        params![ids_json, today * crate::clock::DAY_MS, WorkState::Succeeded],
+        sql::HistoryUndoRow::read,
+    )?;
+    let mut out = HashMap::with_capacity(job_ids.len());
+    for row in rows {
+        let row = row?;
+        out.insert(row.job_id, (row.available, row.first_expiry_day));
+    }
+    Ok(out)
+}
+
 /// One page of management history, newest first.
 pub fn history(
     conn: &Connection,
     filter: &HistoryFilter,
+    today_day: i64,
 ) -> rusqlite::Result<(Vec<HistoryItem>, Option<TimeKey>)> {
     let (cursor_at, cursor_id) = filter
         .cursor
@@ -1334,12 +1386,31 @@ pub fn history(
         cursor_id,
         filter.limit + 1,
     ])?;
-    let mut items = Vec::new();
+    let mut snapshots = Vec::new();
     while let Some(row) = rows.next()? {
-        let Some(snapshot) = map_snapshot(conn, row)? else {
-            continue;
-        };
+        if let Some(snapshot) = map_snapshot(conn, row)? {
+            snapshots.push(snapshot);
+        }
+    }
+    let more = snapshots.len() as i64 > filter.limit;
+    snapshots.truncate(usize::try_from(filter.limit).unwrap_or(0));
+
+    let undo_check_ids: Vec<String> = snapshots
+        .iter()
+        .filter(|snapshot| {
+            (snapshot.mode == "apply" || snapshot.mode == "automatic_apply")
+                && snapshot.phase == ManagementPhase::Complete
+                && snapshot.job.succeeded_count > 0
+        })
+        .map(|snapshot| snapshot.job.id.clone())
+        .collect();
+    let undo_map = history_undo_availability(conn, &undo_check_ids, today_day)?;
+
+    let mut items = Vec::with_capacity(snapshots.len());
+    for snapshot in snapshots {
         let (profile_id, profile_name) = snapshot.profile_label();
+        let (undo_available_count, first_expiry_day) =
+            undo_map.get(&snapshot.job.id).copied().unwrap_or((0, None));
         items.push(HistoryItem {
             summary: snapshot.summary(),
             selection: serde_json::from_str(&snapshot.selection_json).unwrap_or_default(),
@@ -1352,11 +1423,11 @@ pub fn history(
             target_root_id: snapshot.target_root_id,
             activation_preview: snapshot.proposed_settings_revision.is_some(),
             expires_at: snapshot.preview_expires_at,
+            undo_available_count,
+            undo_expires_at: first_expiry_day.map(|day| day as f64 * 86_400.0),
             job: snapshot.job,
         });
     }
-    let more = items.len() as i64 > filter.limit;
-    items.truncate(usize::try_from(filter.limit).unwrap_or(0));
     let next = if more {
         items
             .last()

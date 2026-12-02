@@ -20,10 +20,12 @@
 	import Button from '$lib/ui/Button.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
+	import { createSetAlbumGroupingLockMutation } from '$lib/features/library/queries/LibraryCatalogMutations.svelte';
 	import { getLibraryAlbumDetailQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import { getReleaseEditionSearchQuery } from '$lib/features/library/queries/LibraryEditionQueries.svelte';
 	import {
@@ -96,6 +98,8 @@
 		onmerge?: () => void;
 		/** Opens the single-album Organize modal for admins from Next steps on a manual folder. */
 		onorganizefiles?: (albumId: string) => void;
+		/** Optional escape hatch for preview/review flows: keep the files' own tags and just file them. */
+		onUseLocalTags?: () => Promise<void> | void;
 	}
 
 	let {
@@ -108,7 +112,8 @@
 		onsettled,
 		oncopychange,
 		onmerge,
-		onorganizefiles
+		onorganizefiles,
+		onUseLocalTags
 	}: Props = $props();
 
 	const userId = () => authStore.user?.id;
@@ -255,6 +260,85 @@
 	const leaveUnmanaged = createLeaveAlbumUnmanagedMutation();
 	const matchFile = createMatchEditionFileMutation();
 	const unmatchFile = createUnmatchEditionFileMutation();
+	const setGroupingLock = createSetAlbumGroupingLockMutation();
+
+	const PENALTY_LABELS: Record<string, string> = {
+		album: 'Album title differs',
+		artist: 'Artist name differs',
+		tracks: 'Track titles or lengths differ',
+		track_title: 'Track titles differ',
+		track_length: 'Track lengths differ',
+		track_count: 'Track count differs',
+		missing_tracks: 'Missing tracks on this edition',
+		unmatched_tracks: 'Extra files not on this edition',
+		media: 'Media format differs',
+		country: 'Country differs',
+		year: 'Release year differs',
+		label: 'Record label differs',
+		catalognum: 'Catalog number differs'
+	};
+
+	function formatCandidatePenalties(
+		penalties: Array<{ name: string; share: number }> | undefined
+	): string[] {
+		if (!penalties?.length) return [];
+		return penalties.slice(0, 3).map((penalty) => {
+			const mapped = PENALTY_LABELS[penalty.name];
+			if (mapped) return mapped;
+			const clean = penalty.name.replaceAll('_', ' ').trim();
+			return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : 'Minor difference';
+		});
+	}
+
+	function candidateMatchPercent(distance: number): number {
+		return Math.max(0, Math.min(100, Math.round((1 - distance) * 100)));
+	}
+
+	const candidateByRelease = $derived(
+		new Map(
+			(status?.candidates ?? [])
+				.filter((candidate): candidate is typeof candidate & { release_mbid: string } =>
+					Boolean(candidate.release_mbid)
+				)
+				.map((candidate) => [candidate.release_mbid, candidate])
+		)
+	);
+
+	const selectedCandidate = $derived(selected ? (candidateByRelease.get(selected) ?? null) : null);
+
+	async function toggleGroupingLock(locked: boolean): Promise<void> {
+		const album = albumQuery.data;
+		if (!album) return;
+		actionError = null;
+		try {
+			await setGroupingLock.mutateAsync({
+				albumId: album.id,
+				locked,
+				expectedAlbumRevision: album.row_revision
+			});
+			await albumQuery.refetch();
+			toastStore.show({
+				message: locked
+					? 'Track grouping locked. Rescans will keep these tracks together.'
+					: 'Track grouping unlocked.',
+				type: 'success'
+			});
+		} catch (error) {
+			actionError = failureSentence(error, "Couldn't update track grouping lock.");
+			toastStore.show({ message: actionError, type: 'error' });
+			void albumQuery.refetch();
+		}
+	}
+
+	async function handleUseLocalTags(): Promise<void> {
+		if (!onUseLocalTags) return;
+		actionError = null;
+		try {
+			await onUseLocalTags();
+		} catch (error) {
+			actionError = failureSentence(error, "Couldn't switch this album to local tags.");
+		}
+	}
 
 	let skipCopyReset = false;
 
@@ -371,12 +455,17 @@
 							track_count: currentPlan.edition.track_count
 						}
 					: { title: copy?.title });
+			const currentCandidate = candidateByRelease.get(currentRelease);
 			current.push({
 				key: currentRelease,
 				release: currentRelease,
 				name: editionName(facts),
 				facts: editionFactsLine(facts),
 				fit: fits[currentRelease] ?? null,
+				matchPercent: currentCandidate ? candidateMatchPercent(currentCandidate.distance) : null,
+				penalties: currentCandidate
+					? formatCandidatePenalties(currentCandidate.penalties)
+					: undefined,
 				current: true,
 				bestGuess: status.state === 'unconfirmed'
 			});
@@ -405,13 +494,23 @@
 			const release = candidate.release_mbid;
 			if (!release || shown.includes(release)) continue;
 			shown.push(release);
-			const facts = factsOf(release);
+			const facts = factsOf(release) ?? {
+				title: candidate.album_title,
+				disambiguation: candidate.disambiguation,
+				date: candidate.release_date,
+				country: candidate.country,
+				formats: candidate.media_formats,
+				track_count: candidate.total_tracks
+			};
+			const factsSummary = editionFactsLine(facts);
 			closest.push({
 				key: release,
 				release,
-				name: facts ? editionName(facts) : candidate.album_title,
-				facts: facts ? editionFactsLine(facts) : candidate.album_artist_name,
+				name: editionName(facts),
+				facts: factsSummary || candidate.album_artist_name,
 				fit: fits[release] ?? fitLine(candidate.matched_files, fileCount),
+				matchPercent: candidateMatchPercent(candidate.distance),
+				penalties: formatCandidatePenalties(candidate.penalties),
 				current: false,
 				bestGuess: false
 			});
@@ -903,6 +1002,19 @@
 							onsearch={() => (searchArgs = { title: findTitle.trim(), artist: findArtist.trim() })}
 						/>
 					{/if}
+					{#if isAdmin && albumQuery.data}
+						<div class="rounded-box border border-base-content/10 px-3 py-2.5">
+							<ToggleRow
+								label="Lock track grouping"
+								description="Keep automatic rescans from splitting or regrouping this album."
+								bind:checked={
+									() => albumQuery.data?.grouping_locked ?? false,
+									(next) => void toggleGroupingLock(next)
+								}
+								disabled={setGroupingLock.isPending}
+							/>
+						</div>
+					{/if}
 					{#if isAdmin && status}
 						<EditionNoneRight
 							album={customAlbum}
@@ -1007,6 +1119,7 @@
 							onacquire={acquireTracks}
 							editionKind={status?.edition_kind ?? null}
 							appPicked={status?.state === 'confirmed' || status?.state === 'unconfirmed'}
+							trackDiffs={selectedCandidate?.track_diffs ?? []}
 							onmatch={matchTrack}
 							onunmatch={unmatchTrack}
 						/>
@@ -1182,6 +1295,11 @@
 {/snippet}
 
 {#snippet footerLinks()}
+	{#if canEdit && onUseLocalTags && view === 'compare'}
+		<AsyncButton variant="ghost" size="sm" onclick={handleUseLocalTags}>
+			Keep my tags, just file it
+		</AsyncButton>
+	{/if}
 	{#if canEdit && letChooseLabel && view !== 'handedBack'}
 		<AsyncButton variant="ghost" size="sm" pending={handBack.isPending} onclick={letChoose}>
 			{letChooseLabel}

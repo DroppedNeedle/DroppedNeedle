@@ -1,17 +1,26 @@
 <script lang="ts">
-	import '$lib/features/library-management/components/library-management.css';
 	import { goto } from '$app/navigation';
 	import { Check, ChevronDown, ListPlus, RotateCcw, ShieldAlert } from 'lucide-svelte';
 
-	import { createLibraryManagementTagEditPreviewMutation } from '$lib/features/library-management/queries/LibraryManagementMutations.svelte';
+	import MixedUndoSheet from '$lib/features/library-management/components/MixedUndoSheet.svelte';
+	import {
+		createLibraryManagementTagEditMutation,
+		createUndoLibraryManagementOperationMutation
+	} from '$lib/features/library-management/queries/LibraryManagementMutations.svelte';
 	import { rememberLibraryManagementPreviewToken } from '$lib/features/library-management/queries/LibraryManagementPreviewTokens';
-	import { getLibraryManagementTagEditorQuery } from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
+	import {
+		fetchLibraryManagementOperation,
+		getLibraryManagementTagEditorQuery
+	} from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
 	import type {
 		LibraryManagementTagEditMode,
 		LibraryManagementTagEditValue,
-		LibraryManagementTagEditorField
+		LibraryManagementTagEditorField,
+		LibraryManagementUndoBlockedBundle,
+		LibraryManagementUndoCleanBundle
 	} from '$lib/features/library-management/queries/types';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import type { TrackView } from '$lib/features/library/queries/types';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { createUuid } from '$lib/utils/uuid';
@@ -33,14 +42,22 @@
 	let seededTrackRevision = $state<number | null>(null);
 	let localError = $state('');
 
+	let mixedUndoOpen = $state(false);
+	let mixedUndoTarget = $state<{ jobId: string; revision: number } | null>(null);
+	let mixedBlocked = $state<LibraryManagementUndoBlockedBundle[]>([]);
+	let mixedClean = $state<LibraryManagementUndoCleanBundle[]>([]);
+
 	const contextQuery = getLibraryManagementTagEditorQuery(
 		() => authStore.user?.id,
 		() => track.id,
 		() => open && authStore.isAdmin
 	);
-	const createPreview = createLibraryManagementTagEditPreviewMutation();
+	const saveEdit = createLibraryManagementTagEditMutation();
+	const undoOperation = createUndoLibraryManagementOperationMutation();
 	const context = $derived(contextQuery.data);
-	const pending = $derived(createPreview.isPending);
+	const pending = $derived(saveEdit.isPending);
+	const canEdit = $derived(Boolean(context && (context.accepted_identity || context.local_tags)));
+	const canResetCanonical = $derived(Boolean(context?.accepted_identity));
 	const commonNames = new Set([
 		'title',
 		'artist',
@@ -135,8 +152,81 @@
 			: [...resetFields, fieldName];
 	}
 
-	async function preview() {
-		if (!context || !context.accepted_identity) return;
+	async function waitForCompletedTagEdit(jobId: string) {
+		const deadline = Date.now() + 15_000;
+		let detail = await fetchLibraryManagementOperation(jobId);
+		while (['queued', 'running'].includes(detail.state) && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 400));
+			detail = await fetchLibraryManagementOperation(jobId);
+		}
+		return detail;
+	}
+
+	async function undoTagEdit(jobId: string): Promise<void> {
+		try {
+			const live = await waitForCompletedTagEdit(jobId);
+			if (['queued', 'running'].includes(live.state)) {
+				toastStore.show({
+					message: 'Tag edit is still finishing. You can undo it from Activity once it completes.',
+					type: 'info'
+				});
+				return;
+			}
+			if (live.succeeded_count <= 0) {
+				toastStore.show({ message: 'No file changes to undo.', type: 'info' });
+				return;
+			}
+			const undoResult = await undoOperation.mutateAsync({
+				jobId,
+				request: {
+					expected_operation_row_revision: live.operation_row_revision,
+					idempotency_key: createUuid(),
+					mode: 'direct'
+				}
+			});
+			if (undoResult.status === 'needs_review') {
+				mixedUndoTarget = { jobId, revision: live.operation_row_revision };
+				mixedBlocked = undoResult.blocked_bundles;
+				mixedClean = undoResult.clean_bundles;
+				mixedUndoOpen = true;
+			} else if (undoResult.status === 'preview') {
+				rememberLibraryManagementPreviewToken(undoResult.job_id, undoResult.preview_token);
+				await goto(
+					withBasePath(`/library/management/previews/${encodeURIComponent(undoResult.job_id)}`)
+				);
+			}
+		} catch (error) {
+			toastStore.show({
+				message: error instanceof Error ? error.message : 'Could not undo tag changes.',
+				type: 'error'
+			});
+		}
+	}
+
+	async function confirmMixedUndo(cleanOrdinals: number[]): Promise<void> {
+		if (!mixedUndoTarget || !cleanOrdinals.length) return;
+		try {
+			await undoOperation.mutateAsync({
+				jobId: mixedUndoTarget.jobId,
+				request: {
+					expected_operation_row_revision: mixedUndoTarget.revision,
+					idempotency_key: createUuid(),
+					mode: 'direct',
+					bundle_ordinals: cleanOrdinals
+				}
+			});
+			mixedUndoOpen = false;
+			mixedUndoTarget = null;
+		} catch (error) {
+			toastStore.show({
+				message: error instanceof Error ? error.message : 'Could not undo tag changes.',
+				type: 'error'
+			});
+		}
+	}
+
+	async function save() {
+		if (!context || !canEdit) return;
 		const selected =
 			mode === 'reset_canonical'
 				? context.fields.filter((field) => resetFields.includes(field.field_name))
@@ -145,12 +235,12 @@
 			localError =
 				mode === 'reset_canonical'
 					? 'Select at least one local override to reset.'
-					: 'Change at least one field before creating a preview.';
+					: 'Change at least one field before saving.';
 			return;
 		}
 		localError = '';
 		try {
-			const result = await createPreview.mutateAsync({
+			const result = await saveEdit.mutateAsync({
 				local_track_id: context.local_track_id,
 				mode,
 				expected_settings_revision: context.settings_revision,
@@ -159,13 +249,24 @@
 					field_name: field.field_name,
 					...(mode === 'reset_canonical' ? {} : { value: parsedValue(field) })
 				})),
+				apply_immediately: true,
 				idempotency_key: createUuid()
 			});
-			rememberLibraryManagementPreviewToken(result.job_id, result.preview_token);
 			open = false;
-			await goto(withBasePath(`/library/management/previews/${encodeURIComponent(result.job_id)}`));
+			const savedJobId = result.job_id;
+			toastStore.show({
+				message: `Saving ${selected.length} tag ${selected.length === 1 ? 'change' : 'changes'}.`,
+				type: 'success',
+				duration: 8000,
+				action: savedJobId
+					? {
+							label: 'Undo',
+							run: () => void undoTagEdit(savedJobId)
+						}
+					: undefined
+			});
 		} catch (error) {
-			localError = error instanceof Error ? error.message : 'Could not create the tag preview.';
+			localError = error instanceof Error ? error.message : 'Could not save tag changes.';
 		}
 	}
 </script>
@@ -174,7 +275,7 @@
 	bind:open
 	size="sheet"
 	title="Edit tags for {track.title}"
-	description="Changes are previewed, journalled, validated, and published through file organization."
+	description="Changes write to the audio file. You can undo them from Activity."
 	focusTitle
 	dismissible={!pending}
 >
@@ -191,19 +292,24 @@
 				<ShieldAlert class="h-5 w-5" />
 				<div>
 					<strong>This writes to the audio file.</strong>
-					<p>
-						No write occurs here. The next page shows the exact before/after diff and requires
-						confirmation.
-					</p>
+					<p>Saves straight to your files. You can undo changes from Activity.</p>
 				</div>
 			</div>
 
-			{#if !context.accepted_identity}
+			{#if !canEdit}
 				<div class="alert alert-warning mt-4">
 					<ShieldAlert class="h-5 w-5" />
 					<span>
-						This file needs an accepted MusicBrainz release and track mapping before tags can be
-						written ({context.identity_reason?.replaceAll('_', ' ').toLowerCase()}).
+						Tags cannot be edited for this file right now ({context.identity_reason
+							?.replaceAll('_', ' ')
+							.toLowerCase() ?? 'unavailable'}).
+					</span>
+				</div>
+			{:else if context.local_tags && !context.accepted_identity}
+				<div class="alert alert-info mt-4 text-sm">
+					<span>
+						Editing this file's local tags directly. Match the album to a MusicBrainz edition if you
+						want MusicBrainz values later.
 					</span>
 				</div>
 			{/if}
@@ -212,7 +318,7 @@
 				<h3 id="tag-save-behavior" class="font-display text-base font-semibold">
 					Choose future behavior
 				</h3>
-				<div class="management-tag-modes mt-2">
+				<div class="management-tag-modes mt-2" class:management-tag-modes--two={!canResetCanonical}>
 					<button
 						type="button"
 						class:active={mode === 'save_override'}
@@ -235,27 +341,29 @@
 						<ListPlus class="h-4 w-4" />
 						<span>
 							<strong>Write once</strong><small>
-								A later authoritative run may replace this value.
+								A later organize run may replace this value.
 							</small>
 						</span>
 					</button>
-					<button
-						type="button"
-						class:active={mode === 'reset_canonical'}
-						aria-pressed={mode === 'reset_canonical'}
-						onclick={() => chooseMode('reset_canonical')}
-					>
-						<RotateCcw class="h-4 w-4" />
-						<span>
-							<strong>Reset to canonical</strong><small>
-								Remove selected overrides and preview MusicBrainz values.
-							</small>
-						</span>
-					</button>
+					{#if canResetCanonical}
+						<button
+							type="button"
+							class:active={mode === 'reset_canonical'}
+							aria-pressed={mode === 'reset_canonical'}
+							onclick={() => chooseMode('reset_canonical')}
+						>
+							<RotateCcw class="h-4 w-4" />
+							<span>
+								<strong>Reset to MusicBrainz values</strong><small>
+									Remove selected overrides and restore MusicBrainz values.
+								</small>
+							</span>
+						</button>
+					{/if}
 				</div>
 			</section>
 
-			{#if mode === 'reset_canonical'}
+			{#if mode === 'reset_canonical' && canResetCanonical}
 				<section class="mt-5" aria-labelledby="tag-reset-fields">
 					<h3 id="tag-reset-fields" class="font-display text-base font-semibold">
 						Select overrides to reset
@@ -263,15 +371,19 @@
 					{#if overriddenFields.length}
 						<div class="mt-2 grid gap-2 sm:grid-cols-2">
 							{#each overriddenFields as field (field.field_name)}
-								<label class="management-selection-card">
+								<label
+									class="flex cursor-pointer items-start gap-2.5 rounded-box border border-base-content/10 bg-base-200/40 p-3 text-sm"
+								>
 									<input
 										type="checkbox"
-										class="checkbox checkbox-sm"
+										class="checkbox checkbox-sm mt-0.5"
 										checked={resetFields.includes(field.field_name)}
 										onchange={() => toggleReset(field.field_name)}
 									/>
-									<span>
-										<strong>{fieldLabel(field.field_name)}</strong><small>
+									<span class="grid gap-0.5">
+										<strong>{fieldLabel(field.field_name)}</strong><small
+											class="text-xs text-muted"
+										>
 											{field.scope}-level override
 										</small>
 									</span>
@@ -323,8 +435,7 @@
 
 			{#if albumExpansion}
 				<div class="alert alert-info mt-4 text-sm">
-					Album-level fields apply consistently to every mapped track in this album. The preview
-					will show that expansion before anything is written.
+					Album-level fields apply to every track in this album.
 				</div>
 			{/if}
 			{#if localError}<div class="alert alert-error mt-4 text-sm">{localError}</div>{/if}
@@ -333,23 +444,31 @@
 	{#snippet actions()}
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<p class="text-xs text-muted">
-				Using {context?.profile_name ?? 'the root profile'} format compatibility rules.
+				Using {context?.profile_name ?? 'your library'} format compatibility rules.
 			</p>
 			<div class="ml-auto flex gap-2">
 				<Button variant="ghost" disabled={pending} onclick={() => (open = false)}>Cancel</Button>
 				<Button
 					variant="warning"
 					loading={pending}
-					disabled={!context?.accepted_identity || selectionCount === 0}
-					onclick={preview}
+					disabled={!canEdit || selectionCount === 0}
+					onclick={save}
 				>
-					Preview {selectionCount || ''}
+					Save {selectionCount || ''}
 					{selectionCount === 1 ? 'change' : 'changes'}
 				</Button>
 			</div>
 		</div>
 	{/snippet}
 </Modal>
+
+<MixedUndoSheet
+	bind:open={mixedUndoOpen}
+	blockedBundles={mixedBlocked}
+	cleanBundles={mixedClean}
+	pending={undoOperation.isPending}
+	onconfirm={confirmMixedUndo}
+/>
 
 {#snippet fieldControl(field: LibraryManagementTagEditorField)}
 	<label
@@ -413,6 +532,10 @@
 		gap: 0.55rem;
 	}
 
+	.management-tag-modes--two {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
 	.management-tag-modes > button {
 		display: flex;
 		align-items: flex-start;
@@ -468,8 +591,8 @@
 	}
 
 	.management-tag-field.changed {
-		border-color: color-mix(in oklab, var(--color-management-changed) 42%, transparent);
-		box-shadow: inset 0.2rem 0 0 var(--color-management-changed);
+		border-color: color-mix(in oklab, var(--color-management-changed) 50%, transparent);
+		background: color-mix(in oklab, var(--color-management-changed) 6%, var(--color-base-100));
 	}
 
 	.management-disclosure {

@@ -544,7 +544,7 @@ describe('SingleAlbumOrganizeModal', () => {
 
 		await expect
 			.element(page.getByRole('link', { name: /Organization history/i }))
-			.toHaveAttribute('href', expect.stringContaining('/library/management/history'));
+			.toHaveAttribute('href', expect.stringContaining('/library/management?tab=activity'));
 		await expect
 			.element(page.getByRole('link', { name: /View operation/i }))
 			.toHaveAttribute('href', expect.stringContaining('/library/management/operations/op-42'));

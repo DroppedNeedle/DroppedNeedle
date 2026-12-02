@@ -35,7 +35,7 @@
 	import { trackCountLabel } from '$lib/utils/trackCount';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import { formatCopyLabel } from '$lib/features/library/components/edition/editionCopy';
-	import AlbumOrganizationDialog from '$lib/features/library-management/components/AlbumOrganizationDialog.svelte';
+	import AlbumGroupingDialog from '$lib/features/library-management/components/AlbumGroupingDialog.svelte';
 	import SingleAlbumOrganizeModal from '$lib/features/library-management/components/SingleAlbumOrganizeModal.svelte';
 	import ManagementHoldSection from '$lib/features/library-management/components/ManagementHoldSection.svelte';
 	import RecycledRemovals from '$lib/features/library-management/components/RecycledRemovals.svelte';
@@ -710,7 +710,7 @@
 {/if}
 
 {#if organizationMounted && authStore.isAdmin && localAlbumQuery.data}
-	<AlbumOrganizationDialog
+	<AlbumGroupingDialog
 		bind:this={organization}
 		album={localAlbumQuery.data}
 		tracks={activeCopyTracks}

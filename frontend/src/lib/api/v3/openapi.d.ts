@@ -11590,6 +11590,8 @@ export interface components {
         AlbumDetailView: components["schemas"]["AlbumView"] & {
             /** @description True when the album has no files and can be forgotten by an admin. */
             can_forget: boolean;
+            /** @description True when automatic rescans leave this album's track grouping fixed. */
+            grouping_locked: boolean;
             /**
              * Format: int64
              * @description Moves when the album is renamed or a track joins or leaves it. A
@@ -19933,6 +19935,8 @@ export interface components {
             /** Format: int64 */
             blocked_count: number;
             /** Format: int64 */
+            bundle_count: number;
+            /** Format: int64 */
             eligible_count: number;
             /** Format: double */
             expires_at?: number | null;
@@ -19945,6 +19949,10 @@ export interface components {
             profile_revision: string;
             selection: Record<string, never>;
             target_root_id?: string | null;
+            /** Format: int64 */
+            undo_available_count: number;
+            /** Format: double */
+            undo_expires_at?: number | null;
             /** Format: int64 */
             warning_count: number;
         };
@@ -20425,6 +20433,11 @@ export interface components {
             /** Format: int64 */
             item_count: number;
             metadata_snapshot_ids: string[];
+            /**
+             * Format: int64
+             * @description Unfiltered album bundles with at least one blocked or stale item.
+             */
+            needs_call_bundle_count: number;
             /** Format: int64 */
             no_change_count: number;
             /**
@@ -20434,11 +20447,21 @@ export interface components {
             organized_album_count: number;
             /**
              * Format: int64
+             * @description Unfiltered album bundles in the plan that already match rules (no changes).
+             */
+            organized_bundle_count: number;
+            /**
+             * Format: int64
              * @description Files of the albums left out as already organized.
              */
             organized_file_count: number;
             /** Format: int64 */
             path_change_count: number;
+            /**
+             * Format: int64
+             * @description Unfiltered album bundles ready to apply (no blocked/stale items, at least one change).
+             */
+            ready_bundle_count: number;
             /** @description Files per reason code. */
             reasons: {
                 [key: string]: number;
@@ -21973,6 +21996,8 @@ export interface components {
                 /** Format: int64 */
                 blocked_count: number;
                 /** Format: int64 */
+                bundle_count: number;
+                /** Format: int64 */
                 eligible_count: number;
                 /** Format: double */
                 expires_at?: number | null;
@@ -21985,6 +22010,10 @@ export interface components {
                 profile_revision: string;
                 selection: Record<string, never>;
                 target_root_id?: string | null;
+                /** Format: int64 */
+                undo_available_count: number;
+                /** Format: double */
+                undo_expires_at?: number | null;
                 /** Format: int64 */
                 warning_count: number;
             }[];

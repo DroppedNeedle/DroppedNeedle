@@ -130,7 +130,8 @@ function localAlbum(): RouteData<'GET /api/v3/library/albums/{id}'> {
 		track_count: 4,
 		row_revision: 1,
 		listing_revision: 1,
-		can_forget: false
+		can_forget: false,
+		grouping_locked: false
 	};
 }
 

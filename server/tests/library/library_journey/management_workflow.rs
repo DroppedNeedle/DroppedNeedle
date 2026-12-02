@@ -1713,3 +1713,93 @@ async fn disabling_automatic_root_stales_automatic_preview() {
         assert!(!detail.stale_reasons.is_empty());
     }
 }
+
+#[tokio::test]
+async fn undo_counts_and_history_exclude_already_undone_bundles() {
+    use droppedneedle_library::management::models::{
+        SelectionKind, UndoMode, UndoOutcome, UndoRequest,
+    };
+
+    let managed = ManagedLibrary::start("undo-counts-exclude", |_| {}).await;
+    let (album_a, _) = managed.add_album("Undo First Album", 1).await;
+    let (album_b, _) = managed.add_album("Undo Second Album", 1).await;
+    let management = managed.management();
+
+    let (handle, _) = managed
+        .preview(SelectionKind::Albums, &[&album_a, &album_b], "apply-two")
+        .await;
+    let applied = management_apply(&managed.library, &handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    let apply_job_id = handle.job_id.clone();
+
+    // Before any undo: both detail and batched history report 2 undoable tracks with an expiry.
+    let before_detail = management.detail(&apply_job_id).expect("detail before");
+    assert_eq!(before_detail.undo_available_count, 2);
+    assert!(before_detail.undo_expires_at.is_some());
+
+    let (history_before, _) = management.history(Default::default()).expect("history");
+    let row_before = history_before
+        .iter()
+        .find(|item| item.job.id == apply_job_id)
+        .expect("apply row in history");
+    assert_eq!(row_before.undo_available_count, 2);
+    assert!(row_before.undo_expires_at.is_some());
+
+    // Partial undo of bundle ordinal 0 decrements undo_available_count to 1 in detail & history.
+    let partial = management
+        .undo(
+            &apply_job_id,
+            UndoRequest {
+                expected_row_revision: before_detail.job.row_revision,
+                idempotency_key: "partial-undo-0".to_owned(),
+                mode: UndoMode::Direct,
+                bundle_ordinals: Some(vec![0]),
+            },
+            "admin",
+        )
+        .expect("partial undo");
+    assert!(matches!(partial, UndoOutcome::Queued { .. }));
+    while management_step(&managed.library).await {}
+
+    let mid_detail = management.detail(&apply_job_id).expect("detail mid");
+    assert_eq!(mid_detail.undo_available_count, 1);
+    assert!(mid_detail.undo_expires_at.is_some());
+
+    let (history_mid, _) = management.history(Default::default()).expect("history mid");
+    let row_mid = history_mid
+        .iter()
+        .find(|item| item.job.id == apply_job_id)
+        .expect("apply row in mid history");
+    assert_eq!(row_mid.undo_available_count, 1);
+    assert!(row_mid.undo_expires_at.is_some());
+
+    // Undoing the remaining bundle drops undo_available_count to 0 and clears undo_expires_at.
+    let rest = management
+        .undo(
+            &apply_job_id,
+            UndoRequest {
+                expected_row_revision: mid_detail.job.row_revision,
+                idempotency_key: "partial-undo-1".to_owned(),
+                mode: UndoMode::Direct,
+                bundle_ordinals: Some(vec![1]),
+            },
+            "admin",
+        )
+        .expect("remaining undo");
+    assert!(matches!(rest, UndoOutcome::Queued { .. }));
+    while management_step(&managed.library).await {}
+
+    let after_detail = management.detail(&apply_job_id).expect("detail after");
+    assert_eq!(after_detail.undo_available_count, 0);
+    assert_eq!(after_detail.undo_expires_at, None);
+
+    let (history_after, _) = management
+        .history(Default::default())
+        .expect("history after");
+    let row_after = history_after
+        .iter()
+        .find(|item| item.job.id == apply_job_id)
+        .expect("apply row in after history");
+    assert_eq!(row_after.undo_available_count, 0);
+    assert_eq!(row_after.undo_expires_at, None);
+}

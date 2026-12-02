@@ -605,8 +605,8 @@
 			? withBasePath(`/library/management/operations/${encodeURIComponent(applyJobId)}`)
 			: null
 	);
-	const historyHref = withBasePath('/library/management/history');
-	const managementSettingsHref = withBasePath('/library/management?tab=automation');
+	const historyHref = withBasePath('/library/management?tab=activity');
+	const managementSettingsHref = withBasePath('/library/management?tab=rules');
 </script>
 
 <Modal

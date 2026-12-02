@@ -1,6 +1,7 @@
 import { ADMIN, key, userScope } from '$lib/queries/keys';
 import type {
 	LibraryManagementHistoryParams,
+	LibraryManagementPlanAlbumParams,
 	LibraryManagementPlanItemParams,
 	ManagementItemScope
 } from './types';
@@ -28,10 +29,24 @@ const normalizedItems = (params: LibraryManagementPlanItemParams) => ({
 	scope: params.scope ?? null
 });
 
+const normalizedAlbums = (params: LibraryManagementPlanAlbumParams) => ({
+	limit: params.limit ?? 50,
+	afterBundleOrdinal: params.afterBundleOrdinal ?? null,
+	bucket: params.bucket ?? null,
+	risk: params.risk ?? null,
+	rootId: params.rootId ?? null,
+	changeKind: params.changeKind ?? null,
+	search: params.search?.trim() || null
+});
+
 type UserId = string | null | undefined;
 
 export const LibraryManagementQueryKeyFactory = {
 	user: (userId: UserId) => key(userScope(userId), 'library-management'),
+	overview: (userId: UserId) =>
+		[...LibraryManagementQueryKeyFactory.user(userId), 'overview'] as const,
+	sampleReceipt: (userId: UserId, fingerprint: string) =>
+		[...LibraryManagementQueryKeyFactory.user(userId), 'sample-receipt', fingerprint] as const,
 	scriptPreview: (kind: string, source: string) =>
 		key(ADMIN, 'library-management', 'script-preview', kind, source),
 	settings: (userId: UserId) =>
@@ -51,6 +66,12 @@ export const LibraryManagementQueryKeyFactory = {
 			...LibraryManagementQueryKeyFactory.preview(userId, jobId),
 			'items',
 			normalizedItems(params)
+		] as const,
+	previewAlbums: (userId: UserId, jobId: string, params: LibraryManagementPlanAlbumParams) =>
+		[
+			...LibraryManagementQueryKeyFactory.preview(userId, jobId),
+			'albums',
+			normalizedAlbums(params)
 		] as const,
 	activationPreview: (userId: UserId, jobId: string) =>
 		[...LibraryManagementQueryKeyFactory.user(userId), 'activation-previews', jobId] as const,

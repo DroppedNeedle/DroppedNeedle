@@ -11,7 +11,7 @@
 	import EditionPlate from '$lib/features/library/components/edition/EditionPlate.svelte';
 	import { editionSheet } from '$lib/features/library/components/edition/editionSheetState.svelte';
 	import FoundOnDiscover from '$lib/features/discover/components/FoundOnDiscover.svelte';
-	import AlbumOrganizationDialog from '$lib/features/library-management/components/AlbumOrganizationDialog.svelte';
+	import AlbumGroupingDialog from '$lib/features/library-management/components/AlbumGroupingDialog.svelte';
 	import SingleAlbumOrganizeModal from '$lib/features/library-management/components/SingleAlbumOrganizeModal.svelte';
 	import LocalAlbumTrackList from '$lib/features/library/components/LocalAlbumTrackList.svelte';
 	import LocalFilesIcon from '$lib/media/icons/LocalFilesIcon.svelte';
@@ -481,7 +481,7 @@
 		</div>
 
 		{#if authStore.isAdmin}
-			<AlbumOrganizationDialog bind:this={organization} {album} {tracks} />
+			<AlbumGroupingDialog bind:this={organization} {album} {tracks} />
 			{#if organizeFilesAlbumId}
 				<SingleAlbumOrganizeModal
 					bind:open={organizeFilesOpen}

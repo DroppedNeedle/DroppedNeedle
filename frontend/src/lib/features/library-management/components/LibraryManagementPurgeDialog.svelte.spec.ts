@@ -41,20 +41,23 @@ describe('LibraryManagementPurgeDialog', () => {
 
 		await render(SettingsLibraryManagement, { roots, policyRevision: 'policy-1' });
 		await page.getByText('Retention and refresh').click();
-		await page.getByRole('button', { name: 'Purge baselines...' }).click();
+		await page.getByRole('button', { name: 'Purge backups...' }).click();
 		await expect
-			.element(page.getByRole('heading', { name: 'Purge original baselines?' }))
+			.element(page.getByRole('heading', { name: 'Purge original backups?' }))
 			.toHaveFocus();
-		await expect.element(page.getByText(/permanently removes 14 baselines/)).toBeVisible();
+		await expect.element(page.getByText(/saved backups for\s+14 tracks/)).toBeVisible();
 		await expect
-			.element(page.getByRole('button', { name: 'Purge baselines', exact: true }))
+			.element(page.getByText(/Restore originals can no longer put these tracks back/))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Purge backups', exact: true }))
 			.toBeDisabled();
-		await page.getByRole('textbox', { name: /CONFIRM/ }).fill('PURGE BASELINES');
+		await page.getByRole('textbox', { name: /CONFIRM/ }).fill('PURGE BACKUPS');
 		await expect
-			.element(page.getByRole('button', { name: 'Purge baselines', exact: true }))
+			.element(page.getByRole('button', { name: 'Purge backups', exact: true }))
 			.toBeDisabled();
 		await page.getByRole('textbox', { name: /CONFIRM/ }).fill('CONFIRM');
-		await page.getByRole('button', { name: 'Purge baselines', exact: true }).click();
+		await page.getByRole('button', { name: 'Purge backups', exact: true }).click();
 
 		expect(h.purge).toHaveBeenCalledWith(
 			expect.objectContaining({

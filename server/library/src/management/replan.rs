@@ -395,6 +395,10 @@ impl Management {
                 }
                 let delta = new_items.len() as i64 - old_items.len() as i64;
                 summary.expanded_track_count = (summary.expanded_track_count + delta).max(0);
+                let buckets = store::preview_album_bucket_counts(tx, job_id)?;
+                summary.ready_bundle_count = buckets.ready;
+                summary.needs_call_bundle_count = buckets.needs_call;
+                summary.organized_bundle_count = buckets.organized;
                 store::update_snapshot_summary(tx, job_id, &summary, commit_now)?;
                 store::bump_plan_changed(tx, job_id)?;
 

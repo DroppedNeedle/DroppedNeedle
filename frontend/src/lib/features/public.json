@@ -76,6 +76,7 @@
 		"components/LocalIdentityBadge.svelte",
 		"components/NoFilesBadge.svelte",
 		"components/edition/EditionPlate.svelte",
+		"components/edition/EditionSheet.svelte",
 		"components/edition/editionCopy.ts",
 		"components/edition/editionSheetState.svelte.ts",
 		"queries/EditionQueries.svelte.ts",
@@ -98,12 +99,13 @@
 		"queries/types.ts"
 	],
 	"library-management": [
-		"components/AlbumOrganizationDialog.svelte",
+		"components/AlbumGroupingDialog.svelte",
 		"components/AlbumRetagPairs.svelte",
 		"components/DuplicateAlbums.svelte",
 		"components/LibraryRootPolicyEditor.svelte",
 		"components/LibraryScanScheduleControl.svelte",
 		"components/ManagementHoldSection.svelte",
+		"components/MixedUndoSheet.svelte",
 		"components/OperationJobStrip.svelte",
 		"components/RecycleBinFolderAccept.svelte",
 		"components/RecycledRemovals.svelte",

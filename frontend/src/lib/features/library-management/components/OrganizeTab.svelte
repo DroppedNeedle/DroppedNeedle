@@ -1,0 +1,688 @@
+<script lang="ts">
+	import {
+		Check,
+		FolderCog,
+		RefreshCw,
+		RotateCcw,
+		SlidersHorizontal,
+		TriangleAlert
+	} from 'lucide-svelte';
+
+	import {
+		createDirectOrganizeMutation,
+		createLibraryManagementPreviewMutation,
+		createReplanFailedManagementJobMutation,
+		createUndoLibraryManagementOperationMutation
+	} from '$lib/features/library-management/queries/LibraryManagementMutations.svelte';
+	import { rememberLibraryManagementPreviewToken } from '$lib/features/library-management/queries/LibraryManagementPreviewTokens';
+	import {
+		fetchLibraryManagementOperation,
+		getLibraryManagementOperationQuery,
+		getLibraryManagementOverviewQuery,
+		getLibraryManagementSettingsQuery
+	} from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
+	import { getTargetLibrarySettingsQuery } from '$lib/features/library-management/queries/LibraryPolicyQueries.svelte';
+	import type {
+		LibraryManagementSelection,
+		LibraryManagementUndoBlockedBundle,
+		LibraryManagementUndoCleanBundle
+	} from '$lib/features/library-management/queries/types';
+	import { authStore } from '$lib/stores/authStore.svelte';
+	import { toastStore } from '$lib/stores/toast';
+	import AsyncButton from '$lib/ui/AsyncButton.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import Card from '$lib/ui/Card.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
+	import Popover from '$lib/ui/Popover.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import { createUuid } from '$lib/utils/uuid';
+	import MixedUndoSheet from './MixedUndoSheet.svelte';
+	import NeedsCallQueue from './NeedsCallQueue.svelte';
+	import PreviewReviewWorkspace from './PreviewReviewWorkspace.svelte';
+
+	const TRY_FIVE_STORAGE_KEY = 'dn:mgmt:try-five';
+
+	interface StoredTryFive {
+		jobId: string;
+		count: number;
+	}
+
+	function readStoredTryFive(): StoredTryFive | null {
+		try {
+			const raw = sessionStorage.getItem(TRY_FIVE_STORAGE_KEY);
+			if (!raw) return null;
+			const parsed = JSON.parse(raw) as Partial<StoredTryFive>;
+			if (typeof parsed.jobId === 'string' && typeof parsed.count === 'number') {
+				return { jobId: parsed.jobId, count: parsed.count };
+			}
+			return null;
+		} catch {
+			return null;
+		}
+	}
+
+	function writeStoredTryFive(value: StoredTryFive | null): void {
+		try {
+			if (!value) {
+				sessionStorage.removeItem(TRY_FIVE_STORAGE_KEY);
+			} else {
+				sessionStorage.setItem(TRY_FIVE_STORAGE_KEY, JSON.stringify(value));
+			}
+		} catch {
+			// Ignore storage errors in restricted contexts.
+		}
+	}
+
+	interface Props {
+		activePreviewId?: string | null;
+		onpreviewchange?: (jobId: string | null) => void;
+	}
+
+	let { activePreviewId = $bindable(null), onpreviewchange }: Props = $props();
+
+	const overviewQuery = getLibraryManagementOverviewQuery(
+		() => authStore.user?.id,
+		() => authStore.isAdmin
+	);
+	const settingsQuery = getLibraryManagementSettingsQuery(
+		() => authStore.user?.id,
+		() => authStore.isAdmin
+	);
+	const policyQuery = getTargetLibrarySettingsQuery(() => authStore.isAdmin);
+
+	const directOrganize = createDirectOrganizeMutation();
+	const createPreview = createLibraryManagementPreviewMutation();
+	const replanFailed = createReplanFailedManagementJobMutation();
+	const undoRun = createUndoLibraryManagementOperationMutation();
+
+	let selectedRootId = $state('');
+	let selectedProfileId = $state('');
+	let includeOrganized = $state(false);
+	let organizeConfirmOpen = $state(false);
+	let tryFiveConfirmOpen = $state(false);
+	let tryFiveUndoConfirmOpen = $state(false);
+	let tryFiveLocal = $state<StoredTryFive | null>(readStoredTryFive());
+	let pendingDirectAction = $state<'try5' | 'all' | null>(null);
+	let mixedUndoOpen = $state(false);
+	let mixedUndoTarget = $state<{ jobId: string; revision: number } | null>(null);
+	let mixedBlocked = $state<LibraryManagementUndoBlockedBundle[]>([]);
+	let mixedClean = $state<LibraryManagementUndoCleanBundle[]>([]);
+	let errorMessage = $state<string | null>(null);
+
+	const overview = $derived(overviewQuery.data ?? null);
+	const roots = $derived(policyQuery.data?.library_roots ?? []);
+	const rootIds = $derived(
+		roots.length > 0
+			? roots.map((root) => root.id)
+			: (overview?.roots.map((root) => root.root_id) ?? [])
+	);
+	const hasScopeRoots = $derived(Boolean(selectedRootId) || rootIds.length > 0);
+	const profiles = $derived(settingsQuery.data?.profiles ?? []);
+	const defaultProfileId = $derived(
+		selectedProfileId ||
+			settingsQuery.data?.root_assignments.find(
+				(assignment) => !selectedRootId || assignment.root_id === selectedRootId
+			)?.profile_id ||
+			profiles[0]?.id ||
+			''
+	);
+	const activeProfileName = $derived(
+		profiles.find((profile) => profile.id === defaultProfileId)?.name ?? 'Default rules'
+	);
+
+	const scopeLabel = $derived.by(() => {
+		if (!selectedRootId) return 'Whole library';
+		const root = roots.find((item) => item.id === selectedRootId);
+		return root ? `Folder: ${root.label || root.path}` : 'Selected folder';
+	});
+
+	const waitingCount = $derived.by(() => {
+		if (!overview) return 0;
+		if (selectedRootId) {
+			const root = overview.roots.find((item) => item.root_id === selectedRootId);
+			return root?.waiting_clean_albums ?? 0;
+		}
+		return overview.waiting_clean_albums;
+	});
+
+	const organizedCount = $derived.by(() => {
+		if (!overview) return 0;
+		if (selectedRootId) {
+			const root = overview.roots.find((item) => item.root_id === selectedRootId);
+			return root?.organized_albums ?? 0;
+		}
+		return overview.organized_albums;
+	});
+
+	const needsCallCount = $derived.by(() => {
+		if (!overview) return 0;
+		if (selectedRootId) {
+			const root = overview.roots.find((item) => item.root_id === selectedRootId);
+			return root?.needs_call_albums ?? 0;
+		}
+		return overview.needs_call_albums;
+	});
+
+	const activeJob = $derived(overview?.active_job ?? null);
+	const activeJobRunning = $derived(
+		Boolean(
+			activeJob &&
+			!['succeeded', 'failed', 'cancelled', 'discarded', 'stopped'].includes(activeJob.state)
+		)
+	);
+	const activeJobHasFailures = $derived(
+		Boolean(activeJob && activeJob.failed_count > 0 && !activeJobRunning)
+	);
+
+	const activeTryFive = $derived(tryFiveLocal);
+
+	const tryFiveOpQuery = getLibraryManagementOperationQuery(
+		() => authStore.user?.id,
+		() => activeTryFive?.jobId ?? null
+	);
+
+	const tryFiveDetail = $derived(tryFiveOpQuery.data ?? null);
+	const tryFiveError = $derived(Boolean(activeTryFive && tryFiveOpQuery.isError));
+	const tryFiveState = $derived(tryFiveDetail?.state ?? 'queued');
+	const tryFiveRunning = $derived(
+		Boolean(
+			activeTryFive &&
+			!tryFiveError &&
+			!['succeeded', 'failed', 'cancelled', 'discarded', 'stopped'].includes(tryFiveState)
+		)
+	);
+	const tryFiveFailed = $derived(
+		Boolean(
+			activeTryFive &&
+			!tryFiveError &&
+			['failed', 'cancelled', 'discarded', 'stopped'].includes(tryFiveState)
+		)
+	);
+	const tryFiveCanUndo = $derived(
+		Boolean(
+			activeTryFive &&
+			!tryFiveRunning &&
+			!tryFiveFailed &&
+			!tryFiveError &&
+			tryFiveDetail &&
+			tryFiveDetail.succeeded_count > 0 &&
+			tryFiveDetail.undo_available_count > 0
+		)
+	);
+	const tryFiveAlbumCount = $derived(
+		activeTryFive?.count ?? tryFiveDetail?.summary?.bundle_count ?? null
+	);
+
+	const scopeCount = $derived(
+		Number(Boolean(selectedRootId)) + Number(Boolean(selectedProfileId)) + Number(includeOrganized)
+	);
+
+	function buildSelection(): LibraryManagementSelection {
+		if (selectedRootId) return { kind: 'roots', ids: [selectedRootId] };
+		return { kind: 'roots', ids: rootIds };
+	}
+
+	function setPreview(jobId: string | null): void {
+		activePreviewId = jobId;
+		onpreviewchange?.(jobId);
+	}
+
+	function clearTryFive(): void {
+		tryFiveLocal = null;
+		writeStoredTryFive(null);
+	}
+
+	async function runTryFive(): Promise<void> {
+		errorMessage = null;
+		pendingDirectAction = 'try5';
+		try {
+			const result = await directOrganize.mutateAsync({
+				selection: buildSelection(),
+				profile_id: selectedProfileId || null,
+				limit: 5,
+				idempotency_key: createUuid()
+			});
+			const next: StoredTryFive = {
+				jobId: result.job_id,
+				count: result.selected_album_count
+			};
+			tryFiveLocal = next;
+			writeStoredTryFive(next);
+			void overviewQuery.refetch();
+		} catch (error) {
+			errorMessage =
+				error instanceof Error && error.message
+					? error.message
+					: 'Could not start organizing 5 albums.';
+		} finally {
+			pendingDirectAction = null;
+		}
+	}
+
+	async function runOrganizeAll(): Promise<void> {
+		errorMessage = null;
+		pendingDirectAction = 'all';
+		try {
+			await directOrganize.mutateAsync({
+				selection: buildSelection(),
+				profile_id: selectedProfileId || null,
+				limit: null,
+				idempotency_key: createUuid()
+			});
+			clearTryFive();
+			void overviewQuery.refetch();
+		} finally {
+			pendingDirectAction = null;
+		}
+	}
+
+	async function runReviewFirst(): Promise<void> {
+		const settingsRevision = settingsQuery.data?.settings_revision;
+		const policyRevision = policyQuery.data?.policy_revision;
+		if (!settingsRevision || !policyRevision || !defaultProfileId || !hasScopeRoots) {
+			errorMessage = 'Library rules are still loading. Try again in a moment.';
+			return;
+		}
+		errorMessage = null;
+		try {
+			const created = await createPreview.mutateAsync({
+				selection: buildSelection(),
+				profile_id: defaultProfileId,
+				expected_settings_revision: settingsRevision,
+				expected_policy_revision: policyRevision,
+				include_organized: includeOrganized,
+				fetch_online: false,
+				idempotency_key: createUuid()
+			});
+			rememberLibraryManagementPreviewToken(created.job_id, created.preview_token);
+			setPreview(created.job_id);
+		} catch (error) {
+			errorMessage =
+				error instanceof Error && error.message
+					? error.message
+					: 'Could not build an organization preview.';
+		}
+	}
+
+	async function undoTryFive(): Promise<void> {
+		const target = activeTryFive;
+		if (!target) return;
+		errorMessage = null;
+		try {
+			const live =
+				tryFiveDetail && !['queued', 'running'].includes(tryFiveDetail.state)
+					? tryFiveDetail
+					: await fetchLibraryManagementOperation(target.jobId);
+			const revision = live.operation_row_revision;
+			const result = await undoRun.mutateAsync({
+				jobId: target.jobId,
+				request: {
+					expected_operation_row_revision: revision,
+					idempotency_key: createUuid(),
+					mode: 'direct'
+				}
+			});
+			if (result.status === 'needs_review') {
+				mixedUndoTarget = { jobId: target.jobId, revision };
+				mixedBlocked = result.blocked_bundles;
+				mixedClean = result.clean_bundles;
+				mixedUndoOpen = true;
+			} else if (result.status === 'preview') {
+				rememberLibraryManagementPreviewToken(result.job_id, result.preview_token);
+				clearTryFive();
+				setPreview(result.job_id);
+			} else {
+				clearTryFive();
+				void overviewQuery.refetch();
+			}
+		} catch (error) {
+			errorMessage =
+				error instanceof Error && error.message ? error.message : 'Could not undo that run.';
+		}
+	}
+
+	async function confirmMixedUndo(cleanOrdinals: number[]): Promise<void> {
+		if (!mixedUndoTarget || !cleanOrdinals.length) return;
+		try {
+			await undoRun.mutateAsync({
+				jobId: mixedUndoTarget.jobId,
+				request: {
+					expected_operation_row_revision: mixedUndoTarget.revision,
+					idempotency_key: createUuid(),
+					mode: 'direct',
+					bundle_ordinals: cleanOrdinals
+				}
+			});
+			mixedUndoOpen = false;
+			mixedUndoTarget = null;
+			clearTryFive();
+			void overviewQuery.refetch();
+		} catch (error) {
+			toastStore.show({
+				message: error instanceof Error ? error.message : 'Could not undo clean albums.',
+				type: 'error'
+			});
+		}
+	}
+
+	async function handleReplanFailed(): Promise<void> {
+		if (!activeJob) return;
+		try {
+			const created = await replanFailed.mutateAsync({
+				jobId: activeJob.job_id,
+				request: { idempotency_key: createUuid() }
+			});
+			rememberLibraryManagementPreviewToken(created.job_id, created.preview_token);
+			setPreview(created.job_id);
+		} catch (error) {
+			errorMessage =
+				error instanceof Error && error.message ? error.message : 'Could not re-plan failed files.';
+		}
+	}
+</script>
+
+<div class="space-y-5">
+	<Card variant="bordered" padding="md">
+		<QueryBoundary query={overviewQuery} what="your library organization status">
+			{#snippet loading()}
+				<div class="skeleton h-16 w-full rounded-box"></div>
+			{/snippet}
+			{#snippet children(loadedOverview)}
+				<div class="flex flex-wrap items-center justify-between gap-4">
+					<div class="flex flex-wrap items-baseline gap-6">
+						<div>
+							<span class="font-display text-2xl tabular-nums text-success">
+								{organizedCount.toLocaleString()}
+							</span>
+							<span class="ml-1.5 text-sm text-muted">organized</span>
+						</div>
+						<div>
+							<span class="font-display text-2xl tabular-nums text-title">
+								{waitingCount.toLocaleString()}
+							</span>
+							<span class="ml-1.5 text-sm text-muted">to organize</span>
+						</div>
+						<div>
+							<span class="font-display text-2xl tabular-nums text-warning">
+								{needsCallCount.toLocaleString()}
+							</span>
+							<span class="ml-1.5 text-sm text-muted">need your call</span>
+						</div>
+					</div>
+
+					<div class="flex flex-wrap items-center gap-2">
+						{#if waitingCount > 5 && !activeTryFive}
+							<Button
+								variant="warning"
+								size="sm"
+								disabled={activeJobRunning || !hasScopeRoots}
+								loading={directOrganize.isPending && pendingDirectAction === 'try5'}
+								onclick={() => (tryFiveConfirmOpen = true)}
+							>
+								Try it on 5 albums
+							</Button>
+						{/if}
+						<Button
+							variant="warning"
+							size="sm"
+							icon={FolderCog}
+							disabled={waitingCount === 0 || activeJobRunning || !hasScopeRoots}
+							loading={directOrganize.isPending && pendingDirectAction === 'all'}
+							onclick={() => (organizeConfirmOpen = true)}
+						>
+							Organize {waitingCount.toLocaleString()}
+							{waitingCount === 1 ? 'album' : 'albums'}
+						</Button>
+						<AsyncButton
+							variant="outline"
+							size="sm"
+							disabled={!hasScopeRoots}
+							pending={createPreview.isPending}
+							pendingLabel="Building preview..."
+							onclick={runReviewFirst}
+						>
+							{activePreviewId ? 'Rebuild review' : 'Review them first'}
+						</AsyncButton>
+					</div>
+				</div>
+
+				{#if loadedOverview.stale_rules_albums > 0}
+					<div
+						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-base-content/15 bg-base-200/40 px-3.5 py-2.5 text-sm"
+					>
+						<div class="flex items-center gap-2">
+							<TriangleAlert class="size-4 shrink-0 text-muted" aria-hidden="true" />
+							<span>
+								<strong>{loadedOverview.stale_rules_albums.toLocaleString()}</strong>
+								organized {loadedOverview.stale_rules_albums === 1
+									? 'album matches'
+									: 'albums match'} older rules.
+							</span>
+						</div>
+						<Button variant="ghost" size="xs" onclick={() => void runReviewFirst()}>
+							Review updates
+						</Button>
+					</div>
+				{/if}
+
+				{#if activeTryFive}
+					<div
+						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border px-3.5 py-2.5 text-sm {tryFiveFailed ||
+						tryFiveError
+							? 'border-error/40 bg-error/5'
+							: tryFiveRunning
+								? 'border-base-content/15 bg-base-200/40'
+								: 'border-success/35 bg-success/5'}"
+						role="status"
+					>
+						<div class="flex items-center gap-2">
+							{#if tryFiveRunning}
+								<span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+								<span>
+									Organizing {tryFiveAlbumCount ?? 5}
+									{(tryFiveAlbumCount ?? 5) === 1 ? 'album' : 'albums'}...
+								</span>
+							{:else if tryFiveError}
+								<TriangleAlert class="size-4 shrink-0 text-error" aria-hidden="true" />
+								<span>Could not check the sample run status. Check Activity for details.</span>
+							{:else if tryFiveFailed}
+								<TriangleAlert class="size-4 shrink-0 text-error" aria-hidden="true" />
+								<span>Sample organize run did not complete. Check Activity for details.</span>
+							{:else}
+								<Check class="size-4 shrink-0 text-success" aria-hidden="true" />
+								<span>
+									Organized {tryFiveAlbumCount !== null
+										? `${tryFiveAlbumCount} ${tryFiveAlbumCount === 1 ? 'album' : 'albums'}`
+										: 'your sample albums'}. Check them in your player before doing the rest.
+								</span>
+							{/if}
+						</div>
+						<div class="flex items-center gap-2">
+							{#if tryFiveError || tryFiveFailed}
+								<Button variant="ghost" size="xs" onclick={clearTryFive}>Dismiss</Button>
+							{:else}
+								<Button
+									variant="outline"
+									size="xs"
+									disabled={tryFiveRunning || !tryFiveCanUndo}
+									loading={undoRun.isPending}
+									onclick={() => (tryFiveUndoConfirmOpen = true)}
+								>
+									Undo
+								</Button>
+							{/if}
+							{#if waitingCount > 0}
+								<Button
+									variant="warning"
+									size="xs"
+									disabled={tryFiveRunning || activeJobRunning || !hasScopeRoots}
+									onclick={() => (organizeConfirmOpen = true)}
+								>
+									Organize the other {waitingCount.toLocaleString()}
+								</Button>
+							{/if}
+						</div>
+					</div>
+				{/if}
+
+				{#if activeJobHasFailures && activeJob}
+					<div
+						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-error/40 bg-error/5 px-3.5 py-2.5 text-sm"
+						role="status"
+					>
+						<span>
+							Last run finished with <strong>{activeJob.failed_count}</strong> failed
+							{activeJob.failed_count === 1 ? 'file' : 'files'}.
+						</span>
+						<AsyncButton
+							variant="outline"
+							size="xs"
+							icon={RotateCcw}
+							pending={replanFailed.isPending}
+							onclick={handleReplanFailed}
+						>
+							Re-plan failed
+						</AsyncButton>
+					</div>
+				{/if}
+			{/snippet}
+		</QueryBoundary>
+	</Card>
+
+	<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+		<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+			<strong class="font-medium text-title">{scopeLabel}</strong>
+			<span>·</span>
+			<span>{activeProfileName}</span>
+			{#if includeOrganized}
+				<span>·</span>
+				<span>Including already organized</span>
+			{/if}
+		</div>
+		<div class="flex items-center gap-2">
+			<Popover
+				label="Change"
+				title="Choose scope"
+				icon={SlidersHorizontal}
+				count={scopeCount}
+				caret
+			>
+				{#snippet children(close)}
+					<div class="space-y-3 p-1">
+						<SelectField
+							label="Folder"
+							options={[
+								{ value: '', label: 'Whole library' },
+								...roots.map((root) => ({ value: root.id, label: root.label || root.path }))
+							]}
+							bind:value={selectedRootId}
+						/>
+						{#if profiles.length > 1}
+							<SelectField
+								label="Rules profile"
+								options={[
+									{ value: '', label: 'Folder default' },
+									...profiles.map((profile) => ({ value: profile.id, label: profile.name }))
+								]}
+								bind:value={selectedProfileId}
+							/>
+						{/if}
+						<ToggleRow
+							leading
+							label="Include already organized"
+							description="Re-check albums already organized with these rules."
+							bind:checked={includeOrganized}
+						/>
+						<div class="flex items-center justify-between pt-1">
+							<Button
+								variant="ghost"
+								size="xs"
+								onclick={() => {
+									selectedRootId = '';
+									selectedProfileId = '';
+									includeOrganized = false;
+								}}
+							>
+								Reset
+							</Button>
+							<Button variant="outline" size="xs" onclick={close}>Done</Button>
+						</div>
+					</div>
+				{/snippet}
+			</Popover>
+			<Button
+				variant="ghost"
+				size="xs"
+				icon={RefreshCw}
+				loading={overviewQuery.isFetching}
+				onclick={() => void overviewQuery.refetch()}
+			>
+				Refresh
+			</Button>
+		</div>
+	</div>
+
+	{#if errorMessage}
+		<div class="alert alert-error text-sm" role="alert">{errorMessage}</div>
+	{/if}
+
+	{#if activePreviewId}
+		<PreviewReviewWorkspace
+			jobId={activePreviewId}
+			ondiscard={() => setPreview(null)}
+			onapplied={() => {
+				setPreview(null);
+				void overviewQuery.refetch();
+			}}
+			onrefresh={runReviewFirst}
+		/>
+	{:else}
+		<NeedsCallQueue totalCount={needsCallCount} />
+	{/if}
+</div>
+
+<ConfirmDialog
+	bind:open={tryFiveConfirmOpen}
+	title="Try organizing 5 albums?"
+	message="Organizes 5 ready albums using {activeProfileName} so you can check the results in your player before running the rest. You can undo the run right here or from Activity."
+	confirmLabel="Organize 5 albums"
+	tone="warning"
+	paper
+	focusTitle
+	pending={directOrganize.isPending}
+	onconfirm={runTryFive}
+/>
+
+<ConfirmDialog
+	bind:open={tryFiveUndoConfirmOpen}
+	title="Undo those {tryFiveAlbumCount ?? 5} {(tryFiveAlbumCount ?? 5) === 1 ? 'album' : 'albums'}?"
+	message="Moves those files back to their previous paths and restores their earlier tags and artwork."
+	confirmLabel="Undo changes"
+	tone="warning"
+	paper
+	focusTitle
+	pending={undoRun.isPending}
+	onconfirm={undoTryFive}
+/>
+
+<ConfirmDialog
+	bind:open={organizeConfirmOpen}
+	title="Organize {waitingCount.toLocaleString()} {waitingCount === 1 ? 'album' : 'albums'}?"
+	message="Updates tags, artwork, and paths for ready albums using {activeProfileName}. Albums needing your call are left untouched, and you can undo the run from Activity."
+	confirmLabel="Organize {waitingCount.toLocaleString()} {waitingCount === 1 ? 'album' : 'albums'}"
+	tone="warning"
+	paper
+	focusTitle
+	pending={directOrganize.isPending}
+	onconfirm={runOrganizeAll}
+/>
+
+<MixedUndoSheet
+	bind:open={mixedUndoOpen}
+	blockedBundles={mixedBlocked}
+	cleanBundles={mixedClean}
+	pending={undoRun.isPending}
+	onconfirm={confirmMixedUndo}
+/>

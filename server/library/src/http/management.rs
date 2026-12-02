@@ -455,10 +455,13 @@ pub struct ManagementHistoryItemView {
     pub activation_preview: bool,
     #[schema(value_type = Object)]
     pub selection: serde_json::Value,
+    pub bundle_count: i64,
     pub eligible_count: i64,
     pub warning_count: i64,
     pub blocked_count: i64,
     pub expires_at: Option<f64>,
+    pub undo_available_count: i64,
+    pub undo_expires_at: Option<f64>,
 }
 
 impl From<HistoryItem> for ManagementHistoryItemView {
@@ -474,10 +477,13 @@ impl From<HistoryItem> for ManagementHistoryItemView {
             target_root_id: item.target_root_id,
             activation_preview: item.activation_preview,
             selection: item.selection,
+            bundle_count: item.summary.bundle_count,
             eligible_count: item.summary.eligible_count,
             warning_count: item.summary.warning_count,
             blocked_count: item.summary.blocked_count,
             expires_at: item.expires_at,
+            undo_available_count: item.undo_available_count,
+            undo_expires_at: item.undo_expires_at,
         }
     }
 }

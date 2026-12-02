@@ -8,7 +8,10 @@
 	import type { Snippet } from 'svelte';
 	import { ExternalLink, EyeOff, Trash2, Undo2 } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
+	import type { components } from '$lib/api/v3/openapi';
 	import { coverPath } from '$lib/api/covers';
+
+	type TrackDiffView = components['schemas']['TrackDiffView'];
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
@@ -85,6 +88,8 @@
 			identityRevision: number
 		) => Promise<number>;
 		onunmatch: (trackId: string) => Promise<void>;
+		/** Optional candidate per-track diffs for differences-only comparison. */
+		trackDiffs?: TrackDiffView[];
 	}
 
 	let {
@@ -108,7 +113,8 @@
 		editionKind,
 		appPicked,
 		onmatch,
-		onunmatch
+		onunmatch,
+		trackDiffs = []
 	}: Props = $props();
 
 	const canMatch = $derived(isCurrent && canEdit && editionKind === 'release');
@@ -215,7 +221,7 @@
 				{isCurrent && fitsNoFile(plan) ? NONE_MATCHED_YET : summarySentence(plan)}
 			</p>
 
-			<EditionCompare {plan} {canMatch} {appPicked} {onmatch} {onunmatch} />
+			<EditionCompare {plan} {trackDiffs} {canMatch} {appPicked} {onmatch} {onunmatch} />
 
 			{#if !plan.same_album && albumHasGroup && !isCurrent}
 				<p class="text-sm text-base-content/75">

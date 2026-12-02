@@ -834,7 +834,16 @@ impl Management {
         let (profile_id, profile_name) = snapshot.profile_label();
         let worker_stalled = snapshot.job.state == OperationState::Running
             && snapshot.lease_expires_at.is_none_or(|at| at <= now);
-        let summary = snapshot.summary();
+        let mut summary = snapshot.summary();
+        let buckets = self
+            .parts
+            .db
+            .read_blocking("management.preview_bucket_counts", |conn| {
+                Ok::<_, ManagementError>(store::preview_album_bucket_counts(conn, job_id)?)
+            })?;
+        summary.ready_bundle_count = buckets.ready;
+        summary.needs_call_bundle_count = buckets.needs_call;
+        summary.organized_bundle_count = buckets.organized;
         let plan_cleared = expired_unapplied(&snapshot, now)
             && !matches!(
                 snapshot.job.state,
@@ -2224,8 +2233,9 @@ impl Management {
         } else {
             filter.limit.min(HISTORY_MAX)
         };
+        let today = self.parts.clock.today_day();
         self.parts.db.read_blocking("management.history", |conn| {
-            Ok(store::history(conn, &filter)?)
+            Ok(store::history(conn, &filter, today)?)
         })
     }
 

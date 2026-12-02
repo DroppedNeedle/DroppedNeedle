@@ -345,19 +345,22 @@ droppedneedle_kernel::sql! {
     pub(crate) ALBUM_BY_ID = "SELECT " + ALBUM_COLUMNS + " " + ALBUM_JOINS
         + " WHERE a.id = ? AND " + (live_album!("a")) + " GROUP BY a.id";
     /// What only an album's own page shows: its revisions, its newest
-    /// pending identification review, and whether it can be forgotten.
+    /// pending identification review, whether its grouping is locked, and
+    /// whether it can be forgotten.
     pub(crate) ALBUM_PAGE_STATE = "SELECT a.row_revision AS row_revision, \
         a.listing_revision AS listing_revision, \
         (SELECT r.id FROM library_identify_reviews r \
          WHERE r.local_album_id = a.id AND r.state = 'pending' \
          ORDER BY r.created_at DESC, r.id LIMIT 1) AS pending_review_id, \
+        a.grouping_locked = 1 AS grouping_locked, \
         " + (album_can_forget!("a")) + " AS can_forget \
         FROM local_albums a WHERE a.id = ?";
-    /// Revisions, pending review and forget eligibility for one album page.
+    /// Revisions, pending review, grouping lock and forget eligibility for one album page.
     pub(crate) row AlbumPageStateRow for [ALBUM_PAGE_STATE] {
         row_revision: i64,
         listing_revision: i64,
         pending_review_id: Option<String>,
+        grouping_locked: bool,
         can_forget: bool,
     }
     /// Why library management leaves an album's files alone: a person's

@@ -6,7 +6,7 @@
 	import { withBasePath } from '$lib/utils/basePath';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
-	import { Headphones, LockKeyhole, SlidersHorizontal, Waypoints, X } from 'lucide-svelte';
+	import { Headphones, SlidersHorizontal, Waypoints, X } from 'lucide-svelte';
 
 	const CONNECT_APPS_HREF = withBasePath('/profile#connect-apps');
 	const BANNER_KEY = 'droppedneedle_connect_apps_banner_dismissed';
@@ -53,21 +53,8 @@
 					href={withBasePath('/library/management')}
 					icon={SlidersHorizontal}
 				>
-					Controls
+					Manage library
 				</Button>
-			{:else}
-				<Button
-					variant="outline"
-					size="display"
-					disabled
-					aria-describedby="library-controls-admin-only"
-					icon={LockKeyhole}
-				>
-					Controls
-				</Button>
-				<span id="library-controls-admin-only" class="sr-only">
-					Library controls require administrator access.
-				</span>
 			{/if}
 		{/snippet}
 	</ListPageHeader>

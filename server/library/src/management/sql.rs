@@ -56,25 +56,63 @@ droppedneedle_kernel::sql! {
                  WHERE state IN ('committed', 'cleanup_pending', 'cleaned'))) \
              ORDER BY ordinal";
     /// Undo counts of job `?1` on the day starting at `?2`, its applied bundles chosen as in
-    /// [`APPLIED_BUNDLES`] (`?3` the succeeded state): files with a
-    /// before-state still kept, files whose before-state is gone, and the
+    /// [`APPLIED_BUNDLES`] (`?3` the succeeded state), excluding ordinals already undone:
+    /// files with a before-state still kept, files whose before-state is gone, and the
     /// first day one runs out.
-    pub(super) UNDO_COUNTS = "WITH bundles AS (SELECT bundle_id FROM library_operation_work \
-               WHERE job_id = ?1 AND bundle_id IS NOT NULL \
-               AND (state = ?3 OR bundle_id IN (SELECT bundle_id FROM library_publish_journal \
-                   WHERE state IN ('committed', 'cleanup_pending', 'cleaned')))), \
-             written AS (SELECT DISTINCT j.bundle_id, j.track_id FROM library_publish_journal j \
-               JOIN bundles b ON b.bundle_id = j.bundle_id \
-               WHERE j.kind = 'audio' AND j.track_id IS NOT NULL \
-               AND j.state IN ('committed', 'cleaned', 'cleanup_pending')) \
-             SELECT \
-               (SELECT COUNT(*) FROM library_publish_snapshots s JOIN bundles b \
-                 ON b.bundle_id = s.bundle_id WHERE s.expires_at > ?2) AS available, \
-               (SELECT COUNT(*) FROM written w WHERE NOT EXISTS (SELECT 1 \
-                 FROM library_publish_snapshots s WHERE s.bundle_id = w.bundle_id \
-                 AND s.track_id = w.track_id AND s.expires_at > ?2)) AS expired, \
-               (SELECT MIN(s.expires_at) / 86400000 FROM library_publish_snapshots s JOIN bundles b \
-                 ON b.bundle_id = s.bundle_id WHERE s.expires_at > ?2) AS first_expiry_day";
+    pub(super) UNDO_COUNTS = "WITH bundles AS ( \
+                SELECT w.bundle_id FROM library_operation_work w \
+                WHERE w.job_id = ?1 AND w.bundle_id IS NOT NULL \
+                  AND (w.state = ?3 OR EXISTS ( \
+                      SELECT 1 FROM library_publish_journal pj \
+                      WHERE pj.bundle_id = w.bundle_id \
+                        AND pj.state IN ('committed', 'cleanup_pending', 'cleaned'))) \
+                  AND NOT EXISTS ( \
+                      SELECT 1 FROM library_management_job_snapshots us \
+                      JOIN library_operation_work uw ON uw.job_id = us.job_id \
+                      WHERE us.linked_operation_job_id = ?1 \
+                        AND us.mode = 'undo' \
+                        AND uw.state = ?3 \
+                        AND uw.ordinal = w.ordinal)), \
+              written AS (SELECT DISTINCT j.bundle_id, j.track_id FROM library_publish_journal j \
+                JOIN bundles b ON b.bundle_id = j.bundle_id \
+                WHERE j.kind = 'audio' AND j.track_id IS NOT NULL \
+                AND j.state IN ('committed', 'cleaned', 'cleanup_pending')) \
+              SELECT \
+                (SELECT COUNT(*) FROM library_publish_snapshots s JOIN bundles b \
+                  ON b.bundle_id = s.bundle_id WHERE s.expires_at > ?2) AS available, \
+                (SELECT COUNT(*) FROM written w WHERE NOT EXISTS (SELECT 1 \
+                  FROM library_publish_snapshots s WHERE s.bundle_id = w.bundle_id \
+                  AND s.track_id = w.track_id AND s.expires_at > ?2)) AS expired, \
+                (SELECT MIN(s.expires_at) / 86400000 FROM library_publish_snapshots s JOIN bundles b \
+                  ON b.bundle_id = s.bundle_id WHERE s.expires_at > ?2) AS first_expiry_day";
+    /// Batched undo availability for history job ids in JSON array `?1`, on the day starting
+    /// at `?2` (`?3` the succeeded state), excluding already-undone bundle ordinals.
+    pub(super) HISTORY_UNDO_AVAILABILITY = "WITH target_jobs AS ( \
+                SELECT DISTINCT value AS job_id FROM json_each(?1)), \
+              bundles AS ( \
+                SELECT w.job_id, w.bundle_id \
+                FROM library_operation_work w \
+                JOIN target_jobs tj ON tj.job_id = w.job_id \
+                WHERE w.bundle_id IS NOT NULL \
+                  AND (w.state = ?3 OR EXISTS ( \
+                      SELECT 1 FROM library_publish_journal pj \
+                      WHERE pj.bundle_id = w.bundle_id \
+                        AND pj.state IN ('committed', 'cleanup_pending', 'cleaned'))) \
+                  AND NOT EXISTS ( \
+                      SELECT 1 FROM library_management_job_snapshots us \
+                      JOIN library_operation_work uw ON uw.job_id = us.job_id \
+                      WHERE us.linked_operation_job_id = w.job_id \
+                        AND us.mode = 'undo' \
+                        AND uw.state = ?3 \
+                        AND uw.ordinal = w.ordinal)) \
+              SELECT \
+                b.job_id AS job_id, \
+                COUNT(s.bundle_id) AS available, \
+                MIN(s.expires_at) / 86400000 AS first_expiry_day \
+              FROM bundles b \
+              JOIN library_publish_snapshots s ON s.bundle_id = b.bundle_id \
+              WHERE s.expires_at > ?2 \
+              GROUP BY b.job_id";
     /// Queue album `?1` at `?2`. An album waiting to retry the sources its
     /// last run missed (`?3`) keeps its count of retries, so the scan of
     /// that run's own writes does not start the count again.
@@ -769,6 +807,19 @@ droppedneedle_kernel::sql! {
             ) THEN 1 ELSE 0 END) > 0)) \
         ORDER BY i.bundle_ordinal \
         LIMIT ?8";
+    /// Unfiltered album-bundle counts per review bucket for job `?1`.
+    pub(super) PREVIEW_ALBUM_BUCKET_COUNTS = "SELECT \
+        COALESCE(SUM(CASE WHEN blocked = 0 AND changed > 0 THEN 1 ELSE 0 END), 0) AS ready_count, \
+        COALESCE(SUM(CASE WHEN blocked > 0 THEN 1 ELSE 0 END), 0) AS needs_call_count, \
+        COALESCE(SUM(CASE WHEN blocked = 0 AND changed = 0 THEN 1 ELSE 0 END), 0) AS organized_count \
+        FROM ( \
+            SELECT \
+                SUM(CASE WHEN i.eligibility IN ('blocked', 'stale') THEN 1 ELSE 0 END) AS blocked, \
+                SUM(CASE WHEN " + ITEM_CHANGES + " OR COALESCE(json_extract(i.desired_document_json, '$.recycle_incoming'), 0) = 1 THEN 1 ELSE 0 END) AS changed \
+            FROM library_management_plan_items i \
+            WHERE i.job_id = ?1 \
+            GROUP BY i.bundle_ordinal \
+        )";
     /// All plan items for a set of bundle ordinals (`?2` JSON array) with album display metadata.
     pub(super) PREVIEW_BUNDLES_ITEMS = "SELECT " + ITEM_COLUMNS + ", \
         a.title AS album_title, a.album_artist_name AS album_artist_name, a.year AS album_year, \
@@ -907,6 +958,11 @@ droppedneedle_kernel::sql! {
     pub(super) row UndoCountsRow for [UNDO_COUNTS] {
         available: i64,
         expired: i64,
+        first_expiry_day: Option<i64>,
+    }
+    pub(super) row HistoryUndoRow for [HISTORY_UNDO_AVAILABILITY] {
+        job_id: String,
+        available: i64,
         first_expiry_day: Option<i64>,
     }
     pub(super) row AlbumFile for [ALBUM_FILES] {
