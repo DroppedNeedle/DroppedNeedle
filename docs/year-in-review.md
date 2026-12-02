@@ -1,6 +1,6 @@
 # Your year in review
 
-Your year in review is one long page of your own listening for a calendar year: what you played most, who was new to you and when you played. Open it from the card near the top of Profile, or go to `/your-year`. Past years are at `/your-year/2025` and so on, and the year switch at the top moves between them.
+Your year in review is one long page of your own listening for a calendar year: what you played most, who was new to you and when you played. Open it from the card near the top of Profile, or go to `/your-year`. A ticket also appears on Home from 1 December to 15 January once you have enough plays for the year. Past years are at `/your-year/2025` and so on, and the year switch at the top moves between them.
 
 ## Contents
 

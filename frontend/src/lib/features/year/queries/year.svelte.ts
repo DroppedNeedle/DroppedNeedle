@@ -11,13 +11,13 @@ export type YearReview = components['schemas']['YearReview'];
 // The year is counted in the calendar of this device's time zone.
 const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-export const getYearReviewYearsQuery = () => {
+export const getYearReviewYearsQuery = (enabled: () => boolean = () => true) => {
 	const zone = deviceZone();
 	return createQuery(() => ({
 		queryKey: YearReviewQueryKeyFactory.years(authStore.user?.id, zone),
 		queryFn: ({ signal }) =>
 			api.v3.GET(v3('/api/v3/me/year-in-review', { query: { zone } }), { signal }),
-		enabled: Boolean(authStore.user?.id)
+		enabled: Boolean(authStore.user?.id) && enabled()
 	}));
 };
 

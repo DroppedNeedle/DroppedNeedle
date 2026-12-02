@@ -215,11 +215,13 @@
 {/snippet}
 
 <div
-	class="discover-section-enter grid grid-cols-1 gap-4 sm:gap-5 {canImport ? 'lg:grid-cols-2' : ''}"
+	class="discover-section-enter grid grid-cols-1 gap-4 sm:gap-5 {canImport
+		? 'lg:grid-cols-[minmax(0,3fr)_minmax(15rem,1fr)]'
+		: ''}"
 >
 	{@render entryCard(musicCard)}
 	{#if canImport}
-		<DropImportZone className="h-full">
+		<DropImportZone compact className="h-full">
 			{#snippet footer()}
 				<a href={withBasePath('/downloads?tab=import')} class="history-link">
 					View import history
