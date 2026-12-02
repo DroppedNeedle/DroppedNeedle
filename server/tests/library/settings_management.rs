@@ -1989,3 +1989,70 @@ fn operational_retention_prunes_expired_metadata_snapshots_in_chunks() {
     assert_eq!(report.expired_metadata_snapshots, 0);
     assert_eq!(report.total(), 0);
 }
+
+#[test]
+fn unconfirmed_automatic_widening_returns_activation_confirmation_required() {
+    use axum::http::StatusCode;
+    use droppedneedle_kernel::error::ApiError;
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        IdentificationPolicy, LibraryRoot, TypedLibrary,
+    };
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
+    use droppedneedle_kernel::runtime_config::settings_error::{
+        ACTIVATION_CONFIRMATION_REQUIRED, SettingsError,
+    };
+    use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
+    use droppedneedle_library::management::settings::initial_settings;
+    use droppedneedle_library::management::settings::service::LibraryManagementService;
+    use std::sync::Arc;
+
+    let dir = common::ScratchDir::new("management-activation-code");
+    let music_dir = dir.join("music");
+    std::fs::create_dir_all(&music_dir).expect("music dir");
+    let library = TypedLibrary {
+        library_roots: vec![LibraryRoot {
+            id: "root-music".to_owned(),
+            label: "Music".to_owned(),
+            path: music_dir.to_string_lossy().into_owned(),
+            policy: IdentificationPolicy::Automatic,
+            rules: Vec::new(),
+        }],
+        ..TypedLibrary::default()
+    };
+    let management = initial_settings();
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::json!({
+            "library_settings": library,
+            "library_management": management
+        })
+        .to_string(),
+    )
+    .expect("config writes");
+
+    let store = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[9u8; 32]).expect("key"))
+            .expect("store opens"),
+    );
+    let service = LibraryManagementService::new(store);
+    let read = service.get_settings().expect("settings read");
+
+    let mut proposed = read.settings;
+    proposed.root_assignments = vec![LibraryManagementRootAssignment {
+        root_id: "root-music".to_owned(),
+        enabled: true,
+        automatic_acquisitions: true,
+        ..LibraryManagementRootAssignment::default()
+    }];
+
+    let err = service
+        .save_settings(proposed, &read.settings_revision)
+        .expect_err("unconfirmed automatic widening must be refused");
+    assert!(
+        matches!(err, SettingsError::ActivationConfirmationRequired { .. }),
+        "expected ActivationConfirmationRequired, got {err:?}"
+    );
+    let api_error = ApiError::from(err);
+    assert_eq!(api_error.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(api_error.code(), ACTIVATION_CONFIRMATION_REQUIRED);
+}

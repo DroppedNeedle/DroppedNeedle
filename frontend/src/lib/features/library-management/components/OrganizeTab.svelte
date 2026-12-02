@@ -125,6 +125,7 @@
 			settingsQuery.data?.root_assignments.find(
 				(assignment) => !selectedRootId || assignment.root_id === selectedRootId
 			)?.profile_id ||
+			settingsQuery.data?.default_profile_id ||
 			profiles[0]?.id ||
 			''
 	);
@@ -512,6 +513,9 @@
 								>
 									Undo
 								</Button>
+								{#if !tryFiveRunning}
+									<Button variant="ghost" size="xs" onclick={clearTryFive}>Dismiss</Button>
+								{/if}
 							{/if}
 							{#if waitingCount > 0}
 								<Button

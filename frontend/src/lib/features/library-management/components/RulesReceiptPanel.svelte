@@ -1,0 +1,621 @@
+<!--
+	Sticky live 9-aspect receipt preview on paper stock: shows what the current
+	draft profile would change on a real album from the user's library (or the
+	server's synthetic example when the library has none). Debounced and purely
+	read-only: nothing is written from this panel.
+-->
+<script lang="ts">
+	import { Search, Shuffle, TriangleAlert } from 'lucide-svelte';
+
+	import {
+		getLocalAlbumsV3Query,
+		type AlbumCardV3
+	} from '$lib/features/library/queries/LocalV3Queries.svelte';
+	import { getLibraryManagementSampleReceiptQuery } from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
+	import type {
+		LibraryManagementProfile,
+		ManagementSampleReceiptResponse,
+		ManagementScriptSettings,
+		SamplePreviewRequest
+	} from '$lib/features/library-management/queries/types';
+	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import { authStore } from '$lib/stores/authStore.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import CoverPlaceholder from '$lib/ui/CoverPlaceholder.svelte';
+	import Input from '$lib/ui/Input.svelte';
+	import PaperPanel from '$lib/ui/PaperPanel.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+
+	interface Props {
+		profile: LibraryManagementProfile;
+		namingScripts: ManagementScriptSettings[];
+		taggingScripts: ManagementScriptSettings[];
+		selectedAlbumId?: string | null;
+		receipt?: ManagementSampleReceiptResponse | null;
+	}
+
+	let {
+		profile,
+		namingScripts,
+		taggingScripts,
+		selectedAlbumId = $bindable(null),
+		receipt = $bindable(null)
+	}: Props = $props();
+
+	let pickerOpen = $state(false);
+	let albumSearch = $state('');
+
+	const albumsQuery = getLocalAlbumsV3Query(
+		() => ({ limit: 24, search: albumSearch.trim() || undefined }),
+		() => authStore.isAdmin
+	);
+	const availableAlbums = $derived<AlbumCardV3[]>(albumsQuery.data?.items ?? []);
+
+	const sampleRequest = $derived.by((): SamplePreviewRequest => ({
+		profile: $state.snapshot(profile) as LibraryManagementProfile,
+		naming_scripts: $state.snapshot(namingScripts) as ManagementScriptSettings[],
+		tagging_scripts: $state.snapshot(taggingScripts) as ManagementScriptSettings[],
+		local_album_id: selectedAlbumId
+	}));
+
+	const receiptQuery = getLibraryManagementSampleReceiptQuery(
+		() => authStore.user?.id,
+		() => sampleRequest,
+		() => authStore.isAdmin
+	);
+
+	$effect(() => {
+		receipt = receiptQuery.data ?? null;
+	});
+
+	const matchedAlbumCard = $derived.by((): AlbumCardV3 | null => {
+		const id = receiptQuery.data?.local_album_id ?? selectedAlbumId;
+		if (!id) return null;
+		return availableAlbums.find((album) => album.id === id) ?? null;
+	});
+
+	function pickAlbum(albumId: string | null): void {
+		selectedAlbumId = albumId;
+		pickerOpen = false;
+		albumSearch = '';
+	}
+
+	function togglePicker(): void {
+		pickerOpen = !pickerOpen;
+		if (!pickerOpen) albumSearch = '';
+	}
+
+	function shuffleAlbum(): void {
+		if (availableAlbums.length === 0) return;
+		const currentId = receiptQuery.data?.local_album_id ?? selectedAlbumId;
+		if (availableAlbums.length === 1) {
+			selectedAlbumId = availableAlbums[0].id;
+			return;
+		}
+		const currentIdx = availableAlbums.findIndex((album) => album.id === currentId);
+		const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % availableAlbums.length;
+		selectedAlbumId = availableAlbums[nextIdx].id;
+	}
+
+	function formatTagSample(values: string[]): string {
+		return values.length > 0 ? values.join('; ') : '(empty)';
+	}
+
+	function countEnabledAspects(data: ManagementSampleReceiptResponse): number {
+		return (
+			(data.naming_and_paths.rename_enabled || data.naming_and_paths.move_enabled ? 1 : 0) +
+			(data.sidecars.enabled ? 1 : 0) +
+			(data.tags.enabled ? 1 : 0) +
+			(data.genres.enabled ? 1 : 0) +
+			(data.identity_and_credits.credits_enabled || data.identity_and_credits.acoustid_enabled
+				? 1
+				: 0) +
+			(data.lyrics.enabled ? 1 : 0) +
+			(data.replaygain.enabled ? 1 : 0) +
+			(data.embedded_artwork.enabled ? 1 : 0) +
+			(data.external_cover.enabled ? 1 : 0)
+		);
+	}
+</script>
+
+<PaperPanel>
+	{#snippet head()}
+		{@const current = receiptQuery.data}
+		<div class="space-y-3 p-4">
+			<div class="flex items-start gap-3">
+				<div class="relative size-12 shrink-0 overflow-hidden rounded-field border border-line">
+					{#if current && !current.is_synthetic && current.local_album_id && matchedAlbumCard}
+						<AlbumImage
+							albumId={current.local_album_id}
+							mbid={matchedAlbumCard.release_group_mbid ?? ''}
+							alt={current.album_title}
+							size="sm"
+							rounded="none"
+							available={matchedAlbumCard.cover_available}
+							artMissing={matchedAlbumCard.art_missing}
+						/>
+					{:else}
+						<CoverPlaceholder
+							id={current?.local_album_id ?? null}
+							name={current?.album_title ?? 'Sample album'}
+						/>
+					{/if}
+				</div>
+				<div class="min-w-0 flex-1">
+					<div class="flex flex-wrap items-center gap-1.5">
+						<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
+							Live receipt
+						</p>
+						{#if current?.is_synthetic}
+							<StatusChip size="xs">Example album</StatusChip>
+						{/if}
+					</div>
+					<h3 class="truncate font-semibold text-title">
+						{current?.album_title ?? 'Loading sample...'}
+					</h3>
+					<p class="truncate text-xs text-muted">
+						{#if current}
+							{current.artist_name ?? 'Unknown artist'}{#if current.year}
+								· {current.year}{/if} · {current.track_count}
+							{current.track_count === 1 ? 'track' : 'tracks'}
+						{:else}
+							Checking your draft rules
+						{/if}
+					</p>
+				</div>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2">
+				<Button
+					variant="paper"
+					size="xs"
+					icon={Search}
+					active={pickerOpen}
+					disabled={availableAlbums.length === 0 && !albumSearch}
+					onclick={togglePicker}
+				>
+					Change
+				</Button>
+				<Button
+					variant="paper"
+					size="xs"
+					icon={Shuffle}
+					disabled={availableAlbums.length <= 1}
+					onclick={shuffleAlbum}
+				>
+					Shuffle
+				</Button>
+				{#if receiptQuery.isFetching && receiptQuery.data}
+					<span class="ml-auto font-mono text-[11px] text-muted" aria-live="polite">
+						Updating...
+					</span>
+				{/if}
+			</div>
+
+			{#if pickerOpen}
+				<div class="space-y-2 rounded-field border border-line bg-base-100 p-2.5">
+					<Input
+						type="search"
+						size="sm"
+						paper
+						label="Search library albums"
+						placeholder="Search library albums..."
+						bind:value={albumSearch}
+					/>
+					<div class="max-h-44 space-y-1 overflow-y-auto" role="listbox" aria-label="Sample album">
+						{#each availableAlbums as album (album.id)}
+							{@const active = (receiptQuery.data?.local_album_id ?? selectedAlbumId) === album.id}
+							<Button
+								variant={active ? 'primary' : 'ghost'}
+								size="xs"
+								role="option"
+								aria-selected={active}
+								class="w-full justify-between font-normal"
+								onclick={() => pickAlbum(album.id)}
+							>
+								<span class="min-w-0 truncate text-left">{album.title}</span>
+								<span class="shrink-0 truncate text-right opacity-75">{album.artist_name}</span>
+							</Button>
+						{:else}
+							<p class="px-2 py-1 text-xs text-muted">No matching albums found.</p>
+						{/each}
+					</div>
+				</div>
+			{/if}
+		</div>
+	{/snippet}
+
+	<div class="space-y-4 p-4">
+		<QueryBoundary query={receiptQuery} what="the live receipt">
+			{#snippet loading()}
+				<div class="space-y-2.5">
+					<div class="skeleton h-10 w-full rounded-field"></div>
+					<div class="skeleton h-10 w-full rounded-field"></div>
+					<div class="skeleton h-10 w-full rounded-field"></div>
+					<div class="skeleton h-10 w-full rounded-field"></div>
+				</div>
+			{/snippet}
+			{#snippet children(data)}
+				{@const enabledCount = countEnabledAspects(data)}
+				{@const namingOn =
+					data.naming_and_paths.rename_enabled || data.naming_and_paths.move_enabled}
+				{@const firstPath =
+					data.naming_and_paths.samples.find((s) => s.changed) ?? data.naming_and_paths.samples[0]}
+				{@const sidecarsOn = data.sidecars.enabled}
+				{@const tagsOn = data.tags.enabled}
+				{@const genresOn = data.genres.enabled}
+				{@const creditsOn =
+					data.identity_and_credits.credits_enabled || data.identity_and_credits.acoustid_enabled}
+				{@const lyricsOn = data.lyrics.enabled}
+				{@const rgOn = data.replaygain.enabled}
+				{@const embOn = data.embedded_artwork.enabled}
+				{@const extOn = data.external_cover.enabled}
+
+				<!-- Fixed-height status slot so toggling aspects never shifts the 9 receipt lines -->
+				<div
+					class="flex h-8 items-center rounded-field border border-line bg-base-200/60 px-3 text-xs text-muted"
+					role="status"
+				>
+					<span class="truncate">
+						{#if enabledCount === 0}
+							No files, folders, or tags will change
+						{:else}
+							{enabledCount} of 9 rules active on this sample
+						{/if}
+					</span>
+				</div>
+
+				<!-- Group 1: Where files live -->
+				<div class="space-y-2">
+					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
+						Where files live
+					</p>
+					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+						<!-- 1. naming_and_paths -->
+						<div class="py-2 text-xs" data-aspect="naming_and_paths">
+							<div class="flex items-center justify-between gap-2">
+								<span class={namingOn ? 'font-medium text-title' : 'text-muted line-through'}>
+									Names &amp; folders
+								</span>
+								<span class="font-mono text-[11px] {namingOn ? 'text-title' : 'text-muted'}">
+									{#if !namingOn}
+										OFF
+									{:else if data.naming_and_paths.changed_track_count > 0}
+										{data.naming_and_paths.changed_track_count} changed
+									{:else}
+										Already matches
+									{/if}
+								</span>
+							</div>
+							<div class="mt-1 space-y-0.5 font-mono text-[11px] text-muted">
+								{#if !namingOn}
+									<p class="truncate">Left where they are</p>
+									<p class="truncate opacity-75">Paths stay unchanged</p>
+								{:else if firstPath}
+									{#if firstPath.changed}
+										<p class="truncate opacity-75">was {firstPath.before_relative_path}</p>
+										<p class="truncate text-title">now {firstPath.after_relative_path}</p>
+									{:else}
+										<p class="truncate">{firstPath.after_relative_path}</p>
+										<p class="truncate opacity-75">Already matches naming rules</p>
+									{/if}
+								{:else}
+									<p class="truncate">No tracks to rename or move</p>
+									<p class="truncate opacity-75">Paths stay unchanged</p>
+								{/if}
+							</div>
+						</div>
+
+						<!-- 2. sidecars -->
+						<div class="py-2 text-xs" data-aspect="sidecars">
+							<div class="flex items-center justify-between gap-2">
+								<span class={sidecarsOn ? 'font-medium text-title' : 'text-muted line-through'}>
+									Sidecar files
+								</span>
+								<span class="font-mono text-[11px] {sidecarsOn ? 'text-title' : 'text-muted'}">
+									{#if !sidecarsOn}
+										OFF
+									{:else if data.sidecars.moves.length > 0}
+										{data.sidecars.moves.length} moved
+									{:else}
+										None to move
+									{/if}
+								</span>
+							</div>
+							<p class="mt-0.5 truncate text-[11px] text-muted">
+								{#if !sidecarsOn}
+									Left in original folder
+								{:else if data.sidecars.moves[0]}
+									{data.sidecars.moves[0].destination_relative_path}
+								{:else}
+									No matching sidecar files in this album
+								{/if}
+							</p>
+						</div>
+					</div>
+				</div>
+
+				<!-- Group 2: What is inside files -->
+				<div class="space-y-2">
+					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
+						What is inside files
+					</p>
+					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+						<!-- 3. tags -->
+						<div class="py-2 text-xs" data-aspect="tags">
+							<div class="flex items-center justify-between gap-2">
+								<span class={tagsOn ? 'font-medium text-title' : 'text-muted line-through'}>
+									Write tags
+								</span>
+								<span class="font-mono text-[11px] {tagsOn ? 'text-title' : 'text-muted'}">
+									{#if !tagsOn}
+										OFF
+									{:else if data.tags.changed_track_count > 0}
+										{data.tags.changed_track_count}
+										{data.tags.changed_track_count === 1 ? 'track' : 'tracks'}
+									{:else}
+										Up to date
+									{/if}
+								</span>
+							</div>
+							<div class="mt-0.5 space-y-0.5 text-[11px] text-muted">
+								{#if !tagsOn}
+									<p>Existing tags kept untouched</p>
+								{:else if data.tags.sample_changes.length > 0}
+									{@const change = data.tags.sample_changes[0]}
+									<p class="truncate">
+										{change.field}: {formatTagSample(change.before)} -> {formatTagSample(
+											change.after
+										)}
+									</p>
+									{#if data.tags.normalize_tags || data.tags.scrubbed_tag_count > 0}
+										<p>
+											{#if data.tags.normalize_tags}Normalize tags on{/if}{#if data.tags.normalize_tags && data.tags.scrubbed_tag_count > 0}
+												·
+											{/if}{#if data.tags.scrubbed_tag_count > 0}
+												{data.tags.scrubbed_tag_count} scrubbed
+											{/if}
+										</p>
+									{/if}
+								{:else}
+									<p>
+										No tag edits needed{data.tags.normalize_tags ? ' · Normalize tags on' : ''}
+									</p>
+								{/if}
+							</div>
+						</div>
+
+						<!-- 4. genres -->
+						<div class="py-2 text-xs" data-aspect="genres">
+							<div class="flex items-center justify-between gap-2">
+								<span class={genresOn ? 'font-medium text-title' : 'text-muted line-through'}>
+									Genres
+								</span>
+								<span class="font-mono text-[11px] {genresOn ? 'text-title' : 'text-muted'}">
+									{#if !genresOn}
+										OFF
+									{:else if data.genres.deferred}
+										Fetched when organizing
+									{:else if data.genres.sample_values.length > 0}
+										{data.genres.sample_values.length} genres
+									{:else}
+										No change
+									{/if}
+								</span>
+							</div>
+							<p class="mt-0.5 truncate text-[11px] text-muted">
+								{#if !genresOn}
+									Genre tags left untouched
+								{:else if data.genres.deferred}
+									Fetched when organizing ({data.genres.sources.join(', ')})
+								{:else if data.genres.sample_values.length > 0}
+									{data.genres.sample_values.join(', ')}
+								{:else}
+									No cached genres for this album
+								{/if}
+							</p>
+						</div>
+
+						<!-- 5. identity_and_credits -->
+						<div class="py-2 text-xs" data-aspect="identity_and_credits">
+							<div class="flex items-center justify-between gap-2">
+								<span class={creditsOn ? 'font-medium text-title' : 'text-muted line-through'}>
+									Credits &amp; AcoustID
+								</span>
+								<span class="font-mono text-[11px] {creditsOn ? 'text-title' : 'text-muted'}">
+									{#if !creditsOn}
+										OFF
+									{:else if data.identity_and_credits.deferred}
+										Fetched when organizing
+									{:else if data.identity_and_credits.changed_fields.length > 0}
+										{data.identity_and_credits.changed_fields.length} fields
+									{:else}
+										Ready
+									{/if}
+								</span>
+							</div>
+							<p class="mt-0.5 truncate text-[11px] text-muted">
+								{#if !creditsOn}
+									Credits and AcoustID skipped
+								{:else if data.identity_and_credits.deferred}
+									Fetched when organizing
+								{:else if data.identity_and_credits.changed_fields.length > 0}
+									{data.identity_and_credits.changed_fields.slice(0, 4).join(', ')}
+								{:else}
+									{[
+										data.identity_and_credits.credits_enabled ? 'Credits' : null,
+										data.identity_and_credits.acoustid_enabled ? 'AcoustID' : null
+									]
+										.filter(Boolean)
+										.join(' · ')}
+								{/if}
+							</p>
+						</div>
+
+						<!-- 6. lyrics -->
+						<div class="py-2 text-xs" data-aspect="lyrics">
+							<div class="flex items-center justify-between gap-2">
+								<span class={lyricsOn ? 'font-medium text-title' : 'text-muted line-through'}>
+									Lyrics
+								</span>
+								<span class="font-mono text-[11px] {lyricsOn ? 'text-title' : 'text-muted'}">
+									{#if !lyricsOn}
+										OFF
+									{:else if data.lyrics.deferred}
+										Fetched when organizing
+									{:else if data.lyrics.changed_track_count > 0 || data.lyrics.generated_paths.length > 0}
+										{Math.max(data.lyrics.changed_track_count, data.lyrics.generated_paths.length)}
+										tracks
+									{:else}
+										No change
+									{/if}
+								</span>
+							</div>
+							<p class="mt-0.5 truncate text-[11px] text-muted">
+								{#if !lyricsOn}
+									Lyrics untouched
+								{:else if data.lyrics.deferred}
+									Fetched when organizing
+								{:else if data.lyrics.generated_paths[0]}
+									{data.lyrics.generated_paths[0]}
+								{:else}
+									Plain and synced lyrics checked on apply
+								{/if}
+							</p>
+						</div>
+
+						<!-- 7. replaygain -->
+						<div class="py-2 text-xs" data-aspect="replaygain">
+							<div class="flex items-center justify-between gap-2">
+								<span class={rgOn ? 'font-medium text-title' : 'text-muted line-through'}>
+									ReplayGain
+								</span>
+								<span class="font-mono text-[11px] {rgOn ? 'text-title' : 'text-muted'}">
+									{#if !rgOn}
+										OFF
+									{:else if data.replaygain.deferred}
+										Fetched when organizing
+									{:else if data.replaygain.changed_track_count > 0}
+										{data.replaygain.changed_track_count} tracks
+									{:else}
+										Measured
+									{/if}
+								</span>
+							</div>
+							<p class="mt-0.5 truncate text-[11px] text-muted">
+								{#if !rgOn}
+									Loudness tags left untouched
+								{:else if data.replaygain.deferred}
+									Measured when organizing
+								{:else}
+									Track and album loudness tags
+								{/if}
+							</p>
+						</div>
+					</div>
+				</div>
+
+				<!-- Group 3: Artwork -->
+				<div class="space-y-2">
+					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
+						Artwork
+					</p>
+					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+						<!-- 8. embedded_artwork -->
+						<div class="py-2 text-xs" data-aspect="embedded_artwork">
+							<div class="flex items-center justify-between gap-2">
+								<span class={embOn ? 'font-medium text-title' : 'text-muted line-through'}>
+									Embed cover art
+								</span>
+								<span class="font-mono text-[11px] {embOn ? 'text-title' : 'text-muted'}">
+									{#if !embOn}
+										OFF
+									{:else if data.embedded_artwork.deferred}
+										Fetched when organizing
+									{:else if data.embedded_artwork.changed_track_count > 0}
+										{data.embedded_artwork.changed_track_count} tracks
+									{:else}
+										Keep existing
+									{/if}
+								</span>
+							</div>
+							<p class="mt-0.5 truncate text-[11px] text-muted">
+								{#if !embOn}
+									Embedded pictures left untouched
+								{:else if data.embedded_artwork.deferred}
+									Fetched when organizing
+								{:else if profile.artwork.use_edition_cover}
+									Uses edition's Cover Art Archive front cover
+								{:else}
+									Embeds front cover in audio files
+								{/if}
+							</p>
+						</div>
+
+						<!-- 9. external_cover -->
+						<div class="py-2 text-xs" data-aspect="external_cover">
+							<div class="flex items-center justify-between gap-2">
+								<span class={extOn ? 'font-medium text-title' : 'text-muted line-through'}>
+									Save cover image
+								</span>
+								<span class="font-mono text-[11px] {extOn ? 'text-title' : 'text-muted'}">
+									{#if !extOn}
+										OFF
+									{:else if data.external_cover.deferred}
+										Fetched when organizing
+									{:else if data.external_cover.generated_paths.length > 0}
+										Write file
+									{:else}
+										Keep existing
+									{/if}
+								</span>
+							</div>
+							<p class="mt-0.5 truncate text-[11px] text-muted">
+								{#if !extOn}
+									No cover image written beside tracks
+								{:else if data.external_cover.deferred}
+									Fetched when organizing
+								{:else if data.external_cover.generated_paths[0]}
+									{data.external_cover.generated_paths[0]}
+								{:else}
+									Keeps existing album cover file
+								{/if}
+							</p>
+						</div>
+					</div>
+				</div>
+
+				{#if data.blockers.length > 0}
+					<div class="space-y-1.5 rounded-field border border-error/45 bg-error/10 p-2.5 text-xs">
+						<p class="flex items-center gap-1.5 font-semibold text-error">
+							<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+							Blocked on this sample
+						</p>
+						{#each data.blockers as blocker (blocker)}
+							<p class="text-title">{blocker}</p>
+						{/each}
+					</div>
+				{/if}
+
+				{#if data.warnings.length > 0}
+					<div
+						class="space-y-1.5 rounded-field border border-warning/45 bg-warning/10 p-2.5 text-xs"
+					>
+						<p class="flex items-center gap-1.5 font-semibold text-warning">
+							<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+							Warnings
+						</p>
+						{#each data.warnings as warning (warning)}
+							<p class="text-title">{warning}</p>
+						{/each}
+					</div>
+				{/if}
+
+				<div class="border-t border-base-content/10 pt-3 text-center">
+					<p class="font-mono text-[11px] text-muted">Nothing is written from this page</p>
+				</div>
+			{/snippet}
+		</QueryBoundary>
+	</div>
+</PaperPanel>

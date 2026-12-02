@@ -9,7 +9,7 @@
 		type ManagementTabId
 	} from '$lib/features/library-management/components/LibraryManagementHeader.svelte';
 	import OrganizeTab from '$lib/features/library-management/components/OrganizeTab.svelte';
-	import SettingsLibraryManagement from '$lib/features/library-management/components/SettingsLibraryManagement.svelte';
+	import RulesTab from '$lib/features/library-management/components/RulesTab.svelte';
 	import { getTargetLibrarySettingsQuery } from '$lib/features/library-management/queries/LibraryPolicyQueries.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -102,7 +102,7 @@
 					</div>
 				</div>
 			{:else}
-				<SettingsLibraryManagement {roots} {policyRevision} />
+				<RulesTab {roots} {policyRevision} />
 			{/if}
 		{:else}
 			<ActivityTab onopenpreview={openPreview} />

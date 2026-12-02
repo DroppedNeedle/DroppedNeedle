@@ -27,7 +27,6 @@
 		LibraryManagementUndoCleanBundle
 	} from '$lib/features/library-management/queries/types';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
@@ -368,11 +367,8 @@
 					withBasePath(`/library/management/previews/${encodeURIComponent(created.job_id)}`)
 				);
 			}
-		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not re-plan failed files.',
-				type: 'error'
-			});
+		} catch {
+			// Mutation onError reports feedback.
 		}
 	}
 

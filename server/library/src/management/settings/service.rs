@@ -458,10 +458,12 @@ impl LibraryManagementService {
                 ) && assignment.activation_settings_revision.as_deref()
                     == Some(current_revision);
                 if !confirmed {
-                    return Err(invalid(
-                        "A current Library Management dry run must be confirmed before this \
-                         automatic change can be enabled.",
-                    ));
+                    return Err(SettingsError::ActivationConfirmationRequired {
+                        message:
+                            "A current Library Management dry run must be confirmed before this \
+                                  automatic change can be enabled."
+                                .to_owned(),
+                    });
                 }
             }
         }

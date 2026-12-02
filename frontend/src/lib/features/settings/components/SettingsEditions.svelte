@@ -12,8 +12,8 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
-	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 
 	const section = createSettingsSection(
 		getEditionPreferencesQuery(),
@@ -208,13 +208,12 @@
 						{/if}
 					</fieldset>
 
-					<Card variant="bordered" padding="md">
-						<ToggleRow
-							label="Also manage unconfirmed matches"
-							description="When DroppedNeedle isn't sure of an album's edition, it still uses its best guess for pages, playback and downloads, but leaves the files alone until you confirm it. Turn this on to let tagging and organizing work on those albums too."
-							bind:checked={draft.manage_unconfirmed}
-						/>
-					</Card>
+					<p class="text-xs text-muted">
+						Best-guess file organization is configured in
+						<a class="link link-primary" href={withBasePath('/library/management?tab=rules')}>
+							Library Management &gt; Rules
+						</a>.
+					</p>
 
 					<SaveBar {...section.bar} />
 				{/snippet}

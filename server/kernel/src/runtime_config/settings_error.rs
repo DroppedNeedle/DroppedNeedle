@@ -21,12 +21,19 @@ use serde_json::json;
 
 /// Expected revision does not match the stored one; refresh and retry.
 pub const STALE_REVISION: &str = "STALE_REVISION";
+/// Enabling or widening automatic management requires a confirmed sample check or dry run.
+pub const ACTIVATION_CONFIRMATION_REQUIRED: &str = "ACTIVATION_CONFIRMATION_REQUIRED";
 
 /// Every failure the settings services can return to a caller.
 #[derive(Debug)]
 pub enum SettingsError {
     /// Bad input. The message is shown to the user.
     InvalidInput {
+        /// What was wrong.
+        message: String,
+    },
+    /// Automatic Library Management change needs activation confirmation first (400).
+    ActivationConfirmationRequired {
         /// What was wrong.
         message: String,
     },
@@ -109,6 +116,7 @@ impl std::fmt::Display for SettingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidInput { message }
+            | Self::ActivationConfirmationRequired { message }
             | Self::Conflict { message }
             | Self::StaleRevision { message } => f.write_str(message),
             Self::InvalidField { field, reason } => {
@@ -127,6 +135,11 @@ impl From<SettingsError> for ApiError {
     fn from(error: SettingsError) -> Self {
         match error {
             SettingsError::InvalidInput { message } => ApiError::invalid_input(message),
+            SettingsError::ActivationConfirmationRequired { message } => ApiError::new(
+                StatusCode::BAD_REQUEST,
+                ACTIVATION_CONFIRMATION_REQUIRED,
+                message,
+            ),
             SettingsError::InvalidField { field, reason } => {
                 ApiError::invalid_input(format!("{}: {reason}", field_in_words(&field)))
                     .with_details(json!({ "field": field, "reason": reason }))

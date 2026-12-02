@@ -257,3 +257,8 @@ export type LibraryManagementUndoCleanBundle = Schemas['ManagementUndoCleanBundl
 export type LibraryManagementActivationPreflightRequest =
 	Schemas['ManagementActivationPreflightBody'];
 export type LibraryManagementActivationPreflightResponse = Schemas['ActivationPreflightResponse'];
+export type ActivationPreflightAlbumView = Schemas['ActivationPreflightAlbumView'];
+export type PreflightStratum = Schemas['PreflightStratum'];
+export type ManagementActivationPreflightProofBody =
+	Schemas['ManagementActivationPreflightProofBody'];
+export type PathRule = Schemas['PathRule'];
