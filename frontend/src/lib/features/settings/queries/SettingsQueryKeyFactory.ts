@@ -1,4 +1,4 @@
-import { key, userScope } from '$lib/queries/keys';
+import { ADMIN, key, userScope } from '$lib/queries/keys';
 
 type UserId = string | null | undefined;
 
@@ -13,5 +13,6 @@ export const SettingsQueryKeyFactory = {
 		key(userScope(userId), 'settings', 'import-folder-status'),
 	soundAnalysisStatus: (userId: UserId) =>
 		key(userScope(userId), 'settings', 'sound-analysis-status'),
-	cacheStats: (userId: UserId) => key(userScope(userId), 'admin', 'cache', 'stats')
+	cacheStats: (userId: UserId) => key(userScope(userId), 'admin', 'cache', 'stats'),
+	apiKeys: () => key(ADMIN, 'api-keys', 'list')
 };

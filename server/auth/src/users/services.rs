@@ -11,8 +11,9 @@ use super::super::session::store::NewSession;
 use super::super::session::tokens;
 use super::error::UsersError;
 use super::models::{
-    AdminAppPasswordView, AdminUserListResponse, AppPasswordCreate, AppPasswordCreatedResponse,
-    AppPasswordListResponse, AppPasswordRecord, AppPasswordView, DeviceSessionMint,
+    API_KEY_PREFIX, AdminAppPasswordView, AdminUserListResponse, ApiKeyListResponse, ApiKeySummary,
+    AppPasswordCreate, AppPasswordCreatedResponse, AppPasswordListResponse, AppPasswordRecord,
+    AppPasswordView, CreateApiKeyRequest, CreateApiKeyResponse, DeviceSessionMint,
     DeviceSessionResponse, LastFmConnection, LastFmSessionResponse, LastFmTokenResponse,
     LocalCredential, PasswordReset, ProfileResponse, RecoveryCode, RecoveryCodeResponse,
     SessionListResponse, SessionView, UserDirectoryResponse, UserRecord, UserResponse,
@@ -21,7 +22,7 @@ use super::roles::{Admin, Principal, Role};
 use super::stores::{LastFmError, LastFmKeys, RoleChange, StoreError, UserDeletion};
 use super::{UsersDeps, clock_now};
 use crate::app_connect::Redeemed;
-use crate::sqlite::{RecoveryCodes, Users};
+use crate::sqlite::{MAX_ACTIVE_API_KEYS, NewApiKey, RecoveryCodes, Users};
 
 // ---------------------------------------------------------------------------
 // Validation and crypto helpers
@@ -40,6 +41,8 @@ pub const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_APP_PASSWORD_NAME_LEN: usize = 128;
 /// Live app passwords per user, kept from v2.
 pub const MAX_ACTIVE_APP_PASSWORDS: u64 = 25;
+/// API key label cap.
+pub const MAX_API_KEY_NAME_LEN: usize = 80;
 /// Recovery code lifetime: 15 minutes, kept from v2.
 pub const RECOVERY_TTL_SECS: i64 = 15 * 60;
 /// Recovery code alphabet (no ambiguous chars), kept from v2.
@@ -1554,6 +1557,115 @@ pub async fn admin_revoke_app_password(
         .revoke(app_password_id)
         .await
         .map_err(store_internal)?;
+    if revoked {
+        Ok(())
+    } else {
+        Err(UsersError::NotFound)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Admin API keys
+// ---------------------------------------------------------------------------
+
+/// GET /admin/api-keys: every unrevoked admin API key, newest first.
+pub async fn list_api_keys(
+    deps: &UsersDeps,
+    _admin: &Admin,
+) -> Result<ApiKeyListResponse, UsersError> {
+    let keys = deps.api_keys.list().await.map_err(store_internal)?;
+    Ok(ApiKeyListResponse { keys })
+}
+
+/// POST /admin/api-keys: create a scoped admin API key. The raw token is
+/// returned once. Requires a standard session (companion tokens and API keys
+/// cannot mint keys).
+pub async fn create_api_key(
+    deps: &UsersDeps,
+    admin: &Admin,
+    body: &CreateApiKeyRequest,
+) -> Result<CreateApiKeyResponse, UsersError> {
+    admin.require_standard_session()?;
+    let name = body.name.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_API_KEY_NAME_LEN
+        || name.chars().any(char::is_control)
+    {
+        return Err(UsersError::InvalidInput {
+            message: format!("API key name must be 1 to {MAX_API_KEY_NAME_LEN} characters"),
+        });
+    }
+    let suffix = tokens::mint_token()
+        .map_err(|cause| UsersError::internal(&format_args!("random generator failed: {cause}")))?;
+    let token = format!("{API_KEY_PREFIX}{suffix}");
+    let key_prefix: String = token.chars().take(12).collect();
+    let token_hash = tokens::hash_token(&token);
+    let now = clock_now(deps);
+    let expires_at = body.expiry.expires_at(now);
+    let id = deps.ids.new_id();
+    let inserted = deps
+        .api_keys
+        .insert_capped(
+            NewApiKey {
+                id: id.clone(),
+                user_id: admin.user_id().to_owned(),
+                name: name.to_owned(),
+                key_prefix: key_prefix.clone(),
+                token_hash,
+                scope: body.scope,
+                created_at: now,
+                expires_at,
+            },
+            now,
+            MAX_ACTIVE_API_KEYS,
+        )
+        .await
+        .map_err(store_internal)?;
+    if !inserted {
+        return Err(UsersError::Conflict {
+            message: format!(
+                "API key limit reached ({MAX_ACTIVE_API_KEYS}). Revoke one before creating another."
+            ),
+        });
+    }
+    let created_by = match deps
+        .users
+        .get_by_id(admin.user_id())
+        .await
+        .map_err(store_internal)?
+    {
+        Some(user) => user
+            .username_display
+            .or(user.username)
+            .unwrap_or(user.display_name),
+        None => admin.username_display().to_owned(),
+    };
+    Ok(CreateApiKeyResponse {
+        key: ApiKeySummary {
+            id,
+            name: name.to_owned(),
+            key_prefix,
+            scope: body.scope,
+            user_id: admin.user_id().to_owned(),
+            created_by,
+            created_at: now,
+            expires_at,
+            last_used_at: None,
+            expired: false,
+        },
+        token,
+    })
+}
+
+/// DELETE /admin/api-keys/{id}: revoke one admin API key. Requires a standard
+/// session. Unknown or already-revoked ids are 404.
+pub async fn revoke_api_key(
+    deps: &UsersDeps,
+    admin: &Admin,
+    key_id: &str,
+) -> Result<(), UsersError> {
+    admin.require_standard_session()?;
+    let revoked = deps.api_keys.revoke(key_id).await.map_err(store_internal)?;
     if revoked {
         Ok(())
     } else {

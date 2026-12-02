@@ -24,7 +24,12 @@
 //!   scoped to device sessions and scripts. Login takes
 //!   `transport: "cookie" (default) | "bearer"`; cookie mode returns no token
 //!   in the body (the v2 leak is closed), Bearer mode returns the token once and
-//!   sets no cookie. Extraction order is Bearer-then-cookie.
+//!   sets no cookie. Admin-managed API keys (`dnk_` prefix, `auth_api_keys`)
+//!   authenticate through the same gate via `X-Api-Key` or
+//!   `Authorization: Bearer dnk_...`, subject to their [`scope`] policy and
+//!   requiring the owning account to remain an admin. Extraction order is
+//!   `X-Api-Key`, then `Authorization: Bearer`, then cookie (fail-closed, no
+//!   fallthrough).
 //! - Lifetimes are absolute (30 days). Sliding refresh is rejected: absolute
 //!   lifetimes are predictable and testable, and they match v2.
 //! - The `__Host-` cookie prefix is rejected: it forbids non-`/` paths and
@@ -42,8 +47,9 @@
 //!   unsafe method (`POST/PUT/PATCH/DELETE`) must carry `Sec-Fetch-Site:
 //!   same-origin`, or an `Origin` (or `Referer` fallback) whose scheme, host
 //!   and port match the request's or an address saved in the
-//!   `public_address` setting, else 403. Bearer requests are exempt. Nothing
-//!   a request sends widens the check, and an empty setting is the default.
+//!   `public_address` setting, else 403. Bearer and `X-Api-Key` requests are
+//!   exempt. Nothing a request sends widens the check, and an empty setting is
+//!   the default.
 //! - Tokens are opaque 32-byte values (urlsafe-b64), SHA-256 hex at rest,
 //!   constant-time compared, rejected when revoked or expired.
 //! - Login failures run a dummy-hash verify and return one uniform message,
@@ -65,6 +71,7 @@ pub mod middleware;
 pub mod one_time_code;
 pub mod origin;
 pub mod rate_limit;
+pub mod scope;
 pub mod stated;
 pub mod store;
 pub mod tokens;

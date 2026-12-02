@@ -208,6 +208,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key('admin', 'me', 'scrobble-preferences', 'personal-mix-approvals')
 	],
 	sessionsChanged: [key(U, 'auth', 'sessions', 'list')],
+	apiKeysChanged: [key('admin', 'api-keys', 'list')],
 	backupsChanged: [key('admin', 'system', 'backups'), key('admin', 'health', 'problems')],
 	cacheStatsChanged: [key(U, 'admin', 'cache', 'stats')],
 	anyArtistChanged: [every('artist')],

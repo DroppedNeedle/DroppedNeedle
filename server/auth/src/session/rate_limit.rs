@@ -251,6 +251,10 @@ pub const RATE_CLASSES: &[(PathMatch, RateClass)] = &[
         class("device-sessions", 2.0, 5),
     ),
     (
+        PathMatch::Exact("/api/v3/admin/api-keys"),
+        class("api-keys", 2.0, 5),
+    ),
+    (
         PathMatch::Prefix("/api/v3/auth/app-connect"),
         class("app-connect", 2.0, 5),
     ),
@@ -379,10 +383,14 @@ impl RateLimiter {
         self.check_at(LOGIN_USERNAME_CLASS, &username_key(username), now)
     }
 
-    /// Caller key for a request: the signed-in user when the session gate
-    /// resolved one, else the client address.
+    /// Caller key for a request: the API key id when authenticated with an API
+    /// key, the signed-in user when the session gate resolved a session, else
+    /// the client address.
     pub fn caller_key(&self, request: &Request) -> String {
         if let Some(principal) = request.extensions().get::<Principal>() {
+            if let Some(key_id) = principal.api_key_id() {
+                return format!("apikey:{key_id}");
+            }
             return format!("user:{}", principal.user_id());
         }
         let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();

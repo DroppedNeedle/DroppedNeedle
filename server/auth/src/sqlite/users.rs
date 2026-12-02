@@ -293,6 +293,10 @@ impl Users {
                     rusqlite::params![role.as_str(), id],
                 )
                 .map_err(op_error)?;
+                if current.is_admin() && !role.is_admin() {
+                    tx.execute(sql::REVOKE_USER_API_KEYS.text(), rusqlite::params![id])
+                        .map_err(op_error)?;
+                }
                 Ok(RoleChange::Changed)
             })
             .await

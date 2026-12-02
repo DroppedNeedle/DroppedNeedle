@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 212);
+    assert_eq!(table_names(&connection).len(), 213);
     assert_eq!(
         scalar(
             &connection,
@@ -537,6 +537,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0191_media_scrobble_status.sql",
         "be5948801a3d0ecf341f0e36cb883671682ad20d1f7c863b56bcba5a82c430e2",
+    ),
+    (
+        "0192_api_keys.sql",
+        "f96b0c4b1ae116e40c17af4e45d079cc4864e8e80c2cc8936574fdfe056f0349",
     ),
 ];
 
@@ -5731,6 +5735,7 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("app_custom_css_saves", "user_id", "auth_users", "CASCADE"),
     ("app_section_prefs", "user_id", "auth_users", "CASCADE"),
     ("app_user_appearances", "user_id", "auth_users", "CASCADE"),
+    ("auth_api_keys", "user_id", "auth_users", "CASCADE"),
     ("auth_app_passwords", "user_id", "auth_users", "CASCADE"),
     ("auth_password_recovery_codes", "user_id", "auth_users", "CASCADE"),
     ("auth_providers", "user_id", "auth_users", "CASCADE"),
@@ -6327,6 +6332,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_acquire::spotify_sync::models::{SyncFailure, SyncHold};
     use droppedneedle_auth::federated::password_import::HashScheme;
     use droppedneedle_auth::session::store::SessionKind;
+    use droppedneedle_auth::users::models::ApiKeyScope;
     use droppedneedle_auth::users::roles::Role;
     use droppedneedle_catalog::collections::models::{AlbumPick, FiledKind, SourceAlbumKind};
     use droppedneedle_catalog::collections::rotation::RotationIdea;
@@ -6485,6 +6491,7 @@ fn state_columns() -> Vec<StateColumn> {
         // app
         state("app_user_appearances", "theme", &ThemeChoice::ALL, ThemeChoice::as_str),
         // auth
+        state("auth_api_keys", "scope", &ApiKeyScope::ALL, ApiKeyScope::as_str),
         state("auth_providers", "hash_scheme", &HashScheme::ALL, |scheme| scheme.as_tag()),
         state("auth_tokens", "session_kind", &SessionKind::ALL, SessionKind::as_str),
         state("auth_users", "role", &Role::ALL, Role::as_str),
@@ -8541,6 +8548,88 @@ fn media_scrobble_status_upgrade_adds_one_empty_table() {
             []
         ),
         ["u2:lastfm"],
+        "rows cascade with their account"
+    );
+}
+
+/// 0192 adds `auth_api_keys`, empty, STRICT, enforcing the scope list,
+/// revoked flag, unique token hash, and cascading with the owning account.
+#[test]
+fn api_keys_upgrade_adds_one_empty_table() {
+    let dir = ScratchDir::new("api-keys-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 192)
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 191);
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, role, created_at)
+                 VALUES ('u1', 'Admin One', 'admin', 1), ('u2', 'Admin Two', 'admin', 1);",
+        )
+        .unwrap();
+    let before_schema = schema_rows(&connection);
+    let users = table_rows(&connection, "auth_users", "rowid, *");
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 192);
+    assert_eq!(table_rows(&connection, "auth_users", "rowid, *"), users);
+    let mut after_schema = schema_rows(&connection);
+    let added = "auth_api_keys";
+    let table_sql = after_schema
+        .iter()
+        .find(|(_, name, _, _)| name == added)
+        .and_then(|(_, _, _, sql)| sql.clone());
+    assert!(
+        table_sql
+            .as_deref()
+            .is_some_and(|sql| sql.ends_with("STRICT")),
+        "{table_sql:?}"
+    );
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM auth_api_keys"),
+        0,
+        "starts empty"
+    );
+    after_schema.retain(|(_, _, table, _)| table != added);
+    assert_eq!(after_schema, before_schema, "nothing else changes");
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO auth_api_keys
+                 (id, user_id, name, key_prefix, token_hash, scope, created_at, expires_at, last_used_at, revoked)
+             VALUES
+                 ('k1', 'u1', 'Homepage', 'dnk_12345678', 'hash-1', 'stats_health', 1000, NULL, NULL, 0),
+                 ('k2', 'u2', 'Script', 'dnk_abcdefgh', 'hash-2', 'full_access', 2000, 9000, 3000, 0);",
+        )
+        .unwrap();
+    for bad in [
+        "INSERT INTO auth_api_keys (id, user_id, name, key_prefix, token_hash, scope, created_at) \
+             VALUES ('b1', 'u1', 'Bad scope', 'dnk_00000000', 'h-bad-1', 'admin', 1)",
+        "INSERT INTO auth_api_keys (id, user_id, name, key_prefix, token_hash, scope, created_at, revoked) \
+             VALUES ('b2', 'u1', 'Bad revoked', 'dnk_00000000', 'h-bad-2', 'read_only', 1, 2)",
+        "INSERT INTO auth_api_keys (id, user_id, name, key_prefix, token_hash, scope, created_at) \
+             VALUES ('b3', 'ghost', 'Ghost user', 'dnk_00000000', 'h-bad-3', 'read_only', 1)",
+        "INSERT INTO auth_api_keys (id, user_id, name, key_prefix, token_hash, scope, created_at) \
+             VALUES ('b4', 'u1', 'Dup hash', 'dnk_00000000', 'hash-1', 'read_only', 1)",
+    ] {
+        assert!(connection.execute(bad, []).is_err(), "{bad}");
+    }
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(
+        texts(&connection, "SELECT id FROM auth_api_keys", []),
+        ["k2"],
         "rows cascade with their account"
     );
 }

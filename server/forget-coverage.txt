@@ -74,6 +74,7 @@ wanted_watches kept: albums they are waiting for
 user_quotas kept: their request quota
 
 # Account, sign-in, links and settings.
+auth_api_keys kept: their admin API keys
 auth_tokens kept: their sign-ins
 auth_app_passwords kept: their app passwords
 auth_password_recovery_codes kept: their recovery codes

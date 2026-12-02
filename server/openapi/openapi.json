@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DroppedNeedle v3",
-    "description": "Native API contract. Generated clients must never be hand-edited.",
+    "description": "Native API contract. Generated clients must never be hand-edited. Admin-managed scoped API keys (`dnk_` prefix) are accepted on session-gated routes via `X-Api-Key` or `Authorization: Bearer dnk_...`, subject to the key's scope.",
     "license": {
       "name": "AGPL-3.0-or-later",
       "identifier": "AGPL-3.0-or-later"
@@ -665,6 +665,152 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SpotifySettings"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/api-keys": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Every unrevoked admin API key, newest first.",
+        "operationId": "list_api_keys",
+        "responses": {
+          "200": {
+            "description": "All unrevoked API keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyListResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Create a scoped admin API key. The raw token is shown once in this response.",
+        "operationId": "create_api_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApiKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "API key created; raw token shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateApiKeyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid API key name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin standard session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Active API key limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/api-keys/{id}": {
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Revoke an admin API key.",
+        "operationId": "revoke_api_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "API key id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "403": {
+            "description": "Admin standard session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "API key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -42011,6 +42157,106 @@
           }
         }
       },
+      "ApiKeyExpiry": {
+        "type": "string",
+        "description": "Preset expiry duration for a newly created API key.",
+        "enum": [
+          "never",
+          "days30",
+          "days90",
+          "year1"
+        ]
+      },
+      "ApiKeyListResponse": {
+        "type": "object",
+        "description": "Every unrevoked admin API key, newest first.",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiKeySummary"
+            },
+            "description": "Unrevoked API keys, newest first."
+          }
+        }
+      },
+      "ApiKeyScope": {
+        "type": "string",
+        "description": "Access level of an admin-managed API key.",
+        "enum": [
+          "stats_health",
+          "read_only",
+          "full_access"
+        ]
+      },
+      "ApiKeySummary": {
+        "type": "object",
+        "description": "One API key, without secret material.",
+        "required": [
+          "id",
+          "name",
+          "key_prefix",
+          "scope",
+          "user_id",
+          "created_by",
+          "created_at",
+          "expired"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Creation time, unix seconds."
+          },
+          "created_by": {
+            "type": "string",
+            "description": "Creator display name."
+          },
+          "expired": {
+            "type": "boolean",
+            "description": "Whether the key has passed its expiry time."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Expiry time, unix seconds, or null if it never expires."
+          },
+          "id": {
+            "type": "string",
+            "description": "Key id."
+          },
+          "key_prefix": {
+            "type": "string",
+            "description": "Display prefix (`dnk_` plus 8 characters)."
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last use time, unix seconds, or null if never used."
+          },
+          "name": {
+            "type": "string",
+            "description": "Key label."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ApiKeyScope",
+            "description": "Access level."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Owning admin user id."
+          }
+        }
+      },
       "AppConnect": {
         "type": "object",
         "description": "Native app sign-in (\"app connect\"): the apps that may get a\ncredential for the signed-in user after the user confirms it in the\nbrowser (OAuth 2.0 authorization code with PKCE, RFC 6749/7636/8252).\nOff while the list is empty, which is the default.\n\nA section of its own, so that saving another one can never empty it.",
@@ -47275,6 +47521,46 @@
           "cover_url": {
             "type": "string",
             "description": "URL serving the uploaded cover."
+          }
+        }
+      },
+      "CreateApiKeyRequest": {
+        "type": "object",
+        "description": "Create an admin API key.",
+        "required": [
+          "name",
+          "scope"
+        ],
+        "properties": {
+          "expiry": {
+            "$ref": "#/components/schemas/ApiKeyExpiry",
+            "description": "Preset expiry duration (defaults to `never`)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Key label, 1-80 chars."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ApiKeyScope",
+            "description": "Access level for the key."
+          }
+        }
+      },
+      "CreateApiKeyResponse": {
+        "type": "object",
+        "description": "A newly created API key. The raw token appears here once, never again.",
+        "required": [
+          "key",
+          "token"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ApiKeySummary",
+            "description": "Summary of the stored key."
+          },
+          "token": {
+            "type": "string",
+            "description": "Raw API key (`dnk_...`). Shown once."
           }
         }
       },
@@ -80981,6 +81267,12 @@
       }
     },
     "securitySchemes": {
+      "api_key": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key",
+        "description": "An admin-managed scoped API key (`dnk_` prefix). Accepted in `X-Api-Key` or `Authorization: Bearer dnk_...` on session-gated routes allowed by the key's scope."
+      },
       "session": {
         "type": "http",
         "scheme": "bearer",

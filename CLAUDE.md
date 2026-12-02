@@ -207,6 +207,12 @@ Run from the repo root. `make help` lists every target.
   `admin`. Trusted and admin auto-approve and skip quotas.
 - Browsers use session cookies, devices and scripts bearer tokens. The design
   is settled, at the top of `server/auth/src/session/mod.rs`.
+- Admin-managed API keys (`auth_api_keys`, `dnk_` prefix) authenticate through
+  the session gate via `X-Api-Key` or `Authorization: Bearer`, require the
+  owning account to still be `admin`, and have their `ApiKeyScope` enforced
+  centrally (fail-closed on missing `MatchedPath`) in
+  `server/auth/src/session/scope.rs`; new credential, security or mutating
+  `GET` routes join its policy there.
 - One principal: the session gate reads the token and its user in one query
   and puts one `droppedneedle_auth::Principal` in the request; nothing else
   puts one there, and nothing re-reads the user row per request. A handler

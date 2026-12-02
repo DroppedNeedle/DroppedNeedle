@@ -476,3 +476,105 @@ pub struct ImportUsersResponse {
     /// Count of `imported`, for the admin summary line.
     pub total_imported: u64,
 }
+
+/// Prefix carried by every admin-managed API key token.
+pub const API_KEY_PREFIX: &str = "dnk_";
+
+/// Access level of an admin-managed API key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKeyScope {
+    /// Library totals, queue counts, and system health endpoints only.
+    StatsHealth,
+    /// Read-only GET/HEAD access, excluding settings, plugins, and sensitive routes.
+    ReadOnly,
+    /// Full admin API access, excluding account, auth, security, plugin, and key management.
+    FullAccess,
+}
+
+droppedneedle_kernel::spelled!(ApiKeyScope {
+    StatsHealth => "stats_health",
+    ReadOnly => "read_only",
+    FullAccess => "full_access",
+});
+
+/// Preset expiry duration for a newly created API key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKeyExpiry {
+    /// Never expires.
+    #[default]
+    Never,
+    /// Expires 30 days after creation.
+    Days30,
+    /// Expires 90 days after creation.
+    Days90,
+    /// Expires 365 days after creation.
+    Year1,
+}
+
+impl ApiKeyExpiry {
+    /// Expiry unix timestamp in seconds from `now_unix`, or `None` when it never expires.
+    #[must_use]
+    pub const fn expires_at(self, now_unix: i64) -> Option<i64> {
+        match self {
+            Self::Never => None,
+            Self::Days30 => Some(now_unix + 30 * 86_400),
+            Self::Days90 => Some(now_unix + 90 * 86_400),
+            Self::Year1 => Some(now_unix + 365 * 86_400),
+        }
+    }
+}
+
+/// Create an admin API key.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateApiKeyRequest {
+    /// Key label, 1-80 chars.
+    pub name: String,
+    /// Access level for the key.
+    pub scope: ApiKeyScope,
+    /// Preset expiry duration (defaults to `never`).
+    #[serde(default)]
+    pub expiry: ApiKeyExpiry,
+}
+
+/// One API key, without secret material.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct ApiKeySummary {
+    /// Key id.
+    pub id: String,
+    /// Key label.
+    pub name: String,
+    /// Display prefix (`dnk_` plus 8 characters).
+    pub key_prefix: String,
+    /// Access level.
+    pub scope: ApiKeyScope,
+    /// Owning admin user id.
+    pub user_id: String,
+    /// Creator display name.
+    pub created_by: String,
+    /// Creation time, unix seconds.
+    pub created_at: i64,
+    /// Expiry time, unix seconds, or null if it never expires.
+    pub expires_at: Option<i64>,
+    /// Last use time, unix seconds, or null if never used.
+    pub last_used_at: Option<i64>,
+    /// Whether the key has passed its expiry time.
+    pub expired: bool,
+}
+
+/// Every unrevoked admin API key, newest first.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct ApiKeyListResponse {
+    /// Unrevoked API keys, newest first.
+    pub keys: Vec<ApiKeySummary>,
+}
+
+/// A newly created API key. The raw token appears here once, never again.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct CreateApiKeyResponse {
+    /// Summary of the stored key.
+    pub key: ApiKeySummary,
+    /// Raw API key (`dnk_...`). Shown once.
+    pub token: String,
+}

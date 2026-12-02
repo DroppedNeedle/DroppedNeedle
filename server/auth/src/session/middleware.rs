@@ -1,16 +1,23 @@
 //! The session gate over the user, curator and admin route groups.
 //!
 //! The server layers it on those groups only, so every request that reaches
-//! it needs a session; public and own-credential routes never pass through
-//! it. Order of checks per request: credential
-//! extraction (Bearer-then-cookie) -> session lookup (unknown/revoked/expired
-//! -> 401 + `WWW-Authenticate: Bearer`; the token and its user are read in
-//! one query, so a token whose user is gone fails the same way; each such
-//! failure also takes a token from the caller's auth-failure bucket, and an
-//! empty bucket answers 429)
-//! -> origin check on cookie mutations
-//! against the effective origin (forwarded host and scheme only from trusted
-//! proxies) and the addresses saved in the `public_address` setting (-> 403).
+//! it needs a session or an admin API key; public and own-credential routes
+//! never pass through it. Order of checks per request: credential extraction
+//! (`X-Api-Key`, then `Authorization: Bearer` where `dnk_` tokens route to
+//! API keys, then cookie; explicit headers fail closed with no fallthrough)
+//! -> credential lookup:
+//! - For API keys: `auth_api_keys` joined with `auth_users` (unknown,
+//!   revoked, expired, or non-admin owner -> 401 + `WWW-Authenticate: Bearer`,
+//!   charged to the caller's auth-failure bucket, 429 when spent), followed by
+//!   central [`super::scope::check`] against Axum's `MatchedPath` (fail-closed
+//!   when absent; a scope denial charges the key's `apikey:{id}` rate-limit
+//!   bucket first and answers 429 if spent, else 403).
+//! - For sessions: `auth_tokens` joined with `auth_users` (unknown, revoked,
+//!   expired, or missing owner -> 401 + `WWW-Authenticate: Bearer`, charged to
+//!   the caller's auth-failure bucket, 429 when spent) -> origin check on
+//!   cookie mutations against the effective origin (forwarded host and scheme
+//!   only from trusted proxies) and the addresses saved in the
+//!   `public_address` setting (-> 403).
 //! Success puts one [`Principal`] in the request extensions, which the
 //! `User`, `Curator` and `Admin` extractors read; role gating itself is
 //! handler-level, as is the per-resource 403-or-404 choice. Only this gate
@@ -62,21 +69,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::{
-    extract::{ConnectInfo, Request, State},
+    extract::{ConnectInfo, MatchedPath, Request, State},
     middleware::Next,
     response::{IntoResponse, Response},
 };
 
 use super::{
     cookies::is_secure_trusted,
-    extract::Transport,
+    extract::{CredentialKind, Transport},
     origin::{OriginDecision, check_origin, is_unsafe_method, named_origin},
-    rate_limit::{AUTH_FAILURE_CLASS, RateLimiter, rate_limited},
+    rate_limit::{AUTH_FAILURE_CLASS, RateLimiter, classify, rate_limited},
+    scope,
     stated::StatedAddresses,
     store::SessionStoreError,
     tokens::hash_token,
 };
-use crate::sqlite::Sessions;
+use crate::sqlite::{ApiKeys, Sessions};
 use crate::users::roles::Principal;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::config::TrustedProxies;
@@ -109,11 +117,13 @@ pub struct CallerChecks {
     pub limits: Arc<RateLimiter>,
 }
 
-/// Shared middleware state: the session store plus deployment facts.
+/// Shared middleware state: the session and API key stores plus deployment facts.
 #[derive(Clone)]
 pub struct SessionAuth {
     /// Token store.
     pub store: Sessions,
+    /// Admin API key store.
+    pub api_keys: ApiKeys,
     /// Wall time a token's expiry is checked against.
     pub clock: Arc<dyn Clock>,
     /// Proxies trusted to set `X-Forwarded-*`.
@@ -136,6 +146,7 @@ impl std::fmt::Debug for SessionAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionAuth")
             .field("store", &self.store)
+            .field("api_keys", &self.api_keys)
             .field("trusted_proxies", &self.trusted_proxies)
             .finish_non_exhaustive()
     }
@@ -145,9 +156,15 @@ impl SessionAuth {
     /// Build the shared state over the caller `checks`: a request from a
     /// stated public address is accepted beside the address the server
     /// works out.
-    pub fn new(store: Sessions, clock: Arc<dyn Clock>, checks: &CallerChecks) -> Self {
+    pub fn new(
+        store: Sessions,
+        api_keys: ApiKeys,
+        clock: Arc<dyn Clock>,
+        checks: &CallerChecks,
+    ) -> Self {
         Self {
             store,
+            api_keys,
             clock,
             trusted_proxies: checks.trusted_proxies.clone(),
             limits: checks.limits.clone(),
@@ -166,9 +183,53 @@ pub async fn require_session(
     next: Next,
 ) -> Response {
     warn_unlisted_proxy(&auth.unlisted_proxy_warned, &request, &auth.trusted_proxies);
-    let Some((raw_token, transport)) = super::extract::extract(request.headers()) else {
+    let Some(extracted) = super::extract::extract(request.headers()) else {
         return auth_failure(&auth.limits, &request, "Not authenticated");
     };
+    if extracted.kind == CredentialKind::ApiKey {
+        let key = match auth
+            .api_keys
+            .lookup_valid(&hash_token(&extracted.token), auth.clock.now_unix())
+            .await
+        {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                return auth_failure(&auth.limits, &request, "Invalid or expired token");
+            }
+            Err(SessionStoreError::Busy) => {
+                return ApiError::unavailable(Unavailable::ServerBusy, "auth.api_keys.lookup")
+                    .into_response();
+            }
+            Err(error) => {
+                return ApiError::internal(format_args!("api key store lookup failed: {error}"))
+                    .into_response();
+            }
+        };
+        let matched_path = request
+            .extensions()
+            .get::<MatchedPath>()
+            .map(MatchedPath::as_str);
+        if !scope::check(key.scope, request.method(), matched_path) {
+            let class = classify(request.uri().path());
+            let outcome = auth.limits.check(class, &format!("apikey:{}", key.id));
+            if !outcome.allowed {
+                return rate_limited(class, outcome.retry_after_secs).into_response();
+            }
+            return ApiError::forbidden("API key scope does not allow this request")
+                .into_response();
+        }
+        let mut request = request;
+        request.extensions_mut().insert(Principal::from_api_key(
+            key.user_id,
+            key.username,
+            key.username_display,
+            key.id,
+            extracted.transport,
+        ));
+        return next.run(request).await;
+    }
+    let raw_token = extracted.token;
+    let transport = extracted.transport;
     let record = match auth
         .store
         .lookup_valid(&hash_token(&raw_token), auth.clock.now_unix())

@@ -26,7 +26,10 @@ use axum::{
 use futures_util::future::BoxFuture;
 use tokio::time::Instant;
 
-use super::{extract::extract, tokens::hash_token};
+use super::{
+    extract::{CredentialKind, extract},
+    tokens::hash_token,
+};
 use crate::sqlite::Sessions;
 use crate::users::roles::User;
 use droppedneedle_kernel::clock::Clock;
@@ -115,7 +118,9 @@ pub async fn stream(
     User(caller): User,
     headers: HeaderMap,
 ) -> Response {
-    let token_hash = extract(&headers).map(|(raw, _)| hash_token(&raw));
+    let token_hash = extract(&headers)
+        .filter(|cred| cred.kind == CredentialKind::Session)
+        .map(|cred| hash_token(&cred.token));
     let state = Stream {
         subscription: route.hub.subscribe(caller.user_id()),
         sessions: route.sessions,
