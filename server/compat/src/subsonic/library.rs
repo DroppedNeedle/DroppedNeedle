@@ -355,7 +355,7 @@ pub async fn current_id(
 }
 
 /// Track ids as they are now, one read each, in order.
-async fn current_tracks(
+pub(crate) async fn current_tracks(
     ctx: &Ctx<'_>,
     file_ids: Vec<String>,
 ) -> Result<Vec<String>, SubsonicError> {

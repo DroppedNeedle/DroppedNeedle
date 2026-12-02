@@ -24,6 +24,7 @@ Everything DroppedNeedle does, one row each, with links to the page that covers 
 | Plugins | Add download sources, scrobble targets, purchase links and more from a GitHub repository, pinned to an exact commit. See [PLUGINS.md](../PLUGINS.md) |
 | Year in review | Your own year of plays made here and in the apps you connect: top albums, artists and songs, artists new to you, the year by month and a receipt of firsts and streaks, open all year and kept for past years. Only you see it. See [Your year in review](year-in-review.md) |
 | Wrapped API | Year-in-review stats from each user's ListenBrainz account, for an outside service such as newsletterr, behind a key an admin makes. See [Wrapped API](accounts-and-sign-in.md#wrapped-api) |
+| Share links | Off by default. Admins and trusted users send a link to songs from a Subsonic app's Share button; anyone opens it with no account and plays those songs until it expires. See [Share links](connect-your-app.md#share-links) |
 | Health and diagnostics | Settings > Health lists active problems with Fix links, Settings > Diagnostics looks up recent errors by ref and downloads a scrubbed support bundle, and a first-run setup guide suggests local services and music folders. See [Health](health.md) and [Troubleshooting](troubleshooting.md#reporting-a-problem) |
 
 ## What plugs in
