@@ -58,7 +58,7 @@ use droppedneedle_kernel::beneath::{RootLinks, open_file_beneath};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::DownloadPolicy;
-use droppedneedle_library::matching::strings::{isrc_key, string_dist};
+use droppedneedle_library::matching::strings::{isrc_key, string_dist, strip_edition_words};
 use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::preview::PreviewClient;
 
@@ -628,7 +628,7 @@ impl DeemixSource {
             }
         }
         let term = format!("{} {}", target.artist, target.album_title);
-        let hits = match self.parts.client.search_albums(&term, SEARCH_HITS).await {
+        let mut hits = match self.parts.client.search_albums(&term, SEARCH_HITS).await {
             Ok(hits) => hits,
             Err(error) if !albums.is_empty() => {
                 tracing::warn!(%error, "Deemix search failed; judging the barcode hit alone");
@@ -636,13 +636,51 @@ impl DeemixSource {
             }
             Err(error) => return Err(self.failed(&error)),
         };
+        let stripped_target = strip_edition_words(&target.album_title);
+        let has_plausible = hits.iter().any(|hit| {
+            pick::artists_agree(&hit.artist.name, &target.artist)
+                && string_dist(&strip_edition_words(&hit.title), &stripped_target)
+                    <= pick::TITLE_BOUND
+        });
+        if !has_plausible
+            && !target.artist.trim().is_empty()
+            && !target.album_title.trim().is_empty()
+        {
+            match self
+                .parts
+                .client
+                .search_albums(&target.album_title, SEARCH_HITS)
+                .await
+            {
+                Ok(extra) => {
+                    for hit in extra {
+                        if pick::artists_agree(&hit.artist.name, &target.artist)
+                            && !hits.iter().any(|seen| seen.id == hit.id)
+                        {
+                            hits.push(hit);
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "Deemix title-only fallback search failed; judging primary hits alone"
+                    );
+                }
+            }
+        }
         let mut ranked: Vec<(f64, u64)> = hits
             .iter()
             .filter(|hit| !albums.iter().any(|album| album.id == hit.id))
             .map(|hit| {
-                let distance = string_dist(&hit.title, &target.album_title)
-                    + string_dist(&hit.artist.name, &target.artist);
-                (distance, hit.id)
+                let title_dist = string_dist(&hit.title, &target.album_title)
+                    .min(string_dist(&strip_edition_words(&hit.title), &stripped_target) + 0.02);
+                let artist_dist = if pick::artists_agree(&hit.artist.name, &target.artist) {
+                    string_dist(&hit.artist.name, &target.artist).min(0.05)
+                } else {
+                    string_dist(&hit.artist.name, &target.artist)
+                };
+                (title_dist + artist_dist, hit.id)
             })
             .collect();
         ranked.sort_by(|left, right| left.0.total_cmp(&right.0));
