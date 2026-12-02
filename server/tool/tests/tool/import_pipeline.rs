@@ -13,7 +13,7 @@ use support::{
     settings_rows, settings_store, stored_settings, test_crypto,
 };
 
-use droppedneedle_tool::import::{ExitCode, run_import};
+use droppedneedle_tool::import::{ExitCode, run_import, validate_export};
 
 fn counts(report: &droppedneedle_tool::import::ImportReport, entity: &str) -> (u64, u64, u64, u64) {
     let found = &report.entities[entity];
@@ -774,6 +774,51 @@ async fn settings_replace_filters_and_preserves() {
     assert!(!text.contains("lastfm-key"));
     assert!(!text.contains("idx-1"));
     assert!(!text.contains("audio-key"));
+}
+
+/// A v2 install that has a Last.fm username set exports it in plain text
+/// (it is no secret). The file still passes validation and imports; the
+/// username is not carried over, the instance key pair is.
+#[tokio::test]
+async fn lastfm_username_in_plain_text_imports_without_it() {
+    let fixture = Fixture::shared();
+    let mut export = fixture.shell();
+    export["settings"]["lastfm_settings"] = json!({
+        "enabled": true,
+        "api_key": fixture.seal("lastfm-key"),
+        "shared_secret": fixture.seal("lastfm-secret"),
+        "session_key": fixture.seal("legacy-session"),
+        "username": "dj",
+    });
+    assert!(validate_export(&export).valid());
+
+    let (target_db, _target) = migrated_file();
+    let (_dir, config_path, crypto) = scratch_config("lastfm-username");
+    let report = run_import(import_request(
+        &export,
+        target_db.clone(),
+        config_path,
+        crypto,
+    ))
+    .await;
+
+    assert_eq!(report.exit.code, ExitCode::Ok);
+    let stored = stored_settings(&target_db);
+    assert_eq!(stored["lastfm_settings"]["enabled"], json!(true));
+    for field in ["api_key", "shared_secret"] {
+        assert!(
+            stored["lastfm_settings"][field]
+                .as_str()
+                .is_some_and(|cipher| cipher.starts_with("v3:")),
+            "{field}"
+        );
+    }
+    assert!(stored["lastfm_settings"].get("username").is_none());
+    assert!(stored["lastfm_settings"].get("session_key").is_none());
+    let text = serde_json::to_string(&stored).unwrap();
+    for secret in ["\"dj\"", "legacy-session", "lastfm-key", "lastfm-secret"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
 }
 
 /// A single sign-on address that does not end in v2's callback path (a

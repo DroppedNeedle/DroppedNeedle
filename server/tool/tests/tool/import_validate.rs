@@ -298,6 +298,15 @@ fn validator_refuses_each_rule() {
     let mut export = fixture.shell();
     export["settings"]["lastfm_settings"] = json!({"enabled": true, "api_key": "bare-key"});
     row("bare Last.fm key", export, "SECRET_NOT_SEALED");
+    for secret in ["shared_secret", "session_key"] {
+        let mut export = fixture.shell();
+        export["settings"]["lastfm_settings"] = json!({"enabled": true, secret: "bare"});
+        row(
+            &format!("bare Last.fm {secret}"),
+            export,
+            "SECRET_NOT_SEALED",
+        );
+    }
 
     let mut export = fixture.shell();
     export["settings"]["jellyfin_settings"] = json!({"api_key": {"$sealed": "!!!not-b64!!!"}});
@@ -451,6 +460,18 @@ fn validator_warns_and_accepts() {
     let mut export = fixture.shell();
     export["settings"]["jellyfin_settings"] = json!({"api_key": fixture.seal("real-secret")});
     rows.push(("sealed secret".to_owned(), export, None));
+
+    // v2 stores the Last.fm username in plain text and the export carries it
+    // that way; it is not a secret, and the import drops it.
+    let mut export = fixture.shell();
+    export["settings"]["lastfm_settings"] = json!({
+        "enabled": true,
+        "api_key": fixture.seal("lastfm-key"),
+        "shared_secret": fixture.seal("lastfm-secret"),
+        "session_key": "",
+        "username": "dj",
+    });
+    rows.push(("plain Last.fm username".to_owned(), export, None));
 
     for (label, export, warning) in &rows {
         let report = validate_export(export);
