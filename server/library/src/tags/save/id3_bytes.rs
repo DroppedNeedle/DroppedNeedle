@@ -87,7 +87,7 @@ pub(super) struct Id3FrameTruth {
 /// its payload is stored. The same three in ID3v2.3 and v2.4, one bit
 /// apart. A frame written back unchanged keeps them; an edited one goes
 /// out with none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct FrameStatus {
     pub(super) tag_alter_preservation: bool,
     pub(super) file_alter_preservation: bool,
@@ -133,6 +133,10 @@ pub(super) struct DeepId3 {
     pub(super) major: u8,
     pub(super) minor: u8,
     pub(super) frames: Vec<Id3FrameTruth>,
+    /// Text/`TXXX` frame keys that appeared multiple times with conflicting
+    /// decoded values, case-colliding `TXXX` descriptions, or differing
+    /// frame status flags (allowed only when the key itself is replaced by an edit).
+    pub(super) conflicting_text_keys: std::collections::HashSet<String>,
 }
 
 /// Key-value list ids, which are not text despite the `T` prefix.
@@ -273,21 +277,36 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
             "tag has size but no parseable frames".to_owned(),
         ));
     }
-    // Duplicate text ids or TXXX descriptions cannot be patched back
-    // unambiguously; refuse the pathology loudly.
-    let mut seen_text = std::collections::HashSet::new();
-    let mut seen_txxx = std::collections::HashSet::new();
+    // Classify duplicate text ids and TXXX descriptions (matching TXXX
+    // descriptions ASCII-case-insensitively, matching lofty and `id3_edit`):
+    // exact-identical duplicates (same spelling, values, and frame status) can
+    // be deduplicated losslessly before upgrade/verify, while conflicting
+    // duplicates are allowed only when the key itself is replaced by an edit
+    // and refused otherwise.
+    let mut seen_text: std::collections::HashMap<String, (String, Vec<String>, FrameStatus)> =
+        std::collections::HashMap::new();
+    let mut conflicting_text_keys = std::collections::HashSet::new();
     for frame in &frames {
         if let Some(text) = &frame.text {
-            let novel = match &text.desc {
-                Some(desc) => seen_txxx.insert(desc.clone()),
-                None => seen_text.insert(frame.id.clone()),
+            let (exact_key, norm_key) = match &text.desc {
+                Some(desc) => (
+                    format!("TXXX:{desc}"),
+                    format!("TXXX:{}", desc.to_ascii_lowercase()),
+                ),
+                None => (frame.id.clone(), frame.id.clone()),
             };
-            if !novel {
-                return Err(no_inventory(format!(
-                    "duplicate {} frame cannot be patched back",
-                    frame.id
-                )));
+            match seen_text.get(&norm_key) {
+                None => {
+                    seen_text.insert(norm_key, (exact_key, text.values.clone(), frame.status));
+                }
+                Some((prev_exact, prev_values, prev_status))
+                    if prev_exact == &exact_key
+                        && prev_values == &text.values
+                        && prev_status == &frame.status => {}
+                Some((prev_exact, _, _)) => {
+                    conflicting_text_keys.insert(prev_exact.clone());
+                    conflicting_text_keys.insert(exact_key);
+                }
             }
         }
     }
@@ -295,6 +314,7 @@ pub(super) fn parse_id3_deep(data: &[u8]) -> Result<Option<DeepId3>, Refusal> {
         major,
         minor,
         frames,
+        conflicting_text_keys,
     }))
 }
 

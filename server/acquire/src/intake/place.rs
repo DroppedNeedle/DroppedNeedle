@@ -69,40 +69,40 @@ async fn run(
             Ok(placement) => return Ok(placement),
             Err(failure) => failure,
         };
-        let deferred = |reason, detail| {
-            Err(Deferred {
-                reason,
-                detail,
-                outage: false,
-            })
-        };
         match failure {
             ImportFailure::Occupied(detail) | ImportFailure::LibraryChanged(detail) if !retried => {
                 tracing::info!(%detail, "the library changed under an import; planning it again");
                 retried = true;
             }
-            ImportFailure::Occupied(detail) | ImportFailure::LibraryChanged(detail) => {
-                return deferred(Reason::LibraryChanged, detail);
-            }
-            ImportFailure::LocalFault(detail) => return deferred(Reason::LocalFault, detail),
-            ImportFailure::FolderMissing(folder) => {
-                return deferred(Reason::LibraryFolderMissing, folder);
-            }
-            ImportFailure::LibraryOff => {
-                return deferred(Reason::LibraryOff, "the library is switched off".to_owned());
-            }
-            ImportFailure::NamingScript(detail) => {
-                return deferred(Reason::NamingScriptFailed, detail);
-            }
-            // A busy database waits like an unreadable journal: the caller
-            // tries again later without spending a try.
-            ImportFailure::Busy(cause) => {
-                return deferred(Reason::JournalUnreadable, format!("database busy: {cause}"));
-            }
-            ImportFailure::AlreadyInLibrary(detail) => {
-                return deferred(Reason::NoAlbumMatch, detail);
-            }
+            other => return Err(defer_import_failure(other)),
         }
+    }
+}
+
+/// Map a terminal [`ImportFailure`] onto its intake [`Deferred`] reason.
+fn defer_import_failure(failure: ImportFailure) -> Deferred {
+    let deferred = |reason, detail| Deferred {
+        reason,
+        detail,
+        outage: false,
+    };
+    match failure {
+        ImportFailure::Occupied(detail) | ImportFailure::LibraryChanged(detail) => {
+            deferred(Reason::LibraryChanged, detail)
+        }
+        ImportFailure::LocalFault(detail) => deferred(Reason::LocalFault, detail),
+        ImportFailure::FolderMissing(folder) => deferred(Reason::LibraryFolderMissing, folder),
+        ImportFailure::LibraryOff => {
+            deferred(Reason::LibraryOff, "the library is switched off".to_owned())
+        }
+        ImportFailure::NamingScript(detail) => deferred(Reason::NamingScriptFailed, detail),
+        // A busy database waits like an unreadable journal: the caller
+        // tries again later without spending a try.
+        ImportFailure::Busy(cause) => {
+            deferred(Reason::JournalUnreadable, format!("database busy: {cause}"))
+        }
+        ImportFailure::AlreadyInLibrary(detail) => deferred(Reason::NoAlbumMatch, detail),
+        ImportFailure::TagRefused(detail) => deferred(Reason::Corrupt, detail),
     }
 }
 
@@ -767,4 +767,20 @@ fn extra_file(file: &LandedFile) -> ExtraFile {
 /// track against its fingerprint.
 fn measured_seconds(header: &droppedneedle_library::tags::read::HeaderInfo) -> Option<f64> {
     header.duration_seconds.filter(|_| header.duration_measured)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tag_refused_is_corrupt_permanent_not_local_fault() {
+        let deferred = defer_import_failure(ImportFailure::TagRefused(
+            "duplicate conflicting TCON frames".to_owned(),
+        ));
+        assert_eq!(deferred.reason, Reason::Corrupt);
+        assert_ne!(deferred.reason, Reason::LocalFault);
+        assert_eq!(deferred.detail, "duplicate conflicting TCON frames");
+        assert!(!deferred.outage);
+    }
 }

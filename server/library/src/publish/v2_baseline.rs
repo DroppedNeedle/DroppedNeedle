@@ -242,6 +242,7 @@ pub fn translate(
         // hash; restore never reads this for a baseline.
         source_sha256: String::new(),
         mgmt_state_before: None,
+        management_state_before: None,
     })
 }
 

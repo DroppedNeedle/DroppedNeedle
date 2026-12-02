@@ -235,7 +235,17 @@ impl Management {
                         });
                     }
                     item.diff.tags_changed = !item.diff.field_mutations.is_empty();
+                    item.diff.artwork_changed = plan.managed_updates.pictures().is_some();
+                    item.diff.sidecars = plan
+                        .sidecars
+                        .iter()
+                        .map(|sidecar| super::models::SidecarMove {
+                            source_relative_path: sidecar.source_rel.clone(),
+                            destination_relative_path: sidecar.dest_rel.clone(),
+                        })
+                        .collect();
                     item.diff.generated = super::service::put_back_files(&plan);
+                    item.diff.removed_generated = super::service::removed_files(&plan);
                     for left in &file.sidecars_left {
                         item.facts.warnings.push(format!(
                             "{left} changed or its original is gone, so it stays as it is."
@@ -440,6 +450,11 @@ impl Management {
             &self.parts.db,
             "management.purge.cover_baselines",
             crate::management::sql::DROP_COVER_BASELINES.text(),
+        )?;
+        drain_chunks(
+            &self.parts.db,
+            "management.purge.sidecar_baselines",
+            crate::management::sql::DROP_SIDECAR_BASELINES.text(),
         )?;
         // Originals v2 recorded: without this, files v2 managed
         // would wait for an original that will never come.

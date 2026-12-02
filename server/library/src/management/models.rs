@@ -344,6 +344,9 @@ pub struct ItemDiff {
     pub sidecars: Vec<SidecarMove>,
     /// Files written next to the audio from no source file.
     pub generated: Vec<GeneratedFile>,
+    /// Generated files removed by an undo or baseline restore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_generated: Vec<GeneratedFile>,
     /// The embedded pictures change.
     pub artwork_changed: bool,
     /// Native tags outside the managed fields a scrub removes.
@@ -381,6 +384,7 @@ impl ItemDiff {
             || self.path_changed
             || !self.sidecars.is_empty()
             || !self.generated.is_empty()
+            || !self.removed_generated.is_empty()
             || self.artwork_changed
     }
 }
@@ -593,6 +597,11 @@ impl Summary {
                     .generated
                     .iter()
                     .any(|file| file.kind == "artwork")
+                || item
+                    .diff
+                    .removed_generated
+                    .iter()
+                    .any(|file| file.kind == "artwork")
             {
                 self.artwork_change_count += 1;
             }
@@ -632,6 +641,8 @@ pub struct JobDetail {
     pub expires_at: Option<f64>,
     pub expired: bool,
     pub stale_reasons: Vec<String>,
+    pub stale_input_count: i64,
+    pub stale_sample_relative_paths: Vec<String>,
     pub ready_for_confirmation: bool,
     pub lease_expires_at: Option<f64>,
     pub heartbeat_at: Option<f64>,
@@ -725,6 +736,7 @@ pub struct ResultItem {
     pub work_state: ResultState,
     pub failure: Option<ItemReason>,
     pub result: serde_json::Value,
+    pub journal_states: Vec<String>,
 }
 
 /// One page of results.
@@ -746,6 +758,7 @@ pub struct HistoryItem {
     pub profile_name: String,
     pub profile_revision: String,
     pub target_root_id: Option<String>,
+    pub activation_preview: bool,
     pub selection: serde_json::Value,
     pub summary: Summary,
     pub expires_at: Option<f64>,

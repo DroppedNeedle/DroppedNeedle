@@ -159,6 +159,9 @@ pub enum ImportFailure {
     /// A local-only album the library already has: the sentence says which
     /// album. Nothing landed.
     AlreadyInLibrary(String),
+    /// The tag writer refused a downloaded file (corrupt or unwriteable tags).
+    /// Non-retryable: treated as a corrupt release source.
+    TagRefused(String),
 }
 
 /// The library as the landing sees it. MusicBrainz is asked at the

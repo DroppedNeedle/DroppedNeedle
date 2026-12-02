@@ -218,8 +218,8 @@ impl From<JobDetail> for ManagementJobView {
             plan_cleared: detail.plan_cleared,
             stale: !detail.stale_reasons.is_empty(),
             stale_reasons: detail.stale_reasons,
-            stale_input_count: 0,
-            stale_sample_relative_paths: Vec::new(),
+            stale_input_count: detail.stale_input_count,
+            stale_sample_relative_paths: detail.stale_sample_relative_paths,
             ready_for_confirmation: detail.ready_for_confirmation,
             operation_row_revision: job.row_revision,
             operation_event_revision: job.event_revision,
@@ -309,6 +309,28 @@ impl From<PlannedItem> for ManagementPlanItemView {
             .iter()
             .filter_map(|choice| serde_json::to_value(choice).ok())
             .collect();
+        let collisions = item
+            .facts
+            .reason
+            .as_ref()
+            .and_then(|reason| {
+                let classification = match reason.code.as_str() {
+                    "PATH_COLLISION_IDENTICAL" => "same_path_same_content",
+                    "PATH_COLLISION_DIFFERENT" => "same_path_different_content",
+                    "POSITION_COLLISION" => "same_release_position_different_content",
+                    "SIDECAR_COLLISION" => "sidecar_collision",
+                    _ => return None,
+                };
+                Some(serde_json::json!({
+                    "classification": classification,
+                    "code": reason.code,
+                    "destination_root_id": item.dest_root,
+                    "destination_relative_path": item.dest_rel,
+                    "message": reason.message,
+                }))
+            })
+            .into_iter()
+            .collect();
         Self {
             ordinal: item.ordinal,
             bundle_ordinal: item.bundle_ordinal,
@@ -329,7 +351,7 @@ impl From<PlannedItem> for ManagementPlanItemView {
             artwork_choices,
             diff: serde_json::to_value(&item.diff).unwrap_or_default(),
             capability: serde_json::to_value(&item.facts).unwrap_or_default(),
-            collisions: Vec::new(),
+            collisions,
         }
     }
 }
@@ -358,7 +380,7 @@ impl From<ResultItem> for ManagementResultItemView {
                 .filter(|reason| !reason.message.is_empty())
                 .map(Into::into),
             result: item.result,
-            journal_states: Vec::new(),
+            journal_states: item.journal_states,
         }
     }
 }
@@ -394,7 +416,7 @@ impl From<HistoryItem> for ManagementHistoryItemView {
             profile_name: item.profile_name,
             profile_revision: item.profile_revision,
             target_root_id: item.target_root_id,
-            activation_preview: false,
+            activation_preview: item.activation_preview,
             selection: item.selection,
             eligible_count: item.summary.eligible_count,
             warning_count: item.summary.warning_count,

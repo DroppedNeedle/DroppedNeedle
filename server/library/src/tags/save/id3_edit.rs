@@ -126,7 +126,14 @@ pub(super) fn resolve_fields(
                 let slot = match people.iter().position(|(known, ..)| *known == source) {
                     Some(slot) => slot,
                     None => {
-                        let pairs = held(source)?;
+                        let pairs = match held(source) {
+                            Ok(pairs) => pairs,
+                            // Never let a malformed secondary fallback (e.g.
+                            // odd-count TIPL) block edits to the primary frame
+                            // (TMCL): leave the malformed frame untouched.
+                            Err(_) if index > 0 => continue,
+                            Err(err) => return Err(err),
+                        };
                         // A frame the role holds nothing in is
                         // left as it is.
                         if index > 0 && !pairs.iter().any(|pair| role_owns(source, role, &pair.0)) {

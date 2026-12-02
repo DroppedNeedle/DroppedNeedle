@@ -217,6 +217,7 @@ pub(super) fn apply(
         .unwrap_or_default();
     if let Some(atoms) = atoms {
         repair_mp4_text(&mut native, atoms);
+        keep_opaque_freeforms(&mut native, atoms);
         let genre_edited = edits
             .iter()
             .any(|edit| matches!(edit, Mp4Edit::Text { code, .. } if code == b"\xa9gen"));
@@ -353,6 +354,72 @@ fn repair_mp4_text(native: &mut Ilst, atoms: &[Mp4AtomTruth]) {
     texts.retain(|(ident, _)| !skipped.contains(ident));
     for (ident, values) in texts {
         replace_mp4(native, ident, &values);
+    }
+}
+
+/// Put back untouched `----` freeform atoms skipped by `repair_mp4_text`
+/// (binary/type-0 freeforms such as `iTunNORM`, non-UTF-8 payloads, or empty
+/// payloads) with their exact original data type and bytes so lofty's
+/// round-trip never drops or re-types them.
+fn keep_opaque_freeforms(native: &mut Ilst, atoms: &[Mp4AtomTruth]) {
+    struct FreeformGroup {
+        ident: AtomIdent<'static>,
+        items: Vec<(Vec<u8>, Option<u32>)>,
+        opaque: bool,
+    }
+    let mut groups: Vec<FreeformGroup> = Vec::new();
+    for atom in atoms.iter().filter(|atom| atom.kind == *b"----") {
+        for (index, item) in atom.items.iter().enumerate() {
+            let Mp4Item::Freeform { mean, name, data } = item else {
+                continue;
+            };
+            let code = atom.types.get(index).copied().flatten();
+            let plain_utf8 = code == Some(1)
+                && std::str::from_utf8(data)
+                    .ok()
+                    .is_some_and(|text| !text.is_empty())
+                && !mean.is_empty()
+                && !name.is_empty();
+            let ident = AtomIdent::Freeform {
+                mean: std::borrow::Cow::Owned(mean.clone()),
+                name: std::borrow::Cow::Owned(name.clone()),
+            };
+            match groups.iter_mut().find(|group| group.ident == ident) {
+                Some(group) => {
+                    group.items.push((data.clone(), code));
+                    if !plain_utf8 {
+                        group.opaque = true;
+                    }
+                }
+                None => groups.push(FreeformGroup {
+                    ident,
+                    items: vec![(data.clone(), code)],
+                    opaque: !plain_utf8,
+                }),
+            }
+        }
+    }
+    for group in groups {
+        if !group.opaque {
+            continue;
+        }
+        let Some(data) = group
+            .items
+            .into_iter()
+            .map(|(bytes, code)| {
+                Some(AtomData::Unknown {
+                    code: DataType::from(code?),
+                    data: bytes,
+                })
+            })
+            .collect::<Option<Vec<AtomData>>>()
+        else {
+            continue;
+        };
+        let _ = native.remove(&group.ident).count();
+        if let Some(restored) = Atom::from_collection(group.ident, data) {
+            native.insert(restored);
+        }
     }
 }
 

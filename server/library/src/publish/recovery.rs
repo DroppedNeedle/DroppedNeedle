@@ -263,14 +263,21 @@ pub fn find_leftovers(
                 let mut rows = named.query([])?;
                 while let Some(row) = rows.next()? {
                     let row = super::sql::JournalName::read(row)?;
-                    let root = row.dest_root;
-                    let Some(found) = walked.get_mut(&root) else {
-                        continue;
-                    };
-                    let folder = Path::new(&row.dest_rel).parent().unwrap_or(Path::new(""));
-                    for hidden in std::iter::once(row.staged).chain(row.backup) {
-                        if let Some(name) = Path::new(&hidden).file_name() {
-                            found.remove(&folded(&root, &folder.join(name)));
+                    if let Some(found) = walked.get_mut(&row.dest_root) {
+                        let folder = Path::new(&row.dest_rel).parent().unwrap_or(Path::new(""));
+                        for hidden in std::iter::once(row.staged).chain(row.backup) {
+                            if let Some(name) = Path::new(&hidden).file_name() {
+                                found.remove(&folded(&row.dest_root, &folder.join(name)));
+                            }
+                        }
+                    }
+                    if let (Some(src_root), Some(src_rel), Some(source_backup)) =
+                        (row.source_root, row.source_rel, row.source_backup)
+                        && let Some(found) = walked.get_mut(&src_root)
+                    {
+                        let folder = Path::new(&src_rel).parent().unwrap_or(Path::new(""));
+                        if let Some(name) = Path::new(&source_backup).file_name() {
+                            found.remove(&folded(&src_root, &folder.join(name)));
                         }
                     }
                 }
@@ -392,12 +399,10 @@ pub(crate) fn reconcile_with(
             droppedneedle_kernel::db::Lane::Background,
             "publish.recovery_wake_jobs",
             |tx| {
-                Ok::<_, droppedneedle_kernel::db::DbError>(
-                    crate::jobs::wake_waiting_on_recovery(
-                        tx,
-                        crate::management::service::WAITING_ON_RECOVERY,
-                    )?,
-                )
+                Ok::<_, droppedneedle_kernel::db::DbError>(crate::jobs::wake_waiting_on_recovery(
+                    tx,
+                    crate::management::service::WAITING_ON_RECOVERY,
+                )?)
             },
         ) {
             tracing::warn!(%error, "could not wake management jobs waiting on recovery");
@@ -519,7 +524,7 @@ pub(super) fn flag_rows(tx: &Durable<'_>, journals: &[FileJournal]) -> Result<()
 pub(super) fn removals_first(journals: &[FileJournal]) -> Vec<&FileJournal> {
     let (removals, rest): (Vec<_>, Vec<_>) = journals
         .iter()
-        .partition(|journal| journal.kind == JournalKind::Remove);
+        .partition(|journal| matches!(journal.kind, JournalKind::Remove | JournalKind::Delete));
     removals.into_iter().chain(rest).collect()
 }
 
@@ -528,7 +533,7 @@ pub(super) fn removals_first(journals: &[FileJournal]) -> Vec<&FileJournal> {
 pub(super) fn placements_first(journals: &[FileJournal]) -> Vec<&FileJournal> {
     let (removals, rest): (Vec<_>, Vec<_>) = journals
         .iter()
-        .partition(|journal| journal.kind == JournalKind::Remove);
+        .partition(|journal| matches!(journal.kind, JournalKind::Remove | JournalKind::Delete));
     rest.into_iter().chain(removals).collect()
 }
 
@@ -547,19 +552,86 @@ pub(super) fn compensate_bundle(
     sandbox: &Sandbox,
     journals: &[FileJournal],
     seams: Seams,
+    stop_after_first: bool,
 ) -> Result<Option<String>, PublishError> {
     let mut attention = None;
-    let journals = placements_first(journals);
-    for (index, journal) in journals.iter().copied().enumerate() {
-        if journal.state.is_terminal()
-            || matches!(
+    let is_active = |journal: &FileJournal| {
+        !journal.state.is_terminal()
+            && !matches!(
                 journal.state,
                 JournalState::Committed | JournalState::CleanupPending
             )
-        {
-            continue;
+    };
+    // Reverse any two-hop case-only directory renames first, shallowest
+    // parent first so nested child directory renames find their parent intact.
+    let mut dir_renames: Vec<&FileJournal> = journals
+        .iter()
+        .filter(|j| j.kind == JournalKind::DirRename && is_active(j))
+        .collect();
+    dir_renames.sort_by_key(|j| {
+        j.source
+            .as_ref()
+            .map_or(0, |(_, rel)| rel.split('/').count())
+    });
+    let mut settled_any = false;
+    for journal in dir_renames {
+        let next = match unwind_dir_rename(sandbox, journal)? {
+            Unwound::Clean => JournalState::Compensated,
+            Unwound::BackupKept(reason) | Unwound::NoSafeMethod(reason) => {
+                attention.get_or_insert(reason);
+                JournalState::NeedsAttention
+            }
+        };
+        let recorded = durable(db, "publish.journal_unwound", |tx| {
+            JournalWriter::new(tx).transition(&journal.id, journal.state, next)
+        })?;
+        if !recorded {
+            tracing::warn!(journal_id = %journal.id, "unwind not recorded: state moved");
         }
-        let next = match unwind_row(sandbox, journal, seams)? {
+        settled_any = true;
+        if stop_after_first {
+            return Ok(attention);
+        }
+    }
+    // Original source paths already restored by swap rows (including rows whose
+    // `source_backup` was restored before a crash prevented transitioning to
+    // `Compensated`, plus rows restored during Pass 2 below): never unlink a
+    // destination holding one of these paths.
+    let mut restored_sources: std::collections::HashSet<paths::CollisionKey> = journals
+        .iter()
+        .filter_map(|other| {
+            let (sr, srel) = other.source.as_ref()?;
+            let sb = other.source_backup.as_deref()?;
+            if std::fs::symlink_metadata(sb).is_ok() {
+                return None;
+            }
+            let src_abs = sandbox.resolve_no_symlink(sr, srel).ok()?;
+            let expected = other.source_sha256.as_deref().unwrap_or_default();
+            let intact = if expected.is_empty() {
+                paths::FileStat::read(&src_abs).is_ok()
+            } else {
+                paths::holds(&src_abs, expected)
+            };
+            intact.then(|| paths::collision_key(sr, srel))
+        })
+        .collect();
+    let file_rows: Vec<&FileJournal> = placements_first(journals)
+        .into_iter()
+        .filter(|j| j.kind != JournalKind::DirRename && is_active(j))
+        .collect();
+    // 2-pass unwind when any row in the bundle used a swap `source_backup`:
+    // Pass 1 removes placed destinations across the whole bundle (leaving
+    // staged temps for Pass 2 so unplaced rows keep their temp proof), so
+    // Pass 2 can restore every `source_backup` and `backup` onto its free
+    // original path without colliding with a sibling's placed file.
+    let has_swap_backup = journals.iter().any(|j| j.source_backup.is_some());
+    if has_swap_backup {
+        for journal in &file_rows {
+            clear_placed_for_swap(sandbox, journal, &restored_sources)?;
+        }
+    }
+    for (index, journal) in file_rows.iter().copied().enumerate() {
+        let next = match unwind_row(sandbox, journal, &mut restored_sources, seams)? {
             Unwound::Clean => JournalState::Compensated,
             Unwound::BackupKept(reason) => {
                 tracing::warn!(
@@ -571,7 +643,7 @@ pub(super) fn compensate_bundle(
                 JournalState::NeedsAttention
             }
             Unwound::NoSafeMethod(reason) => {
-                let rest: Vec<FileJournal> = journals[index..]
+                let rest: Vec<FileJournal> = file_rows[index..]
                     .iter()
                     .map(|journal| (*journal).clone())
                     .collect();
@@ -585,8 +657,118 @@ pub(super) fn compensate_bundle(
         if !recorded {
             tracing::warn!(journal_id = %journal.id, "unwind not recorded: state moved");
         }
+        settled_any = true;
+        if stop_after_first {
+            break;
+        }
     }
+    let _ = settled_any;
     Ok(attention)
+}
+
+/// Unwind a pre-commit two-hop case-only directory rename back to its
+/// original spelling (`temp -> old`, or `new -> temp -> old`).
+fn unwind_dir_rename(sandbox: &Sandbox, journal: &FileJournal) -> Result<Unwound, PublishError> {
+    let Some((src_root, src_rel)) = journal.source.as_ref() else {
+        return Ok(Unwound::BackupKept(format!(
+            "dir_rename journal {} has no source",
+            journal.id
+        )));
+    };
+    let old_abs = sandbox.resolve_no_symlink(src_root, src_rel)?;
+    let new_abs = sandbox.resolve_no_symlink(&journal.dest_root, &journal.dest_rel)?;
+    let staged_abs = Path::new(&journal.staged);
+    if sandbox.ensure_under_roots(staged_abs).is_err() {
+        return Ok(Unwound::BackupKept(format!(
+            "dir_rename journal {} temp escapes sandbox",
+            journal.id
+        )));
+    }
+    let Some(parent) = old_abs.parent() else {
+        return Ok(Unwound::BackupKept(format!(
+            "dir_rename journal {} has no parent",
+            journal.id
+        )));
+    };
+    let (has_old, has_temp, has_new) =
+        super::step::exact_dir_entries(parent, &old_abs, staged_abs, &new_abs)?;
+    match (has_old, has_temp, has_new) {
+        (true, false, false) => Ok(Unwound::Clean),
+        (false, true, false) => {
+            super::place::rename_dir_noreplace(staged_abs, &old_abs).map_err(PublishError::from)?;
+            let _ = super::journal::fsync_dir(parent);
+            Ok(Unwound::Clean)
+        }
+        (false, false, true) => {
+            super::place::rename_dir_noreplace(&new_abs, staged_abs).map_err(PublishError::from)?;
+            let _ = super::journal::fsync_dir(parent);
+            super::place::rename_dir_noreplace(staged_abs, &old_abs).map_err(PublishError::from)?;
+            let _ = super::journal::fsync_dir(parent);
+            Ok(Unwound::Clean)
+        }
+        _ => Ok(Unwound::BackupKept(format!(
+            "dir_rename journal {} directory entries are ambiguous",
+            journal.id
+        ))),
+    }
+}
+
+/// Pass 1 of a swap bundle unwind: remove our own placed copy at `dest`
+/// without deleting `staged` (left strictly to Pass 2 `unwind_row` so
+/// unplaced rows keep their temp proof) and without touching any path
+/// already restored by an earlier compensated sibling row.
+fn clear_placed_for_swap(
+    sandbox: &Sandbox,
+    journal: &FileJournal,
+    restored_sources: &std::collections::HashSet<paths::CollisionKey>,
+) -> Result<(), PublishError> {
+    if !matches!(
+        journal.kind,
+        JournalKind::Audio
+            | JournalKind::Sidecar
+            | JournalKind::Artwork
+            | JournalKind::Output
+            | JournalKind::Add
+            | JournalKind::PutBack
+    ) {
+        return Ok(());
+    }
+    let dest_key = paths::collision_key(&journal.dest_root, &journal.dest_rel);
+    if restored_sources.contains(&dest_key) {
+        return Ok(());
+    }
+    let dest = if journal.kind == JournalKind::PutBack {
+        sandbox.resolve_removal(&journal.dest_root, &journal.dest_rel)?
+    } else {
+        sandbox.resolve_no_symlink(&journal.dest_root, &journal.dest_rel)?
+    };
+    let staged = Path::new(&journal.staged);
+    let staged_bytes_at_dest = paths::holds(&dest, &journal.staged_sha256);
+    let temp_went_there = journal.state != JournalState::Prepared
+        && (std::fs::symlink_metadata(staged).is_err() || paths::same_file(staged, &dest));
+    let in_place = journal.source.as_ref().is_some_and(|(root, rel)| {
+        sandbox
+            .resolve_no_symlink(root, rel)
+            .is_ok_and(|source| source == dest)
+            || paths::case_alias(
+                sandbox,
+                (root, rel),
+                (&journal.dest_root, &journal.dest_rel),
+            )
+    });
+    let original_aside = journal
+        .backup
+        .as_deref()
+        .is_some_and(|b| std::fs::symlink_metadata(b).is_ok());
+    if staged_bytes_at_dest && temp_went_there && (original_aside || !in_place) {
+        std::fs::remove_file(&dest).map_err(PublishError::from)?;
+        if let Some(parent) = dest.parent()
+            && let Err(error) = super::journal::fsync_dir(parent)
+        {
+            tracing::warn!(dir = %parent.display(), %error, "directory sync failed");
+        }
+    }
+    Ok(())
 }
 
 /// How one journal's unwind ended.
@@ -609,6 +791,7 @@ enum Unwound {
 fn unwind_row(
     sandbox: &Sandbox,
     journal: &FileJournal,
+    restored_sources: &mut std::collections::HashSet<paths::CollisionKey>,
     seams: Seams,
 ) -> Result<Unwound, PublishError> {
     let is_delete = match journal.kind {
@@ -638,6 +821,7 @@ fn unwind_row(
                 },
             );
         }
+        JournalKind::DirRename => return unwind_dir_rename(sandbox, journal),
         JournalKind::Delete => true,
         JournalKind::Audio
         | JournalKind::Sidecar
@@ -690,7 +874,7 @@ fn unwind_row(
             }
             dest
         }
-        JournalKind::Delete | JournalKind::Remove => {
+        JournalKind::Delete | JournalKind::Remove | JournalKind::DirRename => {
             sandbox.resolve_no_symlink(&journal.dest_root, &journal.dest_rel)?
         }
     };
@@ -738,8 +922,13 @@ fn unwind_row(
                 (&journal.dest_root, &journal.dest_rel),
             )
     });
+    let dest_key = paths::collision_key(&journal.dest_root, &journal.dest_rel);
+    let dest_is_restored_source = restored_sources.contains(&dest_key);
     let placed_at_dest = |original_aside: bool| {
-        staged_bytes_at_dest && temp_went_there && (original_aside || !in_place)
+        !dest_is_restored_source
+            && staged_bytes_at_dest
+            && temp_went_there
+            && (original_aside || !in_place)
     };
     // A journaled backup path with no file is normal: the original never
     // moved, or it is already home.
@@ -813,6 +1002,61 @@ fn unwind_row(
                 )));
             }
             Err(error) => return Err(error.into_publish(&journal.dest_root, &journal.dest_rel)),
+        }
+    }
+    // Restore swap `source_backup` back onto `journal.source`, if present.
+    if let (Some(sb_text), Some((src_root, src_rel))) =
+        (journal.source_backup.as_deref(), journal.source.as_ref())
+    {
+        let sb = Path::new(sb_text);
+        if std::fs::symlink_metadata(sb).is_ok() {
+            if sandbox.ensure_under_roots(sb).is_err() {
+                return Ok(Unwound::BackupKept(format!(
+                    "journal {} source backup escapes sandbox",
+                    journal.id
+                )));
+            }
+            let src_home = sandbox.resolve_no_symlink(src_root, src_rel)?;
+            if paths::same_file(sb, &src_home) {
+                std::fs::remove_file(sb).map_err(PublishError::from)?;
+                restored_sources.insert(paths::collision_key(src_root, src_rel));
+            } else {
+                let expected = journal.source_sha256.as_deref().unwrap_or_default();
+                let intact = if expected.is_empty() {
+                    paths::FileStat::read(sb).is_ok()
+                } else {
+                    paths::holds(sb, expected)
+                };
+                if !intact {
+                    return Ok(Unwound::BackupKept(format!(
+                        "journal {} source backup bytes changed",
+                        journal.id
+                    )));
+                }
+                let mode = sandbox.placement_mode(src_root);
+                match place_with(mode, sb, &src_home, seams) {
+                    Ok(_) => {
+                        restored_sources.insert(paths::collision_key(src_root, src_rel));
+                    }
+                    Err(PlaceError::Unsynced(error)) => {
+                        tracing::warn!(journal_id = %journal.id, %error, "directory sync failed");
+                        restored_sources.insert(paths::collision_key(src_root, src_rel));
+                    }
+                    Err(PlaceError::Collision) => {
+                        return Ok(Unwound::BackupKept(format!(
+                            "another file took the source name journal {} set aside",
+                            journal.id
+                        )));
+                    }
+                    Err(PlaceError::Unavailable(_) | PlaceError::CrossDevice) => {
+                        return Ok(Unwound::NoSafeMethod(format!(
+                            "journal {} has no safe way to put its swap source back",
+                            journal.id
+                        )));
+                    }
+                    Err(error) => return Err(error.into_publish(src_root, src_rel)),
+                }
+            }
         }
     }
     if paths::holds(staged, &journal.staged_sha256) {

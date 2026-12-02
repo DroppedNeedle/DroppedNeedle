@@ -7,7 +7,7 @@
 //! and the tests drive single-file publishes through the rest.
 
 use crate::identity::ReleaseIdentity;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -905,6 +905,7 @@ impl crate::wiring::LibraryCore {
                 undoes: None,
             }),
             from_match: false,
+            commit_as_undone: false,
         };
         let (sealed, live) = seal_pinned(
             bundle,
@@ -1147,6 +1148,7 @@ pub(crate) fn publish_error(error: PublishError) -> ServiceError {
         | PublishError::Journal(detail)
         | PublishError::Catalog(detail)
         | PublishError::Capability(detail)
+        | PublishError::TagRefused(detail)
         | PublishError::NoSafePlacement(detail)
         | PublishError::NotLinkable(detail)
         | PublishError::Cleanup(detail) => ServiceError::Conflict {
@@ -1717,6 +1719,7 @@ impl Publishing {
             added: None,
             removal: None,
             from_match: false,
+            commit_as_undone: false,
         };
         // The tracks' rows as previewed: Apply is refused if they move.
         crate::publish::planner::seal_rows(&self.db, &mut bundle).map_err(publish_error)?;
@@ -1728,7 +1731,7 @@ impl Publishing {
                 self.core.blobs.dir().path().to_path_buf(),
             ),
         )
-            .map_err(publish_error)?;
+        .map_err(publish_error)?;
         let token = self.core.ids.new_id();
         let token_hash = sha256_hex(token.as_bytes());
         let expires_day = self.core.clock.today_day() + PREVIEW_TTL_DAYS;
@@ -2022,6 +2025,7 @@ impl Publishing {
             added: None,
             removal: Some(removal),
             from_match: false,
+            commit_as_undone: false,
         };
         let token_hash = sha256_hex(self.core.ids.new_id().as_bytes());
         let sealed = SealedPreview::seal(
@@ -2147,6 +2151,7 @@ impl Publishing {
             put_back: Some(plan),
             added: None,
             from_match: false,
+            commit_as_undone: false,
         };
         let token_hash = sha256_hex(self.core.ids.new_id().as_bytes());
         let sealed = SealedPreview::seal(
@@ -2199,6 +2204,7 @@ impl Publishing {
         pins: SealPins,
         override_of: &dyn Fn(&str) -> u64,
         from_match: bool,
+        commit_as_undone: bool,
     ) -> Result<AppliedBundle, PublishError> {
         let retention = self.undo_retention_days()?;
         let mut cell = self
@@ -2240,6 +2246,7 @@ impl Publishing {
             added: None,
             removal: None,
             from_match: false,
+            commit_as_undone,
         };
         // What moved since planning is caught by the seal recheck below;
         // the rows are sealed now, so the commit refuses only what moves
@@ -2363,7 +2370,7 @@ impl Publishing {
             );
             plan_items.push(file.plan);
         }
-        let applied = self.publish_restoration(&mut cell, plan_items, docs)?;
+        let applied = self.publish_restoration(&mut cell, plan_items, docs, true)?;
         drop(cell);
         Ok(applied)
     }
@@ -2412,6 +2419,7 @@ impl Publishing {
             put_back: None,
             added: Some(added),
             from_match: false,
+            commit_as_undone: false,
         };
         let (sealed, live) = seal_pinned(
             bundle,
@@ -2466,29 +2474,87 @@ impl Publishing {
         self.undo_files_in(open, bundle_id, override_of)
     }
 
-    /// Sidecars an apply moved, moved back: each one still holding the
-    /// bytes the apply put there, going to an old path nothing took since.
+    /// Read the per-track management state saved before `bundle_id` ran.
+    /// Used after an undo commits to restore the prior profile/naming/override
+    /// state (or clear it when the track had not been managed before).
+    pub(crate) fn prior_management_states(
+        &self,
+        bundle_id: &str,
+    ) -> Result<HashMap<String, Option<crate::publish::undo::PriorManagementState>>, ServiceError>
+    {
+        self.db
+            .read_blocking("publish.prior_management_states", |conn| {
+                let snapshots = SnapshotStore::new(conn).bundle(bundle_id)?;
+                let mut states = HashMap::new();
+                for (_, track_id, blob_sha, _) in snapshots {
+                    let Some(bytes) = self.core.blobs.fetch(conn, &blob_sha)? else {
+                        continue;
+                    };
+                    match crate::publish::undo::BeforeState::from_bytes(&bytes) {
+                        Ok(before) => {
+                            states.insert(track_id, before.management_state_before);
+                        }
+                        Err(error) => {
+                            tracing::error!(
+                                %error,
+                                bundle_id,
+                                track_id,
+                                "undo snapshot unreadable when restoring management state"
+                            );
+                        }
+                    }
+                }
+                Ok::<_, PublishError>(states)
+            })
+            .map_err(publish_error)
+    }
+
+    /// Sidecars an apply moved or rewrote, moved/restored back: each one
+    /// still holding the bytes the apply put there, going to an old path
+    /// nothing took since (or freed by a sibling sidecar in the same undo).
     /// The others stay where they are and are named in the second list.
     fn undo_sidecars(
         sandbox: &Sandbox,
         moved: &[crate::publish::planner::SidecarPlan],
+        original_blobs: &HashSet<String>,
+        freed_paths: &HashSet<PathBuf>,
     ) -> (Vec<crate::publish::planner::SidecarPlan>, Vec<String>) {
         let mut back = Vec::new();
         let mut left = Vec::new();
         for sidecar in moved {
-            let unchanged = sandbox
+            let expected_live = sidecar.rewritten.as_ref().unwrap_or(&sidecar.fingerprint);
+            let live_path = sandbox
                 .resolve_no_symlink(&sidecar.dest_root, &sidecar.dest_rel)
-                .is_ok_and(|path| crate::publish::paths::holds(&path, &sidecar.fingerprint.sha256));
-            let free = sandbox
+                .ok();
+            let unchanged = live_path
+                .as_ref()
+                .is_some_and(|path| crate::publish::paths::holds(path, &expected_live.sha256));
+            let original_ready =
+                sidecar.rewritten.is_none() || original_blobs.contains(&sidecar.fingerprint.sha256);
+            let dest_path = sandbox
                 .resolve_no_symlink(&sidecar.source_root, &sidecar.source_rel)
-                .is_ok_and(|path| path.symlink_metadata().is_err());
-            if unchanged && free {
+                .ok();
+            let free = dest_path.as_ref().is_some_and(|path| {
+                path.symlink_metadata().is_err()
+                    || live_path
+                        .as_ref()
+                        .is_some_and(|live| crate::publish::paths::same_file(live, path))
+                    || freed_paths.contains(path)
+                    || freed_paths
+                        .iter()
+                        .any(|freed| crate::publish::paths::same_file(freed, path))
+            });
+            if unchanged && original_ready && free {
                 back.push(crate::publish::planner::SidecarPlan {
                     source_root: sidecar.dest_root.clone(),
                     source_rel: sidecar.dest_rel.clone(),
                     dest_root: sidecar.source_root.clone(),
                     dest_rel: sidecar.source_rel.clone(),
-                    fingerprint: sidecar.fingerprint.clone(),
+                    fingerprint: expected_live.clone(),
+                    rewritten: sidecar
+                        .rewritten
+                        .as_ref()
+                        .map(|_| sidecar.fingerprint.clone()),
                 });
             } else {
                 left.push(sidecar.dest_rel.clone());
@@ -2508,7 +2574,7 @@ impl Publishing {
 
         // Everything the undo reads from the database, in one read that
         // ends before any file is looked at.
-        let (sources, outputs, replaced) = self
+        let (sources, outputs, replaced, sidecar_original_blobs) = self
             .db
             .read_blocking("publish.undo_sources", |conn| {
                 let Some(source) = crate::publish::operations::load_operation(conn, bundle_id)?
@@ -2519,6 +2585,7 @@ impl Publishing {
                 let journals = JournalStore::new(conn).bundle(bundle_id)?;
                 let blobs = &self.core.blobs;
                 let mut rows = Vec::new();
+                let mut sidecar_original_blobs = HashSet::new();
                 for (_, track_id, blob_sha, expires_day) in snapshots {
                     let Some(item) = source.items.iter().find(|item| item.track_id == track_id)
                     else {
@@ -2530,6 +2597,13 @@ impl Publishing {
                     else {
                         continue;
                     };
+                    for sidecar in &item.sidecars {
+                        if sidecar.rewritten.is_some()
+                            && blobs.fetch(conn, &sidecar.fingerprint.sha256)?.is_some()
+                        {
+                            sidecar_original_blobs.insert(sidecar.fingerprint.sha256.clone());
+                        }
+                    }
                     let bytes = blobs.fetch(conn, &blob_sha)?;
                     let located = locate(conn, &track_id)?;
                     rows.push((
@@ -2543,7 +2617,7 @@ impl Publishing {
                 }
                 let outputs = crate::publish::operations::outputs_of(conn, bundle_id)?;
                 let replaced = replaced_files(conn, blobs, &source)?;
-                Ok::<_, PublishError>(Some((rows, outputs, replaced)))
+                Ok::<_, PublishError>(Some((rows, outputs, replaced, sidecar_original_blobs)))
             })
             .map_err(publish_error)?
             .ok_or(ServiceError::NotFound)?;
@@ -2556,10 +2630,16 @@ impl Publishing {
                 copies_missing.push(track_id);
                 continue;
             };
+            let before = match crate::publish::undo::BeforeState::from_bytes(&bytes) {
+                Ok(before) => before,
+                Err(error) => {
+                    tracing::error!(%error, bundle_id, track_id, "undo snapshot unreadable");
+                    copies_missing.push(track_id);
+                    continue;
+                }
+            };
             locations_read.insert(track_id.clone(), located);
             by_track.insert(track_id.clone(), item.clone());
-            let before =
-                crate::publish::undo::BeforeState::from_bytes(&bytes).map_err(publish_error)?;
             let staged_size = crate::publish::paths::FileStat::read(
                 &open
                     .sandbox
@@ -2649,6 +2729,25 @@ impl Publishing {
                 .into_iter()
                 .map(|(track, block)| (track, UndoSkip::Plan(block))),
         );
+        let freed_sidecar_paths: HashSet<PathBuf> = plan
+            .eligible
+            .iter()
+            .filter_map(|item| by_track.get(item.track_id.as_str()))
+            .flat_map(|source| source.sidecars.iter())
+            .filter_map(|sidecar| {
+                let blob_available = sidecar.rewritten.is_none()
+                    || sidecar_original_blobs.contains(&sidecar.fingerprint.sha256);
+                if !blob_available {
+                    return None;
+                }
+                let expected = sidecar.rewritten.as_ref().unwrap_or(&sidecar.fingerprint);
+                let path = open
+                    .sandbox
+                    .resolve_no_symlink(&sidecar.dest_root, &sidecar.dest_rel)
+                    .ok()?;
+                crate::publish::paths::holds(&path, &expected.sha256).then_some(path)
+            })
+            .collect();
         for item in plan.eligible {
             let (Some(live_loc), Some(fingerprint), Some(identity)) = (
                 live.locations.get(&item.track_id),
@@ -2664,6 +2763,9 @@ impl Publishing {
             if !item.doc.managed.is_empty() {
                 capabilities.push(Capability::Metadata);
             }
+            if item.doc.managed.pictures().is_some() {
+                capabilities.push(Capability::Artwork);
+            }
             if !same_path {
                 capabilities.push(if live_loc.0 == item.restore_root {
                     Capability::SameRootMove
@@ -2676,7 +2778,14 @@ impl Publishing {
                 .unwrap_or_default();
             let (sidecars, mut left) = by_track
                 .get(item.track_id.as_str())
-                .map(|source| Self::undo_sidecars(&open.sandbox, &source.sidecars))
+                .map(|source| {
+                    Self::undo_sidecars(
+                        &open.sandbox,
+                        &source.sidecars,
+                        &sidecar_original_blobs,
+                        &freed_sidecar_paths,
+                    )
+                })
                 .unwrap_or_default();
             if !sidecars.is_empty() {
                 capabilities.push(Capability::Sidecars);
@@ -2826,7 +2935,7 @@ impl Publishing {
             );
             plan_items.push(file.plan);
         }
-        self.publish_restoration(&mut cell, plan_items, docs)
+        self.publish_restoration(&mut cell, plan_items, docs, false)
     }
 
     /// What restoring these tracks to their first-management baselines
@@ -2879,23 +2988,43 @@ impl Publishing {
                             let size = blobs.fetch(conn, &sha256)?.map(|bytes| bytes.len() as u64);
                             covers.insert((root, rel), size.map(|size| (sha256, size)));
                         }
-                        Ok((bytes, locate(conn, track_id)?, covers))
+                        let mut sidecars = Vec::new();
+                        for sidecar in baselines.sidecars(track_id)? {
+                            let blob_present = match &sidecar.blob_sha256 {
+                                Some(sha) => blobs.fetch(conn, sha)?.is_some(),
+                                None => true,
+                            };
+                            sidecars.push((sidecar, blob_present));
+                        }
+                        Ok((bytes, locate(conn, track_id)?, covers, sidecars))
                     })
                     .collect::<Result<Vec<_>, PublishError>>()
             })
             .map_err(publish_error)?;
         let mut cover_originals: HashMap<String, CoverOriginals> = HashMap::new();
+        let mut sidecar_originals: HashMap<
+            String,
+            Vec<(crate::publish::snapshots::SidecarBaseline, bool)>,
+        > = HashMap::new();
         let mut files = BaselineFiles::default();
         let mut inputs = Vec::new();
         let mut current_locs: HashMap<String, (String, String)> = HashMap::new();
         let mut live: HashMap<String, (FileFingerprint, AudioFormat, ReleaseIdentity)> =
             HashMap::new();
-        for (track_id, (bytes, located, covers)) in track_ids.iter().zip(sources) {
+        for (track_id, (bytes, located, covers, sidecars)) in track_ids.iter().zip(sources) {
             cover_originals.insert(track_id.clone(), covers);
+            sidecar_originals.insert(track_id.clone(), sidecars);
             let baseline = match bytes {
-                Some(Some(bytes)) => Some(
-                    crate::publish::undo::BeforeState::from_bytes(&bytes).map_err(publish_error)?,
-                ),
+                Some(Some(bytes)) => match crate::publish::undo::BeforeState::from_bytes(&bytes) {
+                    Ok(before) => Some(before),
+                    Err(error) => {
+                        tracing::error!(%error, track_id, "baseline snapshot unreadable");
+                        files
+                            .blocked
+                            .push((track_id.clone(), BaselineSkip::CopyMissing));
+                        continue;
+                    }
+                },
                 Some(None) => {
                     files
                         .blocked
@@ -2942,24 +3071,28 @@ impl Publishing {
         }
         let sandbox = open.sandbox.clone();
         let registry = self.core.live_registry();
+        let live_paths: Vec<PathBuf> = current_locs
+            .values()
+            .filter_map(|(root, rel)| sandbox.resolve_no_symlink(root, rel).ok())
+            .collect();
         // The original counts as occupied only when another file holds
-        // it: a same-path restore whose subject still sits at the
-        // original path is restoring tags in place, mirroring undo's
+        // it: a same-path, case-only, or intra-album swapped restore
+        // reaches a file in this restore bundle, mirroring undo's
         // self-occupancy exemption.
         let plan = plan_baseline_restore(&inputs, &|root_id, rel_path| {
             registry.resolve(root_id)?;
-            let occupied = match sandbox.resolve_no_symlink(root_id, rel_path) {
-                Ok(path) => path.symlink_metadata().is_ok(),
+            let path = match sandbox.resolve_no_symlink(root_id, rel_path) {
+                Ok(path) => path,
                 // An unresolvable original fails closed as occupied:
                 // restore never writes through a symlink.
-                Err(_) => true,
+                Err(_) => return Some(true),
             };
-            if !occupied {
+            if path.symlink_metadata().is_err() {
                 return Some(false);
             }
-            let self_held = current_locs
-                .values()
-                .any(|(root, rel)| root == root_id && rel == rel_path);
+            let self_held = live_paths
+                .iter()
+                .any(|live| crate::publish::paths::same_file(live, &path));
             Some(!self_held)
         });
         files.blocked.extend(
@@ -2967,6 +3100,27 @@ impl Publishing {
                 .into_iter()
                 .map(|(track, block)| (track, BaselineSkip::Plan(block))),
         );
+        let freed_sidecar_paths: HashSet<PathBuf> = plan
+            .eligible
+            .iter()
+            .filter_map(|(track_id, _)| sidecar_originals.get(track_id))
+            .flat_map(|rows| rows.iter())
+            .filter_map(|(sidecar, blob_present)| {
+                if !*blob_present {
+                    return None;
+                }
+                let path = sandbox
+                    .resolve_no_symlink(&sidecar.current_root, &sidecar.current_rel)
+                    .ok()?;
+                let valid = if sidecar.blob_sha256.is_some() {
+                    path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                } else {
+                    crate::publish::paths::holds(&path, &sidecar.original_sha256)
+                };
+                valid.then_some(path)
+            })
+            .collect();
+        let mut claimed_sidecars: HashSet<crate::publish::paths::CollisionKey> = HashSet::new();
         let mut generated_by_track = self
             .db
             .read_blocking("publish.generated_for_tracks", |conn| {
@@ -3053,9 +3207,95 @@ impl Publishing {
                     _ => left.push(rel.clone()),
                 }
             }
+            // Restore sidecars recorded in `library_publish_sidecar_baselines`.
+            let mut sidecars = Vec::new();
+            for (sidecar, blob_present) in sidecar_originals.remove(&track_id).unwrap_or_default() {
+                let src_key = crate::publish::paths::collision_key(
+                    &sidecar.current_root,
+                    &sidecar.current_rel,
+                );
+                if !claimed_sidecars.insert(src_key) {
+                    continue;
+                }
+                let cur_path = sandbox
+                    .resolve_no_symlink(&sidecar.current_root, &sidecar.current_rel)
+                    .ok();
+                let same_sidecar_path = sidecar.current_root == sidecar.original_root
+                    && sidecar.current_rel == sidecar.original_rel;
+                let dest_path = sandbox
+                    .resolve_no_symlink(&sidecar.original_root, &sidecar.original_rel)
+                    .ok();
+                let free = dest_path.as_ref().is_some_and(|path| {
+                    path.symlink_metadata().is_err()
+                        || cur_path
+                            .as_ref()
+                            .is_some_and(|live| crate::publish::paths::same_file(live, path))
+                        || freed_sidecar_paths.contains(path)
+                        || freed_sidecar_paths
+                            .iter()
+                            .any(|freed| crate::publish::paths::same_file(freed, path))
+                });
+                match (&sidecar.blob_sha256, cur_path) {
+                    (Some(blob_sha), Some(_)) if blob_present => {
+                        let Ok(live_fp) = Self::live_fingerprint(
+                            &sandbox,
+                            &sidecar.current_root,
+                            &sidecar.current_rel,
+                        ) else {
+                            left.push(sidecar.current_rel);
+                            continue;
+                        };
+                        if same_sidecar_path && live_fp.sha256 == sidecar.original_sha256 {
+                            continue;
+                        }
+                        if free {
+                            sidecars.push(crate::publish::planner::SidecarPlan {
+                                source_root: sidecar.current_root,
+                                source_rel: sidecar.current_rel,
+                                dest_root: sidecar.original_root,
+                                dest_rel: sidecar.original_rel,
+                                fingerprint: live_fp,
+                                rewritten: Some(FileFingerprint {
+                                    size: sidecar.original_size_bytes,
+                                    sha256: blob_sha.clone(),
+                                }),
+                            });
+                        } else {
+                            left.push(sidecar.current_rel);
+                        }
+                    }
+                    (None, Some(path)) => {
+                        if same_sidecar_path {
+                            continue;
+                        }
+                        if crate::publish::paths::holds(&path, &sidecar.original_sha256) && free {
+                            sidecars.push(crate::publish::planner::SidecarPlan {
+                                source_root: sidecar.current_root,
+                                source_rel: sidecar.current_rel,
+                                dest_root: sidecar.original_root,
+                                dest_rel: sidecar.original_rel,
+                                fingerprint: FileFingerprint {
+                                    size: sidecar.original_size_bytes,
+                                    sha256: sidecar.original_sha256,
+                                },
+                                rewritten: None,
+                            });
+                        } else {
+                            left.push(sidecar.current_rel);
+                        }
+                    }
+                    _ => left.push(sidecar.current_rel),
+                }
+            }
             let mut capabilities = Vec::new();
             if !updates.is_empty() {
                 capabilities.push(Capability::Metadata);
+            }
+            if updates.pictures().is_some() {
+                capabilities.push(Capability::Artwork);
+            }
+            if !sidecars.is_empty() {
+                capabilities.push(Capability::Sidecars);
             }
             if !same_path {
                 capabilities.push(if live_loc.0 == before.source_root {
@@ -3084,7 +3324,7 @@ impl Publishing {
                     capabilities,
                     format: *format,
                     managed_updates: updates,
-                    sidecars: Vec::new(),
+                    sidecars,
                     staged_bytes_estimate: fingerprint.size + STAGED_HEADROOM_BYTES,
                     adopt: None,
                     replaces: None,
@@ -3105,6 +3345,7 @@ impl Publishing {
         cell: &mut PublishCell,
         plan_items: Vec<PlanItem>,
         docs: BTreeMap<String, TagDocument>,
+        commit_as_undone: bool,
     ) -> Result<AppliedBundle, ServiceError> {
         let retention = self.undo_retention_days().map_err(publish_error)?;
         let open = cell.open().map_err(publish_error)?;
@@ -3118,6 +3359,7 @@ impl Publishing {
             added: None,
             removal: None,
             from_match: false,
+            commit_as_undone,
         };
         crate::publish::planner::seal_rows(&self.db, &mut bundle).map_err(publish_error)?;
         // Restoration bundles re-run the dry-run gates: a restore
@@ -3130,7 +3372,7 @@ impl Publishing {
                 self.core.blobs.dir().path().to_path_buf(),
             ),
         )
-            .map_err(publish_error)?;
+        .map_err(publish_error)?;
         let token = self.core.ids.new_id();
         let token_hash = sha256_hex(token.as_bytes());
         let sealed = SealedPreview::seal(

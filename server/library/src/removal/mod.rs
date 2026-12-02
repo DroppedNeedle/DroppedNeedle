@@ -1408,6 +1408,7 @@ fn refusal(refused: Refusal) -> MutationError {
             | PublishError::Cleanup(_)
             | PublishError::Space { .. }
             | PublishError::Capability(_)
+            | PublishError::TagRefused(_)
             | PublishError::Snapshot(_)
             | PublishError::Archive(_)
             | PublishError::Io(_) => {
@@ -1469,6 +1470,7 @@ fn put_back_refusal(refused: PutBackRefusal) -> MutationError {
             | PublishError::Cleanup(_)
             | PublishError::Space { .. }
             | PublishError::Capability(_)
+            | PublishError::TagRefused(_)
             | PublishError::Snapshot(_)
             | PublishError::Archive(_)
             | PublishError::Io(_) => {

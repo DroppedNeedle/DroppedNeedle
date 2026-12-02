@@ -287,16 +287,17 @@ fn map_tags_error(work: &Path, error: TagsError) -> PublishError {
             format!("unreadable audio '{}': {reason}", message_name(&path)).into(),
         ),
         TagsError::SaveRefused { refusal, .. } => match refusal {
-            Refusal::VerifyMismatch { .. } | Refusal::SaveFailed { .. } => {
-                PublishError::Validation(
-                    format!(
-                        "staged write failed for '{}': {refusal}",
-                        message_name_path(work)
-                    )
-                    .into(),
+            Refusal::ReadOnlyFormat { .. } => PublishError::Capability(refusal.to_string().into()),
+            Refusal::NoByteInventory { .. }
+            | Refusal::UnencodableItem { .. }
+            | Refusal::VerifyMismatch { .. }
+            | Refusal::SaveFailed { .. } => PublishError::TagRefused(
+                format!(
+                    "tag write refused for '{}': {refusal}",
+                    message_name_path(work)
                 )
-            }
-            other => PublishError::Capability(other.to_string().into()),
+                .into(),
+            ),
         },
     }
 }

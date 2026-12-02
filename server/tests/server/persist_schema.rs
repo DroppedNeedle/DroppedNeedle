@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 213);
+    assert_eq!(table_names(&connection).len(), 214);
     assert_eq!(
         scalar(
             &connection,
@@ -541,6 +541,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0192_api_keys.sql",
         "f96b0c4b1ae116e40c17af4e45d079cc4864e8e80c2cc8936574fdfe056f0349",
+    ),
+    (
+        "0193_library_publish_swaps_and_sidecars.sql",
+        "8c8d40ec1ac74a862d3c115c133614b41d9b3a64f04ea5a39d26691f8a70b653",
     ),
 ];
 
@@ -8631,5 +8635,203 @@ fn api_keys_upgrade_adds_one_empty_table() {
         texts(&connection, "SELECT id FROM auth_api_keys", []),
         ["k2"],
         "rows cascade with their account"
+    );
+}
+
+#[test]
+fn library_publish_swaps_and_sidecars_upgrade_preserves_journal_and_triggers() {
+    let dir = ScratchDir::new("upgrade-0193");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 193)
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 192);
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO library_publish_operations (bundle_id, bundle_json, applied_by_user_id, created_at)
+                 VALUES ('b1', '{}', NULL, 1000);
+             INSERT INTO library_publish_journal
+                 (rowid, id, bundle_id, kind, source_root, source_rel, dest_root, dest_rel,
+                  staged, backup, source_sha256, staged_sha256, track_id, state, seq, commit_as)
+             VALUES
+                 (41, 'j-audio', 'b1', 'audio', 'r1', 'a.flac', 'r1', 'b.flac',
+                  '/tmp/s1', NULL, 'sha-src', 'sha-dst', 't1', 'published', 2, 'managed'),
+                 (42, 'j-out', 'b1', 'output', NULL, NULL, 'r1', 'cover.jpg',
+                  '/tmp/s2', NULL, NULL, 'sha-out', 't1', 'published', 1, NULL);
+             INSERT INTO library_publish_outputs
+                 (journal_id, bundle_id, item_index, output_index, track_id, dest_root, dest_rel, sha256, size, kind)
+             VALUES ('j-out', 'b1', 0, 0, 't1', 'r1', 'cover.jpg', 'sha-out', 123, 'artwork');
+             INSERT INTO library_publish_replacements
+                 (journal_id, replaced_rel, replaced_sha256, replaced_track_id, recycle_to)
+             VALUES ('j-audio', 'b.flac', 'sha-old', NULL, '/tmp/bin/b.flac');",
+        )
+        .unwrap();
+    let fence_before = scalar(
+        &connection,
+        "SELECT revision FROM library_scan_fences WHERE singleton = 1",
+    );
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 193);
+
+    // Rowids and columns preserved; source_backup defaults to NULL.
+    let audio_rowid: i64 = connection
+        .query_row(
+            "SELECT rowid FROM library_publish_journal WHERE id = 'j-audio'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audio_rowid, 41);
+    let source_backup: Option<String> = connection
+        .query_row(
+            "SELECT source_backup FROM library_publish_journal WHERE id = 'j-audio'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(source_backup, None);
+
+    // All 5 journal indexes and partial playback events index exist.
+    let journal_indexes = texts(
+        &connection,
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'library_publish_journal' AND sql IS NOT NULL ORDER BY name",
+        [],
+    );
+    assert_eq!(
+        journal_indexes,
+        [
+            "idx_library_publish_journal_bundle",
+            "idx_library_publish_journal_fence",
+            "idx_library_publish_journal_open",
+            "idx_library_publish_journal_state",
+            "idx_library_publish_journal_track",
+        ]
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_media_playback_events_local_track_id'"
+        ),
+        1
+    );
+
+    // All 3 journal triggers exist and fire properly.
+    let journal_triggers = texts(
+        &connection,
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'library_publish_journal' ORDER BY name",
+        [],
+    );
+    assert_eq!(
+        journal_triggers,
+        [
+            "trg_library_publish_journal_fence_insert",
+            "trg_library_publish_journal_fence_state",
+            "trg_library_publish_outputs_landed",
+        ]
+    );
+
+    // New kind='dir_rename', commit_as='undone', and source_backup accepted.
+    connection
+        .execute_batch(
+            "INSERT INTO library_publish_journal
+                 (id, bundle_id, kind, source_root, source_rel, dest_root, dest_rel,
+                  staged, backup, source_backup, source_sha256, staged_sha256, track_id, state, seq, commit_as)
+             VALUES
+                 ('j-dir', 'b1', 'dir_rename', 'r1', 'artist', 'r1', 'Artist',
+                  '/tmp/d1', NULL, NULL, '', '', NULL, 'staged', 0, NULL),
+                 ('j-undo', 'b1', 'audio', 'r1', 'b.flac', 'r1', 'a.flac',
+                  '/tmp/u1', NULL, '/tmp/swap-bak', 'sha-dst', 'sha-src', 't2', 'staged', 0, 'undone');",
+        )
+        .unwrap();
+    let fence_after_insert = scalar(
+        &connection,
+        "SELECT revision FROM library_scan_fences WHERE singleton = 1",
+    );
+    assert!(
+        fence_after_insert > fence_before,
+        "fence insert trigger fired"
+    );
+
+    // Fence state trigger fires on state transition.
+    connection
+        .execute(
+            "UPDATE library_publish_journal SET state = 'committed' WHERE id = 'j-audio'",
+            [],
+        )
+        .unwrap();
+    let fence_after_update = scalar(
+        &connection,
+        "SELECT revision FROM library_scan_fences WHERE singleton = 1",
+    );
+    assert!(
+        fence_after_update > fence_after_insert,
+        "fence state trigger fired"
+    );
+
+    // Child FK cascades remain intact after rebuild.
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM library_publish_replacements WHERE journal_id = 'j-audio'"
+        ),
+        1
+    );
+    connection
+        .execute(
+            "DELETE FROM library_publish_journal WHERE id = 'j-audio'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM library_publish_replacements WHERE journal_id = 'j-audio'"
+        ),
+        0
+    );
+
+    // library_publish_sidecar_baselines is STRICT and indexed.
+    let sidecar_sql: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'library_publish_sidecar_baselines'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(sidecar_sql.ends_with("STRICT"), "{sidecar_sql}");
+    connection
+        .execute(
+            "INSERT INTO library_publish_sidecar_baselines
+                 (track_id, original_root, original_rel, current_root, current_rel,
+                  original_sha256, original_size_bytes, blob_sha256, created_at)
+             VALUES ('t1', 'r1', 'a.lrc', 'r1', 'b.lrc', 'sha1', 42, NULL, 1000)",
+            [],
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO library_publish_sidecar_baselines
+                     (track_id, original_root, original_rel, current_root, current_rel,
+                      original_sha256, original_size_bytes, blob_sha256, created_at)
+                 VALUES ('t1', 'r1', 'bad.lrc', 'r1', 'bad.lrc', 'sha1', -1, NULL, 1000)",
+                [],
+            )
+            .is_err(),
+        "negative size rejected"
     );
 }

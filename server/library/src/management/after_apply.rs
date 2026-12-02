@@ -121,6 +121,39 @@ impl Management {
         }
         let written = items.iter().filter(|item| item.eligibility.writes());
         match mode {
+            Some(JobMode::Undo) => {
+                let source_bundle = match snapshot.linked_job_id.as_deref() {
+                    Some(source_job) => {
+                        self.parts
+                            .db
+                            .read_blocking("management.undo_source_bundle", |conn| {
+                                Ok::<_, ManagementError>(jobs::work_bundle(
+                                    conn, source_job, ordinal,
+                                )?)
+                            })?
+                    }
+                    None => None,
+                };
+                let prior_states = match source_bundle.as_deref() {
+                    Some(bundle_id) => self
+                        .parts
+                        .publishing
+                        .prior_management_states(bundle_id)
+                        .map_err(|error| ManagementError::Store(format!("{error:?}")))?,
+                    None => std::collections::HashMap::new(),
+                };
+                let track_ids: Vec<String> =
+                    written.filter_map(|item| item.track_id.clone()).collect();
+                self.parts
+                    .db
+                    .write_blocking(Lane::Background, "management.mark_undone", |tx| {
+                        for track_id in &track_ids {
+                            let prior = prior_states.get(track_id).and_then(|state| state.as_ref());
+                            store::mark_undone(tx, track_id, prior, job_id, now)?;
+                        }
+                        Ok::<_, ManagementError>(())
+                    })
+            }
             Some(JobMode::BaselineRestore) => {
                 self.parts
                     .db
@@ -134,11 +167,10 @@ impl Management {
                     })
             }
             // A profile run: remember what it applied. Tag edits and
-            // duplicate resolutions apply no whole profile. An undo leaves
-            // the row as its commit wrote it, `managed`, never the
-            // `succeeded` that says the profile is applied. A file whose
-            // plan missed a source (genres, lyrics, a cover, AcoustID) stays
-            // `managed` too, so it is planned again.
+            // duplicate resolutions apply no whole profile; undo and baseline
+            // restore are handled in the arms above. A file whose plan missed
+            // a source (genres, lyrics, a cover, AcoustID) stays `managed`
+            // too, so it is planned again.
             Some(mode @ (JobMode::Apply | JobMode::AutomaticApply))
                 if intent.tag_edit.is_none() =>
             {

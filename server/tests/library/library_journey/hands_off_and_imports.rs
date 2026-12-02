@@ -1212,9 +1212,26 @@ async fn a_ttml_beside_a_track_stands_in_for_its_lrc() {
     let (_, items) = managed
         .preview_overridden(&album, "renamed", organize(true, true, true))
         .await;
+    let renamed_dest = item(&items, &tracks[0])
+        .dest_rel
+        .expect("renamed destination");
+    let expected_ttml = Path::new(&renamed_dest)
+        .with_extension("TTML")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        lrc(&items, &tracks[0]),
+        None,
+        "its .ttml renames alongside it"
+    );
     assert!(
-        lrc(&items, &tracks[0]).is_some(),
-        "renamed away from its .ttml"
+        items
+            .iter()
+            .any(|item| item.diff.sidecars.iter().any(|sidecar| {
+                sidecar.source_relative_path == "first/01.TTML"
+                    && sidecar.destination_relative_path == expected_ttml
+            })),
+        "expected first/01.TTML -> {expected_ttml} in {items:?}"
     );
 
     // With no lyrics to write (LRCLIB has no plain lyrics, and synced
@@ -1300,10 +1317,10 @@ async fn a_ttml_beside_a_track_stands_in_for_its_lrc() {
     );
 }
 
-/// A folder's sidecars travel to the folder of its first moving file, so
-/// in a flat two-disc folder split into a folder per disc, both `.ttml`
-/// files land beside the first disc's track: only that track goes without
-/// an `.lrc`, and the second disc's track gets its own.
+/// Track-stem `.ttml` sidecars follow their owning tracks across disc
+/// folders, so in a flat two-disc folder split into a folder per disc,
+/// each `.ttml` lands beside its own disc's track and neither track
+/// generates a redundant `.lrc`.
 #[tokio::test]
 async fn a_ttml_counts_only_where_the_folder_s_sidecars_go() {
     use droppedneedle_kernel::runtime_config::sections::{
@@ -1417,17 +1434,24 @@ async fn a_ttml_counts_only_where_the_folder_s_sidecars_go() {
         folder(&planned[1].0),
         "a folder per disc: {planned:?}"
     );
-    assert_eq!(planned[0].1, None, "both .ttml files land beside it");
-    assert_eq!(
-        planned[1].1.as_deref(),
-        Some(
-            Path::new(&planned[1].0)
-                .with_extension("lrc")
-                .to_string_lossy()
-                .as_ref()
-        ),
-        "its .ttml lands in the first disc's folder"
-    );
+    assert_eq!(planned[0].1, None, "disc 1 .ttml lands beside disc 1 track");
+    assert_eq!(planned[1].1, None, "disc 2 .ttml lands beside disc 2 track");
+    for (idx, (dest, _)) in planned.iter().enumerate() {
+        let src = format!("flat/0{}.ttml", idx + 1);
+        let expected_ttml = Path::new(dest)
+            .with_extension("ttml")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            items
+                .iter()
+                .any(|item| item.diff.sidecars.iter().any(|sidecar| {
+                    sidecar.source_relative_path == src
+                        && sidecar.destination_relative_path == expected_ttml
+                })),
+            "expected {src} -> {expected_ttml} in {items:?}"
+        );
+    }
 }
 
 /// An album organized while the default sidecar list had 27 patterns

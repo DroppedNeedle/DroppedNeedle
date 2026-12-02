@@ -537,6 +537,25 @@ impl Sandbox {
         hidden_path(dest, journal_id, "bak")
     }
 
+    /// Hidden same-directory backup beside `source` when another sibling in
+    /// the same bundle targets `source` (swaps and shift chains).
+    pub fn swap_backup_path_for(
+        &self,
+        source: &Path,
+        journal_id: &str,
+    ) -> Result<PathBuf, PublishError> {
+        hidden_path(source, journal_id, "swap-bak")
+    }
+
+    /// Hidden sibling directory name for a two-hop case-only directory rename.
+    pub fn dir_case_temp_path_for(
+        &self,
+        dir: &Path,
+        journal_id: &str,
+    ) -> Result<PathBuf, PublishError> {
+        hidden_path(dir, journal_id, "dircase")
+    }
+
     /// Prove that an absolute path is under one of the library roots and
     /// not inside a recycle bin. Used as a final guard before any write
     /// lands.

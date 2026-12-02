@@ -1166,9 +1166,7 @@ fn finish_path(
     root: &str,
 ) -> Result<String, ScriptFault> {
     let parts: Vec<&str> = rendered.split('/').collect();
-    if rendered.is_empty()
-        || rendered.starts_with('/')
-        || parts.iter().any(|part| part.is_empty())
+    if rendered.is_empty() || rendered.starts_with('/') || parts.iter().any(|part| part.is_empty())
     {
         return fault(
             "The naming script made an empty folder or file name, or a path that leaves the library folder.",

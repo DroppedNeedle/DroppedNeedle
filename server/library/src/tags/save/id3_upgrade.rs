@@ -135,29 +135,61 @@ pub(super) fn unmovable_frames(tag: &DeepId3) -> Option<String> {
 /// refuses those.
 pub(super) fn frames_kept_once(tag: &DeepId3, pictures: PicturesPlan) -> Option<String> {
     let replaced = pictures == PicturesPlan::Written;
-    let mut seen: std::collections::HashSet<(&str, &[u8])> = std::collections::HashSet::new();
+    let mut seen_apic: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
+    let mut seen_one_per_tag: std::collections::HashMap<&str, (&[u8], FrameStatus)> =
+        std::collections::HashMap::new();
+    let mut seen_ufid: std::collections::HashMap<&[u8], (&[u8], FrameStatus)> =
+        std::collections::HashMap::new();
     for frame in tag
         .frames
         .iter()
         .filter(|frame| frame.text.is_none())
         .filter(|frame| !(replaced && frame.id == "APIC"))
     {
-        let key: &[u8] = if ONE_PER_TAG_IDS.contains(&frame.id.as_str()) {
-            &[]
+        if frame.id == "APIC" {
+            if !seen_apic.insert(frame.payload.as_slice()) {
+                return Some(
+                    "The file's ID3 tag holds two APIC frames where the tag writer keeps only one, so saving its tags would lose one."
+                        .to_owned(),
+                );
+            }
+        } else if ONE_PER_TAG_IDS.contains(&frame.id.as_str()) {
+            let entry = (frame.payload.as_slice(), frame.status);
+            match seen_one_per_tag.get(frame.id.as_str()) {
+                None => {
+                    seen_one_per_tag.insert(frame.id.as_str(), entry);
+                }
+                Some(prev) if *prev == entry => {
+                    // Exact byte- and status-identical duplicate: deduplicated losslessly in prepare.
+                }
+                Some(_) => {
+                    return Some(format!(
+                        "The file's ID3 tag holds two {} frames where the tag writer keeps only one, so saving its tags would lose one.",
+                        frame.id
+                    ));
+                }
+            }
         } else if frame.id == "UFID" {
-            frame
+            let owner = frame
                 .payload
                 .split(|byte| *byte == 0)
                 .next()
-                .unwrap_or_default()
-        } else {
-            &frame.payload
-        };
-        if !seen.insert((frame.id.as_str(), key)) {
-            return Some(format!(
-                "The file's ID3 tag holds two {} frames where the tag writer keeps only one, so saving its tags would lose one.",
-                frame.id
-            ));
+                .unwrap_or_default();
+            let entry = (frame.payload.as_slice(), frame.status);
+            match seen_ufid.get(owner) {
+                None => {
+                    seen_ufid.insert(owner, entry);
+                }
+                Some(prev) if *prev == entry => {
+                    // Exact byte- and status-identical duplicate: deduplicated losslessly in prepare.
+                }
+                Some(_) => {
+                    return Some(
+                        "The file's ID3 tag holds two UFID frames where the tag writer keeps only one, so saving its tags would lose one."
+                            .to_owned(),
+                    );
+                }
+            }
         }
     }
     None
@@ -340,6 +372,19 @@ pub(super) fn upgrade_to_v24(tag: &DeepId3) -> Result<Upgrade, Refusal> {
             continue;
         };
         let sources = home_frames(tag, field.id3(true));
+        if tag.conflicting_text_keys.contains(home) {
+            return Err(Refusal::NoByteInventory {
+                detail: format!("duplicate conflicting {home} frames cannot be upgraded"),
+            });
+        }
+        for index in &sources {
+            let src_key = frame_key(&tag.frames[*index]);
+            if tag.conflicting_text_keys.contains(&src_key) {
+                return Err(Refusal::NoByteInventory {
+                    detail: format!("duplicate conflicting {src_key} frames cannot be upgraded"),
+                });
+            }
+        }
         if let FieldRead::Values(new) = id3_read_as(tag, field, false) {
             if !values_agree(field, &old, &new) {
                 let label: Vec<String> = sources
@@ -373,6 +418,11 @@ pub(super) fn upgrade_to_v24(tag: &DeepId3) -> Result<Upgrade, Refusal> {
         && let Some(index) = tag.frames.iter().position(|frame| frame.id == "TSRC")
         && id3_text(tag, "TSRC") != Some(&split)
     {
+        if tag.conflicting_text_keys.contains("TSRC") {
+            return Err(Refusal::NoByteInventory {
+                detail: "duplicate conflicting TSRC frames cannot be upgraded".to_owned(),
+            });
+        }
         frames[index] = Some(v24_text_frame("TSRC", split));
         moved.insert("TSRC".to_owned());
     }
@@ -427,6 +477,7 @@ pub(super) fn upgrade_to_v24(tag: &DeepId3) -> Result<Upgrade, Refusal> {
         major: 4,
         minor: 0,
         frames: out,
+        conflicting_text_keys: tag.conflicting_text_keys.clone(),
     };
     check_upgrade(tag, &upgraded, &moved, people.as_ref())?;
     Ok(Upgrade {

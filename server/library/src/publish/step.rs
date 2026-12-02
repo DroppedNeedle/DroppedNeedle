@@ -31,8 +31,9 @@ use super::place::{
 };
 use super::planner::PlanBundle;
 use super::publisher::{
-    BundleCommit, CrashPoint, TrackCommit, commit_bundle, durable, enqueue_after_commit, locate,
-    long_read, mark_missing, probe_root, read_adopted, read_placed_stats,
+    BundleCommit, CrashPoint, SidecarCommit, TrackCommit, commit_bundle, durable,
+    enqueue_after_commit, locate, long_read, mark_missing, probe_root, read_adopted,
+    read_placed_stats,
 };
 use super::recovery::{
     compensate_bundle, flag_attention, flag_rows, placements_first, removals_first, remove_folders,
@@ -151,6 +152,8 @@ pub(super) enum Dest {
     Replaced,
     /// A file a sibling removal takes away, not set aside yet.
     Removed,
+    /// A sibling moving row's source file, not yet set aside to `source_backup`.
+    SiblingSource,
     /// Anything else.
     Other,
 }
@@ -172,6 +175,7 @@ pub(super) struct PlaceEvidence {
     pub temp: Temp,
     pub dest: Dest,
     pub backup: Backup,
+    pub source_backup: Backup,
     /// The row writes its file in place (source is destination, or a
     /// case-only alias of it).
     pub in_place: bool,
@@ -179,6 +183,21 @@ pub(super) struct PlaceEvidence {
     /// aside: the destination is that original.
     pub unchanged_original: bool,
     pub source_safe: bool,
+}
+
+/// What a pre-commit two-hop case-only directory rename shows on disk.
+#[derive(Debug)]
+pub(super) enum DirRenameEvidence {
+    /// Exact old directory name is present; ready for Hop 1 + Hop 2.
+    Ready,
+    /// Crashed after Hop 1: temp directory name is present; finish Hop 2.
+    FinishHop2,
+    /// Exact new directory name is present; Hop 2 already completed.
+    Done,
+    /// Must unwind back to old name.
+    Unwind,
+    /// Unexpected directory entries; flag for attention.
+    Ambiguous(String),
 }
 
 /// A generated file being taken away (a `delete` row).
@@ -204,6 +223,8 @@ pub(super) enum RowEvidence {
     PutBack(super::put_back::Evidence),
     /// An added file, and whether its temp is gone (placed by rename).
     Add(super::add::Evidence, bool),
+    /// A two-hop case-only directory rename.
+    DirRename(DirRenameEvidence),
 }
 
 /// What a removal's pre-commit row shows on disk.
@@ -239,6 +260,8 @@ pub(super) enum RowStep {
     PlacePutBack,
     /// Set the generated file aside.
     SetAsideGenerated,
+    /// Execute two-hop case-only directory rename (Hop 1 + Hop 2, or Hop 2).
+    RenameDir,
     /// The row cannot finish; the bundle unwinds.
     Unwind,
     /// Another file is in the way; the bundle unwinds without touching it.
@@ -318,6 +341,7 @@ pub(super) fn decide(
             | RowStep::SetAsideRemoval
             | RowStep::PlacePutBack
             | RowStep::SetAsideGenerated
+            | RowStep::RenameDir
             | RowStep::Unwind
             | RowStep::Attention(_) => None,
         });
@@ -489,6 +513,17 @@ fn row_step(journal: &FileJournal, evidence: RowEvidence) -> RowStep {
             (super::add::Evidence::Resume, false, true) => RowStep::RecordPlaced,
             (super::add::Evidence::Resume, false, false) => RowStep::Place,
         },
+        RowEvidence::DirRename(evidence) => match (evidence, staged, published) {
+            (DirRenameEvidence::Ambiguous(reason), _, _) => RowStep::Attention(reason),
+            (DirRenameEvidence::Unwind, _, _) => RowStep::Unwind,
+            (DirRenameEvidence::Ready | DirRenameEvidence::FinishHop2, true, false) => {
+                RowStep::RenameDir
+            }
+            (DirRenameEvidence::Ready | DirRenameEvidence::FinishHop2, _, _) => RowStep::Unwind,
+            (DirRenameEvidence::Done, false, true) => RowStep::Skip,
+            (DirRenameEvidence::Done, true, false) => RowStep::RecordPlaced,
+            (DirRenameEvidence::Done, _, _) => RowStep::Unwind,
+        },
     }
 }
 
@@ -526,7 +561,13 @@ fn place_step(journal: &FileJournal, evidence: PlaceEvidence) -> RowStep {
         (
             S::Prepared,
             T::Other,
-            D::Free | D::Staged | D::StagedAlsoSource | D::Source | D::Replaced | D::Removed,
+            D::Free
+            | D::Staged
+            | D::StagedAlsoSource
+            | D::Source
+            | D::Replaced
+            | D::Removed
+            | D::SiblingSource,
         ) => RowStep::Unwind,
         (
             S::Staged
@@ -543,6 +584,7 @@ fn place_step(journal: &FileJournal, evidence: PlaceEvidence) -> RowStep {
             | D::Source
             | D::Replaced
             | D::Removed
+            | D::SiblingSource
             | D::Other,
         ) => {
             return RowStep::Attention(format!("journal {} staged bytes changed", journal.id));
@@ -558,23 +600,45 @@ fn place_step(journal: &FileJournal, evidence: PlaceEvidence) -> RowStep {
         (
             S::Prepared,
             T::Missing,
-            D::Free | D::Staged | D::StagedAlsoSource | D::Source | D::Replaced | D::Removed,
+            D::Free
+            | D::Staged
+            | D::StagedAlsoSource
+            | D::Source
+            | D::Replaced
+            | D::Removed
+            | D::SiblingSource,
         ) => RowStep::Unwind,
         (
             S::Prepared,
             T::SameAsDest,
-            D::Free | D::Staged | D::StagedAlsoSource | D::Source | D::Replaced | D::Removed,
+            D::Free
+            | D::Staged
+            | D::StagedAlsoSource
+            | D::Source
+            | D::Replaced
+            | D::Removed
+            | D::SiblingSource,
         ) => RowStep::Unwind,
-        (S::Prepared, T::Staged, D::Free | D::Source | D::Replaced | D::Removed) => RowStep::Unwind,
+        (
+            S::Prepared,
+            T::Staged,
+            D::Free | D::Source | D::Replaced | D::Removed | D::SiblingSource,
+        ) => RowStep::Unwind,
         // Staged, not placed yet.
         (S::Staged, T::Missing, D::Staged | D::StagedAlsoSource) => RowStep::RecordPlaced,
-        (S::Staged, T::Missing, D::Free | D::Source | D::Replaced | D::Removed) => RowStep::Unwind,
+        (
+            S::Staged,
+            T::Missing,
+            D::Free | D::Source | D::Replaced | D::Removed | D::SiblingSource,
+        ) => RowStep::Unwind,
         (S::Staged, T::Missing, D::Other) => foreign(),
         (S::Staged, T::SameAsDest, D::Staged | D::StagedAlsoSource) => RowStep::Place,
-        (S::Staged, T::SameAsDest, D::Free | D::Source | D::Replaced | D::Removed | D::Other) => {
-            impossible()
-        }
-        (S::Staged, T::Staged, D::Free | D::Removed) => RowStep::Place,
+        (
+            S::Staged,
+            T::SameAsDest,
+            D::Free | D::Source | D::Replaced | D::Removed | D::SiblingSource | D::Other,
+        ) => impossible(),
+        (S::Staged, T::Staged, D::Free | D::Removed | D::SiblingSource) => RowStep::Place,
         (S::Staged, T::Staged, D::Replaced) => RowStep::SetAsideThenPlace,
         (S::Staged, T::Staged, D::Source) if evidence.in_place => RowStep::SetAsideThenPlace,
         (S::Staged, T::Staged, D::Source) => users_copy(),
@@ -588,19 +652,25 @@ fn place_step(journal: &FileJournal, evidence: PlaceEvidence) -> RowStep {
         (S::Published, T::Missing | T::SameAsDest, D::Staged | D::StagedAlsoSource) => {
             RowStep::Skip
         }
-        (S::Published, T::Missing, D::Free | D::Source | D::Replaced | D::Removed) => {
-            RowStep::Unwind
-        }
+        (
+            S::Published,
+            T::Missing,
+            D::Free | D::Source | D::Replaced | D::Removed | D::SiblingSource,
+        ) => RowStep::Unwind,
         (S::Published, T::Missing | T::SameAsDest | T::Staged, D::Other) => foreign(),
-        (S::Published, T::SameAsDest, D::Free | D::Source | D::Replaced | D::Removed) => {
-            impossible()
-        }
+        (
+            S::Published,
+            T::SameAsDest,
+            D::Free | D::Source | D::Replaced | D::Removed | D::SiblingSource,
+        ) => impossible(),
         (S::Published, T::Staged, D::Staged | D::StagedAlsoSource) => duplicate(),
         // An unwind took the placed copy off and stopped before the temp
         // went.
-        (S::Published, T::Staged, D::Free | D::Source | D::Replaced | D::Removed) => {
-            RowStep::Unwind
-        }
+        (
+            S::Published,
+            T::Staged,
+            D::Free | D::Source | D::Replaced | D::Removed | D::SiblingSource,
+        ) => RowStep::Unwind,
         (
             S::Committed | S::CleanupPending | S::Cleaned | S::Compensated | S::NeedsAttention,
             T::Missing | T::Staged | T::SameAsDest,
@@ -610,6 +680,7 @@ fn place_step(journal: &FileJournal, evidence: PlaceEvidence) -> RowStep {
             | D::Source
             | D::Replaced
             | D::Removed
+            | D::SiblingSource
             | D::Other,
         ) => RowStep::Skip,
     };
@@ -622,6 +693,21 @@ fn place_step(journal: &FileJournal, evidence: PlaceEvidence) -> RowStep {
         }
         Backup::Changed => {
             return RowStep::Attention(format!("journal {} backup bytes changed", journal.id));
+        }
+        Backup::Fine => {}
+    }
+    match evidence.source_backup {
+        Backup::Escapes => {
+            return RowStep::Attention(format!(
+                "journal {} source backup escapes sandbox",
+                journal.id
+            ));
+        }
+        Backup::Changed => {
+            return RowStep::Attention(format!(
+                "journal {} source backup bytes changed",
+                journal.id
+            ));
         }
         Backup::Fine => {}
     }
@@ -680,6 +766,12 @@ impl Run<'_> {
             if probed.insert(journal.dest_root.as_str()) {
                 probe_root(self.sandbox, journal)?;
             }
+            if let Some((source_root, _)) = journal.source.as_ref()
+                && !matches!(journal.kind, JournalKind::Remove | JournalKind::PutBack)
+                && probed.insert(source_root.as_str())
+            {
+                self.sandbox.probe_placement(source_root)?;
+            }
         }
         match step {
             BundleStep::Attention(reason) => Ok(Advanced::Attention(reason)),
@@ -725,12 +817,14 @@ impl Run<'_> {
     pub(super) fn unwind(&self, bundle_id: &str) -> Result<Option<String>, PublishError> {
         let journals = self.rows(bundle_id)?;
         let journals: Vec<FileJournal> = placements_first(&journals).into_iter().cloned().collect();
-        let rows = if self.hooks.crash == Some(CrashPoint::AfterFirstUnwind) {
-            &journals[..journals.len().min(1)]
-        } else {
-            &journals[..]
-        };
-        let kept = compensate_bundle(self.db, self.sandbox, rows, self.seams)?;
+        let stop_after_first = self.hooks.crash == Some(CrashPoint::AfterFirstUnwind);
+        let kept = compensate_bundle(
+            self.db,
+            self.sandbox,
+            &journals,
+            self.seams,
+            stop_after_first,
+        )?;
         self.crash(CrashPoint::AfterFirstUnwind)?;
         self.crash(CrashPoint::BeforeFolderRemoval)?;
         remove_folders(self.db, self.sandbox, bundle_id);
@@ -744,19 +838,60 @@ impl Run<'_> {
         plan: Option<&PlanBundle>,
     ) -> Result<Gathered, PublishError> {
         let sandbox = self.sandbox;
-        // A file the bundle takes away that is still at its path, not yet
-        // set aside (or under both names, a set-aside stopped between its
-        // link and its unlink): an upgrade's new file may be bound for that
-        // same path.
+        let is_settled = |journal: &FileJournal| {
+            journal.state.is_terminal()
+                || matches!(
+                    journal.state,
+                    JournalState::Committed | JournalState::CleanupPending
+                )
+        };
+        // Inspect active DirRename rows shallowest-first BEFORE inspecting
+        // child DirRename or Place rows. Whenever an ancestor DirRename is
+        // parked mid-hop at `.dircase` (or already renamed / still at old
+        // spelling), record its active prefix remap so nested DirRename and
+        // Place paths resolve cleanly during gather.
+        let mut dir_indices: Vec<(usize, usize)> = journals
+            .iter()
+            .enumerate()
+            .filter(|(_, journal)| journal.kind == JournalKind::DirRename && !is_settled(journal))
+            .map(|(idx, journal)| {
+                let depth = journal
+                    .source
+                    .as_ref()
+                    .map_or(0, |(_, rel)| rel.split('/').count());
+                (depth, idx)
+            })
+            .collect();
+        dir_indices.sort_unstable();
+        let mut dir_remaps: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut dir_evidence: BTreeMap<usize, DirRenameEvidence> = BTreeMap::new();
+        for (_, idx) in dir_indices {
+            let ev = dir_rename_evidence(sandbox, &journals[idx], &mut dir_remaps);
+            dir_evidence.insert(idx, ev);
+        }
+        // A file the bundle takes away (removal or deleted generated output)
+        // that is still at its path, not yet set aside (or under both names, a
+        // set-aside stopped between its link and its unlink): another row in
+        // the bundle may be bound for that same path.
         let not_yet_removed: Vec<(&str, &str, &str)> = journals
             .iter()
             .filter(|journal| {
-                journal.kind == JournalKind::Remove
+                matches!(journal.kind, JournalKind::Remove | JournalKind::Delete)
                     && journal.state == JournalState::Staged
-                    && (std::fs::symlink_metadata(&journal.staged).is_err()
-                        || sandbox
-                            .resolve_removal(&journal.dest_root, &journal.dest_rel)
-                            .is_ok_and(|dest| paths::same_file(Path::new(&journal.staged), &dest)))
+                    && {
+                        let staged = remap_path(Path::new(&journal.staged), &dir_remaps);
+                        std::fs::symlink_metadata(&staged).is_err() || {
+                            let resolved = if journal.kind == JournalKind::Remove {
+                                sandbox.resolve_removal(&journal.dest_root, &journal.dest_rel)
+                            } else {
+                                sandbox.resolve_no_symlink(&journal.dest_root, &journal.dest_rel)
+                            };
+                            resolved.is_ok_and(|dest| {
+                                let dest = remap_path(&dest, &dir_remaps);
+                                paths::same_file(&staged, &dest)
+                            })
+                        }
+                    }
             })
             .map(|journal| {
                 (
@@ -766,14 +901,62 @@ impl Run<'_> {
                 )
             })
             .collect();
-        let mut rows = Vec::with_capacity(journals.len());
-        for journal in journals {
-            if journal.state.is_terminal()
-                || matches!(
-                    journal.state,
-                    JournalState::Committed | JournalState::CleanupPending
+        // Sibling moving rows whose source file is still sitting at its source
+        // path (not yet moved to `source_backup`). Another row in a swap or
+        // shift chain may target that path.
+        let sibling_sources: Vec<(&str, paths::CollisionKey, &str)> = journals
+            .iter()
+            .filter(|journal| {
+                matches!(
+                    journal.kind,
+                    JournalKind::Audio | JournalKind::Sidecar | JournalKind::Artwork
+                ) && (!is_settled(journal) || journal.state == JournalState::Compensated)
+            })
+            .filter_map(|journal| {
+                let (sr, srel) = journal.source.as_ref()?;
+                let src_key = paths::collision_key(sr, srel);
+                if src_key == paths::collision_key(&journal.dest_root, &journal.dest_rel) {
+                    return None;
+                }
+                let sha = journal.source_sha256.as_deref()?;
+                let moved_to_backup = journal.source_backup.as_deref().is_some_and(|sb| {
+                    let sb_path = remap_path(Path::new(sb), &dir_remaps);
+                    std::fs::symlink_metadata(&sb_path).is_ok()
+                        && sandbox.resolve_no_symlink(sr, srel).is_ok_and(|src| {
+                            let src = remap_path(&src, &dir_remaps);
+                            !paths::same_file(&src, &sb_path)
+                        })
+                });
+                (!moved_to_backup).then_some((journal.id.as_str(), src_key, sha))
+            })
+            .collect();
+        // Sibling placement rows targeting a destination in this bundle: after
+        // Phase 0 sets aside a `JournalKind::Delete` generated file, Phase 2
+        // may place a sibling's file onto that freed destination.
+        let sibling_dests: Vec<(&str, paths::CollisionKey, &str)> = journals
+            .iter()
+            .filter(|journal| {
+                matches!(
+                    journal.kind,
+                    JournalKind::Audio
+                        | JournalKind::Sidecar
+                        | JournalKind::Artwork
+                        | JournalKind::Output
+                        | JournalKind::Add
+                        | JournalKind::PutBack
+                ) && !is_settled(journal)
+            })
+            .map(|journal| {
+                (
+                    journal.id.as_str(),
+                    paths::collision_key(&journal.dest_root, &journal.dest_rel),
+                    journal.staged_sha256.as_str(),
                 )
-            {
+            })
+            .collect();
+        let mut rows = Vec::with_capacity(journals.len());
+        for (idx, journal) in journals.iter().enumerate() {
+            if is_settled(journal) {
                 rows.push(RowEvidence::Settled);
                 continue;
             }
@@ -794,11 +977,22 @@ impl Run<'_> {
                     super::add::evidence(sandbox, journal),
                     std::fs::symlink_metadata(&journal.staged).is_err(),
                 ),
+                JournalKind::DirRename => RowEvidence::DirRename(
+                    dir_evidence
+                        .remove(&idx)
+                        .unwrap_or_else(|| DirRenameEvidence::Ambiguous("missing evidence".into())),
+                ),
                 JournalKind::Audio
                 | JournalKind::Sidecar
                 | JournalKind::Artwork
                 | JournalKind::Output
-                | JournalKind::Delete => self.place_evidence(journal, &not_yet_removed)?,
+                | JournalKind::Delete => self.place_evidence(
+                    journal,
+                    &not_yet_removed,
+                    &sibling_sources,
+                    &sibling_dests,
+                    &dir_remaps,
+                )?,
             });
         }
         Ok(Gathered {
@@ -811,48 +1005,78 @@ impl Run<'_> {
         &self,
         journal: &FileJournal,
         not_yet_removed: &[(&str, &str, &str)],
+        sibling_sources: &[(&str, paths::CollisionKey, &str)],
+        sibling_dests: &[(&str, paths::CollisionKey, &str)],
+        dir_remaps: &[(PathBuf, PathBuf)],
     ) -> Result<RowEvidence, PublishError> {
         let sandbox = self.sandbox;
-        let Ok(dest) = sandbox.resolve_no_symlink(&journal.dest_root, &journal.dest_rel) else {
+        let Ok(raw_dest) = sandbox.resolve_no_symlink(&journal.dest_root, &journal.dest_rel) else {
             return Ok(RowEvidence::Unsafe(format!(
                 "journal {} destination unsafe",
                 journal.id
             )));
         };
-        sandbox.ensure_under_roots(&dest).map_err(|_| {
+        sandbox.ensure_under_roots(&raw_dest).map_err(|_| {
             PublishError::Journal(format!("journal {} escapes sandbox", journal.id).into())
         })?;
-        let staged = Path::new(&journal.staged);
-        if sandbox.ensure_under_roots(staged).is_err() {
+        let dest = remap_path(&raw_dest, dir_remaps);
+        let raw_staged = Path::new(&journal.staged);
+        if sandbox.ensure_under_roots(raw_staged).is_err() {
             return Ok(RowEvidence::Unsafe(format!(
                 "journal {} staged path escapes sandbox",
                 journal.id
             )));
         }
+        let staged = remap_path(raw_staged, dir_remaps);
         let holds = |path: &Path| self.known.holds(path, &journal.staged_sha256);
         if journal.kind == JournalKind::Delete {
             // A generated file being taken away: it is either still in
-            // place or set aside, never both, and never anything else.
+            // place or set aside, never both, and never anything else — except
+            // when a sibling row in the same bundle has already placed its
+            // staged bytes onto the destination freed by this delete.
             let in_place = holds(&dest);
+            let aside = holds(&staged);
+            let linked = in_place && paths::same_file(&staged, &dest);
+            let dest_present_raw = std::fs::symlink_metadata(&dest).is_ok();
+            let dest_key = paths::collision_key(&journal.dest_root, &journal.dest_rel);
+            let dest_held_by_sibling = aside
+                && !linked
+                && dest_present_raw
+                && self.known.hash(&dest).is_some_and(|sha| {
+                    sibling_dests.iter().any(|(sib_id, sib_key, sib_sha)| {
+                        *sib_id != journal.id && *sib_key == dest_key && *sib_sha == sha
+                    })
+                });
             return Ok(RowEvidence::Generated(GeneratedEvidence {
-                in_place,
-                aside: holds(staged),
-                linked: in_place && paths::same_file(staged, &dest),
-                dest_present: std::fs::symlink_metadata(&dest).is_ok(),
-                aside_present: std::fs::symlink_metadata(staged).is_ok(),
+                in_place: in_place && !dest_held_by_sibling,
+                aside,
+                linked,
+                dest_present: dest_present_raw && !dest_held_by_sibling,
+                aside_present: std::fs::symlink_metadata(&staged).is_ok(),
             }));
         }
-        let temp = match self.known.hash(staged) {
+        let temp = match self.known.hash(&staged) {
             None => Temp::Missing,
             Some(sha) if sha != journal.staged_sha256 => Temp::Other,
-            Some(_) if paths::same_file(staged, &dest) => Temp::SameAsDest,
+            Some(_) if paths::same_file(&staged, &dest) => Temp::SameAsDest,
             Some(_) => Temp::Staged,
         };
+        let dest_key = paths::collision_key(&journal.dest_root, &journal.dest_rel);
         let dest_state = match self.known.hash(&dest) {
             None => Dest::Free,
             Some(sha) => {
+                // Check unmoved or already-restored sibling sources before
+                // `StagedAlsoSource` / `Source` / `Other` so both identical-byte
+                // swaps and distinct-byte mid-unwind crashes classify the
+                // sibling's original file cleanly.
+                let is_sibling_source = temp != Temp::SameAsDest
+                    && sibling_sources.iter().any(|(sib_id, sib_key, sib_sha)| {
+                        *sib_id != journal.id && *sib_key == dest_key && *sib_sha == sha
+                    });
                 let source = journal.source_sha256.as_deref() == Some(sha.as_str());
-                if sha == journal.staged_sha256 && source {
+                if is_sibling_source {
+                    Dest::SiblingSource
+                } else if sha == journal.staged_sha256 && source {
                     Dest::StagedAlsoSource
                 } else if sha == journal.staged_sha256 {
                     Dest::Staged
@@ -876,24 +1100,46 @@ impl Run<'_> {
         let backup = match journal.backup.as_deref().map(Path::new) {
             None => Backup::Fine,
             Some(backup) if sandbox.ensure_under_roots(backup).is_err() => Backup::Escapes,
-            Some(backup) => match self.known.hash(backup) {
-                Some(sha) => {
-                    let expected = journal.backup_sha256().unwrap_or_default();
-                    if !expected.is_empty() && sha != expected {
-                        Backup::Changed
-                    } else {
-                        Backup::Fine
+            Some(backup) => {
+                let backup = remap_path(backup, dir_remaps);
+                match self.known.hash(&backup) {
+                    Some(sha) => {
+                        let expected = journal.backup_sha256().unwrap_or_default();
+                        if !expected.is_empty() && sha != expected {
+                            Backup::Changed
+                        } else {
+                            Backup::Fine
+                        }
                     }
+                    None => Backup::Fine,
                 }
-                None => Backup::Fine,
-            },
+            }
+        };
+        let source_backup = match journal.source_backup.as_deref().map(Path::new) {
+            None => Backup::Fine,
+            Some(sb) if sandbox.ensure_under_roots(sb).is_err() => Backup::Escapes,
+            Some(sb) => {
+                let sb = remap_path(sb, dir_remaps);
+                match self.known.hash(&sb) {
+                    Some(sha) => {
+                        let expected = journal.source_sha256.as_deref().unwrap_or_default();
+                        if !expected.is_empty() && sha != expected {
+                            Backup::Changed
+                        } else {
+                            Backup::Fine
+                        }
+                    }
+                    None => Backup::Fine,
+                }
+            }
         };
         Ok(RowEvidence::Place(PlaceEvidence {
             temp,
             dest: dest_state,
             backup,
-            in_place: in_place(sandbox, journal, &dest),
-            unchanged_original: unchanged_original(sandbox, journal, &dest),
+            source_backup,
+            in_place: in_place(sandbox, journal, &dest, dir_remaps),
+            unchanged_original: unchanged_original(sandbox, journal, &dest, dir_remaps),
             source_safe: journal
                 .source
                 .as_ref()
@@ -901,8 +1147,13 @@ impl Run<'_> {
         }))
     }
 
-    /// Finish every row, in `removals_first` order, then commit and clean
-    /// up. A refused row unwinds the bundle.
+    /// Finish every row in 4 phases:
+    /// 0. Removals and generated-output deletes (`JournalKind::Remove`, `JournalKind::Delete`)
+    /// 1. Swap/shift-chain source set-asides (`source -> source_backup`)
+    /// 2. Placements (`Audio`, `Sidecar`, `Artwork`, `Output`, `PutBack`, `Add`)
+    /// 3. Two-hop case-only directory renames (`JournalKind::DirRename`)
+    ///
+    /// Then commit and clean up. A refused row unwinds the bundle.
     fn resume(
         &self,
         plan: &PlanBundle,
@@ -919,7 +1170,11 @@ impl Run<'_> {
             .zip(steps)
             .collect();
         let mut first = true;
-        for journal in removals_first(journals) {
+        // Phase 0: Removals and deleted generated outputs.
+        for journal in journals
+            .iter()
+            .filter(|journal| matches!(journal.kind, JournalKind::Remove | JournalKind::Delete))
+        {
             let Some(step) = by_id.remove(journal.id.as_str()) else {
                 continue;
             };
@@ -946,6 +1201,137 @@ impl Run<'_> {
             if first {
                 first = false;
                 self.crash(CrashPoint::AfterFirstRename)?;
+            }
+        }
+        // Phase 1: Swap / shift-chain source set-asides. Move any moving
+        // row's source to `source_backup` when another sibling in this bundle
+        // targets that source path, so Phase 2 placements stay 100% no-clobber.
+        let targeted_dests: Vec<(&str, paths::CollisionKey)> = journals
+            .iter()
+            .filter(|journal| {
+                !journal.state.is_terminal()
+                    && !matches!(
+                        journal.state,
+                        JournalState::Committed | JournalState::CleanupPending
+                    )
+                    && matches!(
+                        journal.kind,
+                        JournalKind::Audio
+                            | JournalKind::Sidecar
+                            | JournalKind::Artwork
+                            | JournalKind::Output
+                            | JournalKind::PutBack
+                            | JournalKind::Add
+                    )
+            })
+            .map(|journal| {
+                (
+                    journal.id.as_str(),
+                    paths::collision_key(&journal.dest_root, &journal.dest_rel),
+                )
+            })
+            .collect();
+        let swap_rows: Vec<&FileJournal> = journals
+            .iter()
+            .filter(|journal| {
+                matches!(
+                    journal.kind,
+                    JournalKind::Audio | JournalKind::Sidecar | JournalKind::Artwork
+                ) && journal.state == JournalState::Staged
+                    && journal.source.as_ref().is_some_and(|(sr, srel)| {
+                        let src_key = paths::collision_key(sr, srel);
+                        src_key != paths::collision_key(&journal.dest_root, &journal.dest_rel)
+                            && targeted_dests.iter().any(|(other_id, dest_key)| {
+                                *other_id != journal.id && *dest_key == src_key
+                            })
+                    })
+            })
+            .collect();
+        if !swap_rows.is_empty() {
+            let mut first_swap = true;
+            for journal in &swap_rows {
+                if let Some(refused) = self.set_aside_swap_source(journal)? {
+                    tracing::warn!(
+                        bundle_id,
+                        reason = refused.reason,
+                        "publish bundle unwound after a swap source refusal"
+                    );
+                    let kept = self.unwind(bundle_id)?;
+                    return Ok(Advanced::Unwound {
+                        refused: Some(refused),
+                        kept,
+                    });
+                }
+                if first_swap {
+                    first_swap = false;
+                    self.crash(CrashPoint::AfterFirstSwapSetAside)?;
+                }
+            }
+            self.crash(CrashPoint::AfterAllSwapSetAsides)?;
+        }
+        // Phase 2: Placements (everything except Remove, Delete, and DirRename).
+        for journal in removals_first(journals) {
+            if matches!(
+                journal.kind,
+                JournalKind::Remove | JournalKind::Delete | JournalKind::DirRename
+            ) {
+                continue;
+            }
+            let Some(step) = by_id.remove(journal.id.as_str()) else {
+                continue;
+            };
+            if journal.state.is_terminal()
+                || matches!(
+                    journal.state,
+                    JournalState::Committed | JournalState::CleanupPending
+                )
+            {
+                continue;
+            }
+            if let Some(refused) = self.step(plan, journal, step)? {
+                tracing::warn!(
+                    bundle_id,
+                    reason = refused.reason,
+                    "publish bundle unwound after a refusal"
+                );
+                let kept = self.unwind(bundle_id)?;
+                return Ok(Advanced::Unwound {
+                    refused: Some(refused),
+                    kept,
+                });
+            }
+            if first {
+                first = false;
+                self.crash(CrashPoint::AfterFirstRename)?;
+            }
+        }
+        // Phase 3: Two-hop case-only directory renames (deepest-child first).
+        for journal in journals
+            .iter()
+            .filter(|journal| journal.kind == JournalKind::DirRename)
+        {
+            let Some(step) = by_id.remove(journal.id.as_str()) else {
+                continue;
+            };
+            if journal.state.is_terminal()
+                || matches!(
+                    journal.state,
+                    JournalState::Committed | JournalState::CleanupPending
+                )
+            {
+                continue;
+            }
+            if let Some(refused) = self.step(plan, journal, step)? {
+                tracing::warn!(
+                    bundle_id,
+                    reason = refused.reason,
+                    "publish bundle unwound after a directory rename refusal"
+                );
+                let kept = self.unwind(bundle_id)?;
+                return Ok(Advanced::Unwound {
+                    refused: Some(refused),
+                    kept,
+                });
             }
         }
         self.crash(CrashPoint::BeforeCatalogCommit)?;
@@ -1071,6 +1457,11 @@ impl Run<'_> {
                     return Ok(Some(refused));
                 }
             }
+            RowStep::RenameDir => {
+                if let Some(refused) = self.rename_dir_two_hop(journal)? {
+                    return Ok(Some(refused));
+                }
+            }
             RowStep::Unwind | RowStep::Refuse(_) | RowStep::Attention(_) => {
                 return Err(PublishError::Journal(
                     format!("journal {} has no step to finish it", journal.id).into(),
@@ -1125,6 +1516,120 @@ impl Run<'_> {
                 error: error.into_publish(root, rel),
             })),
         }
+    }
+
+    /// Phase 1 swap/shift-chain set-aside: durably record `source_backup`
+    /// beside `source` and move `source -> source_backup` before any sibling
+    /// places onto `source`.
+    fn set_aside_swap_source(
+        &self,
+        journal: &FileJournal,
+    ) -> Result<Option<Refused>, PublishError> {
+        let Some((src_root, src_rel)) = journal.source.as_ref() else {
+            return Ok(None);
+        };
+        let source = self.sandbox.resolve_no_symlink(src_root, src_rel)?;
+        let backup = match &journal.source_backup {
+            Some(journaled) => PathBuf::from(journaled),
+            None => self.sandbox.swap_backup_path_for(&source, &journal.id)?,
+        };
+        self.sandbox.ensure_under_roots(&backup)?;
+        if journal.source_backup.is_none() {
+            let backup_text = backup.to_string_lossy();
+            durable(self.db, "publish.journal_source_backup", |tx| {
+                JournalWriter::new(tx).set_source_backup(&journal.id, &backup_text)
+            })?;
+            self.crash(CrashPoint::AfterSwapBackupJournaled)?;
+        }
+        // Idempotent on recovery: if `source` is already gone and `backup`
+        // holds the source bytes, nothing left to move.
+        if std::fs::symlink_metadata(&source).is_err() {
+            return Ok(None);
+        }
+        if std::fs::symlink_metadata(&backup).is_ok() && !paths::same_file(&source, &backup) {
+            return Ok(None);
+        }
+        let original = Original {
+            visible: &source,
+            hidden: &backup,
+            home: &source,
+            sha256: journal.source_sha256.as_deref(),
+            root_dev: self.root_dev(src_root),
+            known: journal
+                .source_sha256
+                .as_deref()
+                .and_then(|sha256| self.known.vouch(&source, sha256)),
+        };
+        let mode = self.sandbox.placement_mode(src_root);
+        match set_aside_with(mode, original, self.seams, self.hooks.before_set_aside) {
+            Ok(()) => Ok(None),
+            Err(SetAsideError::Io(error)) => Err(PublishError::from(error)),
+            Err(error) => Ok(Some(Refused {
+                reason: format!(
+                    "journal {} could not set its swap source aside: {error}",
+                    journal.id
+                ),
+                error: error.into_publish(src_root, src_rel),
+            })),
+        }
+    }
+
+    /// Execute two-hop case-only directory rename (`old -> temp -> new`),
+    /// inspecting exact `read_dir` names so recovery after Hop 1 finishes
+    /// Hop 2 cleanly on both case-insensitive and case-sensitive filesystems.
+    fn rename_dir_two_hop(&self, journal: &FileJournal) -> Result<Option<Refused>, PublishError> {
+        let Some((src_root, src_rel)) = journal.source.as_ref() else {
+            return Err(PublishError::Journal(
+                format!("dir_rename journal {} has no source", journal.id).into(),
+            ));
+        };
+        let old_abs = self.sandbox.resolve_no_symlink(src_root, src_rel)?;
+        let new_abs = self
+            .sandbox
+            .resolve_no_symlink(&journal.dest_root, &journal.dest_rel)?;
+        let staged_abs = Path::new(&journal.staged);
+        self.sandbox.ensure_under_roots(staged_abs)?;
+        let Some(parent) = old_abs.parent() else {
+            return Err(PublishError::UnsafePath("dir_rename has no parent".into()));
+        };
+        let (has_old, has_temp, has_new) =
+            exact_dir_entries(parent, &old_abs, staged_abs, &new_abs)?;
+        if has_old && !has_temp && !has_new {
+            if let Err(error) = super::place::rename_dir_noreplace(&old_abs, staged_abs) {
+                if error.raw_os_error() == Some(libc::EEXIST) {
+                    return Ok(Some(Refused {
+                        reason: format!("journal {} temp dir name is taken", journal.id),
+                        error: PublishError::Collision(
+                            format!("dir rename temp collision: {}", journal.dest_rel).into(),
+                        ),
+                    }));
+                }
+                return Err(PublishError::from(error));
+            }
+            if let Err(error) = super::journal::fsync_dir(parent) {
+                tracing::warn!(dir = %parent.display(), %error, "directory sync failed");
+            }
+            self.crash(CrashPoint::AfterDirRenameHop1)?;
+        }
+        let (_, has_temp_now, has_new_now) =
+            exact_dir_entries(parent, &old_abs, staged_abs, &new_abs)?;
+        if has_temp_now && !has_new_now {
+            if let Err(error) = super::place::rename_dir_noreplace(staged_abs, &new_abs) {
+                if error.raw_os_error() == Some(libc::EEXIST) {
+                    return Ok(Some(Refused {
+                        reason: format!("journal {} destination dir name is taken", journal.id),
+                        error: PublishError::Collision(
+                            format!("dir rename dest collision: {}", journal.dest_rel).into(),
+                        ),
+                    }));
+                }
+                return Err(PublishError::from(error));
+            }
+            if let Err(error) = super::journal::fsync_dir(parent) {
+                tracing::warn!(dir = %parent.display(), %error, "directory sync failed");
+            }
+        }
+        Ok(None)
     }
 
     /// Place a row's staged temp on its destination. The placing call
@@ -1244,11 +1749,30 @@ impl Run<'_> {
             .as_ref()
             .map(|put_back| super::put_back::read_placed(self.sandbox, put_back, self.clock))
             .transpose()?;
+        let sidecars: Vec<SidecarCommit> = plan
+            .items
+            .iter()
+            .filter(|item| item.adopt.is_none())
+            .flat_map(|item| {
+                item.sidecars.iter().map(|sidecar| SidecarCommit {
+                    track_id: item.track_id.clone(),
+                    source_root: sidecar.source_root.clone(),
+                    source_rel: sidecar.source_rel.clone(),
+                    dest_root: sidecar.dest_root.clone(),
+                    dest_rel: sidecar.dest_rel.clone(),
+                    original_sha256: sidecar.fingerprint.sha256.clone(),
+                    original_size_bytes: sidecar.fingerprint.size,
+                    rewritten: sidecar.rewritten.is_some(),
+                })
+            })
+            .collect();
         let commit = BundleCommit {
             bundle_id: plan.id.clone(),
             tracks,
             removal: plan.removal.clone(),
             put_back,
+            sidecars,
+            commit_as_undone: plan.commit_as_undone,
         };
         durable(self.db, "publish.bundle_commit", |tx| {
             commit_bundle(tx, &commit, self.clock)?;
@@ -1341,6 +1865,37 @@ impl Run<'_> {
                     })?;
                     return Ok(Advanced::Attention(format!(
                         "the file put back by journal {} is not home",
+                        journal.id
+                    )));
+                }
+                JournalKind::DirRename => {
+                    if let Some((src_root, src_rel)) = journal.source.as_ref()
+                        && let (Ok(old_abs), Ok(new_abs)) = (
+                            sandbox.resolve_no_symlink(src_root, src_rel),
+                            sandbox.resolve_no_symlink(&journal.dest_root, &journal.dest_rel),
+                        )
+                        && let Some(parent) = old_abs.parent()
+                    {
+                        let staged_abs = Path::new(&journal.staged);
+                        if let Ok((has_old, has_temp, has_new)) =
+                            exact_dir_entries(parent, &old_abs, staged_abs, &new_abs)
+                        {
+                            if has_new {
+                                continue;
+                            }
+                            if has_temp
+                                && !has_old
+                                && sandbox.ensure_under_roots(staged_abs).is_ok()
+                                && super::place::rename_dir_noreplace(staged_abs, &new_abs).is_ok()
+                            {
+                                let _ = super::journal::fsync_dir(parent);
+                                continue;
+                            }
+                        }
+                    }
+                    flag_attention(db, journals)?;
+                    return Ok(Advanced::Attention(format!(
+                        "committed directory rename missing for journal {}",
                         journal.id
                     )));
                 }
@@ -1443,14 +1998,40 @@ impl Run<'_> {
         let mut pending = false;
         let mut cleaned_any = false;
         let mut unlinked_source_parents: BTreeSet<(PathBuf, PathBuf)> = BTreeSet::new();
-        for journal in self.rows(bundle_id)? {
+        let all_rows = self.rows(bundle_id)?;
+        let bundle_dests: Vec<(String, paths::CollisionKey)> = all_rows
+            .iter()
+            .filter(|j| {
+                matches!(
+                    j.kind,
+                    JournalKind::Audio
+                        | JournalKind::Sidecar
+                        | JournalKind::Artwork
+                        | JournalKind::Output
+                        | JournalKind::PutBack
+                        | JournalKind::Add
+                )
+            })
+            .map(|j| {
+                (
+                    j.id.clone(),
+                    paths::collision_key(&j.dest_root, &j.dest_rel),
+                )
+            })
+            .collect();
+        for journal in all_rows {
             if !matches!(
                 journal.state,
                 JournalState::Committed | JournalState::CleanupPending
             ) {
                 continue;
             }
-            let failed = match self.cleanup_row(&journal, plan, &mut unlinked_source_parents) {
+            let failed = match self.cleanup_row(
+                &journal,
+                plan,
+                &bundle_dests,
+                &mut unlinked_source_parents,
+            ) {
                 Ok(()) => false,
                 Err(error) if error.wrote_nothing() => return Err(error),
                 // While its bin is unknown the bins' source has logged why,
@@ -1516,10 +2097,12 @@ impl Run<'_> {
         &self,
         journal: &FileJournal,
         plan: Option<&PlanBundle>,
+        bundle_dests: &[(String, paths::CollisionKey)],
         unlinked_source_parents: &mut BTreeSet<(PathBuf, PathBuf)>,
     ) -> Result<(), PublishError> {
         let sandbox = self.sandbox;
         match journal.kind {
+            JournalKind::DirRename => return Ok(()),
             JournalKind::Delete => {
                 let aside = Path::new(&journal.staged);
                 sandbox.ensure_under_roots(aside)?;
@@ -1606,7 +2189,43 @@ impl Run<'_> {
                 }
             }
         }
-        if let Some((root, rel)) = journal.source.as_ref() {
+        if let Some(sb_text) = journal.source_backup.as_deref() {
+            let sb = Path::new(sb_text);
+            if !gone(sb)? {
+                sandbox.ensure_under_roots(sb)?;
+                let expected = journal.source_sha256.as_deref().unwrap_or_default();
+                let held = paths::hash_regular_file(sb)?.sha256 == expected;
+                if expected.is_empty() || held {
+                    std::fs::remove_file(sb).map_err(PublishError::from)?;
+                    if let Some(parent) = sb.parent()
+                        && let Err(error) = super::journal::fsync_dir(parent)
+                    {
+                        tracing::warn!(dir = %parent.display(), %error, "directory sync failed");
+                    }
+                } else {
+                    tracing::warn!(journal_id = %journal.id, "a swap source backup with other bytes is kept");
+                }
+            }
+            if let Some((root, rel)) = journal.source.as_ref()
+                && let Ok(source) = sandbox.resolve_no_symlink(root, rel)
+            {
+                if let (Ok(root_dir), Some(parent)) = (sandbox.root_dir(root), source.parent()) {
+                    unlinked_source_parents.insert((root_dir.to_path_buf(), parent.to_path_buf()));
+                }
+                super::publisher::prune_empty_parents(sandbox, root, &source);
+            }
+        }
+        // Never unlink `journal.source` when it was set aside to `source_backup`
+        // OR when another sibling row in the same bundle committed onto
+        // `journal.source` (protects identical-byte swaps from deleting the
+        // sibling's live track while still allowing a row's own case-only
+        // rename on a case-sensitive filesystem to unlink its old-case source).
+        if journal.source_backup.is_none()
+            && let Some((root, rel)) = journal.source.as_ref()
+            && !bundle_dests.iter().any(|(other_id, key)| {
+                other_id != &journal.id && *key == paths::collision_key(root, rel)
+            })
+        {
             let source = sandbox.resolve_no_symlink(root, rel)?;
             let dest = sandbox.resolve_no_symlink(&journal.dest_root, &journal.dest_rel)?;
             // After a case-only rename on a case-folding filesystem the old
@@ -1619,8 +2238,7 @@ impl Run<'_> {
                 let expected = journal.source_sha256.as_deref().unwrap_or_default();
                 if expected.is_empty() || paths::holds(&source, expected) {
                     std::fs::remove_file(&source).map_err(PublishError::from)?;
-                    if let (Ok(root_dir), Some(parent)) =
-                        (sandbox.root_dir(root), source.parent())
+                    if let (Ok(root_dir), Some(parent)) = (sandbox.root_dir(root), source.parent())
                     {
                         unlinked_source_parents
                             .insert((root_dir.to_path_buf(), parent.to_path_buf()));
@@ -1727,17 +2345,30 @@ fn removal_evidence(
 /// either. A hidden file with other bytes was kept for that reason alone,
 /// and the unwind went on past it.
 fn put_back_refused(sandbox: &Sandbox, journals: &[FileJournal]) -> bool {
+    let check_pair = |hidden: Option<&str>, sha256: Option<&str>, home: Result<PathBuf, _>| {
+        let (Some(hidden), Ok(home)) = (hidden, home) else {
+            return false;
+        };
+        let expected = sha256.unwrap_or_default();
+        let intact = if expected.is_empty() {
+            FileStat::read(Path::new(hidden)).is_ok()
+        } else {
+            paths::holds(Path::new(hidden), expected)
+        };
+        intact && std::fs::symlink_metadata(&home).is_err()
+    };
     journals
         .iter()
         .filter(|journal| journal.state == JournalState::NeedsAttention)
         .any(|journal| {
-            let (hidden, sha256, home) = match journal.kind {
-                JournalKind::Delete => (
+            let primary = match journal.kind {
+                JournalKind::DirRename => return false,
+                JournalKind::Delete => check_pair(
                     Some(journal.staged.as_str()),
                     Some(journal.staged_sha256.as_str()),
                     sandbox.resolve_no_symlink(&journal.dest_root, &journal.dest_rel),
                 ),
-                JournalKind::Remove => (
+                JournalKind::Remove => check_pair(
                     Some(journal.staged.as_str()),
                     Some(journal.staged_sha256.as_str()),
                     sandbox.resolve_removal(&journal.dest_root, &journal.dest_rel),
@@ -1747,7 +2378,7 @@ fn put_back_refused(sandbox: &Sandbox, journals: &[FileJournal]) -> bool {
                 | JournalKind::Artwork
                 | JournalKind::Output
                 | JournalKind::Add
-                | JournalKind::PutBack => (
+                | JournalKind::PutBack => check_pair(
                     journal.backup.as_deref(),
                     journal.backup_sha256(),
                     paths::backup_home(
@@ -1758,17 +2389,137 @@ fn put_back_refused(sandbox: &Sandbox, journals: &[FileJournal]) -> bool {
                     ),
                 ),
             };
-            let (Some(hidden), Ok(home)) = (hidden, home) else {
-                return false;
-            };
-            let expected = sha256.unwrap_or_default();
-            let intact = if expected.is_empty() {
-                FileStat::read(Path::new(hidden)).is_ok()
-            } else {
-                paths::holds(Path::new(hidden), expected)
-            };
-            intact && std::fs::symlink_metadata(&home).is_err()
+            if primary {
+                return true;
+            }
+            if let (Some(sb), Some((sr, srel))) =
+                (journal.source_backup.as_deref(), journal.source.as_ref())
+            {
+                return check_pair(
+                    Some(sb),
+                    journal.source_sha256.as_deref(),
+                    sandbox.resolve_no_symlink(sr, srel),
+                );
+            }
+            false
         })
+}
+
+/// Inspect exact entry names inside `parent` (`read_dir`) for `old`, `temp`,
+/// and `new`, immune to case-insensitive `exists()` aliasing.
+pub(super) fn exact_dir_entries(
+    parent: &Path,
+    old_abs: &Path,
+    staged_abs: &Path,
+    new_abs: &Path,
+) -> Result<(bool, bool, bool), PublishError> {
+    let old_name = old_abs.file_name();
+    let temp_name = staged_abs.file_name();
+    let new_name = new_abs.file_name();
+    let (mut has_old, mut has_temp, mut has_new) = (false, false, false);
+    for entry in std::fs::read_dir(parent).map_err(PublishError::from)? {
+        let entry = entry.map_err(PublishError::from)?;
+        let name = entry.file_name();
+        if Some(name.as_os_str()) == old_name {
+            has_old = true;
+        }
+        if Some(name.as_os_str()) == temp_name {
+            has_temp = true;
+        }
+        if Some(name.as_os_str()) == new_name {
+            has_new = true;
+        }
+    }
+    Ok((has_old, has_temp, has_new))
+}
+
+/// Remap `path` through active ancestor directory renames (ordered shallowest-first),
+/// replacing a matching prefix with its current live path on disk.
+fn remap_path(path: &Path, remaps: &[(PathBuf, PathBuf)]) -> PathBuf {
+    let mut current = path.to_path_buf();
+    for (from, to) in remaps {
+        if let Ok(rest) = current.strip_prefix(from) {
+            current = if rest.as_os_str().is_empty() {
+                to.clone()
+            } else {
+                to.join(rest)
+            };
+        }
+    }
+    current
+}
+
+fn dir_rename_evidence(
+    sandbox: &Sandbox,
+    journal: &FileJournal,
+    remaps: &mut Vec<(PathBuf, PathBuf)>,
+) -> DirRenameEvidence {
+    let Some((src_root, src_rel)) = journal.source.as_ref() else {
+        return DirRenameEvidence::Ambiguous(format!(
+            "dir_rename journal {} has no source",
+            journal.id
+        ));
+    };
+    let (Ok(raw_old_abs), Ok(raw_new_abs)) = (
+        sandbox.resolve_no_symlink(src_root, src_rel),
+        sandbox.resolve_no_symlink(&journal.dest_root, &journal.dest_rel),
+    ) else {
+        return DirRenameEvidence::Ambiguous(format!(
+            "dir_rename journal {} path unsafe",
+            journal.id
+        ));
+    };
+    let raw_staged_abs = Path::new(&journal.staged);
+    if sandbox.ensure_under_roots(raw_staged_abs).is_err() {
+        return DirRenameEvidence::Ambiguous(format!(
+            "dir_rename journal {} temp escapes sandbox",
+            journal.id
+        ));
+    }
+    let old_abs = remap_path(&raw_old_abs, remaps);
+    let new_abs = remap_path(&raw_new_abs, remaps);
+    let staged_abs = remap_path(raw_staged_abs, remaps);
+    let Some(parent) = old_abs.parent() else {
+        return DirRenameEvidence::Ambiguous(format!(
+            "dir_rename journal {} has no parent",
+            journal.id
+        ));
+    };
+    let Ok((has_old, has_temp, has_new)) =
+        exact_dir_entries(parent, &old_abs, &staged_abs, &new_abs)
+    else {
+        return DirRenameEvidence::Ambiguous(format!(
+            "dir_rename journal {} parent unreadable",
+            journal.id
+        ));
+    };
+    match (has_old, has_temp, has_new) {
+        (true, false, false) => {
+            remaps.push((new_abs, old_abs));
+            if journal.state == JournalState::Staged {
+                DirRenameEvidence::Ready
+            } else {
+                DirRenameEvidence::Unwind
+            }
+        }
+        (false, true, false) => {
+            remaps.push((old_abs, staged_abs.clone()));
+            remaps.push((new_abs, staged_abs));
+            if journal.state == JournalState::Staged {
+                DirRenameEvidence::FinishHop2
+            } else {
+                DirRenameEvidence::Unwind
+            }
+        }
+        (false, false, true) => {
+            remaps.push((old_abs, new_abs));
+            DirRenameEvidence::Done
+        }
+        _ => DirRenameEvidence::Ambiguous(format!(
+            "dir_rename journal {} has unexpected directory entries",
+            journal.id
+        )),
+    }
 }
 
 /// The first root a bundle's active rows name that the sandbox does not
@@ -1795,7 +2546,8 @@ fn unusable_root(sandbox: &Sandbox, journals: &[FileJournal]) -> Option<String> 
                 | JournalKind::Artwork
                 | JournalKind::Output
                 | JournalKind::Add
-                | JournalKind::Delete => sandbox.root_dir(root),
+                | JournalKind::Delete
+                | JournalKind::DirRename => sandbox.root_dir(root),
             };
             dir.and_then(paths::ensure_library_dir).is_err()
         })
@@ -1804,16 +2556,21 @@ fn unusable_root(sandbox: &Sandbox, journals: &[FileJournal]) -> Option<String> 
 
 /// Whether a row writes its file in place: its source is its destination,
 /// or the destination reaches the source by case alone.
-fn in_place(sandbox: &Sandbox, journal: &FileJournal, dest: &Path) -> bool {
+fn in_place(
+    sandbox: &Sandbox,
+    journal: &FileJournal,
+    dest: &Path,
+    dir_remaps: &[(PathBuf, PathBuf)],
+) -> bool {
     journal.source.as_ref().is_some_and(|(root, rel)| {
-        sandbox
-            .resolve_no_symlink(root, rel)
-            .is_ok_and(|source| source == dest)
-            || paths::case_alias(
-                sandbox,
-                (root, rel),
-                (&journal.dest_root, &journal.dest_rel),
-            )
+        sandbox.resolve_no_symlink(root, rel).is_ok_and(|source| {
+            let source = remap_path(&source, dir_remaps);
+            source == dest || paths::same_file(&source, dest)
+        }) || paths::case_alias(
+            sandbox,
+            (root, rel),
+            (&journal.dest_root, &journal.dest_rel),
+        )
     })
 }
 
@@ -1822,15 +2579,20 @@ fn in_place(sandbox: &Sandbox, journal: &FileJournal, dest: &Path) -> bool {
 /// that original, not a second staged copy: its temp is still a file of its
 /// own, and no backup holds the original yet (or only a link a stopped link
 /// test left, which is the original itself).
-fn unchanged_original(sandbox: &Sandbox, journal: &FileJournal, dest: &Path) -> bool {
-    let staged = Path::new(&journal.staged);
+fn unchanged_original(
+    sandbox: &Sandbox,
+    journal: &FileJournal,
+    dest: &Path,
+    dir_remaps: &[(PathBuf, PathBuf)],
+) -> bool {
+    let staged = remap_path(Path::new(&journal.staged), dir_remaps);
     matches!(journal.state, JournalState::Prepared | JournalState::Staged)
         && journal.source_sha256.as_deref() == Some(journal.staged_sha256.as_str())
-        && std::fs::symlink_metadata(staged).is_ok()
-        && !paths::same_file(staged, dest)
-        && in_place(sandbox, journal, dest)
+        && std::fs::symlink_metadata(&staged).is_ok()
+        && !paths::same_file(&staged, dest)
+        && in_place(sandbox, journal, dest, dir_remaps)
         && journal.backup.as_deref().is_none_or(|backup| {
-            let backup = Path::new(backup);
-            std::fs::symlink_metadata(backup).is_err() || paths::same_file(backup, dest)
+            let backup = remap_path(Path::new(backup), dir_remaps);
+            std::fs::symlink_metadata(&backup).is_err() || paths::same_file(&backup, dest)
         })
 }

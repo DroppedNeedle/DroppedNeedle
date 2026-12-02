@@ -5355,3 +5355,276 @@ fn flac_with_overrunning_id3v2_prefix_refuses_cleanly() {
         }
     }
 }
+
+/// Exact-duplicate MP3 text (`TCON`, `TXXX`) and raw (`PRIV`) frames
+/// deduplicate losslessly and pass `AudioDigest` + `verify_id3`. Conflicting
+/// duplicate text frames remain refused when untouched, but succeed cleanly
+/// when the edit replaces that frame key.
+#[test]
+fn duplicate_mp3_frames_exact_dedup_and_conflicting_rules() {
+    use droppedneedle_library::management::reasons;
+    use droppedneedle_library::publish::staging;
+    use droppedneedle_library::publish::{PublishError, TagTarget, TagUpdates};
+
+    // 1. Exact-identical duplicate TCON, TXXX, and PRIV frames save cleanly.
+    let exact_frames = vec![
+        ("TIT2", latin1(&["Original"])),
+        ("TCON", latin1(&["Rock"])),
+        ("TCON", latin1(&["Rock"])),
+        ("TXXX", latin1(&["CUSTOM_TAG", "same-value"])),
+        ("TXXX", latin1(&["CUSTOM_TAG", "same-value"])),
+        ("PRIV", b"com.example\0payload-bytes".to_vec()),
+        ("PRIV", b"com.example\0payload-bytes".to_vec()),
+    ];
+    let (_dir1, exact_path) = raw_id3_mp3("dup-exact", 4, &exact_frames);
+    let edit_title = [TagEdit::set_title("Renamed")];
+    tags::save::check_file_writable(track_file(&exact_path), &edit_title, None)
+        .expect("exact duplicates pass check_file_writable");
+    tags::save_tags(&exact_path, &edit_title).expect("exact duplicates save cleanly");
+    let doc = tags::read_document(track_file(&exact_path)).expect("read after exact dedup");
+    assert_eq!(doc.values[&TagField::Title], vec!["Renamed".to_owned()]);
+    assert_eq!(doc.values[&TagField::Genre], vec!["Rock".to_owned()]);
+    assert_eq!(
+        doc.native.get("id3:TXXX:CUSTOM_TAG").map(Vec::as_slice),
+        Some(&["same-value".to_owned()][..])
+    );
+
+    // 2. Conflicting duplicate TCON frames:
+    //    - Untouched (editing only Title) MUST be refused at preview and apply,
+    //      and map to PublishError::TagRefused -> WRITE_FAILED (never FILE_CHANGED).
+    let conflict_frames = vec![
+        ("TIT2", latin1(&["Conflict"])),
+        ("TCON", latin1(&["Rock"])),
+        ("TCON", latin1(&["Pop"])),
+    ];
+    let (_dir2, conflict_path) = raw_id3_mp3("dup-conflict", 4, &conflict_frames);
+    let before_bytes = std::fs::read(&conflict_path).unwrap();
+    let check_err = tags::save::check_file_writable(track_file(&conflict_path), &edit_title, None)
+        .expect_err("unedited conflicting TCON refused at check_file_writable");
+    assert!(matches!(
+        check_err,
+        TagsError::SaveRefused {
+            refusal: Refusal::NoByteInventory { .. },
+            ..
+        }
+    ));
+    let save_err = tags::save_tags(&conflict_path, &edit_title)
+        .expect_err("unedited conflicting TCON refused at save");
+    assert!(matches!(
+        save_err,
+        TagsError::SaveRefused {
+            refusal: Refusal::NoByteInventory { .. },
+            ..
+        }
+    ));
+    assert_eq!(
+        std::fs::read(&conflict_path).unwrap(),
+        before_bytes,
+        "refused save leaves file untouched"
+    );
+
+    // Verify staging::stage_tags maps SaveRefused to PublishError::TagRefused
+    // and management::reasons::from_publish maps it to WRITE_FAILED (never FILE_CHANGED).
+    let mut updates = TagUpdates::new();
+    updates.insert(
+        TagTarget::Field(TagField::Title),
+        vec!["Renamed".to_owned()],
+    );
+    let pub_err = staging::stage_tags(&conflict_path, &updates, None)
+        .expect_err("stage_tags refuses unedited conflicting duplicate");
+    assert!(
+        matches!(pub_err, PublishError::TagRefused(_)),
+        "expected PublishError::TagRefused, got {pub_err:?}"
+    );
+    let reason = reasons::from_publish(&pub_err);
+    assert_eq!(reason.code, "WRITE_FAILED");
+    assert_ne!(reason.code, "FILE_CHANGED");
+
+    //    - Replacing the conflicting key itself (Genre -> Jazz) succeeds cleanly!
+    let edit_genre = [TagEdit::new(TagField::Genre, vec!["Jazz".to_owned()])];
+    tags::save::check_file_writable(track_file(&conflict_path), &edit_genre, None)
+        .expect("edited conflicting TCON passes check_file_writable");
+    tags::save_tags(&conflict_path, &edit_genre).expect("edited conflicting TCON saves cleanly");
+    let after_doc = tags::read_document(track_file(&conflict_path)).expect("read after replace");
+    assert_eq!(after_doc.values[&TagField::Genre], vec!["Jazz".to_owned()]);
+}
+
+/// Malformed odd-count `TIPL` does not poison `TMCL` performer edits and stays
+/// preserved verbatim; type-0/binary MP4 `----` freeforms stay preserved with
+/// their original data type and bytes; truncated audio bounds are rejected at
+/// preview by `check_file_writable` without writing any temp file.
+#[test]
+fn opaque_tipl_and_binary_mp4_freeforms_preserved_and_preview_writable_gate() {
+    use lofty::config::{ParseOptions, WriteOptions};
+    use lofty::file::AudioFile as _;
+    use lofty::mp4::{Atom, AtomData, AtomIdent, DataType, Mp4File};
+    use lofty::tag::TagExt as _;
+
+    // 1. Odd-count TIPL (3 strings: producer, Alice, orphan_role) + valid TMCL.
+    let odd_tipl = b"\x03producer\0Alice\0orphan_role".to_vec();
+    let tmcl = b"\x03guitar\0Bob".to_vec();
+    let frames = vec![
+        ("TIT2", latin1(&["Opaque TIPL"])),
+        ("TIPL", odd_tipl.clone()),
+        ("TMCL", tmcl),
+    ];
+    let (_dir1, mp3_path) = raw_id3_mp3("opaque-tipl", 4, &frames);
+    let edits = [
+        TagEdit::set_title("Updated Title"),
+        TagEdit::new(TagField::Performer, vec!["Charlie (drums)".to_owned()]),
+    ];
+    tags::save::check_file_writable(track_file(&mp3_path), &edits, None)
+        .expect("odd-count TIPL must not block TMCL performer edit");
+    tags::save_tags(&mp3_path, &edits).expect("odd-count TIPL preserved across TMCL edit");
+    let after_doc = tags::read_document(track_file(&mp3_path)).expect("read after TIPL save");
+    assert_eq!(
+        after_doc.values[&TagField::Performer],
+        vec!["Charlie (drums)".to_owned()]
+    );
+    assert!(
+        std::fs::read(&mp3_path)
+            .unwrap()
+            .windows(odd_tipl.len())
+            .any(|window| window == odd_tipl.as_slice()),
+        "malformed TIPL payload preserved verbatim"
+    );
+
+    // 2. Binary / type-0 MP4 `----` freeform preserved byte-for-byte with DataType::Reserved (0).
+    let (_scratch, m4a_path) = temp_copy("management_full.m4a", "binary-freeform");
+    let raw_payload = vec![0x00, 0x01, 0x02, 0xFE, 0xFF];
+    {
+        let mut file = Mp4File::read_from(
+            &mut std::fs::File::open(&m4a_path).unwrap(),
+            ParseOptions::new(),
+        )
+        .unwrap();
+        let mut ilst = file.ilst_mut().unwrap().clone();
+        ilst.insert(Atom::new(
+            AtomIdent::Freeform {
+                mean: "com.apple.iTunes".into(),
+                name: "iTunNORM".into(),
+            },
+            AtomData::Unknown {
+                code: DataType::Reserved,
+                data: raw_payload.clone(),
+            },
+        ));
+        ilst.save_to_path(&m4a_path, WriteOptions::new()).unwrap();
+    }
+    let m4a_edit = [TagEdit::set_title("Kept Binary Freeform")];
+    tags::save::check_file_writable(track_file(&m4a_path), &m4a_edit, None)
+        .expect("binary MP4 freeform passes check_file_writable");
+    tags::save_tags(&m4a_path, &m4a_edit).expect("binary MP4 freeform saves cleanly");
+    let kept: Vec<(u32, Vec<u8>)> = mp4_atoms(&m4a_path)
+        .into_iter()
+        .filter(|atom| &atom.kind == b"----" && atom.name.as_deref() == Some("iTunNORM"))
+        .flat_map(|atom| atom.types.into_iter().zip(atom.data))
+        .collect();
+    assert_eq!(kept, vec![(0, raw_payload)]);
+
+    // 3. Preview-time `check_file_writable` rejects truncated/corrupt MP3 audio bounds
+    //    with zero temp files created.
+    let (_dir3, corrupt_mp3) = raw_id3_mp3("corrupt-bounds", 4, &[("TIT2", latin1(&["Short"]))]);
+    let raw = std::fs::read(&corrupt_mp3).unwrap();
+    // Truncate everything after the ID3v2 header + frames so audio bounds are empty/missing.
+    let tag_end = 10
+        + ((raw[6] as usize & 0x7F) << 21
+            | (raw[7] as usize & 0x7F) << 14
+            | (raw[8] as usize & 0x7F) << 7
+            | (raw[9] as usize & 0x7F));
+    std::fs::write(&corrupt_mp3, &raw[..tag_end]).unwrap();
+    let err = tags::save::check_file_writable(
+        track_file(&corrupt_mp3),
+        &[TagEdit::set_title("Blocked")],
+        None,
+    )
+    .expect_err("truncated audio bounds refused at preview");
+    assert!(matches!(err, TagsError::SaveRefused { .. }), "{err:?}");
+    let entries: Vec<_> = std::fs::read_dir(corrupt_mp3.parent().unwrap())
+        .unwrap()
+        .collect();
+    assert_eq!(entries.len(), 1, "check_file_writable writes no temp files");
+}
+
+#[test]
+fn mixed_v23_duplicates_and_case_colliding_txxx_handling() {
+    // 1. Mixed ID3v2.3 tag with exact-identical duplicate `TYER` ("2020", "2020")
+    //    and v2.4 `TDRC` ("2020"): deduplication before upgrade lets it save cleanly.
+    let (_d1, dup_v23) = raw_id3_mp3(
+        "mixed-v23-exact-dup-tyer",
+        3,
+        &[
+            ("TIT2", latin1(&["Old Title"])),
+            ("TYER", latin1(&["2020"])),
+            ("TYER", latin1(&["2020"])),
+            ("TDRC", latin1(&["2020"])),
+        ],
+    );
+    let edit_title = [TagEdit::set_title("New Title")];
+    tags::save::check_file_writable(track_file(&dup_v23), &edit_title, None)
+        .expect("exact-identical duplicate TYER in mixed v2.3 passes preflight");
+    tags::save_tags(&dup_v23, &edit_title)
+        .expect("exact-identical duplicate TYER in mixed v2.3 saves cleanly");
+    let doc = tags::read_document(track_file(&dup_v23)).expect("read saved mixed v2.3");
+    assert_eq!(doc.values[&TagField::Title], vec!["New Title".to_owned()]);
+    assert_eq!(doc.values[&TagField::Date], vec!["2020".to_owned()]);
+
+    // 2. Mixed ID3v2.3 tag with conflicting duplicate `TYER` ("2020", "2021")
+    //    and `TDRC` ("2020"): must be refused instead of dropping only the first copy.
+    let (_d2, conflict_v23) = raw_id3_mp3(
+        "mixed-v23-conflict-tyer",
+        3,
+        &[
+            ("TIT2", latin1(&["Old Title"])),
+            ("TYER", latin1(&["2020"])),
+            ("TYER", latin1(&["2021"])),
+            ("TDRC", latin1(&["2020"])),
+        ],
+    );
+    let err = tags::save::check_file_writable(track_file(&conflict_v23), &edit_title, None)
+        .expect_err("conflicting duplicate TYER in mixed v2.3 must refuse at preflight");
+    assert!(matches!(err, TagsError::SaveRefused { .. }), "{err:?}");
+    let save_err = tags::save_tags(&conflict_v23, &edit_title)
+        .expect_err("conflicting duplicate TYER in mixed v2.3 must refuse on save");
+    assert!(
+        matches!(save_err, TagsError::SaveRefused { .. }),
+        "{save_err:?}"
+    );
+
+    // 3. Case-colliding `TXXX` descriptions (`BARCODE` vs `barcode`):
+    //    - Unedited save (changing Title only) must refuse at preflight and save.
+    //    - Editing Barcode replaces both case-matching TXXX frames and passes
+    //      both preflight and post-save verification without VerifyMismatch.
+    let txxx = |desc: &str, val: &str| {
+        let mut payload = vec![3u8]; // UTF-8
+        payload.extend_from_slice(desc.as_bytes());
+        payload.push(0);
+        payload.extend_from_slice(val.as_bytes());
+        payload
+    };
+    let (_d3, txxx_case) = raw_id3_mp3(
+        "case-colliding-txxx",
+        4,
+        &[
+            ("TIT2", latin1(&["Case TXXX"])),
+            ("TXXX", txxx("BARCODE", "111")),
+            ("TXXX", txxx("barcode", "222")),
+        ],
+    );
+    let unedited_err = tags::save::check_file_writable(track_file(&txxx_case), &edit_title, None)
+        .expect_err("unedited case-colliding TXXX must refuse at preflight");
+    assert!(
+        matches!(unedited_err, TagsError::SaveRefused { .. }),
+        "{unedited_err:?}"
+    );
+    let edit_barcode = [
+        TagEdit::set_title("Case TXXX Updated"),
+        TagEdit::new(TagField::Barcode, vec!["999".to_owned()]),
+    ];
+    tags::save::check_file_writable(track_file(&txxx_case), &edit_barcode, None)
+        .expect("editing case-colliding TXXX passes preflight");
+    tags::save_tags(&txxx_case, &edit_barcode)
+        .expect("editing case-colliding TXXX saves and verifies without VerifyMismatch");
+    let after = tags::read_document(track_file(&txxx_case)).expect("read after TXXX save");
+    assert_eq!(after.values[&TagField::Barcode], vec!["999".to_owned()]);
+}

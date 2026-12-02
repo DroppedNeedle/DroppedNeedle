@@ -169,6 +169,7 @@ pub(crate) fn forget_album_in_tx(
         sql::DELETE_BASELINE_BLOB_REFS,
         sql::DELETE_PUBLISH_BASELINES,
         sql::DELETE_PUBLISH_COVER_BASELINES,
+        sql::DELETE_PUBLISH_SIDECAR_BASELINES,
         sql::DELETE_MGMT_BASELINES,
         sql::DELETE_FINGERPRINT_OUTCOMES,
         sql::DETACH_SCAN_INVENTORY,

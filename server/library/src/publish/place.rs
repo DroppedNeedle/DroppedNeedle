@@ -411,6 +411,28 @@ pub(super) fn set_aside_with(
 ///
 /// `link_test_before_plain_rename` runs [`link_test`] once the no-replace
 /// rename has turned out not to work, before anything moves.
+pub(super) fn rename_dir_noreplace(from: &Path, to: &Path) -> Result<(), std::io::Error> {
+    if let Some(renamed) = rename_noreplace(from, to) {
+        match renamed {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if error.raw_os_error() == Some(libc::EEXIST)
+                    || error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                return Err(error);
+            }
+            // EINVAL / ENOSYS / EPERM on filesystems without renameat2(RENAME_NOREPLACE):
+            // fall through to a checked rename.
+            Err(_) => {}
+        }
+    }
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => Err(std::io::Error::from_raw_os_error(libc::EEXIST)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::fs::rename(from, to),
+        Err(error) => Err(error),
+    }
+}
+
 fn set_aside_to_hidden(
     from: &Path,
     hidden_to: &Path,

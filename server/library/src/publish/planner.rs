@@ -312,6 +312,11 @@ pub struct SidecarPlan {
     pub dest_rel: String,
     /// Source bytes pinned at plan time.
     pub fingerprint: FileFingerprint,
+    /// Rewritten bytes in the blob store (for `.m3u`/`.m3u8` playlists
+    /// whose relative entries were updated for moved tracks, or lossless
+    /// Undo/Baseline Restore putting back exact original bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewritten: Option<FileFingerprint>,
 }
 
 /// One complete album bundle: the atomic planning and publish unit.
@@ -345,6 +350,10 @@ pub struct PlanBundle {
     /// bundle and on bundles recorded before it was kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_match: bool,
+    /// True when this bundle is an Undo apply so audio rows commit with
+    /// `MgmtState::Undone` instead of `MgmtState::Managed`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commit_as_undone: bool,
 }
 
 /// A removal's undo: files one removal took to the recycle bin, going
@@ -845,68 +854,98 @@ pub struct CollisionEvidence {
 /// and in-bundle collisions as explicit evidence.
 pub struct CollisionGate;
 
+/// Live filesystem paths freed by moving/removing files in a bundle.
+pub struct FreedSet {
+    pub paths: HashSet<std::path::PathBuf>,
+}
+
+impl FreedSet {
+    /// True when `path` is itself in `paths` or aliases the same inode on a
+    /// case-insensitive filesystem, without masking a distinct file that only
+    /// shares a case-folded name on a case-sensitive filesystem.
+    fn contains_path(&self, path: &std::path::Path) -> bool {
+        self.paths.contains(path)
+            || self
+                .paths
+                .iter()
+                .any(|freed| super::paths::same_file(freed, path))
+    }
+}
+
 impl CollisionGate {
+    /// Collect all live paths freed by removals, moving audio items, moving
+    /// sidecars, and generated-file deletions across `items` and an optional
+    /// `removal`.
+    pub fn collect_freed(
+        sandbox: &Sandbox,
+        items: &[PlanItem],
+        removal: Option<&Removal>,
+    ) -> FreedSet {
+        let mut paths = HashSet::new();
+        if let Some(removal) = removal {
+            for item in removal.items.iter().filter(|item| item.file.is_some()) {
+                if let Ok(path) =
+                    sandbox.resolve_removal(&item.seal.root_id, &item.seal.relative_path)
+                {
+                    paths.insert(path);
+                }
+            }
+            for sidecar in &removal.sidecars {
+                if let Ok(path) = sandbox.resolve_removal(&sidecar.root_id, &sidecar.relative_path)
+                {
+                    paths.insert(path);
+                }
+            }
+        }
+        for item in items {
+            if item.kind == PlanKind::Move
+                && (item.source_root != item.dest_root || item.source_rel != item.dest_rel)
+                && let Ok(path) = sandbox.resolve_no_symlink(&item.source_root, &item.source_rel)
+            {
+                paths.insert(path);
+            }
+            for sidecar in &item.sidecars {
+                if (sidecar.source_root != sidecar.dest_root
+                    || sidecar.source_rel != sidecar.dest_rel)
+                    && let Ok(path) =
+                        sandbox.resolve_no_symlink(&sidecar.source_root, &sidecar.source_rel)
+                {
+                    paths.insert(path);
+                }
+            }
+            for rem in &item.removals {
+                if let Ok(path) = sandbox.resolve_no_symlink(&rem.dest_root, &rem.dest_rel) {
+                    paths.insert(path);
+                }
+            }
+        }
+        FreedSet { paths }
+    }
+
+    /// Check one item against the live filesystem view given a bundle-wide
+    /// `freed` set (for per-item attribution in management planning).
+    pub fn check_item_with_freed(
+        sandbox: &Sandbox,
+        item: &PlanItem,
+        freed: &FreedSet,
+    ) -> Result<(), PublishError> {
+        let mut seen: HashSet<CollisionKey> = HashSet::new();
+        let mut blockers: Vec<CollisionEvidence> = Vec::new();
+        Self::check_item(sandbox, freed, &mut seen, &mut blockers, item)?;
+        Self::finish(blockers)
+    }
+
     /// Check every audio and sidecar destination in a bundle against
     /// the live filesystem view plus the bundle itself.
     pub fn check_bundle(sandbox: &Sandbox, bundle: &PlanBundle) -> Result<(), PublishError> {
         let mut seen: HashSet<CollisionKey> = HashSet::new();
         let mut blockers: Vec<CollisionEvidence> = Vec::new();
-        // Files the bundle takes away are set aside before anything is
-        // placed, so their paths are free by then. A file that changed
-        // since the plan read it refuses at its set-aside.
-        let freed: HashSet<std::path::PathBuf> = bundle
-            .removal
-            .iter()
-            .flat_map(|removal| {
-                removal
-                    .items
-                    .iter()
-                    .filter(|item| item.file.is_some())
-                    .map(|item| (&item.seal.root_id, &item.seal.relative_path))
-                    .chain(
-                        removal
-                            .sidecars
-                            .iter()
-                            .map(|sidecar| (&sidecar.root_id, &sidecar.relative_path)),
-                    )
-            })
-            .filter_map(|(root, rel)| sandbox.resolve_removal(root, rel).ok())
-            .collect();
+        // Files the bundle takes away or moves away are set aside before
+        // conflicting destinations are placed, so their old paths are free
+        // by then. Duplicate destinations still fail via `seen` first.
+        let freed = Self::collect_freed(sandbox, &bundle.items, bundle.removal.as_ref());
         for item in bundle.items.iter() {
-            Self::check_output(
-                sandbox,
-                &freed,
-                &mut seen,
-                &mut blockers,
-                "audio",
-                &item.dest_root,
-                &item.dest_rel,
-                SamePathSelf::new(item),
-            )?;
-            for sidecar in item.sidecars.iter() {
-                Self::check_output(
-                    sandbox,
-                    &freed,
-                    &mut seen,
-                    &mut blockers,
-                    "sidecar",
-                    &sidecar.dest_root,
-                    &sidecar.dest_rel,
-                    SamePathSelf::absent(),
-                )?;
-            }
-            for output in item.outputs.iter() {
-                Self::check_output(
-                    sandbox,
-                    &freed,
-                    &mut seen,
-                    &mut blockers,
-                    output.kind.as_str(),
-                    &output.dest_root,
-                    &output.dest_rel,
-                    SamePathSelf::replacing(output.replaces.as_ref()),
-                )?;
-            }
+            Self::check_item(sandbox, &freed, &mut seen, &mut blockers, item)?;
         }
         if let Some(added) = bundle.added.as_ref().filter(|added| added.undoes.is_none()) {
             Self::check_output(
@@ -920,6 +959,54 @@ impl CollisionGate {
                 SamePathSelf::absent(),
             )?;
         }
+        Self::finish(blockers)
+    }
+
+    fn check_item(
+        sandbox: &Sandbox,
+        freed: &FreedSet,
+        seen: &mut HashSet<CollisionKey>,
+        blockers: &mut Vec<CollisionEvidence>,
+        item: &PlanItem,
+    ) -> Result<(), PublishError> {
+        Self::check_output(
+            sandbox,
+            freed,
+            seen,
+            blockers,
+            "audio",
+            &item.dest_root,
+            &item.dest_rel,
+            SamePathSelf::new(item),
+        )?;
+        for sidecar in item.sidecars.iter() {
+            Self::check_output(
+                sandbox,
+                freed,
+                seen,
+                blockers,
+                "sidecar",
+                &sidecar.dest_root,
+                &sidecar.dest_rel,
+                SamePathSelf::for_sidecar(sidecar),
+            )?;
+        }
+        for output in item.outputs.iter() {
+            Self::check_output(
+                sandbox,
+                freed,
+                seen,
+                blockers,
+                output.kind.as_str(),
+                &output.dest_root,
+                &output.dest_rel,
+                SamePathSelf::replacing(output.replaces.as_ref()),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn finish(blockers: Vec<CollisionEvidence>) -> Result<(), PublishError> {
         if blockers.is_empty() {
             return Ok(());
         }
@@ -941,7 +1028,7 @@ impl CollisionGate {
     #[allow(clippy::too_many_arguments)]
     fn check_output(
         sandbox: &Sandbox,
-        freed: &HashSet<std::path::PathBuf>,
+        freed: &FreedSet,
         seen: &mut HashSet<CollisionKey>,
         blockers: &mut Vec<CollisionEvidence>,
         subject: &str,
@@ -950,7 +1037,7 @@ impl CollisionGate {
         same_path_self: SamePathSelf,
     ) -> Result<(), PublishError> {
         let key = collision_key(dest_root, dest_rel);
-        if !seen.insert(key) {
+        if !seen.insert(key.clone()) {
             blockers.push(CollisionEvidence {
                 subject: subject.to_string(),
                 root_id: dest_root.to_string(),
@@ -967,7 +1054,7 @@ impl CollisionGate {
                         format!("destination is a symlink: {dest_root}:{dest_rel}").into(),
                     ));
                 }
-                if freed.contains(&dest)
+                if (meta.file_type().is_file() && freed.contains_path(&dest))
                     || same_path_self.is_self_destination(dest_root, dest_rel)
                     || same_path_self.is_own_source(sandbox, dest_root, dest_rel, &dest)
                     || same_path_self.is_replaced(&dest)
@@ -1004,12 +1091,13 @@ impl CollisionGate {
         }
     }
 
-    /// Reject a destination whose name folds together with an existing
-    /// sibling, so case/Unicode lookalikes can never publish side by
-    /// side on any filesystem.
+    /// Reject a destination whose ancestor folder or leaf filename folds
+    /// together with an existing sibling that is not being completely
+    /// vacated by this bundle, so case/Unicode lookalikes can never publish
+    /// side by side on any filesystem.
     fn check_fold_siblings(
         sandbox: &Sandbox,
-        freed: &HashSet<std::path::PathBuf>,
+        freed: &FreedSet,
         blockers: &mut Vec<CollisionEvidence>,
         subject: &str,
         dest_root: &str,
@@ -1017,6 +1105,17 @@ impl CollisionGate {
         same_path_self: &SamePathSelf,
     ) -> Result<(), PublishError> {
         let dest = sandbox.resolve_no_symlink(dest_root, dest_rel)?;
+        if Self::check_ancestor_fold_siblings(
+            sandbox,
+            freed,
+            blockers,
+            subject,
+            dest_root,
+            dest_rel,
+            same_path_self,
+        )? {
+            return Ok(());
+        }
         let parent = dest.parent().map(std::path::Path::to_path_buf);
         let Some(parent) = parent else {
             return Ok(());
@@ -1037,11 +1136,14 @@ impl CollisionGate {
             let Some(text) = name.to_str() else {
                 continue;
             };
-            // A case-only rename folds onto its own source, which is
-            // leaving: that is the file itself, not a collision.
+            let sibling = parent.join(text);
+            let sibling_is_regular =
+                std::fs::symlink_metadata(&sibling).is_ok_and(|meta| meta.file_type().is_file());
+            // A case-only rename folds onto its own source, and a swap/shift
+            // may fold onto a sibling's moving source: neither is a collision.
             if text == wanted
-                || freed.contains(&parent.join(text))
-                || same_path_self.is_own_source(sandbox, dest_root, dest_rel, &parent.join(text))
+                || (sibling_is_regular && freed.contains_path(&sibling))
+                || same_path_self.is_own_source(sandbox, dest_root, dest_rel, &sibling)
             {
                 continue;
             }
@@ -1057,6 +1159,107 @@ impl CollisionGate {
         }
         Ok(())
     }
+
+    /// Walk every ancestor directory from `root_dir` down to `dest.parent()`.
+    /// Returns `Ok(true)` when a collision blocker was recorded.
+    fn check_ancestor_fold_siblings(
+        sandbox: &Sandbox,
+        freed: &FreedSet,
+        blockers: &mut Vec<CollisionEvidence>,
+        subject: &str,
+        dest_root: &str,
+        dest_rel: &str,
+        same_path_self: &SamePathSelf,
+    ) -> Result<bool, PublishError> {
+        let root_dir = sandbox.root_dir(dest_root)?;
+        let Some(parent_rel) = std::path::Path::new(dest_rel).parent() else {
+            return Ok(false);
+        };
+        let _ = same_path_self;
+        let mut current = root_dir.to_path_buf();
+        for component in parent_rel.components() {
+            let std::path::Component::Normal(os_name) = component else {
+                continue;
+            };
+            let Some(wanted) = os_name.to_str() else {
+                break;
+            };
+            let next = current.join(wanted);
+            match std::fs::symlink_metadata(&next) {
+                Ok(_) => {
+                    current = next;
+                    continue;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(PublishError::from(err)),
+            }
+            if std::fs::symlink_metadata(&current).is_err() {
+                break;
+            }
+            let wanted_folded = super::paths::fold_component(wanted);
+            let entries = std::fs::read_dir(&current).map_err(PublishError::from)?;
+            for entry in entries {
+                let entry = entry.map_err(PublishError::from)?;
+                let name = entry.file_name();
+                let Some(other) = name.to_str() else {
+                    continue;
+                };
+                if other == wanted || super::paths::fold_component(other) != wanted_folded {
+                    continue;
+                }
+                let existing = current.join(other);
+                let is_dir = std::fs::symlink_metadata(&existing)
+                    .is_ok_and(|meta| meta.file_type().is_dir());
+                // Refuse any folded ancestor sibling that is not a directory
+                // completely vacated by this bundle, regardless of where the
+                // incoming item originated.
+                if !is_dir || !dir_emptied_by_freed(&existing, &freed.paths) {
+                    blockers.push(CollisionEvidence {
+                        subject: subject.to_string(),
+                        root_id: dest_root.to_string(),
+                        rel_path: dest_rel.to_string(),
+                        identical_bytes: false,
+                    });
+                    return Ok(true);
+                }
+            }
+            break;
+        }
+        Ok(false)
+    }
+}
+
+/// True when `dir` holds at least one file in `freed_paths` and every
+/// non-directory entry recursively inside `dir` is in `freed_paths` (with
+/// no symlinks), so moving this bundle's files empties `dir`.
+fn dir_emptied_by_freed(dir: &std::path::Path, freed_paths: &HashSet<std::path::PathBuf>) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut saw_freed = false;
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                return false;
+            };
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+            if meta.file_type().is_dir() {
+                stack.push(path);
+            } else if freed_paths.contains(&path) {
+                saw_freed = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    saw_freed
 }
 
 /// Same-path writes legitimately target their own source path; the
@@ -1106,6 +1309,24 @@ impl SamePathSelf {
             move_source: None,
             replaces_sha256: None,
             stale_if_changed: false,
+        }
+    }
+
+    fn for_sidecar(sidecar: &SidecarPlan) -> Self {
+        if sidecar.source_root == sidecar.dest_root && sidecar.source_rel == sidecar.dest_rel {
+            Self {
+                root: Some(sidecar.source_root.clone()),
+                rel: Some(sidecar.source_rel.clone()),
+                sha256: Some(sidecar.fingerprint.sha256.clone()),
+                move_source: None,
+                replaces_sha256: None,
+                stale_if_changed: false,
+            }
+        } else {
+            Self {
+                move_source: Some((sidecar.source_root.clone(), sidecar.source_rel.clone())),
+                ..Self::absent()
+            }
         }
     }
 
@@ -1232,7 +1453,12 @@ impl DiskPreflight {
         }
         for (root, bytes) in per_root {
             let space = root_space_for(root)?;
-            add(DeviceKey::Root(root.to_owned()), root.to_owned(), space, bytes);
+            add(
+                DeviceKey::Root(root.to_owned()),
+                root.to_owned(),
+                space,
+                bytes,
+            );
         }
 
         // 2. Recycle bin target directories for replacements and removals.
@@ -1573,6 +1799,7 @@ mod tests {
             added: None,
             removal: None,
             from_match: false,
+            commit_as_undone: false,
         };
         // Total on shared dev 42 = 40_000 (root-a) + 40_000 (root-b)
         // + 2 * STAGED_HEADROOM_BYTES (undo) + 64 MiB headroom (same-device
@@ -1691,6 +1918,7 @@ mod tests {
                 guard: None,
             }),
             from_match: false,
+            commit_as_undone: false,
         };
         let headroom = droppedneedle_kernel::disk::DISK_FULL_BELOW;
 

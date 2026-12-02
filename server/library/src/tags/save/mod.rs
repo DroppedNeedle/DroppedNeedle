@@ -235,6 +235,66 @@ pub fn check_writable(format: AudioFormat) -> Result<(), Refusal> {
     writer(format).map(|_| ())
 }
 
+/// Read-only preflight proving `at` can be saved with `edits` and `pictures`
+/// without risking data loss or corruption. Performs zero disk writes: checks
+/// container writability, parses the tag, verifies audio bounds (`audio_digest`),
+/// validates edits, and runs format edit checks (such as conflicting duplicate
+/// ID3 frames and picture preservation).
+pub fn check_file_writable(
+    at: crate::tags::TrackFile<'_>,
+    edits: &[TagEdit],
+    pictures: Option<&[PictureSpec]>,
+) -> Result<(), TagsError> {
+    let path = at.path();
+    let format = format_for_path(path)?;
+    check_writable(format).map_err(|refusal| refused(path, refusal))?;
+    if edits.is_empty() && pictures.is_none() {
+        return Ok(());
+    }
+    let bytes = at.read().map_err(|source| TagsError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    match format {
+        AudioFormat::Mp3 => check_as::<Id3>(path, format, &bytes, edits, pictures),
+        AudioFormat::Flac | AudioFormat::Ogg | AudioFormat::Opus => {
+            check_as::<Vorbis>(path, format, &bytes, edits, pictures)
+        }
+        AudioFormat::M4a => check_as::<Mp4>(path, format, &bytes, edits, pictures),
+        AudioFormat::Aac | AudioFormat::Wav => Ok(()),
+    }
+}
+
+fn check_as<F: TagFormat>(
+    path: &Path,
+    format: AudioFormat,
+    bytes: &[u8],
+    edits: &[TagEdit],
+    pictures: Option<&[PictureSpec]>,
+) -> Result<(), TagsError> {
+    let mut snapshot =
+        Snapshot::<F>::capture(format, bytes).map_err(|refusal| refused(path, refusal))?;
+    if pictures.is_some()
+        && let Some(detail) = F::pictures_refusal(&snapshot.pictures)
+    {
+        return Err(refused(path, Refusal::NoByteInventory { detail }));
+    }
+    snapshot.truth = snapshot
+        .truth
+        .take()
+        .map(F::prepare)
+        .transpose()
+        .map_err(|refusal| refused(path, refusal))?;
+    for edit in edits {
+        check_edit(edit).map_err(|refusal| refused(path, refusal))?;
+    }
+    let native = resolve_edits::<F>(snapshot.truth.as_ref(), edits)
+        .map_err(|refusal| refused(path, refusal))?;
+    F::check_edits(snapshot.truth.as_ref(), &native, pictures.is_some())
+        .map_err(|refusal| refused(path, refusal))?;
+    Ok(())
+}
+
 /// Apply `edits` to `path` through the full wrapper pipeline, on a copy
 /// beside it that replaces it only once verified.
 pub fn save_tags(path: &Path, edits: &[TagEdit]) -> Result<SaveReport, TagsError> {
@@ -428,6 +488,16 @@ trait TagFormat {
         false
     }
 
+    /// Format-specific pre-save edit checks (for example refusing unedited
+    /// conflicting duplicate frames or non-deduplicable frames kept once).
+    fn check_edits(
+        _truth: Option<&Self::Truth>,
+        _edits: &[Self::Edit],
+        _pictures_edited: bool,
+    ) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     /// Write the edits, and the pictures when given, to `temp`.
     fn apply(
         truth: Option<&Self::Truth>,
@@ -482,6 +552,8 @@ fn save_as<F: TagFormat>(
         check_edit(edit).map_err(|refusal| refused(path, refusal))?;
     }
     let native = resolve_edits::<F>(snapshot.truth.as_ref(), edits)
+        .map_err(|refusal| refused(path, refusal))?;
+    F::check_edits(snapshot.truth.as_ref(), &native, pictures.is_some())
         .map_err(|refusal| refused(path, refusal))?;
 
     F::apply(snapshot.truth.as_ref(), &tagged, &native, pictures, path)
