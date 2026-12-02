@@ -23,6 +23,7 @@ import {
 	type LibraryV3UserId
 } from './LibraryQueryKeyFactory';
 import { toMusicBrainzAlbums } from '$lib/features/search/queries/SearchV3Adapters';
+import type { SearchRemoteStatus } from '$lib/features/search/queries/types';
 import { fetchLibraryTracksAt } from './libraryTracks';
 import type { components } from '$lib/api/v3/openapi';
 import type { Album } from '$lib/features/album/queries/types';
@@ -626,6 +627,12 @@ export const getLibrarySearchQuery = (getTerm: Getter<string>) =>
 		};
 	});
 
+export type AlbumSearchResult = {
+	albums: Album[];
+	/** MusicBrainz health: a failed or timed-out search answers only the library's own albums, with this status. */
+	status: SearchRemoteStatus;
+};
+
 // MusicBrainz album search, used to match dropped files to a release group.
 // Only rows with a real release-group MBID are offered.
 export const getAlbumSearchQuery = (getTerm: Getter<string>) =>
@@ -634,7 +641,7 @@ export const getAlbumSearchQuery = (getTerm: Getter<string>) =>
 		return {
 			enabled: term.length >= 2,
 			queryKey: LibraryQueryKeyFactory.catalog.albumSearch(userId(), term),
-			queryFn: async ({ signal }): Promise<Album[]> => {
+			queryFn: async ({ signal }): Promise<AlbumSearchResult> => {
 				const data = await api.v3.GET(
 					v3('/api/v3/search/{bucket}', {
 						path: { bucket: 'albums' },
@@ -644,7 +651,7 @@ export const getAlbumSearchQuery = (getTerm: Getter<string>) =>
 						signal
 					}
 				);
-				return toMusicBrainzAlbums(data.results);
+				return { albums: toMusicBrainzAlbums(data.results), status: data.status };
 			}
 		};
 	});
