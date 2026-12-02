@@ -291,6 +291,11 @@
 		--dn-title: var(--dn-paper-content);
 		--dn-warn-ink: var(--dn-paper-warning);
 	}
+	/* amber fill on dark-mode cream paper needs an ink-side edge to read at 3:1 */
+	.dn-card-paper
+		.btn-warning:is(.dn-btn-loading, :not(:disabled, [aria-disabled='true'], .btn-disabled)) {
+		--btn-border: var(--dn-paper-warning);
+	}
 	[data-theme='light'] .dn-card-paper {
 		box-shadow: 0 10px 24px -18px color-mix(in oklab, var(--dn-paper-content) 45%, transparent);
 	}

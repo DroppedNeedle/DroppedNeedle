@@ -301,6 +301,7 @@
 				<div class="css-footer">
 					<SaveBar
 						{...section.bar}
+						sticky={false}
 						onsave={save}
 						discardLabel="Cancel"
 						disabled={refused}
