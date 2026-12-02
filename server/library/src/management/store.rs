@@ -20,8 +20,8 @@ use super::models::{
 };
 use super::reasons::{self, ItemReason};
 use super::sql::{
-    self, AppliedBundle, ItemRow, LiveUndo, RefreshJobs, SnapshotRow, TrackStateRow, UndoCountsRow,
-    WorkOutcome, WritableBundle,
+    self, AppliedBundle, BundleJournalState, ItemRow, LiveUndo, RefreshJobs, SnapshotRow,
+    TrackStateRow, UndoCountsRow, WorkOutcome, WritableBundle,
 };
 use crate::clock::at_secs;
 use crate::jobs::{
@@ -665,12 +665,13 @@ pub fn results(
     };
     let page = items_page(conn, job_id, after_ordinal, limit, &filter)?;
     let mut work = conn.prepare_cached(sql::WORK_RESULT.text())?;
-    let mut items = Vec::with_capacity(page.items.len());
+    let mut raw = Vec::with_capacity(page.items.len());
+    let mut bundle_ids: Vec<String> = Vec::new();
     for plan in page.items {
         let row = work
             .query_row(params![job_id, plan.bundle_ordinal], WorkOutcome::read)
             .optional()?;
-        let (work_state, failure, result) = match row {
+        let (work_state, failure, result, bundle_id) = match row {
             Some(WorkOutcome {
                 state,
                 failure_code: code,
@@ -682,12 +683,15 @@ pub fn results(
                     .and_then(|text| serde_json::from_str(text).ok())
                     .unwrap_or(serde_json::Value::Null);
                 // The bundle is shown with the album's outcome.
-                if let Some(bundle_id) = bundle_id {
+                if let Some(bundle_id) = &bundle_id {
+                    if !bundle_ids.contains(bundle_id) {
+                        bundle_ids.push(bundle_id.clone());
+                    }
                     if result.is_null() {
                         result = serde_json::json!({});
                     }
                     if let Some(object) = result.as_object_mut() {
-                        object.insert("bundle_id".to_owned(), bundle_id.into());
+                        object.insert("bundle_id".to_owned(), bundle_id.clone().into());
                     }
                 }
                 let failure = result
@@ -700,7 +704,7 @@ pub fn results(
                             action: String::new(),
                         })
                     });
-                (state.into(), failure, result)
+                (state.into(), failure, result, bundle_id)
             }
             None => {
                 let failure = if plan.eligibility.writes() {
@@ -708,14 +712,55 @@ pub fn results(
                 } else {
                     plan.reason().cloned()
                 };
-                (ResultState::NotScheduled, failure, serde_json::Value::Null)
+                (
+                    ResultState::NotScheduled,
+                    failure,
+                    serde_json::Value::Null,
+                    None,
+                )
             }
         };
+        raw.push((plan, work_state, failure, result, bundle_id));
+    }
+    let mut journals_by_bundle: std::collections::HashMap<String, Vec<BundleJournalState>> =
+        std::collections::HashMap::new();
+    if !bundle_ids.is_empty() {
+        let json_ids = serde_json::to_string(&bundle_ids).unwrap_or_else(|_| "[]".to_owned());
+        let mut stmt = conn.prepare_cached(sql::BUNDLE_JOURNAL_STATES.text())?;
+        let rows = stmt.query_map(params![json_ids], BundleJournalState::read)?;
+        for row in rows {
+            let row = row?;
+            journals_by_bundle
+                .entry(row.bundle_id.clone())
+                .or_default()
+                .push(row);
+        }
+    }
+    let mut items = Vec::with_capacity(raw.len());
+    for (plan, work_state, failure, result, bundle_id) in raw {
+        let mut journal_states = Vec::new();
+        if let Some(rows) = bundle_id
+            .as_deref()
+            .and_then(|id| journals_by_bundle.get(id))
+        {
+            let track_id = plan.track_id.as_deref();
+            for row in rows {
+                let applies = match (&row.track_id, track_id) {
+                    (Some(row_track), Some(item_track)) => row_track == item_track,
+                    (None, _) => true,
+                    (Some(_), None) => true,
+                };
+                if applies && !journal_states.contains(&row.state) {
+                    journal_states.push(row.state.clone());
+                }
+            }
+        }
         items.push(ResultItem {
             plan,
             work_state,
             failure,
             result,
+            journal_states,
         });
     }
     Ok(ResultPage {
@@ -813,6 +858,21 @@ pub fn undo_counts(conn: &Connection, job_id: &str, today: i64) -> rusqlite::Res
     })
 }
 
+/// Stale plan items of `job_id`: total count and up to 10 sample relative paths.
+pub fn stale_inputs(conn: &Connection, job_id: &str) -> rusqlite::Result<(i64, Vec<String>)> {
+    let count: i64 = conn.query_row(sql::STALE_INPUT_COUNT.text(), params![job_id], |row| {
+        row.get(0)
+    })?;
+    if count == 0 {
+        return Ok((0, Vec::new()));
+    }
+    let mut stmt = conn.prepare_cached(sql::STALE_SAMPLE_PATHS.text())?;
+    let paths = stmt
+        .query_map(params![job_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok((count, paths))
+}
+
 /// Files of a job with a saved original a baseline restore could use.
 pub fn baseline_available(conn: &Connection, job_id: &str) -> rusqlite::Result<i64> {
     conn.query_row(
@@ -861,6 +921,7 @@ pub fn history(
             profile_name,
             profile_revision: snapshot.profile_revision,
             target_root_id: snapshot.target_root_id,
+            activation_preview: snapshot.proposed_settings_revision.is_some(),
             expires_at: snapshot.preview_expires_at,
             job: snapshot.job,
         });
@@ -966,6 +1027,68 @@ pub fn mark_restored(
         crate::management::sql::DROP_MANAGED_IDENTITY.text(),
         params![track_id],
     )?;
+    Ok(())
+}
+
+/// Record that an undo put one file back to its prior management state
+/// (or cleared its profile/identity columns when it was unmanaged before),
+/// keeping `last_operation_job_id` non-NULL and `last_outcome = 'undone'`.
+pub fn mark_undone(
+    tx: &Transaction<'_>,
+    track_id: &str,
+    prior: Option<&crate::publish::undo::PriorManagementState>,
+    job_id: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
+    let applied_profile_id = prior.and_then(|p| p.applied_profile_id.as_deref());
+    let (
+        applied_profile_revision,
+        applied_naming_script_revision,
+        applied_override_revision,
+        managed_root_id,
+        managed_path_revision,
+    ) = if applied_profile_id.is_some() {
+        (
+            prior.and_then(|p| p.applied_profile_revision.as_deref()),
+            prior.and_then(|p| p.applied_naming_script_revision.as_deref()),
+            prior.and_then(|p| p.applied_override_revision.as_deref()),
+            prior.and_then(|p| p.managed_root_id.as_deref()),
+            prior.and_then(|p| p.managed_path_revision.as_deref()),
+        )
+    } else {
+        (None, None, None, None, None)
+    };
+    tx.execute(
+        crate::management::sql::WRITE_UNDONE_STATE.text(),
+        params![
+            track_id,
+            applied_profile_id,
+            applied_profile_revision,
+            applied_naming_script_revision,
+            applied_override_revision,
+            managed_root_id,
+            managed_path_revision,
+            job_id,
+            crate::clock::ms(now),
+        ],
+    )?;
+    if let Some(prior) = prior.filter(|p| p.applied_profile_id.is_some()) {
+        tx.execute(
+            crate::management::sql::WRITE_MANAGED_IDENTITY.text(),
+            params![
+                track_id,
+                prior.applied_album_identity_revision,
+                prior.applied_track_identity_revision,
+                prior.applied_release_mbid.as_deref(),
+                prior.applied_release_track_mbid.as_deref(),
+            ],
+        )?;
+    } else {
+        tx.execute(
+            crate::management::sql::DROP_MANAGED_IDENTITY.text(),
+            params![track_id],
+        )?;
+    }
     Ok(())
 }
 

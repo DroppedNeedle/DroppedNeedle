@@ -424,6 +424,7 @@ pub fn from_publish(error: &PublishError) -> ItemReason {
             "One of the album's files is in a format that cannot be changed this way.",
             "Turn off tag writing for this run, or convert the file to a supported format.",
         ),
+        PublishError::TagRefused(detail) => tags_not_kept(&detail.message),
         PublishError::Collision(_) => path_collision(false),
         PublishError::Validation(_) => file_changed(),
         PublishError::Space { .. } => insufficient_space(),

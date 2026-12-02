@@ -428,6 +428,11 @@ pub struct AlbumExtras {
     pub files: std::collections::HashMap<String, FileExtras>,
     /// Why ReplayGain was not measured for the album, when it was wanted.
     pub replaygain_note: Option<String>,
+    /// Tracks whose ReplayGain analysis ran out of time or was stopped, so
+    /// automatic management retries them.
+    pub replaygain_deferred: std::collections::HashSet<String>,
+    /// Per-track ReplayGain failure notes (e.g. one undecodable file).
+    pub replaygain_track_notes: std::collections::HashMap<String, String>,
     /// The album's front cover, when the profile writes art and one was
     /// found.
     pub cover: Option<Cover>,

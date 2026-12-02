@@ -271,6 +271,9 @@ pub enum ImportError {
     /// A local-only album the library already has a live album of: its
     /// name, its release or its release group. The sentence says which.
     AlreadyInLibrary(String),
+    /// The tag writer refused a downloaded file without risking data loss or
+    /// corruption (corrupt/unparseable frames, verification mismatch, etc.).
+    TagRefused(String),
 }
 
 /// What a source's stream headers say, read through the opener its copy uses.
@@ -297,6 +300,7 @@ fn stream_header(
 fn store_fault(error: PublishError) -> ImportError {
     match error {
         PublishError::Interrupted(cause) => ImportError::Busy(cause),
+        PublishError::TagRefused(detail) => ImportError::TagRefused(detail.message),
         other => ImportError::LocalFault(other.to_string()),
     }
 }
@@ -1138,6 +1142,7 @@ impl Imports {
                         dest_root: root.id.clone(),
                         dest_rel: dest_rel.clone(),
                         fingerprint,
+                        rewritten: None,
                     }),
                     Err(error) => tracing::info!(
                         %error,
@@ -1207,6 +1212,7 @@ impl Imports {
                 guard: None,
             }),
             from_match: false,
+            commit_as_undone: false,
         };
         let token_hash = sha256_hex(bundle.id.as_bytes());
         let live = SealRecheck {

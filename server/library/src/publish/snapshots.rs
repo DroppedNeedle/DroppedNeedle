@@ -414,6 +414,21 @@ pub fn sweep_unreferenced_blobs(db: &Db) -> Result<usize, PublishError> {
     Ok(freed)
 }
 
+/// One original sidecar tracked for baseline restore (`library_publish_sidecar_baselines`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidecarBaseline {
+    pub original_root: String,
+    pub original_rel: String,
+    pub current_root: String,
+    pub current_rel: String,
+    pub original_sha256: String,
+    pub original_size_bytes: u64,
+    /// `Some(sha256)` when original bytes were stored in `BlobStore` under
+    /// `BlobOwner::Baseline` (e.g. a rewritten `.m3u`/`.m3u8`); `None` when
+    /// moved verbatim.
+    pub blob_sha256: Option<String>,
+}
+
 /// First-management baselines: immutable pre-DroppedNeedle semantic
 /// state, kept until explicit administrator purge.
 pub struct BaselineStore<'a> {
@@ -483,6 +498,110 @@ impl<'a> BaselineStore<'a> {
             .query_map(rusqlite::params![track_id], |row| {
                 let row = sql::CoverBaseline::read(row)?;
                 Ok((row.root_id, row.rel, row.blob_sha256))
+            })?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(PublishError::from)
+    }
+
+    /// Atomically advance or insert sidecar baselines for a committed bundle:
+    /// snapshots every existing baseline row matching any moving sidecar's
+    /// source location BEFORE issuing any updates, so intra-bundle swaps and
+    /// shift chains never clobber sibling rows.
+    ///
+    /// On Undo (`commit_as_undone == true`), existing rows still advance their
+    /// `(current_root, current_rel)` pointer while brand-new rows are skipped.
+    /// When advancing an existing row whose `blob_sha256` is NULL and this
+    /// commit rewrites the sidecar while its source bytes still match
+    /// `original_sha256`, backfills `blob_sha256` and returns `(track_id, sha)`
+    /// pairs that require a `BlobOwner::Baseline` reference in the same commit.
+    pub(crate) fn commit_sidecars(
+        &self,
+        sidecars: &[super::publisher::SidecarCommit],
+        commit_as_undone: bool,
+        now_ms: i64,
+    ) -> Result<Vec<(String, String)>, PublishError> {
+        // Phase 1: snapshot every existing row matching any source path before
+        // executing any UPDATE.
+        let mut matches_per_sidecar: Vec<Vec<sql::SidecarBaselineMatch>> =
+            Vec::with_capacity(sidecars.len());
+        {
+            let mut find = self
+                .conn
+                .prepare_cached(crate::publish::sql::FIND_SIDECAR_BASELINES_BY_CURRENT.text())?;
+            for sc in sidecars {
+                let matched = find
+                    .query_map(rusqlite::params![sc.source_root, sc.source_rel], |row| {
+                        sql::SidecarBaselineMatch::read(row)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                matches_per_sidecar.push(matched);
+            }
+        }
+        // Phase 2: update each matched row by primary key, or insert new rows
+        // (skipped on Undo).
+        let mut baseline_refs = Vec::new();
+        for (sc, matched) in sidecars.iter().zip(matches_per_sidecar) {
+            if !matched.is_empty() {
+                for row in matched {
+                    let backfill_blob = (row.blob_sha256.is_none()
+                        && sc.rewritten
+                        && sc.original_sha256 == row.original_sha256)
+                        .then_some(sc.original_sha256.as_str());
+                    self.conn
+                        .prepare_cached(crate::publish::sql::ADVANCE_SIDECAR_BASELINE_BY_PK.text())?
+                        .execute(rusqlite::params![
+                            row.track_id,
+                            row.original_root,
+                            row.original_rel,
+                            sc.dest_root,
+                            sc.dest_rel,
+                            backfill_blob,
+                        ])?;
+                    if let Some(sha) = backfill_blob {
+                        baseline_refs.push((row.track_id, sha.to_owned()));
+                    }
+                }
+            } else if !commit_as_undone {
+                let blob_sha = sc.rewritten.then_some(sc.original_sha256.as_str());
+                let inserted = self
+                    .conn
+                    .prepare_cached(crate::publish::sql::WRITE_SIDECAR_BASELINE.text())?
+                    .execute(rusqlite::params![
+                        sc.track_id,
+                        sc.source_root,
+                        sc.source_rel,
+                        sc.dest_root,
+                        sc.dest_rel,
+                        sc.original_sha256,
+                        i64::try_from(sc.original_size_bytes).unwrap_or(i64::MAX),
+                        blob_sha,
+                        now_ms,
+                    ])?;
+                if inserted > 0
+                    && let Some(sha) = blob_sha
+                {
+                    baseline_refs.push((sc.track_id.clone(), sha.to_owned()));
+                }
+            }
+        }
+        Ok(baseline_refs)
+    }
+
+    /// The sidecar baselines kept for `track_id`.
+    pub fn sidecars(&self, track_id: &str) -> Result<Vec<SidecarBaseline>, PublishError> {
+        self.conn
+            .prepare_cached(crate::publish::sql::SIDECAR_BASELINES.text())?
+            .query_map(rusqlite::params![track_id], |row| {
+                let row = sql::SidecarBaselineRow::read(row)?;
+                Ok(SidecarBaseline {
+                    original_root: row.original_root,
+                    original_rel: row.original_rel,
+                    current_root: row.current_root,
+                    current_rel: row.current_rel,
+                    original_sha256: row.original_sha256,
+                    original_size_bytes: u64::try_from(row.original_size_bytes).unwrap_or(0),
+                    blob_sha256: row.blob_sha256,
+                })
             })?
             .collect::<Result<Vec<_>, _>>()
             .map_err(PublishError::from)

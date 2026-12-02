@@ -98,11 +98,14 @@ pub enum MgmtState {
     /// A file the commit adds to the catalog (an import), so a commit
     /// resumed after a crash adds it too.
     Imported,
+    /// A library track whose prior publish was undone.
+    Undone,
 }
 
 spelled!(MgmtState {
     Managed => "managed",
     Imported => "imported",
+    Undone => "undone",
 });
 
 /// What one journal row publishes.
@@ -131,6 +134,8 @@ pub enum JournalKind {
     /// the row's hidden temp and placed only onto a free name. Undo takes
     /// it away under a `Delete` row.
     Add,
+    /// Two-hop case-only directory rename on a case-insensitive filesystem.
+    DirRename,
 }
 
 spelled!(JournalKind {
@@ -142,6 +147,7 @@ spelled!(JournalKind {
     Remove => "remove",
     PutBack => "put_back",
     Add => "add",
+    DirRename => "dir_rename",
 });
 
 /// One durable file intent: every path plus the fingerprints that let
@@ -163,6 +169,9 @@ pub struct FileJournal {
     pub staged: String,
     /// Absolute same-path backup, when one was retained.
     pub backup: Option<String>,
+    /// Absolute source set-aside backup when another sibling in the same
+    /// bundle targets this row's source path (swaps and shift chains).
+    pub source_backup: Option<String>,
     /// SHA-256 of the source bytes at plan time (`None` when generated).
     pub source_sha256: Option<String>,
     /// SHA-256 the destination must hold after publish.
@@ -306,6 +315,7 @@ impl<'a> JournalWriter<'a> {
                 journal.dest_rel,
                 journal.staged,
                 journal.backup.as_deref(),
+                journal.source_backup.as_deref(),
                 journal.source_sha256.as_deref(),
                 journal.staged_sha256,
                 journal.track_id.as_deref(),
@@ -456,6 +466,21 @@ impl<'a> JournalWriter<'a> {
         }
         Ok(())
     }
+
+    /// Record the absolute swap source backup path retained before another
+    /// sibling places onto this row's source path.
+    pub fn set_source_backup(&self, id: &str, source_backup: &str) -> Result<(), PublishError> {
+        let changed = self
+            .tx
+            .prepare_cached(sql::JOURNAL_SET_SOURCE_BACKUP.text())?
+            .execute(rusqlite::params![source_backup, id])?;
+        if changed != 1 {
+            return Err(PublishError::Journal(
+                format!("journal {id} names another source backup, or is missing").into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn legal(expected: JournalState, next: JournalState) -> Result<(), PublishError> {
@@ -492,6 +517,7 @@ fn read_journal(row: &rusqlite::Row<'_>) -> Result<FileJournal, rusqlite::Error>
         dest_rel: row.dest_rel,
         staged: row.staged,
         backup: row.backup,
+        source_backup: row.source_backup,
         source_sha256: row.source_sha256,
         staged_sha256: row.staged_sha256,
         track_id: row.track_id,

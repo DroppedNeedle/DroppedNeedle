@@ -5233,8 +5233,8 @@ async fn unsettled_bundle_backs_off_without_spinning() {
         clock.clone(),
     )
     .await;
-    let (album_a, _) = managed.add_album("alpha", 1).await;
-    let (album_b, _) = managed.add_album("beta", 1).await;
+    let (album_a, _) = managed.add_album("first", 1).await;
+    let (album_b, _) = managed.add_album("second", 1).await;
     let (handle, _) = managed
         .preview(SelectionKind::Albums, &[&album_a, &album_b], "backoff")
         .await;
@@ -5362,10 +5362,8 @@ async fn unsettled_bundle_backs_off_without_spinning() {
     )
     .expect("reconcile runs");
     assert!(
-        recovered
-            .iter()
-            .any(|item| item.bundle_id == "stuck-bundle"
-                && item.action == droppedneedle_library::publish::RecoveryAction::Compensated),
+        recovered.iter().any(|item| item.bundle_id == "stuck-bundle"
+            && item.action == droppedneedle_library::publish::RecoveryAction::Compensated),
         "recovery settled the bundle: {recovered:?}"
     );
     assert!(
@@ -5589,8 +5587,14 @@ async fn duplicate_recycle_runs_through_publisher_job() {
     let bad_recycle = managed.music.join(".recycle");
     std::fs::write(&bad_recycle, b"not a folder").expect("blocker file at .recycle");
     for (tag, action) in [
-        ("missing-bin-incoming", DuplicateAction::RecycleIncomingKeepExisting),
-        ("missing-bin-existing", DuplicateAction::RecycleExistingKeepIncoming),
+        (
+            "missing-bin-incoming",
+            DuplicateAction::RecycleIncomingKeepExisting,
+        ),
+        (
+            "missing-bin-existing",
+            DuplicateAction::RecycleExistingKeepIncoming,
+        ),
     ] {
         let handle = management
             .create_duplicate_preview(
@@ -5658,11 +5662,7 @@ async fn duplicate_recycle_runs_through_publisher_job() {
                 },
                 expected_source_row_revision: clash_detail.job.row_revision,
                 expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy"),
+                expected_policy_revision: managed.library.core.policy_revision().expect("policy"),
                 idempotency_key: "dup-recycle-async".to_owned(),
             },
             "admin",
@@ -5825,7 +5825,10 @@ async fn automatic_preview_blocked_parks_without_looping_on_expiry() {
         )
         .expect("requeue");
     clock.advance(60_000);
-    assert!(automatic_next(&managed.library).await, "evaluates blocked preview");
+    assert!(
+        automatic_next(&managed.library).await,
+        "evaluates blocked preview"
+    );
     let (not_before, reason): (i64, Option<String>) = managed
         .db()
         .query_row(
@@ -5931,11 +5934,7 @@ async fn unconfirmed_activation_dry_run_never_marks_albums_organized() {
                 root_id: "music".to_owned(),
                 settings: proposed,
                 expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy"),
+                expected_policy_revision: managed.library.core.policy_revision().expect("policy"),
                 idempotency_key: Some("unconfirmed-dry-run".to_owned()),
             },
             "admin",
@@ -6058,6 +6057,10 @@ async fn automatic_preview_blocked_wakes_on_settings_save() {
         "unblocked automatic job applies and finishes"
     );
     let runs = managed.automatic_runs();
-    assert_eq!(runs.len(), 2, "second automatic run created after settings fix");
+    assert_eq!(
+        runs.len(),
+        2,
+        "second automatic run created after settings fix"
+    );
     assert_eq!(runs[1].0, "succeeded");
 }

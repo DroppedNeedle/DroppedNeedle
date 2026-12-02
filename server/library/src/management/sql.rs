@@ -164,6 +164,12 @@ droppedneedle_kernel::sql! {
          AND instr(substr(relative_path, length(?2) + 1), '/') = 0 \
          AND +availability = 'indexed' \
          AND local_album_id IS NOT ?3)";
+    /// Whether an indexed or missing track of an album other than `?4` sits
+    /// anywhere under folder prefix `?2`..`?3` of library folder `?1`.
+    pub(super) FOLDER_SUBTREE_SHARED = "SELECT EXISTS (SELECT 1 FROM local_tracks \
+         WHERE root_id = ?1 AND relative_path >= ?2 AND relative_path < ?3 \
+         AND local_album_id IS NOT ?4 \
+         AND availability IN ('indexed', 'missing'))";
     pub(super) OVERRIDES = "SELECT id, row_revision, field_name, mode, value_json FROM library_management_overrides \
          WHERE local_album_id = ?1 OR local_track_id = ?2 \
          ORDER BY subject_kind, field_name, id";
@@ -192,6 +198,8 @@ droppedneedle_kernel::sql! {
                  WHERE rowid IN (SELECT rowid FROM library_publish_baselines LIMIT 500)";
     pub(super) DROP_COVER_BASELINES = "DELETE FROM library_publish_cover_baselines \
                  WHERE rowid IN (SELECT rowid FROM library_publish_cover_baselines LIMIT 500)";
+    pub(super) DROP_SIDECAR_BASELINES = "DELETE FROM library_publish_sidecar_baselines \
+                 WHERE rowid IN (SELECT rowid FROM library_publish_sidecar_baselines LIMIT 500)";
     pub(super) DETACH_BASELINES = "UPDATE library_track_management_state SET baseline_id = NULL, \
                  row_revision = row_revision + 1 \
                  WHERE local_track_id IN (SELECT local_track_id FROM library_track_management_state \
@@ -342,6 +350,27 @@ droppedneedle_kernel::sql! {
          last_operation_job_id = excluded.last_operation_job_id, \
          last_managed_at = excluded.last_managed_at, last_outcome = 'restored', \
          row_revision = library_track_management_state.row_revision + 1";
+    pub(super) WRITE_UNDONE_STATE = "INSERT INTO library_track_management_state (local_track_id, applied_profile_id, \
+         applied_profile_revision, applied_naming_script_revision, applied_override_revision, \
+         managed_root_id, managed_path_revision, last_operation_job_id, last_managed_at, last_outcome) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'undone') \
+         ON CONFLICT (local_track_id) DO UPDATE SET \
+         applied_profile_id = excluded.applied_profile_id, \
+         applied_profile_revision = excluded.applied_profile_revision, \
+         applied_naming_script_revision = excluded.applied_naming_script_revision, \
+         applied_override_revision = excluded.applied_override_revision, \
+         managed_root_id = excluded.managed_root_id, \
+         managed_path_revision = excluded.managed_path_revision, \
+         last_operation_job_id = excluded.last_operation_job_id, \
+         last_managed_at = excluded.last_managed_at, \
+         last_outcome = 'undone', last_reason_code = NULL, \
+         row_revision = library_track_management_state.row_revision + 1";
+    pub(super) STALE_INPUT_COUNT = "SELECT COUNT(*) FROM library_management_plan_items \
+         WHERE job_id = ?1 AND eligibility = 'stale'";
+    pub(super) STALE_SAMPLE_PATHS = "SELECT expected_relative_path FROM library_management_plan_items \
+         WHERE job_id = ?1 AND eligibility = 'stale' ORDER BY ordinal LIMIT 10";
+    pub(super) BUNDLE_JOURNAL_STATES = "SELECT bundle_id, track_id, state FROM library_publish_journal \
+         WHERE bundle_id IN (SELECT value FROM json_each(?1)) ORDER BY id";
     pub(super) DROP_MANAGED_IDENTITY = "DELETE FROM library_track_management_identity WHERE local_track_id = ?1";
     pub(super) TRACK_STATE = "SELECT s.applied_profile_id, s.applied_profile_revision, \
          s.applied_naming_script_revision, s.applied_override_revision, s.managed_root_id, \
@@ -463,7 +492,8 @@ droppedneedle_kernel::sql! {
       OR COALESCE(json_extract(i.diff_json, '$.path_changed'), 0) = 1 \
       OR COALESCE(json_extract(i.diff_json, '$.artwork_changed'), 0) = 1 \
       OR COALESCE(json_array_length(i.diff_json, '$.sidecars'), 0) > 0 \
-      OR COALESCE(json_array_length(i.diff_json, '$.generated'), 0) > 0))";
+      OR COALESCE(json_array_length(i.diff_json, '$.generated'), 0) > 0 \
+      OR COALESCE(json_array_length(i.diff_json, '$.removed_generated'), 0) > 0))";
     pub(super) ITEMS_PAGE = "SELECT " + ITEM_COLUMNS + " FROM library_management_plan_items i \
          LEFT JOIN local_albums a ON a.id = i.local_album_id \
          WHERE i.job_id = ?1 \
@@ -477,6 +507,8 @@ droppedneedle_kernel::sql! {
            OR (?8 = 'sidecars' AND COALESCE(json_array_length(i.diff_json, '$.sidecars'), 0) > 0) \
            OR (?8 = 'artwork' AND (COALESCE(json_extract(i.diff_json, '$.artwork_changed'), 0) = 1 \
                OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.generated') g \
+                 WHERE json_extract(g.value, '$.kind') = 'artwork') \
+               OR EXISTS (SELECT 1 FROM json_each(i.diff_json, '$.removed_generated') g \
                  WHERE json_extract(g.value, '$.kind') = 'artwork'))) \
            OR (?8 = 'no_change' AND NOT " + ITEM_CHANGES + ")))) \
          AND (?10 IS NULL OR (?10 = 'changing') = " + ITEM_CHANGES + ") \
@@ -541,6 +573,11 @@ droppedneedle_kernel::sql! {
         failure_code: Option<String>,
         result_json: Option<String>,
         bundle_id: Option<String>,
+    }
+    pub(super) row BundleJournalState for [BUNDLE_JOURNAL_STATES] {
+        bundle_id: String,
+        track_id: Option<String>,
+        state: String,
     }
     pub(super) row AutomaticDueRow for [AUTOMATIC_DUE] {
         local_album_id: String,

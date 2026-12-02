@@ -649,10 +649,15 @@ pub fn plan_tags(
         }
     }
     let file_extras = extras.files.get(track_id);
+    let replaygain_note = extras
+        .replaygain_track_notes
+        .get(track_id)
+        .map(String::as_str)
+        .or(extras.replaygain_note.as_deref());
     replaygain(
         profile,
         file_extras.and_then(|extra| extra.replaygain.as_ref()),
-        extras.replaygain_note.as_deref(),
+        replaygain_note,
         &mut desired,
         &mut warnings,
     )?;
@@ -1268,7 +1273,7 @@ fn replaygain(
                 desired.insert(field.name().to_owned(), vec![value.clone()]);
             }
             Some(_) => {}
-            None => missing |= !present,
+            None => missing |= !present || settings.mode == ReplayGainMode::Replace,
         }
     }
     if missing {
@@ -1552,7 +1557,11 @@ pub(crate) fn sidecar_patterns(
     };
     patterns
         .iter()
-        .map(|pattern| crate::publish::paths::fold_component(pattern).chars().collect())
+        .map(|pattern| {
+            crate::publish::paths::fold_component(pattern)
+                .chars()
+                .collect()
+        })
         .collect()
 }
 

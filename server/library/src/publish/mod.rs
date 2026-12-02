@@ -107,6 +107,7 @@ pub mod operations;
 pub mod paths;
 pub mod place;
 pub mod planner;
+pub mod playlist;
 pub mod publisher;
 pub mod put_back;
 pub mod record;
@@ -206,6 +207,11 @@ pub enum PublishError {
     /// managed, so the bundle is blocked before any mutation.
     #[error("capability blocked: {0}")]
     Capability(Detail),
+    /// Tag writer refused to save the file (corrupt/unparseable or conflicting
+    /// tag frames, unencodable item, verification mismatch, or native writer
+    /// failure) without risking data loss or corruption.
+    #[error("tag write refused: {0}")]
+    TagRefused(Detail),
     /// Collision gate: an occupied or fold-colliding destination.
     #[error("collision: {0}")]
     Collision(Detail),
@@ -321,6 +327,7 @@ impl PublishError {
     pub fn detail(&self) -> Option<&Detail> {
         match self {
             Self::Capability(detail)
+            | Self::TagRefused(detail)
             | Self::Collision(detail)
             | Self::Snapshot(detail)
             | Self::Journal(detail)
@@ -346,6 +353,7 @@ impl PublishError {
     fn detail_mut(&mut self) -> Option<&mut Detail> {
         match self {
             Self::Capability(detail)
+            | Self::TagRefused(detail)
             | Self::Collision(detail)
             | Self::Snapshot(detail)
             | Self::Journal(detail)

@@ -24,6 +24,25 @@ use super::PublishError;
 use super::planner::FileFingerprint;
 use super::tags_seam::TagDocument;
 
+/// Snapshot of `library_track_management_state` and
+/// `library_track_management_identity` before an apply so Undo restores
+/// `applied_profile_*` and identity rows accurately.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriorManagementState {
+    pub applied_profile_id: Option<String>,
+    pub applied_profile_revision: Option<String>,
+    pub applied_naming_script_revision: Option<String>,
+    pub applied_override_revision: Option<String>,
+    pub managed_root_id: Option<String>,
+    pub managed_path_revision: Option<String>,
+    pub last_operation_job_id: Option<String>,
+    pub last_outcome: Option<String>,
+    pub applied_album_identity_revision: Option<i64>,
+    pub applied_track_identity_revision: Option<i64>,
+    pub applied_release_mbid: Option<String>,
+    pub applied_release_track_mbid: Option<String>,
+}
+
 /// Exact before state captured by a successful publisher call: the
 /// semantic audio snapshot, the prior management state, and the
 /// source location. Serialized into content-addressed snapshot blobs.
@@ -39,6 +58,9 @@ pub struct BeforeState {
     /// Catalog management state before the operation (`None` when the
     /// track had no prior state, restoring as `undone`).
     pub mgmt_state_before: Option<String>,
+    /// Full prior management state & identity snapshot for Undo restoration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub management_state_before: Option<PriorManagementState>,
 }
 
 impl BeforeState {

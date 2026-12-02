@@ -248,6 +248,7 @@ impl LibraryLanding {
             Err(ImportError::AlreadyInLibrary(detail)) => {
                 Err(ImportFailure::AlreadyInLibrary(detail))
             }
+            Err(ImportError::TagRefused(detail)) => Err(ImportFailure::TagRefused(detail)),
         }
     }
 }

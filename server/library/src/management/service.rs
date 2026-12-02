@@ -570,6 +570,12 @@ impl Management {
             .read_blocking("management.refresh_jobs", |conn| {
                 Ok::<_, ManagementError>(store::refresh_jobs(conn, job_id)?)
             })?;
+        let (stale_input_count, stale_sample_relative_paths) = self
+            .parts
+            .db
+            .read_blocking("management.stale_inputs", |conn| {
+                Ok::<_, ManagementError>(store::stale_inputs(conn, job_id)?)
+            })?;
         let (profile_id, profile_name) = snapshot.profile_label();
         let worker_stalled = snapshot.job.state == OperationState::Running
             && snapshot.lease_expires_at.is_none_or(|at| at <= now);
@@ -613,6 +619,8 @@ impl Management {
             expires_at: snapshot.preview_expires_at,
             expired,
             stale_reasons,
+            stale_input_count,
+            stale_sample_relative_paths,
             lease_expires_at: snapshot.lease_expires_at,
             heartbeat_at: snapshot.heartbeat_at,
             worker_stalled,
@@ -1831,9 +1839,7 @@ impl Management {
             // must never mark albums organized.
             let is_activation_dry_run = intent.activation_root_id.is_some()
                 || snapshot.proposed_settings_revision.is_some();
-            if !is_activation_dry_run
-                && let Some(before_plan) = &before_plan
-            {
+            if !is_activation_dry_run && let Some(before_plan) = &before_plan {
                 self.record_organized(
                     &scope.album_id,
                     &at,
@@ -2040,6 +2046,7 @@ impl Management {
                     });
             }
             item.diff.tags_changed = !item.diff.field_mutations.is_empty();
+            item.diff.artwork_changed = file.plan.managed_updates.pictures().is_some();
             item.desired.fields = file
                 .plan
                 .managed_updates
@@ -2061,6 +2068,7 @@ impl Management {
                 })
                 .collect();
             item.diff.generated = put_back_files(&file.plan);
+            item.diff.removed_generated = removed_files(&file.plan);
             for left in &file.sidecars_left {
                 item.facts.warnings.push(format!(
                     "{left} changed or its old place is taken, so it stays where it is."
@@ -2256,16 +2264,14 @@ impl Management {
                 // The album's earlier publish is not settled yet: put this
                 // album back as waiting on recovery and check whether later
                 // independent albums in the job can still proceed.
-                self.parts.db.write_blocking(
-                    Lane::Background,
-                    "management.defer_work",
-                    |tx| {
+                self.parts
+                    .db
+                    .write_blocking(Lane::Background, "management.defer_work", |tx| {
                         let now = self.parts.clock.now_secs();
                         jobs::defer_running_work(tx, job_id, WAITING_ON_RECOVERY, now)?;
                         jobs::heartbeat(tx, job_id, worker, now)?;
                         Ok::<_, ManagementError>(())
-                    },
-                )?;
+                    })?;
                 deferred_any = true;
                 min_ordinal = ordinal.saturating_add(1);
                 continue;
@@ -2395,7 +2401,6 @@ impl Management {
         organizes: bool,
     ) -> Result<Option<(Option<ItemReason>, String, serde_json::Value)>, ManagementError> {
         let job_id = snapshot.job.id.as_str();
-        let written = |outcome: &str| serde_json::json!({ "outcome": outcome });
         if let Some(earlier) = self
             .parts
             .db
@@ -2407,7 +2412,18 @@ impl Management {
                 tracing::warn!(%error, bundle_id = earlier, "publish recovery did not finish");
             }
             if self.committed(&earlier) {
-                return Ok(Some((None, earlier, written("committed"))));
+                let items = self
+                    .parts
+                    .db
+                    .read_blocking("management.committed_bundle_items", |conn| {
+                        Ok::<_, ManagementError>(store::bundle_items(conn, job_id, ordinal)?)
+                    })
+                    .unwrap_or_default();
+                return Ok(Some((
+                    None,
+                    earlier,
+                    result_with_warnings("committed", &items),
+                )));
             }
             let unsettled = self
                 .parts
@@ -2439,12 +2455,18 @@ impl Management {
             })?;
         Ok(Some(
             match self.publish_album(snapshot, &items, undo, organizes, &bundle_id) {
-                Ok(applied) => (None, applied.bundle_id, written(applied.outcome.as_str())),
+                Ok(applied) => (
+                    None,
+                    applied.bundle_id,
+                    result_with_warnings(applied.outcome.as_str(), &items),
+                ),
                 // The database was busy: the job goes back to the queue. The
                 // next pass finds this bundle empty and starts afresh, or
                 // finds the publish it stopped and waits for recovery.
                 Err(Refused::Busy(error)) => return Err(error),
-                Err(_) if self.committed(&bundle_id) => (None, bundle_id, written("committed")),
+                Err(_) if self.committed(&bundle_id) => {
+                    (None, bundle_id, result_with_warnings("committed", &items))
+                }
                 // A publish that stopped part way (the journal still holds
                 // it) is settled by recovery, which finishes or unwinds it;
                 // the album waits for that instead of failing now.
@@ -2590,9 +2612,17 @@ impl Management {
             naming: profile::seal_revision(&snapshot.naming_revision),
             settings: profile::seal_revision(&snapshot.settings_revision),
         };
+        let commit_as_undone = snapshot.job_mode() == Some(JobMode::Undo);
         self.parts
             .publishing
-            .publish_plans(bundle_id, plans, pins, &override_of, profile_run(snapshot))
+            .publish_plans(
+                bundle_id,
+                plans,
+                pins,
+                &override_of,
+                profile_run(snapshot),
+                commit_as_undone,
+            )
             .map_err(|error| {
                 // The database refused a call, or no recycle bin is known:
                 // the publish stopped where it was, and the job goes back
@@ -2720,6 +2750,43 @@ pub(super) fn put_back_files(plan: &crate::publish::PlanItem) -> Vec<super::mode
             destination_relative_path: output.dest_rel.clone(),
         })
         .collect()
+}
+
+/// Generated files an undo or restore removes (a generated cover or `.lrc`
+/// with no prior file underneath), as the preview lists them.
+pub(super) fn removed_files(plan: &crate::publish::PlanItem) -> Vec<super::models::GeneratedFile> {
+    plan.removals
+        .iter()
+        .map(|output| super::models::GeneratedFile {
+            kind: output.kind.as_str().to_owned(),
+            destination_relative_path: output.dest_rel.clone(),
+        })
+        .collect()
+}
+
+/// Build an applied album's work result JSON, attaching warning counts and
+/// distinct item warnings (such as ReplayGain or shared-folder sidecar notes)
+/// when any written file in the bundle carried warnings.
+fn result_with_warnings(outcome: &str, items: &[PlannedItem]) -> serde_json::Value {
+    let mut warning_count: usize = 0;
+    let mut warnings: Vec<String> = Vec::new();
+    for item in items.iter().filter(|item| item.eligibility.writes()) {
+        warning_count += item.facts.warnings.len();
+        for warning in &item.facts.warnings {
+            if !warnings.contains(warning) {
+                warnings.push(warning.clone());
+            }
+        }
+    }
+    if warning_count == 0 {
+        serde_json::json!({ "outcome": outcome })
+    } else {
+        serde_json::json!({
+            "outcome": outcome,
+            "warning_count": warning_count,
+            "warnings": warnings,
+        })
+    }
 }
 
 #[cfg(test)]
