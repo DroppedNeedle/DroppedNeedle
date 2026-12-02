@@ -38,6 +38,9 @@ const IN_RAINBOWS_GROUP: &str = "c0ffee00-0000-4000-8000-0000000014b0";
 const IN_RAINBOWS_RELEASE: &str = "c0ffee00-0000-4000-8000-0000000014a0";
 const IN_RAINBOWS_BARCODE: &str = "634904032463";
 const MELLON_COLLIE_RELEASE: &str = "c0ffee00-0000-4000-8000-0000000062a0";
+const HENDRIX_EXPERIENCE: &str = "c0ffee00-0000-4000-8000-0000000077a0";
+const ARE_YOU_EXPERIENCED_GROUP: &str = "c0ffee00-0000-4000-8000-0000000077b0";
+const ARE_YOU_EXPERIENCED_RELEASE: &str = "c0ffee00-0000-4000-8000-0000000077c0";
 
 fn fixture(path: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -128,9 +131,87 @@ fn in_rainbows_release() -> Value {
 
 /// The MusicBrainz answer for one request below `/ws/2`, if one is made
 /// here for it.
+fn hendrix_credit() -> Value {
+    json!([{
+        "name": "The Jimi Hendrix Experience",
+        "joinphrase": "",
+        "artist": {
+            "id": HENDRIX_EXPERIENCE,
+            "name": "The Jimi Hendrix Experience",
+            "sort-name": "Jimi Hendrix Experience, The",
+        },
+    }])
+}
+
+fn are_you_experienced_group() -> Value {
+    json!({
+        "id": ARE_YOU_EXPERIENCED_GROUP,
+        "title": "Are You Experienced",
+        "primary-type": "Album",
+        "secondary-types": [],
+        "first-release-date": "1967-05-12",
+        "artist-credit": hendrix_credit(),
+    })
+}
+
+fn are_you_experienced_release() -> Value {
+    let entries: [(&str, &str); 11] = [
+        ("Purple Haze", "USMC16700014"),
+        ("Manic Depression", "USMC16700002"),
+        ("Hey Joe", "USMC16700012"),
+        ("Love or Confusion", "USMC16700005"),
+        ("May This Be Love", "USMC16700007"),
+        ("I Don't Live Today", "USMC16700006"),
+        ("The Wind Cries Mary", "USMC16700016"),
+        ("Fire", "USMC16700008"),
+        ("Third Stone from the Sun", "USMC16700009"),
+        ("Foxy Lady", "USMC16700001"),
+        ("Are You Experienced", "USMC16700011"),
+    ];
+    let tracks: Vec<Value> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, (title, isrc))| {
+            let position = index as u64 + 1;
+            let mb_index = 200 + position;
+            json!({
+                "id": track_mbid(mb_index),
+                "position": position,
+                "number": position.to_string(),
+                "title": title,
+                "artist-credit": hendrix_credit(),
+                "recording": {
+                    "id": recording_mbid(mb_index),
+                    "title": title,
+                    "isrcs": [isrc],
+                    "artist-credit": hendrix_credit(),
+                },
+            })
+        })
+        .collect();
+    json!({
+        "id": ARE_YOU_EXPERIENCED_RELEASE,
+        "title": "Are You Experienced",
+        "status": "Official",
+        "date": "1967-08-23",
+        "country": "US",
+        "artist-credit": hendrix_credit(),
+        "release-group": are_you_experienced_group(),
+        "media": [{
+            "position": 1,
+            "format": "12\" Vinyl",
+            "track-count": tracks.len(),
+            "tracks": tracks,
+        }],
+    })
+}
+
 fn musicbrainz(path: &str, query: &str) -> Option<Value> {
     if path == format!("/release/{IN_RAINBOWS_RELEASE}") {
         return Some(in_rainbows_release());
+    }
+    if path == format!("/release/{ARE_YOU_EXPERIENCED_RELEASE}") {
+        return Some(are_you_experienced_release());
     }
     if path == format!("/release-group/{IN_RAINBOWS_GROUP}") {
         let mut group = in_rainbows_group();
@@ -140,24 +221,57 @@ fn musicbrainz(path: &str, query: &str) -> Option<Value> {
         }]);
         return Some(group);
     }
+    if path == format!("/release-group/{ARE_YOU_EXPERIENCED_GROUP}") {
+        let mut group = are_you_experienced_group();
+        group["releases"] = json!([{
+            "id": ARE_YOU_EXPERIENCED_RELEASE, "title": "Are You Experienced", "status": "Official",
+            "date": "1967-08-23", "country": "US",
+        }]);
+        return Some(group);
+    }
     if path == "/release" && query.contains(&format!("release-group={IN_RAINBOWS_GROUP}")) {
         return Some(json!({
             "release-count": 1, "release-offset": 0, "releases": [in_rainbows_release()],
         }));
     }
+    if path == "/release" && query.contains(&format!("release-group={ARE_YOU_EXPERIENCED_GROUP}")) {
+        return Some(json!({
+            "release-count": 1, "release-offset": 0, "releases": [are_you_experienced_release()],
+        }));
+    }
     let recording = path.strip_prefix("/recording/")?;
-    let release = in_rainbows_release();
-    let track = release["media"][0]["tracks"]
-        .as_array()?
-        .iter()
-        .find(|track| track["recording"]["id"] == recording)?
-        .clone();
-    let mut answer = track["recording"].clone();
-    answer["releases"] = json!([{
-        "id": IN_RAINBOWS_RELEASE, "title": "In Rainbows", "status": "Official",
-        "release-group": in_rainbows_group(),
-    }]);
-    Some(answer)
+    for (release, group, release_id, title) in [
+        (
+            in_rainbows_release(),
+            in_rainbows_group(),
+            IN_RAINBOWS_RELEASE,
+            "In Rainbows",
+        ),
+        (
+            are_you_experienced_release(),
+            are_you_experienced_group(),
+            ARE_YOU_EXPERIENCED_RELEASE,
+            "Are You Experienced",
+        ),
+    ] {
+        if let Some(track) = release["media"][0]["tracks"]
+            .as_array()
+            .and_then(|tracks| {
+                tracks
+                    .iter()
+                    .find(|track| track["recording"]["id"] == recording)
+            })
+            .cloned()
+        {
+            let mut answer = track["recording"].clone();
+            answer["releases"] = json!([{
+                "id": release_id, "title": title, "status": "Official",
+                "release-group": group,
+            }]);
+            return Some(answer);
+        }
+    }
+    None
 }
 
 /// MusicBrainz (and its mirror) and Deezer's API at one origin, as the
@@ -227,6 +341,10 @@ fn signed_out_deemix() -> DeemixMock {
 /// A fixture copy at `path`, tagged as Radiohead's track `title`, number
 /// `track` of `album`, with no MusicBrainz ids.
 fn tagged(path: &Path, album: &str, title: &str, track: u64) {
+    tagged_as(path, "Radiohead", album, title, track, None);
+}
+
+fn tagged_as(path: &Path, artist: &str, album: &str, title: &str, track: u64, isrc: Option<&str>) {
     std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
     std::fs::copy(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library/mp3_full_01.mp3"),
@@ -235,12 +353,15 @@ fn tagged(path: &Path, album: &str, title: &str, track: u64) {
     .expect("fixture copies");
     let mut edits = vec![
         TagEdit::new(TagField::Title, vec![title.to_owned()]),
-        TagEdit::new(TagField::Artist, vec!["Radiohead".to_owned()]),
-        TagEdit::new(TagField::AlbumArtist, vec!["Radiohead".to_owned()]),
+        TagEdit::new(TagField::Artist, vec![artist.to_owned()]),
+        TagEdit::new(TagField::AlbumArtist, vec![artist.to_owned()]),
         TagEdit::new(TagField::Album, vec![album.to_owned()]),
         TagEdit::new(TagField::TrackNumber, vec![track.to_string()]),
         TagEdit::new(TagField::DiscNumber, vec!["1".to_owned()]),
     ];
+    if let Some(isrc) = isrc {
+        edits.push(TagEdit::new(TagField::Isrc, vec![isrc.to_owned()]));
+    }
     for field in [
         TagField::MusicBrainzRecordingId,
         TagField::MusicBrainzReleaseTrackId,
@@ -653,6 +774,224 @@ async fn a_song_request_lands_its_one_track_from_deezer() {
     journey.stop().await;
 }
 
+const HENDRIX_TRACK_COMPLETED: [&str; 1] = [r#"{
+ "queue": {
+  "track_9900014_1": {
+   "type": "track",
+   "id": "9900014",
+   "bitrate": 1,
+   "uuid": "track_9900014_1",
+   "title": "Purple Haze",
+   "artist": "Jimi Hendrix",
+   "explicit": false,
+   "size": 1,
+   "downloaded": 1,
+   "failed": 0,
+   "progress": 100,
+   "errors": [],
+   "files": [
+    {
+     "filename": "Jimi Hendrix - Purple Haze.mp3",
+     "data": {
+      "id": "9900014",
+      "title": "Purple Haze",
+      "artist": "Jimi Hendrix"
+     },
+     "path": "/downloads//Jimi Hendrix - Purple Haze.mp3"
+    }
+   ],
+   "extrasPath": "/downloads/",
+   "__type__": "Single",
+   "status": "completed"
+  }
+ },
+ "queueOrder": []
+}"#];
+
+/// A song request whose primary `"{artist} {album}"` search returns only an
+/// unrelated band release falls back to a title-only search, finds the
+/// 17-track reissue credited to the shorter artist name (ignoring a tribute
+/// band), queues the exact wanted track ID at its reissued position, and
+/// lands it into the library.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_song_request_finds_a_reissue_via_title_fallback_and_lands_its_track() {
+    let journey = Journey::start("deemix-hendrix-reissue", &HENDRIX_TRACK_COMPLETED).await;
+    let reissue_tracks: [(&str, u32, &str); 17] = [
+        ("Foxy Lady", 200, "USMC16700001"),
+        ("Manic Depression", 223, "USMC16700002"),
+        ("Red House", 230, "USMC16700003"),
+        ("Can You See Me", 153, "USMC16700004"),
+        ("Love or Confusion", 193, "USMC16700005"),
+        ("I Don't Live Today", 235, "USMC16700006"),
+        ("May This Be Love", 191, "USMC16700007"),
+        ("Fire", 163, "USMC16700008"),
+        ("Third Stone from the Sun", 404, "USMC16700009"),
+        ("Remember", 168, "USMC16700010"),
+        ("Are You Experienced", 254, "USMC16700011"),
+        ("Hey Joe", 210, "USMC16700012"),
+        ("Stone Free", 216, "USMC16700013"),
+        ("Purple Haze", 172, "USMC16700014"),
+        ("51st Anniversary", 196, "USMC16700015"),
+        ("The Wind Cries Mary", 200, "USMC16700016"),
+        ("Highway Chile", 212, "USMC16700017"),
+    ];
+    let tracklist_json = |id: u64, title: &str, artist: &str, list: &[(&str, u32, &str)]| {
+        let rows: Vec<Value> = list
+            .iter()
+            .enumerate()
+            .map(|(index, (name, duration, isrc))| {
+                let position = index as u64 + 1;
+                json!({
+                    "id": 9_900_000 + position,
+                    "readable": true,
+                    "title": name,
+                    "title_short": name,
+                    "title_version": "",
+                    "isrc": isrc,
+                    "duration": duration,
+                    "track_position": position,
+                    "disk_number": 1,
+                    "type": "track",
+                })
+            })
+            .collect();
+        json!({
+            "id": id,
+            "title": title,
+            "artist": { "name": artist },
+            "explicit_lyrics": false,
+            "tracks": rows,
+        })
+    };
+    {
+        let mut state = journey.mock.state();
+        state.searches.insert(
+            "The Jimi Hendrix Experience Are You Experienced".to_owned(),
+            json!({
+                "data": [{
+                    "id": 9_900_001,
+                    "title": "Live at Monterey",
+                    "artist": { "name": "The Jimi Hendrix Experience" },
+                }],
+                "total": 1,
+                "type": "album",
+            }),
+        );
+        state.searches.insert(
+            "Are You Experienced".to_owned(),
+            json!({
+                "data": [
+                    {
+                        "id": 9_900_003,
+                        "title": "Are You Experienced",
+                        "artist": { "name": "The Jimi Hendrix Tribute Band" },
+                    },
+                    {
+                        "id": 9_900_002,
+                        "title": "Are You Experienced",
+                        "artist": { "name": "Jimi Hendrix" },
+                    },
+                ],
+                "total": 2,
+                "type": "album",
+            }),
+        );
+        state.tracklists.insert(
+            "9900001".to_owned(),
+            tracklist_json(
+                9_900_001,
+                "Live at Monterey",
+                "The Jimi Hendrix Experience",
+                &[("Killing Floor", 195, "USMC16799001")],
+            ),
+        );
+        state.tracklists.insert(
+            "9900002".to_owned(),
+            tracklist_json(
+                9_900_002,
+                "Are You Experienced",
+                "Jimi Hendrix",
+                &reissue_tracks,
+            ),
+        );
+        state.tracklists.insert(
+            "9900003".to_owned(),
+            tracklist_json(
+                9_900_003,
+                "Are You Experienced",
+                "The Jimi Hendrix Tribute Band",
+                &reissue_tracks,
+            ),
+        );
+    }
+
+    tagged_as(
+        &journey.mount.join("Jimi Hendrix - Purple Haze.mp3"),
+        "Jimi Hendrix",
+        "Are You Experienced",
+        "Purple Haze",
+        14,
+        Some("USMC16700014"),
+    );
+    journey.save_deemix().await;
+
+    let (status, body) = journey
+        .call(
+            "POST",
+            "/api/v3/requests/tracks",
+            Some(json!({
+                "recording_mbid": recording_mbid(201),
+                "artist_name": "The Jimi Hendrix Experience",
+                "track_title": "Purple Haze",
+                "album_title": "Are You Experienced",
+                "release_group_mbid": ARE_YOU_EXPERIENCED_GROUP,
+                "release_mbid": ARE_YOU_EXPERIENCED_RELEASE,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    journey.completed().await;
+
+    assert_eq!(
+        journey.adds(),
+        [json!({"url": "https://www.deezer.com/track/9900014", "bitrate": 1})]
+    );
+    let search_terms: Vec<String> = journey
+        .mock
+        .calls_to("/api/search")
+        .into_iter()
+        .filter_map(|call| call.query.get("term").cloned())
+        .collect();
+    assert_eq!(
+        search_terms,
+        [
+            "The Jimi Hendrix Experience Are You Experienced",
+            "Are You Experienced",
+        ]
+    );
+    let fetched_ids: Vec<String> = journey
+        .mock
+        .calls_to("/api/getTracklist")
+        .into_iter()
+        .filter_map(|call| call.query.get("id").cloned())
+        .collect();
+    assert!(
+        !fetched_ids.iter().any(|id| id == "9900003"),
+        "tribute band hit must be filtered out of fallback merge: {fetched_ids:?}"
+    );
+    assert_eq!(
+        journey.stored_paths(),
+        [journey.mount.join("Jimi Hendrix - Purple Haze.mp3")]
+    );
+    assert_eq!(
+        music_under(&journey.music).len(),
+        1,
+        "the song is in the library"
+    );
+    journey.removed("track_9900014_1").await;
+    journey.stop().await;
+}
+
 /// An album as MusicBrainz lists it, from a recorded Deemix tracklist.
 fn album_release(id: &str, title: &str, artist: &str, tracklist: &str) -> AlbumRelease {
     AlbumRelease {
@@ -811,6 +1150,11 @@ async fn a_deezer_queue_wait_and_stall_fail_over_without_blame() {
             mock.calls_to("/api/addToQueue").len(),
             1,
             "{album} is added"
+        );
+        assert_eq!(
+            mock.calls_to("/api/search").len(),
+            1,
+            "{album}: primary hit skips title-only fallback"
         );
         clock.advance(6 * 60 * 1000);
         worker.run_once(2).await;

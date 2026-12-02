@@ -20,6 +20,7 @@
 //! at the one asked for ([`step_down`]).
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use super::client::Bitrate;
 use super::models::{Track, Tracklist};
@@ -27,11 +28,20 @@ use crate::downloads::plan::{ExpectedTrack, TrackPosition};
 use crate::landing::quality::{RecipeFit, recipe_fit};
 use crate::target::SearchTarget;
 use crate::usenet::policy::{QualityTier, UsenetPolicy};
-use droppedneedle_library::matching::strings::{fold, isrc_key, string_dist};
+use droppedneedle_library::matching::strings::{
+    artist_subset, fold, isrc_key, string_dist, strip_edition_words,
+};
 
 /// The title distance under which a name agrees, the bound slskd's folder
 /// ranking uses for a strong title fit (`slskd/folders.rs`, `title_fit`).
-const TITLE_BOUND: f64 = 0.15;
+pub(crate) const TITLE_BOUND: f64 = 0.15;
+
+/// Words in an artist credit that mark a tribute, cover, or karaoke act
+/// when absent from the target's artist credit.
+const TRIBUTE_MARKERS: [&str; 4] = ["tribute", "karaoke", "cover", "covers"];
+
+/// Words that never identify an artist on their own.
+const NAME_STOP_WORDS: [&str; 7] = ["the", "a", "an", "and", "of", "feat", "ft"];
 
 /// Lengths of a position pair agree within this, slskd's
 /// `CLOSE_LENGTH_SECONDS` (`slskd/folders.rs`).
@@ -166,6 +176,9 @@ pub fn fit(target: &SearchTarget, album: &Tracklist) -> Result<Score, Misfit> {
     }
     let pairs = pair(&target.album_title, expected, &album.tracks);
     if pairs.len() < expected.len() {
+        if mode == Mode::Song {
+            return fit_song_reissue(target, album, Misfit::TargetTrackUnpaired);
+        }
         return Err(Misfit::TargetTrackUnpaired);
     }
     let deezer_of = |target_index: usize| {
@@ -224,6 +237,9 @@ pub fn fit(target: &SearchTarget, album: &Tracklist) -> Result<Score, Misfit> {
         }
         Mode::Preferred | Mode::Song => {
             if has_extras && !extras_allowed(target, album, &pairs) {
+                if mode == Mode::Song {
+                    return fit_song_reissue(target, album, Misfit::ExtraTracks);
+                }
                 return Err(Misfit::ExtraTracks);
             }
         }
@@ -259,7 +275,24 @@ pub fn paired_track<'a>(
         .tracklist
         .iter()
         .position(|track| at(track, position))?;
-    pair(&target.album_title, &target.tracklist, &album.tracks)
+    let pairs = pair(&target.album_title, &target.tracklist, &album.tracks);
+    let full_edition = pairs.len() == target.tracklist.len()
+        && (pairs.len() == album.tracks.len()
+            || Mode::of(target) == Mode::Pin
+            || extras_allowed(target, album, &pairs));
+    if full_edition {
+        return pairs
+            .into_iter()
+            .find(|pair| pair.target == index)
+            .map(|pair| &album.tracks[pair.deezer]);
+    }
+    if Mode::of(target) == Mode::Song
+        && let Some(reissue_pairs) = pair_song_reissue(target, album)
+        && let Some(matched) = reissue_pairs.into_iter().find(|pair| pair.target == index)
+    {
+        return Some(&album.tracks[matched.deezer]);
+    }
+    pairs
         .into_iter()
         .find(|pair| pair.target == index)
         .map(|pair| &album.tracks[pair.deezer])
@@ -361,6 +394,195 @@ fn pair(album_title: &str, expected: &[ExpectedTrack], tracks: &[Track]) -> Vec<
     pairs
 }
 
+/// Fallback for `Mode::Song` when Deezer carries a reissued or reordered
+/// edition of the same album: the album title and artist agree, every
+/// wanted track pairs and is readable, and non-ISRC pairs are backed by at
+/// least one other overlapping track on the album.
+fn fit_song_reissue(
+    target: &SearchTarget,
+    album: &Tracklist,
+    fallback_err: Misfit,
+) -> Result<Score, Misfit> {
+    let Some(wanted) = wanted_indices(target) else {
+        return Err(Misfit::WantedUnpaired);
+    };
+    if !album_title_agrees(&album.title, &target.album_title)
+        || !artists_agree(&album.artist.name, &target.artist)
+    {
+        return Err(fallback_err);
+    }
+    let Some(pairs) = pair_song_reissue(target, album) else {
+        return Err(Misfit::WantedUnpaired);
+    };
+    if pairs.len() < wanted.len() {
+        return Err(Misfit::TargetTrackUnpaired);
+    }
+    if pairs.iter().any(|pair| !album.tracks[pair.deezer].readable) {
+        return Err(Misfit::Unreadable);
+    }
+    let all_by_isrc = pairs.iter().all(|pair| pair.kind == PairKind::Isrc);
+    if !all_by_isrc
+        && target.tracklist.len() > wanted.len()
+        && !has_album_overlap(target, album, &pairs)
+    {
+        return Err(Misfit::TargetTrackUnpaired);
+    }
+    let close_pairs = pairs
+        .iter()
+        .filter(|pair| {
+            length_gap(&target.tracklist[pair.target], &album.tracks[pair.deezer])
+                .is_some_and(|gap| gap <= EXACT_LENGTH_SECONDS)
+        })
+        .count();
+    let isrc_pairs = pairs
+        .iter()
+        .filter(|pair| pair.kind == PairKind::Isrc)
+        .count();
+    Ok(Score {
+        pairs: pairs.len(),
+        isrc_pairs,
+        close_pairs,
+        isrc_mismatches: 0,
+        explicit: album.explicit_lyrics == Some(true),
+        title_distance: string_dist(&album.title, &target.album_title),
+    })
+}
+
+/// Indices into `target.tracklist` for `target.wanted`, or `None` when
+/// `wanted` is empty or names a position the tracklist lacks.
+fn wanted_indices(target: &SearchTarget) -> Option<Vec<usize>> {
+    if target.wanted.is_empty() {
+        return None;
+    }
+    let mut indices = Vec::with_capacity(target.wanted.len());
+    for wanted in &target.wanted {
+        let index = target
+            .tracklist
+            .iter()
+            .position(|track| at(track, *wanted))?;
+        if !indices.contains(&index) {
+            indices.push(index);
+        }
+    }
+    Some(indices)
+}
+
+/// Pair `target`'s wanted track(s) anywhere on `album.tracks` for a
+/// reissued or reordered edition under `Mode::Song`: first by ISRC (same
+/// position before title), else by title and length within 3 s (same
+/// position before other positions, requiring known lengths on both sides).
+fn pair_song_reissue(target: &SearchTarget, album: &Tracklist) -> Option<Vec<Pair>> {
+    let wanted = wanted_indices(target)?;
+    let expected = &target.tracklist;
+    let tracks = &album.tracks;
+    let deezer_keys: Vec<Option<String>> = tracks
+        .iter()
+        .map(|track| track.isrc.as_deref().and_then(isrc_key))
+        .collect();
+    let mut pairs: Vec<Pair> = Vec::with_capacity(wanted.len());
+    let mut taken = vec![false; tracks.len()];
+
+    for at_position in [true, false] {
+        for &target_index in &wanted {
+            if pairs.iter().any(|pair| pair.target == target_index) {
+                continue;
+            }
+            let track = &expected[target_index];
+            let keys = isrc_keys(track);
+            if keys.is_empty() {
+                continue;
+            }
+            let chosen = tracks.iter().enumerate().find(|(index, deezer)| {
+                let same_recording = deezer_keys[*index]
+                    .as_ref()
+                    .is_some_and(|key| keys.contains(key));
+                let placed = if at_position {
+                    same_position(track, deezer)
+                } else {
+                    title_fits(track.title.as_deref(), &target.album_title, deezer)
+                };
+                !taken[*index]
+                    && same_recording
+                    && length_gap(track, deezer).is_none_or(|gap| gap <= ISRC_LENGTH_SECONDS)
+                    && placed
+            });
+            if let Some((deezer, _)) = chosen {
+                taken[deezer] = true;
+                pairs.push(Pair {
+                    target: target_index,
+                    deezer,
+                    kind: PairKind::Isrc,
+                });
+            }
+        }
+    }
+
+    for at_position in [true, false] {
+        for &target_index in &wanted {
+            if pairs.iter().any(|pair| pair.target == target_index) {
+                continue;
+            }
+            let track = &expected[target_index];
+            let chosen = tracks.iter().enumerate().find(|(index, deezer)| {
+                !taken[*index]
+                    && (!at_position || same_position(track, deezer))
+                    && title_fits(track.title.as_deref(), &target.album_title, deezer)
+                    && length_gap(track, deezer).is_some_and(|gap| gap <= POSITION_LENGTH_SECONDS)
+            });
+            if let Some((deezer, _)) = chosen {
+                taken[deezer] = true;
+                pairs.push(Pair {
+                    target: target_index,
+                    deezer,
+                    kind: PairKind::Length,
+                });
+            }
+        }
+    }
+
+    Some(pairs)
+}
+
+/// Whether at least one other distinct target track also appears on
+/// `album.tracks` (on a distinct Deezer track), by ISRC or by title and
+/// length within 3 s.
+fn has_album_overlap(target: &SearchTarget, album: &Tracklist, wanted_pairs: &[Pair]) -> bool {
+    let deezer_keys: Vec<Option<String>> = album
+        .tracks
+        .iter()
+        .map(|track| track.isrc.as_deref().and_then(isrc_key))
+        .collect();
+    target
+        .tracklist
+        .iter()
+        .enumerate()
+        .filter(|(target_index, _)| !wanted_pairs.iter().any(|pair| pair.target == *target_index))
+        .any(|(_, track)| {
+            let keys = isrc_keys(track);
+            album
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(deezer_index, _)| {
+                    !wanted_pairs.iter().any(|pair| pair.deezer == *deezer_index)
+                })
+                .any(|(deezer_index, deezer)| {
+                    let by_isrc = !keys.is_empty()
+                        && deezer_keys[deezer_index]
+                            .as_ref()
+                            .is_some_and(|key| keys.contains(key))
+                        && length_gap(track, deezer).is_none_or(|gap| gap <= ISRC_LENGTH_SECONDS)
+                        && (same_position(track, deezer)
+                            || title_fits(track.title.as_deref(), &target.album_title, deezer));
+                    let by_title_and_length =
+                        title_fits(track.title.as_deref(), &target.album_title, deezer)
+                            && length_gap(track, deezer)
+                                .is_some_and(|gap| gap <= POSITION_LENGTH_SECONDS);
+                    by_isrc || by_title_and_length
+                })
+        })
+}
+
 /// Under a preference, Deezer's extra tracks are a bonus-track edition of
 /// the same album only when its title holds the target's, the artist
 /// agrees, every target track sits at its own place, and every extra comes
@@ -370,7 +592,7 @@ fn extras_allowed(target: &SearchTarget, album: &Tracklist, pairs: &[Pair]) -> b
     if wanted_title.is_empty() || !fold(&album.title).contains(&wanted_title) {
         return false;
     }
-    if !names_agree(&album.artist.name, &target.artist) {
+    if !artists_agree(&album.artist.name, &target.artist) {
         return false;
     }
     let in_place = pairs
@@ -480,6 +702,57 @@ fn version_word(word: &str) -> Option<&'static str> {
                 .find(|term| word.starts_with(**term))
         })
         .copied()
+}
+
+/// Whether Deezer's artist credit agrees with the target's: close by name,
+/// or a shorter/related form of the credit with no tribute, cover, or
+/// karaoke marker absent from the target's credit.
+pub(crate) fn artists_agree(album_artist: &str, target_artist: &str) -> bool {
+    if has_unwanted_tribute_marker(album_artist, target_artist) {
+        return false;
+    }
+    names_agree(album_artist, target_artist)
+        || artist_subset(album_artist, target_artist)
+        || words_within(album_artist, target_artist)
+}
+
+fn has_unwanted_tribute_marker(album_artist: &str, target_artist: &str) -> bool {
+    let album_words = folded_words(album_artist);
+    let target_words = folded_words(target_artist);
+    TRIBUTE_MARKERS.iter().any(|marker| {
+        album_words.iter().any(|word| word == marker)
+            && !target_words.iter().any(|word| word == marker)
+    })
+}
+
+fn folded_words(text: &str) -> Vec<String> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .map(fold)
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn words_within(left: &str, right: &str) -> bool {
+    let distinctive = |name: &str| -> HashSet<String> {
+        folded_words(name)
+            .into_iter()
+            .filter(|word| !NAME_STOP_WORDS.contains(&word.as_str()))
+            .collect()
+    };
+    let (left, right) = (distinctive(left), distinctive(right));
+    !left.is_empty() && !right.is_empty() && (left.is_subset(&right) || right.is_subset(&left))
+}
+
+fn album_title_agrees(album_title: &str, target_title: &str) -> bool {
+    let wanted = fold(target_title);
+    if wanted.is_empty() {
+        return false;
+    }
+    fold(album_title).contains(&wanted)
+        || string_dist(
+            &strip_edition_words(album_title),
+            &strip_edition_words(target_title),
+        ) <= TITLE_BOUND
 }
 
 fn names_agree(left: &str, right: &str) -> bool {
@@ -1583,5 +1856,431 @@ mod tests {
             },
         ));
         assert!(wrong.is_empty(), "{wrong}");
+    }
+
+    #[test]
+    fn bonus_track_reissue_accepts_related_artist_credit_and_rejects_tributes() {
+        let base_tracks: [(&str, u32, &str); 11] = [
+            ("Foxy Lady", 199, "USMC16700001"),
+            ("Manic Depression", 222, "USMC16700002"),
+            ("Red House", 230, "USMC16700003"),
+            ("Can You See Me", 153, "USMC16700004"),
+            ("Love or Confusion", 193, "USMC16700005"),
+            ("I Don't Live Today", 235, "USMC16700006"),
+            ("May This Be Love", 191, "USMC16700007"),
+            ("Fire", 163, "USMC16700008"),
+            ("Third Stone from the Sun", 404, "USMC16700009"),
+            ("Remember", 168, "USMC16700010"),
+            ("Are You Experienced", 254, "USMC16700011"),
+        ];
+        let bonus_tracks: [(&str, u32, &str); 6] = [
+            ("Hey Joe", 210, "USMC16700012"),
+            ("Stone Free", 216, "USMC16700013"),
+            ("Purple Haze", 171, "USMC16700014"),
+            ("51st Anniversary", 196, "USMC16700015"),
+            ("The Wind Cries Mary", 200, "USMC16700016"),
+            ("Highway Chile", 212, "USMC16700017"),
+        ];
+        let release: Vec<ExpectedTrack> = base_tracks
+            .iter()
+            .enumerate()
+            .map(|(index, (title, secs, isrc))| {
+                expected(
+                    1,
+                    i64::try_from(index + 1).unwrap_or_default(),
+                    Some(f64::from(*secs)),
+                    Some(isrc),
+                    title,
+                )
+            })
+            .collect();
+        let make_reissue = |artist: &str| {
+            let rows: Vec<TrackRow<'_>> = base_tracks
+                .iter()
+                .chain(bonus_tracks.iter())
+                .enumerate()
+                .map(|(index, (title, secs, isrc))| {
+                    (
+                        1,
+                        u32::try_from(index + 1).unwrap_or_default(),
+                        Some(*secs),
+                        Some(*isrc),
+                        *title,
+                        "",
+                    )
+                })
+                .collect();
+            built("Are You Experienced", artist, &rows)
+        };
+
+        let hendrix = make_reissue("Jimi Hendrix");
+        let tribute = make_reissue("The Jimi Hendrix Tribute Band");
+        let cover_band = make_reissue("Jimi Hendrix Cover Band");
+        let karaoke = make_reissue("Jimi Hendrix Karaoke");
+        let other_artist = make_reissue("Other Artist");
+
+        let pref = target(
+            "Are You Experienced",
+            "The Jimi Hendrix Experience",
+            release.clone(),
+            Mode::Preferred,
+        );
+        let pin = target(
+            "Are You Experienced",
+            "The Jimi Hendrix Experience",
+            release.clone(),
+            Mode::Pin,
+        );
+        let song_target = song(
+            target(
+                "Are You Experienced",
+                "The Jimi Hendrix Experience",
+                release,
+                Mode::Pin,
+            ),
+            1,
+            1,
+        );
+
+        let rows: Vec<(&str, SearchTarget, &Tracklist, Result<usize, Misfit>)> = vec![
+            (
+                "shorter artist credit under Preferred",
+                pref.clone(),
+                &hendrix,
+                Ok(11),
+            ),
+            (
+                "shorter artist credit under Song",
+                song_target.clone(),
+                &hendrix,
+                Ok(11),
+            ),
+            (
+                "shorter artist credit still fails Pin",
+                pin,
+                &hendrix,
+                Err(Misfit::ExtraTracks),
+            ),
+            (
+                "tribute band under Preferred",
+                pref.clone(),
+                &tribute,
+                Err(Misfit::ExtraTracks),
+            ),
+            (
+                "tribute band under Song",
+                song_target.clone(),
+                &tribute,
+                Err(Misfit::ExtraTracks),
+            ),
+            (
+                "cover band under Preferred",
+                pref.clone(),
+                &cover_band,
+                Err(Misfit::ExtraTracks),
+            ),
+            (
+                "cover band under Song",
+                song_target.clone(),
+                &cover_band,
+                Err(Misfit::ExtraTracks),
+            ),
+            (
+                "karaoke under Preferred",
+                pref.clone(),
+                &karaoke,
+                Err(Misfit::ExtraTracks),
+            ),
+            (
+                "karaoke under Song",
+                song_target.clone(),
+                &karaoke,
+                Err(Misfit::ExtraTracks),
+            ),
+            (
+                "other artist under Preferred",
+                pref,
+                &other_artist,
+                Err(Misfit::ExtraTracks),
+            ),
+            (
+                "other artist under Song",
+                song_target,
+                &other_artist,
+                Err(Misfit::ExtraTracks),
+            ),
+        ];
+        let wrong = wrong_rows(rows.into_iter().map(|(case, target, album, want)| {
+            let got = fit(&target, album).map(|score| score.isrc_pairs);
+            (case.to_owned(), got, want)
+        }));
+        assert!(wrong.is_empty(), "{wrong}");
+    }
+
+    #[test]
+    fn song_request_fits_reordered_reissue_and_prefers_full_edition() {
+        let us_1967: [(&str, u32, &str); 11] = [
+            ("Purple Haze", 171, "USMC16700014"),
+            ("Manic Depression", 222, "USMC16700002"),
+            ("Hey Joe", 210, "USMC16700012"),
+            ("Love or Confusion", 193, "USMC16700005"),
+            ("May This Be Love", 191, "USMC16700007"),
+            ("I Don't Live Today", 235, "USMC16700006"),
+            ("The Wind Cries Mary", 200, "USMC16700016"),
+            ("Fire", 163, "USMC16700008"),
+            ("Third Stone from the Sun", 404, "USMC16700009"),
+            ("Foxy Lady", 199, "USMC16700001"),
+            ("Are You Experienced", 254, "USMC16700011"),
+        ];
+        let reissue_2002: [(&str, u32, &str); 17] = [
+            ("Foxy Lady", 200, "USMC16700001"),
+            ("Manic Depression", 223, "USMC16700002"),
+            ("Red House", 230, "USMC16700003"),
+            ("Can You See Me", 153, "USMC16700004"),
+            ("Love or Confusion", 193, "USMC16700005"),
+            ("I Don't Live Today", 235, "USMC16700006"),
+            ("May This Be Love", 191, "USMC16700007"),
+            ("Fire", 163, "USMC16700008"),
+            ("Third Stone from the Sun", 404, "USMC16700009"),
+            ("Remember", 168, "USMC16700010"),
+            ("Are You Experienced", 254, "USMC16700011"),
+            ("Hey Joe", 210, "USMC16700012"),
+            ("Stone Free", 216, "USMC16700013"),
+            ("Purple Haze", 172, "USMC16700014"),
+            ("51st Anniversary", 196, "USMC16700015"),
+            ("The Wind Cries Mary", 200, "USMC16700016"),
+            ("Highway Chile", 212, "USMC16700017"),
+        ];
+
+        let make_release = |with_isrcs: bool, with_lengths: bool| -> Vec<ExpectedTrack> {
+            us_1967
+                .iter()
+                .enumerate()
+                .map(|(index, (title, secs, isrc))| {
+                    expected(
+                        1,
+                        i64::try_from(index + 1).unwrap_or_default(),
+                        with_lengths.then_some(f64::from(*secs)),
+                        with_isrcs.then_some(*isrc),
+                        title,
+                    )
+                })
+                .collect()
+        };
+        let make_album = |id: u64, title: &str, artist: &str, with_isrcs: bool| {
+            let rows: Vec<TrackRow<'_>> = reissue_2002
+                .iter()
+                .enumerate()
+                .map(|(index, (name, secs, isrc))| {
+                    (
+                        1,
+                        u32::try_from(index + 1).unwrap_or_default(),
+                        Some(*secs),
+                        with_isrcs.then_some(*isrc),
+                        *name,
+                        "",
+                    )
+                })
+                .collect();
+            let mut album = built(title, artist, &rows);
+            album.id = id;
+            album
+        };
+
+        let target_song_isrc = song(
+            target(
+                "Are You Experienced",
+                "The Jimi Hendrix Experience",
+                make_release(true, true),
+                Mode::Pin,
+            ),
+            1,
+            1,
+        );
+        let target_song_no_isrc = song(
+            target(
+                "Are You Experienced",
+                "The Jimi Hendrix Experience",
+                make_release(false, true),
+                Mode::Pin,
+            ),
+            1,
+            1,
+        );
+        let target_song_no_len = song(
+            target(
+                "Are You Experienced",
+                "The Jimi Hendrix Experience",
+                make_release(false, false),
+                Mode::Pin,
+            ),
+            1,
+            1,
+        );
+
+        let reissue_isrc = make_album(2, "Are You Experienced", "Jimi Hendrix", true);
+        let reissue_no_isrc = make_album(3, "Are You Experienced", "Jimi Hendrix", false);
+        let mut reissue_unreadable = reissue_isrc.clone();
+        reissue_unreadable.tracks[13].readable = false;
+
+        let no_overlap = built(
+            "Are You Experienced",
+            "Jimi Hendrix",
+            &[
+                (1, 1, Some(180), None, "Unrelated One", ""),
+                (1, 2, Some(190), None, "Unrelated Two", ""),
+                (1, 3, Some(172), None, "Purple Haze", ""),
+            ],
+        );
+        let wrong_album = make_album(4, "Smash Hits", "Jimi Hendrix", true);
+        let tribute = make_album(
+            5,
+            "Are You Experienced",
+            "The Jimi Hendrix Tribute Band",
+            true,
+        );
+        let deluxe = make_album(
+            6,
+            "Are You Experienced (Deluxe Edition)",
+            "Jimi Hendrix",
+            true,
+        );
+        let target_remastered = song(
+            target(
+                "Are You Experienced (Remastered)",
+                "The Jimi Hendrix Experience",
+                make_release(true, true),
+                Mode::Pin,
+            ),
+            1,
+            1,
+        );
+
+        // By ISRC on reordered 17-track reissue: fits and paired_track gives track 14 (id 113).
+        let isrc_score = fit(&target_song_isrc, &reissue_isrc).expect("reissue fits by ISRC");
+        assert_eq!(isrc_score.pairs, 1);
+        assert_eq!(isrc_score.isrc_pairs, 1);
+        assert_eq!(
+            paired_track(
+                &target_song_isrc,
+                &reissue_isrc,
+                TrackPosition { disc: 1, track: 1 }
+            )
+            .map(|track| track.id),
+            Some(113)
+        );
+
+        // By title + length with album overlap (no ISRCs): fits and paired_track gives id 113.
+        let title_score =
+            fit(&target_song_no_isrc, &reissue_no_isrc).expect("reissue fits by title+length");
+        assert_eq!(title_score.pairs, 1);
+        assert_eq!(title_score.isrc_pairs, 0);
+        assert_eq!(
+            paired_track(
+                &target_song_no_isrc,
+                &reissue_no_isrc,
+                TrackPosition { disc: 1, track: 1 }
+            )
+            .map(|track| track.id),
+            Some(113)
+        );
+
+        // Missing lengths on non-ISRC reordered track cannot pair on title alone.
+        assert_eq!(
+            fit(&target_song_no_len, &reissue_no_isrc),
+            Err(Misfit::TargetTrackUnpaired)
+        );
+
+        // Unreadable wanted track still fails with Unreadable.
+        assert_eq!(
+            fit(&target_song_isrc, &reissue_unreadable),
+            Err(Misfit::Unreadable)
+        );
+
+        // Album with no other overlapping track fails when not matched by ISRC.
+        assert_eq!(
+            fit(&target_song_no_isrc, &no_overlap),
+            Err(Misfit::TargetTrackUnpaired)
+        );
+
+        // Unrelated album title or tribute artist fails even with matching ISRC.
+        assert_eq!(
+            fit(&target_song_isrc, &wrong_album),
+            Err(Misfit::ExtraTracks)
+        );
+        assert_eq!(fit(&target_song_isrc, &tribute), Err(Misfit::ExtraTracks));
+
+        // Partial reissue (missing a non-wanted target track, so full pairing
+        // fails with TargetTrackUnpaired) still fits by ISRC.
+        let mut partial_reissue = reissue_isrc.clone();
+        partial_reissue.tracks.remove(0);
+        let partial_score =
+            fit(&target_song_isrc, &partial_reissue).expect("partial reissue fits by ISRC");
+        assert_eq!(partial_score.pairs, 1);
+        assert_eq!(partial_score.isrc_pairs, 1);
+        assert_eq!(
+            paired_track(
+                &target_song_isrc,
+                &partial_reissue,
+                TrackPosition { disc: 1, track: 1 }
+            )
+            .map(|track| track.id),
+            Some(113)
+        );
+        let mut partial_wrong_album = partial_reissue.clone();
+        partial_wrong_album.title = "Smash Hits".to_owned();
+        assert_eq!(
+            fit(&target_song_isrc, &partial_wrong_album),
+            Err(Misfit::TargetTrackUnpaired)
+        );
+        let mut partial_tribute = partial_reissue;
+        partial_tribute.artist.name = "The Jimi Hendrix Tribute Band".to_owned();
+        assert_eq!(
+            fit(&target_song_isrc, &partial_tribute),
+            Err(Misfit::TargetTrackUnpaired)
+        );
+
+        // Edition suffixes on either side still agree.
+        assert!(fit(&target_song_isrc, &deluxe).is_ok());
+        assert!(fit(&target_remastered, &reissue_isrc).is_ok());
+
+        // Mode::Preferred and Mode::Pin still reject the reordered reissue.
+        let pref = target(
+            "Are You Experienced",
+            "The Jimi Hendrix Experience",
+            make_release(true, true),
+            Mode::Preferred,
+        );
+        let pin = target(
+            "Are You Experienced",
+            "The Jimi Hendrix Experience",
+            make_release(true, true),
+            Mode::Pin,
+        );
+        assert!(fit(&pref, &reissue_isrc).is_err());
+        assert!(fit(&pin, &reissue_isrc).is_err());
+
+        // Full-edition fit beats song-reissue fit in best_fit even when reissue comes first.
+        let exact_rows: Vec<TrackRow<'_>> = us_1967
+            .iter()
+            .enumerate()
+            .map(|(index, (name, secs, isrc))| {
+                (
+                    1,
+                    u32::try_from(index + 1).unwrap_or_default(),
+                    Some(*secs),
+                    Some(*isrc),
+                    *name,
+                    "",
+                )
+            })
+            .collect();
+        let exact = built(
+            "Are You Experienced",
+            "The Jimi Hendrix Experience",
+            &exact_rows,
+        );
+        let chosen = best_fit(&target_song_isrc, &[reissue_isrc, exact]).map(|(album, _)| album.id);
+        assert_eq!(chosen, Some(1));
     }
 }
