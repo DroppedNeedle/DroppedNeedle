@@ -1536,7 +1536,8 @@ impl SabnzbdQueue {
         let local = if slot.storage.is_empty() {
             None
         } else {
-            self.exact_local_storage(&slot.storage).await
+            self.exact_local_storage(&slot.storage, &slot.category)
+                .await
         };
         Ok(Materialization {
             state: if slot.status.eq_ignore_ascii_case("failed") {
@@ -1737,9 +1738,36 @@ impl SabnzbdQueue {
     /// Cleanup-evidence mapping only when SAB's complete root is known
     /// exactly. The complete folder itself is
     /// never one job's storage, so an empty remainder maps to nothing.
-    async fn exact_local_storage(&self, storage: &str) -> Option<PathBuf> {
+    /// A job outside the complete folder is mapped from the absolute
+    /// folder of the category SABnzbd filed it under.
+    async fn exact_local_storage(&self, storage: &str, category: &str) -> Option<PathBuf> {
         let complete_dir = self.complete_dir().await;
-        exact_local_storage(&self.mount, &complete_dir, storage)
+        if let Some(local) = exact_local_storage(&self.mount, &complete_dir, storage) {
+            return Some(local);
+        }
+        let category_dir = self.category_dir(category).await?;
+        exact_local_storage(&self.mount, &category_dir, storage)
+    }
+
+    /// The absolute folder of one category, when SABnzbd keeps its jobs
+    /// outside the complete folder. Read fresh, because categories are
+    /// edited while the server runs; a relative folder lies below the
+    /// complete folder, which `exact_local_storage` already covers.
+    async fn category_dir(&self, category: &str) -> Option<String> {
+        if category.is_empty() {
+            return None;
+        }
+        let config = self
+            .client
+            .get_config(self.policy.poll_timeout)
+            .await
+            .ok()?;
+        config
+            .categories
+            .into_iter()
+            .find(|row| row.name.eq_ignore_ascii_case(category))
+            .map(|row| row.dir)
+            .filter(|dir| is_absolute_dir(dir))
     }
 }
 
@@ -1825,6 +1853,13 @@ pub(super) fn exact_local_storage(
     let complete = posix_parts(complete_dir);
     let relative = strip_prefix(&remote, &complete).filter(|rest| !rest.is_empty())?;
     Some(mount.join(relative.join("/")))
+}
+
+/// Whether a client-side folder is an absolute path, POSIX or Windows.
+fn is_absolute_dir(dir: &str) -> bool {
+    let dir = dir.replace('\\', "/");
+    dir.starts_with('/')
+        || matches!(dir.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
 }
 
 pub(super) fn non_empty(value: String) -> Option<String> {

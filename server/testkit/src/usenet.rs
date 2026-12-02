@@ -121,6 +121,9 @@ pub struct SabnzbdState {
     pub categories: Vec<String>,
     /// `complete_dir` served by `mode=get_config`.
     pub complete_dir: String,
+    /// Folder (`dir`) of a category in `mode=get_config`, by category
+    /// name; a category absent here has no folder of its own.
+    pub category_dirs: HashMap<String, String>,
     /// `nzo_ids` served by add calls.
     pub add_nzo_ids: Vec<String>,
     /// Recorded addfile calls.
@@ -380,7 +383,10 @@ async fn sab_api(
         "get_config" => json_response(json!({
             "config": {
                 "misc": {"complete_dir": state.complete_dir},
-                "categories": state.categories.iter().map(|name| json!({"name": name})).collect::<Vec<_>>(),
+                "categories": state.categories.iter().map(|name| json!({
+                    "name": name,
+                    "dir": state.category_dirs.get(name).cloned().unwrap_or_default(),
+                })).collect::<Vec<_>>(),
             }
         })),
         "queue" => {
