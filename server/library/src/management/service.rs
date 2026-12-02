@@ -1793,6 +1793,8 @@ impl Management {
             .read_blocking("management.preview_albums", |conn| {
                 selection::albums(conn, &selection)
             })?;
+        let is_activation_dry_run =
+            intent.activation_root_id.is_some() || snapshot.proposed_settings_revision.is_some();
         let ctx = PlanContext {
             parts: &self.parts,
             pinned: &pinned,
@@ -1816,6 +1818,7 @@ impl Management {
                     selection.kind,
                     SelectionKind::Roots | SelectionKind::Artists | SelectionKind::Filter
                 ),
+            activation_dry_run: is_activation_dry_run,
         };
         // Files that move take their whole album along, so an album is
         // never split between its old and new folder. An
@@ -1930,8 +1933,6 @@ impl Management {
             // or by another tool) are read once, not by every wide preview.
             // Unconfirmed activation dry runs preview proposed settings and
             // must never mark albums organized.
-            let is_activation_dry_run = intent.activation_root_id.is_some()
-                || snapshot.proposed_settings_revision.is_some();
             if !is_activation_dry_run && let Some(before_plan) = &before_plan {
                 self.record_organized(
                     &scope.album_id,
@@ -2673,8 +2674,22 @@ impl Management {
             });
         let (gate, (revision, tracks)) =
             state.map_err(|error| Refused::unread(error, &first.album_id, "album state"))?;
+        let mut planned_items = items
+            .iter()
+            .filter_map(|item| item.desired.plan.as_ref())
+            .peekable();
+        let is_local_bundle = planned_items.peek().is_some()
+            && planned_items.all(|plan| {
+                plan.identity
+                    .release_mbid
+                    .starts_with(super::custom::LOCAL_PREFIX)
+            });
         if let Some(reason) = gate {
-            return Err(reason.into());
+            let allowed = snapshot.intent().tag_edit.is_some()
+                || (is_local_bundle && reason.code == "UNMATCHED_ALBUM");
+            if !allowed {
+                return Err(reason.into());
+            }
         }
         let planned: std::collections::BTreeSet<&str> = items
             .iter()

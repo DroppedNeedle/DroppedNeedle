@@ -147,6 +147,14 @@ droppedneedle_kernel::sql! {
          WHERE manifest_id = ?1 ORDER BY ordinal";
     pub(super) ALBUM_INDEXED_TRACK_IDS = "SELECT id FROM local_tracks WHERE local_album_id = ?1 AND +availability = 'indexed' \
          ORDER BY id";
+    pub(super) LOCAL_ALBUM_FACTS = "SELECT title, album_artist_name, album_artist_sort_name, year, \
+         original_release_date, primary_genre, is_compilation FROM local_albums WHERE id = ?1";
+    pub(super) LOCAL_ALBUM_TRACKS = "SELECT id, title, artist_name, artist_sort, disc_number, \
+         track_number, duration_seconds, genre, disc_subtitle FROM local_tracks \
+         WHERE local_album_id = ?1 AND availability = 'indexed' \
+         ORDER BY disc_number, track_number, id";
+    pub(super) LOCAL_ALBUM_TAG_REVISIONS = "SELECT id, COALESCE(tag_revision, '') AS tag_revision \
+         FROM local_tracks WHERE local_album_id = ?1 AND availability = 'indexed' ORDER BY id";
     pub(super) PLAN_DUPLICATE = "SELECT id FROM local_tracks WHERE root_id = ?1 \
                                  AND relative_path = ?2 AND availability = 'indexed'";
     pub(super) ALBUM_TRACK_PATHS = "SELECT root_id, relative_path FROM local_tracks \
@@ -802,6 +810,30 @@ droppedneedle_kernel::sql! {
     pub(super) row FilteredAlbum for family [filtered_albums] {
         id: String,
         row_revision: i64,
+    }
+    pub(super) row LocalAlbumFacts for [LOCAL_ALBUM_FACTS] {
+        title: String,
+        album_artist_name: Option<String>,
+        album_artist_sort_name: Option<String>,
+        year: Option<i64>,
+        original_release_date: Option<String>,
+        primary_genre: Option<String>,
+        is_compilation: bool,
+    }
+    pub(super) row LocalAlbumTrack for [LOCAL_ALBUM_TRACKS] {
+        id: String,
+        title: String,
+        artist_name: Option<String>,
+        artist_sort: Option<String>,
+        disc_number: i64,
+        track_number: i64,
+        duration_seconds: Option<f64>,
+        genre: Option<String>,
+        disc_subtitle: Option<String>,
+    }
+    pub(super) row LocalTrackTagRevision for [LOCAL_ALBUM_TAG_REVISIONS] {
+        id: String,
+        tag_revision: String,
     }
 }
 

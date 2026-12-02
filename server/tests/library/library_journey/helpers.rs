@@ -181,7 +181,7 @@ impl Rig {
             .remove("settings_revision");
         settings["root_assignments"] = json!([{
             "root_id": "music",
-            "profile_id": droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID,
+            "profile_id": droppedneedle_library::management::settings::TAG_FILES_ONLY_PROFILE_ID,
             "enabled": false,
             "overrides": {"metadata_enabled": true},
         }]);
@@ -915,7 +915,7 @@ pub(super) async fn activate_automatic_folder(
         }
         None => assignments.push(json!({
             "root_id": "music",
-            "profile_id": droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID,
+            "profile_id": droppedneedle_library::management::settings::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID,
             "enabled": true,
             "automatic_scan_discovered": true,
             "automatic_custom_editions": custom_editions,
@@ -1158,6 +1158,7 @@ impl ManagedLibrary {
             )
             .expect("admin row");
         let mut settings = lm::initial_settings();
+        settings.profiles.push(lm::picard_style_organizer_profile());
         for profile in settings
             .profiles
             .iter_mut()

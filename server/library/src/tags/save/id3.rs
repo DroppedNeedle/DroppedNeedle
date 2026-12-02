@@ -8,9 +8,9 @@ use lofty::file::TaggedFile;
 
 use super::document::{FieldDocument, FieldRead, collect_reads, values_or_absent};
 use super::id3_bytes::{
-    DeepId3, FrameStatus, Id3FrameTruth, Id3TextTruth, comment_owned, decode_lang_text,
-    decode_uslt, parse_id3_deep, people_pairs, people_sources, performer_pair, performer_text,
-    role_owns,
+    DeepId3, FrameStatus, Id3FrameTruth, Id3TextTruth, comment_description, comment_owned,
+    decode_lang_text, decode_uslt, parse_id3_deep, people_pairs, people_sources, performer_pair,
+    performer_text, role_owns,
 };
 use super::id3_edit::{self, Id3Edit};
 use super::id3_upgrade::{as_saved, frames_kept_once, unmovable_frames, upgrade_notes};
@@ -103,7 +103,17 @@ impl TagFormat for Id3 {
             .filter(|frame| frame.text.is_none() && is_raw_native_id(&frame.id))
             .filter(|frame| frame.id != "COMM" || !comment_owned(&frame.payload))
             .filter(|frame| frame.payload.len() > MAX_RAW_NATIVE_BYTES)
-            .map(|frame| (format!("id3:{}", frame.id), LeftAlone::OverSizeLimit))
+            .map(|frame| {
+                let key = if frame.id == "COMM" {
+                    match comment_description(&frame.payload) {
+                        Some(desc) => format!("id3:COMM:{desc}"),
+                        None => "id3:COMM".to_owned(),
+                    }
+                } else {
+                    format!("id3:{}", frame.id)
+                };
+                (key, LeftAlone::OverSizeLimit)
+            })
             .collect();
         Ok(TagsKept {
             refusal: None,
@@ -317,6 +327,50 @@ fn id3_native(tag: &DeepId3) -> BTreeMap<String, Vec<String>> {
     ids.sort_unstable();
     ids.dedup();
     for id in ids {
+        if id == "COMM" {
+            let mut described: BTreeMap<String, Vec<&[u8]>> = BTreeMap::new();
+            let mut undecodable: Vec<&[u8]> = Vec::new();
+            for payload in native_pool(&tag.frames, id) {
+                match comment_description(payload) {
+                    Some(desc) => described.entry(desc).or_default().push(payload),
+                    None => undecodable.push(payload),
+                }
+            }
+            for (desc, payloads) in described {
+                let (listed, _) = raw_listing(&payloads);
+                if listed.is_empty() {
+                    continue;
+                }
+                out.insert(
+                    format!("id3:COMM:{desc}"),
+                    listed
+                        .into_iter()
+                        .map(|payload| {
+                            base64::Engine::encode(
+                                &base64::engine::general_purpose::STANDARD,
+                                payload,
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            let (listed, _) = raw_listing(&undecodable);
+            if !listed.is_empty() {
+                out.insert(
+                    "id3:COMM".to_owned(),
+                    listed
+                        .into_iter()
+                        .map(|payload| {
+                            base64::Engine::encode(
+                                &base64::engine::general_purpose::STANDARD,
+                                payload,
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            continue;
+        }
         let (listed, _) = raw_listing(&native_pool(&tag.frames, id));
         if listed.is_empty() {
             continue;
@@ -367,12 +421,71 @@ fn native_pool<'a>(frames: &'a [Id3FrameTruth], id: &str) -> Vec<&'a [u8]> {
         .collect()
 }
 
+/// Every `COMM` frame after a description-scoped `id3:COMM:<desc>` edit:
+/// replaces only `COMM` frames matching `desc` (exact case-sensitive match,
+/// matching the key emitted by `id3_native`), leaving owned empty-description
+/// comments, other described `COMM` frames, and undecodable `COMM` frames
+/// untouched.
+pub(super) fn raw_after_comm_desc(
+    current: &[Vec<u8>],
+    desc: &str,
+    payloads: &[Vec<u8>],
+) -> Vec<Vec<u8>> {
+    let mut matching: Vec<&[u8]> = Vec::new();
+    let mut kept: Vec<Vec<u8>> = Vec::new();
+    for frame in current {
+        if comment_description(frame)
+            .as_deref()
+            .is_some_and(|held| held == desc)
+        {
+            matching.push(frame.as_slice());
+        } else {
+            kept.push(frame.clone());
+        }
+    }
+    let (_, left) = raw_listing(&matching);
+    kept.extend(left.into_iter().map(<[u8]>::to_vec));
+    kept.extend(payloads.iter().cloned());
+    kept
+}
+
 /// Every frame of a raw id after a native edit of it, starting from
 /// `current`: the listed frames give way to `payloads`, the rest stay.
 /// A `COMM` edit leaves the comment field's frames alone unless it
 /// carries one itself: a native item recorded before the comment was a
 /// field listed those frames too, and replaying it puts them back.
+/// For undecodable `COMM` payloads (emitted under `"id3:COMM"`), only the
+/// undecodable pool is replaced when described `COMM` frames exist alongside
+/// them (both during scrubbing and when restoring undecodable frames), while
+/// legacy `"id3:COMM"` snapshots carrying described frames still replay cleanly.
 pub(super) fn raw_after(current: &[Vec<u8>], id: &str, payloads: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    if id == "COMM" {
+        let replaces_owned = payloads.iter().any(|payload| comment_owned(payload));
+        let carries_described = payloads
+            .iter()
+            .any(|payload| comment_description(payload).is_some());
+        let has_undecodable = current
+            .iter()
+            .any(|payload| !comment_owned(payload) && comment_description(payload).is_none());
+        let carries_undecodable = payloads
+            .iter()
+            .any(|payload| !comment_owned(payload) && comment_description(payload).is_none());
+        if !replaces_owned && !carries_described && (has_undecodable || carries_undecodable) {
+            let mut pool: Vec<&[u8]> = Vec::new();
+            let mut kept: Vec<Vec<u8>> = Vec::new();
+            for frame in current {
+                if !comment_owned(frame) && comment_description(frame).is_none() {
+                    pool.push(frame.as_slice());
+                } else {
+                    kept.push(frame.clone());
+                }
+            }
+            let (_, left) = raw_listing(&pool);
+            kept.extend(left.into_iter().map(<[u8]>::to_vec));
+            kept.extend(payloads.iter().cloned());
+            return kept;
+        }
+    }
     let replaces_owned = id == "COMM" && payloads.iter().any(|payload| comment_owned(payload));
     let (pool, mut kept): (Vec<&[u8]>, Vec<Vec<u8>>) = if id == "COMM" && !replaces_owned {
         let (owned, rest): (Vec<&Vec<u8>>, Vec<&Vec<u8>>) =

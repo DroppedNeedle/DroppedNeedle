@@ -747,7 +747,7 @@ async fn undo_written(app: &TestApp, headers: &[(&str, &str)], tags: &str, job: 
 /// still being placed are refused before any job is made.
 #[tokio::test]
 async fn an_editions_tags_are_written_as_the_folders_profile_says() {
-    use droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID as PICARD;
+    use droppedneedle_library::management::settings::EVERYTHING_PROFILE_ID as PICARD;
     use droppedneedle_library::tags::save::read_document;
     use droppedneedle_library::tags::{TagField, read_fields};
     const SCRIPT: &str = "33333333-3333-4333-8333-333333333333";
@@ -1147,7 +1147,7 @@ async fn an_editions_tags_are_written_as_the_folders_profile_says() {
 /// label a person saved.
 #[tokio::test]
 async fn a_tagging_script_reads_the_files_values_and_writes_the_label() {
-    use droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID as PICARD;
+    use droppedneedle_library::management::settings::TAG_FILES_ONLY_PROFILE_ID as PICARD;
     use droppedneedle_library::tags::save::{TagEdit, save_tags};
     use droppedneedle_library::tags::{TagField, read_fields};
 
@@ -4222,7 +4222,7 @@ async fn library_journey_undo_automatic_edition() {
         .remove("settings_revision");
     settings["root_assignments"] = json!([{
         "root_id": "music",
-        "profile_id": droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID,
+        "profile_id": droppedneedle_library::management::settings::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID,
         "enabled": true,
     }]);
     let (status, body) = app

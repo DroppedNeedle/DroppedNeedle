@@ -48,7 +48,7 @@ pub enum Value {
 }
 
 impl Value {
-    fn truthy(&self) -> bool {
+    pub fn truthy(&self) -> bool {
         match self {
             Self::Null => false,
             Self::Text(text) => !text.is_empty(),
@@ -167,7 +167,7 @@ fn arity(name: &str) -> Option<(usize, usize)> {
         "equals" | "eq" | "contains" => (2, 2),
         "slice" | "pad" => (2, 3),
         "lower" | "upper" | "title" | "first" | "sortname" | "sort_name" | "asciifold"
-        | "ascii_fold" | "not" | "is_empty" | "empty" => (1, 1),
+        | "ascii_fold" | "initial" | "not" | "is_empty" | "empty" => (1, 1),
         "join" | "pathsafe" | "path_safe" => (1, 2),
         _ => return None,
     })
@@ -525,9 +525,10 @@ fn slice_bounds(len: usize, start: i64, end: Option<i64>) -> (usize, usize) {
 }
 
 fn title_case(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut previous_cased = false;
-    for c in text.chars() {
+    for (idx, &c) in chars.iter().enumerate() {
         if c.is_alphabetic() {
             if previous_cased {
                 out.extend(c.to_lowercase());
@@ -535,6 +536,11 @@ fn title_case(text: &str) -> String {
                 out.extend(c.to_uppercase());
             }
             previous_cased = true;
+        } else if matches!(c, '\'' | '\u{2019}')
+            && previous_cased
+            && chars.get(idx + 1).is_some_and(|next| next.is_alphabetic())
+        {
+            out.push(c);
         } else {
             out.push(c);
             previous_cased = false;
@@ -544,7 +550,32 @@ fn title_case(text: &str) -> String {
 }
 
 fn ascii_fold(text: &str) -> String {
-    text.nfkd().filter(char::is_ascii).collect()
+    deunicode::deunicode(text)
+}
+
+/// The one-letter ASCII bucket for a name: strips leading English articles
+/// (`the`, `an`, `a`) when followed by more text, transliterates via
+/// `deunicode`, and returns the first ASCII letter uppercased or `"#"`.
+pub(crate) fn initial_bucket(text: &str) -> String {
+    let trimmed = text.trim();
+    let lowered = trimmed.to_ascii_lowercase();
+    let stripped = ["the ", "an ", "a "]
+        .into_iter()
+        .find_map(|article| {
+            lowered
+                .starts_with(article)
+                .then(|| trimmed[article.len()..].trim_start())
+                .filter(|rest| !rest.is_empty())
+        })
+        .unwrap_or(trimmed);
+    let folded = deunicode::deunicode(stripped);
+    folded
+        .trim_start()
+        .chars()
+        .next()
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "#".to_owned())
 }
 
 fn invalid_path_char(c: char) -> bool {
@@ -613,6 +644,7 @@ fn call(name: &str, values: Vec<Value>, line: usize, column: usize) -> Result<Va
         "lower" => Value::Text(text(0).to_lowercase()),
         "upper" => Value::Text(text(0).to_uppercase()),
         "title" => Value::Text(title_case(&text(0))),
+        "initial" => Value::Text(initial_bucket(&text(0))),
         "first" => match values.into_iter().next().unwrap_or_default() {
             Value::List(items) if !items.is_empty() => Value::Text(items[0].clone()),
             other => other,
@@ -1165,9 +1197,18 @@ fn finish_path(
     compat: &PathCompatibilitySettings,
     root: &str,
 ) -> Result<String, ScriptFault> {
-    let parts: Vec<&str> = rendered.split('/').collect();
-    if rendered.is_empty() || rendered.starts_with('/') || parts.iter().any(|part| part.is_empty())
-    {
+    if rendered.is_empty() || rendered.starts_with('/') || rendered.ends_with('/') {
+        return fault(
+            "The naming script made an empty folder or file name, or a path that leaves the library folder.",
+            1,
+            1,
+        );
+    }
+    let parts: Vec<&str> = rendered
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
         return fault(
             "The naming script made an empty folder or file name, or a path that leaves the library folder.",
             1,
@@ -1718,5 +1759,79 @@ mod tests {
             check_path_limits(&valid_250, &long_leaf_compat, "/m").is_ok(),
             "valid 250-byte leaf under max_component=255 must be allowed"
         );
+    }
+
+    #[test]
+    fn empty_segments_collapse_while_edge_slashes_fail_and_acdc_stays_safe() {
+        let compat = PathCompatibilitySettings::default();
+        let collapsed = render_path(
+            "{albumartist}/{album}/{disc_subtitle}/{track:02d} - {title}.{ext}",
+            &vars(&[
+                ("albumartist", Value::Text("AC/DC".into())),
+                ("album", Value::Text("Back in Black".into())),
+                ("disc_subtitle", Value::Text(String::new())),
+                ("track", Value::Int(1)),
+                ("title", Value::Text("Hells Bells".into())),
+                ("ext", Value::Text("flac".into())),
+            ]),
+            &compat,
+            "/music",
+        )
+        .expect("interior empty segment collapses");
+        assert_eq!(collapsed, "AC_DC/Back in Black/01 - Hells Bells.flac");
+
+        assert!(
+            render_path(
+                "{year}/{title}.{ext}",
+                &vars(&[
+                    ("year", Value::Text(String::new())),
+                    ("title", Value::Text("Song".into())),
+                    ("ext", Value::Text("flac".into())),
+                ]),
+                &compat,
+                "/music",
+            )
+            .is_err(),
+            "leading slash must still be refused"
+        );
+        assert!(
+            render_path(
+                "{album}/{title}",
+                &vars(&[
+                    ("album", Value::Text("Album".into())),
+                    ("title", Value::Text(String::new())),
+                ]),
+                &compat,
+                "/music",
+            )
+            .is_err(),
+            "trailing slash must still be refused"
+        );
+    }
+
+    #[test]
+    fn deunicode_title_case_contractions_and_initial_function() {
+        assert_eq!(ascii_fold("Øresund"), "Oresund");
+        assert_eq!(ascii_fold("Straße"), "Strasse");
+        assert_eq!(ascii_fold("Łódź"), "Lodz");
+        let jp = ascii_fold("坂本龍一");
+        assert!(jp.is_ascii() && !jp.trim().is_empty(), "got {jp:?}");
+
+        assert_eq!(title_case("don't stop believing"), "Don't Stop Believing");
+        assert_eq!(title_case("it's a test"), "It's A Test");
+        assert_eq!(title_case("it\u{2019}s fine"), "It\u{2019}s Fine");
+        assert_eq!(title_case("'hello'"), "'Hello'");
+
+        assert_eq!(initial_bucket("The Cure"), "C");
+        assert_eq!(initial_bucket("A Perfect Circle"), "P");
+        assert_eq!(initial_bucket("An Awesome Wave"), "A");
+        assert_eq!(initial_bucket("The"), "T");
+        assert_eq!(initial_bucket("Øresund"), "O");
+        assert_eq!(initial_bucket("Édith Piaf"), "E");
+        assert_eq!(initial_bucket("100 gecs"), "#");
+
+        let expr = compile_expression("initial(\"The Cure\")", 1, 1).expect("compile");
+        let val = evaluate(&expr, &Variables::new(), &mut Budget::default()).expect("eval");
+        assert_eq!(val, Value::Text("C".into()));
     }
 }

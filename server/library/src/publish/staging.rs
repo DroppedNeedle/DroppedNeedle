@@ -111,6 +111,161 @@ pub fn stage_tags_with_bytes(
         .map_err(|error| map_tags_error(temp, error))
 }
 
+/// Write `bytes` over journal temp `temp` and fsync it.
+fn overwrite_temp(temp: &Path, bytes: &[u8]) -> Result<(), PublishError> {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(temp)?;
+    file.write_all(bytes)?;
+    super::journal::fsync_file(&file)?;
+    Ok(())
+}
+
+/// Parse scan metadata and wrap a staged byte buffer as `SavedInPlace`.
+fn saved_from_bytes(
+    temp: &Path,
+    format: AudioFormat,
+    bytes: &[u8],
+    edits_applied: usize,
+) -> Result<super::super::tags::save::SavedInPlace, PublishError> {
+    let sha256 = super::snapshots::sha256_hex(bytes);
+    let (tag, header) = match crate::tags::read::read_tagged_from_bytes(bytes, temp) {
+        Ok(tagged) => crate::tags::read::scan_metadata_from_bytes(bytes, format, &tagged),
+        Err(error) => {
+            return Err(PublishError::TagRefused(
+                format!("staged file unreadable: {error}").into(),
+            ));
+        }
+    };
+    Ok(super::super::tags::save::SavedInPlace {
+        report: super::super::tags::save::SaveReport {
+            format,
+            id3_version: None,
+            edits_applied,
+        },
+        sha256,
+        size: bytes.len() as u64,
+        tag,
+        header,
+        audio_verified_unchanged: true,
+    })
+}
+
+/// Reconstruct the exact original bytes in journal temp `temp` from a captured
+/// header-only raw Undo blob, verifying BOTH the core audio digest AND that the
+/// reconstructed bytes match `expected_source_sha256` before replacing `temp`.
+pub fn stage_raw_header_restore(
+    temp: &Path,
+    format: AudioFormat,
+    raw_blob: &[u8],
+    restore: &super::planner::RawHeaderRestore,
+) -> Result<super::super::tags::save::SavedInPlace, PublishError> {
+    let current_bytes = std::fs::read(temp)?;
+    let mut reconstructed = Vec::with_capacity(current_bytes.len());
+    super::super::tags::save::raw_header::reconstruct_raw_header(
+        format,
+        raw_blob,
+        &current_bytes,
+        &restore.snapshot.original_audio_digest,
+        &mut reconstructed,
+    )
+    .map_err(|refusal| {
+        map_tags_error(
+            temp,
+            TagsError::SaveRefused {
+                path: temp.display().to_string(),
+                refusal,
+            },
+        )
+    })?;
+    if super::snapshots::sha256_hex(&reconstructed) != restore.expected_source_sha256 {
+        return Err(PublishError::TagRefused(
+            "raw header restore did not reproduce expected original file hash".into(),
+        ));
+    }
+    overwrite_temp(temp, &reconstructed)?;
+    saved_from_bytes(temp, format, &reconstructed, 1)
+}
+
+/// Capture a header-only raw Undo blob, heal structural container defects in
+/// memory, optionally apply tag/picture updates on top, and verify BOTH
+/// `core_audio_digest(before) == core_audio_digest(after)` AND bit-for-bit
+/// reconstruction (`sha256 == source_sha256`) before returning.
+pub fn stage_normalized_tags(
+    temp: &Path,
+    format: AudioFormat,
+    managed_updates: &TagUpdates,
+    pictures: Option<&[super::super::tags::save::PictureSpec]>,
+    original_bytes: Option<Vec<u8>>,
+    source_sha256: &str,
+) -> Result<
+    (
+        super::super::tags::save::SavedInPlace,
+        super::super::tags::save::RawHeaderSnapshot,
+        Vec<u8>,
+    ),
+    PublishError,
+> {
+    use super::super::tags::save::raw_header;
+    let map_refusal = |refusal: Refusal| {
+        map_tags_error(
+            temp,
+            TagsError::SaveRefused {
+                path: temp.display().to_string(),
+                refusal,
+            },
+        )
+    };
+    let original_bytes = match original_bytes {
+        Some(bytes) => bytes,
+        None => std::fs::read(temp)?,
+    };
+    let (raw_snapshot, raw_blob) =
+        raw_header::capture_raw_header(format, &original_bytes).map_err(map_refusal)?;
+    let healed_bytes =
+        raw_header::heal_container_bytes(format, &original_bytes).map_err(map_refusal)?;
+    overwrite_temp(temp, &healed_bytes)?;
+    let saved = if !managed_updates.is_empty()
+        || pictures.is_some()
+        || raw_header::needs_structural_healing(format, &healed_bytes)
+    {
+        let edits = tag_edits(managed_updates);
+        super::super::tags::save::save_in_place_with_bytes(
+            temp,
+            &edits,
+            pictures,
+            Some(healed_bytes),
+        )
+        .map_err(|error| map_tags_error(temp, error))?
+    } else {
+        saved_from_bytes(temp, format, &healed_bytes, 1)?
+    };
+    let final_bytes = std::fs::read(temp)?;
+    let final_digest = raw_header::core_audio_digest(format, &final_bytes).map_err(map_refusal)?;
+    if final_digest != raw_snapshot.original_audio_digest {
+        return Err(PublishError::TagRefused(
+            "normalized file audio digest diverged from original".into(),
+        ));
+    }
+    let mut round_trip = Vec::with_capacity(original_bytes.len());
+    raw_header::reconstruct_raw_header(
+        format,
+        &raw_blob,
+        &final_bytes,
+        &raw_snapshot.original_audio_digest,
+        &mut round_trip,
+    )
+    .map_err(map_refusal)?;
+    if super::snapshots::sha256_hex(&round_trip) != source_sha256 {
+        return Err(PublishError::TagRefused(
+            "raw header undo round-trip did not reproduce original file bytes".into(),
+        ));
+    }
+    Ok((saved, raw_snapshot, raw_blob))
+}
+
 /// Read the current semantic tag document for one audio file: every
 /// field the staged writer can write back. Undo and baseline restore
 /// replay `managed` through staging, so anything stored here must

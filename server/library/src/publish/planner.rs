@@ -133,6 +133,23 @@ pub struct PlanItem {
     /// adoption has one by the time it publishes; one without is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed: Option<SealedRow>,
+    /// Heal structural tag/container defects before applying edits, capturing
+    /// a verified header-only raw undo blob.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub normalize_tags: bool,
+    /// Reconstruct exact original bytes from a captured header-only raw undo
+    /// blob instead of replaying semantic tag edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_header_restore: Option<RawHeaderRestore>,
+}
+
+/// Header-only raw restore instruction attached to Undo / Baseline Restore items.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RawHeaderRestore {
+    pub snapshot: crate::tags::save::RawHeaderSnapshot,
+    /// Exact SHA-256 of the original file before normalization, verified after
+    /// reconstruction before replacing the temp file.
+    pub expected_source_sha256: String,
 }
 
 /// A file generated from no source (see [`PlanItem::outputs`]).
@@ -713,7 +730,15 @@ pub fn seal_rows(
         {
             return Err(changed());
         }
-        let album_release_group_mbid = row.album_release_group_mbid.clone().ok_or_else(changed)?;
+        let is_local = item
+            .identity
+            .release_mbid
+            .starts_with(crate::management::custom::LOCAL_PREFIX);
+        let album_release_group_mbid = if is_local {
+            row.album_release_group_mbid.clone().unwrap_or_default()
+        } else {
+            row.album_release_group_mbid.clone().ok_or_else(changed)?
+        };
         item.sealed = Some(SealedRow {
             album_id: row.album_id.clone(),
             stat_revision: row.stat_revision.clone(),
@@ -737,15 +762,18 @@ pub(crate) fn first_moved<'a>(
     for (track_id, seal) in tracks {
         let unchanged = match (seal, current.get(*track_id)) {
             (Some(seal), Some(row)) => {
+                let expected_album_rev = (seal.album_identity_revision != 0)
+                    .then_some(seal.album_identity_revision as i64);
+                let expected_rg = (!seal.row.album_release_group_mbid.is_empty())
+                    .then_some(seal.row.album_release_group_mbid.as_str());
                 let mapping = (seal.mapping_revision != 0).then_some(seal.mapping_revision as i64);
                 row.root_id == seal.source_root
                     && row.relative_path == seal.source_rel
                     && row.availability == Availability::Indexed
                     && row.stat_revision == seal.row.stat_revision
                     && row.album_id == seal.row.album_id
-                    && row.album_revision == Some(seal.album_identity_revision as i64)
-                    && row.album_release_group_mbid.as_deref()
-                        == Some(seal.row.album_release_group_mbid.as_str())
+                    && row.album_revision == expected_album_rev
+                    && row.album_release_group_mbid.as_deref() == expected_rg
                     && row.album_release_mbid == seal.row.album_release_mbid
                     && row.mapping_revision == mapping
                     && row.recording_mbid == seal.row.recording_mbid
@@ -1779,6 +1807,8 @@ mod tests {
             outputs: Vec::new(),
             removals: Vec::new(),
             sealed: None,
+            normalize_tags: false,
+            raw_header_restore: None,
             adopt: None,
             replaces: recycle.map(|path| Replacement {
                 sha256: "old".to_owned(),

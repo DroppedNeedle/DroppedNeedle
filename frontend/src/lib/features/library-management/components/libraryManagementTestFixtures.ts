@@ -161,7 +161,8 @@ export function baseSettings(): LibraryManagementSettingsResponse {
 					tagging_script_ids: [],
 					preserve_fields: [],
 					scrub_unmanaged_tags: false,
-					preserve_embedded_art_during_scrub: true
+					preserve_embedded_art_during_scrub: true,
+					normalize_tags: false
 				},
 				genres: {
 					enabled: true,
@@ -206,7 +207,8 @@ export function baseSettings(): LibraryManagementSettingsResponse {
 						windows_legacy_path_limit: false
 					},
 					move_sidecars: true,
-					sidecar_patterns: ['*.cue']
+					sidecar_patterns: ['*.cue'],
+					path_rules: []
 				},
 				enrichment: {
 					lyrics: {
@@ -219,7 +221,7 @@ export function baseSettings(): LibraryManagementSettingsResponse {
 					replaygain: { enabled: false, mode: 'preserve', album_aware: true, required: false }
 				},
 				notification: { refresh_external_servers: false },
-				identity: { automatic_edition_acceptance_enabled: false }
+				identity: { automatic_edition_acceptance_enabled: false, unmatched_albums: 'skip' }
 			}
 		],
 		default_profile_id: profileId,

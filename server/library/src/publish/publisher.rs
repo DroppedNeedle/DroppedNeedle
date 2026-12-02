@@ -2087,7 +2087,10 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
             let pictures = self
                 .planned_pictures(item)
                 .map_err(|error| error.track(&item.track_id))?;
-            let tags_change = !item.managed_updates.is_empty() || pictures.is_some();
+            let tags_change = !item.managed_updates.is_empty()
+                || pictures.is_some()
+                || item.normalize_tags
+                || item.raw_header_restore.is_some();
             let temp = if tags_change {
                 let extension = super::staging::writable_extension(item.format)
                     .map_err(|error| error.track(&item.track_id))?;
@@ -2149,6 +2152,8 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
             // When tags change, capture the source bytes up to the memory cap
             // without a premature pre-tag fsync so `stage_tags_with_bytes`
             // parses pre-edit tags from memory, edits in place, and syncs once.
+            let mut captured_raw_header: Option<(crate::tags::save::RawHeaderSnapshot, Vec<u8>)> =
+                None;
             let staged_sha = if tags_change {
                 let (read, original_bytes) = paths::copy_hashed_for_tag_edit(
                     &source,
@@ -2162,17 +2167,62 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                     ));
                 }
                 self.known.record(read.stat, &read.sha256);
-                let saved = super::staging::stage_tags_with_bytes(
-                    &temp,
-                    &item.managed_updates,
-                    pictures.as_deref(),
-                    original_bytes,
-                )
-                .map_err(|error| {
-                    error
-                        .track(&item.track_id)
-                        .file(&item.source_root, &item.source_rel)
-                })?;
+                let saved = if let Some(raw_restore) = &item.raw_header_restore {
+                    let raw_blob = self.blob(&raw_restore.snapshot.blob_sha256)?;
+                    super::staging::stage_raw_header_restore(
+                        &temp,
+                        item.format,
+                        &raw_blob,
+                        raw_restore,
+                    )
+                    .map_err(|error| {
+                        error
+                            .track(&item.track_id)
+                            .file(&item.source_root, &item.source_rel)
+                    })?
+                } else {
+                    let original_bytes = if item.normalize_tags && original_bytes.is_none() {
+                        Some(std::fs::read(&temp)?)
+                    } else {
+                        original_bytes
+                    };
+                    let needs_heal = item.normalize_tags
+                        && original_bytes.as_deref().is_some_and(|bytes| {
+                            crate::tags::save::raw_header::needs_structural_healing(
+                                item.format,
+                                bytes,
+                            )
+                        });
+                    if needs_heal {
+                        let (saved, snap, raw_blob) = super::staging::stage_normalized_tags(
+                            &temp,
+                            item.format,
+                            &item.managed_updates,
+                            pictures.as_deref(),
+                            original_bytes,
+                            &item.fingerprint.sha256,
+                        )
+                        .map_err(|error| {
+                            error
+                                .track(&item.track_id)
+                                .file(&item.source_root, &item.source_rel)
+                        })?;
+                        captured_raw_header = Some((snap, raw_blob));
+                        saved
+                    } else {
+                        super::staging::stage_tags_with_bytes(
+                            &temp,
+                            &item.managed_updates,
+                            pictures.as_deref(),
+                            original_bytes,
+                        )
+                        .map_err(|error| {
+                            error
+                                .track(&item.track_id)
+                                .file(&item.source_root, &item.source_rel)
+                        })?
+                    }
+                };
                 if mode.is_some() {
                     let (file, _) = paths::open_regular(&temp)?;
                     paths::lend_mode(&file, mode, &temp);
@@ -2204,7 +2254,7 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
             }
             self.maybe_crash(CrashPoint::AfterTempWritten)?;
             if item.adopt.is_none() {
-                self.capture_before(bundle, item, before)?;
+                self.capture_before(bundle, item, before, captured_raw_header)?;
             }
             // Staged only once its before-state is kept: recovery resumes
             // a bundle only when every row is staged. This durable write
@@ -2245,6 +2295,7 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
         bundle: &PlanBundle,
         item: &super::planner::PlanItem,
         before: TagDocument,
+        raw_header: Option<(crate::tags::save::RawHeaderSnapshot, Vec<u8>)>,
     ) -> Result<(), PublishError> {
         let retention = self.undo_retention_days.load(Ordering::Relaxed);
         let (today, expires) = (self.today_day, self.today_day + retention);
@@ -2254,6 +2305,9 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                 prior_management_state(conn, &item.track_id)?,
             ))
         })?;
+        let raw_header_sha = raw_header
+            .as_ref()
+            .map(|(snap, _)| snap.blob_sha256.clone());
         let before_state = super::undo::BeforeState {
             doc: before,
             source_root: item.source_root.clone(),
@@ -2261,11 +2315,15 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
             source_rel: item.source_rel.clone(),
             mgmt_state_before: prior_mgmt.clone(),
             management_state_before: prior_full,
+            raw_header_blob: raw_header.as_ref().map(|(snap, _)| snap.clone()),
         };
         let doc = before_state.to_bytes()?;
         let pictures = &before_state.doc.picture_bytes;
         let mut blobs: Vec<&[u8]> = vec![&doc];
         blobs.extend(pictures.values().map(Vec::as_slice));
+        if let Some((_, raw_bytes)) = &raw_header {
+            blobs.push(raw_bytes.as_slice());
+        }
         self.blobs.keep(
             &self.db,
             Lane::Background,
@@ -2281,8 +2339,19 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                         .into(),
                     ));
                 }
-                if !pictures.keys().eq(hashes.iter().skip(1)) {
+                let pic_end = 1 + pictures.len();
+                if !pictures
+                    .keys()
+                    .eq(hashes.get(1..pic_end).unwrap_or(&[]).iter())
+                {
                     return Err(PublishError::Snapshot("picture bytes hash mismatch".into()));
+                }
+                if let Some(expected_raw) = raw_header_sha.as_deref()
+                    && hashes.get(pic_end).map(String::as_str) != Some(expected_raw)
+                {
+                    return Err(PublishError::Snapshot(
+                        "raw header blob hash mismatch".into(),
+                    ));
                 }
                 let blob = hashes
                     .first()
@@ -2295,6 +2364,9 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                 if baselines.get(&item.track_id)?.is_none() {
                     for sha256 in pictures.keys() {
                         snapshots.add_ref(sha256, BlobOwner::Baseline, &item.track_id)?;
+                    }
+                    if let Some(raw_sha) = raw_header_sha.as_deref() {
+                        snapshots.add_ref(raw_sha, BlobOwner::Baseline, &item.track_id)?;
                     }
                     match baselines.capture(
                         &item.track_id,
@@ -2309,6 +2381,9 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                 }
                 for sha256 in pictures.keys() {
                     snapshots.add_ref(sha256, BlobOwner::Operation, &bundle.id)?;
+                }
+                if let Some(raw_sha) = raw_header_sha.as_deref() {
+                    snapshots.add_ref(raw_sha, BlobOwner::Operation, &bundle.id)?;
                 }
                 snapshots.record(
                     &format!("{}-{}", bundle.id, item.track_id),

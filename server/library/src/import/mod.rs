@@ -1333,6 +1333,8 @@ impl Imports {
                 outputs: Vec::new(),
                 removals: Vec::new(),
                 sealed: None,
+                normalize_tags: false,
+                raw_header_restore: None,
             });
         }
         write_provenance(staged_dir, ctx.import, bundle_id, &items)

@@ -417,6 +417,15 @@ pub(super) fn comment_owned(payload: &[u8]) -> bool {
     decode_lang_text(payload).is_ok_and(|(_, description, _)| description.is_empty())
 }
 
+/// Non-empty description of a decodable `COMM` frame (`None` for empty-description
+/// owned comments and for undecodable payloads).
+pub(super) fn comment_description(payload: &[u8]) -> Option<String> {
+    decode_lang_text(payload)
+        .ok()
+        .map(|(_, description, _)| description)
+        .filter(|description| !description.is_empty())
+}
+
 /// Strings for a frame this wrapper builds, each terminated: UTF-8 in
 /// v2.4, UTF-16 with a byte-order mark in v2.3 (which has no UTF-8).
 /// Returns the encoding byte and the body.

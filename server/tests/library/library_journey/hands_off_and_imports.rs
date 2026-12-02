@@ -3946,12 +3946,7 @@ async fn import_and_management_name_a_file_alike() {
         )
         .expect("admin row");
     let mut settings = lm::initial_settings();
-    let picard = settings
-        .profiles
-        .iter()
-        .find(|profile| profile.id == lm::PICARD_ORGANIZER_PROFILE_ID)
-        .expect("picard preset")
-        .clone();
+    let picard = lm::picard_style_organizer_profile();
     for (n, script) in scripts.iter().enumerate() {
         settings.naming_scripts.push(NamingScript {
             id: format!("script-{n}"),

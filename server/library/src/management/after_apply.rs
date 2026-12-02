@@ -242,13 +242,20 @@ impl Management {
                                 &mark.album_id,
                                 album.as_ref(),
                             )?;
+                            let is_local = release.as_deref().is_some_and(|release| {
+                                release.starts_with(super::custom::LOCAL_PREFIX)
+                            });
                             let track = read_track_identity(tx, &mark.track_id)?;
                             let release_track = super::organized::applied_release_track(
                                 track.as_ref(),
                                 release.as_deref(),
                             );
-                            let album_identity = album.map(|identity| identity.row_revision);
-                            let track_identity = track.map(|identity| identity.row_revision);
+                            let album_identity = album
+                                .map(|identity| identity.row_revision)
+                                .or_else(|| is_local.then_some(0));
+                            let track_identity = track
+                                .map(|identity| identity.row_revision)
+                                .or_else(|| is_local.then_some(0));
                             store::mark_managed(
                                 tx,
                                 &ManagedMark {

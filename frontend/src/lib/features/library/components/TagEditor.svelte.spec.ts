@@ -74,6 +74,7 @@ const context = (acceptedIdentity = true): LibraryManagementTagEditorContext => 
 	track_revision: 3,
 	album_revision: 5,
 	accepted_identity: acceptedIdentity,
+	local_tags: !acceptedIdentity,
 	identity_reason: acceptedIdentity ? null : 'TRACK_NOT_MAPPED',
 	fields: [
 		{

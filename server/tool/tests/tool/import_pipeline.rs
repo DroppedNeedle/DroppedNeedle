@@ -1186,11 +1186,14 @@ async fn v2_management_fields_carry_over_as_they_were() {
     use droppedneedle_kernel::runtime_config::sections::FieldMode;
     use droppedneedle_library::management::settings::service::LibraryManagementService;
     use droppedneedle_library::management::settings::{
-        PICARD_ORGANIZER_PROFILE_ID, initial_settings,
+        PICARD_ORGANIZER_PROFILE_ID, initial_settings, picard_style_organizer_profile,
     };
     use std::sync::Arc;
 
-    let mut management = serde_json::to_value(initial_settings()).unwrap();
+    let mut base = initial_settings();
+    base.profiles = vec![picard_style_organizer_profile()];
+    base.default_profile_id = PICARD_ORGANIZER_PROFILE_ID.to_owned();
+    let mut management = serde_json::to_value(base).unwrap();
     let fields: Vec<Value> = V2_MANAGED_FIELDS
         .iter()
         .filter(|name| **name != "artist_sort")
@@ -1290,11 +1293,18 @@ async fn v2_profile_that_ticked_other_gets_the_role_fields() {
     use droppedneedle_kernel::runtime_config::sections::FieldMode;
     use droppedneedle_library::management::settings::service::LibraryManagementService;
     use droppedneedle_library::management::settings::{
-        COMPLETE_LIBRARY_ORGANIZER_PROFILE_ID, PICARD_ORGANIZER_PROFILE_ID, initial_settings,
+        COMPLETE_LIBRARY_ORGANIZER_PROFILE_ID, PICARD_ORGANIZER_PROFILE_ID,
+        complete_library_organizer_profile, initial_settings, picard_style_organizer_profile,
     };
     use std::sync::Arc;
 
-    let mut management = serde_json::to_value(initial_settings()).unwrap();
+    let mut base = initial_settings();
+    base.profiles = vec![
+        picard_style_organizer_profile(),
+        complete_library_organizer_profile(),
+    ];
+    base.default_profile_id = PICARD_ORGANIZER_PROFILE_ID.to_owned();
+    let mut management = serde_json::to_value(base).unwrap();
     let fields: Vec<Value> = V2_MANAGED_FIELDS
         .iter()
         .map(

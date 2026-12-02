@@ -92,6 +92,9 @@ pub struct ManagementTagEditorView {
     pub track_revision: i64,
     pub album_revision: i64,
     pub accepted_identity: bool,
+    /// True when the track is edited directly from local tags without an
+    /// accepted MusicBrainz identity.
+    pub local_tags: bool,
     /// Why the file has no accepted match, as a reason code.
     pub identity_reason: Option<String>,
     pub fields: Vec<ManagementTagEditorFieldView>,
@@ -110,6 +113,7 @@ impl From<EditorContext> for ManagementTagEditorView {
             track_revision: context.track_revision,
             album_revision: context.album_revision,
             accepted_identity: context.accepted_identity,
+            local_tags: context.local_tags,
             identity_reason: context.identity_reason,
             fields: context
                 .fields

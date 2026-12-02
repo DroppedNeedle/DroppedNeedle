@@ -2353,7 +2353,15 @@ fn native_items_scrub_and_restore() {
     )
     .unwrap();
     let held = read_document(track_file(&path)).unwrap().native;
-    assert_eq!(held.get("id3:COMM"), Some(&vec![comment.clone()]), "COMM");
+    assert_eq!(
+        held.get("id3:COMM:note"),
+        Some(&vec![comment.clone()]),
+        "COMM"
+    );
+    assert!(
+        !held.contains_key("id3:COMM"),
+        "described COMM uses id3:COMM:<desc>"
+    );
     assert_eq!(held.get("id3:PRIV"), Some(&vec![private.clone()]), "PRIV");
     assert_eq!(held.get("id3:WOAR"), Some(&vec![link.clone()]), "WOAR");
     tags::save_tags(
@@ -2367,7 +2375,11 @@ fn native_items_scrub_and_restore() {
     let scrubbed = read_document(track_file(&path)).unwrap().native;
     assert!(!scrubbed.contains_key("id3:PRIV"), "PRIV scrubbed");
     assert!(!scrubbed.contains_key("id3:WOAR"), "WOAR scrubbed");
-    assert_eq!(scrubbed.get("id3:COMM"), Some(&vec![comment]), "COMM kept");
+    assert_eq!(
+        scrubbed.get("id3:COMM:note"),
+        Some(&vec![comment]),
+        "COMM kept"
+    );
     tags::save_tags(
         &path,
         &[
@@ -5656,4 +5668,164 @@ fn opus_in_ogg_sniffs_across_read_cover_kept_and_save_roundtrip() {
 
     let reread = tags::read::read_tag_only(tf, AudioFormat::Ogg).expect("reread");
     assert_eq!(reread.title, "Sniffed Opus Title");
+}
+
+/// Described ID3 `COMM` frames are keyed as `id3:COMM:<desc>` so SoundCheck
+/// frames (`iTunNORM`) stay intact when junk comments are scrubbed, owned
+/// empty-description `COMM` stays on `TagField::Comment`, and legacy
+/// `"id3:COMM"` replay still restores described frames.
+#[test]
+fn id3_comm_descriptions_scrub_independently_and_legacy_undo_restores() {
+    use tags::save::read_document;
+    let (_scratch, path) = temp_copy("management_full.mp3", "comm-desc");
+    let encode =
+        |bytes: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+    let itunnorm = encode(b"\x03engiTunNORM\x00 00001000 00001000");
+    let junk = encode(b"\x03engJunkTag\x00spam value");
+
+    tags::save_tags(
+        &path,
+        &[
+            TagEdit::new(TagField::Comment, vec!["User comment".to_owned()]),
+            TagEdit::native("id3:COMM:iTunNORM", vec![itunnorm.clone()]),
+            TagEdit::native("id3:COMM:JunkTag", vec![junk.clone()]),
+        ],
+    )
+    .expect("save described COMM frames");
+
+    let doc = read_document(track_file(&path)).expect("read");
+    assert_eq!(
+        doc.values.get(&TagField::Comment),
+        Some(&vec!["User comment".to_owned()])
+    );
+    assert_eq!(
+        doc.native.get("id3:COMM:iTunNORM"),
+        Some(&vec![itunnorm.clone()])
+    );
+    assert_eq!(
+        doc.native.get("id3:COMM:JunkTag"),
+        Some(&vec![junk.clone()])
+    );
+    assert!(!doc.native.contains_key("id3:COMM"));
+
+    // Scrubbing `id3:COMM:JunkTag` leaves `iTunNORM` and owned `Comment` untouched.
+    tags::save_tags(&path, &[TagEdit::native("id3:COMM:JunkTag", Vec::new())])
+        .expect("scrub junk COMM");
+    let after_scrub = read_document(track_file(&path)).expect("read after scrub");
+    assert_eq!(
+        after_scrub.values.get(&TagField::Comment),
+        Some(&vec!["User comment".to_owned()])
+    );
+    assert_eq!(
+        after_scrub.native.get("id3:COMM:iTunNORM"),
+        Some(&vec![itunnorm.clone()])
+    );
+    assert!(!after_scrub.native.contains_key("id3:COMM:JunkTag"));
+
+    // Legacy undo replay using bare `"id3:COMM"` restores all described frames.
+    tags::save_tags(
+        &path,
+        &[TagEdit::native(
+            "id3:COMM",
+            vec![itunnorm.clone(), junk.clone()],
+        )],
+    )
+    .expect("legacy COMM replay");
+    let restored = read_document(track_file(&path)).expect("read after legacy replay");
+    assert_eq!(
+        restored.native.get("id3:COMM:iTunNORM"),
+        Some(&vec![itunnorm])
+    );
+    assert_eq!(restored.native.get("id3:COMM:JunkTag"), Some(&vec![junk]));
+    assert_eq!(
+        restored.values.get(&TagField::Comment),
+        Some(&vec!["User comment".to_owned()])
+    );
+}
+
+/// Restoring a scrubbed undecodable `id3:COMM` frame must preserve kept
+/// described `COMM` frames (such as `iTunNORM`), and description-scoped
+/// `id3:COMM:<desc>` edits must match case-sensitively so `"Note"` and
+/// `"note"` stay independent.
+#[test]
+fn id3_comm_undecodable_restore_keeps_described_frames_and_case_distinct_descs() {
+    use tags::save::read_document;
+    let (_scratch, path) = temp_copy("management_full.mp3", "comm-undecodable-restore");
+    let encode =
+        |bytes: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+    let itunnorm = encode(b"\x03engiTunNORM\x00 00001000 00001000");
+    // Latin-1 COMM missing the NUL separator between description and text ->
+    // `decode_lang_text` fails so it is classified as undecodable `id3:COMM`.
+    let undecodable = encode(b"\x00engNoNull");
+    let upper_note = encode(b"\x03engNote\x00upper");
+    let lower_note = encode(b"\x03engnote\x00lower");
+
+    // Plant iTunNORM + undecodable + case-distinct Note/note on the MP3.
+    tags::save_tags(
+        &path,
+        &[
+            TagEdit::native("id3:COMM:iTunNORM", vec![itunnorm.clone()]),
+            TagEdit::native("id3:COMM", vec![undecodable.clone()]),
+            TagEdit::native("id3:COMM:Note", vec![upper_note.clone()]),
+            TagEdit::native("id3:COMM:note", vec![lower_note.clone()]),
+        ],
+    )
+    .expect("plant COMM frames");
+    let planted = read_document(track_file(&path)).expect("read planted");
+    assert_eq!(
+        planted.native.get("id3:COMM:iTunNORM"),
+        Some(&vec![itunnorm.clone()])
+    );
+    assert_eq!(
+        planted.native.get("id3:COMM"),
+        Some(&vec![undecodable.clone()])
+    );
+    assert_eq!(
+        planted.native.get("id3:COMM:Note"),
+        Some(&vec![upper_note.clone()])
+    );
+    assert_eq!(
+        planted.native.get("id3:COMM:note"),
+        Some(&vec![lower_note.clone()])
+    );
+
+    // 1. Scrub undecodable `"id3:COMM"`, then restore it (simulating Baseline Restore).
+    tags::save_tags(&path, &[TagEdit::native("id3:COMM", Vec::new())]).expect("scrub undecodable");
+    let scrubbed = read_document(track_file(&path)).expect("read scrubbed");
+    assert!(!scrubbed.native.contains_key("id3:COMM"));
+    assert_eq!(
+        scrubbed.native.get("id3:COMM:iTunNORM"),
+        Some(&vec![itunnorm.clone()])
+    );
+
+    tags::save_tags(
+        &path,
+        &[TagEdit::native("id3:COMM", vec![undecodable.clone()])],
+    )
+    .expect("restore undecodable");
+    let restored = read_document(track_file(&path)).expect("read restored");
+    assert_eq!(
+        restored.native.get("id3:COMM"),
+        Some(&vec![undecodable]),
+        "undecodable restored"
+    );
+    assert_eq!(
+        restored.native.get("id3:COMM:iTunNORM"),
+        Some(&vec![itunnorm.clone()]),
+        "restoring undecodable COMM must NOT wipe kept iTunNORM"
+    );
+
+    // 2. Removing `id3:COMM:Note` must leave `id3:COMM:note` untouched.
+    tags::save_tags(&path, &[TagEdit::native("id3:COMM:Note", Vec::new())]).expect("remove Note");
+    let after_case = read_document(track_file(&path)).expect("read after case remove");
+    assert!(!after_case.native.contains_key("id3:COMM:Note"));
+    assert_eq!(
+        after_case.native.get("id3:COMM:note"),
+        Some(&vec![lower_note]),
+        "case-distinct id3:COMM:note must survive removal of id3:COMM:Note"
+    );
+    assert_eq!(
+        after_case.native.get("id3:COMM:iTunNORM"),
+        Some(&vec![itunnorm])
+    );
 }

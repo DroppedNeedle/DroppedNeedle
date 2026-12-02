@@ -428,6 +428,7 @@ impl Management {
             job_id: &snapshot.job.id,
             analysis_until: std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
             wide: false,
+            activation_dry_run: false,
         };
         let albums = self
             .parts

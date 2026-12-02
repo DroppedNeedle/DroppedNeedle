@@ -61,6 +61,11 @@ pub struct BeforeState {
     /// Full prior management state & identity snapshot for Undo restoration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management_state_before: Option<PriorManagementState>,
+    /// Header-only raw Undo envelope captured before structural healing or
+    /// container upgrades so Undo and Baseline Restore reconstruct exact
+    /// original bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_header_blob: Option<crate::tags::save::RawHeaderSnapshot>,
 }
 
 impl BeforeState {
@@ -142,6 +147,10 @@ pub struct UndoItem {
     /// Catalog management state to restore (`None` records `undone`
     /// with no applied profile).
     pub mgmt_state_before: Option<String>,
+    /// Exact original file SHA-256 captured before the source operation.
+    pub source_sha256: String,
+    /// Optional header-only raw Undo envelope for exact bit-for-bit restore.
+    pub raw_header_blob: Option<crate::tags::save::RawHeaderSnapshot>,
 }
 
 /// Undo plan over one album bundle.
@@ -183,6 +192,8 @@ pub fn plan_undo(
                 restore_rel: input.before.source_rel.clone(),
                 doc: input.before.doc.clone(),
                 mgmt_state_before: input.before.mgmt_state_before.clone(),
+                source_sha256: input.before.source_sha256.clone(),
+                raw_header_blob: input.before.raw_header_blob.clone(),
             }),
         }
     }

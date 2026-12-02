@@ -269,20 +269,36 @@ pub fn script_names_wanted(pinned: &super::models::PinnedProfile) -> bool {
     )
 }
 
-/// Whether the profile's naming scripts read any of `names`.
+/// Whether the profile's naming scripts or conditional path rules read any of `names`.
 pub fn naming_scripts_read(pinned: &super::models::PinnedProfile, names: &[&str]) -> bool {
-    std::iter::once(&pinned.naming_script)
+    let segment_reads = |segment: super::script::Segment| match segment {
+        super::script::Segment::Literal(_) => false,
+        super::script::Segment::Variable { name, .. } => names.contains(&name.as_str()),
+        super::script::Segment::Expression(expr) => expr
+            .variables()
+            .iter()
+            .any(|(name, _, _)| names.contains(name)),
+    };
+    let scripts_read = std::iter::once(&pinned.naming_script)
         .chain(pinned.multi_disc_naming_script.as_ref())
         .filter_map(|script| super::script::compile_naming(&script.source).ok())
         .flatten()
-        .any(|segment| match segment {
-            super::script::Segment::Literal(_) => false,
-            super::script::Segment::Variable { name, .. } => names.contains(&name.as_str()),
-            super::script::Segment::Expression(expr) => expr
-                .variables()
-                .iter()
-                .any(|(name, _, _)| names.contains(name)),
-        })
+        .any(segment_reads);
+    if scripts_read {
+        return true;
+    }
+    pinned.profile.organization.path_rules.iter().any(|rule| {
+        super::script::compile_expression(&rule.condition, 1, 1)
+            .ok()
+            .is_some_and(|expr| {
+                expr.variables()
+                    .iter()
+                    .any(|(name, _, _)| names.contains(name))
+            })
+            || super::script::compile_naming(&rule.template)
+                .ok()
+                .is_some_and(|segments| segments.into_iter().any(segment_reads))
+    })
 }
 
 /// Make sure the stored document for `release` carries the parts the
@@ -298,7 +314,7 @@ pub fn ensure_release_extras(
     release: &mut Release,
     background: bool,
 ) -> ReleaseParts {
-    if super::custom::is_custom(release) {
+    if super::custom::is_synthetic(release) {
         return ReleaseParts::default();
     }
     let profile = &pinned.profile;
@@ -504,15 +520,14 @@ pub fn gather(
     };
     let release = &*release;
     let artwork = &profile.artwork;
-    if artwork.embedded_enabled || artwork.external_enabled {
-        let release_id = if super::custom::is_custom(release) {
+    if !super::custom::is_local(release) && (artwork.embedded_enabled || artwork.external_enabled) {
+        let release_id = if super::custom::is_synthetic(release) {
             ""
         } else {
             release.id.as_str()
         };
         // The edition's own cover when the profile uses it.
-        let edition = if artwork.external_enabled
-            && artwork.use_edition_cover
+        let edition = if super::planner::uses_edition_cover(profile)
             && exact_edition
             && !release_id.is_empty()
         {
@@ -536,7 +551,10 @@ pub fn gather(
             }
         }
     }
-    if profile.genres.enabled && profile.genres.sources.contains(&GenreSource::Listenbrainz) {
+    if profile.genres.enabled
+        && profile.genres.sources.contains(&GenreSource::Listenbrainz)
+        && !release.release_group_id.is_empty()
+    {
         extras.genres.listenbrainz = source_genres(wait(
             port.listenbrainz_genres(&release.release_group_id, automatic),
         ));

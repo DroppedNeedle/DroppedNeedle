@@ -1510,9 +1510,36 @@ impl Publishing {
             })
     }
 
-    /// The accepted identity a track's album holds now, or `None` when the
-    /// track has left the catalog or its album has no exact identity. A
-    /// store that could not be read is an error, never "gone".
+    /// Accepted identity for one track, or the synthetic `local:<album_id>`
+    /// identity when the album has no accepted MusicBrainz identity or track
+    /// mapping.
+    fn resolve_identity_or_local(
+        &self,
+        album_id: &str,
+        track_id: &str,
+    ) -> Result<ReleaseIdentity, ServiceError> {
+        match self.resolve_identity(album_id, track_id) {
+            Ok(identity) => Ok(identity),
+            Err(ServiceError::Conflict { .. }) => {
+                let album = self.identify_store.album_identity(album_id)?;
+                let track = self.identify_store.track_identity(track_id)?;
+                Ok(ReleaseIdentity {
+                    release_mbid: format!("{}{album_id}", crate::management::custom::LOCAL_PREFIX),
+                    release_group_mbid: String::new(),
+                    recording_mbid: String::new(),
+                    release_track_mbid: String::new(),
+                    album_identity_revision: album.map_or(0, |album| album.row_revision),
+                    mapping_revision: track.map_or(0, |track| track.row_revision),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The accepted identity a track's album holds now, or `local:<album_id>`
+    /// when the track is still indexed on an unmatched album, or `None` when
+    /// the track has left the catalog. A store that could not be read is an
+    /// error, never "gone".
     fn live_identity(&self, track_id: &str) -> Result<Option<ReleaseIdentity>, ServiceError> {
         let gone = |error: &ServiceError| {
             matches!(
@@ -1527,7 +1554,7 @@ impl Publishing {
             Err(error) if gone(&error) => return Ok(None),
             Err(error) => return Err(error),
         };
-        match self.resolve_identity(&album_id, track_id) {
+        match self.resolve_identity_or_local(&album_id, track_id) {
             Ok(identity) => Ok(Some(identity)),
             Err(error) if gone(&error) => Ok(None),
             Err(error) => Err(error),
@@ -1773,6 +1800,8 @@ impl Publishing {
                 outputs: Vec::new(),
                 removals: Vec::new(),
                 sealed: None,
+                normalize_tags: false,
+                raw_header_restore: None,
             });
             let doc = Self::live_doc_for_write(
                 &sandbox,
@@ -1952,7 +1981,7 @@ impl Publishing {
             let album_id = self.track_album(&item.track_id).map_err(|_| changed())?;
             identities.insert(
                 item.track_id.clone(),
-                self.resolve_identity(&album_id, &item.track_id)
+                self.resolve_identity_or_local(&album_id, &item.track_id)
                     .map_err(|_| {
                         PublishError::Validation(
                             format!("Identity for track {} changed", item.track_id).into(),
@@ -2350,13 +2379,19 @@ impl Publishing {
                 item.track_id.clone(),
                 crate::scan::exact_stat_revision(stat.size, stat.mtime_ns),
             );
-            docs.insert(
-                item.track_id.clone(),
+            let doc = if item.normalize_tags || item.raw_header_restore.is_some() {
                 crate::publish::staging::document_for_write(
                     TrackFile::new(root, &path),
                     &item.managed_updates,
-                )?,
-            );
+                )
+                .unwrap_or_else(|_| TagDocument::empty())
+            } else {
+                crate::publish::staging::document_for_write(
+                    TrackFile::new(root, &path),
+                    &item.managed_updates,
+                )?
+            };
+            docs.insert(item.track_id.clone(), doc);
         }
         open.publisher.set_undo_retention_days(retention);
         let mut bundle = PlanBundle {
@@ -2511,14 +2546,20 @@ impl Publishing {
                     .sandbox
                     .root_dir(&file.plan.source_root)
                     .map_err(publish_error)?;
-                docs.insert(
-                    file.plan.track_id.clone(),
+                let doc = if file.plan.raw_header_restore.is_some() {
                     crate::publish::staging::document_for_write(
                         TrackFile::new(root, &path),
                         &file.plan.managed_updates,
                     )
-                    .map_err(publish_error)?,
-                );
+                    .unwrap_or_else(|_| TagDocument::empty())
+                } else {
+                    crate::publish::staging::document_for_write(
+                        TrackFile::new(root, &path),
+                        &file.plan.managed_updates,
+                    )
+                    .map_err(publish_error)?
+                };
+                docs.insert(file.plan.track_id.clone(), doc);
                 plan_items.push(file.plan);
             }
             (plan_items, docs)
@@ -2752,12 +2793,23 @@ impl Publishing {
                         }
                     }
                     let bytes = blobs.fetch(conn, &blob_sha)?;
+                    let raw_header_present = match &bytes {
+                        Some(raw) => match crate::publish::undo::BeforeState::from_bytes(raw) {
+                            Ok(before) => match &before.raw_header_blob {
+                                Some(snap) => blobs.fetch(conn, &snap.blob_sha256)?.is_some(),
+                                None => true,
+                            },
+                            Err(_) => true,
+                        },
+                        None => false,
+                    };
                     let located = locate(conn, &track_id)?;
                     rows.push((
                         track_id,
                         item.clone(),
                         journal.clone(),
                         bytes,
+                        raw_header_present,
                         expires_day,
                         located,
                     ));
@@ -2772,11 +2824,15 @@ impl Publishing {
         let mut locations_read = HashMap::new();
         let mut by_track: HashMap<String, PlanItem> = HashMap::new();
         let mut copies_missing = Vec::new();
-        for (track_id, item, journal, bytes, expires_day, located) in sources {
+        for (track_id, item, journal, bytes, raw_header_present, expires_day, located) in sources {
             let Some(bytes) = bytes else {
                 copies_missing.push(track_id);
                 continue;
             };
+            if !raw_header_present {
+                copies_missing.push(track_id);
+                continue;
+            }
             let before = match crate::publish::undo::BeforeState::from_bytes(&bytes) {
                 Ok(before) => before,
                 Err(error) => {
@@ -2907,7 +2963,7 @@ impl Publishing {
             let format = Self::live_format(&live_loc.1)?;
             let same_path = live_loc.0 == item.restore_root && live_loc.1 == item.restore_rel;
             let mut capabilities = Vec::new();
-            if !item.doc.managed.is_empty() {
+            if !item.doc.managed.is_empty() || item.raw_header_blob.is_some() {
                 capabilities.push(Capability::Metadata);
             }
             if item.doc.managed.pictures().is_some() {
@@ -2991,6 +3047,13 @@ impl Publishing {
                     outputs: put_back,
                     removals,
                     sealed: None,
+                    normalize_tags: false,
+                    raw_header_restore: item.raw_header_blob.clone().map(|snapshot| {
+                        crate::publish::planner::RawHeaderRestore {
+                            snapshot,
+                            expected_source_sha256: item.source_sha256.clone(),
+                        }
+                    }),
                 },
             });
         }
@@ -3069,15 +3132,23 @@ impl Publishing {
             let mut plan_items = Vec::new();
             let mut docs = BTreeMap::new();
             for file in files.eligible {
-                docs.insert(
-                    file.plan.track_id.clone(),
+                let doc = if file.plan.raw_header_restore.is_some() {
                     Self::live_doc_for_write(
                         &open.sandbox,
                         &file.plan.source_root,
                         &file.plan.source_rel,
                         &file.plan.managed_updates,
-                    )?,
-                );
+                    )
+                    .unwrap_or_else(|_| TagDocument::empty())
+                } else {
+                    Self::live_doc_for_write(
+                        &open.sandbox,
+                        &file.plan.source_root,
+                        &file.plan.source_rel,
+                        &file.plan.managed_updates,
+                    )?
+                };
+                docs.insert(file.plan.track_id.clone(), doc);
                 plan_items.push(file.plan);
             }
             (plan_items, docs)
@@ -3126,6 +3197,20 @@ impl Publishing {
                             Some((blob_sha, _, _)) => Some(blobs.fetch(conn, &blob_sha)?),
                             None => None,
                         };
+                        let raw_header_present = match &bytes {
+                            Some(Some(raw)) => {
+                                match crate::publish::undo::BeforeState::from_bytes(raw) {
+                                    Ok(before) => match &before.raw_header_blob {
+                                        Some(snap) => {
+                                            blobs.fetch(conn, &snap.blob_sha256)?.is_some()
+                                        }
+                                        None => true,
+                                    },
+                                    Err(_) => true,
+                                }
+                            }
+                            _ => true,
+                        };
                         let mut covers = HashMap::new();
                         for (root, rel, sha256) in baselines.covers(track_id)? {
                             let size = blobs.fetch(conn, &sha256)?.map(|bytes| bytes.len() as u64);
@@ -3139,7 +3224,13 @@ impl Publishing {
                             };
                             sidecars.push((sidecar, blob_present));
                         }
-                        Ok((bytes, locate(conn, track_id)?, covers, sidecars))
+                        Ok((
+                            bytes,
+                            raw_header_present,
+                            locate(conn, track_id)?,
+                            covers,
+                            sidecars,
+                        ))
                     })
                     .collect::<Result<Vec<_>, PublishError>>()
             })
@@ -3154,9 +3245,17 @@ impl Publishing {
         let mut current_locs: HashMap<String, (String, String)> = HashMap::new();
         let mut live: HashMap<String, (FileFingerprint, AudioFormat, ReleaseIdentity)> =
             HashMap::new();
-        for (track_id, (bytes, located, covers, sidecars)) in track_ids.iter().zip(sources) {
+        for (track_id, (bytes, raw_header_present, located, covers, sidecars)) in
+            track_ids.iter().zip(sources)
+        {
             cover_originals.insert(track_id.clone(), covers);
             sidecar_originals.insert(track_id.clone(), sidecars);
+            if !raw_header_present {
+                files
+                    .blocked
+                    .push((track_id.clone(), BaselineSkip::CopyMissing));
+                continue;
+            }
             let baseline = match bytes {
                 Some(Some(bytes)) => match crate::publish::undo::BeforeState::from_bytes(&bytes) {
                     Ok(before) => Some(before),
@@ -3431,7 +3530,7 @@ impl Publishing {
                 }
             }
             let mut capabilities = Vec::new();
-            if !updates.is_empty() {
+            if !updates.is_empty() || before.raw_header_blob.is_some() {
                 capabilities.push(Capability::Metadata);
             }
             if updates.pictures().is_some() {
@@ -3474,6 +3573,13 @@ impl Publishing {
                     outputs: put_back,
                     removals,
                     sealed: None,
+                    normalize_tags: false,
+                    raw_header_restore: before.raw_header_blob.clone().map(|snapshot| {
+                        crate::publish::planner::RawHeaderRestore {
+                            snapshot,
+                            expected_source_sha256: before.source_sha256.clone(),
+                        }
+                    }),
                 },
             });
         }

@@ -550,7 +550,7 @@ pub(super) fn ogg_packets(
     Ok(())
 }
 
-fn parse_vorbis_payload(payload: &[u8]) -> Result<VorbisTruth, String> {
+pub(super) fn parse_vorbis_payload(payload: &[u8]) -> Result<VorbisTruth, String> {
     let mut cursor = 0;
     let take = |cursor: &mut usize, len: usize| -> Result<&[u8], String> {
         if *cursor + len > payload.len() {
