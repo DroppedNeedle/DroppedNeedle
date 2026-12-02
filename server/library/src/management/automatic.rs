@@ -28,7 +28,9 @@ use super::{planner, profile, store, takeover};
 use crate::edition::status;
 use crate::identify::models::AlbumIdentity;
 use crate::jobs::{ManagementPhase, OperationState};
-use crate::management::settings::{activation_is_current, migration_carry_applies};
+use crate::management::settings::{
+    activation_is_current_for_root, migration_carry_applies_for_root,
+};
 use crate::publish::Sandbox;
 use crate::publish::snapshots::sha256_hex;
 use crate::scan::sqlite_store::{holds_new_files, judge_remembered, remembered};
@@ -752,9 +754,20 @@ impl Management {
         let registry = self.parts.core.live_registry();
         let policy = registry.fingerprint().to_owned();
         let pinned_policy = self.activation_policy_revision()?;
-        if !activation_is_current(&stored, &assignment, &pinned_policy)
-            && !migration_carry_applies(&stored, &assignment, &pinned_policy)
-        {
+        let root_policy = registry
+            .resolve(&first.root_id)
+            .map(crate::policy::scan_root_revision);
+        if !activation_is_current_for_root(
+            &stored,
+            &assignment,
+            root_policy.as_deref(),
+            &pinned_policy,
+        ) && !migration_carry_applies_for_root(
+            &stored,
+            &assignment,
+            root_policy.as_deref(),
+            &pinned_policy,
+        ) {
             return Ok(Gate::Closed(Verdict::Park("ACTIVATION_STALE")));
         }
         let activated_at = assignment.activation_confirmed_at.unwrap_or(0.0);

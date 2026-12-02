@@ -339,8 +339,13 @@ fn album_state(
             automatic::SCAN_HELD_BACK,
         )));
     }
-    let allow_local = edition.is_none()
-        && (ctx.tag_edit.is_some()
+    let is_reset_canonical = ctx
+        .tag_edit
+        .is_some_and(|edit| edit.mode == TagEditMode::ResetCanonical);
+    let allow_local_tag_edit = ctx.tag_edit.is_some() && !is_reset_canonical;
+    let allow_local = !is_reset_canonical
+        && edition.is_none()
+        && (allow_local_tag_edit
             || (person && !ctx.activation_dry_run)
             || ctx.pinned.profile.identity.unmatched_albums
                 == droppedneedle_kernel::runtime_config::sections::UnmatchedAlbumsPolicy::LocalTags);
@@ -398,7 +403,7 @@ fn album_state(
         if reason.code == "UNMATCHED_ALBUM" && allow_local {
             return local_state(identity.row_revision, reason);
         }
-        if ctx.tag_edit.is_none() {
+        if !allow_local_tag_edit {
             return Ok(AlbumState::Blocked(reason));
         }
     }
@@ -417,7 +422,7 @@ fn album_state(
                 album_identity_revision: identity.row_revision,
                 exact: false,
             }),
-            None if ctx.tag_edit.is_some() => {
+            None if allow_local_tag_edit => {
                 local_state(identity.row_revision, reasons::release_not_selected())
             }
             None => Ok(AlbumState::Blocked(reasons::release_not_selected())),
@@ -430,7 +435,7 @@ fn album_state(
         return local_state(identity.row_revision, reasons::release_not_selected());
     };
     let Some(release) = store.release(&release_mbid, None)? else {
-        if ctx.tag_edit.is_some() {
+        if allow_local_tag_edit {
             // Use the synthetic `local:` Release for tag/naming data while
             // keeping the album's real MBIDs so `plan_file` emits the exact
             // `ReleaseIdentity` that `resolve_identity_or_local` expects.
@@ -881,7 +886,10 @@ fn plan_file(
                 release,
                 release_track,
             )
-        } else if ctx.tag_edit.is_some() {
+        } else if ctx
+            .tag_edit
+            .is_some_and(|edit| edit.mode != TagEditMode::ResetCanonical)
+        {
             // An unmapped track on a matched album can still be edited via its
             // local tags while keeping `ReleaseIdentity` aligned with
             // `resolve_identity_or_local`.

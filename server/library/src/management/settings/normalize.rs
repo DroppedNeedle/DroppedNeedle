@@ -3,14 +3,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::activation::pin_profile;
+use super::activation::{pin_naming_scripts, pin_profile};
+use super::impact::{DriftKind, active_automatic, classify_assignment_drift};
 use super::invalid;
 use super::presets::{
     LEGACY_DEFAULT_SIDECAR_PATTERNS, MANAGED_FIELDS, MANAGEMENT_SCHEMA_VERSION,
     PRESET_CATALOG_VERSION, managed_field,
 };
 use super::retired::carry_removed_options;
-use super::revision::{naming_script_revision, profile_revision, tagging_script_revision};
+use super::revision::{
+    naming_policy_revision, naming_script_revision, profile_revision, settings_revision,
+    tagging_script_revision,
+};
 use super::script::{validate_naming_language, validate_tagging_language};
 use droppedneedle_kernel::runtime_config::sections::{
     FieldMode, LibraryManagement, LibraryManagementProfile, LibraryManagementRootAssignment,
@@ -32,6 +36,21 @@ pub fn migration_carry(
     current: &LibraryManagement,
     incoming: &mut LibraryManagement,
     suggested_profile_id: &str,
+) -> Result<Vec<String>, SettingsError> {
+    migration_carry_with_roots(current, incoming, suggested_profile_id, None, None)
+}
+
+/// Like [`migration_carry`], also checking live per-root and global library
+/// policy revisions so an already-valid active root whose drift is
+/// `Harmless` or `Narrowing` auto-repins cleanly (upgrading legacy global
+/// pins to per-root when valid), while a root whose pinned policy revision is
+/// already stale stays cleared until explicitly confirmed.
+pub fn migration_carry_with_roots(
+    current: &LibraryManagement,
+    incoming: &mut LibraryManagement,
+    suggested_profile_id: &str,
+    root_policy_revisions: Option<&BTreeMap<String, String>>,
+    global_policy_revision: Option<&str>,
 ) -> Result<Vec<String>, SettingsError> {
     use std::collections::HashMap;
     complete_fields(incoming);
@@ -60,6 +79,8 @@ pub fn migration_carry(
         script.revision = tagging_script_revision(script);
     }
 
+    let incoming_snapshot = incoming.clone();
+    let base_settings_revision = settings_revision(current);
     let mut invalidated = Vec::new();
     for assignment in &mut incoming.root_assignments {
         match previous_assignments.get(assignment.root_id.as_str()) {
@@ -67,22 +88,29 @@ pub fn migration_carry(
                 clear_activation(assignment);
             }
             Some(previous) => {
-                if previous.profile_id != assignment.profile_id
-                    || previous.overrides.as_ref().map(canonical_overrides)
-                        != assignment.overrides.as_ref().map(canonical_overrides)
-                    || previous.automatic_acquisitions != assignment.automatic_acquisitions
-                    || previous.automatic_drop_imports != assignment.automatic_drop_imports
-                    || previous.automatic_scan_discovered != assignment.automatic_scan_discovered
-                    || previous.automatic_custom_editions != assignment.automatic_custom_editions
-                    || previous.enabled != assignment.enabled
-                {
-                    clear_activation(assignment);
-                    if assignment.activation_profile_revision.is_some()
-                        || previous.activation_profile_revision.is_some()
-                    {
-                        invalidated.push(assignment.root_id.clone());
-                    }
-                } else {
+                let assignment_unchanged = previous.profile_id == assignment.profile_id
+                    && previous.overrides.as_ref().map(canonical_overrides)
+                        == assignment.overrides.as_ref().map(canonical_overrides)
+                    && previous.automatic_acquisitions == assignment.automatic_acquisitions
+                    && previous.automatic_drop_imports == assignment.automatic_drop_imports
+                    && previous.automatic_scan_discovered == assignment.automatic_scan_discovered
+                    && previous.automatic_custom_editions == assignment.automatic_custom_editions
+                    && previous.enabled == assignment.enabled;
+
+                let unchanged_profile_matches = assignment_unchanged
+                    && match (
+                        pin_profile(&incoming_snapshot, assignment).ok(),
+                        previous.activation_profile_revision.as_deref(),
+                    ) {
+                        (Some(effective), Some(pinned)) => profile_revision(&effective) == pinned,
+                        (_, None) => true,
+                        (None, Some(_)) => false,
+                    };
+
+                let live_root_policy = root_policy_revisions
+                    .and_then(|map| map.get(&assignment.root_id))
+                    .map(String::as_str);
+                if unchanged_profile_matches {
                     assignment.activation_profile_revision =
                         previous.activation_profile_revision.clone();
                     assignment.activation_naming_policy_revision =
@@ -95,20 +123,41 @@ pub fn migration_carry(
                     assignment.activation_preview_hash = previous.activation_preview_hash.clone();
                     assignment.activation_confirmed_at = previous.activation_confirmed_at;
                     assignment.activation_confirmed_by = previous.activation_confirmed_by.clone();
-                    // A pin whose profile or naming policy drifted under
-                    // the new settings clears and invalidates.
-                    let pinned_profile = assignment.profile_id.as_deref().unwrap_or_default();
-                    let stored_profile = incoming
-                        .profiles
-                        .iter()
-                        .find(|profile| profile.id == pinned_profile);
-                    let drifted = match (stored_profile, &assignment.activation_profile_revision) {
-                        (Some(stored), Some(pinned)) => stored.revision != *pinned,
-                        (None, _) => true,
-                        (_, None) => false,
-                    };
-                    if drifted {
-                        clear_activation(assignment);
+                } else if active_automatic(Some(previous))
+                    && active_automatic(Some(assignment))
+                    && previous_activation_pinned(
+                        current,
+                        previous,
+                        live_root_policy,
+                        global_policy_revision,
+                    )
+                    && matches!(
+                        classify_assignment_drift(
+                            current,
+                            previous,
+                            &incoming_snapshot,
+                            assignment
+                        ),
+                        DriftKind::Harmless | DriftKind::Narrowing
+                    )
+                    && let Ok(effective) = pin_profile(&incoming_snapshot, assignment)
+                    && let Ok((standard, multi_disc)) =
+                        pin_naming_scripts(&incoming_snapshot, &effective)
+                {
+                    assignment.activation_profile_revision = Some(profile_revision(&effective));
+                    assignment.activation_naming_policy_revision =
+                        Some(naming_policy_revision(&standard, multi_disc.as_ref()));
+                    assignment.activation_policy_revision = live_root_policy
+                        .map(str::to_owned)
+                        .or_else(|| previous.activation_policy_revision.clone());
+                    assignment.activation_settings_revision = Some(base_settings_revision.clone());
+                    assignment.activation_preview_token = previous.activation_preview_token.clone();
+                    assignment.activation_preview_hash = previous.activation_preview_hash.clone();
+                    assignment.activation_confirmed_at = previous.activation_confirmed_at;
+                    assignment.activation_confirmed_by = previous.activation_confirmed_by.clone();
+                } else {
+                    clear_activation(assignment);
+                    if previous.activation_profile_revision.is_some() {
                         invalidated.push(assignment.root_id.clone());
                     }
                 }
@@ -121,6 +170,58 @@ pub fn migration_carry(
     invalidated.sort();
     invalidated.dedup();
     Ok(invalidated)
+}
+
+/// True when `previous` carried a valid confirmed activation matching its
+/// effective profile, naming policy, and (when supplied) live library folder
+/// policy revision under `current`.
+fn previous_activation_pinned(
+    current: &LibraryManagement,
+    previous: &LibraryManagementRootAssignment,
+    root_policy_revision: Option<&str>,
+    global_policy_revision: Option<&str>,
+) -> bool {
+    let (Some(pinned_profile), Some(pinned_naming), Some(pinned_policy)) = (
+        previous.activation_profile_revision.as_deref(),
+        previous.activation_naming_policy_revision.as_deref(),
+        previous.activation_policy_revision.as_deref(),
+    ) else {
+        return false;
+    };
+    if previous.activation_confirmed_at.is_none()
+        || previous
+            .activation_preview_token
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+        || previous
+            .activation_preview_hash
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+    {
+        return false;
+    }
+    if (root_policy_revision.is_some() || global_policy_revision.is_some())
+        && root_policy_revision != Some(pinned_policy)
+        && global_policy_revision != Some(pinned_policy)
+    {
+        return false;
+    }
+    let Ok(effective) = pin_profile(current, previous) else {
+        return false;
+    };
+    let profile_ok = profile_revision(&effective) == pinned_profile
+        || crate::management::profile::pre_migration_revisions(&effective)
+            .iter()
+            .any(|rev| rev == pinned_profile);
+    if !profile_ok {
+        return false;
+    }
+    let Ok((standard, multi_disc)) = pin_naming_scripts(current, &effective) else {
+        return false;
+    };
+    naming_policy_revision(&standard, multi_disc.as_ref()) == pinned_naming
 }
 
 /// Canonical overrides JSON for pin-carry comparison.

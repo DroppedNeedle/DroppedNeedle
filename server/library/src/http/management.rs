@@ -24,7 +24,8 @@ use crate::management::after_apply::ExternalRefresh;
 use crate::management::models::{
     AlbumBucket, AlbumFilter, AlbumRiskTier, ApplySelection, Eligibility, HistoryFilter,
     HistoryItem, ItemFilter, ItemScope, JobDetail, ManagementError, PlannedAlbum, PlannedItem,
-    PreviewHandle, ReplanAction, ResultItem, ResultState, Selection, Summary,
+    PreviewHandle, ReplanAction, ResultItem, ResultState, Selection, Summary, UndoMode,
+    UndoOutcome, UndoRequest,
 };
 use crate::management::overview::ManagementOverviewResponse;
 use crate::management::reasons::ItemReason;
@@ -57,6 +58,7 @@ pub fn routes() -> Routes<LibraryServices> {
         .admin(routes!(list_management_operations))
         .admin(routes!(get_management_operation))
         .admin(routes!(list_management_operation_results))
+        .admin(routes!(undo_management_operation))
         .admin(routes!(create_management_undo_preview))
 }
 
@@ -677,6 +679,122 @@ pub struct ManagementUndoPreviewBody {
     pub idempotency_key: String,
 }
 
+/// Undo an applied job directly when clean, or create an undo preview.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagementUndoBody {
+    pub expected_operation_row_revision: i64,
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub mode: UndoMode,
+    #[serde(default)]
+    pub bundle_ordinals: Option<Vec<i64>>,
+}
+
+/// One clean album bundle that can be undone directly.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ManagementUndoCleanBundleView {
+    pub bundle_ordinal: i64,
+    pub local_album_id: String,
+    pub album_title: String,
+    pub artist_name: Option<String>,
+}
+
+/// One blocked album bundle preventing a clean direct undo.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ManagementUndoBlockedBundleView {
+    pub bundle_ordinal: i64,
+    pub local_album_id: String,
+    pub album_title: String,
+    pub artist_name: Option<String>,
+    pub reason_code: String,
+    pub reason_detail: String,
+}
+
+/// Result of an undo request.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ManagementUndoResponse {
+    /// All requested remaining bundles were clean and undo execution was queued.
+    Queued {
+        job_id: String,
+        operation_row_revision: i64,
+        bundle_count: usize,
+        existing: bool,
+    },
+    /// Standard undo preview job was queued for manual review and apply.
+    Preview {
+        job_id: String,
+        operation_row_revision: i64,
+        bundle_count: usize,
+        preview_token: String,
+        created_at: f64,
+        expires_at: f64,
+        existing: bool,
+    },
+    /// One or more requested bundles are blocked; no undo job was created and
+    /// `idempotency_key` was not consumed.
+    NeedsReview {
+        clean_bundles: Vec<ManagementUndoCleanBundleView>,
+        blocked_bundles: Vec<ManagementUndoBlockedBundleView>,
+    },
+}
+
+impl From<UndoOutcome> for ManagementUndoResponse {
+    fn from(outcome: UndoOutcome) -> Self {
+        match outcome {
+            UndoOutcome::Queued {
+                job_id,
+                operation_row_revision,
+                bundle_count,
+                existing,
+            } => Self::Queued {
+                job_id,
+                operation_row_revision,
+                bundle_count,
+                existing,
+            },
+            UndoOutcome::Preview {
+                handle,
+                operation_row_revision,
+                bundle_count,
+            } => Self::Preview {
+                job_id: handle.job_id,
+                operation_row_revision,
+                bundle_count,
+                preview_token: handle.preview_token,
+                created_at: handle.created_at,
+                expires_at: handle.expires_at,
+                existing: handle.existing,
+            },
+            UndoOutcome::NeedsReview {
+                clean_bundles,
+                blocked_bundles,
+            } => Self::NeedsReview {
+                clean_bundles: clean_bundles
+                    .into_iter()
+                    .map(|bundle| ManagementUndoCleanBundleView {
+                        bundle_ordinal: bundle.bundle_ordinal,
+                        local_album_id: bundle.local_album_id,
+                        album_title: bundle.album_title,
+                        artist_name: bundle.artist_name,
+                    })
+                    .collect(),
+                blocked_bundles: blocked_bundles
+                    .into_iter()
+                    .map(|bundle| ManagementUndoBlockedBundleView {
+                        bundle_ordinal: bundle.bundle_ordinal,
+                        local_album_id: bundle.local_album_id,
+                        album_title: bundle.album_title,
+                        artist_name: bundle.artist_name,
+                        reason_code: bundle.reason_code,
+                        reason_detail: bundle.reason_detail,
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Handlers.
 // ---------------------------------------------------------------------------
@@ -1203,6 +1321,40 @@ pub async fn list_management_operation_results(
         page.items.into_iter().map(Into::into).collect(),
         page.next_after_ordinal,
     )))
+}
+
+/// Undo an applied operation directly when clean, or return a needs-review
+/// breakdown when any bundle is blocked; in `preview` mode, queue a standard
+/// undo preview.
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/library/management/operations/{job_id}/undo",
+    params(("job_id" = String, Path, description = "Management job id")),
+    request_body = ManagementUndoBody,
+    responses(
+        (status = 200, description = "Undo queued, previewed, or needs review", body = ManagementUndoResponse),
+        (status = 400, description = "Bad body or invalid bundle selection"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Unknown job"),
+        (status = 409, description = "Not a finished apply, already undone, undo in progress, or the library is off"),
+    )
+)]
+pub async fn undo_management_operation(
+    State(management): State<Management>,
+    caller: Admin,
+    Path(job_id): Path<String>,
+    ValidJson(body): ValidJson<ManagementUndoBody>,
+) -> Result<Json<ManagementUndoResponse>, ApiError> {
+    let request = UndoRequest {
+        expected_row_revision: body.expected_operation_row_revision,
+        idempotency_key: body.idempotency_key,
+        mode: body.mode,
+        bundle_ordinals: body.bundle_ordinals,
+    };
+    let outcome = blocking(move || management.undo(&job_id, request, caller.user_id())).await?;
+    Ok(Json(outcome.into()))
 }
 
 /// Preview undoing an applied operation. Apply the undo preview like any

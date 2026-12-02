@@ -197,6 +197,23 @@ pub struct TagEditIntent {
     pub fields: Vec<TagEditField>,
 }
 
+impl TagEditIntent {
+    /// True when two tag-edit intents carry the exact same caller-supplied
+    /// parameters (excluding mutable DB snapshot fields such as `override_id`,
+    /// `expected_override_row_revision`, and `previous`).
+    pub(crate) fn same_caller_edit(&self, other: &Self) -> bool {
+        self.local_track_id == other.local_track_id
+            && self.local_album_id == other.local_album_id
+            && self.mode == other.mode
+            && self.fields.len() == other.fields.len()
+            && self.fields.iter().zip(&other.fields).all(|(a, b)| {
+                a.field_name == b.field_name
+                    && a.subject_kind == b.subject_kind
+                    && a.values == b.values
+            })
+    }
+}
+
 /// What to do with a file whose destination is taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -387,6 +404,75 @@ pub struct JobIntent {
     pub direct_apply: bool,
     /// Optional cap on candidate albums for Direct Organize.
     pub album_limit: Option<usize>,
+    /// Optional subset of bundle ordinals requested for an undo job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_bundle_ordinals: Option<Vec<i64>>,
+}
+
+/// Mode for undoing an applied management operation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UndoMode {
+    /// Plan synchronously and start undo immediately when every requested
+    /// bundle is clean; otherwise return a needs-review breakdown without
+    /// creating a job or consuming the idempotency key.
+    #[default]
+    Direct,
+    /// Create a standard undo preview job awaiting manual confirmation.
+    Preview,
+}
+
+/// Request to undo an applied management operation.
+#[derive(Debug, Clone)]
+pub struct UndoRequest {
+    pub expected_row_revision: i64,
+    pub idempotency_key: String,
+    pub mode: UndoMode,
+    pub bundle_ordinals: Option<Vec<i64>>,
+}
+
+/// One clean album bundle that can be undone directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoCleanBundle {
+    pub bundle_ordinal: i64,
+    pub local_album_id: String,
+    pub album_title: String,
+    pub artist_name: Option<String>,
+}
+
+/// One blocked album bundle that prevented a clean direct undo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoBlockedBundle {
+    pub bundle_ordinal: i64,
+    pub local_album_id: String,
+    pub album_title: String,
+    pub artist_name: Option<String>,
+    pub reason_code: String,
+    pub reason_detail: String,
+}
+
+/// Outcome of an undo request.
+#[derive(Debug, Clone)]
+pub enum UndoOutcome {
+    /// Direct undo was queued and is ready for the management worker.
+    Queued {
+        job_id: String,
+        operation_row_revision: i64,
+        bundle_count: usize,
+        existing: bool,
+    },
+    /// Standard undo preview job was created.
+    Preview {
+        handle: PreviewHandle,
+        operation_row_revision: i64,
+        bundle_count: usize,
+    },
+    /// At least one requested bundle is blocked; no job was created and
+    /// `idempotency_key` was not consumed.
+    NeedsReview {
+        clean_bundles: Vec<UndoCleanBundle>,
+        blocked_bundles: Vec<UndoBlockedBundle>,
+    },
 }
 
 /// The edition a tag write was asked for, with the identity revision the

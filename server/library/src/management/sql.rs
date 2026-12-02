@@ -695,7 +695,8 @@ droppedneedle_kernel::sql! {
         WHERE j.kind = 'library_management' \
           AND j.state IN ('queued', 'running', 'paused') \
         ORDER BY j.created_at DESC, j.id DESC LIMIT 1";
-    /// Recent completed apply jobs that have not been fully undone yet.
+    /// Recent completed apply jobs that still have at least one applied bundle
+    /// not yet undone.
     pub(super) OVERVIEW_RECENT_UNDOABLE_APPLIES = "SELECT j.id, s.mode, s.profile_snapshot_json, \
         j.succeeded_count, j.row_revision, COALESCE(j.terminal_at, j.updated_at) AS completed_at \
         FROM library_operation_jobs j \
@@ -705,13 +706,22 @@ droppedneedle_kernel::sql! {
           AND s.phase = 'complete' \
           AND j.state IN ('succeeded', 'failed') \
           AND j.succeeded_count > 0 \
-          AND NOT EXISTS ( \
-              SELECT 1 FROM library_management_job_snapshots us \
-              JOIN library_operation_jobs uj ON uj.id = us.job_id \
-              WHERE us.linked_operation_job_id = j.id \
-                AND us.mode = 'undo' \
-                AND uj.state = 'succeeded' \
-                AND us.phase = 'complete' \
+          AND EXISTS ( \
+              SELECT 1 FROM library_operation_work aw \
+              WHERE aw.job_id = j.id \
+                AND aw.bundle_id IS NOT NULL \
+                AND (aw.state = 'succeeded' \
+                     OR EXISTS (SELECT 1 FROM library_publish_journal pj \
+                         WHERE pj.bundle_id = aw.bundle_id \
+                           AND pj.state IN ('committed', 'cleanup_pending', 'cleaned'))) \
+                AND NOT EXISTS ( \
+                    SELECT 1 FROM library_operation_work uw \
+                    JOIN library_management_job_snapshots us ON us.job_id = uw.job_id \
+                    WHERE us.linked_operation_job_id = j.id \
+                      AND us.mode = 'undo' \
+                      AND uw.state = 'succeeded' \
+                      AND uw.ordinal = aw.ordinal \
+                ) \
           ) \
         ORDER BY COALESCE(j.terminal_at, j.updated_at) DESC, j.id DESC LIMIT 5";
     /// Whether a planned item qualifies as worth-a-look risk: blocked/stale/warning,
@@ -840,6 +850,29 @@ droppedneedle_kernel::sql! {
     /// Look up one live album by id `?1`.
     pub(super) ALBUM_BY_ID_IF_LIVE = "SELECT a.id, a.row_revision \
         FROM local_albums a WHERE a.id = ?1 AND " + (owned_album!("a"));
+    /// Live albums in root `?1` with lightweight stratification signals for
+    /// stateless activation sample-check preflight (strictly read-only).
+    /// `?2` is profile_id, `?3` is profile_revision, `?4` is naming_revision.
+    pub(super) ACTIVATION_PREFLIGHT_ALBUMS = "SELECT a.id, a.row_revision, a.title, \
+        a.album_artist_name, a.year, a.is_compilation, \
+        EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id) AS has_cover, \
+        COALESCE(MAX(t.disc_number), 1) AS max_disc, \
+        COUNT(t.id) AS track_count, \
+        EXISTS (SELECT 1 FROM local_album_external_identities e \
+            WHERE e.local_album_id = a.id AND e.provider = 'musicbrainz' \
+            AND " + (accepted!("e")) + ") AS is_matched, \
+        " + (crate::match_flag_state!("a.id", "unconfirmed")) + " AS is_unconfirmed, \
+        SUM(CASE WHEN s.last_outcome = 'succeeded' \
+            AND s.applied_profile_id = ?2 \
+            AND s.applied_profile_revision = ?3 \
+            AND s.applied_naming_script_revision = ?4 \
+            AND s.managed_root_id = t.root_id THEN 1 ELSE 0 END) = COUNT(t.id) AS is_organized \
+        FROM local_albums a \
+        JOIN local_tracks t ON t.local_album_id = a.id AND +t.availability = 'indexed' \
+        LEFT JOIN library_track_management_state s ON s.local_track_id = t.id \
+        WHERE t.root_id = ?1 AND " + (owned_album!("a")) + " \
+        GROUP BY a.id \
+        ORDER BY a.id";
     /// Drop one field's kept value on a subject.
     family DROP_OVERRIDE = drop_override;
     /// Change one field's kept value when it differs, recording who.
@@ -1180,6 +1213,20 @@ droppedneedle_kernel::sql! {
     pub(super) row LocalTrackTagRevision for [LOCAL_ALBUM_TAG_REVISIONS] {
         id: String,
         tag_revision: String,
+    }
+    pub(super) row ActivationPreflightAlbumRow for [ACTIVATION_PREFLIGHT_ALBUMS] {
+        id: String,
+        row_revision: i64,
+        title: String,
+        album_artist_name: Option<String>,
+        year: Option<i64>,
+        is_compilation: bool,
+        has_cover: bool,
+        max_disc: i64,
+        track_count: i64,
+        is_matched: bool,
+        is_unconfirmed: bool,
+        is_organized: bool,
     }
 }
 

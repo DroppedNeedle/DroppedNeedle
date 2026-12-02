@@ -1333,8 +1333,10 @@ impl ManagedLibrary {
                         job_id: dry_run.job_id,
                         preview_token: dry_run.preview_token,
                     }],
+                    preflight_proofs: Vec::new(),
                     expected_settings_revision: self.settings_revision(),
                     confirmation: true,
+                    organize_existing: false,
                 },
                 "admin",
             )

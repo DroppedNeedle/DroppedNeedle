@@ -19312,6 +19312,105 @@
         ]
       }
     },
+    "/api/v3/library/management/operations/{job_id}/undo": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Undo an applied operation directly when clean, or return a needs-review\nbreakdown when any bundle is blocked; in `preview` mode, queue a standard\nundo preview.",
+        "operationId": "undo_management_operation",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Management job id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementUndoBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Undo queued, previewed, or needs review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementUndoResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body or invalid bundle selection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not a finished apply, already undone, undo in progress, or the library is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/management/operations/{job_id}/undo-preview": {
       "post": {
         "tags": [
@@ -20779,6 +20878,94 @@
           },
           "409": {
             "description": "Settings or library folders changed, or the library is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/tag-edits": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Submit a tag edit: queue a preview or apply immediately through the\nmanagement worker when `apply_immediately` is true.",
+        "operationId": "create_management_tag_edit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementTagEditPreviewBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tag edit queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementTagEditResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid edit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown track",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Settings or library folders changed, edit blocked, or the library is off",
             "content": {
               "application/json": {
                 "schema": {
@@ -36663,7 +36850,7 @@
         "tags": [
           "library management"
         ],
-        "summary": "Save settings that turn automatic management on, with their dry runs.",
+        "summary": "Save settings that turn automatic management on, with their sample checks\nor dry runs.",
         "operationId": "confirm_management_activation",
         "requestBody": {
           "content": {
@@ -36687,7 +36874,7 @@
             }
           },
           "400": {
-            "description": "Missing confirmation or proof, or a dry run token that is not valid",
+            "description": "Missing confirmation or proof, or a token that is not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -36727,7 +36914,7 @@
             }
           },
           "409": {
-            "description": "A dry run is stale or settings changed",
+            "description": "A sample check or dry run is stale or settings changed",
             "content": {
               "application/json": {
                 "schema": {
@@ -36913,6 +37100,84 @@
           },
           "404": {
             "description": "Unknown job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/settings/library-management/activation/preflight": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Stateless sample check for turning on automatic management for one library\nfolder. Strictly read-only: writes no jobs, plan rows, or blobs.",
+        "operationId": "preflight_management_activation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementActivationPreflightBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stratified sample receipt and signed proof token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivationPreflightResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The folder has no automatic trigger, or invalid settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Settings or library folders changed, or the library is off",
             "content": {
               "application/json": {
                 "schema": {
@@ -41117,6 +41382,171 @@
           "success": {
             "type": "boolean",
             "description": "Whether the action applied."
+          }
+        }
+      },
+      "ActivationPreflightAlbumView": {
+        "type": "object",
+        "description": "One sampled album in a stateless activation preflight response.",
+        "required": [
+          "local_album_id",
+          "album_title",
+          "stratum",
+          "bucket",
+          "risk",
+          "track_count",
+          "tag_change_count",
+          "path_change_count",
+          "sidecar_change_count",
+          "artwork_change_count",
+          "blocked_count",
+          "warning_count",
+          "will_fetch_on_apply",
+          "sample_paths",
+          "sample_tag_changes",
+          "warnings",
+          "blockers"
+        ],
+        "properties": {
+          "album_title": {
+            "type": "string"
+          },
+          "artist_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artwork_change_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blocked_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "bucket": {
+            "$ref": "#/components/schemas/AlbumBucket"
+          },
+          "local_album_id": {
+            "type": "string"
+          },
+          "path_change_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "risk": {
+            "$ref": "#/components/schemas/AlbumRiskTier"
+          },
+          "sample_paths": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SamplePathChangeView"
+            }
+          },
+          "sample_tag_changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SampleTagChangeView"
+            }
+          },
+          "sidecar_change_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stratum": {
+            "$ref": "#/components/schemas/PreflightStratum"
+          },
+          "tag_change_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "track_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warning_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "will_fetch_on_apply": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "ActivationPreflightResponse": {
+        "type": "object",
+        "description": "Stateless activation sample-check response. Nothing is written to the\ndatabase or disk.",
+        "required": [
+          "preflight_token",
+          "root_id",
+          "profile_revision",
+          "naming_revision",
+          "root_policy_revision",
+          "proposed_settings_revision",
+          "expires_at",
+          "total_root_albums",
+          "waiting_unorganized_albums",
+          "sampled_albums"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "number",
+            "format": "double"
+          },
+          "naming_revision": {
+            "type": "string"
+          },
+          "preflight_token": {
+            "type": "string"
+          },
+          "profile_revision": {
+            "type": "string"
+          },
+          "proposed_settings_revision": {
+            "type": "string"
+          },
+          "root_id": {
+            "type": "string"
+          },
+          "root_policy_revision": {
+            "type": "string"
+          },
+          "sampled_albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivationPreflightAlbumView"
+            }
+          },
+          "total_root_albums": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "waiting_unorganized_albums": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -57696,6 +58126,13 @@
                 },
                 "description": "Every tag field a profile can manage, in the editor's order, with\nthe genre row last."
               },
+              "organize_job_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Direct organize job queued when `organize_existing` was requested\nduring activation confirmation."
+              },
               "recycle_bin_warning": {
                 "oneOf": [
                   {
@@ -58267,6 +58704,26 @@
           "enabled": {
             "type": "boolean",
             "description": "Master switch: when false the app claims no new library work.",
+            "default": true
+          },
+          "import_embed_artwork": {
+            "type": "boolean",
+            "description": "Whether imports embed album cover art into audio files when automatic\nmanagement is off for the destination folder.",
+            "default": false
+          },
+          "import_external_cover": {
+            "type": "boolean",
+            "description": "Whether imports write an external `cover.*` file beside imported tracks\nwhen automatic management is off for the destination folder.",
+            "default": false
+          },
+          "import_move_sidecars": {
+            "type": "boolean",
+            "description": "Whether imports move recognized sidecar files alongside imported tracks\nwhen automatic management is off for the destination folder.",
+            "default": true
+          },
+          "import_write_tags": {
+            "type": "boolean",
+            "description": "Whether imports write release tags to audio files when automatic\nmanagement is off for the destination folder.",
             "default": true
           },
           "library_roots": {
@@ -59164,10 +59621,9 @@
       },
       "ManagementActivationConfirmBody": {
         "type": "object",
-        "description": "Save settings with the dry runs that confirm them.",
+        "description": "Save settings with the preflight sample checks and/or dry runs that confirm\nthem.",
         "required": [
           "settings",
-          "proofs",
           "expected_settings_revision"
         ],
         "properties": {
@@ -59177,6 +59633,26 @@
           "expected_settings_revision": {
             "type": "string"
           },
+          "organize_existing": {
+            "type": "boolean",
+            "description": "When true, immediately queue a Direct Organize run for existing clean\nalbums in the confirmed library folders."
+          },
+          "preflight_proof": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ManagementActivationPreflightProofBody"
+              }
+            ]
+          },
+          "preflight_proofs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagementActivationPreflightProofBody"
+            }
+          },
           "proofs": {
             "type": "array",
             "items": {
@@ -59185,6 +59661,76 @@
           },
           "settings": {
             "$ref": "#/components/schemas/LibraryManagementSettings"
+          }
+        }
+      },
+      "ManagementActivationPreflightBody": {
+        "type": "object",
+        "description": "Run a stateless sample check for turning on automatic management for one\nlibrary folder.",
+        "required": [
+          "root_id",
+          "settings",
+          "expected_settings_revision",
+          "expected_policy_revision"
+        ],
+        "properties": {
+          "expected_policy_revision": {
+            "type": "string"
+          },
+          "expected_settings_revision": {
+            "type": "string"
+          },
+          "root_id": {
+            "type": "string"
+          },
+          "sample_size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "settings": {
+            "$ref": "#/components/schemas/LibraryManagementSettings"
+          }
+        }
+      },
+      "ManagementActivationPreflightProofBody": {
+        "type": "object",
+        "description": "One stateless preflight sample check offered as proof.",
+        "required": [
+          "root_id",
+          "preflight_token",
+          "proposed_settings_revision",
+          "profile_revision",
+          "naming_revision",
+          "root_policy_revision"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "naming_revision": {
+            "type": "string"
+          },
+          "preflight_token": {
+            "type": "string"
+          },
+          "profile_revision": {
+            "type": "string"
+          },
+          "proposed_settings_revision": {
+            "type": "string"
+          },
+          "root_id": {
+            "type": "string"
+          },
+          "root_policy_revision": {
+            "type": "string"
           }
         }
       },
@@ -61048,7 +61594,7 @@
       },
       "ManagementTagEditPreviewBody": {
         "type": "object",
-        "description": "Preview a tag edit.",
+        "description": "Preview or immediately apply a tag edit.",
         "required": [
           "local_track_id",
           "mode",
@@ -61057,6 +61603,10 @@
           "fields"
         ],
         "properties": {
+          "apply_immediately": {
+            "type": "boolean",
+            "description": "Plan synchronously and immediately queue apply without a separate\nconfirmation round-trip."
+          },
           "expected_policy_revision": {
             "type": "string"
           },
@@ -61080,6 +61630,45 @@
           },
           "mode": {
             "$ref": "#/components/schemas/ManagementTagEditMode"
+          }
+        }
+      },
+      "ManagementTagEditResponse": {
+        "type": "object",
+        "description": "Response for submitting a tag edit (preview or immediate apply).",
+        "required": [
+          "job_id",
+          "operation_row_revision",
+          "state",
+          "preview_token",
+          "created_at",
+          "expires_at",
+          "existing"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "number",
+            "format": "double"
+          },
+          "existing": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "number",
+            "format": "double"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "operation_row_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "preview_token": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OperationState"
           }
         }
       },
@@ -61285,6 +61874,98 @@
           }
         }
       },
+      "ManagementUndoBlockedBundleView": {
+        "type": "object",
+        "description": "One blocked album bundle preventing a clean direct undo.",
+        "required": [
+          "bundle_ordinal",
+          "local_album_id",
+          "album_title",
+          "reason_code",
+          "reason_detail"
+        ],
+        "properties": {
+          "album_title": {
+            "type": "string"
+          },
+          "artist_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bundle_ordinal": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "local_album_id": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
+          "reason_detail": {
+            "type": "string"
+          }
+        }
+      },
+      "ManagementUndoBody": {
+        "type": "object",
+        "description": "Undo an applied job directly when clean, or create an undo preview.",
+        "required": [
+          "expected_operation_row_revision",
+          "idempotency_key"
+        ],
+        "properties": {
+          "bundle_ordinals": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "expected_operation_row_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/UndoMode"
+          }
+        }
+      },
+      "ManagementUndoCleanBundleView": {
+        "type": "object",
+        "description": "One clean album bundle that can be undone directly.",
+        "required": [
+          "bundle_ordinal",
+          "local_album_id",
+          "album_title"
+        ],
+        "properties": {
+          "album_title": {
+            "type": "string"
+          },
+          "artist_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bundle_ordinal": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "local_album_id": {
+            "type": "string"
+          }
+        }
+      },
       "ManagementUndoPreviewBody": {
         "type": "object",
         "description": "Preview undoing an applied job.",
@@ -61301,6 +61982,120 @@
             "type": "string"
           }
         }
+      },
+      "ManagementUndoResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "All requested remaining bundles were clean and undo execution was queued.",
+            "required": [
+              "job_id",
+              "operation_row_revision",
+              "bundle_count",
+              "existing",
+              "status"
+            ],
+            "properties": {
+              "bundle_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "existing": {
+                "type": "boolean"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "operation_row_revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "queued"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Standard undo preview job was queued for manual review and apply.",
+            "required": [
+              "job_id",
+              "operation_row_revision",
+              "bundle_count",
+              "preview_token",
+              "created_at",
+              "expires_at",
+              "existing",
+              "status"
+            ],
+            "properties": {
+              "bundle_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "created_at": {
+                "type": "number",
+                "format": "double"
+              },
+              "existing": {
+                "type": "boolean"
+              },
+              "expires_at": {
+                "type": "number",
+                "format": "double"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "operation_row_revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "preview_token": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "preview"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One or more requested bundles are blocked; no undo job was created and\n`idempotency_key` was not consumed.",
+            "required": [
+              "clean_bundles",
+              "blocked_bundles",
+              "status"
+            ],
+            "properties": {
+              "blocked_bundles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ManagementUndoBlockedBundleView"
+                }
+              },
+              "clean_bundles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ManagementUndoCleanBundleView"
+                }
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "needs_review"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Result of an undo request."
       },
       "MatchFileBody": {
         "type": "object",
@@ -68402,6 +69197,19 @@
             "description": "`started`."
           }
         }
+      },
+      "PreflightStratum": {
+        "type": "string",
+        "description": "Sampling bucket that placed an album into a stateless activation preflight\nreceipt.",
+        "enum": [
+          "multi_disc",
+          "compilation",
+          "with_artwork",
+          "unmatched",
+          "unconfirmed",
+          "standard",
+          "fill"
+        ]
       },
       "PreparationCreateBody": {
         "type": "object",
@@ -79871,6 +80679,14 @@
           "phase",
           "less_of_kind",
           "not_this_source"
+        ]
+      },
+      "UndoMode": {
+        "type": "string",
+        "description": "Mode for undoing an applied management operation.",
+        "enum": [
+          "direct",
+          "preview"
         ]
       },
       "UnicodeNormalization": {

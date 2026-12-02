@@ -1078,6 +1078,7 @@ impl LibrarySetup {
             settings: settings.clone(),
             releases,
             fingerprints,
+            enrichment: enrichment.clone(),
         };
         let loudness = Loudness::new(
             db.clone(),

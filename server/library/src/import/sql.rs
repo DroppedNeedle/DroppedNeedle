@@ -12,4 +12,14 @@ droppedneedle_kernel::sql! {
         root_id: String,
         relative_path: String,
     }
+    /// Whether an indexed track already sits directly in folder `?2` (empty,
+    /// or ending in `/`) of library folder `?1`.
+    pub(super) FOLDER_HAS_OTHER_ALBUM = "SELECT EXISTS (SELECT 1 FROM local_tracks \
+                 WHERE root_id = ?1 AND relative_path >= ?2 AND relative_path < ?2 || char(1114111) \
+                 AND instr(substr(relative_path, length(?2) + 1), '/') = 0 \
+                 AND +availability = 'indexed')";
+    /// Release temporary operation blob references held for an import bundle
+    /// once the publish settles.
+    pub(super) DROP_IMPORT_BLOB_REFS = "DELETE FROM library_publish_blob_refs \
+                 WHERE owner_kind = 'operation' AND owner_id = ?1";
 }

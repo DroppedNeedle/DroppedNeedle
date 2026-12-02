@@ -4311,8 +4311,10 @@ async fn library_management_tools_journey() {
                     job_id: dry_run.job_id.clone(),
                     preview_token: dry_run.preview_token.clone(),
                 }],
+                preflight_proofs: Vec::new(),
                 expected_settings_revision: revision(),
                 confirmation: true,
+                organize_existing: false,
             },
             "admin",
         )
@@ -6305,8 +6307,10 @@ async fn unmatched_local_tags_preview_tag_editor_automatic_and_undo() {
                         preview_token: dry_run.preview_token,
                     },
                 ],
+                preflight_proofs: Vec::new(),
                 expected_settings_revision: managed.settings_revision(),
                 confirmation: true,
+                organize_existing: false,
             },
             "admin",
         )
@@ -6846,4 +6850,1208 @@ async fn partially_changed_unmatched_local_tags_album_applies_cleanly() {
     );
     assert!(track2_abs.exists(), "track 2 restored to target path");
     assert!(!wrong_abs.exists(), "wrong filename removed");
+}
+
+/// Immediate 1-click tag editing (`apply_immediately: true`) works on an
+/// unmatched album through the management worker (never publishing inline),
+/// refuses `ResetCanonical` on an unmatched track, and undoes cleanly.
+#[tokio::test]
+async fn tag_edit_apply_immediately_succeeds_on_unmatched_album_and_undoes_cleanly() {
+    use droppedneedle_library::jobs::OperationState;
+    use droppedneedle_library::management::models::{
+        TagEditMode, UndoMode, UndoOutcome, UndoRequest,
+    };
+    use droppedneedle_library::management::tag_edit::TagEditRequest;
+    use droppedneedle_library::tags::TagField;
+    use droppedneedle_library::tags::save::read_document_bytes;
+
+    let read_title = |path: &std::path::Path| -> Vec<String> {
+        let bytes = std::fs::read(path).expect("read audio bytes");
+        read_document_bytes(path, &bytes)
+            .expect("parse tags")
+            .values
+            .get(&TagField::Title)
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    let managed = ManagedLibrary::start("lib-tag-edit-immediate-unmatched", |_| {}).await;
+    plant(
+        &managed.music,
+        "unmatched-edit/01.flac",
+        "flac_full_01.flac",
+    );
+    rescan(&managed.library).await;
+    managed.scratch.identify.set_recall(RecallResult::default());
+    assert_eq!(managed.library.identification.identify_tick().await, 1);
+
+    let track_id = managed
+        .library
+        .scan_store
+        .track_at("music", "unmatched-edit/01.flac")
+        .unwrap()
+        .expect("track indexed");
+    let track_path = managed.music.join("unmatched-edit/01.flac");
+    let before_title = read_title(&track_path);
+
+    let management = managed.management();
+    let editor = management.tag_editor(&track_id).expect("tag editor loads");
+    assert!(editor.local_tags, "unmatched album edits via local tags");
+    assert!(!editor.accepted_identity);
+
+    let policy_rev = managed
+        .library
+        .core
+        .policy_revision()
+        .expect("policy revision");
+
+    // Save an override on the unmatched track first so ResetCanonical exercises
+    // the edition gate rather than stopping on "no override exists".
+    let saved_override = management
+        .submit_tag_edit(
+            TagEditRequest {
+                local_track_id: track_id.clone(),
+                mode: TagEditMode::SaveOverride,
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: policy_rev.clone(),
+                fields: vec![("title".to_owned(), json!("Saved Unmatched Override"))],
+                idempotency_key: Some("save-override-unmatched".to_owned()),
+            },
+            true,
+            "admin",
+        )
+        .expect("save override on unmatched track queued");
+    assert_eq!(saved_override.state, OperationState::Queued);
+    while management_step(&managed.library).await {}
+    assert_eq!(
+        management
+            .detail(&saved_override.job_id)
+            .expect("override detail")
+            .job
+            .state,
+        OperationState::Succeeded
+    );
+    assert_eq!(
+        read_title(&track_path),
+        vec!["Saved Unmatched Override".to_owned()]
+    );
+    let title_before_write_once = read_title(&track_path);
+
+    // ResetCanonical still requires a real edition and must refuse unmatched
+    // tracks even when an override row exists.
+    let reset_refused = management.submit_tag_edit(
+        TagEditRequest {
+            local_track_id: track_id.clone(),
+            mode: TagEditMode::ResetCanonical,
+            expected_settings_revision: managed.settings_revision(),
+            expected_policy_revision: policy_rev.clone(),
+            fields: vec![("title".to_owned(), serde_json::Value::Null)],
+            idempotency_key: Some("reset-unmatched".to_owned()),
+        },
+        true,
+        "admin",
+    );
+    assert!(
+        matches!(
+            reset_refused,
+            Err(droppedneedle_library::management::models::ManagementError::Conflict(_))
+        ),
+        "ResetCanonical must return Conflict on an unmatched album with an existing override, got {reset_refused:?}"
+    );
+    let _ = before_title;
+
+    // Immediate tag edit queues via the worker without touching disk inline.
+    let handle = management
+        .submit_tag_edit(
+            TagEditRequest {
+                local_track_id: track_id.clone(),
+                mode: TagEditMode::WriteOnce,
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: policy_rev,
+                fields: vec![("title".to_owned(), json!("Edited Live Title"))],
+                idempotency_key: Some("immediate-unmatched-edit".to_owned()),
+            },
+            true,
+            "admin",
+        )
+        .expect("immediate tag edit queued");
+    assert_eq!(handle.state, OperationState::Queued);
+    assert_eq!(
+        read_title(&track_path),
+        title_before_write_once,
+        "immediate tag edit must execute through the management worker, not inline"
+    );
+
+    while management_step(&managed.library).await {}
+    let applied = management.detail(&handle.job_id).expect("detail");
+    assert_eq!(applied.job.state, OperationState::Succeeded);
+    assert_eq!(
+        read_title(&track_path),
+        vec!["Edited Live Title".to_owned()]
+    );
+
+    // Direct 1-click undo puts the previous title back cleanly.
+    let undone = management
+        .undo(
+            &handle.job_id,
+            UndoRequest {
+                expected_row_revision: applied.job.row_revision,
+                idempotency_key: "undo-immediate-edit".to_owned(),
+                mode: UndoMode::Direct,
+                bundle_ordinals: None,
+            },
+            "admin",
+        )
+        .expect("direct undo queued");
+    let undo_job_id = match undone {
+        UndoOutcome::Queued {
+            job_id,
+            bundle_count,
+            ..
+        } => {
+            assert_eq!(bundle_count, 1);
+            job_id
+        }
+        other => panic!("expected Queued undo outcome, got {other:?}"),
+    };
+    while management_step(&managed.library).await {}
+    assert_eq!(
+        management
+            .detail(&undo_job_id)
+            .expect("undo detail")
+            .job
+            .state,
+        OperationState::Succeeded
+    );
+    assert_eq!(read_title(&track_path), title_before_write_once);
+}
+
+/// Direct undo executes immediately when 100% clean, returns `NeedsReview`
+/// without consuming `idempotency_key` when mixed, and allows undoing
+/// remaining bundles after a partial undo.
+#[tokio::test]
+async fn direct_undo_executes_when_clean_returns_needs_review_when_mixed_and_allows_remaining_bundles()
+ {
+    use droppedneedle_library::jobs::OperationState;
+    use droppedneedle_library::management::models::{
+        SelectionKind, UndoMode, UndoOutcome, UndoRequest,
+    };
+    use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+
+    let managed = ManagedLibrary::start("lib-direct-undo-mixed-partial", |profile| {
+        profile.genres.enabled = false;
+        profile.organization.move_enabled = true;
+        profile.organization.rename_enabled = true;
+    })
+    .await;
+    let (_album_a, tracks_a) = managed.add_album("first", 1).await;
+    let (_album_b, tracks_b) = managed.add_album("second", 1).await;
+
+    let (preview, items) = managed
+        .preview(SelectionKind::Roots, &["music"], "apply-both-albums")
+        .await;
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(
+        items.iter().all(|item| item.eligibility.writes()),
+        "both items must be writable: {items:?}"
+    );
+    let bundles: std::collections::BTreeSet<i64> =
+        items.iter().map(|item| item.bundle_ordinal).collect();
+    assert_eq!(bundles.len(), 2, "expected 2 bundles, got {items:?}");
+    let applied = management_apply(&managed.library, &preview).await;
+    assert_eq!(applied.job.state, OperationState::Succeeded);
+    assert_eq!(
+        applied.job.succeeded_count, 2,
+        "both albums must apply cleanly: {:?}",
+        applied.job
+    );
+
+    let path_a = managed.path(&tracks_a[0]);
+    let path_b = managed.path(&tracks_b[0]);
+    let post_apply_b_bytes = std::fs::read(&path_b).expect("read post-apply b");
+
+    // Externally edit bundle 1's file so bundle 0 is clean and bundle 1 is blocked.
+    save_tags(
+        &path_b,
+        &[TagEdit::new(
+            TagField::Comment,
+            vec!["edited outside app".to_owned()],
+        )],
+    )
+    .expect("external edit on b");
+
+    let management = managed.management();
+    let row_rev = management
+        .detail(&preview.job_id)
+        .expect("detail")
+        .job
+        .row_revision;
+
+    // 1) Mixed direct undo returns NeedsReview and does NOT consume the key.
+    let mixed = management
+        .undo(
+            &preview.job_id,
+            UndoRequest {
+                expected_row_revision: row_rev,
+                idempotency_key: "mixed-undo-key".to_owned(),
+                mode: UndoMode::Direct,
+                bundle_ordinals: None,
+            },
+            "admin",
+        )
+        .expect("mixed direct undo returns NeedsReview");
+    let (clean_ordinal, blocked_ordinal) = match mixed {
+        UndoOutcome::NeedsReview {
+            clean_bundles,
+            blocked_bundles,
+        } => {
+            assert_eq!(clean_bundles.len(), 1, "{clean_bundles:?}");
+            assert_eq!(blocked_bundles.len(), 1, "{blocked_bundles:?}");
+            (
+                clean_bundles[0].bundle_ordinal,
+                blocked_bundles[0].bundle_ordinal,
+            )
+        }
+        other => panic!("expected NeedsReview, got {other:?}"),
+    };
+
+    // 2) Reusing the exact same `idempotency_key` for the clean subset succeeds.
+    let clean_only = management
+        .undo(
+            &preview.job_id,
+            UndoRequest {
+                expected_row_revision: row_rev,
+                idempotency_key: "mixed-undo-key".to_owned(),
+                mode: UndoMode::Direct,
+                bundle_ordinals: Some(vec![clean_ordinal]),
+            },
+            "admin",
+        )
+        .expect("clean subset undo queued with reused key");
+    let undo1_job_id = match clean_only {
+        UndoOutcome::Queued {
+            job_id,
+            bundle_count,
+            ..
+        } => {
+            assert_eq!(bundle_count, 1);
+            job_id
+        }
+        other => panic!("expected Queued for clean subset, got {other:?}"),
+    };
+    while management_step(&managed.library).await {}
+    assert_eq!(
+        management.detail(&undo1_job_id).expect("undo1").job.state,
+        OperationState::Succeeded
+    );
+    assert!(
+        !path_a.exists() || managed.path(&tracks_a[0]).exists(),
+        "clean bundle restored"
+    );
+
+    // 2b) Overview still lists the apply job as undoable while one bundle remains.
+    let overview_partial = management.overview().expect("overview after partial");
+    assert_eq!(
+        overview_partial
+            .recent_undoable_apply
+            .as_ref()
+            .map(|item| item.job_id.as_str()),
+        Some(preview.job_id.as_str()),
+        "partially undone apply must remain visible in recent_undoable_apply"
+    );
+
+    // 2c) Replaying the exact same idempotency key returns the completed undo.
+    let replayed_undo1 = management
+        .undo(
+            &preview.job_id,
+            UndoRequest {
+                expected_row_revision: row_rev,
+                idempotency_key: "mixed-undo-key".to_owned(),
+                mode: UndoMode::Direct,
+                bundle_ordinals: Some(vec![clean_ordinal]),
+            },
+            "admin",
+        )
+        .expect("replay of completed undo succeeds");
+    match replayed_undo1 {
+        UndoOutcome::Queued {
+            job_id, existing, ..
+        } => {
+            assert_eq!(job_id, undo1_job_id);
+            assert!(existing);
+        }
+        other => panic!("expected replayed Queued undo, got {other:?}"),
+    }
+
+    // 2d) Explicitly requesting an already-undone bundle (alone or mixed with
+    //     a remaining bundle) must return 409 Conflict instead of silently
+    //     dropping the already-undone ordinal.
+    let row_rev_partial = management
+        .detail(&preview.job_id)
+        .expect("detail partial")
+        .job
+        .row_revision;
+    let re_undo_done = management.undo(
+        &preview.job_id,
+        UndoRequest {
+            expected_row_revision: row_rev_partial,
+            idempotency_key: "re-undo-already-done".to_owned(),
+            mode: UndoMode::Direct,
+            bundle_ordinals: Some(vec![clean_ordinal]),
+        },
+        "admin",
+    );
+    assert!(
+        matches!(
+            re_undo_done,
+            Err(droppedneedle_library::management::models::ManagementError::Conflict(_))
+        ),
+        "requesting an already-undone bundle must return Conflict, got {re_undo_done:?}"
+    );
+    let re_undo_mixed = management.undo(
+        &preview.job_id,
+        UndoRequest {
+            expected_row_revision: row_rev_partial,
+            idempotency_key: "re-undo-mixed-done".to_owned(),
+            mode: UndoMode::Direct,
+            bundle_ordinals: Some(vec![clean_ordinal, blocked_ordinal]),
+        },
+        "admin",
+    );
+    assert!(
+        matches!(
+            re_undo_mixed,
+            Err(droppedneedle_library::management::models::ManagementError::Conflict(_))
+        ),
+        "requesting a set containing an already-undone bundle must return Conflict, got {re_undo_mixed:?}"
+    );
+
+    // 2e) Preview undo replay while still Planning reports the real non-zero
+    //     bundle_count rather than 0.
+    let preview_undo = management
+        .undo(
+            &preview.job_id,
+            UndoRequest {
+                expected_row_revision: row_rev_partial,
+                idempotency_key: "preview-undo-replay".to_owned(),
+                mode: UndoMode::Preview,
+                bundle_ordinals: Some(vec![blocked_ordinal]),
+            },
+            "admin",
+        )
+        .expect("preview undo queued");
+    let preview_undo_id = match preview_undo {
+        UndoOutcome::Preview {
+            handle,
+            bundle_count,
+            ..
+        } => {
+            assert!(!handle.existing);
+            assert_eq!(bundle_count, 1);
+            handle.job_id
+        }
+        other => panic!("expected Preview undo outcome, got {other:?}"),
+    };
+    let preview_undo_replay = management
+        .undo(
+            &preview.job_id,
+            UndoRequest {
+                expected_row_revision: row_rev_partial,
+                idempotency_key: "preview-undo-replay".to_owned(),
+                mode: UndoMode::Preview,
+                bundle_ordinals: Some(vec![blocked_ordinal]),
+            },
+            "admin",
+        )
+        .expect("preview undo replay while Planning");
+    match preview_undo_replay {
+        UndoOutcome::Preview {
+            handle,
+            bundle_count,
+            ..
+        } => {
+            assert_eq!(handle.job_id, preview_undo_id);
+            assert!(handle.existing);
+            assert_eq!(
+                bundle_count, 1,
+                "replaying a Planning preview undo must preserve non-zero bundle_count"
+            );
+        }
+        other => panic!("expected Preview undo replay, got {other:?}"),
+    }
+    while management_step(&managed.library).await {}
+    let preview_undo_rev = management
+        .detail(&preview_undo_id)
+        .expect("preview undo detail")
+        .job
+        .row_revision;
+    management
+        .discard(&preview_undo_id, preview_undo_rev)
+        .expect("discard preview undo");
+
+    // 3) Restore bundle 1's file back to post-apply bytes; remaining bundle
+    //    must now undo cleanly (no partial-undo lockout).
+    std::fs::write(&path_b, &post_apply_b_bytes).expect("restore post-apply b");
+    let row_rev_after = management
+        .detail(&preview.job_id)
+        .expect("detail after partial")
+        .job
+        .row_revision;
+    let remaining = management
+        .undo(
+            &preview.job_id,
+            UndoRequest {
+                expected_row_revision: row_rev_after,
+                idempotency_key: "undo-remaining-bundle".to_owned(),
+                mode: UndoMode::Direct,
+                bundle_ordinals: Some(vec![blocked_ordinal]),
+            },
+            "admin",
+        )
+        .expect("remaining bundle undo queued");
+    let undo2_job_id = match remaining {
+        UndoOutcome::Queued {
+            job_id,
+            bundle_count,
+            ..
+        } => {
+            assert_eq!(bundle_count, 1);
+            job_id
+        }
+        other => panic!("expected Queued for remaining bundle, got {other:?}"),
+    };
+    while management_step(&managed.library).await {}
+    assert_eq!(
+        management.detail(&undo2_job_id).expect("undo2").job.state,
+        OperationState::Succeeded
+    );
+
+    // 4) Once all bundles are undone, overview no longer lists the apply job
+    //    and another undo is refused as already undone.
+    let overview_done = management.overview().expect("overview after all undone");
+    assert_ne!(
+        overview_done
+            .recent_undoable_apply
+            .as_ref()
+            .map(|item| item.job_id.as_str()),
+        Some(preview.job_id.as_str()),
+        "fully undone apply must no longer appear in recent_undoable_apply"
+    );
+    let row_rev_final = management
+        .detail(&preview.job_id)
+        .expect("detail final")
+        .job
+        .row_revision;
+    let exhausted = management.undo(
+        &preview.job_id,
+        UndoRequest {
+            expected_row_revision: row_rev_final,
+            idempotency_key: "undo-after-all-done".to_owned(),
+            mode: UndoMode::Direct,
+            bundle_ordinals: None,
+        },
+        "admin",
+    );
+    assert!(
+        exhausted.is_err(),
+        "undo after every bundle is undone must be refused"
+    );
+}
+
+/// Narrowing drift on an active root auto-repins without confirmation,
+/// widening drift still refuses without confirmation, and editing an unrelated
+/// root's policy keeps the first root active.
+#[tokio::test]
+async fn classify_drift_auto_repins_narrowing_and_unrelated_root_policy_stays_active() {
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        IdentificationPolicy, LibraryPathRule,
+    };
+    use droppedneedle_library::management::overview::RootActivationState;
+    use droppedneedle_library::management::settings as lm;
+
+    let managed = ManagedLibrary::start("lib-drift-repin-per-root", |profile| {
+        profile.genres.enabled = true;
+        profile.artwork.embedded_enabled = false;
+    })
+    .await;
+    managed.add_album("first", 1).await;
+
+    // Add a second independent library folder `extra`.
+    let extra_dir = managed.scratch.join("extra");
+    std::fs::create_dir_all(&extra_dir).expect("extra dir");
+    managed
+        .library
+        .scans
+        .add_root(
+            Some("extra".to_owned()),
+            extra_dir.to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .expect("add extra root");
+    drain_scans(&managed.library).await;
+
+    // Activate automatic management on `music` (pinned to per-root policy rev).
+    managed.activate().await;
+    let overview_before = managed.management().overview().expect("overview before");
+    let music_health = overview_before
+        .roots
+        .iter()
+        .find(|r| r.root_id == "music")
+        .expect("music root");
+    assert_eq!(music_health.activation_state, RootActivationState::Active);
+
+    // 1) Edit `extra` (unrelated root) — `music` must stay `active`.
+    let mut lib_settings = (**managed.library.settings.library.read().expect("lib")).clone();
+    if let Some(extra) = lib_settings
+        .library_roots
+        .iter_mut()
+        .find(|r| r.id == "extra")
+    {
+        extra.rules.push(LibraryPathRule {
+            id: "rule-extra".to_owned(),
+            relative_path: "sub".to_owned(),
+            policy: IdentificationPolicy::LocalMetadata,
+        });
+    }
+    let normalized = droppedneedle_library::policy::normalize(&lib_settings).expect("normalize");
+    managed
+        .library
+        .settings
+        .store()
+        .save_secret_blocking(normalized)
+        .expect("save extra rule");
+
+    let overview_after_extra = managed
+        .management()
+        .overview()
+        .expect("overview after extra");
+    let music_health = overview_after_extra
+        .roots
+        .iter()
+        .find(|r| r.root_id == "music")
+        .expect("music root");
+    assert_eq!(
+        music_health.activation_state,
+        RootActivationState::Active,
+        "editing an unrelated root must not invalidate music's activation"
+    );
+
+    // 2) Narrowing edit (turning genres OFF) saves directly and auto-repins `music`.
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("get settings");
+    let mut narrowed = current.settings.clone();
+    let picard = narrowed
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == lm::PICARD_ORGANIZER_PROFILE_ID)
+        .expect("picard profile");
+    picard.genres.enabled = false;
+    let saved = managed
+        .library
+        .management_settings
+        .save_settings(narrowed, &current.settings_revision)
+        .expect("narrowing change saves without re-confirmation");
+    let overview_narrowed = managed.management().overview().expect("overview narrowed");
+    let music_health = overview_narrowed
+        .roots
+        .iter()
+        .find(|r| r.root_id == "music")
+        .expect("music root");
+    assert_eq!(
+        music_health.activation_state,
+        RootActivationState::Active,
+        "narrowing change must auto-repin active root"
+    );
+
+    // 3) Widening edit (turning embedded artwork ON) without confirmation is refused.
+    let mut widened = saved.settings.clone();
+    let picard = widened
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == lm::PICARD_ORGANIZER_PROFILE_ID)
+        .expect("picard profile");
+    picard.artwork.embedded_enabled = true;
+    let refused = managed
+        .library
+        .management_settings
+        .save_settings(widened, &saved.settings_revision);
+    assert!(
+        refused.is_err(),
+        "widening change on active root must require confirmation"
+    );
+}
+
+/// Stateless 5-album activation preflight writes zero jobs or blobs, confirms
+/// activation cleanly, and `organize_existing: true` queues a Manual Direct
+/// Organize run even when `automatic_scan_discovered` is false.
+#[tokio::test]
+async fn activation_preflight_5_album_sample_confirms_and_organize_existing_works_without_scan_trigger()
+ {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
+    use droppedneedle_library::jobs::OperationState;
+    use droppedneedle_library::management::activation::{
+        ActivationConfirm, ActivationPreflightProof, ActivationPreflightRequest,
+    };
+    use droppedneedle_library::management::settings as lm;
+
+    let managed = ManagedLibrary::start("lib-preflight-confirm-organize", |profile| {
+        profile.genres.enabled = false;
+    })
+    .await;
+    for idx in 0..6 {
+        managed.add_album(&format!("album-{idx}"), 1).await;
+    }
+
+    let jobs_before = managed.count("SELECT COUNT(*) FROM library_operation_jobs");
+    let blobs_before = managed.count("SELECT COUNT(*) FROM library_publish_blob_refs");
+
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("get settings");
+    let mut proposed = current.settings.clone();
+    proposed.root_assignments.retain(|a| a.root_id != "music");
+    proposed
+        .root_assignments
+        .push(LibraryManagementRootAssignment {
+            root_id: "music".to_owned(),
+            enabled: true,
+            profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+            automatic_scan_discovered: false,
+            automatic_acquisitions: true,
+            automatic_drop_imports: false,
+            ..LibraryManagementRootAssignment::default()
+        });
+    let policy_rev = managed
+        .library
+        .core
+        .policy_revision()
+        .expect("policy revision");
+
+    let management = managed.management();
+    let preflight = tokio::task::spawn_blocking({
+        let management = management.clone();
+        let proposed = proposed.clone();
+        let expected_settings_revision = current.settings_revision.clone();
+        move || {
+            management.activation_preflight(
+                ActivationPreflightRequest {
+                    root_id: "music".to_owned(),
+                    settings: proposed,
+                    expected_settings_revision,
+                    expected_policy_revision: policy_rev,
+                    sample_size: Some(5),
+                },
+                "admin",
+            )
+        }
+    })
+    .await
+    .expect("spawn_blocking preflight")
+    .expect("preflight succeeds");
+    assert_eq!(preflight.total_root_albums, 6);
+    assert_eq!(preflight.waiting_unorganized_albums, 6);
+    assert_eq!(preflight.sampled_albums.len(), 5);
+    assert_eq!(
+        managed.count("SELECT COUNT(*) FROM library_operation_jobs"),
+        jobs_before,
+        "preflight must write zero operation jobs"
+    );
+    assert_eq!(
+        managed.count("SELECT COUNT(*) FROM library_publish_blob_refs"),
+        blobs_before,
+        "preflight must write zero blob refs"
+    );
+
+    let confirmed = management
+        .confirm_activation(
+            ActivationConfirm {
+                settings: proposed,
+                proofs: Vec::new(),
+                preflight_proofs: vec![ActivationPreflightProof {
+                    root_id: preflight.root_id,
+                    preflight_token: preflight.preflight_token,
+                    proposed_settings_revision: preflight.proposed_settings_revision,
+                    profile_revision: preflight.profile_revision,
+                    naming_revision: preflight.naming_revision,
+                    root_policy_revision: preflight.root_policy_revision,
+                    expires_at: Some(preflight.expires_at),
+                }],
+                expected_settings_revision: current.settings_revision,
+                confirmation: true,
+                organize_existing: true,
+            },
+            "admin",
+        )
+        .expect("preflight confirmation succeeds");
+
+    let organize_job_id = confirmed
+        .organize_job_id
+        .expect("organize_existing must enqueue a Direct Organize job");
+    let detail = management
+        .detail(&organize_job_id)
+        .expect("organize detail");
+    assert_eq!(
+        detail.origin, "manual",
+        "organize_existing must run as Manual Direct Organize, not automatic queue"
+    );
+
+    while management_step(&managed.library).await {}
+    let finished = management
+        .detail(&organize_job_id)
+        .expect("finished organize detail");
+    assert_eq!(finished.job.state, OperationState::Succeeded);
+    assert_eq!(finished.job.succeeded_count, 6);
+}
+
+/// Tag-edit idempotency keys replay cleanly even after the override row is
+/// created, updated, or deleted, complete no-op immediate saves atomically, and
+/// reject cross-mode (`apply_immediately` true vs false) collisions with 409.
+#[tokio::test]
+async fn tag_edit_idempotency_replay_across_override_mutations_and_mode_collision() {
+    use droppedneedle_library::jobs::OperationState;
+    use droppedneedle_library::management::models::{ManagementError, TagEditMode};
+    use droppedneedle_library::management::tag_edit::TagEditRequest;
+    use serde_json::json;
+
+    let managed = ManagedLibrary::start("lib-tag-edit-idempotency", |_| {}).await;
+    let (_album_id, track_ids) = managed.add_album("replay-album", 1).await;
+    let track_id = track_ids[0].clone();
+    let management = managed.management();
+    let policy_rev = managed
+        .library
+        .core
+        .policy_revision()
+        .expect("policy revision");
+
+    // 1) Immediate SaveOverride succeeds and replays after the override row now exists.
+    let save_req = || TagEditRequest {
+        local_track_id: track_id.clone(),
+        mode: TagEditMode::SaveOverride,
+        expected_settings_revision: managed.settings_revision(),
+        expected_policy_revision: policy_rev.clone(),
+        fields: vec![("title".to_owned(), json!("Override Replay Title"))],
+        idempotency_key: Some("idem-save-1".to_owned()),
+    };
+    let first = management
+        .submit_tag_edit(save_req(), true, "admin")
+        .expect("first immediate save");
+    assert!(!first.existing);
+    assert_eq!(first.state, OperationState::Queued);
+    while management_step(&managed.library).await {}
+    assert_eq!(
+        management.detail(&first.job_id).expect("first").job.state,
+        OperationState::Succeeded
+    );
+
+    let replayed = management
+        .submit_tag_edit(save_req(), true, "admin")
+        .expect("replay after override creation must succeed");
+    assert!(replayed.existing);
+    assert_eq!(replayed.job_id, first.job_id);
+
+    // 2) Cross-mode collision: reusing immediate key on preview mode returns 409.
+    let cross_to_preview = management.submit_tag_edit(save_req(), false, "admin");
+    assert!(
+        matches!(cross_to_preview, Err(ManagementError::Conflict(_))),
+        "reusing an immediate key for preview mode must return Conflict, got {cross_to_preview:?}"
+    );
+
+    // 3) No-op immediate SaveOverride (title already matches disk) completes
+    //    atomically as Succeeded without needing the worker and replays cleanly.
+    let noop_req = || TagEditRequest {
+        local_track_id: track_id.clone(),
+        mode: TagEditMode::SaveOverride,
+        expected_settings_revision: managed.settings_revision(),
+        expected_policy_revision: policy_rev.clone(),
+        fields: vec![("title".to_owned(), json!("Override Replay Title"))],
+        idempotency_key: Some("idem-noop-1".to_owned()),
+    };
+    let noop = management
+        .submit_tag_edit(noop_req(), true, "admin")
+        .expect("no-op immediate save");
+    assert!(!noop.existing);
+    assert_eq!(noop.state, OperationState::Succeeded);
+    let noop_replay = management
+        .submit_tag_edit(noop_req(), true, "admin")
+        .expect("no-op replay");
+    assert!(noop_replay.existing);
+    assert_eq!(noop_replay.job_id, noop.job_id);
+
+    // 4) Preview SaveOverride key reused for immediate mode returns 409.
+    let preview_req = || TagEditRequest {
+        local_track_id: track_id.clone(),
+        mode: TagEditMode::SaveOverride,
+        expected_settings_revision: managed.settings_revision(),
+        expected_policy_revision: policy_rev.clone(),
+        fields: vec![("title".to_owned(), json!("Preview Mode Title"))],
+        idempotency_key: Some("idem-preview-1".to_owned()),
+    };
+    let preview_handle = management
+        .submit_tag_edit(preview_req(), false, "admin")
+        .expect("preview save");
+    assert!(!preview_handle.existing);
+    let cross_to_immediate = management.submit_tag_edit(preview_req(), true, "admin");
+    assert!(
+        matches!(cross_to_immediate, Err(ManagementError::Conflict(_))),
+        "reusing a preview key for immediate mode must return Conflict, got {cross_to_immediate:?}"
+    );
+
+    // 5) Immediate ResetCanonical succeeds (deleting the override row) and
+    //    replays cleanly even though the override row no longer exists.
+    let reset_req = || TagEditRequest {
+        local_track_id: track_id.clone(),
+        mode: TagEditMode::ResetCanonical,
+        expected_settings_revision: managed.settings_revision(),
+        expected_policy_revision: policy_rev.clone(),
+        fields: vec![("title".to_owned(), serde_json::Value::Null)],
+        idempotency_key: Some("idem-reset-1".to_owned()),
+    };
+    let reset = management
+        .submit_tag_edit(reset_req(), true, "admin")
+        .expect("immediate reset");
+    assert!(!reset.existing);
+    while management_step(&managed.library).await {}
+    assert_eq!(
+        management.detail(&reset.job_id).expect("reset").job.state,
+        OperationState::Succeeded
+    );
+    let reset_replay = management
+        .submit_tag_edit(reset_req(), true, "admin")
+        .expect("replay after ResetCanonical deleted the override must succeed");
+    assert!(reset_replay.existing);
+    assert_eq!(reset_replay.job_id, reset.job_id);
+}
+
+/// A folder whose activation became stale after its own policy changed must not
+/// be silently re-activated by a subsequent narrowing Library Management save.
+#[tokio::test]
+async fn stale_root_after_policy_change_is_not_reactivated_by_narrowing_save() {
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        IdentificationPolicy, LibraryPathRule,
+    };
+    use droppedneedle_library::management::overview::RootActivationState;
+    use droppedneedle_library::management::settings as lm;
+
+    let managed = ManagedLibrary::start("lib-stale-policy-no-repin", |profile| {
+        profile.genres.enabled = true;
+    })
+    .await;
+    managed.add_album("first", 1).await;
+    managed.activate().await;
+
+    let overview_active = managed.management().overview().expect("overview active");
+    assert_eq!(
+        overview_active
+            .roots
+            .iter()
+            .find(|r| r.root_id == "music")
+            .expect("music root")
+            .activation_state,
+        RootActivationState::Active
+    );
+
+    // Change `music`'s own library path rules so its activation_policy_revision
+    // is now stale and requires reconfirmation.
+    let mut lib_settings = (**managed.library.settings.library.read().expect("lib")).clone();
+    let music = lib_settings
+        .library_roots
+        .iter_mut()
+        .find(|r| r.id == "music")
+        .expect("music root settings");
+    music.rules.push(LibraryPathRule {
+        id: "rule-music-local".to_owned(),
+        relative_path: "untouched".to_owned(),
+        policy: IdentificationPolicy::LocalMetadata,
+    });
+    let normalized = droppedneedle_library::policy::normalize(&lib_settings).expect("normalize");
+    managed
+        .library
+        .settings
+        .store()
+        .save_secret_blocking(normalized)
+        .expect("save music rule");
+
+    let overview_stale = managed.management().overview().expect("overview stale");
+    assert_eq!(
+        overview_stale
+            .roots
+            .iter()
+            .find(|r| r.root_id == "music")
+            .expect("music root")
+            .activation_state,
+        RootActivationState::Stale
+    );
+
+    // A narrowing save (genres off) must NOT silently refresh music's stale pin.
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("get settings");
+    let mut narrowed = current.settings.clone();
+    narrowed
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == lm::PICARD_ORGANIZER_PROFILE_ID)
+        .expect("picard")
+        .genres
+        .enabled = false;
+    let outcome = managed
+        .library
+        .management_settings
+        .save_settings(narrowed, &current.settings_revision);
+    if outcome.is_ok() {
+        let overview_after = managed.management().overview().expect("overview after");
+        let music_after = overview_after
+            .roots
+            .iter()
+            .find(|r| r.root_id == "music")
+            .expect("music root");
+        assert_eq!(
+            music_after.activation_state,
+            RootActivationState::Stale,
+            "narrowing save must never reactivate a root whose policy pin is stale"
+        );
+    }
+}
+
+/// Confirming activation for multiple roots with different assigned profiles
+/// and `organize_existing: true` organizes every root under its own assigned
+/// profile rather than falling back to the default profile.
+#[tokio::test]
+async fn activation_confirm_organize_existing_uses_each_roots_assigned_profile() {
+    use droppedneedle_kernel::runtime_config::sections::{
+        LibraryManagementRootAssignment, NamingScript,
+    };
+    use droppedneedle_library::management::activation::{
+        ActivationConfirm, ActivationPreflightProof, ActivationPreflightRequest, PreflightStratum,
+    };
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::tags::TagField;
+    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+
+    let managed = ManagedLibrary::start("lib-multi-root-organize-profiles", |profile| {
+        profile.genres.enabled = false;
+        profile.organization.move_enabled = true;
+        profile.organization.rename_enabled = true;
+    })
+    .await;
+    let (_album_music, tracks_music) = managed.add_album("music-album", 1).await;
+
+    // Add a second root `extra` with its own matched, confirmed album.
+    let extra_dir = managed.scratch.join("extra");
+    std::fs::create_dir_all(&extra_dir).expect("extra dir");
+    managed
+        .library
+        .scans
+        .add_root(
+            Some("extra".to_owned()),
+            extra_dir.to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .expect("add extra root");
+    let extra_file = plant(&extra_dir, "extra-album/01.flac", "management_full.flac");
+    save_tags(
+        &extra_file,
+        &[
+            TagEdit::verbatim(TagField::Title, vec!["Extra Track".to_owned()]),
+            TagEdit::verbatim(TagField::Album, vec!["Extra Album".to_owned()]),
+            TagEdit::verbatim(TagField::MusicBrainzReleaseId, Vec::new()),
+            TagEdit::verbatim(TagField::MusicBrainzReleaseGroupId, Vec::new()),
+        ],
+    )
+    .expect("retag extra");
+    rescan(&managed.library).await;
+    let extra_track_id = managed
+        .library
+        .scan_store
+        .track_at("extra", "extra-album/01.flac")
+        .unwrap()
+        .expect("extra track indexed");
+    let extra_album_id = managed
+        .library
+        .scan_store
+        .album_for_track(&extra_track_id)
+        .unwrap()
+        .expect("extra album");
+    let mut recall = ambiguous_recall(&managed.library.identify_store, &extra_album_id);
+    for (idx, release) in recall.releases.iter_mut().enumerate() {
+        release.id = format!("22222222-{idx:04x}-4111-8111-111111111111");
+        release.release_group_id = format!("rg-extra-{idx}");
+    }
+    managed.scratch.identify.set_recall(recall);
+    assert_eq!(managed.library.identification.identify_tick().await, 1);
+    crate::common::library::operations(&managed.library)
+        .confirm_match(
+            &extra_album_id,
+            shown_revision(&managed.library, &extra_album_id),
+            "admin",
+        )
+        .expect("confirm extra match");
+
+    // Define a distinct naming script + second profile for `extra`, and a
+    // distinct naming prefix for the default Picard profile on `music`.
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("get settings");
+    let mut proposed = current.settings.clone();
+    if let Some(script) = proposed
+        .naming_scripts
+        .iter_mut()
+        .find(|s| s.id == lm::PICARD_NAMING_SCRIPT_ID)
+    {
+        script.source = "MusicLayout/{albumartist}/{album}/{track:02d} - {title}.{ext}".to_owned();
+        script.revision = "rev-music-layout".to_owned();
+    }
+    const EXTRA_SCRIPT_ID: &str = "33333333-3333-4333-8333-333333333333";
+    const EXTRA_PROFILE_ID: &str = "44444444-4444-4444-8444-444444444444";
+    proposed.naming_scripts.push(NamingScript {
+        id: EXTRA_SCRIPT_ID.to_owned(),
+        name: "Extra Layout".to_owned(),
+        source: "ExtraLayout/{albumartist}/{album}/{track:02d} - {title}.{ext}".to_owned(),
+        revision: "rev-extra-layout".to_owned(),
+        preset_origin: None,
+        preset_version: None,
+    });
+    let mut extra_profile = proposed
+        .profiles
+        .iter()
+        .find(|p| p.id == lm::PICARD_ORGANIZER_PROFILE_ID)
+        .expect("picard profile")
+        .clone();
+    extra_profile.id = EXTRA_PROFILE_ID.to_owned();
+    extra_profile.name = "Extra Profile".to_owned();
+    extra_profile.preset_origin = None;
+    extra_profile.preset_version = None;
+    extra_profile.organization.naming_script_id = EXTRA_SCRIPT_ID.to_owned();
+    proposed.profiles.push(extra_profile);
+
+    proposed
+        .root_assignments
+        .retain(|a| a.root_id != "music" && a.root_id != "extra");
+    proposed
+        .root_assignments
+        .push(LibraryManagementRootAssignment {
+            root_id: "music".to_owned(),
+            enabled: true,
+            profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+            automatic_scan_discovered: false,
+            automatic_acquisitions: true,
+            automatic_drop_imports: false,
+            ..LibraryManagementRootAssignment::default()
+        });
+    proposed
+        .root_assignments
+        .push(LibraryManagementRootAssignment {
+            root_id: "extra".to_owned(),
+            enabled: true,
+            profile_id: Some(EXTRA_PROFILE_ID.to_owned()),
+            automatic_scan_discovered: false,
+            automatic_acquisitions: true,
+            automatic_drop_imports: false,
+            ..LibraryManagementRootAssignment::default()
+        });
+
+    let policy_rev = managed
+        .library
+        .core
+        .policy_revision()
+        .expect("policy revision");
+    let management = managed.management();
+    let mut preflight_proofs = Vec::new();
+    for root_id in ["music", "extra"] {
+        let preflight = tokio::task::spawn_blocking({
+            let management = management.clone();
+            let proposed = proposed.clone();
+            let expected_settings_revision = current.settings_revision.clone();
+            let policy_rev = policy_rev.clone();
+            let root_id = root_id.to_owned();
+            move || {
+                management.activation_preflight(
+                    ActivationPreflightRequest {
+                        root_id,
+                        settings: proposed,
+                        expected_settings_revision,
+                        expected_policy_revision: policy_rev,
+                        sample_size: Some(5),
+                    },
+                    "admin",
+                )
+            }
+        })
+        .await
+        .expect("spawn_blocking preflight")
+        .expect("preflight succeeds");
+        assert_eq!(preflight.sampled_albums.len(), 1);
+        assert!(matches!(
+            preflight.sampled_albums[0].stratum,
+            PreflightStratum::Standard
+                | PreflightStratum::WithArtwork
+                | PreflightStratum::MultiDisc
+                | PreflightStratum::Compilation
+                | PreflightStratum::Fill
+        ));
+        preflight_proofs.push(ActivationPreflightProof {
+            root_id: preflight.root_id,
+            preflight_token: preflight.preflight_token,
+            proposed_settings_revision: preflight.proposed_settings_revision,
+            profile_revision: preflight.profile_revision,
+            naming_revision: preflight.naming_revision,
+            root_policy_revision: preflight.root_policy_revision,
+            expires_at: Some(preflight.expires_at),
+        });
+    }
+
+    let confirmed = management
+        .confirm_activation(
+            ActivationConfirm {
+                settings: proposed,
+                proofs: Vec::new(),
+                preflight_proofs,
+                expected_settings_revision: current.settings_revision,
+                confirmation: true,
+                organize_existing: true,
+            },
+            "admin",
+        )
+        .expect("multi-root activation confirm");
+    assert!(confirmed.organize_job_id.is_some());
+
+    while management_step(&managed.library).await {}
+
+    let music_path = managed.path(&tracks_music[0]);
+    let music_rel = music_path
+        .strip_prefix(&managed.music)
+        .expect("under music")
+        .to_string_lossy()
+        .replace('\\', "/");
+    assert!(
+        music_rel.starts_with("MusicLayout/"),
+        "music root must be organized with its Picard profile, got {music_rel}"
+    );
+
+    let (extra_root, extra_rel): (String, String) = managed
+        .db()
+        .query_row(
+            "SELECT root_id, relative_path FROM local_tracks WHERE id = ?1",
+            [&extra_track_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("extra track location");
+    assert_eq!(extra_root, "extra");
+    assert!(
+        extra_rel.starts_with("ExtraLayout/"),
+        "extra root must be organized with its assigned extra-profile, got {extra_rel}"
+    );
+    assert!(
+        extra_dir.join(&extra_rel).exists(),
+        "organized file must exist under extra root at {extra_rel}"
+    );
 }

@@ -78,6 +78,18 @@ pub struct TypedLibrary {
     pub acoustid_api_key: Secret,
     /// Master switch: when false the app claims no new library work.
     pub enabled: bool,
+    /// Whether imports write release tags to audio files when automatic
+    /// management is off for the destination folder.
+    pub import_write_tags: bool,
+    /// Whether imports embed album cover art into audio files when automatic
+    /// management is off for the destination folder.
+    pub import_embed_artwork: bool,
+    /// Whether imports write an external `cover.*` file beside imported tracks
+    /// when automatic management is off for the destination folder.
+    pub import_external_cover: bool,
+    /// Whether imports move recognized sidecar files alongside imported tracks
+    /// when automatic management is off for the destination folder.
+    pub import_move_sidecars: bool,
 }
 
 impl Default for TypedLibrary {
@@ -88,6 +100,10 @@ impl Default for TypedLibrary {
             naming_script: DEFAULT_NAMING_SCRIPT.to_owned(),
             acoustid_api_key: Secret::default(),
             enabled: true,
+            import_write_tags: true,
+            import_embed_artwork: false,
+            import_external_cover: false,
+            import_move_sidecars: true,
         }
     }
 }

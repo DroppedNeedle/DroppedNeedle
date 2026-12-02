@@ -18,7 +18,11 @@ use utoipa::ToSchema;
 
 use super::blocking;
 use super::management::{ManagementJobView, ManagementPreviewCreatedResponse};
-use crate::management::activation::{ActivationConfirm, ActivationProof, ActivationRequest};
+use crate::jobs::OperationState;
+use crate::management::activation::{
+    ActivationConfirm, ActivationPreflightProof, ActivationPreflightRequest,
+    ActivationPreflightResponse, ActivationProof, ActivationRequest,
+};
 use crate::management::duplicates::DuplicateRequest;
 use crate::management::models::{
     CollisionKind, DuplicateAction, DuplicateIntent, OverrideMode, Selection, TagCardinality,
@@ -27,7 +31,7 @@ use crate::management::models::{
 use crate::management::recovery::{AttentionBundle, Diagnostics, Resolved};
 use crate::management::restore::{PurgeImpact, PurgeOutcome, PurgeRequest, RestoreRequest};
 use crate::management::service::Management;
-use crate::management::tag_edit::{EditorContext, TagEditRequest};
+use crate::management::tag_edit::{EditorContext, TagEditHandle, TagEditRequest};
 use crate::management::takeover::Cause;
 use crate::publish::PlacementMode;
 use crate::settings_models::LibraryManagementSettingsResponse;
@@ -39,6 +43,7 @@ use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
 pub fn routes() -> Routes<LibraryServices> {
     Routes::new()
         .admin(routes!(get_management_tag_editor))
+        .admin(routes!(create_management_tag_edit))
         .admin(routes!(create_management_tag_edit_preview))
         .admin(routes!(create_management_restore_preview))
         .admin(routes!(get_management_purge_impact))
@@ -50,6 +55,7 @@ pub fn routes() -> Routes<LibraryServices> {
         .admin(routes!(list_management_takeovers))
         .admin(routes!(get_management_placement))
         .admin(routes!(check_management_placement))
+        .admin(routes!(preflight_management_activation))
         .admin(routes!(create_management_activation_preview))
         .admin(routes!(get_management_activation_preview))
         .admin(routes!(confirm_management_activation))
@@ -142,7 +148,7 @@ pub struct ManagementTagEditFieldBody {
     pub value: serde_json::Value,
 }
 
-/// Preview a tag edit.
+/// Preview or immediately apply a tag edit.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct ManagementTagEditPreviewBody {
     pub local_track_id: String,
@@ -152,6 +158,36 @@ pub struct ManagementTagEditPreviewBody {
     pub fields: Vec<ManagementTagEditFieldBody>,
     #[serde(default)]
     pub idempotency_key: Option<String>,
+    /// Plan synchronously and immediately queue apply without a separate
+    /// confirmation round-trip.
+    #[serde(default)]
+    pub apply_immediately: bool,
+}
+
+/// Response for submitting a tag edit (preview or immediate apply).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ManagementTagEditResponse {
+    pub job_id: String,
+    pub operation_row_revision: i64,
+    pub state: OperationState,
+    pub preview_token: String,
+    pub created_at: f64,
+    pub expires_at: f64,
+    pub existing: bool,
+}
+
+impl From<TagEditHandle> for ManagementTagEditResponse {
+    fn from(handle: TagEditHandle) -> Self {
+        Self {
+            job_id: handle.job_id,
+            operation_row_revision: handle.operation_row_revision,
+            state: handle.state,
+            preview_token: handle.preview_token,
+            created_at: handle.created_at,
+            expires_at: handle.expires_at,
+            existing: handle.existing,
+        }
+    }
 }
 
 /// The tag editor for one file.
@@ -177,6 +213,46 @@ pub async fn get_management_tag_editor(
     Ok(Json(context.into()))
 }
 
+/// Submit a tag edit: queue a preview or apply immediately through the
+/// management worker when `apply_immediately` is true.
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/library/management/tag-edits",
+    request_body = ManagementTagEditPreviewBody,
+    responses(
+        (status = 200, description = "Tag edit queued", body = ManagementTagEditResponse),
+        (status = 400, description = "Invalid edit"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Unknown track"),
+        (status = 409, description = "Settings or library folders changed, edit blocked, or the library is off"),
+    )
+)]
+pub async fn create_management_tag_edit(
+    State(management): State<Management>,
+    caller: Admin,
+    ValidJson(body): ValidJson<ManagementTagEditPreviewBody>,
+) -> Result<Json<ManagementTagEditResponse>, ApiError> {
+    let apply_immediately = body.apply_immediately;
+    let request = TagEditRequest {
+        local_track_id: body.local_track_id,
+        mode: body.mode,
+        expected_settings_revision: body.expected_settings_revision,
+        expected_policy_revision: body.expected_policy_revision,
+        fields: body
+            .fields
+            .into_iter()
+            .map(|field| (field.field_name, field.value))
+            .collect(),
+        idempotency_key: key(body.idempotency_key),
+    };
+    let handle =
+        blocking(move || management.submit_tag_edit(request, apply_immediately, caller.user_id()))
+            .await?;
+    Ok(Json(handle.into()))
+}
+
 /// Preview a tag edit; apply it like any preview.
 #[utoipa::path(
     post,
@@ -197,6 +273,7 @@ pub async fn create_management_tag_edit_preview(
     caller: Admin,
     ValidJson(body): ValidJson<ManagementTagEditPreviewBody>,
 ) -> Result<Json<ManagementPreviewCreatedResponse>, ApiError> {
+    let apply_immediately = body.apply_immediately;
     let request = TagEditRequest {
         local_track_id: body.local_track_id,
         mode: body.mode,
@@ -209,8 +286,16 @@ pub async fn create_management_tag_edit_preview(
             .collect(),
         idempotency_key: key(body.idempotency_key),
     };
-    let handle = blocking(move || management.create_tag_edit(request, caller.user_id())).await?;
-    Ok(Json(handle.into()))
+    let handle =
+        blocking(move || management.submit_tag_edit(request, apply_immediately, caller.user_id()))
+            .await?;
+    Ok(Json(ManagementPreviewCreatedResponse {
+        job_id: handle.job_id,
+        preview_token: handle.preview_token,
+        created_at: handle.created_at,
+        expires_at: handle.expires_at,
+        existing: handle.existing,
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -812,6 +897,18 @@ pub async fn list_management_takeovers(
 // Activation.
 // ---------------------------------------------------------------------------
 
+/// Run a stateless sample check for turning on automatic management for one
+/// library folder.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagementActivationPreflightBody {
+    pub root_id: String,
+    pub settings: LibraryManagement,
+    pub expected_settings_revision: String,
+    pub expected_policy_revision: String,
+    #[serde(default)]
+    pub sample_size: Option<usize>,
+}
+
 /// Dry-run one library folder under proposed settings.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct ManagementActivationPreviewBody {
@@ -831,14 +928,69 @@ pub struct ManagementActivationProofBody {
     pub preview_token: String,
 }
 
-/// Save settings with the dry runs that confirm them.
+/// One stateless preflight sample check offered as proof.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagementActivationPreflightProofBody {
+    pub root_id: String,
+    pub preflight_token: String,
+    pub proposed_settings_revision: String,
+    pub profile_revision: String,
+    pub naming_revision: String,
+    pub root_policy_revision: String,
+    #[serde(default)]
+    pub expires_at: Option<f64>,
+}
+
+/// Save settings with the preflight sample checks and/or dry runs that confirm
+/// them.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct ManagementActivationConfirmBody {
     pub settings: LibraryManagement,
+    #[serde(default)]
     pub proofs: Vec<ManagementActivationProofBody>,
+    #[serde(default)]
+    pub preflight_proof: Option<ManagementActivationPreflightProofBody>,
+    #[serde(default)]
+    pub preflight_proofs: Vec<ManagementActivationPreflightProofBody>,
     pub expected_settings_revision: String,
     #[serde(default)]
     pub confirmation: bool,
+    /// When true, immediately queue a Direct Organize run for existing clean
+    /// albums in the confirmed library folders.
+    #[serde(default)]
+    pub organize_existing: bool,
+}
+
+/// Stateless sample check for turning on automatic management for one library
+/// folder. Strictly read-only: writes no jobs, plan rows, or blobs.
+#[utoipa::path(
+    post,
+    tag = "library management",
+    path = "/api/v3/settings/library-management/activation/preflight",
+    request_body = ManagementActivationPreflightBody,
+    responses(
+        (status = 200, description = "Stratified sample receipt and signed proof token", body = ActivationPreflightResponse),
+        (status = 400, description = "The folder has no automatic trigger, or invalid settings"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin role required"),
+        (status = 409, description = "Settings or library folders changed, or the library is off"),
+    )
+)]
+pub async fn preflight_management_activation(
+    State(management): State<Management>,
+    caller: Admin,
+    ValidJson(body): ValidJson<ManagementActivationPreflightBody>,
+) -> Result<Json<ActivationPreflightResponse>, ApiError> {
+    let request = ActivationPreflightRequest {
+        root_id: body.root_id,
+        settings: body.settings,
+        expected_settings_revision: body.expected_settings_revision,
+        expected_policy_revision: body.expected_policy_revision,
+        sample_size: body.sample_size,
+    };
+    let response =
+        blocking(move || management.activation_preflight(request, caller.user_id())).await?;
+    Ok(Json(response))
 }
 
 /// Dry-run a library folder under proposed settings. Nothing changes.
@@ -894,7 +1046,8 @@ pub async fn get_management_activation_preview(
     Ok(Json(detail.into()))
 }
 
-/// Save settings that turn automatic management on, with their dry runs.
+/// Save settings that turn automatic management on, with their sample checks
+/// or dry runs.
 #[utoipa::path(
     post,
     tag = "library management",
@@ -902,11 +1055,11 @@ pub async fn get_management_activation_preview(
     request_body = ManagementActivationConfirmBody,
     responses(
         (status = 200, description = "Settings saved", body = LibraryManagementSettingsResponse),
-        (status = 400, description = "Missing confirmation or proof, or a dry run token that is not valid"),
+        (status = 400, description = "Missing confirmation or proof, or a token that is not valid"),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Admin role required"),
         (status = 404, description = "Unknown dry run"),
-        (status = 409, description = "A dry run is stale or settings changed"),
+        (status = 409, description = "A sample check or dry run is stale or settings changed"),
     )
 )]
 pub async fn confirm_management_activation(
@@ -914,6 +1067,30 @@ pub async fn confirm_management_activation(
     caller: Admin,
     ValidJson(body): ValidJson<ManagementActivationConfirmBody>,
 ) -> Result<Json<LibraryManagementSettingsResponse>, ApiError> {
+    let mut preflight_proofs: Vec<ActivationPreflightProof> = body
+        .preflight_proofs
+        .into_iter()
+        .map(|proof| ActivationPreflightProof {
+            root_id: proof.root_id,
+            preflight_token: proof.preflight_token,
+            proposed_settings_revision: proof.proposed_settings_revision,
+            profile_revision: proof.profile_revision,
+            naming_revision: proof.naming_revision,
+            root_policy_revision: proof.root_policy_revision,
+            expires_at: proof.expires_at,
+        })
+        .collect();
+    if let Some(proof) = body.preflight_proof {
+        preflight_proofs.push(ActivationPreflightProof {
+            root_id: proof.root_id,
+            preflight_token: proof.preflight_token,
+            proposed_settings_revision: proof.proposed_settings_revision,
+            profile_revision: proof.profile_revision,
+            naming_revision: proof.naming_revision,
+            root_policy_revision: proof.root_policy_revision,
+            expires_at: proof.expires_at,
+        });
+    }
     let request = ActivationConfirm {
         settings: body.settings,
         proofs: body
@@ -925,8 +1102,10 @@ pub async fn confirm_management_activation(
                 preview_token: proof.preview_token,
             })
             .collect(),
+        preflight_proofs,
         expected_settings_revision: body.expected_settings_revision,
         confirmation: body.confirmation,
+        organize_existing: body.organize_existing,
     };
     let saved = blocking(move || management.confirm_activation(request, caller.user_id())).await?;
     Ok(Json(saved))
