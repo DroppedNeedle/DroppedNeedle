@@ -70,6 +70,8 @@ pub enum RecoveryAction {
     Compensated,
     /// Retried post-commit cleanup to completion.
     CleanupFinished,
+    /// Post-commit cleanup left rows pending for a later recovery pass.
+    CleanupPending,
     /// Evidence was ambiguous; the bundle needs an administrator.
     NeedsAttention(String),
     /// This pass could not settle the bundle (its root is not usable, a
@@ -376,6 +378,35 @@ pub(crate) fn reconcile_with(
             waiting_root,
         });
     }
+    let settled_any = results.iter().any(|item| {
+        matches!(
+            item.action,
+            RecoveryAction::ResumedCommitted
+                | RecoveryAction::Compensated
+                | RecoveryAction::CleanupFinished
+                | RecoveryAction::NeedsAttention(_)
+        )
+    });
+    if settled_any {
+        if let Err(error) = db.write_blocking(
+            droppedneedle_kernel::db::Lane::Background,
+            "publish.recovery_wake_jobs",
+            |tx| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(
+                    crate::jobs::wake_waiting_on_recovery(
+                        tx,
+                        crate::management::service::WAITING_ON_RECOVERY,
+                    )?,
+                )
+            },
+        ) {
+            tracing::warn!(%error, "could not wake management jobs waiting on recovery");
+        }
+        crate::jobs::wake(
+            &crate::scan::watcher::WorkWakeups::from_shared(db.topic_wakeups()),
+            crate::jobs::OperationKind::LibraryManagement,
+        );
+    }
     Ok(results)
 }
 
@@ -448,6 +479,7 @@ fn reconcile_bundle(
             Advanced::CommitRefused(error) => return Err(error),
             Advanced::Committed { .. } => RecoveryAction::ResumedCommitted,
             Advanced::CleanupFinished => RecoveryAction::CleanupFinished,
+            Advanced::CleanupPending => RecoveryAction::CleanupPending,
         },
     ))
 }

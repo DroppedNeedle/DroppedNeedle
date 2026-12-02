@@ -385,6 +385,11 @@ pub const REVIEW_JOB_STOPPED: Reason = reason(
     "This change was stopped, so it can't be resumed.",
     "Select the reviews still pending and start the change again.",
 );
+pub const PREVIEW_STOPPED: Reason = reason(
+    "PREVIEW_STOPPED",
+    "This preview was stopped and cannot be resumed.",
+    "Make a new preview when you want to run it.",
+);
 pub const REVIEW_REQUESTER_NOT_ADMIN: Reason = reason(
     "REVIEW_REQUESTER_NOT_ADMIN",
     "The person who started this change is no longer an admin, so the rest was left alone.",
@@ -551,6 +556,7 @@ pub fn terminal(code: &str) -> Reason {
             "This preview was discarded; no file was changed.",
             "Make a new preview when you want to run it.",
         ),
+        "PREVIEW_STOPPED" => PREVIEW_STOPPED,
         "STOPPED" => reason(
             "STOPPED",
             "This operation was stopped.",

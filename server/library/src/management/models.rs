@@ -419,6 +419,10 @@ pub struct DesiredDocument {
     /// A file to move to the recycle bin just before this one is
     /// published (a duplicate resolution that keeps the new file).
     pub recycle_first: Option<RecycleFirst>,
+    /// True when applying this item moves the incoming file itself to the
+    /// recycle bin through a publisher removal bundle.
+    #[serde(default)]
+    pub recycle_incoming: bool,
     /// The cover art the plan embeds or writes, as the pages show it.
     pub artwork: Vec<ArtworkChoice>,
 }

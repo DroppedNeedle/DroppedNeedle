@@ -1029,7 +1029,7 @@ impl CollisionGate {
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .to_string();
-        let wanted_key = collision_key(dest_root, &wanted);
+        let wanted_folded = super::paths::fold_component(&wanted);
         let entries = std::fs::read_dir(&parent).map_err(PublishError::from)?;
         for entry in entries {
             let entry = entry.map_err(PublishError::from)?;
@@ -1045,7 +1045,7 @@ impl CollisionGate {
             {
                 continue;
             }
-            if collision_key(dest_root, text) == wanted_key {
+            if super::paths::fold_component(text) == wanted_folded {
                 blockers.push(CollisionEvidence {
                     subject: subject.to_string(),
                     root_id: dest_root.to_string(),
@@ -1162,13 +1162,63 @@ impl SamePathSelf {
 /// Staged-bytes headroom over the source size for disk preflight.
 pub const STAGED_HEADROOM_BYTES: u64 = 65_536;
 
-/// Disk preflight: the summed staged-byte estimate must fit the
-/// reported free space before the first byte is staged.
+/// Device id and available bytes for one filesystem target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceSpace {
+    /// Filesystem device id (`st_dev`), when known, so targets sharing one
+    /// mount aggregate their byte demand together.
+    pub device: Option<u64>,
+    /// Bytes available to unprivileged writes.
+    pub free: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum DeviceKey {
+    Device(u64),
+    Root(String),
+    Path(std::path::PathBuf),
+}
+
+/// Disk preflight: the summed staged-byte estimate per filesystem device
+/// (across destination roots, cross-device recycle targets, and the undo
+/// blob directory) plus headroom must fit the reported free space before the
+/// first byte is staged. Same-device removals and recycles are zero-copy
+/// `rename(2)` operations and incur no data-byte or headroom charge.
 pub struct DiskPreflight;
 
 impl DiskPreflight {
-    /// Run preflight for a bundle against a space probe.
+    /// Run aggregate per-device preflight for a bundle against a space probe.
     pub fn check<P: SpaceProbe>(bundle: &PlanBundle, probe: &P) -> Result<(), PublishError> {
+        // Map each device to (label_for_error, total_bytes_needed, free_bytes).
+        let mut per_device: BTreeMap<DeviceKey, (String, u64, u64)> = BTreeMap::new();
+        let mut add = |key_fallback: DeviceKey, label: String, space: DeviceSpace, bytes: u64| {
+            if bytes == 0 {
+                return;
+            }
+            let key = match space.device {
+                Some(dev) => DeviceKey::Device(dev),
+                None => key_fallback,
+            };
+            per_device
+                .entry(key)
+                .and_modify(|(_, needed, free)| {
+                    *needed = needed.saturating_add(bytes);
+                    *free = (*free).min(space.free);
+                })
+                .or_insert((label, bytes, space.free));
+        };
+
+        let mut root_cache: BTreeMap<String, DeviceSpace> = BTreeMap::new();
+        let mut root_space_for = |root: &str| -> Result<DeviceSpace, PublishError> {
+            if let Some(space) = root_cache.get(root) {
+                return Ok(*space);
+            }
+            let space = probe.root_space(root)?;
+            root_cache.insert(root.to_owned(), space);
+            Ok(space)
+        };
+
+        // 1. Destination roots for audio items, put-backs, and added files.
         let mut per_root: BTreeMap<&str, u64> = BTreeMap::new();
         for item in bundle.items.iter() {
             *per_root.entry(item.dest_root.as_str()).or_insert(0) += item.staged_bytes_estimate;
@@ -1180,12 +1230,99 @@ impl DiskPreflight {
         if let Some(added) = bundle.added.as_ref().filter(|added| added.undoes.is_none()) {
             *per_root.entry(added.file.root_id.as_str()).or_insert(0) += added.file.size;
         }
-        for (root, needed) in per_root {
-            let free = probe.free_bytes(root)?;
-            if free < needed {
+        for (root, bytes) in per_root {
+            let space = root_space_for(root)?;
+            add(DeviceKey::Root(root.to_owned()), root.to_owned(), space, bytes);
+        }
+
+        // 2. Recycle bin target directories for replacements and removals.
+        // Only charge bytes and enroll the bin's device when moving across
+        // devices (or when device identity is unknown): same-device recycles
+        // are zero-copy renames and must succeed even on a full disk.
+        let mut per_bin: BTreeMap<(String, std::path::PathBuf), u64> = BTreeMap::new();
+        for item in &bundle.items {
+            if let Some(replaced) = item.replaces.as_ref()
+                && let Some(parent) = std::path::Path::new(&replaced.recycle_to).parent()
+            {
+                *per_bin
+                    .entry((item.dest_root.clone(), parent.to_path_buf()))
+                    .or_insert(0) += item.fingerprint.size;
+            }
+            for output in &item.outputs {
+                if let Some(replaced) = output.replaces.as_ref()
+                    && let Some(parent) = std::path::Path::new(&replaced.recycle_to).parent()
+                {
+                    *per_bin
+                        .entry((output.dest_root.clone(), parent.to_path_buf()))
+                        .or_insert(0) += output.size;
+                }
+            }
+        }
+        if let Some(removal) = bundle.removal.as_ref() {
+            for item in &removal.items {
+                if let Some(file) = item.file.as_ref()
+                    && let Some(parent) = std::path::Path::new(&file.recycle_to).parent()
+                {
+                    *per_bin
+                        .entry((item.seal.root_id.clone(), parent.to_path_buf()))
+                        .or_insert(0) += file.fingerprint.size;
+                }
+            }
+            for sidecar in &removal.sidecars {
+                if let Some(parent) = std::path::Path::new(&sidecar.file.recycle_to).parent() {
+                    *per_bin
+                        .entry((sidecar.root_id.clone(), parent.to_path_buf()))
+                        .or_insert(0) += sidecar.file.fingerprint.size;
+                }
+            }
+        }
+        for ((source_root, dir), bytes) in per_bin {
+            if let Some(bin_space) = probe.path_space(&dir)? {
+                let source_space = root_space_for(&source_root)?;
+                let same_device = matches!(
+                    (source_space.device, bin_space.device),
+                    (Some(src_dev), Some(bin_dev)) if src_dev == bin_dev
+                );
+                if !same_device {
+                    add(
+                        DeviceKey::Path(dir),
+                        "recycle bin".to_owned(),
+                        bin_space,
+                        bytes,
+                    );
+                }
+            }
+        }
+
+        // 3. Undo / before-state blob directory.
+        let undo_bytes: u64 = bundle
+            .items
+            .iter()
+            .filter(|item| item.adopt.is_none())
+            .map(|item| {
+                let outputs: u64 = item.outputs.iter().map(|output| output.size).sum();
+                STAGED_HEADROOM_BYTES.saturating_add(outputs)
+            })
+            .sum();
+        if undo_bytes > 0
+            && let Some(undo_dir) = probe.undo_dir()
+            && let Some(space) = probe.path_space(&undo_dir)?
+        {
+            add(
+                DeviceKey::Path(undo_dir),
+                "undo".to_owned(),
+                space,
+                undo_bytes,
+            );
+        }
+
+        let headroom = probe.headroom_bytes();
+        for (_, (label, needed, free)) in per_device {
+            let required = needed.saturating_add(headroom);
+            if free < required {
                 return Err(PublishError::Space {
-                    root_id: root.to_owned(),
-                    needed,
+                    root_id: label,
+                    needed: required,
                     free,
                 });
             }
@@ -1198,6 +1335,32 @@ impl DiskPreflight {
 pub trait SpaceProbe {
     /// Free bytes on the filesystem holding `root_id`.
     fn free_bytes(&self, root_id: &str) -> Result<u64, PublishError>;
+
+    /// Device id and free bytes for `root_id`. Defaults to `free_bytes` with
+    /// no device grouping (for fixed-value test probes).
+    fn root_space(&self, root_id: &str) -> Result<DeviceSpace, PublishError> {
+        Ok(DeviceSpace {
+            device: None,
+            free: self.free_bytes(root_id)?,
+        })
+    }
+
+    /// Device id and free bytes for an auxiliary path (recycle bin target or
+    /// undo blob directory). `None` when the probe does not resolve arbitrary
+    /// paths.
+    fn path_space(&self, _path: &std::path::Path) -> Result<Option<DeviceSpace>, PublishError> {
+        Ok(None)
+    }
+
+    /// Undo / blob directory used by the publisher, when known.
+    fn undo_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// Free-space headroom required above the staged byte total.
+    fn headroom_bytes(&self) -> u64 {
+        0
+    }
 }
 
 /// Sealed preview: the immutable plan plus the token and revisions
@@ -1319,5 +1482,260 @@ impl SealedPreview {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct SharedDeviceProbe {
+        free: u64,
+        headroom: u64,
+        undo: std::path::PathBuf,
+    }
+
+    impl SpaceProbe for SharedDeviceProbe {
+        fn free_bytes(&self, _root_id: &str) -> Result<u64, PublishError> {
+            Ok(self.free)
+        }
+
+        fn root_space(&self, _root_id: &str) -> Result<DeviceSpace, PublishError> {
+            Ok(DeviceSpace {
+                device: Some(42),
+                free: self.free,
+            })
+        }
+
+        fn path_space(&self, _path: &std::path::Path) -> Result<Option<DeviceSpace>, PublishError> {
+            Ok(Some(DeviceSpace {
+                device: Some(42),
+                free: self.free,
+            }))
+        }
+
+        fn undo_dir(&self) -> Option<std::path::PathBuf> {
+            Some(self.undo.clone())
+        }
+
+        fn headroom_bytes(&self) -> u64 {
+            self.headroom
+        }
+    }
+
+    #[test]
+    fn disk_preflight_aggregates_same_device_and_enforces_headroom() {
+        let mk_item = |id: &str, dest_root: &str, staged: u64, recycle: Option<&str>| PlanItem {
+            track_id: id.to_owned(),
+            kind: PlanKind::Move,
+            format: crate::tags::AudioFormat::Flac,
+            source_root: "src".to_owned(),
+            source_rel: format!("{id}.flac"),
+            dest_root: dest_root.to_owned(),
+            dest_rel: format!("out/{id}.flac"),
+            fingerprint: FileFingerprint {
+                size: 10_000,
+                sha256: "abc".to_owned(),
+            },
+            identity: ReleaseIdentity {
+                release_mbid: "r".to_owned(),
+                release_group_mbid: "rg".to_owned(),
+                recording_mbid: "rec".to_owned(),
+                release_track_mbid: "rt".to_owned(),
+                album_identity_revision: 1,
+                mapping_revision: 1,
+            },
+            override_revision: 0,
+            capabilities: vec![Capability::CrossRootMove],
+            managed_updates: Default::default(),
+            staged_bytes_estimate: staged,
+            sidecars: Vec::new(),
+            outputs: Vec::new(),
+            removals: Vec::new(),
+            sealed: None,
+            adopt: None,
+            replaces: recycle.map(|path| Replacement {
+                sha256: "old".to_owned(),
+                track_id: None,
+                recycle_to: path.to_owned(),
+            }),
+        };
+        let bundle = PlanBundle {
+            id: "b1".to_owned(),
+            items: vec![
+                mk_item("t1", "root-a", 40_000, Some("/shared/bin/entry/t1.flac")),
+                mk_item("t2", "root-b", 40_000, None),
+            ],
+            profile_revision: 1,
+            naming_revision: 1,
+            policy_revision: 1,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match: false,
+        };
+        // Total on shared dev 42 = 40_000 (root-a) + 40_000 (root-b)
+        // + 2 * STAGED_HEADROOM_BYTES (undo) + 64 MiB headroom (same-device
+        // recycle on dev 42 is a zero-copy rename and adds 0 bytes).
+        let headroom = droppedneedle_kernel::disk::DISK_FULL_BELOW;
+        let expected_total = 40_000 + 40_000 + 2 * STAGED_HEADROOM_BYTES + headroom;
+
+        let tight = SharedDeviceProbe {
+            free: expected_total - 1,
+            headroom,
+            undo: std::path::PathBuf::from("/shared/undo"),
+        };
+        assert!(matches!(
+            DiskPreflight::check(&bundle, &tight),
+            Err(PublishError::Space { needed, .. }) if needed == expected_total
+        ));
+
+        let enough = SharedDeviceProbe {
+            free: expected_total,
+            headroom,
+            undo: std::path::PathBuf::from("/shared/undo"),
+        };
+        assert!(DiskPreflight::check(&bundle, &enough).is_ok());
+    }
+
+    #[test]
+    fn disk_preflight_same_device_removal_is_free_while_cross_device_charges_headroom() {
+        struct PerPathProbe {
+            root_dev: u64,
+            root_free: u64,
+            bin_dev: u64,
+            bin_free: u64,
+            undo_dev: u64,
+            undo_free: u64,
+            headroom: u64,
+        }
+
+        impl SpaceProbe for PerPathProbe {
+            fn free_bytes(&self, _root_id: &str) -> Result<u64, PublishError> {
+                Ok(self.root_free)
+            }
+            fn root_space(&self, _root_id: &str) -> Result<DeviceSpace, PublishError> {
+                Ok(DeviceSpace {
+                    device: Some(self.root_dev),
+                    free: self.root_free,
+                })
+            }
+            fn path_space(
+                &self,
+                path: &std::path::Path,
+            ) -> Result<Option<DeviceSpace>, PublishError> {
+                if path.starts_with("/undo") {
+                    Ok(Some(DeviceSpace {
+                        device: Some(self.undo_dev),
+                        free: self.undo_free,
+                    }))
+                } else {
+                    Ok(Some(DeviceSpace {
+                        device: Some(self.bin_dev),
+                        free: self.bin_free,
+                    }))
+                }
+            }
+            fn undo_dir(&self) -> Option<std::path::PathBuf> {
+                Some(std::path::PathBuf::from("/undo"))
+            }
+            fn headroom_bytes(&self) -> u64 {
+                self.headroom
+            }
+        }
+
+        let removal_bundle = PlanBundle {
+            id: "rem1".to_owned(),
+            items: Vec::new(),
+            profile_revision: 0,
+            naming_revision: 0,
+            policy_revision: 0,
+            put_back: None,
+            added: None,
+            removal: Some(Removal {
+                items: vec![RemoveItem {
+                    track_id: "t1".to_owned(),
+                    seal: RemoveSeal {
+                        root_id: "music".to_owned(),
+                        relative_path: "Artist/Album/01.flac".to_owned(),
+                        stat_revision: "1".to_owned(),
+                        album_id: "alb1".to_owned(),
+                        album_revision: None,
+                        album_release_group_mbid: None,
+                        album_release_mbid: None,
+                        mapping_revision: None,
+                        recording_mbid: None,
+                        release_track_mbid: None,
+                    },
+                    file: Some(RemoveFile {
+                        path: "/music/Artist/Album/01.flac".to_owned(),
+                        fingerprint: FileFingerprint {
+                            size: 20_000,
+                            sha256: "abc".to_owned(),
+                        },
+                        stat: crate::publish::paths::FileStat {
+                            dev: 7,
+                            ino: 1,
+                            size: 20_000,
+                            mtime_ns: 0,
+                            ctime_ns: 0,
+                        },
+                        recycle_to: "/bin/entry/01.flac".to_owned(),
+                    }),
+                }],
+                sidecars: Vec::new(),
+                album_removed: None,
+                reason_code: "REMOVE".to_owned(),
+                actor: None,
+                undo: None,
+                guard: None,
+            }),
+            from_match: false,
+        };
+        let headroom = droppedneedle_kernel::disk::DISK_FULL_BELOW;
+
+        // Same-device removal is a zero-copy rename(2): must succeed even on a full disk.
+        let same_dev_full = PerPathProbe {
+            root_dev: 7,
+            root_free: 0,
+            bin_dev: 7,
+            bin_free: 0,
+            undo_dev: 9,
+            undo_free: u64::MAX,
+            headroom,
+        };
+        assert!(
+            DiskPreflight::check(&removal_bundle, &same_dev_full).is_ok(),
+            "same-device removal must not fail on a full disk"
+        );
+
+        // Cross-device removal must charge file size + headroom and use a logical label.
+        let cross_dev_short = PerPathProbe {
+            root_dev: 7,
+            root_free: u64::MAX,
+            bin_dev: 8,
+            bin_free: 20_000 + headroom - 1,
+            undo_dev: 9,
+            undo_free: u64::MAX,
+            headroom,
+        };
+        match DiskPreflight::check(&removal_bundle, &cross_dev_short) {
+            Err(PublishError::Space {
+                root_id,
+                needed,
+                free,
+            }) => {
+                assert_eq!(root_id, "recycle bin");
+                assert_eq!(needed, 20_000 + headroom);
+                assert_eq!(free, 20_000 + headroom - 1);
+            }
+            other => panic!("expected cross-device recycle space error, got {other:?}"),
+        }
+
+        let cross_dev_ok = PerPathProbe {
+            bin_free: 20_000 + headroom,
+            ..cross_dev_short
+        };
+        assert!(DiskPreflight::check(&removal_bundle, &cross_dev_ok).is_ok());
     }
 }

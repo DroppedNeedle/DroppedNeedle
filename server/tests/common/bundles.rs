@@ -759,8 +759,10 @@ pub fn settings_at(
         effects,
         &super::closed_outbound(),
         Arc::new(
-            droppedneedle_library::management::settings::service::LibraryManagementService::new(
+            droppedneedle_library::management::settings::service::LibraryManagementService::with_library(
                 store.clone(),
+                platform.db.clone(),
+                platform.clock.clone(),
             ),
         ),
         probes,

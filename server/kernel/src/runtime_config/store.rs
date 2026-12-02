@@ -354,6 +354,16 @@ impl ConfigStore {
         self.inner.crypto.mac(purpose, message)
     }
 
+    /// The shared database handle backing this store.
+    pub fn db(&self) -> &Db {
+        &self.inner.db
+    }
+
+    /// The shared kernel clock backing this store.
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.inner.clock
+    }
+
     /// Read one plain section (missing reads as the default).
     pub fn get<S: PlainSection>(&self) -> Result<S, ConfigError> {
         let mut section = self.decode_section::<S>()?;

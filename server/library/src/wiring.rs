@@ -436,6 +436,9 @@ pub struct LibrarySetup {
     pub loudness: Loudness,
     /// Each track's sound, the loop's passes and its status.
     pub sound: SoundAnalysis,
+    /// Consecutive recovery-wait deferrals per management job id, for
+    /// bounded exponential backoff when publish recovery holds an album.
+    pub(crate) recovery_defers: Arc<std::sync::Mutex<HashMap<String, usize>>>,
 }
 
 impl LibrarySetup {
@@ -623,7 +626,11 @@ impl LibrarySetup {
         );
         Ok(Self {
             ids: platform.ids.clone(),
-            management_settings: Arc::new(LibraryManagementService::new(platform.settings.clone())),
+            management_settings: Arc::new(LibraryManagementService::with_library(
+                platform.settings.clone(),
+                db.clone(),
+                platform.clock.clone(),
+            )),
             settings,
             registry,
             db: db.clone(),
@@ -655,6 +662,7 @@ impl LibrarySetup {
             imports,
             loudness,
             sound,
+            recovery_defers: Arc::new(std::sync::Mutex::new(HashMap::new())),
         })
     }
 }

@@ -1111,7 +1111,12 @@ impl<P: SpaceProbe> Publisher<P> {
             Ok(Advanced::CommitRefused(err)) => (err, false),
             Ok(Advanced::Attention(reason)) => return Err(PublishError::Journal(reason.into())),
             Ok(Advanced::Waiting(_)) => return Err(PublishError::FolderMissing),
-            Ok(Advanced::Noop | Advanced::FoldersWait | Advanced::CleanupFinished) => {
+            Ok(
+                Advanced::Noop
+                | Advanced::FoldersWait
+                | Advanced::CleanupFinished
+                | Advanced::CleanupPending,
+            ) => {
                 return Err(PublishError::Journal(
                     format!("bundle {} was not published", bundle.id).into(),
                 ));
@@ -1523,7 +1528,11 @@ impl<P: SpaceProbe> Publisher<P> {
                 None
             };
             // One read of the source: hashed while it is copied.
-            let read = paths::copy_hashed(&source, &temp, mode)?;
+            // When tags change, keep the staged copy owner-writable while tags
+            // are written and verified, then restore the source permission bits
+            // onto the open descriptor so read-only (0444) files can be retagged.
+            let copy_mode = if tags_change { None } else { mode };
+            let read = paths::copy_hashed(&source, &temp, copy_mode)?;
             if read.size != item.fingerprint.size || read.sha256 != item.fingerprint.sha256 {
                 return Err(PublishError::Validation(
                     format!("source for track {} changed after planning", item.track_id).into(),
@@ -1531,12 +1540,19 @@ impl<P: SpaceProbe> Publisher<P> {
             }
             self.known.record(read.stat, &read.sha256);
             let staged_sha = if tags_change {
-                super::staging::stage_tags(&temp, &item.managed_updates, pictures.as_deref())
-                    .map_err(|error| {
-                        error
-                            .track(&item.track_id)
-                            .file(&item.source_root, &item.source_rel)
-                    })?
+                let sha =
+                    super::staging::stage_tags(&temp, &item.managed_updates, pictures.as_deref())
+                        .map_err(|error| {
+                            error
+                                .track(&item.track_id)
+                                .file(&item.source_root, &item.source_rel)
+                        })?;
+                if mode.is_some() {
+                    let (file, _) = paths::open_regular(&temp)?;
+                    paths::lend_mode(&file, mode, &temp);
+                    super::journal::fsync_file(&file)?;
+                }
+                sha
             } else {
                 read.sha256
             };

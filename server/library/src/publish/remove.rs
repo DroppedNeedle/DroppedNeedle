@@ -265,7 +265,7 @@ pub fn sidecars(scope: &SidecarScope<'_>) -> Vec<SidecarTarget> {
                     && !is_music(name)
                     && crate::management::planner::sidecar_match(
                         scope.patterns,
-                        &caseless::default_case_fold_str(name),
+                        &super::paths::fold_component(name),
                     )
             })
             .map(|(name, _)| join_rel(&folder, name))

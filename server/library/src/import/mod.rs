@@ -1270,7 +1270,7 @@ impl Imports {
             super::management::profile::sidecar_patterns(&self.settings.management, &root.id);
         let mut dests = Vec::new();
         for (ordinal, sidecar) in sidecars.iter().enumerate() {
-            let folded = caseless::default_case_fold_str(&sidecar.rel);
+            let folded = crate::publish::paths::fold_component(&sidecar.rel);
             if !super::management::planner::sidecar_match(&patterns, &folded) {
                 continue;
             }

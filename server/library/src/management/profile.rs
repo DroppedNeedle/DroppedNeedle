@@ -1552,7 +1552,7 @@ pub(crate) fn sidecar_patterns(
     };
     patterns
         .iter()
-        .map(|pattern| caseless::default_case_fold_str(pattern).chars().collect())
+        .map(|pattern| crate::publish::paths::fold_component(pattern).chars().collect())
         .collect()
 }
 

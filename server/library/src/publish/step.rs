@@ -118,6 +118,8 @@ pub(super) enum Advanced {
     Committed { pending: bool },
     /// Found committed, verified, and cleaned up.
     CleanupFinished,
+    /// Found committed and verified, but some cleanup rows remain pending.
+    CleanupPending,
 }
 
 /// What one pre-commit placement row's staged temp shows.
@@ -1425,8 +1427,12 @@ impl Run<'_> {
                 }
             }
         }
-        self.cleanup(bundle_id, plan)?;
-        Ok(Advanced::CleanupFinished)
+        let pending = self.cleanup(bundle_id, plan)?;
+        if pending {
+            Ok(Advanced::CleanupPending)
+        } else {
+            Ok(Advanced::CleanupFinished)
+        }
     }
 
     /// Post-commit cleanup, row by row: `Cleaned`, or `CleanupPending` for
@@ -1436,6 +1442,7 @@ impl Run<'_> {
     fn cleanup(&self, bundle_id: &str, plan: Option<&PlanBundle>) -> Result<bool, PublishError> {
         let mut pending = false;
         let mut cleaned_any = false;
+        let mut unlinked_source_parents: BTreeSet<(PathBuf, PathBuf)> = BTreeSet::new();
         for journal in self.rows(bundle_id)? {
             if !matches!(
                 journal.state,
@@ -1443,7 +1450,7 @@ impl Run<'_> {
             ) {
                 continue;
             }
-            let failed = match self.cleanup_row(&journal, plan) {
+            let failed = match self.cleanup_row(&journal, plan, &mut unlinked_source_parents) {
                 Ok(()) => false,
                 Err(error) if error.wrote_nothing() => return Err(error),
                 // While its bin is unknown the bins' source has logged why,
@@ -1480,6 +1487,25 @@ impl Run<'_> {
                 self.crash(CrashPoint::DuringCleanup)?;
             }
         }
+        // Sync each surviving parent directory where an old source was unlinked,
+        // deduplicated across the bundle.
+        let mut dirs_to_sync: BTreeSet<PathBuf> = BTreeSet::new();
+        for (root_dir, mut dir) in unlinked_source_parents {
+            while dir != root_dir && dir.starts_with(&root_dir) && !dir.exists() {
+                let Some(parent) = dir.parent() else {
+                    break;
+                };
+                dir = parent.to_path_buf();
+            }
+            if dir.exists() {
+                dirs_to_sync.insert(dir);
+            }
+        }
+        for dir in dirs_to_sync {
+            if let Err(error) = super::journal::fsync_dir(&dir) {
+                tracing::warn!(dir = %dir.display(), %error, "directory sync failed");
+            }
+        }
         Ok(pending)
     }
 
@@ -1490,6 +1516,7 @@ impl Run<'_> {
         &self,
         journal: &FileJournal,
         plan: Option<&PlanBundle>,
+        unlinked_source_parents: &mut BTreeSet<(PathBuf, PathBuf)>,
     ) -> Result<(), PublishError> {
         let sandbox = self.sandbox;
         match journal.kind {
@@ -1592,7 +1619,19 @@ impl Run<'_> {
                 let expected = journal.source_sha256.as_deref().unwrap_or_default();
                 if expected.is_empty() || paths::holds(&source, expected) {
                     std::fs::remove_file(&source).map_err(PublishError::from)?;
+                    if let (Ok(root_dir), Some(parent)) =
+                        (sandbox.root_dir(root), source.parent())
+                    {
+                        unlinked_source_parents
+                            .insert((root_dir.to_path_buf(), parent.to_path_buf()));
+                    }
                     super::publisher::prune_empty_parents(sandbox, root, &source);
+                } else {
+                    tracing::warn!(
+                        journal_id = %journal.id,
+                        source = %source.display(),
+                        "old source modified externally; kept in place"
+                    );
                 }
             }
         }

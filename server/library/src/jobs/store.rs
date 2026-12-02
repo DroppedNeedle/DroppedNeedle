@@ -11,7 +11,7 @@ use crate::jobs::models::Control;
 use crate::jobs::models::OperationError;
 use crate::jobs::models::WorkResult;
 use crate::jobs::sql::{ControlKey, WorkResultRow};
-use crate::jobs::{self, ControlChange};
+use crate::jobs::{self, ControlChange, ManagementPhase, OperationState};
 use crate::reasons;
 
 /// Work results a job detail shows; the rest are counted, not listed.
@@ -84,16 +84,41 @@ pub fn request_control(
     if current.row_revision != expected_row_revision {
         return Err(OperationError::Conflict(reasons::OPERATION_CHANGED));
     }
+    if current.is_management()
+        && control == Control::Resume
+        && matches!(
+            current.state,
+            OperationState::Stopped | OperationState::Cancelled | OperationState::Paused
+        )
+    {
+        let phase = jobs::management_phase(tx, job_id)?;
+        if !matches!(
+            phase,
+            Some(
+                ManagementPhase::Planning
+                    | ManagementPhase::Applying
+                    | ManagementPhase::Undoing
+                    | ManagementPhase::Restoring
+            )
+        ) {
+            return Err(OperationError::Conflict(reasons::PREVIEW_STOPPED));
+        }
+    }
+    let planned = plan(&current, control);
+    if let ControlPlan::Refuse(reason) = planned {
+        return Err(OperationError::Conflict(reason));
+    }
     if let Some(key) = idempotency_key {
         tx.execute(
             crate::jobs::sql::RECORD_CONTROL_REQUEST.text(),
             params![key, job_id, control.as_str(), crate::clock::ms(now)],
         )?;
     }
-    let change = match plan(&current, control) {
+    let change = match planned {
         ControlPlan::Unchanged => return Ok(current),
         ControlPlan::Request(request) => ControlChange::Request(request),
         ControlPlan::StopNow => ControlChange::StopNow,
+        ControlPlan::DiscardPreview => ControlChange::DiscardPreview,
         ControlPlan::Requeue(Requeue::Restart) => {
             tx.execute(
                 crate::jobs::sql::CLEAR_REIDENTIFICATION_RESULT.text(),
@@ -103,6 +128,7 @@ pub fn request_control(
         }
         ControlPlan::Requeue(Requeue::RetryFailed) => ControlChange::RetryFailed,
         ControlPlan::Requeue(Requeue::Continue) => ControlChange::Continue,
+        ControlPlan::Refuse(reason) => return Err(OperationError::Conflict(reason)),
     };
     if !jobs::control(tx, job_id, change, expected_row_revision, now)? {
         return Err(OperationError::Conflict(reasons::OPERATION_CHANGED));

@@ -647,7 +647,7 @@ impl PublishCell {
         let publisher = Publisher::new(
             sandbox.clone(),
             self.db.clone(),
-            FsSpaceProbe::new(space_roots.clone()),
+            FsSpaceProbe::for_library(space_roots.clone(), self.blobs.dir().path().to_path_buf()),
             self.jobs.clone(),
             Arc::clone(&self.clock),
             self.blobs.clone(),
@@ -1721,7 +1721,13 @@ impl Publishing {
         // The tracks' rows as previewed: Apply is refused if they move.
         crate::publish::planner::seal_rows(&self.db, &mut bundle).map_err(publish_error)?;
         CollisionGate::check_bundle(&sandbox, &bundle).map_err(publish_error)?;
-        DiskPreflight::check(&bundle, &FsSpaceProbe::new(self.core.root_dirs.clone()))
+        DiskPreflight::check(
+            &bundle,
+            &FsSpaceProbe::for_library(
+                self.core.root_dirs.clone(),
+                self.core.blobs.dir().path().to_path_buf(),
+            ),
+        )
             .map_err(publish_error)?;
         let token = self.core.ids.new_id();
         let token_hash = sha256_hex(token.as_bytes());
@@ -1961,6 +1967,7 @@ impl Publishing {
         album_removed: Option<crate::publish::planner::AlbumRemoved>,
         guard: Option<crate::publish::remove::Guard>,
         entry: RemovalEntry,
+        caller_bundle_id: Option<&str>,
     ) -> Result<RemovalDone, crate::publish::remove::Refusal> {
         use crate::publish::JournalState;
         use crate::publish::remove::{self, Refusal};
@@ -1983,7 +1990,9 @@ impl Publishing {
         let session = cell.session(&registry);
         cell.refresh_to(session, &self.core.root_dirs)?;
         let open = cell.open().map_err(|_| Refusal::OutsideRoot)?;
-        let bundle_id = uuid::Uuid::new_v4().to_string();
+        let bundle_id = caller_bundle_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let mut removal = remove::plan(
             &self.db,
             &open.sandbox,
@@ -3114,7 +3123,13 @@ impl Publishing {
         // Restoration bundles re-run the dry-run gates: a restore
         // onto an occupied path blocks instead of overwriting.
         CollisionGate::check_bundle(&open.sandbox, &bundle).map_err(publish_error)?;
-        DiskPreflight::check(&bundle, &FsSpaceProbe::new(self.core.root_dirs.clone()))
+        DiskPreflight::check(
+            &bundle,
+            &FsSpaceProbe::for_library(
+                self.core.root_dirs.clone(),
+                self.core.blobs.dir().path().to_path_buf(),
+            ),
+        )
             .map_err(publish_error)?;
         let token = self.core.ids.new_id();
         let token_hash = sha256_hex(token.as_bytes());

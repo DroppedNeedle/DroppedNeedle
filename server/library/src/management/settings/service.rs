@@ -72,12 +72,26 @@ const STALE_SETTINGS: &str =
 /// Library Management operations over the config store.
 pub struct LibraryManagementService {
     store: Arc<ConfigStore>,
+    db: droppedneedle_kernel::db::Db,
+    clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
 }
 
 impl LibraryManagementService {
-    /// Build over the shared store.
+    /// Build over the shared store, using the store's own database and clock.
     pub fn new(store: Arc<ConfigStore>) -> Self {
-        Self { store }
+        let db = store.db().clone();
+        let clock = store.clock().clone();
+        Self { store, db, clock }
+    }
+
+    /// Build over `store`, targeting `db` and `clock` for automatic-management
+    /// wakeups after settings saves.
+    pub fn with_library(
+        store: Arc<ConfigStore>,
+        db: droppedneedle_kernel::db::Db,
+        clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
+    ) -> Self {
+        Self { store, db, clock }
     }
 
     fn config(&self, error: droppedneedle_kernel::runtime_config::ConfigError) -> SettingsError {
@@ -265,6 +279,7 @@ impl LibraryManagementService {
         self.store
             .save_blocking(candidate.clone())
             .map_err(|error| self.config(error))?;
+        self.wake_blocked_previews();
         tracing::info!("the unreadable Library Management settings were replaced by a save");
         Ok(Self::response(candidate))
     }
@@ -347,7 +362,37 @@ impl LibraryManagementService {
     ) -> Result<LibraryManagementSettingsResponse, SettingsError> {
         self.check_candidate(current, current_revision, &candidate)?;
         self.commit(current_revision, candidate.clone())?;
+        self.wake_blocked_previews();
         Ok(Self::response(candidate))
+    }
+
+    /// Wake any automatic albums parked on `PREVIEW_BLOCKED` after a settings
+    /// save commits so fixed profile or folder settings take effect promptly.
+    fn wake_blocked_previews(&self) {
+        let now = self.clock.now_secs();
+        let woken = self.db.write_blocking(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "management.wake_blocked_previews",
+            |tx| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(crate::management::automatic::wake(
+                    tx,
+                    Some("PREVIEW_BLOCKED"),
+                    now,
+                )?)
+            },
+        );
+        match woken {
+            Ok(count) if count > 0 => {
+                crate::jobs::wake(
+                    &crate::scan::watcher::WorkWakeups::from_shared(self.db.topic_wakeups()),
+                    crate::jobs::OperationKind::LibraryManagement,
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "blocked automatic previews not woken after settings save");
+            }
+        }
     }
 
     /// Refuse a candidate whose folders do not validate, or that gives an
