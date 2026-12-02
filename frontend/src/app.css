@@ -219,6 +219,7 @@
 	--ms-bottom-nav-height: 4.75rem;
 	--ms-bottom-nav-offset: calc(var(--ms-bottom-nav-height) + var(--ms-safe-bottom));
 	--ms-player-height: 5.75rem;
+	--ms-player-tabs-height: 1.5rem;
 	--ms-page-bottom-gap: 1rem;
 }
 

@@ -594,6 +594,7 @@
 					{/if}
 					<SaveBar
 						{...section.bar}
+						sticky={false}
 						{saving}
 						status={saveStatus}
 						saveLabel="Validate and save"

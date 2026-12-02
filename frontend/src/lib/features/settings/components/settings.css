@@ -46,18 +46,17 @@
 	color: var(--set-tone);
 }
 
-/* A form with unsaved changes keeps its Save in view at the pane's foot,
-   on an acid-edged strip, while the form is on screen. */
-.dn-set-pane .dn-savebar[data-dirty] {
-	position: sticky;
-	bottom: 0.75rem;
-	z-index: 2;
-	padding: 0.625rem 0.75rem;
-	border: 1px solid var(--dn-action-edge);
-	border-radius: 0.625rem;
-	background-color: color-mix(in oklab, var(--color-base-200) 94%, transparent);
-	box-shadow: 0 10px 24px -14px rgb(0 0 0 / 0.6);
-	backdrop-filter: blur(6px);
+/* Desktop Settings scrolls inside .dn-set-pane, so a sticky SaveBar pins to
+   the pane's foot. When the player is visible, .droppedneedle-main-content's
+   6rem bottom padding clears the bar itself but not .dn-player__tabs above it,
+   so lift the save bar past the tabs. */
+@media (min-width: 1024px) {
+	.dn-set-pane {
+		--dn-savebar-bottom: 0.75rem;
+	}
+	.droppedneedle-player-visible .dn-set-pane {
+		--dn-savebar-bottom: calc(var(--ms-player-tabs-height, 1.5rem) + 0.75rem);
+	}
 }
 
 /* Field labels are bold. */

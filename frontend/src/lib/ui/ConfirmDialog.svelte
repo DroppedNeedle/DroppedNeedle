@@ -120,6 +120,7 @@
 		<Input
 			id={phraseId}
 			label="Type {phrase} to continue"
+			{paper}
 			class="mt-1 w-full"
 			autocomplete="off"
 			spellcheck="false"
@@ -143,7 +144,7 @@
 				variant={tone}
 				onclick={confirm}
 				pending={busy}
-				disabled={phrase !== undefined && typed !== phrase}
+				disabled={Boolean(phrase) && typed !== phrase}
 			>
 				{confirmLabel}
 			</AsyncButton>
