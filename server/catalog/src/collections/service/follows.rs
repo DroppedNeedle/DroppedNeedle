@@ -13,7 +13,7 @@ use crate::collections::models::{
 };
 use crate::collections::state::AutoDownloadState;
 use crate::collections::store::FollowStore;
-use crate::collections::store::follows::{FollowRow, ReleaseFilter, ReleaseRow};
+use crate::collections::store::follows::{FollowRow, ReleaseFilter, ReleaseRow, utc_date};
 
 /// Release log window in days: default and largest.
 const RECENT_DAYS_DEFAULT: u32 = 30;
@@ -91,14 +91,7 @@ fn release_items(rows: Vec<ReleaseRow>, total: usize) -> NewReleaseListResponse 
 /// `YYYY-MM-DD` of the day `days` before `now` (unix seconds), UTC; the
 /// epoch's day for a time outside the years -9999 to 9999.
 fn date_days_ago(now: i64, days: i64) -> String {
-    let date = time::OffsetDateTime::from_unix_timestamp(now - days * 86_400)
-        .map_or(time::OffsetDateTime::UNIX_EPOCH.date(), |at| at.date());
-    format!(
-        "{:04}-{:02}-{:02}",
-        date.year(),
-        u8::from(date.month()),
-        date.day()
-    )
+    utc_date(now - days * 86_400)
 }
 
 /// One artist's follow status for `user_id`, read from `follows` alone.
@@ -163,7 +156,11 @@ impl CollectionsService<'_> {
         let now = self.state.stores.follows.now_real();
         let cutoff_ts = now - (days * 86_400) as f64;
         let filter = ReleaseFilter {
-            since: Some((date_days_ago(now as i64, days), cutoff_ts)),
+            since: Some((
+                date_days_ago(now as i64, days),
+                date_days_ago(now as i64, 0),
+                cutoff_ts,
+            )),
             owned_too: query.include_owned.unwrap_or(true),
             limit: page_size(query.limit, RECENT_LIMIT_DEFAULT, RECENT_LIMIT_MAX)?,
             offset: 0,

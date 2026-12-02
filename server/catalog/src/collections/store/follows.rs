@@ -59,12 +59,24 @@ pub struct ReleaseRow {
     pub in_library: bool,
 }
 
+/// `YYYY-MM-DD` of `unix_secs` in UTC; the epoch's day outside -9999..=9999.
+pub(crate) fn utc_date(unix_secs: i64) -> String {
+    let date = time::OffsetDateTime::from_unix_timestamp(unix_secs)
+        .map_or(time::OffsetDateTime::UNIX_EPOCH.date(), |at| at.date());
+    format!(
+        "{:04}-{:02}-{:02}",
+        date.year(),
+        u8::from(date.month()),
+        date.day()
+    )
+}
+
 /// Which release sightings to read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReleaseFilter {
-    /// Only releases dated on or after this `YYYY-MM-DD`, or, undated,
-    /// discovered at or after this epoch time.
-    pub since: Option<(String, f64)>,
+    /// Only releases dated in `from..=to` (`YYYY-MM-DD`), or, undated,
+    /// discovered at or after `discovered` (epoch seconds).
+    pub since: Option<(String, String, f64)>,
     /// Keep albums the library already holds (the log view).
     pub owned_too: bool,
     /// Page size.
@@ -178,8 +190,9 @@ impl FollowStore {
         filter: &ReleaseFilter,
     ) -> Result<(Vec<ReleaseRow>, usize), StoreError> {
         let mut binds = vec![Value::Text(user_id.to_owned())];
-        if let Some((date, discovered)) = &filter.since {
-            binds.push(Value::Text(date.clone()));
+        if let Some((from, to, discovered)) = &filter.since {
+            binds.push(Value::Text(from.clone()));
+            binds.push(Value::Text(to.clone()));
             binds.push(Value::Integer((*discovered * 1000.0).round() as i64));
         }
         let count_text = sql::release_count(filter.owned_too, filter.since.is_some());
@@ -212,16 +225,19 @@ impl FollowStore {
         Ok((rows, total.max(0) as usize))
     }
 
-    /// Releases not yet owned and discovered after the user's seen marker.
+    /// Releases not yet owned, already out on or before today, and either
+    /// discovered after the user's seen marker or released on a day after it.
     pub async fn unseen_count(&self, user_id: &str) -> Result<usize, StoreError> {
         let user_id = user_id.to_owned();
+        let today = utc_date(self.db.now_ms().div_euclid(1000));
         let count: i64 = self
             .db
             .read("follows.unseen_count", move |conn| {
-                let count =
-                    conn.query_row(sql::UNSEEN_RELEASES.text(), params![user_id], |row| {
-                        row.get(0)
-                    })?;
+                let count = conn.query_row(
+                    sql::UNSEEN_RELEASES.text(),
+                    params![user_id, today],
+                    |row| row.get(0),
+                )?;
                 Ok(count)
             })
             .await?;

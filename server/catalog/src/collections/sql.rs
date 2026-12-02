@@ -728,13 +728,18 @@ droppedneedle_kernel::sql! {
     family RELEASE_COUNT = release_count;
     /// One page of release sightings, in `ReleaseRow`'s mapper order.
     family RELEASE_PAGE = release_page;
-    /// Releases not yet owned, discovered after user `?1`'s seen marker.
+    /// Releases not yet owned, already out on or before `?2` (`YYYY-MM-DD`,
+    /// or undated), and either discovered after user `?1`'s seen marker or
+    /// released on a day after that marker.
     pub(super) UNSEEN_RELEASES = "SELECT COUNT(*) FROM acquire_new_release_feed n \
          JOIN acquire_followed_artists f \
          ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ?1 \
+         LEFT JOIN catalog_new_release_seen_marks s ON s.user_id = ?1 \
          WHERE NOT EXISTS (" + OWNERS + ") \
-         AND n.discovered_at > COALESCE( \
-         (SELECT seen_at FROM catalog_new_release_seen_marks WHERE user_id = ?1), 0)";
+         AND (n.first_release_date IS NULL OR n.first_release_date <= ?2) \
+         AND (n.discovered_at > COALESCE(s.seen_at, 0) \
+              OR (s.seen_at IS NOT NULL \
+                  AND n.first_release_date > date(s.seen_at / 1000, 'unixepoch')))";
     /// Move a user's seen marker.
     pub(super) MARK_SEEN = "INSERT INTO catalog_new_release_seen_marks (user_id, seen_at) \
          VALUES (?1, ?2) ON CONFLICT (user_id) DO UPDATE SET seen_at = excluded.seen_at";
@@ -768,8 +773,8 @@ pub(super) fn ratings(ids: ListLen) -> String {
 }
 
 /// The rows a release list reads. The user binds first, then with `since`
-/// a date and a discovery time: a release dated on or after the date or,
-/// undated, discovered at or after the time.
+/// a `from..=to` date range (`YYYY-MM-DD`) and a discovery time: a release
+/// dated within the range or, undated, discovered at or after the time.
 fn release_from(owned_too: bool, since: bool) -> String {
     let mut from = "FROM acquire_new_release_feed n JOIN acquire_followed_artists f \
          ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ? WHERE 1 = 1"
@@ -779,7 +784,7 @@ fn release_from(owned_too: bool, since: bool) -> String {
     }
     if since {
         from.push_str(
-            " AND (n.first_release_date >= ? \
+            " AND ((n.first_release_date >= ? AND n.first_release_date <= ?) \
              OR (n.first_release_date IS NULL AND n.discovered_at >= ?))",
         );
     }
