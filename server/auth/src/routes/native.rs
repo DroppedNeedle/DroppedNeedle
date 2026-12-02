@@ -186,9 +186,12 @@ pub async fn logout_handler(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let presented = match extract::extract(&headers) {
-        Some((raw_token, extract::Transport::Bearer)) => vec![raw_token],
-        Some((_, extract::Transport::Cookie)) => cookies::SESSION_COOKIE.read_each(&headers),
-        None => Vec::new(),
+        Some(cred) if cred.kind == extract::CredentialKind::ApiKey => Vec::new(),
+        Some(cred) if cred.transport == extract::Transport::Bearer => vec![cred.token],
+        Some(cred) if cred.transport == extract::Transport::Cookie => {
+            cookies::SESSION_COOKIE.read_each(&headers)
+        }
+        _ => Vec::new(),
     };
     for raw_token in presented {
         let owner = state

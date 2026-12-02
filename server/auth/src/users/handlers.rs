@@ -19,12 +19,13 @@ use super::UsersDeps;
 use super::error::UsersError;
 use super::import::{import_users, list_import_candidates};
 use super::models::{
-    AdminUserCreate, AdminUserListResponse, AppPasswordCreate, AppPasswordCreatedResponse,
-    DeviceSessionMint, DeviceSessionResponse, DisplayNameUpdate, EmailUpdate,
-    ImportCandidateListResponse, ImportUsersRequest, ImportUsersResponse, LastFmConfiguredResponse,
-    LastFmCredentialsSet, LastFmSessionExchange, LastFmSessionResponse, LastFmTokenResponse,
-    LocalPasswordSet, PasswordChange, PasswordReset, ProfileResponse, RecoveryCodeResponse,
-    RoleUpdate, SessionListResponse, UserDirectoryResponse, UserResponse, UsernameUpdate,
+    AdminUserCreate, AdminUserListResponse, ApiKeyListResponse, AppPasswordCreate,
+    AppPasswordCreatedResponse, CreateApiKeyRequest, CreateApiKeyResponse, DeviceSessionMint,
+    DeviceSessionResponse, DisplayNameUpdate, EmailUpdate, ImportCandidateListResponse,
+    ImportUsersRequest, ImportUsersResponse, LastFmConfiguredResponse, LastFmCredentialsSet,
+    LastFmSessionExchange, LastFmSessionResponse, LastFmTokenResponse, LocalPasswordSet,
+    PasswordChange, PasswordReset, ProfileResponse, RecoveryCodeResponse, RoleUpdate,
+    SessionListResponse, UserDirectoryResponse, UserResponse, UsernameUpdate,
 };
 use super::roles::{Admin, Role, User};
 use super::services::{self, LastFmLinkError};
@@ -719,6 +720,70 @@ pub async fn admin_revoke_app_password(
     Path(app_password_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     services::admin_revoke_app_password(&deps, &admin, &app_password_id)
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(ApiError::from)
+}
+
+/// Every unrevoked admin API key, newest first.
+#[utoipa::path(
+    get,
+    tag = "auth",
+    path = "/api/v3/admin/api-keys",
+    responses((status = 200, description = "All unrevoked API keys", body = ApiKeyListResponse))
+)]
+pub async fn list_api_keys(
+    State(deps): State<UsersDeps>,
+    admin: Admin,
+) -> Result<Json<ApiKeyListResponse>, ApiError> {
+    services::list_api_keys(&deps, &admin)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Create a scoped admin API key. The raw token is shown once in this response.
+#[utoipa::path(
+    post,
+    tag = "auth",
+    path = "/api/v3/admin/api-keys",
+    request_body = CreateApiKeyRequest,
+    responses(
+        (status = 201, description = "API key created; raw token shown once", body = CreateApiKeyResponse),
+        (status = 400, description = "Invalid API key name"),
+        (status = 403, description = "Admin standard session required"),
+        (status = 409, description = "Active API key limit reached")
+    )
+)]
+pub async fn create_api_key(
+    State(deps): State<UsersDeps>,
+    admin: Admin,
+    ValidJson(body): ValidJson<CreateApiKeyRequest>,
+) -> Result<(StatusCode, Json<CreateApiKeyResponse>), ApiError> {
+    services::create_api_key(&deps, &admin, &body)
+        .await
+        .map(|created| (StatusCode::CREATED, Json(created)))
+        .map_err(ApiError::from)
+}
+
+/// Revoke an admin API key.
+#[utoipa::path(
+    delete,
+    tag = "auth",
+    path = "/api/v3/admin/api-keys/{id}",
+    params(("id" = String, Path, description = "API key id")),
+    responses(
+        (status = 204, description = "Revoked"),
+        (status = 403, description = "Admin standard session required"),
+        (status = 404, description = "API key not found")
+    )
+)]
+pub async fn revoke_api_key(
+    State(deps): State<UsersDeps>,
+    admin: Admin,
+    Path(key_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    services::revoke_api_key(&deps, &admin, &key_id)
         .await
         .map(|()| StatusCode::NO_CONTENT)
         .map_err(ApiError::from)

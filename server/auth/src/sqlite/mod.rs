@@ -34,6 +34,7 @@
 //!   render as a 503 with `Retry-After`. The federated store has no busy
 //!   variant, so there a busy database is still the generic failure.
 
+mod api_keys;
 mod app_passwords;
 mod connections;
 mod federated;
@@ -52,6 +53,7 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 
+pub use api_keys::{ApiKeys, MAX_ACTIVE_API_KEYS, NewApiKey, ValidApiKey};
 pub use app_passwords::AppPasswords;
 pub use connections::UserConnections;
 pub use federated::FederatedUsers;

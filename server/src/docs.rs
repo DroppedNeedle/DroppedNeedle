@@ -57,7 +57,7 @@ use droppedneedle_kernel::{
     info(
         title = "DroppedNeedle v3",
         version = "3.0.0",
-        description = "Native API contract. Generated clients must never be hand-edited."
+        description = "Native API contract. Generated clients must never be hand-edited. Admin-managed scoped API keys (`dnk_` prefix) are accepted on session-gated routes via `X-Api-Key` or `Authorization: Bearer dnk_...`, subject to the key's scope."
     )
 )]
 struct Unreferenced;
@@ -102,6 +102,14 @@ impl Modify for SecuritySchemes {
                     ))
                     .build(),
             ),
+        );
+        schemes.insert(
+            "api_key".to_owned(),
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                "X-Api-Key",
+                "An admin-managed scoped API key (`dnk_` prefix). Accepted in `X-Api-Key` or \
+                 `Authorization: Bearer dnk_...` on session-gated routes allowed by the key's scope.",
+            ))),
         );
         schemes.insert(
             WRAPPED_KEY_SCHEME.to_owned(),

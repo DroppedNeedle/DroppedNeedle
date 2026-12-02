@@ -902,6 +902,7 @@ const SPAWN_SITES: &[(&str, usize, &str)] = &[
     ("acquire/src/downloads/worker/review.rs", 1, WORKER_CHILD),
     ("auth/src/avatars.rs", 2, REQUEST),
     ("auth/src/passwords.rs", 1, REQUEST),
+    ("auth/src/sqlite/api_keys.rs", 1, SESSION_TOUCH),
     ("auth/src/sqlite/app_passwords.rs", 1, SESSION_TOUCH),
     ("auth/src/sqlite/sessions.rs", 1, SESSION_TOUCH),
     ("auth/src/users/hibp.rs", 1, REQUEST),

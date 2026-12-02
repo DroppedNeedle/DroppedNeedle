@@ -133,6 +133,7 @@ impl AuthSetup {
             users: auth.users.clone(),
             sessions: auth.sessions.clone(),
             app_passwords: auth.app_passwords.clone(),
+            api_keys: auth.api_keys.clone(),
             lastfm: auth.lastfm.clone(),
             recovery: auth.recovery.clone(),
             avatars: auth.avatars.clone(),
@@ -208,7 +209,12 @@ impl AuthSetup {
         let app_connect = AppConnectService::new(users.clone(), config_store.live());
         Self {
             users,
-            session_auth: SessionAuth::new(auth.sessions.clone(), clock.clone(), &checks),
+            session_auth: SessionAuth::new(
+                auth.sessions.clone(),
+                auth.api_keys.clone(),
+                clock.clone(),
+                &checks,
+            ),
             limits: checks.limits,
             native,
             oidc,

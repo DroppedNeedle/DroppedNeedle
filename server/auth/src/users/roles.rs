@@ -100,6 +100,7 @@ pub struct Principal {
     session_kind: SessionKind,
     transport: Transport,
     origin: Origin,
+    api_key_id: Option<String>,
 }
 
 impl Principal {
@@ -123,6 +124,30 @@ impl Principal {
             session_kind,
             transport,
             origin: Origin::Session,
+            api_key_id: None,
+        }
+    }
+
+    /// The principal of a request the session gate admitted via an admin API
+    /// key. Marks `session_kind` as `Companion` as defense in depth so
+    /// `require_standard_session` also rejects it.
+    pub(crate) fn from_api_key(
+        user_id: String,
+        username: Option<String>,
+        username_display: Option<String>,
+        api_key_id: String,
+        transport: Transport,
+    ) -> Self {
+        Self {
+            user_id,
+            username,
+            username_display,
+            role: Role::Admin,
+            session_id: String::new(),
+            session_kind: SessionKind::Companion,
+            transport,
+            origin: Origin::Session,
+            api_key_id: Some(api_key_id),
         }
     }
 
@@ -148,6 +173,7 @@ impl Principal {
             session_kind: SessionKind::Companion,
             transport: Transport::Bearer,
             origin: Origin::ActingFor,
+            api_key_id: None,
         }
     }
 
@@ -199,6 +225,11 @@ impl Principal {
     /// Transport that carried the credential.
     pub fn transport(&self) -> Transport {
         self.transport
+    }
+
+    /// Authenticating API key id, when this request used an API key.
+    pub fn api_key_id(&self) -> Option<&str> {
+        self.api_key_id.as_deref()
     }
 
     /// Reject companion (device) tokens from creating credentials: further

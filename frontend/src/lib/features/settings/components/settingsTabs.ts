@@ -39,6 +39,7 @@ const settingsTabLoaders: Record<string, SettingsLoader> = {
 	users: () => import('./SettingsUsers.svelte'),
 	backups: () => import('./SettingsBackups.svelte'),
 	security: () => import('./SettingsSecurity.svelte'),
+	'api-keys': () => import('./SettingsApiKeys.svelte'),
 	plugins: () => import('./SettingsPlugins.svelte'),
 	wrapped: () => import('./SettingsWrapped.svelte'),
 	advanced: () => import('./SettingsAdvanced.svelte'),

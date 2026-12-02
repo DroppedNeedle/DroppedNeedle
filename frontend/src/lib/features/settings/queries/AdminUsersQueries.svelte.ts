@@ -6,7 +6,12 @@ import { api } from '$lib/api/client';
 import type { V3Body } from '$lib/api/v3/client';
 import type { components } from '$lib/api/v3/openapi';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { createAppMutation, playlistsChanged, usersChanged } from '$lib/queries/effects';
+import {
+	apiKeysChanged,
+	createAppMutation,
+	playlistsChanged,
+	usersChanged
+} from '$lib/queries/effects';
 import { AuthQueryKeyFactory } from '$lib/features/auth/queries/AuthQueryKeyFactory';
 
 export type AdminUser = components['schemas']['UserResponse'];
@@ -31,7 +36,8 @@ export const createSetUserRoleMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: ({ userId, role }: { userId: string; role: RoleBody['role'] }) =>
 			api.v3.PUT(v3('/api/v3/admin/users/{id}/role', { path: { id: userId } }), { role }),
-		effects: refreshUsers
+		// Demoting an admin revokes their API keys.
+		effects: () => [...refreshUsers(), apiKeysChanged()]
 	}));
 
 /** Creates a local account; it always signs in with a username and password. */
@@ -45,8 +51,8 @@ export const createDeleteUserMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (userId: string) =>
 			api.v3.DELETE(v3('/api/v3/admin/users/{id}', { path: { id: userId } })),
-		// Their playlists go with them, shared ones in the admin's list included.
-		effects: () => [...refreshUsers(), playlistsChanged(authStore.user?.id)]
+		// Their playlists and admin API keys go with them.
+		effects: () => [...refreshUsers(), playlistsChanged(authStore.user?.id), apiKeysChanged()]
 	}));
 
 /** Signs one account out of every browser and device. App passwords keep working. */

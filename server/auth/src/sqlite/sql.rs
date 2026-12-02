@@ -296,6 +296,33 @@ droppedneedle_kernel::sql! {
     /// Drop one OIDC state.
     pub(super) DELETE_OIDC_STATE = "DELETE FROM auth_oidc_states WHERE state = ?1";
 
+    /// Count active (unrevoked, unexpired) admin API keys across the install.
+    pub(super) ACTIVE_API_KEY_COUNT = "SELECT COUNT(*) FROM auth_api_keys \
+        WHERE revoked = 0 AND (expires_at IS NULL OR expires_at > ?1)";
+    /// Insert one admin API key.
+    pub(super) INSERT_API_KEY = "INSERT INTO auth_api_keys (id, user_id, name, key_prefix, \
+        token_hash, scope, created_at, expires_at, revoked) \
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)";
+    /// One API key by token hash, with its owner's name and role in the same read.
+    pub(super) API_KEY_BY_HASH = "SELECT k.id, k.user_id, k.token_hash, k.scope, k.expires_at, \
+        k.last_used_at, k.revoked, u.username, COALESCE(u.username_display, u.username) AS \
+        username_display, u.role FROM auth_api_keys k JOIN auth_users u ON u.id = k.user_id \
+        WHERE k.token_hash = ?1";
+    /// Refresh one API key's last use, in milliseconds.
+    pub(super) TOUCH_API_KEY = "UPDATE auth_api_keys SET last_used_at = ?1 WHERE id = ?2";
+    /// Every unrevoked admin API key, newest first, with its creator's display name.
+    pub(super) LIST_API_KEYS = "SELECT k.id, k.user_id, k.name, k.key_prefix, k.scope, \
+        k.created_at, k.expires_at, k.last_used_at, \
+        COALESCE(u.username_display, u.username, u.display_name) AS created_by \
+        FROM auth_api_keys k JOIN auth_users u ON u.id = k.user_id \
+        WHERE k.revoked = 0 ORDER BY k.created_at DESC, k.id ASC";
+    /// Revoke one live API key.
+    pub(super) REVOKE_API_KEY = "UPDATE auth_api_keys SET revoked = 1 \
+        WHERE id = ?1 AND revoked = 0";
+    /// Revoke every live API key owned by one account (on admin demotion).
+    pub(super) REVOKE_USER_API_KEYS = "UPDATE auth_api_keys SET revoked = 1 \
+        WHERE user_id = ?1 AND revoked = 0";
+
     /// One account row, in [`USER_COLUMNS`] order.
     pub(super) row UserRow for [USER_BY_ID, USER_BY_USERNAME, USER_BY_EMAIL, USER_PAGE] {
         id: String,
@@ -359,6 +386,31 @@ droppedneedle_kernel::sql! {
     pub(super) row OidcStateRow for [OIDC_STATE] {
         code_verifier: Option<String>,
         expires_at: Millis,
+    }
+    /// One API key and its owner, for the session gate.
+    pub(super) row ApiKeyLookupRow for [API_KEY_BY_HASH] {
+        id: String,
+        user_id: String,
+        token_hash: String,
+        scope: String,
+        expires_at: Option<Millis>,
+        last_used_at: Option<Millis>,
+        revoked: bool,
+        username: Option<String>,
+        username_display: Option<String>,
+        role: String,
+    }
+    /// One unrevoked API key with its creator's display name.
+    pub(super) row ApiKeyListRow for [LIST_API_KEYS] {
+        id: String,
+        user_id: String,
+        name: String,
+        key_prefix: String,
+        scope: String,
+        created_at: Millis,
+        expires_at: Option<Millis>,
+        last_used_at: Option<Millis>,
+        created_by: String,
     }
 }
 

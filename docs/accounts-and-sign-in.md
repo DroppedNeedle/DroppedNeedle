@@ -106,7 +106,30 @@ Either way the user's own media account is linked for playback, so plays count f
 
 ## Scripts and the API
 
-The OpenAPI document is served at `/openapi.json` on your instance. Apart from sign-in, setup and the OAuth callbacks, every `/api/v3/*` route takes a Bearer token or the session cookie; the Wrapped API takes its own key. Everything under `/api/v3/settings/*` needs Admin, except reading the Connect Apps settings, and `/health` stays public for the container check.
+The OpenAPI document is served at `/openapi.json` on your instance. Apart from sign-in, setup and the OAuth callbacks, every `/api/v3/*` route takes a Bearer token, a session cookie or an admin API key; the Wrapped API takes its own key. Everything under `/api/v3/settings/*` needs Admin, except reading the Connect Apps settings, and `/health` stays public for the container check.
+
+### API keys
+
+Admins can create long-lived, named API keys under Settings > API Keys for dashboards (Homepage, Homarr, Grafana) and automation scripts. Each key starts with `dnk_`, is shown once on creation, and is stored only as a SHA-256 hash. Send the key in either header:
+
+```bash
+curl -H "X-Api-Key: dnk_..." https://music.example.com/api/v3/library/stats
+curl -H "Authorization: Bearer dnk_..." https://music.example.com/api/v3/library/stats
+```
+
+`/health` stays public and needs no key, so uptime monitors work without one.
+
+Each key is created with one of three scopes:
+
+| Scope | What it can reach |
+|-|-|
+| **Stats & health** | Read-only allowlist of summary and status endpoints: library stats, system health, version, library activity, download activity summary, active request and approval counts, queue/cache/provider stats, active problems, current scan run, and cache sync status. |
+| **Read-only** | `GET` and `HEAD` requests across the API, excluding settings, plugins, backups, setup, diagnostics, Spotify/Lidarr import, and user/auth/connection routes. |
+| **Full access** | Full admin API access for automation scripts, except managing API keys, accounts, sessions, passwords, personal connections, auth/security/federated-login settings, plugins, and the live event stream. |
+
+Note that `/api/v3/library/stats` includes the creating admin account's favorite counts.
+
+Keys can be set to never expire (the default) or to expire after 30 days, 90 days, or 1 year. Every key runs as its creating admin account and stops working immediately if you revoke it, if it expires, or if that account is deleted or demoted from admin (demotion revokes the account's keys so they do not come back if the account is promoted again). API keys are independent of browser sessions: "Sign out everywhere" and password changes do not revoke them.
 
 ### Tokens for scripts
 

@@ -103,6 +103,7 @@ db_planner_stats
 durable_jobs
 
 [auth]
+auth_api_keys
 auth_app_passwords
 auth_oidc_states
 auth_password_recovery_codes

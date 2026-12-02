@@ -43,7 +43,8 @@ pub use super::passwords::{
     OWASP_M_COST_KIB, OWASP_P_COST, OWASP_T_COST, Passwords, StoredPassword, Verdict,
 };
 pub use super::sqlite::{
-    AppPasswords, AuthDb, FederatedUsers, LastFmLinks, OidcStates, RecoveryCodes, Sessions, Users,
+    ApiKeys, AppPasswords, AuthDb, FederatedUsers, LastFmLinks, OidcStates, RecoveryCodes,
+    Sessions, Users,
 };
 pub use super::times::{parse_iso, to_iso};
 
@@ -67,6 +68,8 @@ pub struct ProdAuth {
     pub federated: FederatedUsers,
     /// Compat secrets over `auth_app_passwords`.
     pub app_passwords: AppPasswords,
+    /// Admin-managed scoped API keys over `auth_api_keys`.
+    pub api_keys: ApiKeys,
     /// Single-active-code rows over `auth_password_recovery_codes`.
     pub recovery: RecoveryCodes,
     /// Per-user links over `user_connections`.
@@ -90,6 +93,7 @@ impl ProdAuth {
             users: Users::new(&db),
             federated: FederatedUsers::new(&db, crypto, ids),
             app_passwords: AppPasswords::new(&db),
+            api_keys: ApiKeys::new(&db),
             recovery: RecoveryCodes::new(&db),
             lastfm: LastFmLinks::new(&db),
             oidc_states: OidcStates::new(&db),

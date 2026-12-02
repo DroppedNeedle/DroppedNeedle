@@ -309,6 +309,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/admin/api-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every unrevoked admin API key, newest first. */
+        get: operations["list_api_keys"];
+        put?: never;
+        /** Create a scoped admin API key. The raw token is shown once in this response. */
+        post: operations["create_api_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/admin/api-keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke an admin API key. */
+        delete: operations["revoke_api_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/admin/app-passwords": {
         parameters: {
             query?: never;
@@ -11847,6 +11882,53 @@ export interface components {
             passed: number;
         };
         /**
+         * @description Preset expiry duration for a newly created API key.
+         * @enum {string}
+         */
+        ApiKeyExpiry: "never" | "days30" | "days90" | "year1";
+        /** @description Every unrevoked admin API key, newest first. */
+        ApiKeyListResponse: {
+            /** @description Unrevoked API keys, newest first. */
+            keys: components["schemas"]["ApiKeySummary"][];
+        };
+        /**
+         * @description Access level of an admin-managed API key.
+         * @enum {string}
+         */
+        ApiKeyScope: "stats_health" | "read_only" | "full_access";
+        /** @description One API key, without secret material. */
+        ApiKeySummary: {
+            /**
+             * Format: int64
+             * @description Creation time, unix seconds.
+             */
+            created_at: number;
+            /** @description Creator display name. */
+            created_by: string;
+            /** @description Whether the key has passed its expiry time. */
+            expired: boolean;
+            /**
+             * Format: int64
+             * @description Expiry time, unix seconds, or null if it never expires.
+             */
+            expires_at?: number | null;
+            /** @description Key id. */
+            id: string;
+            /** @description Display prefix (`dnk_` plus 8 characters). */
+            key_prefix: string;
+            /**
+             * Format: int64
+             * @description Last use time, unix seconds, or null if never used.
+             */
+            last_used_at?: number | null;
+            /** @description Key label. */
+            name: string;
+            /** @description Access level. */
+            scope: components["schemas"]["ApiKeyScope"];
+            /** @description Owning admin user id. */
+            user_id: string;
+        };
+        /**
          * @description Native app sign-in ("app connect"): the apps that may get a
          *     credential for the signed-in user after the user confirms it in the
          *     browser (OAuth 2.0 authorization code with PKCE, RFC 6749/7636/8252).
@@ -14297,6 +14379,22 @@ export interface components {
         CoverUploadResponse: {
             /** @description URL serving the uploaded cover. */
             cover_url: string;
+        };
+        /** @description Create an admin API key. */
+        CreateApiKeyRequest: {
+            /** @description Preset expiry duration (defaults to `never`). */
+            expiry?: components["schemas"]["ApiKeyExpiry"];
+            /** @description Key label, 1-80 chars. */
+            name: string;
+            /** @description Access level for the key. */
+            scope: components["schemas"]["ApiKeyScope"];
+        };
+        /** @description A newly created API key. The raw token appears here once, never again. */
+        CreateApiKeyResponse: {
+            /** @description Summary of the stored key. */
+            key: components["schemas"]["ApiKeySummary"];
+            /** @description Raw API key (`dnk_...`). Shown once. */
+            token: string;
         };
         /** @description Create-playlist body. */
         CreatePlaylistBody: {
@@ -30017,6 +30115,116 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SpotifySettings"];
+                };
+            };
+        };
+    };
+    list_api_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description All unrevoked API keys */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyListResponse"];
+                };
+            };
+        };
+    };
+    create_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApiKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description API key created; raw token shown once */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateApiKeyResponse"];
+                };
+            };
+            /** @description Invalid API key name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin standard session required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Active API key limit reached */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    revoke_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description API key id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin standard session required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description API key not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

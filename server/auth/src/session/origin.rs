@@ -66,7 +66,7 @@ pub fn check_origin(
     method: &Method,
     transport: Transport,
 ) -> OriginDecision {
-    if transport == Transport::Bearer || !is_unsafe_method(method) {
+    if matches!(transport, Transport::Bearer | Transport::ApiKey) || !is_unsafe_method(method) {
         return OriginDecision::Allow;
     }
     if header(headers, "sec-fetch-site")

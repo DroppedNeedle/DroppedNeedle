@@ -524,6 +524,8 @@ export const EFFECTS = {
 	],
 	/** The caller's signed-in sessions. */
 	sessionsChanged: (userId: UserId): Sweep[] => [{ key: SessionsQueryKeyFactory.list(userId) }],
+	/** Admin API keys were created or revoked. */
+	apiKeysChanged: (): Sweep[] => [{ key: SettingsQueryKeyFactory.apiKeys() }],
 	/** The database backups and their checks. */
 	backupsChanged: (): Sweep[] => [
 		{ key: SystemQueryKeyFactory.backups() },
@@ -730,6 +732,7 @@ export const remoteSourceChanged = fact('remoteSourceChanged');
 export const anyLibraryChanged = fact('anyLibraryChanged');
 export const personalMixApprovalsChanged = fact('personalMixApprovalsChanged');
 export const sessionsChanged = fact('sessionsChanged');
+export const apiKeysChanged = fact('apiKeysChanged');
 export const backupsChanged = fact('backupsChanged');
 export const cacheStatsChanged = fact('cacheStatsChanged');
 export const anyArtistChanged = fact('anyArtistChanged');
