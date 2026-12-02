@@ -930,6 +930,97 @@ async fn sab_materialization_and_mount() {
     std::fs::remove_dir_all(&mount).ok();
 }
 
+/// A category with an absolute folder outside SABnzbd's complete folder:
+/// the job's `storage` lies under that folder, and the downloads mount is
+/// set to it. The job's own category supplies the root, so the folder is
+/// found; another category's folder, a relative folder, and the category
+/// folder itself map to nothing.
+#[tokio::test]
+async fn sab_job_in_a_category_folder_outside_the_complete_folder() {
+    let mount = temp_dir("category-folder");
+    write_file(&mount.join("droppedneedle-t1-0/track.flac"), b"FLAC");
+    let mock = SabnzbdMock::new();
+    mock.state()
+        .category_dirs
+        .insert("audio".to_owned(), "/media/music/complete".to_owned());
+    mock.state()
+        .category_dirs
+        .insert("movies".to_owned(), "/media/films".to_owned());
+    mock.history_job(
+        "nzo-cat",
+        "droppedneedle-t1-0",
+        "Completed",
+        "/media/music/complete/droppedneedle-t1-0",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-other",
+        "droppedneedle-t2-0",
+        "Completed",
+        "/media/films/droppedneedle-t2-0",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-root",
+        "droppedneedle-t3-0",
+        "Completed",
+        "/media/music/complete",
+        4,
+        "",
+    );
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let queue = queue_for(&mock, &base, mount.to_path_buf());
+
+    let material = queue
+        .inspect_materialization(&handle("droppedneedle-t1-0", "nzo-cat"))
+        .await
+        .expect("done");
+    assert_eq!(material.state, "completed");
+    assert_eq!(
+        material.remote_storage,
+        "/media/music/complete/droppedneedle-t1-0"
+    );
+    assert_eq!(
+        material.workspace_path,
+        mount.join("droppedneedle-t1-0").display().to_string(),
+        "the job's category folder is its root"
+    );
+
+    for (job, nzo, why) in [
+        (
+            "droppedneedle-t2-0",
+            "nzo-other",
+            "another category's folder",
+        ),
+        (
+            "droppedneedle-t3-0",
+            "nzo-root",
+            "the category folder itself",
+        ),
+    ] {
+        let material = queue
+            .inspect_materialization(&handle(job, nzo))
+            .await
+            .expect("done");
+        assert_eq!(material.workspace_path, "", "{why}");
+    }
+
+    // A relative category folder lies below the complete folder, so it
+    // adds no root of its own.
+    mock.state()
+        .category_dirs
+        .insert("audio".to_owned(), "music".to_owned());
+    let material = queue
+        .inspect_materialization(&handle("droppedneedle-t1-0", "nzo-cat"))
+        .await
+        .expect("done");
+    assert_eq!(material.workspace_path, "", "a relative category folder");
+
+    std::fs::remove_dir_all(&mount).ok();
+}
+
 /// Every key form is scrubbed like a plain `apikey=`: echoed enclosure
 /// credentials (`apikey=`, `api_key=`, DrunkenSlug `r=`, Prowlarr `link=`),
 /// a key in a URL path, percent-encoded inside another URL's query, as a
