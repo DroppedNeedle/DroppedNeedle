@@ -9982,6 +9982,7 @@ impl ReleaseSource for CountingMerged {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tag_file(
     dir: &Path,
     name: &str,
