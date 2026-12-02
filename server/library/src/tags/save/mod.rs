@@ -204,8 +204,13 @@ fn error_chain(error: &impl std::error::Error) -> String {
     parts.join(": caused by: ")
 }
 
-type SaveFn =
-    fn(&Path, AudioFormat, &[TagEdit], Option<&[PictureSpec]>) -> Result<SavedInPlace, TagsError>;
+type SaveFn = fn(
+    &Path,
+    AudioFormat,
+    &[TagEdit],
+    Option<&[PictureSpec]>,
+    Option<Vec<u8>>,
+) -> Result<SavedInPlace, TagsError>;
 
 /// The save for this container's tag format, or why it is read-only.
 fn writer(format: AudioFormat) -> Result<SaveFn, Refusal> {
@@ -334,7 +339,7 @@ pub fn save_tags_with_pictures(
         });
     }
     let temp = sibling_copy(path)?;
-    let saved = save(&temp, format, edits, pictures).and_then(|saved| {
+    let saved = save(&temp, format, edits, pictures, None).and_then(|saved| {
         fs::rename(&temp, path).map_err(|source| TagsError::Io {
             path: path.display().to_string(),
             source,
@@ -352,13 +357,17 @@ pub fn save_tags_with_pictures(
     saved
 }
 
-/// What a save in place left in the file: the report, and the SHA-256
-/// and size of the bytes saved, from the read that verified them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a save in place left in the file: the report, the SHA-256 and size
+/// of the bytes saved, the post-edit scan metadata parsed from the same
+/// verify buffer, and whether the audio payload was verified byte-identical.
+#[derive(Debug, Clone, PartialEq)]
 pub struct SavedInPlace {
     pub report: SaveReport,
     pub sha256: String,
     pub size: u64,
+    pub tag: super::AudioTag,
+    pub header: super::HeaderInfo,
+    pub audio_verified_unchanged: bool,
 }
 
 /// Apply `edits` (and `pictures`, as [`save_tags_with_pictures`] takes
@@ -371,9 +380,20 @@ pub fn save_in_place(
     edits: &[TagEdit],
     pictures: Option<&[PictureSpec]>,
 ) -> Result<SavedInPlace, TagsError> {
+    save_in_place_with_bytes(path, edits, pictures, None)
+}
+
+/// [`save_in_place`], reusing `original_bytes` when the caller already read
+/// the file during staging so the pre-edit parse avoids an extra disk read.
+pub fn save_in_place_with_bytes(
+    path: &Path,
+    edits: &[TagEdit],
+    pictures: Option<&[PictureSpec]>,
+    original_bytes: Option<Vec<u8>>,
+) -> Result<SavedInPlace, TagsError> {
     let format = format_for_path(path)?;
     let save = writer(format).map_err(|refusal| refused(path, refusal))?;
-    save(path, format, edits, pictures)
+    save(path, format, edits, pictures, original_bytes)
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -527,16 +547,22 @@ fn save_as<F: TagFormat>(
     format: AudioFormat,
     edits: &[TagEdit],
     pictures: Option<&[PictureSpec]>,
+    original_bytes: Option<Vec<u8>>,
 ) -> Result<SavedInPlace, TagsError> {
     // The file's bytes are held only while they are parsed, never across
     // the save.
-    let original_bytes = fs::read(path).map_err(|source| TagsError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
-    let tagged = lofty::read_from_path(path).map_err(|error| TagsError::TagRead {
-        path: path.display().to_string(),
-        reason: error.to_string(),
+    let original_bytes = match original_bytes {
+        Some(bytes) => bytes,
+        None => fs::read(path).map_err(|source| TagsError::Io {
+            path: path.display().to_string(),
+            source,
+        })?,
+    };
+    let tagged = super::read::read_tagged_from_bytes(&original_bytes, path).map_err(|error| {
+        TagsError::TagRead {
+            path: path.display().to_string(),
+            reason: error.to_string(),
+        }
     })?;
     let mut snapshot = Snapshot::<F>::capture(format, &original_bytes)
         .map_err(|refusal| refused(path, refusal))?;
@@ -559,21 +585,28 @@ fn save_as<F: TagFormat>(
     F::apply(snapshot.truth.as_ref(), &tagged, &native, pictures, path)
         .map_err(|refusal| refused(path, refusal))?;
     drop(tagged);
-    // The verify read: its hash is the saved file's.
-    let (after, sha256, size) = {
+    // The verify read: its hash, snapshot, and scan metadata all come from
+    // this one read of the saved file.
+    let (after, sha256, size, tag, header) = {
         let (saved_bytes, sha256) = read_hashed(path)?;
         let after = Snapshot::<F>::capture_saved(format, &saved_bytes)
             .map_err(|refusal| refused(path, refusal))?;
-        (after, sha256, saved_bytes.len() as u64)
+        // The written file must still read as a whole.
+        let after_tagged =
+            super::read::read_tagged_from_bytes(&saved_bytes, path).map_err(|error| {
+                TagsError::TagRead {
+                    path: path.display().to_string(),
+                    reason: error.to_string(),
+                }
+            })?;
+        let (tag, header) =
+            super::read::scan_metadata_from_bytes(&saved_bytes, format, &after_tagged);
+        (after, sha256, saved_bytes.len() as u64, tag, header)
     };
-    // The written file must still read as a whole.
-    lofty::read_from_path(path).map_err(|error| TagsError::TagRead {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    })?;
     snapshot
         .verify_against(&after, &native, pictures)
         .map_err(|refusal| refused(path, refusal))?;
+    let audio_verified_unchanged = snapshot.audio == after.audio;
     File::open(path)
         .and_then(|file| file.sync_all())
         .map_err(|source| TagsError::Io {
@@ -588,6 +621,9 @@ fn save_as<F: TagFormat>(
         },
         sha256,
         size,
+        tag,
+        header,
+        audio_verified_unchanged,
     })
 }
 

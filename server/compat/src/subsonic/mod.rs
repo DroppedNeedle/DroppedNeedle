@@ -389,6 +389,10 @@ pub struct Ctx<'a> {
     pub method: String,
     /// Range header, if any.
     pub range: Option<String>,
+    /// `If-Match` header, if any.
+    pub if_match: Option<String>,
+    /// `If-Range` header, if any.
+    pub if_range: Option<String>,
     /// Request content type.
     pub content_type: Option<String>,
     /// Raw body.

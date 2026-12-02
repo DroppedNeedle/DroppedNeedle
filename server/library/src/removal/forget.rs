@@ -68,14 +68,15 @@ fn collect_strings(
 }
 
 /// Atomically forget a live empty album inside an open write transaction.
-/// Touches no files on disk; preserves play history unlinked and unlinks
-/// playlist entries while keeping their song details.
+/// Touches no files on disk; preserves play history and playback events
+/// unlinked and unlinks playlist entries while keeping their song details.
 pub(crate) fn forget_album_in_tx(
     tx: &Transaction<'_>,
     album_id: &str,
     expected: Option<SeenAlbum>,
     actor: &str,
     now: f64,
+    retargeter: &dyn crate::corrections::continuation::TrackRetargeter,
 ) -> Result<ForgottenAlbum, MutationError> {
     let scan_active: bool =
         tx.query_row(crate::sql::SCAN_ACTIVE_OR_FINISHING.text(), [], |row| {
@@ -203,6 +204,7 @@ pub(crate) fn forget_album_in_tx(
         .execute(params![&t_json])?;
     tx.prepare_cached(sql::DETACH_PLAY_HISTORY_ALBUMS.text())?
         .execute(params![&a_json])?;
+    retargeter.detach_tracks_in_tx(tx, &t_json)?;
 
     tx.prepare_cached(sql::UNLINK_LOCAL_PLAYLIST_TRACKS.text())?
         .execute(params![&t_json])?;
@@ -321,10 +323,11 @@ impl Mutations {
         }
         let actor = admin.user_id();
         let now = self.clock.now_secs();
+        let retargeter = self.core.track_retargeter.as_ref();
         let forgotten =
             self.db
                 .write_blocking(Lane::Foreground, "mutations.forget_album", |tx| {
-                    forget_album_in_tx(tx, &canonical, Some(seen), actor, now)
+                    forget_album_in_tx(tx, &canonical, Some(seen), actor, now, retargeter)
                 })?;
         tracing::info!(
             album_id = %canonical,

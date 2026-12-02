@@ -674,8 +674,11 @@ impl SqliteScanStore {
                     Ok(crate::corrections::continuation::candidate_albums(conn)?)
                 })?;
                 if !candidates.is_empty() {
+                    let retargeter = self.track_retargeter.as_ref();
                     self.write_chunked_by(stop, name, &candidates, albums, |chunk, tx| {
-                        crate::corrections::continuation::continue_albums(tx, chunk, now)?;
+                        crate::corrections::continuation::continue_albums(
+                            tx, chunk, now, retargeter,
+                        )?;
                         Ok(chunk.len())
                     })?;
                 }
@@ -683,13 +686,16 @@ impl SqliteScanStore {
                     Ok(crate::corrections::continuation::holding_aliases(conn)?)
                 })?;
                 if !aliases.is_empty() {
+                    let retargeter = self.track_retargeter.as_ref();
                     self.write_chunked_by(
                         stop,
                         name,
                         &aliases,
                         if albums == 1 { 1 } else { 100 },
                         |chunk, tx| {
-                            crate::corrections::continuation::sweep_aliases(tx, chunk, now)?;
+                            crate::corrections::continuation::sweep_aliases(
+                                tx, chunk, now, retargeter,
+                            )?;
                             Ok(chunk.len())
                         },
                     )?;
@@ -701,6 +707,7 @@ impl SqliteScanStore {
                     Ok(super::commit::moved_track_candidates(conn, now)?)
                 })?;
                 if !gone.is_empty() {
+                    let retargeter = self.track_retargeter.as_ref();
                     self.write_chunked_by(stop, name, &gone, albums, |chunk, tx| {
                         let mut pairs = Vec::new();
                         for old in chunk {
@@ -722,7 +729,7 @@ impl SqliteScanStore {
                         }
                         if !pairs.is_empty() {
                             crate::corrections::continuation::continue_moved_chunk(
-                                tx, &pairs, now,
+                                tx, &pairs, now, retargeter,
                             )?;
                             crate::catalog_revision::bump_catalog(tx)?;
                         }

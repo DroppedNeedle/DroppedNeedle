@@ -9,7 +9,9 @@
 use axum::http::HeaderMap;
 use droppedneedle_media::stream::engine::StreamEngine;
 pub use droppedneedle_media::stream::engine::StreamParams;
-use droppedneedle_media::stream::framing::DirectSpan;
+use droppedneedle_media::stream::framing::{
+    DirectSpan, StreamConditions, if_match_satisfied, if_range_matches,
+};
 
 use super::error::{GENERIC, NOT_AUTHORIZED, SubsonicError};
 use crate::audio::GatewayAudio;
@@ -159,6 +161,8 @@ pub struct AudioFacts {
     pub size: u64,
     /// The content type the backend serves it under.
     pub content_type: String,
+    /// Strong quoted entity-tag for direct local file reads, if available.
+    pub etag: Option<String>,
 }
 
 /// One served audio response: headers plus the body (already ranged).
@@ -282,6 +286,8 @@ impl std::error::Error for BackendError {}
 pub enum ServeError {
     /// Protocol error (70, 0, ...).
     Subsonic(SubsonicError),
+    /// `If-Match` precondition failed (412).
+    PreconditionFailed,
     /// Unsatisfiable range over a file of this size.
     RangeUnsatisfiable(u64),
     /// Concurrency pool full.
@@ -326,6 +332,30 @@ pub async fn serve<E: StreamEngine + 'static>(
     head_only: bool,
     content_disposition: Option<String>,
 ) -> Result<ServedAudio, ServeError> {
+    serve_conditional(
+        backend,
+        file_id,
+        params,
+        StreamConditions {
+            range: range_header,
+            if_match: None,
+            if_range: None,
+        },
+        head_only,
+        content_disposition,
+    )
+    .await
+}
+
+/// [`serve`] with `Range`, `If-Match`, and `If-Range` conditional headers.
+pub async fn serve_conditional<E: StreamEngine + 'static>(
+    backend: &GatewayAudio<E>,
+    file_id: &str,
+    params: &StreamParams,
+    conditions: StreamConditions<'_>,
+    head_only: bool,
+    content_disposition: Option<String>,
+) -> Result<ServedAudio, ServeError> {
     let played = backend
         .play_subsonic(file_id, params, head_only)
         .await?
@@ -334,6 +364,9 @@ pub async fn serve<E: StreamEngine + 'static>(
     let opened = match played {
         PlayedAudio::Original(opened) => opened,
         PlayedAudio::Transcoded(transcoded) => {
+            if !if_match_satisfied(conditions.if_match.as_deref(), None) {
+                return Err(ServeError::PreconditionFailed);
+            }
             headers.push(("Accept-Ranges".to_owned(), "none".to_owned()));
             headers.push(("Cache-Control".to_owned(), "no-store".to_owned()));
             if let Some(len) = transcoded.estimated_len {
@@ -347,14 +380,25 @@ pub async fn serve<E: StreamEngine + 'static>(
             });
         }
     };
+    if !if_match_satisfied(conditions.if_match.as_deref(), opened.facts.etag.as_deref()) {
+        return Err(ServeError::PreconditionFailed);
+    }
+    let effective_range = if if_range_matches(conditions.if_range, opened.facts.etag.as_deref()) {
+        conditions.range
+    } else {
+        None
+    };
     let content_type = opened.facts.content_type.clone();
-    let span = DirectSpan::for_request(range_header, opened.facts.size)
+    let span = DirectSpan::for_request(effective_range, opened.facts.size)
         .ok_or(ServeError::RangeUnsatisfiable(opened.facts.size))?;
     let mut framing = HeaderMap::new();
     span.write_headers(&mut framing);
     headers.extend(framing.iter().filter_map(|(name, value)| {
         Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
     }));
+    if let Some(etag) = &opened.facts.etag {
+        headers.push(("etag".to_owned(), etag.clone()));
+    }
     if let Some(disposition) = content_disposition {
         headers.push(("Content-Disposition".to_owned(), disposition));
     }

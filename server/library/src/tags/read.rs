@@ -206,6 +206,55 @@ pub fn read_scan_metadata(
     Ok((tag, header))
 }
 
+/// Parse a file's tags from an in-memory byte buffer using lofty's strict
+/// default mode (matching the write path's strict parse).
+pub(crate) fn read_tagged_from_bytes(
+    bytes: &[u8],
+    path: &Path,
+) -> Result<TaggedFile, lofty::error::FileParseError> {
+    let mut probe = Probe::new(std::io::Cursor::new(bytes)).options(ParseOptions::new());
+    if let Some(file_type) = FileType::from_path(path) {
+        probe = probe.set_file_type(file_type);
+    }
+    probe.read()
+}
+
+/// Build the scan's `(AudioTag, HeaderInfo)` from an already-parsed
+/// `TaggedFile` and its in-memory bytes, without re-reading disk.
+pub(crate) fn scan_metadata_from_bytes(
+    bytes: &[u8],
+    format: AudioFormat,
+    tagged: &TaggedFile,
+) -> (AudioTag, HeaderInfo) {
+    let tag = match select_tag(tagged, format) {
+        None => AudioTag::default(),
+        Some(tag) => {
+            let date = if format == AudioFormat::Mp3
+                && tag.tag_type() == TagType::Id3v2
+                && values_for(tag, ItemKey::RecordingDate).is_empty()
+            {
+                let mut cursor = std::io::Cursor::new(bytes);
+                id3v23_tag_bytes(&mut cursor)
+                    .ok()
+                    .flatten()
+                    .and_then(|id3| super::save::mixed_v23_date(&id3))
+                    .map(|date| date.trim().to_owned())
+                    .filter(|date| !date.is_empty())
+            } else {
+                None
+            };
+            audio_tag_from_values(tag.tag_type(), |key| match &date {
+                Some(date) if key == ItemKey::RecordingDate => vec![date.clone()],
+                _ => values_for(tag, key),
+            })
+        }
+    };
+    let mut header = header_of(tagged, format);
+    header.duration_measured =
+        format != AudioFormat::Mp3 || super::mpeg_length::length_measured_bytes(bytes);
+    (tag, header)
+}
+
 /// [`HeaderInfo`] from a file the caller has open (say, one opened without
 /// following a link), read as the container `path`'s extension names, from
 /// its start. The shared file position moves, and the duration counts as

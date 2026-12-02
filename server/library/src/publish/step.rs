@@ -31,9 +31,9 @@ use super::place::{
 };
 use super::planner::PlanBundle;
 use super::publisher::{
-    BundleCommit, CrashPoint, SidecarCommit, TrackCommit, commit_bundle, durable,
+    BundleCommit, CrashPoint, SidecarCommit, StagedTrackMeta, TrackCommit, commit_bundle, durable,
     enqueue_after_commit, locate, long_read, mark_missing, probe_root, read_adopted,
-    read_placed_stats,
+    read_non_adopted_before_commit,
 };
 use super::recovery::{
     compensate_bundle, flag_attention, flag_rows, placements_first, removals_first, remove_folders,
@@ -83,6 +83,12 @@ pub(super) struct Run<'a> {
     pub temps: &'a BTreeMap<String, FileStat>,
     /// Hashes this publish worked out; empty in recovery.
     pub known: &'a paths::Known,
+    /// Parsed tags/header cached by `prepare` for tag-edited tracks; empty in recovery.
+    pub staged_meta: &'a BTreeMap<String, StagedTrackMeta>,
+    /// Live post-cleanup folder digest channel to the folder watcher.
+    pub watcher_sync: &'a crate::scan::watcher::WatcherSync,
+    /// Cross-area port keeping playback events aligned on import continuation.
+    pub track_retargeter: &'a dyn crate::corrections::continuation::TrackRetargeter,
     pub hooks: Hooks<'a>,
 }
 
@@ -1361,6 +1367,9 @@ impl Run<'_> {
                 true
             }
         };
+        if !pending {
+            self.sync_watcher_after_cleanup(bundle_id, Some(plan));
+        }
         Ok(Advanced::Committed { pending })
     }
 
@@ -1728,6 +1737,9 @@ impl Run<'_> {
                 }),
                 indexed: None,
                 placed_stat: None,
+                placed_file_stat: None,
+                sync_stat: false,
+                refreshed_meta: None,
                 sealed: item.and_then(|item| item.commit_seal()),
                 identity: item.filter(|_| adopted).map(|item| item.identity.clone()),
             });
@@ -1736,14 +1748,12 @@ impl Run<'_> {
     }
 
     /// The catalog commit, checked against the plan's seals, and every row
-    /// `published -> committed`, in one durable transaction. The adopted
-    /// files, and the stats of a bundle written from the album's match,
-    /// are read before it.
+    /// `published -> committed`, in one durable transaction. Adopted files,
+    /// `lstat` metadata, and recovered tag metadata are collected before the
+    /// transaction opens so `WriteLane` never waits on filesystem I/O.
     fn commit(&self, plan: &PlanBundle, mut tracks: Vec<TrackCommit>) -> Result<(), PublishError> {
         read_adopted(&mut tracks, self.clock)?;
-        if plan.from_match {
-            read_placed_stats(&mut tracks);
-        }
+        read_non_adopted_before_commit(&mut tracks, plan.from_match, self.staged_meta);
         let put_back = plan
             .put_back
             .as_ref()
@@ -1775,7 +1785,7 @@ impl Run<'_> {
             commit_as_undone: plan.commit_as_undone,
         };
         durable(self.db, "publish.bundle_commit", |tx| {
-            commit_bundle(tx, &commit, self.clock)?;
+            commit_bundle(tx, &commit, self.clock, self.track_retargeter)?;
             enqueue_after_commit(tx, self.jobs, &commit, self.clock)?;
             let writer = JournalWriter::new(tx);
             for journal in JournalStore::new(tx).bundle(&commit.bundle_id)? {
@@ -1986,7 +1996,96 @@ impl Run<'_> {
         if pending {
             Ok(Advanced::CleanupPending)
         } else {
+            self.sync_watcher_after_cleanup(bundle_id, plan);
             Ok(Advanced::CleanupFinished)
+        }
+    }
+
+    /// Re-digest every folder touched by `bundle_id` strictly after cleanup
+    /// has settled (`pending == false`), patch `library_folder_digests` for
+    /// already-baselined roots, and push the live patch to `WatcherSync`.
+    /// Skipped for non-`from_match` tag-editing bundles (user tag edits, undos,
+    /// writes over unscanned outside edits) whose `stat_revision` was left
+    /// stale so the watcher still triggers a scan for re-identification.
+    /// Never fails an already-committed publish.
+    fn sync_watcher_after_cleanup(&self, bundle_id: &str, plan: Option<&PlanBundle>) {
+        let Ok(rows) = self.rows(bundle_id) else {
+            return;
+        };
+        if plan.is_some_and(|plan| plan.added.is_some())
+            || rows.iter().any(|journal| journal.kind == JournalKind::Add)
+        {
+            return;
+        }
+        let needs_rescan_for_identify = !plan.is_some_and(|plan| plan.from_match)
+            && rows.iter().any(|journal| {
+                journal.kind == JournalKind::Audio
+                    && journal.source_sha256.as_deref() != Some(journal.staged_sha256.as_str())
+            });
+        if needs_rescan_for_identify {
+            return;
+        }
+        let mut touched: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for journal in &rows {
+            if journal.kind == JournalKind::DirRename {
+                add_dir_and_ancestors(
+                    touched.entry(journal.dest_root.clone()).or_default(),
+                    &journal.dest_rel,
+                );
+                if let Some((src_root, src_rel)) = &journal.source {
+                    add_dir_and_ancestors(touched.entry(src_root.clone()).or_default(), src_rel);
+                }
+            } else {
+                add_dir_and_ancestors(
+                    touched.entry(journal.dest_root.clone()).or_default(),
+                    parent_rel(&journal.dest_rel),
+                );
+                if let Some((src_root, src_rel)) = &journal.source {
+                    add_dir_and_ancestors(
+                        touched.entry(src_root.clone()).or_default(),
+                        parent_rel(src_rel),
+                    );
+                }
+            }
+        }
+        for (root_id, dirs) in touched {
+            let Ok(root_dir) = self
+                .sandbox
+                .root_dir(&root_id)
+                .or_else(|_| self.sandbox.removal_root_dir(&root_id))
+            else {
+                continue;
+            };
+            let mut updates = Vec::with_capacity(dirs.len());
+            for rel_dir in dirs {
+                match crate::scan::walk::digest_folder(root_dir, &rel_dir) {
+                    Ok(digest) => updates.push((rel_dir, digest)),
+                    Err(error) => {
+                        tracing::debug!(
+                            bundle_id,
+                            root_id,
+                            rel_dir,
+                            %error,
+                            "post-cleanup folder digest skipped"
+                        );
+                    }
+                }
+            }
+            if updates.is_empty() {
+                continue;
+            }
+            if let Err(error) = crate::scan::sqlite_store::patch_folder_digests_if_baselined(
+                self.db, &root_id, &updates,
+            ) {
+                tracing::warn!(
+                    bundle_id,
+                    root_id,
+                    %error,
+                    "post-cleanup folder digest patch failed"
+                );
+            }
+            self.watcher_sync
+                .push(crate::scan::watcher::FolderDigestPatch { root_id, updates });
         }
     }
 
@@ -2595,4 +2694,27 @@ fn unchanged_original(
             let backup = remap_path(Path::new(backup), dir_remaps);
             std::fs::symlink_metadata(&backup).is_err() || paths::same_file(&backup, dest)
         })
+}
+
+/// Parent directory of a POSIX relative file path, returning `"."` for files
+/// directly in the root.
+fn parent_rel(rel_file: &str) -> &str {
+    let trimmed = rel_file.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(idx) if idx > 0 => &trimmed[..idx],
+        _ => ".",
+    }
+}
+
+/// Insert `rel_dir` and every ancestor directory up to and including `"."`.
+fn add_dir_and_ancestors(dirs: &mut BTreeSet<String>, rel_dir: &str) {
+    let mut cur = rel_dir.trim_matches('/');
+    while !cur.is_empty() && cur != "." {
+        dirs.insert(cur.to_owned());
+        match cur.rfind('/') {
+            Some(idx) => cur = &cur[..idx],
+            None => break,
+        }
+    }
+    dirs.insert(".".to_owned());
 }

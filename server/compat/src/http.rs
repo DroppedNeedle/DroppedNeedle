@@ -782,6 +782,8 @@ async fn subsonic_dispatch(
     let scoped_audio = principal
         .as_ref()
         .map(|principal| state.audio.for_caller(principal.user_id()));
+    let conditions =
+        droppedneedle_media::stream::framing::StreamConditions::from_headers(&parts.headers);
     let ctx = Ctx {
         endpoint_name: name.clone(),
         params,
@@ -792,7 +794,9 @@ async fn subsonic_dispatch(
         format,
         callback: callback.clone(),
         method: method.clone(),
-        range: header(&parts.headers, "range").map(str::to_owned),
+        range: conditions.range.map(str::to_owned),
+        if_match: conditions.if_match.map(std::borrow::Cow::into_owned),
+        if_range: conditions.if_range.map(str::to_owned),
         content_type: Some(content_type.to_owned()).filter(|mime| !mime.is_empty()),
         body,
         now_unix: state.clock.now_ms() as f64 / 1000.0,

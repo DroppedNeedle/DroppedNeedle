@@ -184,6 +184,7 @@ pub(super) fn match_file(
     candidate: &ReidentificationCandidate,
     now: f64,
     now_ms: i64,
+    retargeter: &dyn crate::corrections::continuation::TrackRetargeter,
 ) -> Result<(), OperationError> {
     let album_id = asked.album_id;
     if !album_live(tx, album_id)? {
@@ -231,7 +232,7 @@ pub(super) fn match_file(
         return Err(OperationError::Conflict(reasons::EDITION_TRACK_TAKEN));
     }
     let track = &release.tracks[track_index];
-    identity::hand_match(
+    identity::hand_match_retargeting(
         tx,
         &Matched {
             album_id,
@@ -245,6 +246,7 @@ pub(super) fn match_file(
             now,
             now_ms,
         },
+        retargeter,
     )?;
     Ok(())
 }

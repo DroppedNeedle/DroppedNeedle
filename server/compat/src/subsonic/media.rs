@@ -8,11 +8,12 @@ use super::picture::PictureKind;
 use super::records::ClientInfo;
 use super::stream::{
     AudioBody, MAX_OFFSET_SECONDS, ServeError, ServedAudio, StreamParams, cover_bucket,
-    download_filename, placeholder_cover, serve,
+    download_filename, placeholder_cover, serve_conditional,
 };
 use super::{AVATAR_FORBIDDEN_MESSAGE, Ctx, Outcome};
 use crate::library::CompatError;
 use crate::subsonic::store::SubsonicStore;
+use droppedneedle_media::stream::framing::StreamConditions;
 use droppedneedle_media::stream::leases::RETRY_AFTER_SECONDS;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 
@@ -51,6 +52,12 @@ pub fn serve_outcome(served: Result<ServedAudio, ServeError>) -> Result<Outcome,
             audio.headers,
             audio.body,
         )),
+        Err(ServeError::PreconditionFailed) => Ok(Outcome::Binary {
+            status: 412,
+            content_type: "text/plain".to_owned(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        }),
         Err(ServeError::RangeUnsatisfiable(size)) => Ok(Outcome::Binary {
             status: 416,
             content_type: "application/octet-stream".to_owned(),
@@ -269,11 +276,15 @@ pub async fn stream(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
         estimate_content_length: ctx.pbool("estimateContentLength", false)?,
     };
     serve_outcome(
-        serve(
+        serve_conditional(
             ctx.audio,
             &fid,
             &params,
-            ctx.range.as_deref(),
+            StreamConditions {
+                range: ctx.range.as_deref(),
+                if_match: ctx.if_match.as_deref().map(std::borrow::Cow::Borrowed),
+                if_range: ctx.if_range.as_deref(),
+            },
             ctx.method == "HEAD",
             None,
         )
@@ -302,11 +313,15 @@ pub async fn download(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     let filename = download_filename(&track.title, track.file_format.as_deref().unwrap_or(""));
     let disposition = format!("attachment; filename=\"{}\"", filename.replace('"', "_"));
     serve_outcome(
-        serve(
+        serve_conditional(
             ctx.audio,
             &fid,
             &StreamParams::original(),
-            ctx.range.as_deref(),
+            StreamConditions {
+                range: ctx.range.as_deref(),
+                if_match: ctx.if_match.as_deref().map(std::borrow::Cow::Borrowed),
+                if_range: ctx.if_range.as_deref(),
+            },
             ctx.method == "HEAD",
             Some(disposition),
         )
@@ -554,11 +569,15 @@ pub async fn transcode_stream(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
         }
     };
     serve_outcome(
-        serve(
+        serve_conditional(
             ctx.audio,
             &file_id,
             &params,
-            ctx.range.as_deref(),
+            StreamConditions {
+                range: ctx.range.as_deref(),
+                if_match: ctx.if_match.as_deref().map(std::borrow::Cow::Borrowed),
+                if_range: ctx.if_range.as_deref(),
+            },
             ctx.method == "HEAD",
             None,
         )

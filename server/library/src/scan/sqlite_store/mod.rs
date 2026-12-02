@@ -78,6 +78,7 @@ pub struct SqliteScanStore {
     db: Db,
     /// Wall time for the artwork and lyrics checks.
     clock: std::sync::Arc<dyn droppedneedle_kernel::clock::Clock>,
+    track_retargeter: std::sync::Arc<dyn crate::corrections::continuation::TrackRetargeter>,
     inner: Mutex<Inner>,
 }
 
@@ -85,9 +86,24 @@ impl SqliteScanStore {
     /// The store over `db`, dating its checks by `clock`. It creates no
     /// schema itself.
     pub fn new(db: Db, clock: std::sync::Arc<dyn droppedneedle_kernel::clock::Clock>) -> Self {
+        Self::retargeting(
+            db,
+            clock,
+            std::sync::Arc::new(crate::corrections::continuation::NoopTrackRetargeter),
+        )
+    }
+
+    /// [`Self::new`] wired to a live [`crate::corrections::continuation::TrackRetargeter`]
+    /// so scan-end continuations retarget playback events in the same transaction.
+    pub fn retargeting(
+        db: Db,
+        clock: std::sync::Arc<dyn droppedneedle_kernel::clock::Clock>,
+        track_retargeter: std::sync::Arc<dyn crate::corrections::continuation::TrackRetargeter>,
+    ) -> Self {
         Self {
             db,
             clock,
+            track_retargeter,
             inner: Mutex::new(Inner {
                 deferred: HashSet::new(),
                 catalog_version: 0,
@@ -417,6 +433,8 @@ mod runs;
 pub(crate) mod sql;
 
 pub(crate) use commit::{
-    Adopted, RetagPair, adopt_file, adoptable_track_id, automatic_album_for, awaits_retag, tried,
+    Adopted, PublishedAlbumTrack, RetagPair, adopt_file, adoptable_track_id, automatic_album_for,
+    awaits_retag, refresh_published_track, sync_published_album_groupings, tried,
     waits_for_the_rest,
 };
+pub(crate) use folder_digests::patch_folder_digests_if_baselined;

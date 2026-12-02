@@ -277,7 +277,12 @@ impl SqliteScanStore {
                 params![gone as i64, run_id],
             )?;
             crate::catalog_revision::bump_catalog(tx)?;
-            crate::corrections::continuation::continue_same_files(tx, &pairs, now)?;
+            crate::corrections::continuation::continue_same_files(
+                tx,
+                &pairs,
+                now,
+                self.track_retargeter.as_ref(),
+            )?;
             Ok(marked)
         });
         let mut guard = self.lock();

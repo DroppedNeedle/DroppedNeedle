@@ -848,6 +848,55 @@ pub fn holds(path: &Path, sha256: &str) -> bool {
     hash_regular_file(path).is_ok_and(|hashed| hashed.sha256 == sha256)
 }
 
+/// Maximum source file size captured in memory during staging for a tag edit,
+/// so the save wrapper can parse the pre-edit bytes without re-reading disk.
+pub const TAG_EDIT_BUFFER_CAP: u64 = 64 * 1024 * 1024;
+
+/// Copy the symlink-free regular file `source` into the new hidden file
+/// `temp` for an immediate tag edit, hashing the bytes as they pass in one
+/// read. Skips the pre-tag `fsync` because the tag writer will immediately
+/// rewrite and sync `temp`. When the file is at most `buffer_cap` bytes,
+/// also returns the captured bytes so the save wrapper skips a redundant
+/// read from disk. A copy that fails part way is removed.
+pub fn copy_hashed_for_tag_edit(
+    source: &Path,
+    temp: &Path,
+    mode: Option<u32>,
+    buffer_cap: u64,
+) -> Result<(Hashed, Option<Vec<u8>>), PublishError> {
+    let (mut file, stat) = open_regular(source)?;
+    let copied = (|| {
+        let mut out = create_hidden(temp).map_err(PublishError::from)?;
+        let mut captured = if stat.size <= buffer_cap {
+            Some(Vec::with_capacity(
+                usize::try_from(stat.size).unwrap_or_default(),
+            ))
+        } else {
+            None
+        };
+        let hashed = stream(source, &mut file, stat, |piece| {
+            out.write_all(piece).map_err(PublishError::from)?;
+            if let Some(buf) = captured.as_mut() {
+                if (buf.len() as u64).saturating_add(piece.len() as u64) <= buffer_cap {
+                    buf.extend_from_slice(piece);
+                } else {
+                    captured = None;
+                }
+            }
+            Ok(())
+        })?;
+        lend_mode(&out, mode, temp);
+        Ok((hashed, captured))
+    })();
+    if copied.is_err()
+        && let Err(error) = std::fs::remove_file(temp)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(temp = %temp.display(), %error, "partial copy not removed");
+    }
+    copied
+}
+
 /// Copy the symlink-free regular file `source` into the new hidden file
 /// `temp`, hashing the bytes as they pass, in one read. The copy gets
 /// `mode` (else the default bits) and is on disk when this returns. What

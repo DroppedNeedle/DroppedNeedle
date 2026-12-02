@@ -2969,3 +2969,193 @@ async fn a_busy_playlist_create_writes_nothing_and_asking_again_makes_one() {
     drop(router);
     scope.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_and_download_honour_etag_if_match_if_range_and_non_ascii() {
+    use axum::body::Body;
+    use axum::http::{HeaderValue, Request, header};
+
+    let rig = CompatApp::transcoding("compat-sub-etag").await;
+    let client = Client::player(&rig);
+    let ids = Ids::read(&client).await;
+    let one = ids.song("One");
+    let file = rig.file("one");
+
+    let sub_uri = |endpoint: &str, extra: &[(&str, &str)]| {
+        let mut pairs = vec![("id", one.as_str())];
+        pairs.extend_from_slice(extra);
+        uri(endpoint, &client.signed(&pairs))
+    };
+    let send_req = |req: Request<Body>| {
+        let app = &rig.app;
+        async move {
+            let response = app.request(req).await;
+            let status = response.status();
+            let headers = response.headers().clone();
+            let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .expect("body reads")
+                .to_vec();
+            (status, headers, bytes)
+        }
+    };
+
+    // 1) Direct stream and download both return strong ETag.
+    let direct_uri = sub_uri("stream", &[("format", "raw")]);
+    let download_uri = sub_uri("download", &[]);
+    let (status, headers, body) = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&direct_uri)
+            .header("host", "test.local")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, file);
+    let etag = headers
+        .get(header::ETAG)
+        .expect("ETag present on Subsonic stream")
+        .to_str()
+        .expect("ascii etag")
+        .to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+
+    // 2) Matching If-Match -> 200; mismatched -> 412; multi-header -> 200; non-ASCII -> 412 (fail closed!).
+    for uri in [&direct_uri, &download_uri] {
+        let ok = send_req(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "test.local")
+                .header(header::IF_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(ok.0, StatusCode::OK, "{uri}");
+
+        let stale = send_req(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "test.local")
+                .header(header::IF_MATCH, "\"stale\"")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(stale.0, StatusCode::PRECONDITION_FAILED, "{uri}");
+
+        let multi = send_req(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "test.local")
+                .header(header::IF_MATCH, "\"other\"")
+                .header(header::IF_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(multi.0, StatusCode::OK, "multi If-Match on {uri}");
+
+        let non_ascii = send_req(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "test.local")
+                .header(
+                    header::IF_MATCH,
+                    HeaderValue::from_bytes(b"\"\xff\"").unwrap(),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            non_ascii.0,
+            StatusCode::PRECONDITION_FAILED,
+            "non-ASCII If-Match must fail closed (412) on {uri}"
+        );
+    }
+
+    // 3) Matching If-Range + Range -> 206; mismatched or non-ASCII If-Range + Range -> 200 full body.
+    let ranged = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&direct_uri)
+            .header("host", "test.local")
+            .header(header::RANGE, "bytes=0-3")
+            .header(header::IF_RANGE, &etag)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(ranged.0, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(ranged.2, &file[..4]);
+
+    let mismatch_range = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&direct_uri)
+            .header("host", "test.local")
+            .header(header::RANGE, "bytes=0-3")
+            .header(header::IF_RANGE, "\"stale\"")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(mismatch_range.0, StatusCode::OK);
+    assert_eq!(mismatch_range.2, file);
+
+    let non_ascii_range = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&direct_uri)
+            .header("host", "test.local")
+            .header(header::RANGE, "bytes=0-3")
+            .header(
+                header::IF_RANGE,
+                HeaderValue::from_bytes(b"\"\xff\"").unwrap(),
+            )
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        non_ascii_range.0,
+        StatusCode::OK,
+        "non-ASCII If-Range must fail closed to 200 full body"
+    );
+    assert_eq!(non_ascii_range.2, file);
+
+    // 4) Transcoded Subsonic stream: If-Match: * -> 200; specific tag -> 412.
+    let transcode_uri = sub_uri("stream", &[("format", "opus")]);
+    let star = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&transcode_uri)
+            .header("host", "test.local")
+            .header(header::IF_MATCH, "*")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(star.0, StatusCode::OK);
+
+    let tagged = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&transcode_uri)
+            .header("host", "test.local")
+            .header(header::IF_MATCH, "\"any-tag\"")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(tagged.0, StatusCode::PRECONDITION_FAILED);
+
+    rig.stop().await;
+}

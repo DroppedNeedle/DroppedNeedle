@@ -1218,11 +1218,15 @@ async fn an_album_that_changes_before_its_removal_commits_keeps_its_files() {
         ("renamed, a person asked", renamed, true),
         ("a track swapped, a batch asked", swapped, false),
     ] {
-        let writer = scratch_db(&scratch);
+        let writer = std::sync::Mutex::new(scratch_db(&scratch));
         library.publishing.set_publish_hooks(
             None,
             Some(Box::new(move |_| {
-                writer.execute_batch(&change).expect("rows changed");
+                writer
+                    .lock()
+                    .unwrap()
+                    .execute_batch(&change)
+                    .expect("rows changed");
             })),
         );
         let mutations = Mutations::new(&library);

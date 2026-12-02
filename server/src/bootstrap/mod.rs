@@ -346,6 +346,19 @@ pub(crate) async fn build_on(
     let cover_warm =
         droppedneedle_catalog::artwork::warm::CoverWarm::new(db.clone(), queues.queue().clone());
 
+    // The one listening store: discovery, wrapped, the Weekly Mix,
+    // playback reporting and the listening settings all hold it.
+    let listening = ListeningStore::new(db.clone(), crypto.clone(), p.clock.clone());
+    // The one playback store: media reports and scrobbles through it,
+    // Discover's forget removes how a person's plays ended through it, and
+    // library continuations/removals keep playback event track ids current.
+    let playback = Arc::new(PlaybackStore::new(
+        db.clone(),
+        p.ids.clone(),
+        listening.clone(),
+        queues.queue().clone(),
+    ));
+
     // The library's write side (the publish cell, its roots and leases):
     // the library and plugin library writes share it, so it is built
     // before the plugin host.
@@ -358,6 +371,7 @@ pub(crate) async fn build_on(
             p.config.slskd_downloads_path.clone(),
             p.config.plugins_dir(),
         ),
+        playback.clone(),
     )
     .map_err(stage("library setup"))?;
     // The plugin host exists early so playback, acquisition and streaming
@@ -385,18 +399,6 @@ pub(crate) async fn build_on(
         sign_in_links(p),
         setup_code,
     );
-
-    // The one listening store: discovery, wrapped, the Weekly Mix,
-    // playback reporting and the listening settings all hold it.
-    let listening = ListeningStore::new(db.clone(), crypto.clone(), p.clock.clone());
-    // The one playback store: media reports and scrobbles through it, and
-    // Discover's forget removes how a person's plays ended through it.
-    let playback = Arc::new(PlaybackStore::new(
-        db.clone(),
-        p.ids.clone(),
-        listening.clone(),
-        queues.queue().clone(),
-    ));
     // Discover's kept facts and its count of background reads, which a
     // person's ListenBrainz history reads draw on too.
     let kept_facts =

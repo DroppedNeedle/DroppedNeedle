@@ -1308,6 +1308,73 @@ pub fn folder_digests(
         .map(|record| record.digests())
 }
 
+/// Digest one folder (`rel_dir`, using `"."` for `root` itself) using the
+/// exact rules of [`FolderRecord::pass`]: management artifacts are ignored,
+/// symlinks are never followed, and a missing, linked, or non-directory path
+/// returns `Ok(None)`. Any non-UTF-8 child subtrees fold into this folder's
+/// digest just as [`FolderRecord::digests`] computes.
+pub fn digest_folder(root: &Path, rel_dir: &str) -> std::io::Result<Option<FolderDigest>> {
+    let relative = match rel_dir {
+        "." | "" => PathBuf::new(),
+        other => PathBuf::from(other),
+    };
+    let is_root = relative.as_os_str().is_empty();
+    if !is_root && !reached_without_links(root, &relative) {
+        return Ok(None);
+    }
+    let path = root.join(&relative);
+    let stat = if is_root {
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => FolderStat::of(&meta),
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    } else {
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => FolderStat::of(&meta),
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    };
+    let read = match read_folder(&path, &relative, None, stat, 0.0) {
+        Ok(Some(read)) => read,
+        Ok(None) => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut total = read.own;
+    // Fold any non-UTF-8 descendant directories that roll up into this key.
+    let mut stack: Vec<PathBuf> = read
+        .subfolders
+        .into_iter()
+        .filter(|name| name.to_str().is_none())
+        .map(|name| relative.join(name))
+        .collect();
+    while let Some(child_rel) = stack.pop() {
+        let child_path = root.join(&child_rel);
+        let child_stat = match std::fs::symlink_metadata(&child_path) {
+            Ok(meta) if meta.is_dir() => FolderStat::of(&meta),
+            _ => continue,
+        };
+        if let Ok(Some(child_read)) = read_folder(
+            &child_path,
+            &child_rel,
+            Some(read.key.clone()),
+            child_stat,
+            0.0,
+        ) {
+            total.digest = total.digest.wrapping_add(child_read.own.digest);
+            total.audio_files += child_read.own.audio_files;
+            for sub in child_read.subfolders {
+                stack.push(child_rel.join(sub));
+            }
+        }
+    }
+    Ok(Some(total))
+}
+
 /// How close to a read a folder's times may be before that read cannot
 /// tell a later change in the same timestamp tick from the one it saw.
 const RACY_NS: i128 = 2_000_000_000;
@@ -1398,6 +1465,28 @@ impl FolderRecord {
             slot.audio_files += read.own.audio_files;
         }
         digests
+    }
+
+    /// Drop cached reads for `rel_dirs` and their ancestors up to the root
+    /// so the next quick pass re-reads them without changing `starts` (and
+    /// without forcing a full-tree read).
+    pub fn invalidate_dirs(&mut self, rel_dirs: &[String]) {
+        for rel_dir in rel_dirs {
+            let mut cur = match rel_dir.as_str() {
+                "." | "" => PathBuf::new(),
+                other => PathBuf::from(other),
+            };
+            loop {
+                self.folders.remove(&cur);
+                if cur.as_os_str().is_empty() {
+                    break;
+                }
+                match cur.parent() {
+                    Some(parent) => cur = parent.to_path_buf(),
+                    None => cur = PathBuf::new(),
+                }
+            }
+        }
     }
 
     /// Walk `root` from each of `starts` (scope paths, `.` for the whole

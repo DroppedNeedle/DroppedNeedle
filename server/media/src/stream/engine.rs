@@ -133,6 +133,8 @@ pub enum MediaBody {
     Bytes(Vec<u8>),
     /// A local file, read by range when the response streams.
     File(super::local_files::LocatedFile),
+    /// An already-opened local file handle, read by range from the pinned inode.
+    OpenFile(std::fs::File),
     /// Live transcode output, chunk by chunk.
     Chunks(ChunkStream),
     /// A sized remote object opened by span on demand (plugin URLs), so a
@@ -147,6 +149,7 @@ impl std::fmt::Debug for MediaBody {
         match self {
             Self::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
             Self::File(located) => write!(f, "File({})", located.path.display()),
+            Self::OpenFile(_) => f.write_str("OpenFile"),
             Self::Chunks(_) => f.write_str("Chunks"),
             Self::Spans(_) => f.write_str("Spans"),
             Self::Empty => f.write_str("Empty"),
@@ -165,6 +168,9 @@ pub struct StreamMedia {
     pub transcoded: bool,
     /// Estimated length for the optional transcode `Content-Length`.
     pub estimated_len: Option<u64>,
+    /// Strong quoted entity-tag for direct local file reads; `None` for
+    /// transcodes and remote streams.
+    pub etag: Option<String>,
     /// The body source.
     pub body: MediaBody,
     /// The direct lease the open took, when the engine hands it back.

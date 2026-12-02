@@ -18,7 +18,7 @@ use crate::catalog_actions::ActionKind;
 use crate::catalog_actions::CatalogAction;
 use crate::catalog_actions::record_action;
 use crate::catalog_revision::bump_catalog;
-use crate::corrections::continuation::{Scope, continue_tracks};
+use crate::corrections::continuation::{Scope, TrackRetargeter, continue_tracks};
 use crate::corrections::copy_join::join_copies_for_release;
 use crate::corrections::release_join::join_replaced;
 use crate::identify::models::{AutomaticSeal, MatchFlag, PriorAlbumIdentity, PriorTrackIdentity};
@@ -61,6 +61,7 @@ pub fn seal_automatic(
     tx: &Transaction<'_>,
     seal: &AutomaticSeal,
     inputs: Inputs<'_>,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<AutomaticOutcome> {
     let album = seal.local_album_id.as_str();
     if input_moved(tx, album, inputs)? {
@@ -163,7 +164,7 @@ pub fn seal_automatic(
         )?;
     }
     join_replaced(tx, Scope::Album(album), now)?;
-    continue_tracks(tx, Scope::Album(album), now)?;
+    continue_tracks(tx, Scope::Album(album), now, retargeter)?;
     let survivor_album_id = match (seal.flag.as_ref(), seal.release_mbid.as_deref()) {
         (None, Some(release)) => {
             join_copies_for_release(tx, release, now)?
@@ -395,6 +396,7 @@ pub fn accept_automatic(
     tx: &Transaction<'_>,
     album_id: &str,
     accepted: &Accepted<'_>,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<Option<String>> {
     if let Some(expected) = accepted.expected
         && !still_as_checked(tx, album_id, expected)?
@@ -508,7 +510,7 @@ pub fn accept_automatic(
         keep_choice_undo(tx, album_id, &replaced, &action, false, now)?;
     }
     join_replaced(tx, Scope::Album(album_id), now)?;
-    continue_tracks(tx, Scope::Album(album_id), now)?;
+    continue_tracks(tx, Scope::Album(album_id), now, retargeter)?;
     let survivor = join_copies_for_release(tx, accepted.release_mbid, now)?
         .for_album(album_id)
         .survivor_album_id;

@@ -349,12 +349,44 @@ pub(super) fn set_aside_with(
         known,
     } = original;
     if matches!(mode, PlacementMode::Link | PlacementMode::Unknown) {
+        let meta = std::fs::symlink_metadata(visible).ok();
         let links_work = mode == PlacementMode::Link
             && root_dev.is_some_and(|root_dev| {
-                use std::os::unix::fs::MetadataExt as _;
-                std::fs::symlink_metadata(visible).is_ok_and(|meta| meta.dev() == root_dev)
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    meta.as_ref().is_some_and(|meta| meta.dev() == root_dev)
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (root_dev, &meta);
+                    false
+                }
             });
-        link_test(visible, hidden, seams, links_work)?;
+        // On a root already probed to support hard links, skip the extra
+        // link+unlink round-trip when the file is on the same device, owned
+        // by our effective UID (satisfies fs.protected_hardlinks), and has a
+        // single link (cannot hit EMLINK). Test seams still exercise link_test.
+        let skip_link_test = links_work
+            && seams.link_errno.is_none()
+            && !seams.lost_link_reply
+            && meta.as_ref().is_some_and(|meta| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    meta.file_type().is_file()
+                        && meta.uid() == unsafe { libc::geteuid() }
+                        && meta.nlink() == 1
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = meta;
+                    false
+                }
+            });
+        if !skip_link_test {
+            link_test(visible, hidden, seams, links_work)?;
+        }
     }
     if let Some(hook) = before_move {
         hook(visible);

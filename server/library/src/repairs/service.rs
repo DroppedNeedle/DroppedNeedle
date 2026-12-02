@@ -809,7 +809,12 @@ impl RepairWorker {
                         return Ok(None);
                     }
                     match crate::removal::forget::forget_album_in_tx(
-                        tx, &album_id, None, "system", now,
+                        tx,
+                        &album_id,
+                        None,
+                        "system",
+                        now,
+                        self.store.track_retargeter(),
                     ) {
                         Ok(forgotten) => Ok(Some(forgotten)),
                         Err(
@@ -1003,6 +1008,7 @@ impl RepairWorker {
                                     &album_id,
                                     actor.as_deref(),
                                     self.clock.now_secs(),
+                                    self.store.track_retargeter(),
                                 )
                             })?;
                     if let Some(survivor) = accepted {
@@ -1029,7 +1035,14 @@ impl RepairWorker {
                                     identity_revision,
                                     now,
                                 )?;
-                                store::auto_accept(tx, &job.id, &album_id, &verdict, now)
+                                store::auto_accept(
+                                    tx,
+                                    &job.id,
+                                    &album_id,
+                                    &verdict,
+                                    now,
+                                    self.store.track_retargeter(),
+                                )
                             },
                         )?;
                         if let Some(survivor) = accepted {

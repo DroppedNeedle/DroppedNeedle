@@ -43,7 +43,9 @@ use super::stores::{Approval, AttemptLanding, RELEASE_FRESH_SECS, StoreError, la
 use crate::corrections::artist_convergence::{
     any_waiting, converge_ids, follow_moved, follow_waiting,
 };
-use crate::corrections::continuation::{DRAIN_BOUND, Scope, continue_tracks, drain_continuations};
+use crate::corrections::continuation::{
+    DRAIN_BOUND, NoopTrackRetargeter, Scope, TrackRetargeter, continue_tracks, drain_continuations,
+};
 use crate::identify::sql::{
     AlbumFactTrack, AlbumFactsRow, DocumentCopy, JobRow, LAND_JOB, MatchFlagRow, OUTAGE_PROBE,
     OutageProbe, REQUEUE_PROBE, REQUEUE_WAITED_OUT, ReviewRow, StoredDocument, StoredFingerprint,
@@ -82,6 +84,8 @@ pub struct SqliteIdentifyStore {
     db: Db,
     /// Wall time for job, review and identity stamps.
     clock: Arc<dyn Clock>,
+    /// Live cross-area port keeping playback events aligned on continuation.
+    track_retargeter: Arc<dyn TrackRetargeter>,
     /// Where the sweep of the app's artist links goes on from.
     link_cursor: Mutex<String>,
     /// When an album sweep last found nothing to do, and this store's
@@ -161,15 +165,29 @@ fn changing<T>(
 
 impl SqliteIdentifyStore {
     pub fn new(db: Db, clock: Arc<dyn Clock>) -> Self {
+        Self::retargeting(db, clock, Arc::new(NoopTrackRetargeter))
+    }
+
+    pub fn retargeting(
+        db: Db,
+        clock: Arc<dyn Clock>,
+        track_retargeter: Arc<dyn TrackRetargeter>,
+    ) -> Self {
         Self {
             db,
             clock,
+            track_retargeter,
             link_cursor: Mutex::new(String::new()),
             swept: Mutex::new(None),
             drained: Mutex::new(None),
             writes: AtomicU64::new(0),
             failing: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The cross-area track retargeter wired into this store.
+    pub(crate) fn track_retargeter(&self) -> &dyn TrackRetargeter {
+        self.track_retargeter.as_ref()
     }
 
     /// The wall clock this store stamps its rows by.
@@ -264,7 +282,12 @@ impl SqliteIdentifyStore {
                             params![identity.local_track_id],
                             |row| row.get(0),
                         )?;
-                        continue_tracks(tx, Scope::Album(&album), self.clock.now_secs())?;
+                        continue_tracks(
+                            tx,
+                            Scope::Album(&album),
+                            self.clock.now_secs(),
+                            self.track_retargeter.as_ref(),
+                        )?;
                     }
                     Ok(())
                 })
@@ -285,7 +308,7 @@ impl SqliteIdentifyStore {
                         now: self.clock.now_secs(),
                     };
                     Ok(matches!(
-                        identity::seal_automatic(tx, seal, inputs)?,
+                        identity::seal_automatic(tx, seal, inputs, self.track_retargeter.as_ref())?,
                         AutomaticOutcome::Done { .. }
                     ))
                 })
@@ -315,6 +338,7 @@ impl SqliteIdentifyStore {
                     input_revision,
                     now: self.clock.now_secs(),
                 },
+                self.track_retargeter.as_ref(),
             )
         })
     }
@@ -1209,7 +1233,12 @@ impl SqliteIdentifyStore {
                 .db
                 .write_blocking(Lane::Background, "identify.drain_continuations", |tx| {
                     changing(tx, |tx| {
-                        Ok(drain_continuations(tx, DRAIN_BOUND, self.clock.now_secs())?)
+                        Ok(drain_continuations(
+                            tx,
+                            DRAIN_BOUND,
+                            self.clock.now_secs(),
+                            self.track_retargeter.as_ref(),
+                        )?)
                     })
                 })
                 .map(|written| self.landed(written));
@@ -1869,7 +1898,9 @@ impl SqliteIdentifyStore {
         let approved = self
             .db
             .write_blocking(APPROVE_LANE, "identify.approve_review", |tx| {
-                changing(tx, |tx| approve_tx(tx, &*self.clock, approval))
+                changing(tx, |tx| {
+                    approve_tx(tx, &*self.clock, approval, self.track_retargeter.as_ref())
+                })
             })
             .map(|written| self.landed(written))?;
         if approved {
@@ -1887,6 +1918,7 @@ fn approve_tx(
     tx: &Transaction<'_>,
     clock: &dyn Clock,
     approval: &Approval,
+    retargeter: &dyn TrackRetargeter,
 ) -> Result<bool, StoreError> {
     let album = &approval.album.local_album_id;
     let Some(group) = approval.album.release_group_mbid.as_deref() else {
@@ -1919,6 +1951,7 @@ fn approve_tx(
             by_user_id: &approval.by_user_id,
             now: clock.now_secs(),
         },
+        retargeter,
     )?;
     // A person settled the album's edition: its "Looks wrong" marks go.
     crate::edition::looks_wrong::clear(tx, album)?;

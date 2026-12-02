@@ -68,6 +68,7 @@ impl From<RemoteMedia> for StreamMedia {
             total_len: media.bytes.len() as u64,
             transcoded: false,
             estimated_len: None,
+            etag: None,
             body: MediaBody::Bytes(media.bytes),
             lease: None,
         }
@@ -216,13 +217,21 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
         } = read;
         match plan {
             StreamPlan::Direct { .. } => {
-                let (_, metadata) = open_local(&file).await?;
+                let (opened, metadata) = open_local(&file).await?;
+                let etag = Some(super::framing::file_etag(&metadata));
+                let body = if head_only {
+                    drop(opened);
+                    MediaBody::Empty
+                } else {
+                    MediaBody::OpenFile(opened)
+                };
                 Ok(StreamMedia {
                     content_type: content_type.to_owned(),
                     total_len: metadata.len(),
                     transcoded: false,
                     estimated_len: None,
-                    body: MediaBody::File(file),
+                    etag,
+                    body,
                     lease: Some(lease),
                 })
             }
@@ -246,6 +255,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                     total_len: 0,
                     transcoded: true,
                     estimated_len: estimated_len(request, &plan),
+                    etag: None,
                     body,
                     lease,
                 })
@@ -357,6 +367,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             total_len: 0,
             transcoded: true,
             estimated_len: estimated_len(request, &plan),
+            etag: None,
             body: MediaBody::Empty,
             lease: None,
         };
@@ -377,7 +388,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             }
             MediaBody::Chunks(chunks) => chunks,
             MediaBody::Bytes(bytes) => futures_util::stream::once(async { Ok(bytes) }).boxed(),
-            MediaBody::File(_) | MediaBody::Empty => {
+            MediaBody::File(_) | MediaBody::OpenFile(_) | MediaBody::Empty => {
                 return Err(StreamFault::Internal {
                     cause: "a remote read answered no body to transcode".to_owned(),
                 });
@@ -503,6 +514,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                         total_len: total,
                         transcoded: false,
                         estimated_len: None,
+                        etag: None,
                         body: if head_only {
                             MediaBody::Empty
                         } else {
@@ -522,6 +534,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                         total_len: 0,
                         transcoded: true,
                         estimated_len: None,
+                        etag: None,
                         body: if head_only {
                             MediaBody::Empty
                         } else {
@@ -557,6 +570,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             total_len: 0,
             transcoded: true,
             estimated_len: estimated_len(request, &plan),
+            etag: None,
             body: MediaBody::Empty,
             lease: None,
         };

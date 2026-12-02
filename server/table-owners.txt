@@ -19,9 +19,10 @@
 #                                           user who rated both keeps the
 #                                           surviving row's rating
 #   library_play_history          media     moved to the surviving row
-#   catalog_playlist_tracks       catalog   album_id set to the surviving
-#                                           album (a followed retag, or a
-#                                           retag joined across two scans)
+#   catalog_playlist_tracks       catalog   album_id set to the surviving or
+#                                           destination album (a followed retag,
+#                                           a retag joined across two scans, or
+#                                           a manual merge, split, or move)
 #
 # The undo of an artist join made because two records share a name, also
 # library code in its own transaction, moves back what the join moved:

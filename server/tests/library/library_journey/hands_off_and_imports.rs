@@ -574,24 +574,18 @@ async fn a_management_run_has_the_scan_read_what_it_wrote() {
         .apply(SelectionKind::Albums, &[&album], "retag")
         .await;
     let marked = managed.library.dirty.list();
-    // Only the supervisor's pass, which scans what is marked: no startup
-    // reconciliation and no full rescan.
-    for _ in 0..100 {
-        managed.library.scans.supervisor_tick().await;
-        if managed.library.coordinator.current().is_empty() {
-            break;
-        }
-    }
     let size = std::fs::metadata(managed.path(track))
         .expect("file stat")
         .len();
     assert_eq!(
         row(),
         ("first 1".to_owned(), size as i64),
-        "the scan read the edition's title and the new size"
+        "publish refreshed the edition's title and new size inline with no follow-up scan"
     );
-    assert_eq!(marked, vec!["music".to_owned()]);
-    assert!(managed.library.dirty.is_empty(), "the scan took the marks");
+    assert!(
+        marked.is_empty(),
+        "a cleanly settled publish leaves no dirty root mark: {marked:?}"
+    );
 
     let runs = managed.automatic_runs().len();
     managed.worker_looks().await;
@@ -4868,4 +4862,63 @@ async fn a_stamp_is_kept_where_the_folder_writes_other_albums() {
     let skipped = managed.management().automatic_skipped(10).expect("skipped");
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0].reason.code, "TAKEN_OVER");
+}
+
+/// Cleanly settled `from_match` profile applies do not mark roots dirty,
+/// while cleanly settled `from_match == false` manual tag-edit jobs mark the
+/// root dirty and wake `"scan"` so re-identification runs even when the folder
+/// watcher is disabled.
+#[tokio::test]
+async fn management_marks_dirty_for_non_from_match_tag_edit_but_not_profile_apply() {
+    use droppedneedle_library::management::models::{SelectionKind, TagEditMode};
+    use droppedneedle_library::management::tag_edit::TagEditRequest;
+
+    let managed = ManagedLibrary::start("lib-dirty-from-match", |_| {}).await;
+    let (album, tracks) = managed.add_album("dirtycheck", 1).await;
+    managed.match_by_the_app(&album);
+
+    // 1) Clean `from_match == true` profile apply leaves `dirty` empty.
+    managed.library.dirty.clear(&["music".to_owned()]);
+    managed
+        .apply(SelectionKind::Albums, &[&album], "retag-clean")
+        .await;
+    assert!(
+        managed.library.dirty.is_empty(),
+        "cleanly settled from_match apply must not mark roots dirty, got {:?}",
+        managed.library.dirty.list()
+    );
+
+    // 2) Clean `from_match == false` manual tag-edit job marks the root dirty
+    //    and notifies "scan".
+    managed.library.dirty.clear(&["music".to_owned()]);
+    let scan_before = managed.library.wakeups.revision("scan");
+    let management = managed.management();
+    let edit = management
+        .create_tag_edit(
+            TagEditRequest {
+                local_track_id: tracks[0].clone(),
+                mode: TagEditMode::WriteOnce,
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: managed
+                    .library
+                    .core
+                    .policy_revision()
+                    .expect("policy revision"),
+                fields: vec![("musicbrainz_release_id".to_owned(), json!(REL_2))],
+                idempotency_key: Some("edit-marks-dirty".to_owned()),
+            },
+            "admin",
+        )
+        .expect("edit preview");
+    assert!(management_step(&managed.library).await);
+    let applied = management_apply(&managed.library, &edit).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    assert!(
+        managed.library.dirty.list().contains(&"music".to_owned()),
+        "non-from_match management tag edit must mark root dirty for scan"
+    );
+    assert!(
+        managed.library.wakeups.revision("scan") > scan_before,
+        "non-from_match management tag edit must notify scan wakeup"
+    );
 }

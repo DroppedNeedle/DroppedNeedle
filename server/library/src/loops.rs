@@ -285,6 +285,8 @@ impl Scans {
             &(self.core.root_dirs)(),
             &self.pool,
             &self.scan_store,
+            &self.core.watcher_sync,
+            &self.core.root_activity,
             self.core.clock.now_secs(),
             stop,
         )
@@ -623,7 +625,7 @@ impl Publishing {
         let mut cell = self
             .core
             .publish
-            .lock()
+            .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let registry = self.core.live_registry();
         // Reconcile-on-reopen (and the retry of held bundles) can resume
@@ -741,7 +743,7 @@ impl Publishing {
             || {
                 self.core
                     .publish
-                    .lock()
+                    .write()
                     .unwrap_or_else(PoisonError::into_inner)
             },
             go_on,

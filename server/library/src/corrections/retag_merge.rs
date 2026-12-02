@@ -165,10 +165,6 @@ pub(crate) fn merge_retagged(
             tx.execute(crate::corrections::sql::DROP_EXCLUSION.text(), params![old])?;
         }
         retire(tx, old, new, now)?;
-        tx.execute(
-            crate::corrections::sql::MOVE_ALBUM_PLAYLIST_ROWS.text(),
-            params![old, new],
-        )?;
         let stamped =
             kept.is_none() && chosen_release && !new_chosen && !album_has_record(tx, new)?;
         if stamped {

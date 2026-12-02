@@ -22,7 +22,7 @@ use droppedneedle_media::stream::engine::{
     AudioSource, StreamEngine, StreamFault, StreamMedia, StreamOpen, StreamParams,
 };
 use droppedneedle_media::stream::error::StreamError;
-use droppedneedle_media::stream::framing::{FramedBody, frame, read_span};
+use droppedneedle_media::stream::framing::{FramedBody, StreamConditions, frame, read_span};
 use droppedneedle_media::stream::leases::RETRY_AFTER_SECONDS;
 
 /// Open `file_id` for `lease_user`: the local library first, then any
@@ -158,7 +158,8 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
             let estimated_len = media
                 .estimated_len
                 .filter(|_| params.estimate_content_length);
-            let body = frame(media, None, head_only, false).map(|framed| framed.body);
+            let body = frame(media, StreamConditions::default(), head_only, false)
+                .map(|framed| framed.body);
             return Ok(Some(PlayedAudio::Transcoded(TranscodedAudio {
                 content_type,
                 estimated_len,
@@ -168,6 +169,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         let StreamMedia {
             content_type,
             total_len,
+            etag,
             body,
             lease,
             ..
@@ -175,6 +177,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         let facts = AudioFacts {
             size: total_len,
             content_type,
+            etag,
         };
         Ok(Some(PlayedAudio::Original(OpenedAudio::new(
             facts,
@@ -232,6 +235,28 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         range: Option<&str>,
         head_only: bool,
     ) -> ByteOutcome {
+        self.play_jellyfin_conditional(
+            file_id,
+            params,
+            StreamConditions {
+                range,
+                if_match: None,
+                if_range: None,
+            },
+            head_only,
+        )
+        .await
+    }
+
+    /// [`Self::play_jellyfin`] with `Range`, `If-Match`, and `If-Range`
+    /// conditional framing headers.
+    pub async fn play_jellyfin_conditional(
+        &self,
+        file_id: &str,
+        params: &StreamParams,
+        conditions: StreamConditions<'_>,
+        head_only: bool,
+    ) -> ByteOutcome {
         let media = match open(
             self.engine.as_ref(),
             &self.lease_user,
@@ -245,7 +270,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
             Err(fault) => return jellyfin_fault(fault),
         };
         let content_type = media.content_type.clone();
-        match frame(media, range, head_only, false) {
+        match frame(media, conditions, head_only, false) {
             Ok(framed) => ByteOutcome {
                 status: framed.status.as_u16(),
                 headers: framed
@@ -257,6 +282,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
                     .collect(),
                 body: audio_body(Ok(framed.body)),
             },
+            Err(StreamError::PreconditionFailed) => status(412, Vec::new()),
             Err(StreamError::Unsatisfiable { total_len }) => status(
                 416,
                 vec![

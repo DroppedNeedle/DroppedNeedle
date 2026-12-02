@@ -52,6 +52,54 @@ use crate::identify::sqlite::retarget_references;
 use crate::scan::models::Availability;
 use droppedneedle_kernel::db::savepoint;
 
+/// Cross-area port for keeping playback events aligned when a local track
+/// continues into a replacement id or when an empty album's missing track
+/// rows are forgotten. Runs strictly inside the caller's open SQLite
+/// transaction and never acquires `WriteLane`.
+pub trait TrackRetargeter: Send + Sync {
+    /// Retarget `media_playback_events.local_track_id` from `old_track_id` to
+    /// `new_track_id` inside `tx`. Returns the number of updated rows.
+    fn retarget_track_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        old_track_id: &str,
+        new_track_id: &str,
+    ) -> rusqlite::Result<usize>;
+
+    /// Detach `media_playback_events.local_track_id = NULL` for every track id
+    /// in the JSON array `track_ids_json` inside `tx`, preserving the rows.
+    /// Returns the number of updated rows.
+    fn detach_tracks_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        track_ids_json: &str,
+    ) -> rusqlite::Result<usize>;
+}
+
+/// No-op [`TrackRetargeter`] for unit tests and isolated crate harnesses that
+/// do not wire the media playback store.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopTrackRetargeter;
+
+impl TrackRetargeter for NoopTrackRetargeter {
+    fn retarget_track_in_tx(
+        &self,
+        _tx: &Transaction<'_>,
+        _old_track_id: &str,
+        _new_track_id: &str,
+    ) -> rusqlite::Result<usize> {
+        Ok(0)
+    }
+
+    fn detach_tracks_in_tx(
+        &self,
+        _tx: &Transaction<'_>,
+        _track_ids_json: &str,
+    ) -> rusqlite::Result<usize> {
+        Ok(0)
+    }
+}
+
 /// Audit reason of a continuation.
 const REASON: &str = "TRACK_CONTINUED";
 /// The basis an audit row gives for a pair the scan proved itself: two
@@ -91,8 +139,9 @@ pub(crate) fn continue_tracks(
     tx: &Transaction<'_>,
     scope: Scope<'_>,
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
-    run(tx, scope, &[], None, true, WRITE_BOUND, now).map(|_| ())
+    run(tx, scope, &[], None, true, WRITE_BOUND, now, retargeter).map(|_| ())
 }
 
 /// Drop saved aliases whose old row is indexed again, at the start of a
@@ -111,8 +160,9 @@ pub(crate) fn drain_continuations(
     tx: &Transaction<'_>,
     limit: usize,
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<bool> {
-    run(tx, Scope::Library, &[], None, false, limit, now)
+    run(tx, Scope::Library, &[], None, false, limit, now, retargeter)
 }
 
 /// [`continue_tracks`] on one album, after an import whose files replaced
@@ -129,6 +179,7 @@ pub(crate) fn continue_replaced(
     album: &str,
     replaced: &[(String, String)],
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
     let created_ms = (now * 1000.0) as i64;
     let mut made = Vec::new();
@@ -143,7 +194,17 @@ pub(crate) fn continue_replaced(
             made.push((old.clone(), new.clone()));
         }
     }
-    run(tx, Scope::Album(album), &made, None, true, WRITE_BOUND, now).map(|_| ())
+    run(
+        tx,
+        Scope::Album(album),
+        &made,
+        None,
+        true,
+        WRITE_BOUND,
+        now,
+        retargeter,
+    )
+    .map(|_| ())
 }
 
 /// Continue each `(old, new)` pair of rows for one file that two library
@@ -157,8 +218,9 @@ pub(crate) fn continue_same_files(
     tx: &Transaction<'_>,
     pairs: &[(String, String)],
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
-    continue_given(tx, "continue_same_files", SAME_FILE, pairs, now)
+    continue_given(tx, "continue_same_files", SAME_FILE, pairs, now, retargeter)
 }
 
 fn continue_given(
@@ -167,6 +229,7 @@ fn continue_given(
     basis: &'static str,
     pairs: &[(String, String)],
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
     let created_ms = (now * 1000.0) as i64;
     let made = savepoint(tx, name, || {
@@ -187,6 +250,7 @@ fn continue_given(
         false,
         WRITE_BOUND,
         now,
+        retargeter,
     )
     .map(|_| ())
 }
@@ -227,6 +291,7 @@ fn add_alias(
 /// has just made aliases of; `discover` looks for new pairs; `limit` bounds
 /// the aliases moved beyond the pairs made on the pass's album. `true` when
 /// aliases that hold something are left.
+#[allow(clippy::too_many_arguments)]
 fn run(
     tx: &Transaction<'_>,
     scope: Scope<'_>,
@@ -235,6 +300,7 @@ fn run(
     discover: bool,
     limit: usize,
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<bool> {
     let mut at = Context::default();
     match savepoint(tx, "continue_tracks", || {
@@ -247,6 +313,7 @@ fn run(
             limit,
             now,
             &mut at,
+            retargeter,
         )
     })? {
         Ok(more) => Ok(more),
@@ -296,6 +363,7 @@ fn pass(
     limit: usize,
     now: f64,
     at: &mut Context,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<bool> {
     // An old row whose file is back answers for itself again. What moved
     // stays where it went.
@@ -386,6 +454,10 @@ fn pass(
             let album = album_of(tx, old)?;
             let log = logs.entry(album).or_default();
             log.new_pairs += 1;
+            let playback_events = retargeter.retarget_track_in_tx(tx, old, new)?;
+            if playback_events > 0 {
+                *log.moved.entry("media_playback_events").or_default() += playback_events;
+            }
             log.pairs.push(pair_json(old, new, true));
         }
     }
@@ -404,7 +476,15 @@ fn pass(
         if is_new {
             log.new_pairs += 1;
         }
-        let entry = sweep(tx, old, &new, moves_overrides, now, &mut log.moved)?;
+        let entry = sweep(
+            tx,
+            old,
+            &new,
+            moves_overrides,
+            now,
+            &mut log.moved,
+            retargeter,
+        )?;
         let mut pair = pair_json(old, &new, is_new);
         if let (Some(target), Value::Object(fields)) = (pair.as_object_mut(), entry) {
             target.extend(fields);
@@ -485,6 +565,7 @@ pub(crate) fn continue_albums(
     tx: &Transaction<'_>,
     albums: &[String],
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
     let created_ms = (now * 1000.0) as i64;
     let mut made: BTreeSet<(String, String)> = BTreeSet::new();
@@ -502,7 +583,7 @@ pub(crate) fn continue_albums(
         let album = album_of(tx, old)?;
         let log = logs.entry(album).or_default();
         log.new_pairs += 1;
-        let entry = sweep(tx, old, new, true, now, &mut log.moved)?;
+        let entry = sweep(tx, old, new, true, now, &mut log.moved, retargeter)?;
         let mut pair = json!({
             "old_track_id": old,
             "new_track_id": new,
@@ -523,6 +604,7 @@ pub(crate) fn sweep_aliases(
     tx: &Transaction<'_>,
     aliases: &[String],
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
     let mut logs: BTreeMap<String, AlbumLog> = BTreeMap::new();
     for old in aliases {
@@ -535,7 +617,15 @@ pub(crate) fn sweep_aliases(
         };
         let album = album_of(tx, old)?;
         let log = logs.entry(album).or_default();
-        let entry = sweep(tx, old, &new, moves_overrides, now, &mut log.moved)?;
+        let entry = sweep(
+            tx,
+            old,
+            &new,
+            moves_overrides,
+            now,
+            &mut log.moved,
+            retargeter,
+        )?;
         let mut pair = json!({
             "old_track_id": old,
             "new_track_id": new,
@@ -556,6 +646,7 @@ pub(crate) fn continue_moved_chunk(
     tx: &Transaction<'_>,
     pairs: &[(String, String)],
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
     let created_ms = (now * 1000.0) as i64;
     let mut made: BTreeSet<(String, String)> = BTreeSet::new();
@@ -570,7 +661,7 @@ pub(crate) fn continue_moved_chunk(
         let album = album_of(tx, old)?;
         let log = logs.entry(album).or_default();
         log.new_pairs += 1;
-        let entry = sweep(tx, old, new, true, now, &mut log.moved)?;
+        let entry = sweep(tx, old, new, true, now, &mut log.moved, retargeter)?;
         let mut pair = json!({
             "old_track_id": old,
             "new_track_id": new,
@@ -708,6 +799,7 @@ fn sweep(
     moves_overrides: bool,
     now: f64,
     moved: &mut BTreeMap<&'static str, usize>,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<Value> {
     let plays = strings(
         tx,
@@ -761,6 +853,7 @@ fn sweep(
         })?
         .collect::<rusqlite::Result<_>>()?;
     retarget_references(tx, "track", old, new)?;
+    let playback_events = retargeter.retarget_track_in_tx(tx, old, new)?;
 
     let entries = strings(
         tx,
@@ -914,6 +1007,7 @@ fn sweep(
         }
     };
     count("library_play_history", plays.len());
+    count("media_playback_events", playback_events);
     count(
         "catalog_user_favorites",
         stars_moved.len() + stars_deleted.len(),

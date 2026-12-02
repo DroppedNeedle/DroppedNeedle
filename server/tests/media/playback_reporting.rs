@@ -3732,3 +3732,97 @@ async fn playback_event_retention_prunes_over_365d_and_keeps_plays_and_imports()
         .unwrap();
     assert_eq!((events_left, plays_left, imports_left), (2, 1, 1));
 }
+
+#[tokio::test]
+async fn playback_store_retargets_and_detaches_events_in_tx() {
+    use droppedneedle_kernel::db::{DbError, Lane};
+    use droppedneedle_library::wiring::TrackRetargeter as _;
+
+    let rig = rig();
+    rig.db
+        .write(Lane::Foreground, "seed.events", |tx| {
+            for (id, track_id) in [
+                ("ev-1", "track-old"),
+                ("ev-2", "track-old"),
+                ("ev-keep", "track-other"),
+            ] {
+                tx.execute(
+                    "INSERT INTO media_playback_events \
+                     (id, user_id, local_track_id, track_name, artist_name, source, client, \
+                      started_at, ended_at, listened_ms, ended_by, came_from, counted) \
+                     VALUES (?1, 'user-1', ?2, 'Song', 'Band', 'local', 'web', \
+                             1000, 2000, 1000, 'finished', 'album', 1)",
+                    rusqlite::params![id, track_id],
+                )?;
+            }
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+
+    // 1) Retarget track-old -> track-new in caller's transaction.
+    let store = rig.deps.store.clone();
+    rig.db
+        .write(Lane::Foreground, "retarget.events", move |tx| {
+            store.retarget_track_in_tx(tx, "track-old", "track-new")?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+
+    let (old_count, new_count, other_count): (i64, i64, i64) = rig
+        .db
+        .read("verify.retarget", |c| {
+            Ok::<_, DbError>((
+                c.query_row(
+                    "SELECT COUNT(*) FROM media_playback_events WHERE local_track_id = 'track-old'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM media_playback_events WHERE local_track_id = 'track-new'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM media_playback_events WHERE local_track_id = 'track-other'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!((old_count, new_count, other_count), (0, 2, 1));
+
+    // 2) Detach track-new -> rows stay in media_playback_events with local_track_id IS NULL.
+    let store = rig.deps.store.clone();
+    rig.db
+        .write(Lane::Foreground, "detach.events", move |tx| {
+            store.detach_tracks_in_tx(tx, r#"["track-new"]"#)?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+
+    let (total_rows, null_rows, other_left): (i64, i64, i64) = rig
+        .db
+        .read("verify.detach", |c| {
+            Ok::<_, DbError>((
+                c.query_row("SELECT COUNT(*) FROM media_playback_events", [], |r| r.get(0))?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM media_playback_events WHERE local_track_id IS NULL",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM media_playback_events WHERE local_track_id = 'track-other'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!((total_rows, null_rows, other_left), (3, 2, 1));
+}

@@ -339,6 +339,10 @@ pub(crate) fn retire(
         ],
     )?;
     retarget_references(tx, "album", album_id, successor)?;
+    tx.execute(
+        crate::corrections::sql::MOVE_ALBUM_PLAYLIST_ROWS.text(),
+        params![album_id, successor],
+    )?;
     // What a curator set on the old album carries over, unless the
     // receiving album has its own: an exclusion from file organizing, and
     // album field overrides. So does the app's own step back from it.
@@ -511,7 +515,13 @@ pub(super) fn regroup(
         }
     }
     let now_ms = crate::clock::ms(now);
+    let moved_tracks_json = serde_json::to_string(&track_ids)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     for album in &live_sources {
+        tx.execute(
+            crate::corrections::sql::MOVE_TRACK_PLAYLIST_ALBUM_ROWS.text(),
+            params![album, &dest.id, &moved_tracks_json],
+        )?;
         tx.execute(
             crate::corrections::sql::REGROUP.text(),
             params![album, now_ms],

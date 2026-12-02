@@ -293,7 +293,7 @@ impl TestApp {
     }
 
     /// Answer one request as a client on the same host would get it.
-    async fn request(&self, mut request: Request<Body>) -> axum::response::Response {
+    pub async fn request(&self, mut request: Request<Body>) -> axum::response::Response {
         let peer = SocketAddr::from(([127, 0, 0, 1], 40_000));
         request.extensions_mut().insert(ConnectInfo(peer));
         self.router

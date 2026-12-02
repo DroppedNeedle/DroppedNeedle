@@ -67,6 +67,26 @@ pub const ANALYSIS_VERSION: i64 = 1;
 /// desktop processor, doubled by the rest after it.
 pub const SECONDS_PER_TRACK: f64 = 10.6;
 
+/// Carry a track's sound analysis forward from `old_stat_revision` to
+/// `new_stat_revision` inside the caller's transaction when a publish proved
+/// the track's audio payload remained byte-identical.
+pub(crate) fn carry_forward_stat(
+    conn: &rusqlite::Connection,
+    track_id: &str,
+    old_stat_revision: &str,
+    new_stat_revision: &str,
+) -> rusqlite::Result<usize> {
+    if old_stat_revision == new_stat_revision {
+        return Ok(0);
+    }
+    conn.prepare_cached(sql::CARRY_FORWARD_STAT.text())?
+        .execute(rusqlite::params![
+            track_id,
+            old_stat_revision,
+            new_stat_revision
+        ])
+}
+
 /// What analysing a file came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]

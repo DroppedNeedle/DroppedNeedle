@@ -10,7 +10,7 @@
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
-use crate::corrections::continuation::continue_replaced;
+use crate::corrections::continuation::{NoopTrackRetargeter, TrackRetargeter, continue_replaced};
 use crate::edition::PROVIDER;
 use crate::edition::models::EditionChoice;
 use crate::edition::models::PlacedFile;
@@ -183,11 +183,31 @@ pub fn choose(
     use_anyway: bool,
     now: f64,
 ) -> Result<EditionChoice, OperationError> {
+    choose_retargeting(
+        tx,
+        album_id,
+        candidate,
+        actor,
+        use_anyway,
+        now,
+        &NoopTrackRetargeter,
+    )
+}
+
+pub(crate) fn choose_retargeting(
+    tx: &Transaction<'_>,
+    album_id: &str,
+    candidate: &ReidentificationCandidate,
+    actor: Option<&str>,
+    use_anyway: bool,
+    now: f64,
+    retargeter: &dyn TrackRetargeter,
+) -> Result<EditionChoice, OperationError> {
     let offer = Offer {
         use_anyway,
         ..offer(candidate)?
     };
-    let chosen = identity::choose(
+    let chosen = identity::choose_retargeting(
         tx,
         album_id,
         &offer,
@@ -195,6 +215,7 @@ pub fn choose(
         actor,
         &candidate.unmatched_expected_track_ids,
         now,
+        retargeter,
     )?;
     let joined_into_album_id =
         (chosen.survivor_album_id != album_id).then(|| chosen.survivor_album_id.clone());
@@ -250,7 +271,17 @@ pub fn confirm(
     actor: &str,
     now: f64,
 ) -> Result<String, OperationError> {
-    Ok(identity::confirm(tx, album_id, actor, now)?)
+    confirm_retargeting(tx, album_id, actor, now, &NoopTrackRetargeter)
+}
+
+pub(crate) fn confirm_retargeting(
+    tx: &Transaction<'_>,
+    album_id: &str,
+    actor: &str,
+    now: f64,
+    retargeter: &dyn TrackRetargeter,
+) -> Result<String, OperationError> {
+    Ok(identity::confirm(tx, album_id, actor, now, retargeter)?)
 }
 
 /// Take back the album's last edition change ([`identity::undo`]).
@@ -319,6 +350,29 @@ pub fn accept_automatic(
     expected: Option<&identity::Expected>,
     now: f64,
 ) -> Result<Option<String>, OperationError> {
+    accept_automatic_retargeting(
+        tx,
+        album_id,
+        candidate,
+        reason_code,
+        job_id,
+        expected,
+        now,
+        &NoopTrackRetargeter,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn accept_automatic_retargeting(
+    tx: &Transaction<'_>,
+    album_id: &str,
+    candidate: &ReidentificationCandidate,
+    reason_code: &str,
+    job_id: Option<&str>,
+    expected: Option<&identity::Expected>,
+    now: f64,
+    retargeter: &dyn TrackRetargeter,
+) -> Result<Option<String>, OperationError> {
     let Some(release) = candidate.evidence.release_mbid.clone() else {
         return Ok(None);
     };
@@ -340,6 +394,7 @@ pub fn accept_automatic(
             expected,
             now,
         },
+        retargeter,
     )?)
 }
 
@@ -367,6 +422,7 @@ pub(crate) fn place_imported(
     release_mbid: &str,
     files: &[(String, crate::publish::planner::JoinedTrack)],
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<(usize, usize)> {
     let chosen: Option<String> = tx
         .query_row(
@@ -426,7 +482,7 @@ pub(crate) fn place_imported(
     if chosen.is_none() && replaced.is_empty() {
         return Ok((0, left));
     }
-    continue_replaced(tx, album_id, &replaced, now)?;
+    continue_replaced(tx, album_id, &replaced, now, retargeter)?;
     tracing::info!(
         album = album_id,
         placed,

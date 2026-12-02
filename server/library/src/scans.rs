@@ -309,7 +309,7 @@ impl Scans {
             let mut cell = self
                 .core
                 .publish
-                .lock()
+                .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let session = cell.session(&registry);
             cell.refresh_to(session, &self.core.root_dirs)

@@ -67,7 +67,7 @@ pub use fold::{
     FOLD_REASON, FoldUndo, Folded, TakeoverMark, fold_undoable, fold_undone, undo_fold,
 };
 pub use import::{ImportedFile, adopt_import, import_album};
-pub(crate) use import::{save_album, save_track};
+pub(crate) use import::{adopt_import_retargeting, save_album, save_track};
 pub(crate) use moves::{
     Link, LinkedTrack, Spot, clear_chosen_flag, link, move_edition, place_mapping, place_scanned,
     release_track, settle_tracks,
@@ -77,6 +77,7 @@ pub use person::{
     leave_unmanaged, place, remove, unmatch,
 };
 pub(crate) use person::{TrackRow, drop_edition, upsert_track_identity};
+pub(crate) use person::{choose_retargeting, hand_match_retargeting};
 pub use release::ReleaseIdentity;
 pub use sql::asked_groups;
 pub use undo::{AutomaticUndo, AutomaticUndone, undo, undo_automatic, undo_lifts_exclusion};

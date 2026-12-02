@@ -40,8 +40,11 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::engine::{ChunkStream, content_type_for_extension};
-use super::error::unsatisfiable;
-use super::framing::{DirectSpan, file_range, range_header};
+use super::error::{precondition_failed, unsatisfiable};
+use super::framing::{
+    DirectSpan, StreamConditions, file_etag, file_range, if_match_satisfied, if_range_matches,
+    open_file_range,
+};
 use super::gateway::OUTSIDE_MESSAGE;
 use super::local_files::{
     AlbumFiles, CatalogFile, LibraryFiles, LocateError, LocatedFile, PathRefusal,
@@ -105,6 +108,8 @@ pub enum DownloadError {
     Forbidden(&'static str),
     /// Unknown id, or nothing on disk to serve.
     NotFound(&'static str),
+    /// `If-Match` did not strongly match the file's entity-tag: 412.
+    PreconditionFailed,
     /// A `Range` the file cannot meet: 416 with `Content-Range: bytes */N`.
     Unsatisfiable {
         /// File length.
@@ -134,6 +139,7 @@ impl From<DownloadError> for ApiError {
                 droppedneedle_kernel::error::NOT_FOUND,
                 message,
             ),
+            DownloadError::PreconditionFailed => precondition_failed(),
             DownloadError::Unsatisfiable { total_len } => unsatisfiable(total_len),
             DownloadError::Internal { cause } => ApiError::internal(cause),
         }
@@ -195,6 +201,7 @@ pub async fn download_access(
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Downloads restricted, or the file left the library roots"),
         (status = 404, description = "Unknown track, or the file is gone"),
+        (status = 412, description = "Precondition failed"),
         (status = 416, description = "Range not satisfiable"),
     )
 )]
@@ -221,13 +228,27 @@ pub async fn download_track(
             LocateError::Internal(cause) => DownloadError::internal(cause),
         })?;
     let opened = file.clone();
-    let size = tokio::task::spawn_blocking(move || opened.open()?.metadata())
-        .await
-        .map_err(DownloadError::internal)?
-        .map_err(|_| DownloadError::NotFound("Track file not found on disk"))?
-        .len();
+    let (handle, metadata) = tokio::task::spawn_blocking(move || {
+        let handle = opened.open()?;
+        let metadata = handle.metadata()?;
+        Ok::<_, std::io::Error>((handle, metadata))
+    })
+    .await
+    .map_err(DownloadError::internal)?
+    .map_err(|_| DownloadError::NotFound("Track file not found on disk"))?;
+    let size = metadata.len();
+    let etag = file_etag(&metadata);
+    let conditions = StreamConditions::from_headers(&request_headers);
+    if !if_match_satisfied(conditions.if_match.as_deref(), Some(etag.as_str())) {
+        return Err(DownloadError::PreconditionFailed.into());
+    }
+    let effective_range = if if_range_matches(conditions.if_range, Some(etag.as_str())) {
+        conditions.range
+    } else {
+        None
+    };
     let path = file.path.as_path();
-    let span = DirectSpan::for_request(range_header(&request_headers), size)
+    let span = DirectSpan::for_request(effective_range, size)
         .ok_or(DownloadError::Unsatisfiable { total_len: size })?;
     let content_type = path
         .extension()
@@ -242,10 +263,13 @@ pub async fn download_track(
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     attachment_headers(&mut headers, &filename);
     span.write_headers(&mut headers);
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, value);
+    }
     Ok((
         span.status(),
         headers,
-        Body::from_stream(file_range(file, span.start, span.len)),
+        Body::from_stream(open_file_range(handle, span.start, span.len)),
     )
         .into_response())
 }

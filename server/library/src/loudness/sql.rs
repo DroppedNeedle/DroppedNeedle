@@ -99,4 +99,10 @@ droppedneedle_kernel::sql! {
         sound_end_ms: Option<i64>,
         measure_version: Option<i64>,
     }
+    /// Carry a track's measured loudness forward across a publish whose audio
+    /// payload stayed byte-identical, only when the row matches the previous
+    /// stat revision.
+    pub(super) CARRY_FORWARD_STAT = "UPDATE library_loudness_measurements \
+                                     SET stat_revision = ?3 \
+                                     WHERE local_track_id = ?1 AND stat_revision = ?2";
 }

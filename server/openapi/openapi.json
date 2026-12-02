@@ -7755,6 +7755,16 @@
               }
             }
           },
+          "412": {
+            "description": "Precondition failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "416": {
             "description": "Range not satisfiable",
             "content": {
@@ -38846,6 +38856,16 @@
               }
             }
           },
+          "412": {
+            "description": "Precondition failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "416": {
             "description": "Range not satisfiable",
             "content": {
@@ -38967,6 +38987,9 @@
           },
           "409": {
             "description": "A format was asked for and the server is not converting"
+          },
+          "412": {
+            "description": "Precondition failed"
           },
           "429": {
             "description": "Stream capacity exhausted"
