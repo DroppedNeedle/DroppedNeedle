@@ -117,8 +117,14 @@ impl<'a> TrackFile<'a> {
 
     /// The whole file's bytes. Blocking.
     pub fn read(self) -> std::io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut self.open()?, &mut bytes)?;
+        let mut file = self.open()?;
+        let cap = file
+            .metadata()
+            .ok()
+            .and_then(|meta| usize::try_from(meta.len()).ok())
+            .unwrap_or(0);
+        let mut bytes = Vec::with_capacity(cap);
+        std::io::Read::read_to_end(&mut file, &mut bytes)?;
         Ok(bytes)
     }
 }

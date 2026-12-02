@@ -1101,7 +1101,18 @@ pub fn render_path(
     compat: &PathCompatibilitySettings,
     root: &str,
 ) -> Result<String, ScriptFault> {
-    let rendered = render_text(source, variables, compat)?;
+    let segments = compile_naming(source)?;
+    render_compiled_path(&segments, variables, compat, root)
+}
+
+/// Render an already-compiled naming template into a relative path.
+pub fn render_compiled_path(
+    segments: &[Segment],
+    variables: &Variables,
+    compat: &PathCompatibilitySettings,
+    root: &str,
+) -> Result<String, ScriptFault> {
+    let rendered = render_compiled_text(segments, variables, compat)?;
     finish_path(&rendered, compat, root)
 }
 
@@ -1113,12 +1124,21 @@ pub fn render_text(
     variables: &Variables,
     compat: &PathCompatibilitySettings,
 ) -> Result<String, ScriptFault> {
+    let segments = compile_naming(source)?;
+    render_compiled_text(&segments, variables, compat)
+}
+
+fn render_compiled_text(
+    segments: &[Segment],
+    variables: &Variables,
+    compat: &PathCompatibilitySettings,
+) -> Result<String, ScriptFault> {
     let mut budget = Budget::default();
     let mut rendered = String::new();
-    for segment in compile_naming(source)? {
+    for segment in segments {
         let text = match segment {
             Segment::Literal(text) => {
-                rendered.push_str(&text);
+                rendered.push_str(text);
                 continue;
             }
             Segment::Variable {
@@ -1127,27 +1147,27 @@ pub fn render_text(
                 line,
                 column,
             } => {
-                let text = variables.get(&name).map(Value::text).unwrap_or_default();
+                let text = variables.get(name).map(Value::text).unwrap_or_default();
                 match spec {
                     None => text,
                     Some(spec) => {
                         let number = text.trim().parse::<i64>().ok();
-                        match number.and_then(|number| format_number(number, &spec)) {
+                        match number.and_then(|number| format_number(number, spec)) {
                             Some(formatted) => formatted,
                             None => {
                                 return fault(
                                     format!(
                                         "{{{name}:{spec}}} needs a whole number, but {name} is \"{text}\"."
                                     ),
-                                    line,
-                                    column,
+                                    *line,
+                                    *column,
                                 );
                             }
                         }
                     }
                 }
             }
-            Segment::Expression(expr) => evaluate(&expr, variables, &mut budget)?.text(),
+            Segment::Expression(expr) => evaluate(expr, variables, &mut budget)?.text(),
         };
         rendered.push_str(&sanitize_value(&text, compat));
     }

@@ -443,14 +443,14 @@ fn operation_item(job: &OperationWork) -> WorkItem {
         OperationState::Cancelled | OperationState::Stopped => ActivityState::Cancelled,
     };
     let mut work = WorkItem::new(&job.id, kind, state, unit);
-    work.phase = job.phase.as_deref().map(|phase| {
-        if phase == "apply" {
-            "applying".to_owned()
-        } else {
-            "checking".to_owned()
-        }
-    });
+    work.phase = match (job.kind, job.phase.as_deref()) {
+        (OperationKind::LibraryManagement, Some(phase)) => Some(phase.to_owned()),
+        (_, Some("apply")) => Some("applying".to_owned()),
+        (_, Some(_)) => Some("checking".to_owned()),
+        (_, None) => None,
+    };
     work.mode = job.purpose.clone();
+    work.profile_name = job.profile_name.clone().filter(|name| !name.is_empty());
     work.processed = job.completed;
     work.total = (job.expected > 0).then_some(job.expected);
     work.indeterminate = job.expected == 0;

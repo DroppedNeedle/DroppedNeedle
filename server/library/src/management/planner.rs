@@ -182,9 +182,112 @@ pub struct PlanContext<'a> {
     /// When `false`, planning performs zero DB or blob writes (skips
     /// `link_album_artists`, `blobs.keep`, and `graft_extras`).
     pub persist_side_effects: bool,
+    /// When `false` (stateless `activation_preflight` and `preview_sample`),
+    /// skips full-file SHA-256 hashing of source audio and sidecar files while
+    /// still proving regular symlink-free files and reading their byte sizes.
+    pub hash_source_files: bool,
     /// When `true`, plan directly from the album's local tags (`local:<album_id>`)
     /// even if a match or match flag exists (used by inline `UseLocalTags` replan).
     pub force_local_tags: bool,
+    /// Blob SHAs already persisted and ref-counted for `job_id`, so identical
+    /// cover blobs across tracks/albums open at most one write transaction per job.
+    pub persisted_blobs: std::sync::Mutex<HashSet<String>>,
+}
+
+/// Per-album cache holding one header-only [`tags::save::InspectedFile`] and
+/// its parsed [`crate::publish::TagDocument`] per track so ReplayGain,
+/// AcoustID, tag planning, `tags_kept`, and `check_file_writable` never read
+/// a track more than once.
+#[derive(Default)]
+pub(crate) struct TrackInspectionCache {
+    entries: HashMap<String, CachedTrack>,
+}
+
+struct CachedTrack {
+    inspected: Result<tags::save::InspectedFile, String>,
+    document: Option<Result<crate::publish::TagDocument, String>>,
+}
+
+impl TrackInspectionCache {
+    fn ensure(
+        &mut self,
+        track_id: &str,
+        file: TrackFile<'_>,
+        check_healing: bool,
+    ) -> &mut CachedTrack {
+        self.entries
+            .entry(track_id.to_owned())
+            .or_insert_with(|| CachedTrack {
+                inspected: tags::save::inspect_file(file, check_healing)
+                    .map_err(|error| error.to_string()),
+                document: None,
+            })
+    }
+
+    fn inspected(
+        &mut self,
+        track_id: &str,
+        file: TrackFile<'_>,
+        check_healing: bool,
+    ) -> Result<&tags::save::InspectedFile, &str> {
+        self.ensure(track_id, file, check_healing)
+            .inspected
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
+    fn document(
+        &mut self,
+        track_id: &str,
+        file: TrackFile<'_>,
+        check_healing: bool,
+    ) -> Result<&crate::publish::TagDocument, &str> {
+        let entry = self.ensure(track_id, file, check_healing);
+        let inspected = &entry.inspected;
+        entry
+            .document
+            .get_or_insert_with(|| match inspected {
+                Ok(inspected) => inspected
+                    .field_document()
+                    .map(crate::publish::staging::document_from_fields)
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error.clone()),
+            })
+            .as_ref()
+            .map_err(String::as_str)
+    }
+}
+
+/// Embedded front cover rendered once per album so every track shares the
+/// resized image bytes and SHA-256 instead of re-encoding per track.
+enum PreparedCover {
+    None,
+    Unreadable,
+    Ready {
+        rendered: super::enrich::RenderedCover,
+        sha256: String,
+    },
+}
+
+fn prepare_embedded_cover(
+    ctx: &PlanContext<'_>,
+    extras: &super::enrich::AlbumExtras,
+) -> PreparedCover {
+    let art = &ctx.pinned.profile.artwork;
+    if !art.embedded_enabled {
+        return PreparedCover::None;
+    }
+    let Some(cover) = &extras.cover else {
+        return PreparedCover::None;
+    };
+    match super::enrich::render_cover(&cover.bytes, art.embedded_maximum_size, art.embedded_format)
+    {
+        Some(rendered) => {
+            let sha256 = sha256_hex(&rendered.bytes);
+            PreparedCover::Ready { rendered, sha256 }
+        }
+        None => PreparedCover::Unreadable,
+    }
 }
 
 /// Most time one run spends measuring loudness, over all its albums.
@@ -579,26 +682,31 @@ fn destination(
         primary_album_artist,
     };
     let variables = profile::naming_variables(fields, &facts);
-    let mut matched_rule: Option<(&str, &str)> = None;
-    for rule in &organization.path_rules {
-        let rule_name = if rule.label.is_empty() {
-            rule.id.as_str()
-        } else {
-            rule.label.as_str()
-        };
-        let expr = script::compile_expression(&rule.condition, 1, 1)
-            .map_err(|fault| reasons::script_failed(rule_name, &fault.to_string()))?;
-        let truthy = script::evaluate(&expr, &variables, &mut script::Budget::default())
-            .map_err(|fault| reasons::script_failed(rule_name, &fault.to_string()))?
+    let mut matched_rule: Option<(&str, &Result<Vec<script::Segment>, script::ScriptFault>)> = None;
+    for rule in &ctx.scripts.path_rules {
+        let expr = rule
+            .condition
+            .as_ref()
+            .map_err(|fault| reasons::script_failed(&rule.name, &fault.to_string()))?;
+        let truthy = script::evaluate(expr, &variables, &mut script::Budget::default())
+            .map_err(|fault| reasons::script_failed(&rule.name, &fault.to_string()))?
             .truthy();
         if truthy {
-            matched_rule = Some((rule_name, rule.template.as_str()));
+            matched_rule = Some((rule.name.as_str(), &rule.template));
             break;
         }
     }
-    let (template_name, template_source) = matched_rule.unwrap_or((&naming.name, &naming.source));
-    let rendered = script::render_path(
-        template_source,
+    let default_compiled = match &ctx.scripts.multi_disc_naming {
+        Some(multi) if release.media.len() > 1 => multi,
+        _ => &ctx.scripts.naming,
+    };
+    let (template_name, compiled_template) =
+        matched_rule.unwrap_or((naming.name.as_str(), default_compiled));
+    let segments = compiled_template
+        .as_ref()
+        .map_err(|fault| reasons::script_failed(template_name, &fault.to_string()))?;
+    let rendered = script::render_compiled_path(
+        segments,
         &variables,
         &organization.compatibility,
         &root.path.to_string_lossy(),
@@ -789,6 +897,8 @@ fn plan_file(
     album_identity_revision: u64,
     overrides: &Overrides,
     extras: &super::enrich::AlbumExtras,
+    prepared_cover: &PreparedCover,
+    inspections: &mut TrackInspectionCache,
     plan_sidecars: bool,
     defer_cover: bool,
 ) -> Result<(), ItemReason> {
@@ -957,34 +1067,61 @@ fn plan_file(
         ctx.sandbox.root_dir(&track.root_id).map_err(unreadable)?,
         &path,
     );
-    let hashed = crate::publish::paths::hash_regular_file(&path).map_err(unreadable)?;
-    let fingerprint = FileFingerprint {
-        size: hashed.size,
-        sha256: hashed.sha256,
+    let fingerprint = if ctx.hash_source_files {
+        let hashed = crate::publish::paths::hash_regular_file(&path).map_err(unreadable)?;
+        FileFingerprint {
+            size: hashed.size,
+            sha256: hashed.sha256,
+        }
+    } else {
+        let size = crate::publish::paths::stat_regular_file(&path).map_err(unreadable)?;
+        FileFingerprint {
+            size,
+            sha256: String::new(),
+        }
     };
     let writable = tags::save::writable(format);
-    let normalize_file = writable
+    let check_healing = writable
         && ctx.pinned.profile.metadata.enabled
-        && ctx.pinned.profile.metadata.normalize_tags
-        && file
-            .read()
-            .ok()
-            .is_some_and(|bytes| tags::save::raw_header::needs_structural_healing(format, &bytes));
-    let doc = match crate::publish::staging::document_from_file(file) {
-        Ok(doc) => doc,
+        && ctx.pinned.profile.metadata.normalize_tags;
+    let inspected_ok = inspections
+        .inspected(&track.id, file, check_healing)
+        .is_ok();
+    let normalize_file = check_healing
+        && inspections
+            .inspected(&track.id, file, check_healing)
+            .is_ok_and(tags::save::InspectedFile::needs_structural_healing);
+    let doc = match inspections.document(&track.id, file, check_healing) {
+        Ok(doc) => doc.clone(),
         Err(_) if normalize_file => crate::publish::TagDocument::empty(),
         Err(error) => {
             tracing::info!(%error, track = track.id, "tags unreadable at preview");
             return Err(reasons::file_unreadable());
         }
     };
-    let id3v23 = if normalize_file {
-        tags::save::id3_lands_as_v23(file).unwrap_or(false)
+    let id3v23 = if !inspected_ok {
+        if normalize_file {
+            false
+        } else {
+            return Err(reasons::file_unreadable());
+        }
+    } else if normalize_file {
+        inspections
+            .inspected(&track.id, file, check_healing)
+            .ok()
+            .and_then(|inspected| inspected.id3_lands_as_v23().ok())
+            .unwrap_or(false)
     } else {
-        tags::save::id3_lands_as_v23(file).map_err(|error| {
-            tracing::info!(%error, track = track.id, "tags unreadable at preview");
-            reasons::file_unreadable()
-        })?
+        match inspections.inspected(&track.id, file, check_healing) {
+            Ok(inspected) => inspected.id3_lands_as_v23().map_err(|error| {
+                tracing::info!(%error, track = track.id, "tags unreadable at preview");
+                reasons::file_unreadable()
+            })?,
+            Err(error) => {
+                tracing::info!(%error, track = track.id, "tags unreadable at preview");
+                return Err(reasons::file_unreadable());
+            }
+        }
     };
     let lyrics = super::enrich::lyrics(
         &*ctx.parts.enrichment,
@@ -1012,7 +1149,7 @@ fn plan_file(
     )?;
     let mut tag_plan = tag_plan;
     if writable {
-        plan_pictures(ctx, item, extras, &doc, &mut tag_plan)?;
+        plan_pictures(ctx, item, extras, prepared_cover, &doc, &mut tag_plan)?;
     }
     item.facts
         .warnings
@@ -1109,7 +1246,13 @@ fn plan_file(
         } else {
             tags::save::PicturesPlan::Untouched
         };
-        let kept = tags::save::tags_kept(file, pictures).map_err(|error| {
+        let inspected = inspections
+            .inspected(&track.id, file, check_healing)
+            .map_err(|error| {
+                tracing::info!(%error, track = track.id, "tags unreadable at preview");
+                reasons::file_unreadable()
+            })?;
+        let kept = inspected.tags_kept(pictures).map_err(|error| {
             tracing::info!(%error, track = track.id, "tags unreadable at preview");
             reasons::file_unreadable()
         })?;
@@ -1118,7 +1261,7 @@ fn plan_file(
         }
         let edits = crate::publish::staging::tag_edits(&tag_plan.updates);
         let check_pictures = tag_plan.updates.pictures().map(|_| &[][..]);
-        if let Err(error) = tags::save::check_file_writable(file, &edits, check_pictures) {
+        if let Err(error) = inspected.check_writable(&edits, check_pictures) {
             return Err(match error {
                 crate::tags::TagsError::SaveRefused {
                     refusal: crate::tags::Refusal::ReadOnlyFormat { .. },
@@ -1313,9 +1456,15 @@ fn generated_output(
     })
 }
 
-/// Keep bytes in the blob store under the planning job.
-fn keep_blob(ctx: &PlanContext<'_>, bytes: &[u8]) -> Result<String, ItemReason> {
-    keep_bytes(ctx, "management.keep_blob", bytes).map_err(|error| {
+/// Keep bytes in the blob store under the planning job, reusing `known_sha`
+/// when already computed so identical cover blobs across tracks do not re-hash
+/// or open redundant SQLite write transactions.
+fn keep_blob_with_sha(
+    ctx: &PlanContext<'_>,
+    bytes: &[u8],
+    known_sha: Option<&str>,
+) -> Result<String, ItemReason> {
+    keep_bytes_with_sha(ctx, "management.keep_blob", bytes, known_sha).map_err(|error| {
         tracing::error!(%error, "planned artwork not stored");
         reasons::write_failed()
     })
@@ -1324,17 +1473,38 @@ fn keep_blob(ctx: &PlanContext<'_>, bytes: &[u8]) -> Result<String, ItemReason> 
 /// Store `bytes` in the blob store with a reference held by the planning
 /// job: the file first, then the reference. When `persist_side_effects` is
 /// false (stateless draft preview), computes the hash in memory without
-/// writing to disk or SQLite.
+/// writing to disk or SQLite. Deduplicates already-persisted SHAs per job.
 fn keep_bytes(
     ctx: &PlanContext<'_>,
     name: &'static str,
     bytes: &[u8],
 ) -> Result<String, ManagementError> {
+    keep_bytes_with_sha(ctx, name, bytes, None)
+}
+
+fn keep_bytes_with_sha(
+    ctx: &PlanContext<'_>,
+    name: &'static str,
+    bytes: &[u8],
+    known_sha: Option<&str>,
+) -> Result<String, ManagementError> {
+    let sha = match known_sha {
+        Some(existing) => existing.to_owned(),
+        None => sha256_hex(bytes),
+    };
     if !ctx.persist_side_effects {
-        return Ok(sha256_hex(bytes));
+        return Ok(sha);
+    }
+    if ctx
+        .persisted_blobs
+        .lock()
+        .is_ok_and(|seen| seen.contains(&sha))
+    {
+        return Ok(sha);
     }
     use crate::publish::snapshots::{BlobOwner, SnapshotStore};
-    ctx.parts
+    let stored = ctx
+        .parts
         .core
         .blobs
         .keep(
@@ -1348,7 +1518,11 @@ fn keep_bytes(
                 Ok(sha)
             },
         )
-        .map_err(|error| ManagementError::Store(error.to_string()))
+        .map_err(|error| ManagementError::Store(error.to_string()))?;
+    if let Ok(mut seen) = ctx.persisted_blobs.lock() {
+        seen.insert(stored.clone());
+    }
+    Ok(stored)
 }
 
 fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -1418,6 +1592,7 @@ fn plan_pictures(
     ctx: &PlanContext<'_>,
     item: &mut PlannedItem,
     extras: &super::enrich::AlbumExtras,
+    prepared_cover: &PreparedCover,
     doc: &crate::publish::TagDocument,
     tag_plan: &mut profile::TagPlan,
 ) -> Result<(), ItemReason> {
@@ -1434,42 +1609,35 @@ fn plan_pictures(
         return Ok(());
     };
     let current_front = existing.iter().find(|picture| picture.kind == 3);
-    let mut new_cover: Option<(PictureRef, super::enrich::RenderedCover)> = None;
+    let mut new_cover: Option<(PictureRef, &super::enrich::RenderedCover)> = None;
     if art.embedded_enabled {
-        match &extras.cover {
-            None if extras.cover_deferred => item.facts.warnings.push(
+        match prepared_cover {
+            PreparedCover::None if extras.cover_deferred => item.facts.warnings.push(
                 "The cover could not be fetched right now, so the embedded art is left as it is."
                     .to_owned(),
             ),
-            None => {}
-            Some(cover) => match super::enrich::render_cover(
-                &cover.bytes,
-                art.embedded_maximum_size,
-                art.embedded_format,
-            ) {
-                None => item
-                    .facts
-                    .warnings
-                    .push("The cover image could not be read, so no art is embedded.".to_owned()),
-                Some(rendered) => {
-                    let new_sha = sha256_hex(&rendered.bytes);
-                    let holds_it = current_front.is_some_and(|front| front.sha256 == new_sha);
-                    let larger = art.never_replace_with_smaller
-                        && current_front
-                            .and_then(|front| doc.picture_bytes.get(&front.sha256))
-                            .and_then(|bytes| image_size(bytes))
-                            .is_some_and(|(width, height)| {
-                                u64::from(width) * u64::from(height)
-                                    > u64::from(rendered.width) * u64::from(rendered.height)
-                            });
-                    if !holds_it && !larger {
-                        new_cover = Some((
-                            PictureRef::new(3, rendered.mime.clone(), "", new_sha, None),
-                            rendered,
-                        ));
-                    }
+            PreparedCover::None => {}
+            PreparedCover::Unreadable => item
+                .facts
+                .warnings
+                .push("The cover image could not be read, so no art is embedded.".to_owned()),
+            PreparedCover::Ready { rendered, sha256 } => {
+                let holds_it = current_front.is_some_and(|front| front.sha256 == *sha256);
+                let larger = art.never_replace_with_smaller
+                    && current_front
+                        .and_then(|front| doc.picture_bytes.get(&front.sha256))
+                        .and_then(|bytes| image_size(bytes))
+                        .is_some_and(|(width, height)| {
+                            u64::from(width) * u64::from(height)
+                                > u64::from(rendered.width) * u64::from(rendered.height)
+                        });
+                if !holds_it && !larger {
+                    new_cover = Some((
+                        PictureRef::new(3, rendered.mime.clone(), "", sha256.clone(), None),
+                        rendered,
+                    ));
                 }
-            },
+            }
         }
     }
     let mut pictures: Vec<PictureRef> = Vec::new();
@@ -1509,14 +1677,14 @@ fn plan_pictures(
     for picture in &pictures {
         match &new_cover {
             Some((cover, rendered)) if cover.sha256 == picture.sha256 => {
-                keep_blob(ctx, &rendered.bytes)?;
+                keep_blob_with_sha(ctx, &rendered.bytes, Some(&cover.sha256))?;
             }
             _ => {
                 let Some(bytes) = doc.picture_bytes.get(&picture.sha256) else {
                     // Without its bytes a picture cannot be written back.
                     return Ok(());
                 };
-                keep_blob(ctx, bytes)?;
+                keep_blob_with_sha(ctx, bytes, Some(&picture.sha256))?;
             }
         }
     }
@@ -2194,6 +2362,7 @@ fn measure_replaygain(
     tracks: &[CatalogTrack],
     whole_album: bool,
     extras: &mut super::enrich::AlbumExtras,
+    inspections: &mut TrackInspectionCache,
 ) {
     use crate::tags::loudness::{self, Unanalysed};
     use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
@@ -2220,10 +2389,14 @@ fn measure_replaygain(
         if settings.album_aware && whole_album {
             needed.extend([TagField::ReplayGainAlbumGain, TagField::ReplayGainAlbumPeak]);
         }
-        let complete = paths.iter().all(|(_, path)| {
+        let check_healing =
+            ctx.pinned.profile.metadata.enabled && ctx.pinned.profile.metadata.normalize_tags;
+        let complete = paths.iter().all(|(track_id, path)| {
             path.as_ref()
                 .and_then(|(root, path)| {
-                    crate::publish::staging::document_from_file(TrackFile::new(root, path)).ok()
+                    inspections
+                        .document(track_id, TrackFile::new(root, path), check_healing)
+                        .ok()
                 })
                 .is_some_and(|doc| {
                     needed
@@ -2511,9 +2684,28 @@ pub(crate) fn acoustid_values(
     mode: super::enrich::PlanEnrichmentMode,
     extras: &mut super::enrich::AlbumExtras,
 ) -> AcoustIdLookup {
+    acoustid_values_cached(
+        parts, sandbox, profile, subjects, until, ids_only, background, mode, extras, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn acoustid_values_cached(
+    parts: &ManagementParts,
+    sandbox: &Sandbox,
+    profile: &droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile,
+    subjects: &[AcoustIdSubject<'_>],
+    until: std::time::Instant,
+    ids_only: bool,
+    background: bool,
+    mode: super::enrich::PlanEnrichmentMode,
+    extras: &mut super::enrich::AlbumExtras,
+    mut inspections: Option<&mut TrackInspectionCache>,
+) -> AcoustIdLookup {
     use super::enrich::{AcoustIdAnswer, AcoustIdPrint, PlanEnrichmentMode};
     use droppedneedle_providers::acoustid::{MAX_BATCH, Unanswered};
 
+    let check_healing = profile.metadata.enabled && profile.metadata.normalize_tags;
     let port = &*parts.enrichment;
     // Without a key no id is looked up, so a file that wants only an id
     // is not decoded.
@@ -2547,8 +2739,18 @@ pub(crate) fn acoustid_values(
         if !tags::format_for_path(&path).is_ok_and(tags::save::writable) {
             continue;
         }
-        let Ok(doc) = crate::publish::staging::document_from_file(file) else {
-            continue;
+        let doc_owned;
+        let doc = if let Some(cache) = inspections.as_deref_mut() {
+            let Ok(doc) = cache.document(subject.track_id, file, check_healing) else {
+                continue;
+            };
+            doc
+        } else {
+            let Ok(doc) = crate::publish::staging::document_from_file(file) else {
+                continue;
+            };
+            doc_owned = doc;
+            &doc_owned
         };
         let held = |field: TagField| {
             doc.managed
@@ -3439,11 +3641,23 @@ fn plan_track_stem_sidecars(
             items[cand.item_index].block(reasons::sidecar_collision());
             continue;
         }
-        let hashed = ctx
+        let fingerprint = ctx
             .sandbox
             .resolve_no_symlink(&cand.source_root, &cand.source_rel)
-            .and_then(|path| crate::publish::paths::hash_regular_file(&path));
-        let Ok(hashed) = hashed else {
+            .and_then(|path| {
+                if ctx.hash_source_files {
+                    crate::publish::paths::hash_regular_file(&path).map(|hashed| FileFingerprint {
+                        size: hashed.size,
+                        sha256: hashed.sha256,
+                    })
+                } else {
+                    crate::publish::paths::stat_regular_file(&path).map(|size| FileFingerprint {
+                        size,
+                        sha256: String::new(),
+                    })
+                }
+            });
+        let Ok(fingerprint) = fingerprint else {
             items[cand.item_index].block(reasons::sidecar_unreadable());
             continue;
         };
@@ -3452,10 +3666,7 @@ fn plan_track_stem_sidecars(
             source_rel: cand.source_rel.clone(),
             dest_root: cand.dest_root,
             dest_rel: cand.dest_rel.clone(),
-            fingerprint: FileFingerprint {
-                size: hashed.size,
-                sha256: hashed.sha256,
-            },
+            fingerprint,
             rewritten: None,
         };
         let item = &mut items[cand.item_index];
@@ -3651,11 +3862,23 @@ fn plan_folder_sidecars(
             items[index].block(reasons::sidecar_collision());
             return;
         }
-        let hashed = ctx
+        let fingerprint = ctx
             .sandbox
             .resolve_no_symlink(&plan.source_root, &source_rel)
-            .and_then(|path| crate::publish::paths::hash_regular_file(&path));
-        let Ok(hashed) = hashed else {
+            .and_then(|path| {
+                if ctx.hash_source_files {
+                    crate::publish::paths::hash_regular_file(&path).map(|hashed| FileFingerprint {
+                        size: hashed.size,
+                        sha256: hashed.sha256,
+                    })
+                } else {
+                    crate::publish::paths::stat_regular_file(&path).map(|size| FileFingerprint {
+                        size,
+                        sha256: String::new(),
+                    })
+                }
+            });
+        let Ok(fingerprint) = fingerprint else {
             items[index].block(reasons::sidecar_unreadable());
             return;
         };
@@ -3664,10 +3887,7 @@ fn plan_folder_sidecars(
             source_rel: source_rel.clone(),
             dest_root: dest_root.clone(),
             dest_rel: dest_rel.clone(),
-            fingerprint: FileFingerprint {
-                size: hashed.size,
-                sha256: hashed.sha256,
-            },
+            fingerprint,
             rewritten,
         });
     }
@@ -3765,13 +3985,22 @@ fn check_collisions(ctx: &PlanContext<'_>, items: &mut [PlannedItem]) {
         match CollisionGate::check_item_with_freed(ctx.sandbox, &plan, &freed) {
             Ok(()) => {}
             Err(PublishError::Collision(_)) => {
-                let identical = plan.kind != PlanKind::SamePath
-                    && ctx
-                        .sandbox
-                        .resolve_no_symlink(&plan.dest_root, &plan.dest_rel)
-                        .is_ok_and(|path| {
-                            crate::publish::paths::holds(&path, &plan.fingerprint.sha256)
-                        });
+                let identical = plan.kind != PlanKind::SamePath && {
+                    let src_sha = if plan.fingerprint.sha256.is_empty() {
+                        ctx.sandbox
+                            .resolve_no_symlink(&plan.source_root, &plan.source_rel)
+                            .ok()
+                            .and_then(|src| crate::publish::paths::hash_regular_file(&src).ok())
+                            .map(|hashed| hashed.sha256)
+                    } else {
+                        Some(plan.fingerprint.sha256.clone())
+                    };
+                    src_sha.is_some_and(|sha| {
+                        ctx.sandbox
+                            .resolve_no_symlink(&plan.dest_root, &plan.dest_rel)
+                            .is_ok_and(|path| crate::publish::paths::holds(&path, &sha))
+                    })
+                };
                 item.block(reasons::path_collision(identical));
             }
             Err(error) => item.block(path_reason(&error)),
@@ -3893,6 +4122,8 @@ pub(super) fn plan_album_raw(
         );
     }
     extras.cover_owner = tracks.first().map(|track| track.id.clone());
+    let mut inspections = TrackInspectionCache::default();
+    let prepared_cover = prepare_embedded_cover(ctx, &extras);
     // A selection of single files is not the whole album.
     measure_replaygain(
         ctx,
@@ -3900,6 +4131,7 @@ pub(super) fn plan_album_raw(
         tracks,
         scope.track_ids.is_none(),
         &mut extras,
+        &mut inspections,
     );
     let mut saved = ctx.parts.db.read_blocking("management.overrides", |conn| {
         let mut all = Vec::with_capacity(tracks.len());
@@ -3923,7 +4155,7 @@ pub(super) fn plan_album_raw(
             overrides,
         })
         .collect();
-    acoustid_values(
+    acoustid_values_cached(
         ctx.parts,
         ctx.sandbox,
         &ctx.pinned.profile,
@@ -3933,6 +4165,7 @@ pub(super) fn plan_album_raw(
         !person,
         ctx.enrichment_mode,
         &mut extras,
+        Some(&mut inspections),
     );
     for ((item, track), overrides) in items.iter_mut().zip(tracks).zip(&saved) {
         // An automatic run never writes a file without the AcoustID id it
@@ -3951,6 +4184,8 @@ pub(super) fn plan_album_raw(
             album_identity_revision,
             overrides,
             &extras,
+            &prepared_cover,
+            &mut inspections,
             true,
             true,
         ) {
@@ -4069,14 +4304,17 @@ pub fn plan_one(
                 ctx.enrichment_mode,
                 ctx.persist_side_effects,
             );
+            let mut inspections = TrackInspectionCache::default();
+            let prepared_cover = prepare_embedded_cover(ctx, &extras);
             measure_replaygain(
                 ctx,
                 &scope.album_id,
                 std::slice::from_ref(track),
                 false,
                 &mut extras,
+                &mut inspections,
             );
-            acoustid_values(
+            acoustid_values_cached(
                 ctx.parts,
                 ctx.sandbox,
                 &ctx.pinned.profile,
@@ -4093,6 +4331,7 @@ pub fn plan_one(
                 false,
                 ctx.enrichment_mode,
                 &mut extras,
+                Some(&mut inspections),
             );
             if let Err(reason) = plan_file(
                 ctx,
@@ -4104,6 +4343,8 @@ pub fn plan_one(
                 album_identity_revision,
                 &overrides,
                 &extras,
+                &prepared_cover,
+                &mut inspections,
                 false,
                 false,
             ) {

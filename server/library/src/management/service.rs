@@ -2950,11 +2950,27 @@ impl Management {
         worker: &str,
         items: &[PlannedItem],
     ) -> Result<bool, ManagementError> {
+        self.keep_items_with_progress(snapshot, worker, items, None)
+    }
+
+    fn keep_items_with_progress(
+        &self,
+        snapshot: &Snapshot,
+        worker: &str,
+        items: &[PlannedItem],
+        progress: Option<(i64, &Summary)>,
+    ) -> Result<bool, ManagementError> {
         let job_id = snapshot.job.id.as_str();
+        let now = self.parts.clock.now_secs();
         self.parts
             .db
             .write_blocking(Lane::Background, "management.keep_items", |tx| {
-                store::insert_items(tx, job_id, snapshot, items, self.parts.clock.now_secs())
+                store::insert_items(tx, job_id, snapshot, items, now)?;
+                if let Some((completed, summary)) = progress {
+                    jobs::update_planning_progress(tx, job_id, worker, completed, now)?;
+                    store::update_snapshot_summary(tx, job_id, summary, now)?;
+                }
+                Ok::<_, ManagementError>(())
             })?;
         if self.checkpoint(job_id, worker)? {
             return Ok(false);
@@ -2962,11 +2978,31 @@ impl Management {
         self.heartbeat(job_id, worker)
     }
 
+    fn flush_planning_progress(
+        &self,
+        job_id: &str,
+        worker: &str,
+        completed: i64,
+        summary: &Summary,
+    ) -> Result<(), ManagementError> {
+        let now = self.parts.clock.now_secs();
+        self.parts
+            .db
+            .write_blocking(Lane::Background, "management.planning_progress", |tx| {
+                jobs::update_planning_progress(tx, job_id, worker, completed, now)?;
+                store::update_snapshot_summary(tx, job_id, summary, now)?;
+                Ok::<_, ManagementError>(())
+            })
+    }
+
     fn plan_preview(
         &self,
         snapshot: &Snapshot,
         worker: &str,
     ) -> Result<Option<Summary>, ManagementError> {
+        const PROGRESS_ALBUM_BATCH: i64 = 5;
+        const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
         let pinned = Self::pinned(snapshot)?;
         let intent = planning_intent(snapshot)?;
         let selection: Selection = serde_json::from_str(&snapshot.selection_json)?;
@@ -2981,15 +3017,27 @@ impl Management {
             .read_blocking("management.preview_albums", |conn| {
                 selection::albums(conn, &selection)
             })?;
+        let total_albums = albums.len() as i64;
+        self.parts
+            .db
+            .write_blocking(Lane::Background, "management.planning_total", |tx| {
+                jobs::set_planning_total(
+                    tx,
+                    &snapshot.job.id,
+                    worker,
+                    total_albums,
+                    self.parts.clock.now_secs(),
+                )?;
+                Ok::<_, ManagementError>(())
+            })?;
         let is_activation_dry_run =
             intent.activation_root_id.is_some() || snapshot.proposed_settings_revision.is_some();
         let person = snapshot.origin == Origin::Manual.as_str();
-        let enrichment_mode =
-            if !person || intent.fetch_online || intent.direct_apply || is_activation_dry_run {
-                PlanEnrichmentMode::LiveFetch
-            } else {
-                PlanEnrichmentMode::LocalCacheOnly
-            };
+        let enrichment_mode = if !person || intent.fetch_online || intent.direct_apply {
+            PlanEnrichmentMode::LiveFetch
+        } else {
+            PlanEnrichmentMode::LocalCacheOnly
+        };
         let ctx = PlanContext {
             parts: &self.parts,
             pinned: &pinned,
@@ -3018,7 +3066,9 @@ impl Management {
             activation_dry_run: is_activation_dry_run,
             enrichment_mode,
             persist_side_effects: true,
+            hash_source_files: true,
             force_local_tags: false,
+            persisted_blobs: std::sync::Mutex::default(),
         };
         // Files that move take their whole album along, so an album is
         // never split between its old and new folder. An
@@ -3055,6 +3105,9 @@ impl Management {
         let mut claimed = planner::ClaimedDestinations::default();
         let mut summary = Summary::default();
         let mut ordinal = 0;
+        let mut planned_albums: i64 = 0;
+        let mut flushed_albums: i64 = 0;
+        let mut last_progress_flush = std::time::Instant::now();
         for (bundle_ordinal, scope) in albums.iter().enumerate() {
             let tracks = self
                 .parts
@@ -3063,6 +3116,19 @@ impl Management {
                     selection::tracks(conn, scope)
                 })?;
             if tracks.is_empty() {
+                planned_albums += 1;
+                if planned_albums - flushed_albums >= PROGRESS_ALBUM_BATCH
+                    || last_progress_flush.elapsed() >= PROGRESS_INTERVAL
+                {
+                    self.flush_planning_progress(
+                        &snapshot.job.id,
+                        worker,
+                        planned_albums,
+                        &summary,
+                    )?;
+                    flushed_albums = planned_albums;
+                    last_progress_flush = std::time::Instant::now();
+                }
                 continue;
             }
             let at: Vec<FileAt<'_>> = tracks
@@ -3083,6 +3149,19 @@ impl Management {
                 )? {
                     summary.organized_album_count += 1;
                     summary.organized_file_count += tracks.len() as i64;
+                    planned_albums += 1;
+                    if planned_albums - flushed_albums >= PROGRESS_ALBUM_BATCH
+                        || last_progress_flush.elapsed() >= PROGRESS_INTERVAL
+                    {
+                        self.flush_planning_progress(
+                            &snapshot.job.id,
+                            worker,
+                            planned_albums,
+                            &summary,
+                        )?;
+                        flushed_albums = planned_albums;
+                        last_progress_flush = std::time::Instant::now();
+                    }
                     // Albums left out store nothing, so pausing, stopping
                     // and the lease are seen to here.
                     if summary.organized_album_count % ORGANIZED_CHECKPOINT == 0
@@ -3148,9 +3227,21 @@ impl Management {
             for item in &items {
                 summary.count(item);
             }
-            if !self.keep_items(snapshot, worker, &items)? {
+            planned_albums += 1;
+            let should_flush = planned_albums == total_albums
+                || planned_albums - flushed_albums >= PROGRESS_ALBUM_BATCH
+                || last_progress_flush.elapsed() >= PROGRESS_INTERVAL;
+            let progress = should_flush.then_some((planned_albums, &summary));
+            if !self.keep_items_with_progress(snapshot, worker, &items, progress)? {
                 return Ok(None);
             }
+            if should_flush {
+                flushed_albums = planned_albums;
+                last_progress_flush = std::time::Instant::now();
+            }
+        }
+        if flushed_albums < planned_albums {
+            self.flush_planning_progress(&snapshot.job.id, worker, planned_albums, &summary)?;
         }
         summary.selected_item_count = Some(if picked > 0 {
             picked as i64

@@ -246,7 +246,7 @@ impl TagFormat for Vorbis {
 
 /// The tag without its empty comments (`LYRICS=`, `BAND=`), which lofty
 /// drops on save.
-fn without_empty_values(mut truth: VorbisTruth) -> VorbisTruth {
+pub(super) fn without_empty_values(mut truth: VorbisTruth) -> VorbisTruth {
     truth.pairs.retain(|(_, value)| !value.is_empty());
     truth
 }
@@ -301,6 +301,7 @@ fn vorbis_native(truth: &VorbisTruth) -> BTreeMap<String, Vec<String>> {
 // Vorbis raw inventory: the comment payload lofty will not show us.
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(super) struct VorbisTruth {
     pub(super) vendor: String,
     pub(super) pairs: Vec<(String, String)>,

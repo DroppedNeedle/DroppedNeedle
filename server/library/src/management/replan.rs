@@ -248,7 +248,9 @@ impl Management {
                     activation_dry_run: false,
                     enrichment_mode,
                     persist_side_effects: true,
+                    hash_source_files: true,
                     force_local_tags,
+                    persisted_blobs: std::sync::Mutex::default(),
                 };
 
                 if let Some(dup_action) = collision_action {

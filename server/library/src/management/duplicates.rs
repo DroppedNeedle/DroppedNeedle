@@ -431,7 +431,9 @@ impl Management {
             activation_dry_run: false,
             enrichment_mode: super::enrich::PlanEnrichmentMode::LiveFetch,
             persist_side_effects: true,
+            hash_source_files: true,
             force_local_tags: false,
+            persisted_blobs: std::sync::Mutex::default(),
         };
         let albums = self
             .parts

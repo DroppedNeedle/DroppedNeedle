@@ -226,6 +226,7 @@ pub(super) enum Mp4Item {
     Bytes(Vec<u8>),
 }
 
+#[derive(Clone)]
 pub(super) struct Mp4AtomTruth {
     pub(super) kind: [u8; 4],
     pub(super) items: Vec<Mp4Item>,
@@ -242,25 +243,33 @@ fn parse_mp4_atoms(bytes: &[u8]) -> Result<Option<Vec<Mp4AtomTruth>>, Refusal> {
     let Some(moov) = find_box(&top, b"moov") else {
         return Ok(None);
     };
-    let moov_kids = read_boxes(bytes, moov.content, moov.end).map_err(no_inventory)?;
+    parse_mp4_atoms_from_moov(&bytes[moov.content..moov.end])
+}
+
+/// Walk `udta/meta/ilst` inside an already-extracted `moov` box payload.
+pub(super) fn parse_mp4_atoms_from_moov(
+    moov_bytes: &[u8],
+) -> Result<Option<Vec<Mp4AtomTruth>>, Refusal> {
+    let no_inventory = |detail: String| Refusal::NoByteInventory { detail };
+    let moov_kids = read_boxes(moov_bytes, 0, moov_bytes.len()).map_err(no_inventory)?;
     let Some(udta) = find_box(&moov_kids, b"udta") else {
         return Ok(None);
     };
-    let udta_kids = read_boxes(bytes, udta.content, udta.end).map_err(no_inventory)?;
+    let udta_kids = read_boxes(moov_bytes, udta.content, udta.end).map_err(no_inventory)?;
     let Some(meta) = find_box(&udta_kids, b"meta") else {
         return Ok(None);
     };
     if meta.content + 4 > meta.end {
         return Err(no_inventory("truncated meta box".to_owned()));
     }
-    let meta_kids = read_boxes(bytes, meta.content + 4, meta.end).map_err(no_inventory)?;
+    let meta_kids = read_boxes(moov_bytes, meta.content + 4, meta.end).map_err(no_inventory)?;
     let Some(ilst) = find_box(&meta_kids, b"ilst") else {
         return Ok(None);
     };
-    let kids = read_boxes(bytes, ilst.content, ilst.end).map_err(no_inventory)?;
+    let kids = read_boxes(moov_bytes, ilst.content, ilst.end).map_err(no_inventory)?;
     let mut atoms = Vec::with_capacity(kids.len());
     for kid in &kids {
-        let (items, types) = mp4_child_items(bytes, kid).into_iter().unzip();
+        let (items, types) = mp4_child_items(moov_bytes, kid).into_iter().unzip();
         atoms.push(Mp4AtomTruth {
             kind: kid.kind,
             items,

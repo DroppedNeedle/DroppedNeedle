@@ -52,6 +52,7 @@ mod id3;
 mod id3_bytes;
 mod id3_edit;
 mod id3_upgrade;
+mod inspect;
 mod kept;
 mod mp4;
 mod mp4_edit;
@@ -63,6 +64,7 @@ pub use document::{FieldDocument, read_document, read_document_bytes, read_field
 pub use edit::accepts;
 pub use id3_bytes::{Id3ByteReport, inspect_id3_bytes, mixed_v23_detail};
 pub use id3_upgrade::{id3_lands_as_v23, id3_lands_as_v23_bytes};
+pub use inspect::{InspectedFile, inspect_file};
 pub use kept::{LeftAlone, PicturesPlan, TagsKept, tags_kept};
 pub use raw_header::{RawHeaderKind, RawHeaderSnapshot};
 pub use v2_captured::{CapturedAtom, CapturedTags, CapturedValue, document_from_captured};
@@ -244,9 +246,9 @@ pub fn check_writable(format: AudioFormat) -> Result<(), Refusal> {
 
 /// Read-only preflight proving `at` can be saved with `edits` and `pictures`
 /// without risking data loss or corruption. Performs zero disk writes: checks
-/// container writability, parses the tag, verifies audio bounds (`audio_digest`),
+/// container writability, parses the tag header, verifies container bounds,
 /// validates edits, and runs format edit checks (such as conflicting duplicate
-/// ID3 frames and picture preservation).
+/// ID3 frames and picture preservation) without hashing audio payloads.
 pub fn check_file_writable(
     at: crate::tags::TrackFile<'_>,
     edits: &[TagEdit],
@@ -258,48 +260,7 @@ pub fn check_file_writable(
     if edits.is_empty() && pictures.is_none() {
         return Ok(());
     }
-    let bytes = at.read().map_err(|source| TagsError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
-    match format {
-        AudioFormat::Mp3 => check_as::<Id3>(path, format, &bytes, edits, pictures),
-        AudioFormat::Flac | AudioFormat::Ogg | AudioFormat::Opus => {
-            check_as::<Vorbis>(path, format, &bytes, edits, pictures)
-        }
-        AudioFormat::M4a => check_as::<Mp4>(path, format, &bytes, edits, pictures),
-        AudioFormat::Aac | AudioFormat::Wav => Ok(()),
-    }
-}
-
-fn check_as<F: TagFormat>(
-    path: &Path,
-    format: AudioFormat,
-    bytes: &[u8],
-    edits: &[TagEdit],
-    pictures: Option<&[PictureSpec]>,
-) -> Result<(), TagsError> {
-    let mut snapshot =
-        Snapshot::<F>::capture(format, bytes).map_err(|refusal| refused(path, refusal))?;
-    if pictures.is_some()
-        && let Some(detail) = F::pictures_refusal(&snapshot.pictures)
-    {
-        return Err(refused(path, Refusal::NoByteInventory { detail }));
-    }
-    snapshot.truth = snapshot
-        .truth
-        .take()
-        .map(F::prepare)
-        .transpose()
-        .map_err(|refusal| refused(path, refusal))?;
-    for edit in edits {
-        check_edit(edit).map_err(|refusal| refused(path, refusal))?;
-    }
-    let native = resolve_edits::<F>(snapshot.truth.as_ref(), edits)
-        .map_err(|refusal| refused(path, refusal))?;
-    F::check_edits(snapshot.truth.as_ref(), &native, pictures.is_some())
-        .map_err(|refusal| refused(path, refusal))?;
-    Ok(())
+    inspect::inspect_file(at, false)?.check_writable(edits, pictures)
 }
 
 /// Apply `edits` to `path` through the full wrapper pipeline, on a copy

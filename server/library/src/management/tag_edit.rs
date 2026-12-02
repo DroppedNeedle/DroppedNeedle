@@ -589,7 +589,9 @@ impl Management {
             activation_dry_run: false,
             enrichment_mode: PlanEnrichmentMode::LocalCacheOnly,
             persist_side_effects: false,
+            hash_source_files: true,
             force_local_tags: false,
+            persisted_blobs: std::sync::Mutex::default(),
         };
         let items = planner::plan_album(&ctx, &scope, &tracks, 0, 0, true, None)?;
         if let Some(blocked) = items.iter().find(|item| !item.eligibility.writes()) {
