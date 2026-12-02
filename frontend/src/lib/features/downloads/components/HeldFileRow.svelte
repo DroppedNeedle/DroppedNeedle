@@ -83,9 +83,13 @@
 		if (!heard && !artist) return null;
 		const by = artist ? ` by ${artist}` : '';
 		if (file.reason === 'tag_mismatch') return `Its tags say “${heard ?? 'unknown'}”${by}`;
-		if (file.reason === 'wrong_track') return `Tagged “${heard ?? 'unknown'}”${by}`;
-		const pct = file.evidence_score != null ? ` (${Math.round(file.evidence_score * 100)}%)` : '';
-		return `AcoustID heard “${heard ?? 'a different recording'}”${by}${pct}`;
+		if (
+			(file.reason === 'fingerprint_mismatch' || file.reason === 'fingerprint_unconfirmed') &&
+			file.evidence_score != null
+		) {
+			return `AcoustID heard “${heard ?? 'a different recording'}”${by} (${Math.round(file.evidence_score * 100)}%)`;
+		}
+		return `Tagged “${heard ?? 'unknown'}”${by}`;
 	});
 
 	// -- listen: hear whether it is really the right song --

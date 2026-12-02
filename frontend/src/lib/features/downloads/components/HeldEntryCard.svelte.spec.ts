@@ -96,3 +96,91 @@ describe('a leftover of the import folder', () => {
 		await expect.poll(() => api.calls('POST /api/v3/held/{entry_id}/discard').length).toBe(1);
 	});
 });
+
+describe('held file evidence copy', () => {
+	function heldEntry(overrides: Partial<HeldFile>): HeldEntry {
+		return {
+			id: 12,
+			origin: 'download',
+			state: 'held',
+			release_group_mbid: 'rg-1',
+			recording_mbid: null,
+			drop_item_id: null,
+			artist_name: 'The Jimi Hendrix Experience',
+			album_title: 'Electric Ladyland',
+			created_at: 1,
+			expires_at: null,
+			files: [
+				{
+					...file(6),
+					track_title: 'All Along the Watchtower',
+					source: 'deezer',
+					...overrides
+				}
+			]
+		};
+	}
+
+	it('labels file tags as Tagged instead of AcoustID heard on a weak match', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: heldEntry({
+				reason: 'weak_match',
+				reason_text: 'The files do not match the album closely enough to import them safely.',
+				reason_action: 'Review the held files.',
+				evidence_title: 'All Along the Watchtower',
+				evidence_artist: 'Jimi Hendrix',
+				evidence_score: null
+			})
+		});
+
+		await expect
+			.element(
+				page.getByText('Tagged “All Along the Watchtower” by Jimi Hendrix.', { exact: false })
+			)
+			.toBeVisible();
+		await expect
+			.element(page.getByText('AcoustID heard', { exact: false }))
+			.not.toBeInTheDocument();
+	});
+
+	it('only says AcoustID heard for fingerprint holds with an AcoustID score', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: heldEntry({
+				reason: 'fingerprint_mismatch',
+				reason_text:
+					'The audio sounds like a different recording than the track it is named after.',
+				evidence_title: 'Voodoo Child',
+				evidence_artist: 'Jimi Hendrix',
+				evidence_score: 0.94
+			})
+		});
+
+		await expect
+			.element(
+				page.getByText('AcoustID heard “Voodoo Child” by Jimi Hendrix (94%).', { exact: false })
+			)
+			.toBeVisible();
+	});
+
+	it('labels tags as Tagged on a fingerprint hold that has no AcoustID score', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: heldEntry({
+				reason: 'fingerprint_mismatch',
+				reason_text:
+					'The audio sounds like a different recording than the track it is named after.',
+				evidence_title: 'All Along the Watchtower',
+				evidence_artist: 'Jimi Hendrix',
+				evidence_score: null
+			})
+		});
+
+		await expect
+			.element(
+				page.getByText('Tagged “All Along the Watchtower” by Jimi Hendrix.', { exact: false })
+			)
+			.toBeVisible();
+		await expect
+			.element(page.getByText('AcoustID heard', { exact: false }))
+			.not.toBeInTheDocument();
+	});
+});
