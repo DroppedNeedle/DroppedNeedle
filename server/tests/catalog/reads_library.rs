@@ -330,7 +330,8 @@ async fn missing_albums_use_each_copys_edition_before_paging() {
          UPDATE local_tracks SET title='Renamed opener',title_folded='renamed opener' WHERE id='t1';
          INSERT INTO local_track_external_identities
          (local_track_id,provider,release_mbid,release_track_mbid,recording_mbid,decision_source,selected_at)
-         VALUES ('t1','musicbrainz','edition-long','edition-long-1','rec-opener','manual',1000);",
+         VALUES ('t1','musicbrainz','edition-long','edition-long-1','rec-opener','manual',1000),
+                ('t2','musicbrainz','edition-long','edition-long-2','rec-closer','manual',1000);",
     )
     .await;
     let store = SqliteIdentifyStore::new(fixture.runtime.db().clone(), Arc::new(SystemClock));
