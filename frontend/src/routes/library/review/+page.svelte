@@ -72,6 +72,7 @@
 			label="Check albums"
 			idPrefix="check-albums"
 			look="border"
+			scroll
 		>
 			{#if tab === 'reviews'}
 				<ReviewQueue />

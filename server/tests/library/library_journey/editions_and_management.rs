@@ -7504,6 +7504,53 @@ async fn activation_preflight_5_album_sample_confirms_and_organize_existing_work
     for idx in 0..6 {
         managed.add_album(&format!("album-{idx}"), 1).await;
     }
+    // Add one unmatched album so we verify preflight's waiting_unorganized_albums
+    // matches overview's waiting_clean_albums (6) rather than total_root_albums (7).
+    let unmatched_file = plant(
+        &managed.music,
+        "UnmatchedSample/01.flac",
+        "management_full.flac",
+    );
+    droppedneedle_library::tags::save_tags(
+        &unmatched_file,
+        &[
+            droppedneedle_library::tags::TagEdit::verbatim(
+                droppedneedle_library::tags::TagField::Album,
+                vec!["Unmatched Sample".to_owned()],
+            ),
+            droppedneedle_library::tags::TagEdit::verbatim(
+                droppedneedle_library::tags::TagField::Title,
+                vec!["Track 1".to_owned()],
+            ),
+            droppedneedle_library::tags::TagEdit::verbatim(
+                droppedneedle_library::tags::TagField::MusicBrainzReleaseId,
+                Vec::new(),
+            ),
+            droppedneedle_library::tags::TagEdit::verbatim(
+                droppedneedle_library::tags::TagField::MusicBrainzReleaseGroupId,
+                Vec::new(),
+            ),
+        ],
+    )
+    .expect("unmatched sample tagged");
+    rescan(&managed.library).await;
+    let unmatched_id: String = managed
+        .db()
+        .query_row(
+            "SELECT id FROM local_albums WHERE title = 'Unmatched Sample'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("unmatched sample id");
+    managed
+        .db()
+        .execute(
+            "INSERT INTO library_album_match_state \
+             (local_album_id, state, reason_code, updated_at) \
+             VALUES (?1, 'unmatched', 'NO_CANDIDATE', 1)",
+            [&unmatched_id],
+        )
+        .expect("flag unmatched sample");
 
     let jobs_before = managed.count("SELECT COUNT(*) FROM library_operation_jobs");
     let blobs_before = managed.count("SELECT COUNT(*) FROM library_publish_blob_refs");
@@ -7553,8 +7600,18 @@ async fn activation_preflight_5_album_sample_confirms_and_organize_existing_work
     .await
     .expect("spawn_blocking preflight")
     .expect("preflight succeeds");
-    assert_eq!(preflight.total_root_albums, 6);
+    let overview_before = management.overview().expect("overview before preflight");
+    let music_before = overview_before
+        .roots
+        .iter()
+        .find(|r| r.root_id == "music")
+        .expect("music root summary");
+    assert_eq!(preflight.total_root_albums, 7);
     assert_eq!(preflight.waiting_unorganized_albums, 6);
+    assert_eq!(
+        preflight.waiting_unorganized_albums as i64,
+        music_before.waiting_clean_albums
+    );
     assert_eq!(preflight.sampled_albums.len(), 5);
     assert_eq!(
         managed.count("SELECT COUNT(*) FROM library_operation_jobs"),

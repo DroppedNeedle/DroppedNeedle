@@ -397,7 +397,7 @@
 							<span class="font-display text-2xl tabular-nums text-success">
 								{organizedCount.toLocaleString()}
 							</span>
-							<span class="ml-1.5 text-sm text-muted">organized</span>
+							<span class="ml-1.5 text-sm text-muted">up to date</span>
 						</div>
 						<div>
 							<span class="font-display text-2xl tabular-nums text-title">
@@ -416,7 +416,7 @@
 					<div class="flex flex-wrap items-center gap-2">
 						{#if waitingCount > 5 && !activeTryFive}
 							<Button
-								variant="warning"
+								variant="outline"
 								size="sm"
 								disabled={activeJobRunning || !hasScopeRoots}
 								loading={directOrganize.isPending && pendingDirectAction === 'try5'}
@@ -444,7 +444,7 @@
 							pendingLabel="Building preview..."
 							onclick={runReviewFirst}
 						>
-							{activePreviewId ? 'Rebuild review' : 'Review them first'}
+							{activePreviewId ? 'Rebuild review' : 'Review changes first'}
 						</AsyncButton>
 					</div>
 				</div>
@@ -457,8 +457,7 @@
 							<TriangleAlert class="size-4 shrink-0 text-muted" aria-hidden="true" />
 							<span>
 								<strong>{loadedOverview.stale_rules_albums.toLocaleString()}</strong>
-								{loadedOverview.stale_rules_albums === 1 ? 'album was' : 'albums were'} organized under
-								older rules.
+								{loadedOverview.stale_rules_albums === 1 ? 'album follows' : 'albums follow'} older rules.
 							</span>
 						</div>
 						<Button variant="ghost" size="xs" onclick={() => void runReviewFirst()}>

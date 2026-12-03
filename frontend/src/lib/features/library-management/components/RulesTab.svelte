@@ -853,6 +853,7 @@
 								</div>
 								<ContextMenu
 									trigger="button"
+									size="sm"
 									label="Rule set actions"
 									items={profileMenuItems}
 									position="end"
@@ -1074,7 +1075,6 @@
 										<ToggleRow
 											label="Lyrics & ReplayGain"
 											description="Optional lyrics and volume leveling tags."
-											reserveControl
 											bind:checked={
 												() => enrichmentEnabled,
 												(on) => {
@@ -1167,7 +1167,7 @@
 
 						<!-- Desktop Sticky Right Column: PaperPanel Live Receipt -->
 						<aside
-							class="hidden xl:sticky xl:top-6 xl:block"
+							class="hidden xl:sticky xl:top-4 xl:block"
 							aria-label="Live album preview receipt"
 						>
 							<RulesReceiptPanel
@@ -1244,7 +1244,9 @@
 								(item) => item.root_id === root.id
 							)}
 							<Card as="article" variant="bordered" padding="md">
-								<div class="flex flex-wrap items-start justify-between gap-3">
+								<div
+									class="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between"
+								>
 									<div class="min-w-0 flex-1">
 										<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
 											<h3 class="font-semibold text-title">{root.label}</h3>
@@ -1254,7 +1256,7 @@
 										</div>
 										<p class="mt-0.5 text-xs text-muted">
 											{#if rootSummary}
-												{rootSummary.organized_albums.toLocaleString()} organized ·
+												{rootSummary.organized_albums.toLocaleString()} up to date ·
 												{rootSummary.waiting_clean_albums.toLocaleString()} to go ·
 											{/if}
 											<a class="link" href={withBasePath('/settings?tab=library')}>
@@ -1262,16 +1264,18 @@
 											</a>
 										</p>
 									</div>
-									<SegmentedChoice
-										label={`Automation mode for ${root.label}`}
-										options={[
-											{ value: 'hands_off', label: 'Hands off' },
-											{ value: 'manual', label: 'When I ask' },
-											{ value: 'automatic', label: 'Automatic' }
-										]}
-										value={mode}
-										onchange={(next) => handleFolderModeChange(root.id, next)}
-									/>
+									<div class="shrink-0">
+										<SegmentedChoice
+											label={`Automation mode for ${root.label}`}
+											options={[
+												{ value: 'hands_off', label: 'Hands off' },
+												{ value: 'manual', label: 'When I ask' },
+												{ value: 'automatic', label: 'Automatic' }
+											]}
+											value={mode}
+											onchange={(next) => handleFolderModeChange(root.id, next)}
+										/>
+									</div>
 								</div>
 
 								{#if mode === 'automatic'}
@@ -1619,6 +1623,7 @@
 								taggingScripts={draft.tagging_scripts}
 								bind:selectedAlbumId={selectedSampleAlbumId}
 								bind:receipt={liveReceipt}
+								hideEyebrow
 							/>
 						{/if}
 					</div>

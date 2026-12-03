@@ -6,6 +6,8 @@
 		release: string | null;
 		name: string;
 		facts: string;
+		/** Distinguishing metadata (label, catalog number, barcode, full date) shown when two rows match. */
+		extraFacts?: string[];
 		fit: string | null;
 		/** Match percentage (0-100) from MusicBrainz candidate scoring, when known. */
 		matchPercent?: number | null;
@@ -47,6 +49,45 @@
 		onselect,
 		currentLabel = 'Yours now'
 	}: Props = $props();
+
+	// Disambiguate rows that would otherwise render identical name + facts lines
+	// by appending label / catalog number / barcode / exact date when available.
+	const displayGroups = $derived.by((): EditionGroup[] => {
+		const counts: Record<string, number> = Object.create(null);
+		for (const group of groups) {
+			for (const row of group.rows) {
+				const sig = `${row.name}\0${row.facts}`;
+				counts[sig] = (counts[sig] ?? 0) + 1;
+			}
+		}
+		const withExtras = groups.map((group) => ({
+			...group,
+			rows: group.rows.map((row) => {
+				const sig = `${row.name}\0${row.facts}`;
+				if ((counts[sig] ?? 0) <= 1) return row;
+				const extras = (row.extraFacts ?? []).filter((item) => item && !row.facts.includes(item));
+				const detail = extras.slice(0, 2).join(' · ');
+				if (!detail) return row;
+				return { ...row, facts: row.facts ? `${row.facts} · ${detail}` : detail };
+			})
+		}));
+		const afterCounts: Record<string, number> = Object.create(null);
+		for (const group of withExtras) {
+			for (const row of group.rows) {
+				const sig = `${row.name}\0${row.facts}`;
+				afterCounts[sig] = (afterCounts[sig] ?? 0) + 1;
+			}
+		}
+		return withExtras.map((group) => ({
+			...group,
+			rows: group.rows.map((row) => {
+				const sig = `${row.name}\0${row.facts}`;
+				if ((afterCounts[sig] ?? 0) <= 1 || !row.release) return row;
+				const tag = `#${row.release.slice(0, 8)}`;
+				return { ...row, facts: row.facts ? `${row.facts} · ${tag}` : tag };
+			})
+		}));
+	});
 </script>
 
 <div class="flex flex-col gap-4">
@@ -59,7 +100,7 @@
 		/>
 	{/if}
 
-	{#each groups as group (group.id)}
+	{#each displayGroups as group (group.id)}
 		{#if group.rows.length}
 			<section aria-labelledby="edition-group-{group.id}">
 				<h3

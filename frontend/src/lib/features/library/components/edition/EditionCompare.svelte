@@ -254,11 +254,31 @@
 	}
 
 	const cleanMatchCount = $derived(rows.filter(isCleanMatch).length);
+	const minorDiffCount = $derived(
+		rows.filter((row) => row.state === 'fits' && !isCleanMatch(row)).length
+	);
+	const unmatchedDiffCount = $derived(rows.filter((row) => row.state !== 'fits').length);
 	const diffRowCount = $derived(rows.length - cleanMatchCount);
 	const canCollapseClean = $derived(cleanMatchCount > 0 && diffRowCount > 0);
 	const visibleRows = $derived(
 		canCollapseClean && !showAllTracks ? rows.filter((row) => !isCleanMatch(row)) : rows
 	);
+	const collapseSummary = $derived.by(() => {
+		const exactLabel = `${cleanMatchCount} ${cleanMatchCount === 1 ? 'track matches' : 'tracks match'} exactly`;
+		if (unmatchedDiffCount === 0) {
+			return showAllTracks
+				? `${exactLabel} · ${minorDiffCount} with minor title or length differences`
+				: `${exactLabel} · showing ${minorDiffCount} with minor title or length differences`;
+		}
+		if (minorDiffCount === 0) {
+			return showAllTracks
+				? `${exactLabel} · ${unmatchedDiffCount} unmatched`
+				: `${exactLabel} · showing ${unmatchedDiffCount} unmatched`;
+		}
+		return showAllTracks
+			? `${exactLabel} · ${minorDiffCount} with minor differences · ${unmatchedDiffCount} unmatched`
+			: `${exactLabel} · showing ${diffRowCount} with differences or unmatched`;
+	});
 
 	// Another edition starts clean. A plan read again for the same edition
 	// keeps the open picker and each row's message.
@@ -400,10 +420,7 @@
 {/if}
 {#if canCollapseClean}
 	<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
-		<span>
-			{cleanMatchCount} of {plan.tracks.length}
-			{plan.tracks.length === 1 ? 'track matches' : 'tracks match'} cleanly
-		</span>
+		<span>{collapseSummary}</span>
 		<Button variant="ghost" size="xs" onclick={() => (showAllTracks = !showAllTracks)}>
 			{showAllTracks ? 'Show differences only' : `Show all ${rows.length} tracks`}
 		</Button>
@@ -444,9 +461,7 @@
 			</span>
 			<span class="col-start-2 min-w-0 md:col-start-auto" role="cell">
 				{#if row.file}
-					<span class="font-mono text-xs text-muted {differs ? 'mr-1' : 'md:hidden'}">
-						your file:
-					</span>
+					<span class="mr-1 font-mono text-xs text-muted md:hidden">Your file:</span>
 					<span class="break-words {differs ? 'font-mono text-xs text-base-content/80' : ''}">
 						{row.file.title}
 					</span>

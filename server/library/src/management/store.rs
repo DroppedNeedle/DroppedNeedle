@@ -851,7 +851,12 @@ pub struct PreflightAlbumCandidate {
     pub max_disc: i64,
     pub track_count: i64,
     pub is_matched: bool,
+    pub is_flagged: bool,
     pub is_unconfirmed: bool,
+    pub is_custom: bool,
+    pub is_excluded: bool,
+    pub is_taken_over: bool,
+    pub has_queue_error: bool,
     pub is_organized: bool,
 }
 
@@ -861,12 +866,19 @@ pub fn activation_preflight_albums(
     conn: &Connection,
     root_id: &str,
     profile_id: &str,
-    profile_revision: &str,
+    profile_revisions_json: &str,
     naming_revision: &str,
+    tagging_scripts_key: &str,
 ) -> rusqlite::Result<Vec<PreflightAlbumCandidate>> {
     let mut stmt = conn.prepare_cached(sql::ACTIVATION_PREFLIGHT_ALBUMS.text())?;
     let rows = stmt.query_map(
-        params![root_id, profile_id, profile_revision, naming_revision],
+        params![
+            root_id,
+            profile_id,
+            profile_revisions_json,
+            naming_revision,
+            tagging_scripts_key
+        ],
         ActivationPreflightAlbumRow::read,
     )?;
     rows.map(|row| {
@@ -881,7 +893,12 @@ pub fn activation_preflight_albums(
             max_disc: r.max_disc,
             track_count: r.track_count,
             is_matched: r.is_matched,
+            is_flagged: r.is_flagged,
             is_unconfirmed: r.is_unconfirmed,
+            is_custom: r.is_custom,
+            is_excluded: r.is_excluded,
+            is_taken_over: r.is_taken_over,
+            has_queue_error: r.has_queue_error,
             is_organized: r.is_organized,
         })
     })

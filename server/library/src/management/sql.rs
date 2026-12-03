@@ -696,6 +696,8 @@ droppedneedle_kernel::sql! {
                    (ae.local_album_id IS NOT NULL AND " + (accepted!("ae")) + ") AS is_matched, \
                    (" + (match_flagged!("a.id")) + ") AS is_flagged, \
                    (c.manifest_id IS NOT NULL) AS is_custom, \
+                   EXISTS (SELECT 1 FROM library_album_looks_wrong lw WHERE lw.local_album_id = a.id) AS is_looks_wrong, \
+                   EXISTS (SELECT 1 FROM library_identify_reviews rv WHERE rv.local_album_id = a.id AND rv.state = 'pending') AS has_pending_review, \
                    EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) AS is_excluded, \
                    EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) AS is_taken_over, \
                    EXISTS (SELECT 1 FROM library_management_automatic_queue q WHERE q.local_album_id = a.id AND q.last_reason_code IS NOT NULL AND q.last_reason_code <> 'SOURCES_DEFERRED') AS has_queue_error, \
@@ -717,7 +719,7 @@ droppedneedle_kernel::sql! {
         SELECT root_id, \
                COUNT(*) AS total_albums, \
                COALESCE(SUM(CASE WHEN is_matched THEN 1 ELSE 0 END), 0) AS matched_albums, \
-               COALESCE(SUM(CASE WHEN NOT is_excluded AND root_policy NOT IN ('local_metadata', 'excluded') AND ((NOT is_matched AND NOT is_custom) OR is_flagged) THEN 1 ELSE 0 END), 0) AS needs_identification_albums, \
+               COALESCE(SUM(CASE WHEN root_policy NOT IN ('local_metadata', 'excluded') AND (is_flagged OR is_looks_wrong OR has_pending_review) THEN 1 ELSE 0 END), 0) AS needs_identification_albums, \
                COALESCE(SUM(CASE WHEN is_organized THEN 1 ELSE 0 END), 0) AS organized_albums, \
                COALESCE(SUM(CASE WHEN NOT is_excluded AND NOT is_taken_over AND NOT is_organized AND has_stale_rules THEN 1 ELSE 0 END), 0) AS stale_rules_albums, \
                COALESCE(SUM(CASE WHEN (is_matched OR (is_custom AND NOT is_flagged)) AND NOT is_excluded AND NOT is_taken_over AND root_policy NOT IN ('local_metadata', 'excluded') AND NOT is_organized AND NOT has_queue_error THEN 1 ELSE 0 END), 0) AS waiting_clean_albums, \
@@ -903,25 +905,71 @@ droppedneedle_kernel::sql! {
         FROM local_albums a WHERE a.id = ?1 AND " + (owned_album!("a"));
     /// Live albums in root `?1` with lightweight stratification signals for
     /// stateless activation sample-check preflight (strictly read-only).
-    /// `?2` is profile_id, `?3` is profile_revision, `?4` is naming_revision.
-    pub(super) ACTIVATION_PREFLIGHT_ALBUMS = "SELECT a.id, a.row_revision, a.title, \
+    /// `?2` is profile_id, `?3` is JSON array of profile revisions,
+    /// `?4` is naming_revision, `?5` is tagging_scripts_key.
+    pub(super) ACTIVATION_PREFLIGHT_ALBUMS = "WITH profile_revs AS ( \
+            SELECT value AS profile_rev FROM json_each(?3) \
+        ), \
+        job_scripts AS ( \
+            SELECT js.job_id, \
+                   COALESCE( \
+                       (SELECT group_concat(json_extract(ts.value, '$.id') || ':' || json_extract(ts.value, '$.revision'), char(10)) \
+                        FROM (SELECT value FROM json_each(js.profile_snapshot_json, '$.tagging_scripts') ORDER BY CAST(key AS INTEGER)) ts), \
+                       '' \
+                   ) AS tagging_scripts_key \
+            FROM library_management_job_snapshots js \
+            WHERE js.job_id IN ( \
+                SELECT DISTINCT last_operation_job_id \
+                FROM library_track_management_state \
+                WHERE last_operation_job_id IS NOT NULL \
+            ) \
+        ) \
+        SELECT a.id, a.row_revision, a.title, \
         a.album_artist_name, a.year, a.is_compilation, \
         EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id) AS has_cover, \
         COALESCE(MAX(t.disc_number), 1) AS max_disc, \
         COUNT(t.id) AS track_count, \
-        EXISTS (SELECT 1 FROM local_album_external_identities e \
-            WHERE e.local_album_id = a.id AND e.provider = 'musicbrainz' \
-            AND " + (accepted!("e")) + ") AS is_matched, \
+        (ae.local_album_id IS NOT NULL AND " + (accepted!("ae")) + ") AS is_matched, \
+        (" + (match_flagged!("a.id")) + ") AS is_flagged, \
         " + (crate::match_flag_state!("a.id", "unconfirmed")) + " AS is_unconfirmed, \
-        SUM(CASE WHEN s.last_outcome = 'succeeded' \
-            AND s.applied_profile_id = ?2 \
-            AND s.applied_profile_revision = ?3 \
-            AND s.applied_naming_script_revision = ?4 \
-            AND s.managed_root_id = t.root_id THEN 1 ELSE 0 END) = COUNT(t.id) AS is_organized \
+        (c.manifest_id IS NOT NULL) AS is_custom, \
+        EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) AS is_excluded, \
+        EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) AS is_taken_over, \
+        EXISTS (SELECT 1 FROM library_management_automatic_queue q WHERE q.local_album_id = a.id AND q.last_reason_code IS NOT NULL AND q.last_reason_code <> 'SOURCES_DEFERRED') AS has_queue_error, \
+        (NOT EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) \
+         AND NOT EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) \
+         AND SUM(CASE WHEN COALESCE( \
+             ?2 <> '' \
+             AND s.last_outcome = 'succeeded' \
+             AND s.applied_profile_id = ?2 \
+             AND pr.profile_rev IS NOT NULL \
+             AND s.applied_naming_script_revision = ?4 \
+             AND jsc.job_id IS NOT NULL AND jsc.tagging_scripts_key = ?5 \
+             AND s.managed_root_id = t.root_id \
+             AND i.applied_album_identity_revision = COALESCE(ae.row_revision, 0) \
+             AND i.applied_track_identity_revision = COALESCE(te.row_revision, 0) \
+             AND ( \
+                 (ae.release_mbid IS NOT NULL AND i.applied_release_mbid = ae.release_mbid) \
+                 OR (ae.release_mbid IS NULL AND c.manifest_id IS NOT NULL AND i.applied_release_mbid = 'custom:' || c.manifest_id) \
+                 OR (ae.release_mbid IS NULL AND c.manifest_id IS NULL) \
+             ) \
+             AND ( \
+                 (te.release_track_mbid IS NOT NULL AND i.applied_release_track_mbid = te.release_track_mbid) \
+                 OR (te.release_track_mbid IS NULL AND c.manifest_id IS NOT NULL AND i.applied_release_track_mbid = 'custom:' || c.manifest_id) \
+                 OR (te.release_track_mbid IS NULL AND c.manifest_id IS NULL) \
+             ), \
+             0 \
+         ) = 1 THEN 1 ELSE 0 END) = COUNT(t.id)) AS is_organized \
         FROM local_albums a \
-        JOIN local_tracks t ON t.local_album_id = a.id AND +t.availability = 'indexed' \
+        JOIN local_tracks t ON t.local_album_id = a.id AND +t.availability = 'indexed' AND t.root_id = ?1 \
+        LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
+        LEFT JOIN library_custom_edition_active c ON c.local_album_id = a.id \
         LEFT JOIN library_track_management_state s ON s.local_track_id = t.id \
-        WHERE t.root_id = ?1 AND " + (owned_album!("a")) + " \
+        LEFT JOIN library_track_management_identity i ON i.local_track_id = t.id \
+        LEFT JOIN local_track_external_identities te ON te.local_track_id = t.id AND te.provider = 'musicbrainz' \
+        LEFT JOIN profile_revs pr ON pr.profile_rev = s.applied_profile_revision \
+        LEFT JOIN job_scripts jsc ON jsc.job_id = s.last_operation_job_id \
+        WHERE a.root_id = ?1 AND " + (owned_album!("a")) + " \
         GROUP BY a.id \
         ORDER BY a.id";
     /// Drop one field's kept value on a subject.
@@ -1281,7 +1329,12 @@ droppedneedle_kernel::sql! {
         max_disc: i64,
         track_count: i64,
         is_matched: bool,
+        is_flagged: bool,
         is_unconfirmed: bool,
+        is_custom: bool,
+        is_excluded: bool,
+        is_taken_over: bool,
+        has_queue_error: bool,
         is_organized: bool,
     }
 }

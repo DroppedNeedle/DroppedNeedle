@@ -32,6 +32,7 @@
 		NO_SOURCE_SENTENCE,
 		REPLACE_NEEDS_MISSING_HELP,
 		REPLACE_VERSIONS_HELP,
+		catalogNumberLabel,
 		countryLabel,
 		editionName,
 		editionYear,
@@ -179,7 +180,7 @@
 			{@const versions = plan.other_version_count}
 			{@const editionFacts = [
 				plan.edition.label,
-				plan.edition.catalog_number,
+				catalogNumberLabel(plan.edition.catalog_number),
 				plan.edition.barcode
 			].filter((fact): fact is string => Boolean(fact))}
 			<header class="flex items-start gap-4">
