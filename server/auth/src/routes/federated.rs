@@ -537,7 +537,8 @@ async fn start_rendered(
 }
 
 /// Start a Plex sign-in: mints a PIN, its browser URL, and the secret
-/// every poll must present. 503 while Plex login is switched off.
+/// every poll must present. 503 while Plex login is switched off or no Plex
+/// server is set up.
 #[utoipa::path(
     post,
     tag = "auth",
@@ -545,7 +546,7 @@ async fn start_rendered(
     responses(
         (status = 200, description = "Fresh PIN, browser URL and poll secret", body = PlexStartBody),
         (status = 403, description = "First-admin setup must run first"),
-        (status = 503, description = "Plex login is off, or Plex is unreachable")
+        (status = 503, description = "Plex login is off, no Plex server is set up, or Plex is unreachable")
     )
 )]
 pub async fn plex_start_handler(

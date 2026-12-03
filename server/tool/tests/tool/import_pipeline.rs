@@ -1992,3 +1992,127 @@ async fn a_local_row_keeps_its_uid_on_an_account_with_no_username() {
     assert_eq!(hash, BCRYPT_HASH);
     assert_eq!(scheme, "bcrypt");
 }
+
+/// Importing `plex_settings` with `login_enabled: true` without a valid URL
+/// and non-blank token switches Plex login off, adds a summary note, and
+/// stays idempotent on re-import; a complete configuration keeps it on.
+#[tokio::test]
+async fn plex_login_import_disables_when_server_missing_and_preserves_when_valid() {
+    const DISABLE_NOTE: &str = "Plex login was switched off because no valid Plex server URL and \
+         token were set. Configure Plex under Settings > Plex to turn it back on.";
+    let fixture = Fixture::shared();
+
+    let incomplete_cases: &[(&str, Value)] = &[
+        (
+            "blank url and empty sealed token",
+            json!({
+                "plex_url": "",
+                "plex_token": fixture.seal(""),
+                "enabled": false,
+                "login_enabled": true,
+            }),
+        ),
+        (
+            "valid url and whitespace sealed token",
+            json!({
+                "plex_url": "http://plex:32400",
+                "plex_token": fixture.seal("   "),
+                "enabled": false,
+                "login_enabled": true,
+            }),
+        ),
+        (
+            "malformed url and valid sealed token",
+            json!({
+                "plex_url": "ftp://plex:32400",
+                "plex_token": fixture.seal("live-token"),
+                "enabled": false,
+                "login_enabled": true,
+            }),
+        ),
+    ];
+
+    for (label, plex) in incomplete_cases {
+        let mut export = fixture.shell();
+        export["settings"]["plex_settings"] = plex.clone();
+
+        let (target_db, _target) = migrated_file();
+        let (_dir, config_path, crypto) = scratch_config("plex-incomplete");
+        let first = run_import(import_request(
+            &export,
+            target_db.clone(),
+            config_path.clone(),
+            crypto,
+        ))
+        .await;
+        assert_eq!(
+            first.exit.code,
+            ExitCode::Ok,
+            "{label}: {}",
+            first.exit.message
+        );
+        assert!(
+            first.notes.iter().any(|note| note == DISABLE_NOTE),
+            "{label}: expected disable note, got {:?}",
+            first.notes
+        );
+        let stored = stored_settings(&target_db);
+        assert_eq!(
+            stored["plex_settings"]["login_enabled"],
+            json!(false),
+            "{label}: login_enabled must be switched off"
+        );
+
+        let rows_before = settings_rows(&target_db);
+        let runs_before = count(&target_db, "import_runs");
+        let second = run_import(import_request(
+            &export,
+            target_db.clone(),
+            config_path,
+            test_crypto(),
+        ))
+        .await;
+        assert_eq!(
+            second.exit.code,
+            ExitCode::Ok,
+            "{label}: {}",
+            second.exit.message
+        );
+        assert_eq!(
+            settings_rows(&target_db),
+            rows_before,
+            "{label}: re-import must not rewrite settings"
+        );
+        assert_eq!(
+            count(&target_db, "import_runs"),
+            runs_before,
+            "{label}: re-import writes zero runs"
+        );
+    }
+
+    // Complete configuration keeps login_enabled: true with no disable note.
+    let mut valid_export = fixture.shell();
+    valid_export["settings"]["plex_settings"] = json!({
+        "plex_url": "http://plex:32400",
+        "plex_token": fixture.seal("live-token"),
+        "enabled": false,
+        "login_enabled": true,
+    });
+    let (target_db, _target) = migrated_file();
+    let (_dir, config_path, crypto) = scratch_config("plex-valid");
+    let report = run_import(import_request(
+        &valid_export,
+        target_db.clone(),
+        config_path,
+        crypto,
+    ))
+    .await;
+    assert_eq!(report.exit.code, ExitCode::Ok, "{}", report.exit.message);
+    assert!(
+        !report.notes.iter().any(|note| note == DISABLE_NOTE),
+        "valid config must not emit disable note: {:?}",
+        report.notes
+    );
+    let stored = stored_settings(&target_db);
+    assert_eq!(stored["plex_settings"]["login_enabled"], json!(true));
+}

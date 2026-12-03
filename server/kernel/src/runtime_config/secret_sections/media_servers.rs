@@ -131,6 +131,29 @@ impl SecretSection for NavidromeConnection {
 
 // --- plex_settings ----------------------------------------------------------
 
+/// Whether `raw` is a usable Plex server base URL: an `http://` or
+/// `https://` address with a non-empty host and no credentials, query,
+/// fragment, whitespace, or control characters.
+#[must_use]
+pub fn is_valid_plex_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        || trimmed.contains('@')
+        || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://"))
+    {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    url.host_str().is_some_and(|host| !host.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
 /// Plex connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, ToSchema)]
 #[serde(default)]
@@ -148,8 +171,40 @@ pub struct PlexConnection {
     pub music_library_ids: Vec<String>,
 }
 
+impl PlexConnection {
+    /// Whether Plex sign-in can run: the switch is on and both a valid
+    /// Plex server URL and a non-blank token are saved. Call on a decrypted
+    /// (`Plain`) section.
+    #[must_use]
+    pub fn login_ready(&self) -> bool {
+        self.login_enabled && is_valid_plex_url(&self.plex_url) && !self.plex_token.is_blank()
+    }
+}
+
 impl Section for PlexConnection {
     const KEY: &'static str = "plex_settings";
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        let url = self.plex_url.trim();
+        if url.is_empty() {
+            if self.login_enabled {
+                return Err(ConfigError::Validation {
+                    section: Self::KEY,
+                    field: "plex_url",
+                    reason: "required while login with Plex is enabled".to_owned(),
+                });
+            }
+            return Ok(());
+        }
+        if !is_valid_plex_url(url) {
+            return Err(ConfigError::Validation {
+                section: Self::KEY,
+                field: "plex_url",
+                reason: "must be an http:// or https:// address with no credentials".to_owned(),
+            });
+        }
+        Ok(())
+    }
 
     fn normalize(&mut self) {
         self.plex_url = self.plex_url.trim().to_owned();
@@ -165,5 +220,84 @@ impl SecretSection for PlexConnection {
             value: &mut self.plex_token,
             strip: false,
         }]
+    }
+
+    fn validate_resolved(&self) -> Result<(), ConfigError> {
+        if self.login_enabled && self.plex_token.is_blank() {
+            return Err(ConfigError::Validation {
+                section: Self::KEY,
+                field: "plex_token",
+                reason: "required while login with Plex is enabled".to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plex_url_validation_accepts_plain_http_and_https_addresses() {
+        for valid in [
+            "http://plex:32400",
+            "https://plex.example.com",
+            "https://plex.example.com:32400/",
+            "http://192.168.1.50:32400",
+            "http://[::1]:32400",
+            "  http://plex:32400  ",
+            "https://plex.example.com/subpath",
+        ] {
+            assert!(is_valid_plex_url(valid), "expected valid: {valid:?}");
+        }
+        for invalid in [
+            "",
+            "   ",
+            "plex:32400",
+            "ftp://plex:32400",
+            "HTTP://plex:32400",
+            "HTTPS://plex:32400",
+            "http://",
+            "http://:32400",
+            "http://@plex:32400",
+            "http://user:pass@plex:32400",
+            "http://plex:32400?x=1",
+            "http://plex:32400?",
+            "http://plex:32400#f",
+            "http://plex:32400#",
+            "http://plex :32400",
+            "http://plex:32400\nfoo",
+            "http://plex:32400\tfoo",
+            "http://plex:32400\x00",
+        ] {
+            assert!(!is_valid_plex_url(invalid), "expected invalid: {invalid:?}");
+        }
+    }
+
+    #[test]
+    fn plex_login_ready_requires_switch_valid_url_and_non_blank_token() {
+        let mut conn = PlexConnection {
+            plex_url: "http://plex:32400".to_owned(),
+            plex_token: Secret::new("live-token"),
+            enabled: false,
+            login_enabled: true,
+            music_library_ids: Vec::new(),
+        };
+        assert!(conn.login_ready());
+
+        conn.login_enabled = false;
+        assert!(!conn.login_ready());
+
+        conn.login_enabled = true;
+        conn.plex_url = String::new();
+        assert!(!conn.login_ready());
+
+        conn.plex_url = "ftp://plex:32400".to_owned();
+        assert!(!conn.login_ready());
+
+        conn.plex_url = "http://plex:32400".to_owned();
+        conn.plex_token = Secret::new("   ");
+        assert!(!conn.login_ready());
     }
 }

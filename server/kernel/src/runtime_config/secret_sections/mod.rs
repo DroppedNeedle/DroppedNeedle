@@ -11,7 +11,10 @@
 //!   stripped and re-encrypted (empty stays empty).
 //!
 //! `validate()` never inspects secret contents (on the save path they may
-//! hold the mask) and `normalize()` never touches them.
+//! hold the mask) and `normalize()` never touches them. Sections whose
+//! validity depends on decrypted secret contents implement
+//! [`SecretSection::validate_resolved`], which runs after mask resolution
+//! and before the write lands.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -48,11 +51,19 @@ pub struct SecretField<'a> {
 }
 
 /// A [`Section`] with encrypted secret fields.
-pub trait SecretSection: Section {
+pub trait SecretSection: Section + Clone {
     /// Every secret field in struct order. Order is part of the contract:
     /// the store pairs incoming and stored fields positionally, which is
     /// why variable-length lists (indexers) do not implement this trait.
     /// A test over the section list finds every `Secret` field by type and
     /// fails when one is left out here.
     fn secret_fields(&mut self) -> Vec<SecretField<'_>>;
+
+    /// Reject invalid combinations that depend on decrypted secret contents.
+    /// Runs on the decrypted section after mask resolution
+    /// (`ConfigStore::save_secret_blocking` and `update_secret_blocking`),
+    /// before writing.
+    fn validate_resolved(&self) -> Result<(), ConfigError> {
+        Ok(())
+    }
 }

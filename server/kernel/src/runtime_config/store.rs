@@ -541,6 +541,7 @@ impl ConfigStore {
                 // It holds no secret a mask could keep: a save that sends
                 // the mask is refused, so a secret is never wiped by a
                 // save that meant to keep it.
+                let mut replaced_unreadable: Option<ConfigError> = None;
                 let stored: S = match decode_value(S::KEY, stored.as_ref()) {
                     Ok(stored) => stored,
                     Err(error) => {
@@ -557,11 +558,17 @@ impl ConfigStore {
                                 reason: format!("{reason}; enter its secrets again to replace it"),
                             });
                         }
-                        tracing::warn!(%error, "a settings section that did not read is replaced by a save");
+                        replaced_unreadable = Some(error);
                         S::default()
                     }
                 };
                 let sealed = self.seal(normalized, stored)?;
+                let mut resolved = sealed.0.clone();
+                self.decrypt_in_place(&mut resolved)?;
+                resolved.validate_resolved()?;
+                if let Some(error) = replaced_unreadable {
+                    tracing::warn!(%error, "a settings section that did not read is replaced by a save");
+                }
                 Ok::<_, ConfigError>(Change::Write(encode_sealed::<S>(&sealed)?, sealed))
             },
         )
@@ -597,6 +604,9 @@ impl ConfigStore {
                 let mut normalized = proposed;
                 normalized.normalize();
                 let sealed = self.seal(normalized, stored)?;
+                let mut resolved = sealed.0.clone();
+                self.decrypt_in_place(&mut resolved)?;
+                resolved.validate_resolved()?;
                 Ok(Change::Write(encode_sealed::<S>(&sealed)?, sealed))
             },
         )
@@ -1246,5 +1256,52 @@ mod tests {
             })
             .unwrap();
         assert_eq!(live.get().unwrap().api_key.expose(), "saved");
+    }
+
+    #[test]
+    fn validate_resolved_rejects_blank_resolved_secret_on_save_and_update() {
+        use crate::runtime_config::mask::SECRET_MASK;
+        use crate::runtime_config::secret_sections::PlexConnection;
+
+        let dir = TestDir::new("store-validate-resolved");
+        let store =
+            ConfigStore::scratch(dir.path(), Crypto::from_key_bytes(&[6u8; 32]).unwrap()).unwrap();
+
+        let err = store
+            .save_secret_blocking(PlexConnection {
+                plex_url: "http://plex:32400".to_owned(),
+                plex_token: SECRET_MASK.into(),
+                login_enabled: true,
+                ..PlexConnection::default()
+            })
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ConfigError::Validation {
+                section: "plex_settings",
+                field: "plex_token",
+                ..
+            }
+        ));
+        assert_eq!(store.revision(PlexConnection::KEY), 0);
+
+        let err = store
+            .update_secret_blocking::<PlexConnection, String, _>(|masked| {
+                let mut next = masked.into_inner();
+                next.plex_url = "http://plex:32400".to_owned();
+                next.plex_token = "   ".into();
+                next.login_enabled = true;
+                Ok(next)
+            })
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            UpdateError::Config(ConfigError::Validation {
+                section: "plex_settings",
+                field: "plex_token",
+                ..
+            })
+        ));
+        assert_eq!(store.revision(PlexConnection::KEY), 0);
     }
 }

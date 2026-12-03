@@ -77,6 +77,17 @@ fn warn_on_public_http_oidc(sign_in: &SignInSettings) {
     }
 }
 
+/// Warn at boot when stored Plex settings have login switched on without a
+/// valid server URL and token: Plex sign-in stays off until both are set.
+fn warn_on_incomplete_plex_login(sign_in: &SignInSettings) {
+    if sign_in.plex_login_incomplete() {
+        tracing::warn!(concat!(
+            "Plex login is enabled without a valid Plex server URL and token; ",
+            "Plex sign-in stays off until both are set under Settings > Plex.",
+        ));
+    }
+}
+
 /// Say at boot that password sign-in is off, and warn louder when no other
 /// sign-in is on yet, since then only sessions already open get in.
 fn warn_on_password_login_off(sign_in: &SignInSettings, password_login: bool) {
@@ -120,6 +131,7 @@ impl AuthSetup {
         let password_login = platform.config.allow_password_login;
         let sign_in = SignInSettings::with_password_login(config_store, password_login);
         warn_on_public_http_oidc(&sign_in);
+        warn_on_incomplete_plex_login(&sign_in);
         warn_on_password_login_off(&sign_in, password_login);
         let plex_tv = PlexTv::new(providers.plextv.clone(), config_store.clone(), plex_server);
         // The sign-in password rides in the body, which a 307 or 308 would

@@ -329,7 +329,8 @@ section_routes! {
         get get_plex: "Read the Plex connection (token masked unless unset)."
             => "Plex connection";
         put put_plex: "Save the Plex connection (a masked token keeps the stored one)."
-            => "Saved connection";
+            => "Saved connection",
+            (status = 400, description = "Invalid Plex URL or missing token while login is enabled");
     }
     secret ProwlarrConnection at "/api/v3/settings/prowlarr/config", read admin, write admin {
         get get_prowlarr: "Read the Prowlarr connection (key masked unless unset)."

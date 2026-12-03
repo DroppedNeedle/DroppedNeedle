@@ -1542,8 +1542,9 @@ impl PlexServerIdentity for ConfiguredPlexServer {
                 tracing::warn!(%error, "cannot read plex settings");
                 unreadable()
             })?;
-            // Only a missing server URL means "no server": a configured
-            // server that cannot be read must never skip the membership gate.
+            // Only a missing server URL means "no server" (so link start can
+            // answer 400). A configured server that cannot be read is an
+            // error, and both login and link require a machine id.
             if section.plex_url.trim().is_empty() {
                 return Ok(None);
             }

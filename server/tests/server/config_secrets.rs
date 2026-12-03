@@ -583,3 +583,111 @@ fn musicbrainz_official_clamp_and_mirror_rules() {
         })
     ));
 }
+
+#[test]
+fn plex_save_validates_resolved_token_and_never_replaces_damaged_row_on_refusal() {
+    use droppedneedle_kernel::runtime_config::Section as _;
+
+    let (_dir, store) = test_store("plex-resolved");
+
+    // Mask over empty storage is refused when login_enabled is true.
+    let err = store
+        .save_secret_blocking(PlexConnection {
+            plex_url: "http://plex:32400".to_owned(),
+            plex_token: Secret::new(SECRET_MASK),
+            enabled: false,
+            login_enabled: true,
+            music_library_ids: Vec::new(),
+        })
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ConfigError::Validation {
+            section: "plex_settings",
+            field: "plex_token",
+            ..
+        }
+    ));
+
+    // Stored whitespace-only token resolved via mask is refused when login_enabled is true.
+    store
+        .save_secret_blocking(PlexConnection {
+            plex_url: "http://plex:32400".to_owned(),
+            plex_token: Secret::new("   "),
+            enabled: false,
+            login_enabled: false,
+            music_library_ids: Vec::new(),
+        })
+        .unwrap();
+    let err = store
+        .save_secret_blocking(PlexConnection {
+            plex_url: "http://plex:32400".to_owned(),
+            plex_token: Secret::new(SECRET_MASK),
+            enabled: false,
+            login_enabled: true,
+            music_library_ids: Vec::new(),
+        })
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ConfigError::Validation {
+            section: "plex_settings",
+            field: "plex_token",
+            ..
+        }
+    ));
+
+    // Stored real token resolved via mask succeeds and keeps the real token.
+    store
+        .save_secret_blocking(PlexConnection {
+            plex_url: "http://plex:32400".to_owned(),
+            plex_token: Secret::new("real-plex-token"),
+            enabled: false,
+            login_enabled: false,
+            music_library_ids: Vec::new(),
+        })
+        .unwrap();
+    store
+        .save_secret_blocking(PlexConnection {
+            plex_url: "http://plex:32400".to_owned(),
+            plex_token: Secret::new(SECRET_MASK),
+            enabled: false,
+            login_enabled: true,
+            music_library_ids: Vec::new(),
+        })
+        .unwrap();
+    let raw = store.get_raw::<PlexConnection>().unwrap();
+    assert!(raw.login_enabled);
+    assert_eq!(raw.plex_token.expose(), "real-plex-token");
+
+    // A rejected save over a damaged row does not overwrite it or log replacement.
+    let damaged = r#"{"plex_url":7}"#;
+    store
+        .replace_stored_for_test(PlexConnection::KEY, damaged)
+        .unwrap();
+    let (result, logs) = capture_logs(|| {
+        store.save_secret_blocking(PlexConnection {
+            plex_url: "http://plex:32400".to_owned(),
+            plex_token: Secret::new(""),
+            enabled: false,
+            login_enabled: true,
+            music_library_ids: Vec::new(),
+        })
+    });
+    assert!(matches!(
+        result,
+        Err(ConfigError::Validation {
+            section: "plex_settings",
+            field: "plex_token",
+            ..
+        })
+    ));
+    assert_eq!(
+        store.stored_text(PlexConnection::KEY).as_deref(),
+        Some(damaged)
+    );
+    assert!(
+        !logs.contains("replaced by a save"),
+        "a refused save must not log a replacement warning: {logs}"
+    );
+}

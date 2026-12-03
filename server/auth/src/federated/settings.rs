@@ -90,18 +90,29 @@ impl SignInSettings {
         }
     }
 
-    /// True when the admin turned Plex login on. Plex login works without
-    /// a configured server (anyone with access to the shared server gets
-    /// in when there is one; v2 parity), so only the switch counts.
+    /// True when the admin turned Plex login on and saved a valid Plex server
+    /// URL and non-blank token. Keeps `enabled` (media integration)
+    /// independent so Plex login can run without enabling Plex media browsing.
     #[must_use]
     pub fn plex_login_enabled(&self) -> bool {
         match self.plex.get() {
-            Ok(section) => section.login_enabled,
+            Ok(section) => section.login_ready(),
             Err(error) => {
                 tracing::warn!(%error, "cannot read plex settings; plex login is off");
                 false
             }
         }
+    }
+
+    /// True when stored settings have Plex login switched on without a valid
+    /// Plex server URL and non-blank token (for example, from an older
+    /// database). Plex sign-in stays off until both are set.
+    #[must_use]
+    pub fn plex_login_incomplete(&self) -> bool {
+        matches!(
+            self.plex.get(),
+            Ok(section) if section.login_enabled && !section.login_ready()
+        )
     }
 
     /// The Jellyfin server's address when Jellyfin login is on and the

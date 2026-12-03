@@ -4468,7 +4468,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Start a Plex sign-in: mints a PIN, its browser URL, and the secret\nevery poll must present. 503 while Plex login is switched off.",
+        "summary": "Start a Plex sign-in: mints a PIN, its browser URL, and the secret\nevery poll must present. 503 while Plex login is switched off or no Plex\nserver is set up.",
         "operationId": "plex_start_handler",
         "responses": {
           "200": {
@@ -4492,7 +4492,7 @@
             }
           },
           "503": {
-            "description": "Plex login is off, or Plex is unreachable",
+            "description": "Plex login is off, no Plex server is set up, or Plex is unreachable",
             "content": {
               "application/json": {
                 "schema": {
@@ -39043,6 +39043,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PlexConnection"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid Plex URL or missing token while login is enabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
