@@ -50,7 +50,7 @@ export type RulePresetId =
 export type KnownPresetOrigin =
 	RulePresetId | 'picard_style_organizer' | 'complete_library_organizer';
 
-export type RootAutomationMode = 'hands_off' | 'manual' | 'automatic';
+type RootAutomationMode = 'hands_off' | 'manual' | 'automatic';
 export type DriftKind = 'harmless' | 'narrowing' | 'widening';
 
 export interface RulePresetDefinition {
@@ -64,25 +64,23 @@ export const RULE_PRESETS: readonly RulePresetDefinition[] = [
 	{
 		id: 'names_and_folders',
 		label: 'Names and folders',
-		description: 'Renames and moves files cleanly. Leaves tags and artwork untouched.'
+		description: 'Moves and renames. Tags untouched.'
 	},
 	{
 		id: 'names_folders_and_missing_tags',
 		label: 'Names, folders and missing tags',
 		recommended: true,
-		description:
-			'Fills missing tags, genres, and artwork without overwriting existing ones, plus organizes folders.'
+		description: 'Fills gaps, keeps your tags.'
 	},
 	{
 		id: 'tag_files_only',
 		label: 'Tag files only',
-		description:
-			'Writes MusicBrainz tags, genres, and embedded artwork in place without moving or renaming files.'
+		description: 'Tags and art in place.'
 	},
 	{
 		id: 'everything',
 		label: 'Everything',
-		description: 'Full tags, genres, edition artwork, lyrics, ReplayGain, and folder organization.'
+		description: 'Tags, art, lyrics, loudness, folders.'
 	}
 ] as const;
 
@@ -787,16 +785,8 @@ export function writesAutomatically(assignment: LibraryManagementRootAssignment)
 	);
 }
 
-/** Map a root assignment onto the 3-way folder mode segmented control. */
-export function rootAutomationMode(
-	assignment: LibraryManagementRootAssignment
-): RootAutomationMode {
-	if (writesAutomatically(assignment)) return 'automatic';
-	return assignment.enabled ? 'manual' : 'hands_off';
-}
-
-/** Apply a 3-way folder mode choice onto a root assignment cleanly. */
-export function applyRootAutomationMode(
+/** Puts a folder in one of its three states: left alone, organized when asked, or automatic. */
+function applyRootAutomationMode(
 	assignment: LibraryManagementRootAssignment,
 	mode: RootAutomationMode
 ): LibraryManagementRootAssignment {
@@ -831,6 +821,25 @@ export function applyRootAutomationMode(
 		automatic_drop_imports: hasAnyTrigger ? assignment.automatic_drop_imports : true,
 		automatic_scan_discovered: hasAnyTrigger ? assignment.automatic_scan_discovered : false,
 		automatic_custom_editions: hasAnyTrigger ? assignment.automatic_custom_editions : false
+	};
+}
+
+/** A folder's automatic triggers, kept while automatic organizing is off within one edit. */
+export type AutomaticTriggers = Pick<
+	LibraryManagementRootAssignment,
+	| 'automatic_acquisitions'
+	| 'automatic_drop_imports'
+	| 'automatic_scan_discovered'
+	| 'automatic_custom_editions'
+>;
+
+function triggersOf(assignment: LibraryManagementRootAssignment): AutomaticTriggers | null {
+	if (activeAutomaticTriggerCount(assignment) === 0) return null;
+	return {
+		automatic_acquisitions: assignment.automatic_acquisitions,
+		automatic_drop_imports: assignment.automatic_drop_imports,
+		automatic_scan_discovered: assignment.automatic_scan_discovered,
+		automatic_custom_editions: assignment.automatic_custom_editions
 	};
 }
 
@@ -1473,6 +1482,24 @@ export function createManagementSettings() {
 	// Cancel any pending auto-clear timer only when the component unmounts.
 	$effect(() => () => clearTimeout(saveMessageTimer));
 
+	// What automatic organizing looked like before it was turned off in this
+	// edit: each folder's triggers, which folders were automatic when it was
+	// turned off everywhere, and which were automatic when they stopped being
+	// organized. Turning it back on puts that back. A save while off still
+	// sends no triggers; a new saved revision or a discard forgets it all.
+	let rememberedTriggers: Record<string, AutomaticTriggers> = {};
+	let rememberedAutomaticRoots: string[] | null = null;
+	let automaticWhenUnmanaged: string[] = [];
+	function forgetAutomatic(): void {
+		rememberedTriggers = {};
+		rememberedAutomaticRoots = null;
+		automaticWhenUnmanaged = [];
+	}
+	$effect(() => {
+		void revision;
+		forgetAutomatic();
+	});
+
 	function replaceDraft(next: LibraryManagementSettings): void {
 		const draft = section.draft;
 		if (draft) Object.assign(draft, structuredClone(next));
@@ -1491,6 +1518,66 @@ export function createManagementSettings() {
 					assignment.root_id === rootId ? next : assignment
 				)
 			: [...draft.root_assignments, next];
+	}
+
+	/** Turns a folder's automatic organizing on or off, keeping its triggers in this edit. */
+	function setRootAutomatic(rootId: string, on: boolean): void {
+		updateAssignment(rootId, (assignment) => {
+			if (!on) {
+				const triggers = triggersOf(assignment);
+				if (triggers) rememberedTriggers[rootId] = triggers;
+				return applyRootAutomationMode(assignment, assignment.enabled ? 'manual' : 'hands_off');
+			}
+			const triggers = triggersOf(assignment) ?? rememberedTriggers[rootId];
+			return applyRootAutomationMode({ ...assignment, ...triggers }, 'automatic');
+		});
+	}
+
+	/**
+	 * Turns automatic organizing off for every organized folder, or back on for
+	 * the folders that had it when it was turned off (every organized folder
+	 * when none of those is still organized).
+	 */
+	function setAutomaticForRoots(managedRootIds: string[], on: boolean): void {
+		const draft = section.draft;
+		if (!draft) return;
+		if (!on) {
+			const active = managedRootIds.filter((id) => writesAutomatically(findAssignment(draft, id)));
+			// A folder left alone while automatic joins this list, so organizing it
+			// again leaves it organized only when asked, as automatic is now off.
+			const kept = [...active, ...automaticWhenUnmanaged.filter((id) => !active.includes(id))];
+			if (kept.length > 0) rememberedAutomaticRoots = kept;
+			automaticWhenUnmanaged = [];
+			for (const id of active) setRootAutomatic(id, false);
+			return;
+		}
+		const kept = (rememberedAutomaticRoots ?? []).filter((id) => managedRootIds.includes(id));
+		rememberedAutomaticRoots = null;
+		for (const id of kept.length > 0 ? kept : managedRootIds) {
+			if (!writesAutomatically(findAssignment(draft, id))) setRootAutomatic(id, true);
+		}
+	}
+
+	/**
+	 * Lets DroppedNeedle organize a folder when asked, or leaves it alone. A
+	 * folder that was automatic when it was left alone in this edit comes back
+	 * automatic, with its triggers.
+	 */
+	function setRootManaged(rootId: string, on: boolean): void {
+		if (on && automaticWhenUnmanaged.includes(rootId)) {
+			automaticWhenUnmanaged = automaticWhenUnmanaged.filter((id) => id !== rootId);
+			setRootAutomatic(rootId, true);
+			return;
+		}
+		updateAssignment(rootId, (assignment) => {
+			if (on) return applyRootAutomationMode(assignment, 'manual');
+			if (writesAutomatically(assignment) && !automaticWhenUnmanaged.includes(rootId)) {
+				automaticWhenUnmanaged = [...automaticWhenUnmanaged, rootId];
+			}
+			const triggers = triggersOf(assignment);
+			if (triggers) rememberedTriggers[rootId] = triggers;
+			return applyRootAutomationMode(assignment, 'hands_off');
+		});
 	}
 
 	/** The roots that use a profile, by name or through the library default. */
@@ -1529,6 +1616,7 @@ export function createManagementSettings() {
 	}
 
 	function discardAll(): void {
+		forgetAutomatic();
 		error = '';
 		setSaveMessage('');
 		if (section.dirty) section.discard();
@@ -1690,6 +1778,9 @@ export function createManagementSettings() {
 		},
 
 		updateAssignment,
+		setRootAutomatic,
+		setAutomaticForRoots,
+		setRootManaged,
 
 		updateOverrides(rootId: string, change: Partial<LibraryManagementRootOverrides>): void {
 			updateAssignment(rootId, (assignment) => ({

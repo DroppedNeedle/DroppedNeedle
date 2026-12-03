@@ -312,4 +312,15 @@ describe('OrganizeTab', () => {
 			idempotency_key: 'uuid-1'
 		});
 	});
+	it('points to Rules while no folder is organized automatically', async () => {
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect.element(page.getByText('Automatic organizing is off.')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Turn on in Rules' }))
+			.toHaveAttribute(
+				'href',
+				expect.stringContaining('/library/management?tab=rules#rules-automatic')
+			);
+	});
 });

@@ -6,8 +6,9 @@
 	(default), the bar pins to the foot of the scroll view while `dirty` is
 	true, clearing the phone bottom bar and the player bar; a container with
 	its own scroll area may set `--dn-savebar-bottom` to pin to its own foot.
-	`tone="warning"` gives the Save button and pinned border an amber edge
-	for changes that widen file writes.
+	The pinned bar is a solid surface one tone above the page with a 1px
+	edge, never see-through. `tone="warning"` gives the Save button and pinned border an
+	amber edge for changes that widen file writes.
 -->
 <script lang="ts">
 	import { CircleCheck, CircleX, Info } from 'lucide-svelte';
@@ -117,9 +118,7 @@
 		padding: 0.625rem 0.75rem;
 		border: 1px solid var(--dn-action-edge);
 		border-radius: 0.625rem;
-		background-color: color-mix(in oklab, var(--color-base-200) 94%, transparent);
-		box-shadow: 0 10px 24px -14px rgb(0 0 0 / 0.6);
-		backdrop-filter: blur(6px);
+		background-color: var(--color-base-200);
 	}
 	.dn-savebar[data-sticky][data-dirty][data-tone='warning'] {
 		border-color: var(--color-warning);

@@ -1226,7 +1226,11 @@ Run from the repo root. `make help` lists every target.
   `TextAreaField`, `CodeField` (a CSS editor, CodeMirror loaded on first
   use), `ToggleRow` (`leading` puts the switch before its label, for a slim
   row; `control` and `reserveControl` place a dependent control under the
-  label without shifting vertical rhythm), `RadioCards`, `SegmentedChoice`
+  label without shifting vertical rhythm), `ToggleSection` (a bordered
+  section with its switch in the header and its body mounted only while on,
+  for one saved switch that gates three or more controls; one or two use
+  `ToggleRow`'s `control`, and never a setup-first connection card or a
+  preset-linked group), `RadioCards`, `SegmentedChoice`
   (two or three short options side by side, one radio group; `look="caps"`
   in mono capitals, for a page header), `StatusChip`, `SectionHead` (a
   shelf's title row), `ListPageHeader` (a browse page's title, count, lede
