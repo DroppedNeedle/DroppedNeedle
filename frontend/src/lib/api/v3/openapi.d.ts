@@ -16478,6 +16478,8 @@ export interface components {
             same_album: boolean;
             title: string;
             tracks: components["schemas"]["EditionPlanTrackView"][];
+            /** @description Edition tracks the library does not hold in any identified version. */
+            unowned_count?: number;
         };
         /**
          * @description How DroppedNeedle picks between editions of one album when the files

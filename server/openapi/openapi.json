@@ -53033,6 +53033,11 @@
             "items": {
               "$ref": "#/components/schemas/EditionPlanTrackView"
             }
+          },
+          "unowned_count": {
+            "type": "integer",
+            "description": "Edition tracks the library does not hold in any identified version.",
+            "minimum": 0
           }
         }
       },

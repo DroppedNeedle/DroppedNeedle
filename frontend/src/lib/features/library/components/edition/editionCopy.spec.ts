@@ -9,7 +9,8 @@ import {
 	formatsLabel,
 	freeTrackLabel,
 	plateCopy,
-	summarySentence
+	summarySentence,
+	trulyMissing
 } from './editionCopy';
 
 type EditionStatus = components['schemas']['EditionStatusView'];
@@ -83,6 +84,12 @@ function plan(counts: {
 		}))
 	} as EditionPlan;
 }
+
+it('uses the server’s count when two alternate files cover the same track', () => {
+	const edition = plan({ files: 4, kept: 2, tracks: 4, missing: 2, versions: 2 });
+	expect(trulyMissing({ ...edition, unowned_count: 1 })).toBe(1);
+	expect(trulyMissing(edition)).toBe(0);
+});
 
 describe('the edition plate', () => {
 	it('words the plate for every edition state', () => {
