@@ -69,7 +69,7 @@ Similar songs (Subsonic `getSimilarSongs`) and instant mixes (Jellyfin's Instant
 
 ## Share links
 
-A share link is a link to songs that anyone can open, with no account: it opens a page with each song's cover and a player. Make one with **Share link** in the menu of a song, an album or a playlist in the web app, which opens your device's share sheet or copies the link, or with a Subsonic app's Share button (Arpeggi has one). The page offers no download button, but it plays the original files, so whoever has the link can save them.
+A share link is a link to songs that anyone can open, with no account: it opens a page with each song's cover and a player. Make one with **Share link** in the menu of a song, an album or a playlist in the web app, which opens your device's share sheet or copies the link, or with a Subsonic app's Share button (Arpeggi has one). The page offers no download button, but it plays the original files, so whoever has the link can save them. Under each song, **Open in** links search for it on Spotify, Apple Music, YouTube Music and Deezer, for a friend who listens there.
 
 - **Off until an admin turns it on,** under Settings > Connect Apps > Share links. Only admins and trusted users can make links, and only those the download setting under Settings > Security lets download. A link stops working when its owner loses either.
 - **Every link expires.** The app can ask for a date; with none, or one later than the admin allows ("Longest a link lasts", 365 days unless changed), the link lasts that longest time. Lowering it closes links already older than the new limit. The app can change a link's description and expiry later.

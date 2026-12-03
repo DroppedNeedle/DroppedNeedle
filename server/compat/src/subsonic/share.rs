@@ -408,7 +408,47 @@ ol{list-style:none;margin:0;padding:0}\
 li{display:grid;grid-template-columns:4rem 1fr;gap:.25rem 1rem;align-items:center;margin:0 0 1.25rem}\
 img{width:4rem;height:4rem;object-fit:cover;border-radius:.25rem;grid-row:span 2;background:#222}\
 b{display:block}span{color:#aaa;font-size:.9rem}\
-audio{width:100%;grid-column:2}";
+audio{width:100%;grid-column:2}\
+nav{grid-column:2;font-size:.85rem;color:#aaa}\
+nav a{color:#ddd;margin-right:.75rem}";
+
+/// The services a song's "Open in" links search, as (name, address the
+/// query ends): a search for the song's artist and title, for a friend who
+/// listens there.
+const OPEN_IN: [(&str, &str); 4] = [
+    ("Spotify", "https://open.spotify.com/search/"),
+    ("Apple Music", "https://music.apple.com/search?term="),
+    ("YouTube Music", "https://music.youtube.com/search?q="),
+    ("Deezer", "https://www.deezer.com/search/"),
+];
+
+/// `text` percent-encoded for a URL's path segment or query value: every
+/// byte but RFC 3986's unreserved characters is escaped.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// A song's "Open in" links: each service's search for its artist and title.
+fn open_in(track: &ViewTrack) -> String {
+    let query = percent_encode(&format!("{} {}", track.artist_name, track.title));
+    let mut nav = String::from("<nav>Open in ");
+    for (name, search) in OPEN_IN {
+        let _ = write!(
+            nav,
+            "<a href=\"{search}{query}\" rel=\"noopener noreferrer\" target=\"_blank\">{name}</a>"
+        );
+    }
+    nav.push_str("</nav>");
+    nav
+}
 
 /// `'sha256-<base64>'` of [`STYLE`], for the page's content-security policy.
 fn style_hash() -> String {
@@ -609,10 +649,11 @@ pub async fn page(
             "<li><img src=\"{id}/{index}/cover?sig={sig}\" alt=\"\" loading=\"lazy\">\
              <b>{title}</b><span>{artist}</span>\
              <audio controls preload=\"none\" controlslist=\"nodownload\" \
-             src=\"{id}/{index}?sig={sig}\"></audio></li>",
+             src=\"{id}/{index}?sig={sig}\"></audio>{open}</li>",
             id = row.id,
             title = escape(&track.title),
             artist = escape(&track.artist_name),
+            open = open_in(track),
         );
     }
     html.push_str("</ol></main></body></html>");
@@ -737,6 +778,15 @@ pub async fn cover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_query_is_percent_encoded_so_it_cannot_leave_the_link() {
+        assert_eq!(
+            percent_encode("AC/DC & \"Me\" <ü>"),
+            "AC%2FDC%20%26%20%22Me%22%20%3C%C3%BC%3E"
+        );
+        assert_eq!(percent_encode("a-b_c.d~e"), "a-b_c.d~e");
+    }
 
     #[test]
     fn escape_keeps_markup_out_of_the_page() {
