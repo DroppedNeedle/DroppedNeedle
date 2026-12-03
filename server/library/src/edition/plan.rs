@@ -20,7 +20,7 @@ use std::collections::HashSet;
 
 use crate::edition::choice::place;
 use crate::identify::models::{LocalAlbumFacts, LocalTrackFacts};
-use crate::matching::model::{Release, credit_text};
+use crate::matching::model::{Release, credit_text, is_video_format};
 use crate::matching::score::{ConflictKind, LENGTH_GRACE_SECS, LENGTH_MAX_SECS, Support};
 use crate::matching::strings::fold;
 use crate::reasons::Reason;
@@ -110,6 +110,8 @@ pub struct EditionFacts {
     /// One format per medium that names one, in medium order.
     pub formats: Vec<String>,
     pub disc_count: u32,
+    /// Edition media that contain video rather than downloadable audio.
+    pub video_discs: Vec<u32>,
     pub track_count: u32,
     pub label: Option<String>,
     pub catalog_number: Option<String>,
@@ -138,6 +140,12 @@ impl EditionFacts {
             disc_count: u32::try_from(release.media.len())
                 .unwrap_or(u32::MAX)
                 .max(discs),
+            video_discs: release
+                .media
+                .iter()
+                .filter(|medium| medium.format.as_deref().is_some_and(is_video_format))
+                .map(|medium| medium.position)
+                .collect(),
             track_count: u32::try_from(release.tracks.len()).unwrap_or(u32::MAX),
             label: release.labels.first().cloned(),
             catalog_number: release.catalog_numbers.first().cloned(),
@@ -274,7 +282,14 @@ impl EditionPlan {
             .filter(|track| track.local_track_id.is_none())
     }
 
-    /// Missing tracks the library does not hold in any identified version.
+    /// Audio tracks of the edition, including those already held.
+    pub fn audio_tracks(&self) -> impl Iterator<Item = &PlanTrack> {
+        self.tracks
+            .iter()
+            .filter(|track| !self.edition.video_discs.contains(&track.disc))
+    }
+
+    /// Missing audio tracks the library does not hold in any identified version.
     pub fn unowned(&self) -> impl Iterator<Item = &PlanTrack> {
         let other_versions: HashSet<_> = self
             .files
@@ -282,8 +297,10 @@ impl EditionPlan {
             .filter(|file| file.fate == FileFate::OtherVersion)
             .filter_map(|file| file.edition_track)
             .collect();
-        self.missing()
-            .filter(move |track| !other_versions.contains(&(track.disc, track.position)))
+        self.audio_tracks().filter(move |track| {
+            track.local_track_id.is_none()
+                && !other_versions.contains(&(track.disc, track.position))
+        })
     }
 
     /// Files that keep a place on the edition.

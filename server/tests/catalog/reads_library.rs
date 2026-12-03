@@ -316,7 +316,7 @@ async fn missing_albums_use_each_copys_edition_before_paging() {
     use droppedneedle_kernel::{clock::SystemClock, db::Lane};
     use droppedneedle_library::{
         identify::sqlite::SqliteIdentifyStore,
-        matching::model::{CreditedArtist, Release, ReleaseTrack},
+        matching::model::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack},
     };
 
     let fixture = sqlite_fixture().await;
@@ -357,36 +357,52 @@ async fn missing_albums_use_each_copys_edition_before_paging() {
             &["Peak", "Encore"][..],
         ),
     ] {
-        store
-            .save_release(
-                &Release {
-                    id: id.into(),
-                    release_group_id: group.into(),
-                    title: title.into(),
-                    artists: vec![CreditedArtist {
-                        name: artist.into(),
+        let mut release = Release {
+            id: id.into(),
+            release_group_id: group.into(),
+            title: title.into(),
+            artists: vec![CreditedArtist {
+                name: artist.into(),
+                ..Default::default()
+            }],
+            tracks: tracks
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let position = u32::try_from(index + 1).unwrap();
+                    ReleaseTrack {
+                        id: format!("{id}-{position}"),
+                        recording_id: format!("{id}-rec-{position}"),
+                        title: (*name).into(),
+                        disc: 1,
+                        position,
+                        absolute_position: position,
                         ..Default::default()
-                    }],
-                    tracks: tracks
-                        .iter()
-                        .enumerate()
-                        .map(|(index, name)| {
-                            let position = u32::try_from(index + 1).unwrap();
-                            ReleaseTrack {
-                                id: format!("{id}-{position}"),
-                                recording_id: format!("{id}-rec-{position}"),
-                                title: (*name).into(),
-                                disc: 1,
-                                position,
-                                absolute_position: position,
-                                ..Default::default()
-                            }
-                        })
-                        .collect(),
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        };
+        if id == "edition-peak" {
+            for (position, format) in [(2, " DVD-Video "), (3, "DVD-Audio")] {
+                release.media.push(ReleaseMedium {
+                    position,
+                    format: Some(format.into()),
+                    track_count: 1,
                     ..Default::default()
-                },
-                Lane::Foreground,
-            )
+                });
+                release.tracks.push(ReleaseTrack {
+                    id: format!("{id}-medium-{position}"),
+                    title: format!("Bonus {format}"),
+                    disc: position,
+                    position: 1,
+                    absolute_position: position + 1,
+                    ..Default::default()
+                });
+            }
+        }
+        store
+            .save_release(&release, Lane::Foreground)
             .expect("release is cached");
     }
 
@@ -402,7 +418,7 @@ async fn missing_albums_use_each_copys_edition_before_paging() {
     let (status, second) = get(router(), &format!("{url}&after={cursor}")).await;
     assert_eq!(status, StatusCode::OK, "{second}");
     assert_eq!(second["items"][0]["id"], "al3", "{second}");
-    assert_eq!(second["items"][0]["unowned_count"], 1, "{second}");
+    assert_eq!(second["items"][0]["unowned_count"], 2, "{second}");
     let (_, by_offset) = get(router(), &format!("{url}&offset=1")).await;
     assert_eq!(by_offset["items"], second["items"], "{by_offset}");
     let (_, filtered) = get(router(), &format!("{url}&formats=mp3")).await;
