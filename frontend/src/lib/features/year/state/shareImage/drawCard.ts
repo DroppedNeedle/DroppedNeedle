@@ -25,6 +25,8 @@ const TICKET_ITEM: Face = { family: 'sans', weight: 700, size: 32 };
 const TICKET_FIRST: Face = { family: 'sans', weight: 700, size: 38 };
 const TICKET_RANK: Face = { family: 'display', weight: 400, size: 32 };
 const STAT: Face = { family: 'display', weight: 400, size: 64 };
+const MONTH: Face = { family: 'display', weight: 400, size: 44, spacing: 2 };
+const MONTH_NAME: Face = { family: 'sans', weight: 700, size: 38 };
 
 const tone = (n: number) => COVER[String(n)] ?? COVER['1'];
 
@@ -414,11 +416,13 @@ export async function drawCard(
 	load: LoadImage
 ): Promise<HTMLCanvasElement> {
 	const list = card.list ?? [];
+	const months = card.months ?? [];
 	const ticket = card.ticket;
 	const arts = [
 		card.backdrop,
 		card.art,
 		...list.map((row) => row.art),
+		...months.map((month) => month.art),
 		...(ticket ? [...ticket.covers, ticket.photo] : [])
 	].filter((art): art is StoryArt => !!art);
 	const images = new Map<StoryArt, ImageBitmap | null>();
@@ -431,6 +435,7 @@ export async function drawCard(
 		headline,
 		card.line ?? '',
 		...list.map((row) => `${row.name} ${row.sub.toUpperCase()}`),
+		...months.map((month) => `${month.label} ${month.name} ${month.minutes} MIN`),
 		...(ticket
 			? [
 					...ticket.lists.flatMap((l) => [l.label, ...l.items]),
@@ -451,7 +456,9 @@ export async function drawCard(
 		[TICKET_SMALL, allText.toUpperCase() || 'H'],
 		[TICKET_ITEM, allText || 'H'],
 		[TICKET_FIRST, allText || 'H'],
-		[STAT, allText || 'H']
+		[STAT, allText || 'H'],
+		[MONTH, 'JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC'],
+		[MONTH_NAME, allText || 'H']
 	]);
 
 	const canvas = document.createElement('canvas');
@@ -470,7 +477,7 @@ export async function drawCard(
 
 	drawText(ctx, brand, BRAND, MARGIN, 110, { color: ink });
 
-	const face = card.art || list.length > 0 ? HEADLINE_SMALL : HEADLINE;
+	const face = card.art || list.length > 0 || months.length > 0 ? HEADLINE_SMALL : HEADLINE;
 	const headLines = ticket ? [] : wrap(ctx, headline, face, INNER, 3);
 	const lineLines = card.line && !ticket ? wrap(ctx, card.line, LINE, INNER, 4) : [];
 	const artSize = card.key === 'intro' ? 640 : card.art?.round ? 600 : 620;
@@ -512,6 +519,47 @@ export async function drawCard(
 			y += 64;
 			lines(lineLines, LINE, 22);
 		}
+		if (months.length > 0) y += 56;
+		const rowH = 92;
+		months.forEach((month) => {
+			if (draw) {
+				const x = MARGIN - 30;
+				const w = W - x * 2;
+				ctx.save();
+				ctx.beginPath();
+				ctx.roundRect(x, y, w, rowH - 10, 14);
+				ctx.clip();
+				ctx.fillStyle = 'rgb(0 0 0 / 0.45)';
+				ctx.fillRect(x, y, w, rowH - 10);
+				ctx.fillStyle = 'rgb(255 255 255 / 0.1)';
+				ctx.fillRect(x, y, w * month.share, rowH - 10);
+				ctx.restore();
+				const mid = y + (rowH - 10) / 2;
+				roundRect(ctx, x + 8, y + 8, 110, rowH - 26, 10, tone(month.tone));
+				drawText(ctx, month.label, MONTH, x + 63, mid - capHeight(ctx, MONTH) / 2, {
+					color: COVER_INK.saturated,
+					align: 'center'
+				});
+				drawPicture(ctx, images.get(month.art) ?? null, month.art, x + 136, y + 9, rowH - 28, 0);
+				const minutes = `${month.minutes.toLocaleString()} MIN`;
+				const minutesW = drawText(ctx, minutes, SUB, x + w - 22, mid - capHeight(ctx, SUB) / 2, {
+					color: ink,
+					align: 'right'
+				});
+				drawText(
+					ctx,
+					month.name,
+					MONTH_NAME,
+					x + 136 + rowH - 28 + 24,
+					mid - capHeight(ctx, MONTH_NAME) / 2,
+					{
+						color: month.top ? INK.acid : ink,
+						maxWidth: w - (136 + rowH - 28 + 24) - minutesW - 50
+					}
+				);
+			}
+			y += rowH;
+		});
 		if (list.length > 0) y += 80;
 		list.forEach((row, i) => {
 			const thumb = i === 0 ? 170 : 124;

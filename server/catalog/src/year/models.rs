@@ -81,6 +81,26 @@ pub struct YearReview {
     /// Artists first played this year. Null in a person's first year (no
     /// play here and no imported listen before it), and under too few plays.
     pub new_artists: Option<YearReviewNewArtists>,
+    /// Distinct songs played; 0 under too few plays.
+    pub songs: u64,
+    /// Each month's most played artist, January first, its `plays` and
+    /// `listened_ms` that month's; null for a month without a play. Empty
+    /// under too few plays.
+    pub month_artists: Vec<Option<YearReviewArtist>>,
+    /// Up to five genres, most played first. A play counts for each genre
+    /// its track carries, else for the genres learned for its artist.
+    pub top_genres: Vec<YearReviewGenre>,
+    /// Distinct genres played.
+    pub genres: u64,
+}
+
+/// A genre in the list.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct YearReviewGenre {
+    /// Its name.
+    pub name: String,
+    /// Plays that counted for it.
+    pub plays: u64,
 }
 
 /// An album in a list.
@@ -116,6 +136,8 @@ pub struct YearReviewArtist {
     pub name: String,
     /// Plays that year.
     pub plays: u64,
+    /// The lengths of its songs played that year, in milliseconds.
+    pub listened_ms: u64,
     /// True when the library has no picture to show for it.
     pub art_missing: bool,
 }

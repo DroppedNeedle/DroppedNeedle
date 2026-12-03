@@ -39,10 +39,21 @@ function review(albums: YearReview['top_albums']): YearReview {
 		months: [10, 20, 30, 40, 50, 60, 70, 40, 30, 30, 20, 0],
 		top_albums: albums,
 		top_artists: [
-			{ id: 'artist-1', mbid: null, name: 'Portishead', plays: 60, art_missing: false },
-			{ id: null, mbid: null, name: 'Massive Attack', plays: 40, art_missing: true }
+			{
+				id: 'artist-1',
+				mbid: null,
+				name: 'Portishead',
+				plays: 60,
+				listened_ms: 0,
+				art_missing: false
+			},
+			{ id: null, mbid: null, name: 'Massive Attack', plays: 40, listened_ms: 0, art_missing: true }
 		],
 		top_songs: [],
+		songs: 0,
+		month_artists: [],
+		top_genres: [],
+		genres: 0,
 		new_artists: { count: 19, artists: [], first: null }
 	};
 }

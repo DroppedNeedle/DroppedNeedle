@@ -23,6 +23,8 @@ pub const TOP: usize = 10;
 pub const NEW_TOP: usize = 8;
 /// The plays an album needs in the busiest month to be named for it.
 pub const MONTH_ALBUM_PLAYS: u64 = 5;
+/// The most genres listed.
+pub const GENRES_TOP: usize = 5;
 
 /// What a play counts for in the artist lists: the library artist, else
 /// the name key of the name the play carries. A placeholder artist row and
@@ -138,6 +140,8 @@ pub struct PlayedArtist {
     pub tally: Tally<ArtistKey>,
     /// Its MusicBrainz id, lowercased, when it has one.
     pub mbid: Option<String>,
+    /// The summed lengths of its plays.
+    pub listened_ms: u64,
 }
 
 /// A song the year played: its tally, keyed by the song, and the track
@@ -176,6 +180,11 @@ pub struct Lists {
     pub streak: (u64, Date, Date),
     /// Every library artist played, by id, for the new-artist check.
     pub library_artists: HashMap<String, PlayedArtist>,
+    /// Each month's most played artist, January first, with its plays and
+    /// lengths in that month; none for a month without a play.
+    pub month_artists: Vec<Option<PlayedArtist>>,
+    /// Distinct songs played.
+    pub songs_played: u64,
 }
 
 /// A year worked out from its plays.
@@ -237,14 +246,20 @@ pub fn work_out(plays: &[YearPlay], zone: &TimeZone, current: bool) -> Worked {
     let mut artists: HashMap<ArtistKey, PlayedArtist> = HashMap::new();
     let mut days: BTreeMap<Date, u64> = BTreeMap::new();
     let mut dates = Vec::with_capacity(plays.len());
+    let mut by_month: Vec<HashMap<ArtistKey, Tally<ArtistKey>>> = vec![HashMap::new(); 12];
+    let mut month_ms: Vec<HashMap<ArtistKey, u64>> = vec![HashMap::new(); 12];
     for play in plays {
         let at = play.played_at.0;
         let date = local_date(zone, at);
         dates.push(date);
         totals.plays += 1;
-        match play.length_ms.and_then(|ms| u64::try_from(ms).ok()) {
-            Some(ms) if ms > 0 => totals.listened_ms += ms,
-            _ => totals.plays_without_length += 1,
+        let length = play
+            .length_ms
+            .and_then(|ms| u64::try_from(ms).ok())
+            .filter(|&ms| ms > 0);
+        match length {
+            Some(ms) => totals.listened_ms += ms,
+            None => totals.plays_without_length += 1,
         }
         let month = usize::try_from(date.month() - 1).unwrap_or_default();
         if let Some(count) = totals.months.get_mut(month) {
@@ -257,14 +272,25 @@ pub fn work_out(plays: &[YearPlay], zone: &TimeZone, current: bool) -> Worked {
             &play.artist_name,
         ) {
             let artist = artists.entry(key.clone()).or_insert_with(|| PlayedArtist {
-                tally: Tally::new(key, at, artist_shown(play)),
+                tally: Tally::new(key.clone(), at, artist_shown(play)),
                 mbid: play
                     .artist_mbid
                     .as_deref()
                     .map(|id| id.trim().to_ascii_lowercase())
                     .filter(|id| !id.is_empty()),
+                listened_ms: 0,
             });
             artist.tally.plays += 1;
+            artist.listened_ms += length.unwrap_or(0);
+            if let (Some(tallies), Some(lengths)) =
+                (by_month.get_mut(month), month_ms.get_mut(month))
+            {
+                tallies
+                    .entry(key.clone())
+                    .or_insert_with(|| Tally::new(key.clone(), at, String::new()))
+                    .plays += 1;
+                *lengths.entry(key).or_default() += length.unwrap_or(0);
+            }
         }
     }
     totals.artists = artists.len() as u64;
@@ -366,6 +392,31 @@ pub fn work_out(plays: &[YearPlay], zone: &TimeZone, current: bool) -> Worked {
             ArtistKey::Name(_) => None,
         })
         .collect();
+    let month_artists = by_month
+        .into_iter()
+        .zip(month_ms)
+        .map(|(tallies, lengths)| {
+            let mut month: Vec<Tally<ArtistKey>> = tallies
+                .into_values()
+                .map(|mut tally| {
+                    tally.name = artists
+                        .get(&tally.key)
+                        .map(|artist| artist.tally.name.clone())
+                        .unwrap_or_default();
+                    tally
+                })
+                .collect();
+            month.sort_by(order);
+            let top = month.into_iter().next()?;
+            let artist = artists.get(&top.key)?;
+            Some(PlayedArtist {
+                listened_ms: lengths.get(&top.key).copied().unwrap_or(0),
+                mbid: artist.mbid.clone(),
+                tally: top,
+            })
+        })
+        .collect();
+    let songs_played = songs.len() as u64;
     let mut top_artists: Vec<PlayedArtist> = artists.into_values().collect();
     top_artists.sort_by(|a, b| order(&a.tally, &b.tally));
     top_artists.truncate(TOP);
@@ -390,6 +441,8 @@ pub fn work_out(plays: &[YearPlay], zone: &TimeZone, current: bool) -> Worked {
             busiest_day,
             streak,
             library_artists,
+            month_artists,
+            songs_played,
         }),
     }
 }
