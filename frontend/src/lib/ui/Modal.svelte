@@ -23,8 +23,9 @@
 	changes. The caller closes it by setting `open` to false.
 	`overflowVisible` lets a dropdown inside reach past the box's edge, for a
 	short dialog that holds one.
-	`paper` prints a non-sheet dialog on paper stock (the sheet's theme inside,
-	an Anton title), for a confirm that starts a write to files.
+	`paper` prints the dialog on paper stock (the sheet's theme inside, an
+	Anton title), for a confirm that starts a write to files; a sheet takes it
+	too, for a decision that ends in one.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -175,12 +176,19 @@
 >
 	{#if sheet}
 		<div
-			class="modal-box flex h-dvh max-h-dvh w-full max-w-none flex-col overflow-y-auto rounded-none p-0 md:h-[min(88dvh,52rem)] md:max-h-[min(88dvh,52rem)] md:max-w-6xl md:overflow-hidden md:rounded-box"
+			class={[
+				'modal-box flex h-dvh max-h-dvh w-full max-w-none flex-col overflow-y-auto rounded-none p-0 md:h-[min(88dvh,52rem)] md:max-h-[min(88dvh,52rem)] md:max-w-6xl md:overflow-hidden md:rounded-box',
+				paper && 'border-paper-content bg-paper md:border-2'
+			]}
+			data-theme={paper ? themeStore.paper : undefined}
 			data-testid="modal-sheet"
 			data-part={part('modal')}
 		>
 			<header
-				class="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-line bg-base-200 px-4 py-3 md:static md:px-6 md:py-4"
+				class={[
+					'sticky top-0 z-10 flex items-start justify-between gap-3 border-b px-4 py-3 md:static md:px-6 md:py-4',
+					paper ? 'border-paper-border bg-paper' : 'border-line bg-base-200'
+				]}
 			>
 				{#if Icon}
 					<div
@@ -191,7 +199,11 @@
 					</div>
 				{/if}
 				<div class={['min-w-0 flex-1', Icon && 'self-center']}>
-					{@render heading('text-xl leading-tight')}
+					{@render heading(
+						paper
+							? 'font-display text-3xl leading-none font-normal uppercase'
+							: 'text-xl leading-tight'
+					)}
 					{#if description}
 						<p id={descriptionId} class="mt-0.5 text-sm text-muted">{description}</p>
 					{/if}
@@ -211,7 +223,10 @@
 			</div>
 			{#if actions}
 				<div
-					class="sticky bottom-0 z-10 border-t border-line bg-base-200 px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] md:static md:px-6 md:pb-3"
+					class={[
+						'sticky bottom-0 z-10 border-t px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] md:static md:px-6 md:pb-3',
+						paper ? 'border-paper-border bg-paper' : 'border-line bg-base-200'
+					]}
 				>
 					{@render actions()}
 				</div>

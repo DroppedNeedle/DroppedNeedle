@@ -11,7 +11,8 @@
 	its description. The title sits in a heading (`headingLevel`, 3 by
 	default) with a label for the switch inside it. `summary` is the status
 	line, `description` replaces it while on, and `disabledReason` replaces
-	both while disabled. It is one line, cut short with the full text on
+	both while disabled, followed by `fix`, a link to where it can be put
+	right, when given. It is one line, cut short with the full text on
 	hover, so the header keeps its height. `status` holds a chip beside the
 	title and `error` a refusal from the server, both shown while the
 	section is off.
@@ -33,6 +34,8 @@
 		disabled?: boolean;
 		/** Why the switch cannot be turned on; replaces the status line while disabled. */
 		disabledReason?: string;
+		/** Where the reason can be put right, linked after it while disabled. */
+		fix?: { label: string; href: string };
 		/** A refusal to show in the header, open or not. */
 		error?: string | null;
 		/** A chip beside the title. */
@@ -52,6 +55,7 @@
 		checked = $bindable(false),
 		disabled = false,
 		disabledReason,
+		fix,
 		error = null,
 		status,
 		headingLevel = 3,
@@ -67,8 +71,9 @@
 	const errorId = `${uid}-error`;
 	const bodyId = `${uid}-body`;
 
+	const showReason = $derived(disabled && Boolean(disabledReason));
 	const statusText = $derived(
-		disabled && disabledReason ? disabledReason : checked && description ? description : summary
+		showReason ? (disabledReason ?? '') : checked && description ? description : summary
 	);
 </script>
 
@@ -85,8 +90,12 @@
 				</svelte:element>
 				{@render status?.()}
 			</div>
-			<p id={statusId} class="mt-0.5 h-5 truncate text-sm text-muted" title={statusText}>
-				{statusText}
+			<p id={statusId} class="mt-0.5 flex h-5 items-center gap-1 text-sm text-muted">
+				<span class="min-w-0 truncate" title={statusText}>
+					{statusText}
+				</span>{#if showReason && fix}<span class="shrink-0">
+						- <a class="link" href={fix.href}>{fix.label}</a>
+					</span>{/if}
 			</p>
 			{#if error}
 				<p id={errorId} class="mt-1 flex items-start gap-1.5 text-sm text-error" role="alert">

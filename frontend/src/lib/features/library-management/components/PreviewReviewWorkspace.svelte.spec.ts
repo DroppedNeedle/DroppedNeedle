@@ -117,6 +117,8 @@ const h = vi.hoisted(() => ({
 		fetchNextPage: vi.fn(),
 		refetch: vi.fn()
 	},
+	activity: { data: { work_items: [] as Record<string, unknown>[] } },
+	control: vi.fn(),
 	apply: vi.fn(),
 	reissue: vi.fn(),
 	discard: vi.fn(),
@@ -159,7 +161,14 @@ vi.mock('$lib/features/library-management/queries/LibraryManagementMutations.sve
 		mutateAsync: h.discard,
 		isPending: false
 	}),
-	createReplanLibraryManagementAlbumMutation: () => ({ mutateAsync: h.replan, isPending: false })
+	createReplanLibraryManagementAlbumMutation: () => ({ mutateAsync: h.replan, isPending: false }),
+	createControlLibraryManagementOperationMutation: (action: string) => ({
+		mutateAsync: (args: unknown) => h.control(action, args),
+		isPending: false
+	})
+}));
+vi.mock('$lib/features/library-management/queries/LibraryActivityQueries.svelte', () => ({
+	getLibraryActivityQuery: () => h.activity
 }));
 vi.mock('$lib/features/library/components/edition/EditionSheet.svelte', () => ({
 	default: () => null
@@ -190,12 +199,53 @@ beforeEach(() => {
 	h.albumsPages.data = {
 		pages: [{ items: [worthAlbum, routineAlbum], total: 2, next_cursor: null }]
 	};
+	h.activity.data = { work_items: [] };
 	h.apply.mockResolvedValue({ id: 'op-applied-1' });
 	h.discard.mockResolvedValue({});
 	h.replan.mockResolvedValue({});
 });
 
 describe('PreviewReviewWorkspace', () => {
+	it('shows the build progress and its Pause and Stop in the plan card while it is built', async () => {
+		h.preview.data = { ...h.preview.data, state: 'running', ready_for_confirmation: false };
+		h.activity.data = {
+			work_items: [
+				{
+					id: 'prev-1',
+					state: 'running',
+					processed: 3,
+					total: 10,
+					indeterminate: false,
+					phase: 'Planning paths'
+				}
+			]
+		};
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+
+		await expect.element(page.getByText('3 / 10 · 30%')).toBeVisible();
+		await expect.element(page.getByText('· Planning paths')).toBeVisible();
+		await page.getByRole('button', { name: 'Stop' }).click();
+		expect(h.control).toHaveBeenCalledWith('stop', { jobId: 'prev-1', expectedRevision: 7 });
+	});
+
+	it('points an empty Ready list to Needs your call instead of a dead Organize button', async () => {
+		h.preview.data = {
+			...h.preview.data,
+			summary: { ...h.preview.data.summary, ready_bundle_count: 0, needs_call_bundle_count: 1 }
+		};
+		h.albumsPages.data = { pages: [{ items: [], total: 0, next_cursor: null }] };
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1', ondiscard: h.onDiscard });
+
+		await expect.element(page.getByText('1 album needs your call.')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: /Organize 0/ })).not.toBeInTheDocument();
+		await page.getByRole('button', { name: 'Needs your call (1)' }).click();
+		await expect
+			.element(page.getByRole('tab', { name: /Needs your call/ }))
+			.toHaveAttribute('aria-selected', 'true');
+		await page.getByRole('button', { name: 'Close preview' }).click();
+		expect(h.onDiscard).toHaveBeenCalled();
+	});
+
 	it('splits Ready albums into Worth a look (open) and Routine (collapsed) and applies selection exclusions', async () => {
 		await render(PreviewReviewWorkspace, {
 			jobId: 'prev-1',

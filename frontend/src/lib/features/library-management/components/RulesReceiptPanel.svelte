@@ -40,6 +40,8 @@
 		selectedAlbumId?: string | null;
 		receipt?: ManagementSampleReceiptResponse | null;
 		sticky?: boolean;
+		/** The height cap while pinned, set beside the pinned offset. */
+		pinnedMaxHeight?: string;
 		hideEyebrow?: boolean;
 		/** The rule group being pointed at or focused beside the receipt. */
 		highlightGroup?: ReceiptGroup | null;
@@ -52,6 +54,7 @@
 		selectedAlbumId = $bindable(null),
 		receipt = $bindable(null),
 		sticky = false,
+		pinnedMaxHeight = '',
 		hideEyebrow = false,
 		highlightGroup = null
 	}: Props = $props();
@@ -269,7 +272,7 @@
 	}
 </script>
 
-<PaperPanel scrollBody={sticky} class={sticky ? 'max-h-[calc(100vh-2rem)]' : ''}>
+<PaperPanel scrollBody={sticky} class={sticky ? pinnedMaxHeight : ''}>
 	{#snippet head()}
 		{@const current = receiptQuery.data}
 		{@const hasLocalCover = Boolean(
@@ -382,7 +385,9 @@
 								onclick={() => pickAlbum(album.id)}
 							>
 								<span class="min-w-0 truncate text-left">{album.title}</span>
-								<span class="shrink-0 truncate text-right opacity-75">{album.artist_name}</span>
+								<span class="shrink-0 truncate text-right {active ? '' : 'text-muted'}">
+									{album.artist_name}
+								</span>
 							</Button>
 						{:else}
 							<p class="px-2 py-1 text-xs text-muted">No matching albums found.</p>
@@ -436,7 +441,7 @@
 
 				<!-- Group 1: Where files live -->
 				<div
-					class="dn-receipt-group space-y-1"
+					class="dn-receipt-group -mx-2 space-y-1 px-2 py-1"
 					data-group="paths"
 					data-highlight={highlightGroup === 'paths' || undefined}
 				>
@@ -447,10 +452,12 @@
 						<!-- 1. naming_and_paths -->
 						<div class="py-1.5 text-xs" data-aspect="naming_and_paths">
 							<div class="flex items-center justify-between gap-2">
-								<span class={namingOn ? 'font-medium text-title' : 'text-muted line-through'}>
+								<span
+									class={namingOn ? 'font-medium text-base-content' : 'text-muted line-through'}
+								>
 									Names &amp; folders
 								</span>
-								<span class="font-mono text-[11px] {namingOn ? 'text-title' : 'text-muted'}">
+								<span class="font-mono text-[11px] {namingOn ? 'text-base-content' : 'text-muted'}">
 									{#if !namingOn}
 										OFF
 									{:else if data.naming_and_paths.changed_track_count > 0}
@@ -463,18 +470,18 @@
 							<div class="mt-0.5 space-y-0.5 font-mono text-[11px] text-muted">
 								{#if !namingOn}
 									<p class="truncate">Left where they are</p>
-									<p class="truncate opacity-75">Paths stay unchanged</p>
+									<p class="truncate">Paths stay unchanged</p>
 								{:else if firstPath}
 									{#if firstPath.changed}
-										<p class="truncate opacity-75">was {firstPath.before_relative_path}</p>
-										<p class="truncate text-title">now {firstPath.after_relative_path}</p>
+										<p class="truncate">was {firstPath.before_relative_path}</p>
+										<p class="truncate text-base-content">now {firstPath.after_relative_path}</p>
 									{:else}
 										<p class="truncate">{firstPath.after_relative_path}</p>
-										<p class="truncate opacity-75">Already matches naming rules</p>
+										<p class="truncate">Already matches naming rules</p>
 									{/if}
 								{:else}
 									<p class="truncate">No tracks to rename or move</p>
-									<p class="truncate opacity-75">Paths stay unchanged</p>
+									<p class="truncate">Paths stay unchanged</p>
 								{/if}
 							</div>
 						</div>
@@ -482,10 +489,14 @@
 						<!-- 2. sidecars -->
 						<div class="py-1.5 text-xs" data-aspect="sidecars">
 							<div class="flex items-center justify-between gap-2">
-								<span class={sidecarsOn ? 'font-medium text-title' : 'text-muted line-through'}>
+								<span
+									class={sidecarsOn ? 'font-medium text-base-content' : 'text-muted line-through'}
+								>
 									Sidecar files
 								</span>
-								<span class="font-mono text-[11px] {sidecarsOn ? 'text-title' : 'text-muted'}">
+								<span
+									class="font-mono text-[11px] {sidecarsOn ? 'text-base-content' : 'text-muted'}"
+								>
 									{#if !sidecarsOn}
 										OFF
 									{:else if data.sidecars.moves.length > 0}
@@ -510,7 +521,7 @@
 
 				<!-- Group 2: What is inside files -->
 				<div
-					class="dn-receipt-group space-y-1"
+					class="dn-receipt-group -mx-2 space-y-1 px-2 py-1"
 					data-group="inside"
 					data-highlight={highlightGroup === 'inside' || undefined}
 				>
@@ -521,10 +532,10 @@
 						<!-- 3. tags -->
 						<div class="py-1.5 text-xs" data-aspect="tags">
 							<div class="flex items-center justify-between gap-2">
-								<span class={tagsOn ? 'font-medium text-title' : 'text-muted line-through'}>
+								<span class={tagsOn ? 'font-medium text-base-content' : 'text-muted line-through'}>
 									Write tags
 								</span>
-								<span class="font-mono text-[11px] {tagsOn ? 'text-title' : 'text-muted'}">
+								<span class="font-mono text-[11px] {tagsOn ? 'text-base-content' : 'text-muted'}">
 									{#if !tagsOn}
 										OFF
 									{:else if data.tags.changed_track_count > 0}
@@ -566,10 +577,12 @@
 						<!-- 4. genres -->
 						<div class="py-1.5 text-xs" data-aspect="genres">
 							<div class="flex items-center justify-between gap-2">
-								<span class={genresOn ? 'font-medium text-title' : 'text-muted line-through'}>
+								<span
+									class={genresOn ? 'font-medium text-base-content' : 'text-muted line-through'}
+								>
 									Genres
 								</span>
-								<span class="font-mono text-[11px] {genresOn ? 'text-title' : 'text-muted'}">
+								<span class="font-mono text-[11px] {genresOn ? 'text-base-content' : 'text-muted'}">
 									{#if !genresOn}
 										OFF
 									{:else if data.genres.deferred}
@@ -599,10 +612,14 @@
 						<!-- 5. identity_and_credits -->
 						<div class="py-1.5 text-xs" data-aspect="identity_and_credits">
 							<div class="flex items-center justify-between gap-2">
-								<span class={creditsOn ? 'font-medium text-title' : 'text-muted line-through'}>
+								<span
+									class={creditsOn ? 'font-medium text-base-content' : 'text-muted line-through'}
+								>
 									Credits &amp; AcoustID
 								</span>
-								<span class="font-mono text-[11px] {creditsOn ? 'text-title' : 'text-muted'}">
+								<span
+									class="font-mono text-[11px] {creditsOn ? 'text-base-content' : 'text-muted'}"
+								>
 									{#if !creditsOn}
 										OFF
 									{:else if data.identity_and_credits.deferred}
@@ -638,10 +655,12 @@
 						<!-- 6. lyrics -->
 						<div class="py-1.5 text-xs" data-aspect="lyrics">
 							<div class="flex items-center justify-between gap-2">
-								<span class={lyricsOn ? 'font-medium text-title' : 'text-muted line-through'}>
+								<span
+									class={lyricsOn ? 'font-medium text-base-content' : 'text-muted line-through'}
+								>
 									Lyrics
 								</span>
-								<span class="font-mono text-[11px] {lyricsOn ? 'text-title' : 'text-muted'}">
+								<span class="font-mono text-[11px] {lyricsOn ? 'text-base-content' : 'text-muted'}">
 									{#if !lyricsOn}
 										OFF
 									{:else if data.lyrics.deferred}
@@ -670,10 +689,10 @@
 						<!-- 7. replaygain -->
 						<div class="py-1.5 text-xs" data-aspect="replaygain">
 							<div class="flex items-center justify-between gap-2">
-								<span class={rgOn ? 'font-medium text-title' : 'text-muted line-through'}>
+								<span class={rgOn ? 'font-medium text-base-content' : 'text-muted line-through'}>
 									ReplayGain
 								</span>
-								<span class="font-mono text-[11px] {rgOn ? 'text-title' : 'text-muted'}">
+								<span class="font-mono text-[11px] {rgOn ? 'text-base-content' : 'text-muted'}">
 									{#if !rgOn}
 										OFF
 									{:else if data.replaygain.deferred}
@@ -700,7 +719,7 @@
 
 				<!-- Group 3: Artwork -->
 				<div
-					class="dn-receipt-group space-y-1"
+					class="dn-receipt-group -mx-2 space-y-1 px-2 py-1"
 					data-group="artwork"
 					data-highlight={highlightGroup === 'artwork' || undefined}
 				>
@@ -711,10 +730,10 @@
 						<!-- 8. embedded_artwork -->
 						<div class="py-1.5 text-xs" data-aspect="embedded_artwork">
 							<div class="flex items-center justify-between gap-2">
-								<span class={embOn ? 'font-medium text-title' : 'text-muted line-through'}>
+								<span class={embOn ? 'font-medium text-base-content' : 'text-muted line-through'}>
 									Embed cover art
 								</span>
-								<span class="font-mono text-[11px] {embOn ? 'text-title' : 'text-muted'}">
+								<span class="font-mono text-[11px] {embOn ? 'text-base-content' : 'text-muted'}">
 									{#if !embOn}
 										OFF
 									{:else if data.embedded_artwork.deferred}
@@ -740,10 +759,10 @@
 						<!-- 9. external_cover -->
 						<div class="py-1.5 text-xs" data-aspect="external_cover">
 							<div class="flex items-center justify-between gap-2">
-								<span class={extOn ? 'font-medium text-title' : 'text-muted line-through'}>
+								<span class={extOn ? 'font-medium text-base-content' : 'text-muted line-through'}>
 									Save cover image
 								</span>
-								<span class="font-mono text-[11px] {extOn ? 'text-title' : 'text-muted'}">
+								<span class="font-mono text-[11px] {extOn ? 'text-base-content' : 'text-muted'}">
 									{#if !extOn}
 										OFF
 									{:else if data.external_cover.deferred}
@@ -777,7 +796,7 @@
 							Blocked on this sample
 						</p>
 						{#each data.blockers as blocker (blocker)}
-							<p class="text-title">{blocker}</p>
+							<p class="text-error">{blocker}</p>
 						{/each}
 					</div>
 				{/if}
@@ -789,24 +808,25 @@
 							Warnings
 						</p>
 						{#each data.warnings as warning (warning)}
-							<p class="text-title">{warning}</p>
+							<p class="text-base-content">{warning}</p>
 						{/each}
 					</div>
 				{/if}
-
-				<div class="border-t border-base-content/10 pt-2 text-center">
-					<p class="font-mono text-[11px] text-muted">Nothing is written from this page</p>
-				</div>
 			{/snippet}
 		</QueryBoundary>
 	</div>
+
+	{#snippet foot()}
+		<p class="px-3.5 py-2 text-center font-mono text-[11px] text-muted">
+			Nothing is written from this page
+		</p>
+	{/snippet}
 </PaperPanel>
 
 <style>
 	.dn-receipt-group {
 		border-radius: var(--radius-field);
 		outline: 1px solid transparent;
-		outline-offset: 0.25rem;
 		transition: outline-color 150ms;
 	}
 	.dn-receipt-group[data-highlight] {

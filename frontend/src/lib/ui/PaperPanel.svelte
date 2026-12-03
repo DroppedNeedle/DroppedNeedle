@@ -4,7 +4,8 @@
 	a visible edge, in midnight dark stock with light ink. Inside, the sheet's
 	theme applies, so every control in it is already measured for that stock.
 	No texture, ever. `head` is the panel's top band (a source's name and its
-	Play All), ruled off from the rest.
+	Play All), ruled off from the rest, and `foot` its bottom line, which
+	stays in view while `scrollBody` scrolls the rest.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -12,6 +13,7 @@
 
 	interface Props {
 		head?: Snippet;
+		foot?: Snippet;
 		/** Layout only: margin, width, max-height. */
 		class?: string;
 		/** Keep the sheet framed and scroll the body inside when max-height constrains it. */
@@ -19,7 +21,7 @@
 		children: Snippet;
 	}
 
-	let { head, class: className = '', scrollBody = false, children }: Props = $props();
+	let { head, foot, class: className = '', scrollBody = false, children }: Props = $props();
 </script>
 
 <div class="dn-paper {className}" class:dn-paper--scroll={scrollBody}>
@@ -31,6 +33,9 @@
 			<div class="dn-paper__body">{@render children()}</div>
 		{:else}
 			{@render children()}
+		{/if}
+		{#if foot}
+			<div class="dn-paper__foot">{@render foot()}</div>
 		{/if}
 	</div>
 </div>
@@ -65,7 +70,10 @@
 	.dn-paper__head {
 		border-bottom: 1px solid var(--dn-paper-border);
 	}
-	.dn-paper--scroll .dn-paper__head {
+	.dn-paper__foot {
+		border-top: 1px solid var(--dn-paper-border);
+	}
+	.dn-paper--scroll :is(.dn-paper__head, .dn-paper__foot) {
 		flex: none;
 	}
 	.dn-paper__head > :global(* + *) {

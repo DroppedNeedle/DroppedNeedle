@@ -55,10 +55,19 @@
 		hasRoots: boolean;
 		onselecttab: (tab: ManagementTabId) => void;
 		onopenpreview?: (jobId: string) => void;
+		/** The review plan Organize shows; its build reports progress there, not here. */
+		previewJobId?: string | null;
 	}
 
-	let { activeTab, policyRevision, libraryEnabled, hasRoots, onselecttab, onopenpreview }: Props =
-		$props();
+	let {
+		activeTab,
+		policyRevision,
+		libraryEnabled,
+		hasRoots,
+		onselecttab,
+		onopenpreview,
+		previewJobId = null
+	}: Props = $props();
 
 	let repairModalOpen = $state(false);
 	let restoreSheetOpen = $state(false);
@@ -97,6 +106,9 @@
 				item.state === 'pausing' ||
 				item.state === 'stopping'
 		) ?? null
+	);
+	const shownInPreview = $derived(
+		activeTab === 'organize' && Boolean(runningWork && runningWork.id === previewJobId)
 	);
 	const isTransitioning = $derived(
 		runningWork?.state === 'stopping' || runningWork?.state === 'pausing'
@@ -316,7 +328,7 @@
 				Rescan
 			</span>
 		</Button>
-		<ChevronRight class="size-3.5 shrink-0" aria-hidden="true" />
+		<ChevronRight class="hidden size-3.5 shrink-0 sm:block" aria-hidden="true" />
 		<Button
 			variant="outline"
 			size="sm"
@@ -338,13 +350,12 @@
 				Check
 			</span>
 		</Button>
-		<ChevronRight class="size-3.5 shrink-0" aria-hidden="true" />
+		<ChevronRight class="hidden size-3.5 shrink-0 sm:block" aria-hidden="true" />
 		<Button
 			variant="outline"
 			size="sm"
 			wrap
 			class="min-h-11 gap-x-2 gap-y-0.5 md:min-h-8"
-			active={activeTab === 'organize'}
 			aria-current={activeTab === 'organize' ? 'page' : undefined}
 			onclick={() => onselecttab('organize')}
 		>
@@ -370,7 +381,7 @@
 
 	<PageTabs tabs={pageTabs} current={activeTab} label="Library Management sections" />
 
-	{#if runningWork}
+	{#if runningWork && !shownInPreview}
 		<div
 			class="space-y-2 rounded-box border border-line bg-base-200 px-3.5 py-2.5 text-sm"
 			role="status"

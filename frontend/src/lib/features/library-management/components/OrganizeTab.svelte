@@ -19,6 +19,7 @@
 		fetchLibraryManagementOperation,
 		getLibraryManagementOperationQuery,
 		getLibraryManagementOverviewQuery,
+		getLibraryManagementPreviewQuery,
 		getLibraryManagementSettingsQuery
 	} from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
 	import { getTargetLibrarySettingsQuery } from '$lib/features/library-management/queries/LibraryPolicyQueries.svelte';
@@ -111,6 +112,8 @@
 	let mixedBlocked = $state<LibraryManagementUndoBlockedBundle[]>([]);
 	let mixedClean = $state<LibraryManagementUndoCleanBundle[]>([]);
 	let errorMessage = $state<string | null>(null);
+	/** The review plan built from "Review updates", and how many albums it set out to check. */
+	let staleReview = $state<{ jobId: string; count: number } | null>(null);
 
 	const overview = $derived(overviewQuery.data ?? null);
 	const roots = $derived(policyQuery.data?.library_roots ?? []);
@@ -134,7 +137,53 @@
 		profiles.find((profile) => profile.id === defaultProfileId)?.name ?? 'Default rules'
 	);
 
+	// The plan on show, read from the cache the review workspace fills.
+	const shownPreviewQuery = getLibraryManagementPreviewQuery(
+		() => authStore.user?.id,
+		() => activePreviewId
+	);
+	const staleReviewShown = $derived(Boolean(staleReview && activePreviewId === staleReview.jobId));
+	// Where a Review updates plan stands, read from the plan itself.
+	const staleReviewOutcome = $derived.by(
+		():
+			| { kind: 'checking' | 'stopped' | 'failed' | 'out_of_date' }
+			| {
+					kind: 'done';
+					text: string;
+					needsCall: number;
+			  }
+			| null => {
+			if (!staleReviewShown) return null;
+			const shown = shownPreviewQuery.data;
+			if (!shown) return { kind: 'checking' };
+			if (shown.stale || shown.expired) return { kind: 'out_of_date' };
+			if (shown.state === 'stopped' || shown.state === 'cancelled') return { kind: 'stopped' };
+			if (shown.state === 'failed') return { kind: 'failed' };
+			if (!shown.ready_for_confirmation) return { kind: 'checking' };
+			const parts: string[] = [];
+			const ready = shown.summary.ready_bundle_count;
+			const needsCall = shown.summary.needs_call_bundle_count;
+			const unchanged = shown.summary.organized_bundle_count;
+			if (ready > 0) parts.push(`${ready} ready`);
+			if (needsCall > 0) parts.push(`${needsCall} ${needsCall === 1 ? 'needs' : 'need'} your call`);
+			if (unchanged > 0) parts.push(`${unchanged} already match`);
+			return {
+				kind: 'done',
+				text: parts.length > 0 ? parts.join(' · ') : 'Nothing to change',
+				needsCall
+			};
+		}
+	);
+	const staleReviewEnded = $derived(
+		staleReviewOutcome?.kind === 'stopped' ||
+			staleReviewOutcome?.kind === 'failed' ||
+			staleReviewOutcome?.kind === 'out_of_date'
+	);
+
 	const scopeLabel = $derived.by(() => {
+		if (staleReview && staleReviewShown) {
+			return `Review updates · ${staleReview.count.toLocaleString()} ${staleReview.count === 1 ? 'album' : 'albums'}`;
+		}
 		if (!selectedRootId) return 'Whole library';
 		const root = roots.find((item) => item.id === selectedRootId);
 		return root ? `Folder: ${root.label || root.path}` : 'Selected folder';
@@ -194,6 +243,13 @@
 			!['succeeded', 'failed', 'cancelled', 'discarded', 'stopped'].includes(activeJob.state)
 		)
 	);
+	const busyReason = $derived(
+		activeJobRunning
+			? activeJob?.mode === 'preview'
+				? 'Wait for the current review build to finish.'
+				: 'Wait for the current run to finish.'
+			: undefined
+	);
 	const activeJobHasFailures = $derived(
 		Boolean(activeJob && activeJob.failed_count > 0 && !activeJobRunning)
 	);
@@ -247,6 +303,7 @@
 	}
 
 	function setPreview(jobId: string | null): void {
+		if (staleReview?.jobId !== jobId) staleReview = null;
 		activePreviewId = jobId;
 		onpreviewchange?.(jobId);
 	}
@@ -321,6 +378,7 @@
 				idempotency_key: createUuid()
 			});
 			rememberLibraryManagementPreviewToken(created.job_id, created.preview_token);
+			staleReview = staleRulesOnly ? { jobId: created.job_id, count: staleRulesCount } : null;
 			setPreview(created.job_id);
 		} catch (error) {
 			errorMessage =
@@ -442,6 +500,7 @@
 								variant="outline"
 								size="sm"
 								disabled={activeJobRunning || !hasScopeRoots}
+								title={busyReason}
 								loading={directOrganize.isPending && pendingDirectAction === 'try5'}
 								onclick={() => (tryFiveConfirmOpen = true)}
 							>
@@ -453,6 +512,7 @@
 							size="sm"
 							icon={FolderCog}
 							disabled={waitingCount === 0 || activeJobRunning || !hasScopeRoots}
+							title={busyReason}
 							loading={directOrganize.isPending && pendingDirectAction === 'all'}
 							onclick={() => (organizeConfirmOpen = true)}
 						>
@@ -472,8 +532,11 @@
 					</div>
 				</div>
 
-				{#if automaticOff}
-					<p class="mt-3 text-xs text-muted">
+				<!-- One reserved line: a build's wait, else automatic organizing being off -->
+				<p class="mt-3 min-h-4 text-xs text-muted" role="status">
+					{#if busyReason}
+						{busyReason}
+					{:else if automaticOff}
 						Automatic organizing is off.
 						<a
 							class="link link-primary"
@@ -481,12 +544,53 @@
 						>
 							Turn on in Rules
 						</a>
-					</p>
-				{/if}
+					{/if}
+				</p>
 
-				{#if staleRulesCount > 0}
+				{#if staleReview && staleReviewOutcome}
 					<div
-						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-base-content/15 bg-base-200/40 px-3.5 py-2.5 text-sm"
+						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-line bg-base-200 px-3.5 py-2.5 text-sm"
+						role="status"
+					>
+						<div class="flex items-center gap-2">
+							{#if staleReviewOutcome.kind === 'done' && staleReviewOutcome.needsCall === 0}
+								<Check class="size-4 shrink-0 text-muted" aria-hidden="true" />
+							{:else}
+								<TriangleAlert
+									class="size-4 shrink-0 {staleReviewOutcome.kind === 'failed'
+										? 'text-error'
+										: 'text-muted'}"
+									aria-hidden="true"
+								/>
+							{/if}
+							<span>
+								{#if staleReviewOutcome.kind === 'done'}
+									<strong>Review updates:</strong> {staleReviewOutcome.text}
+								{:else if staleReviewOutcome.kind === 'stopped'}
+									Review updates stopped.
+								{:else if staleReviewOutcome.kind === 'failed'}
+									Review updates failed.
+								{:else if staleReviewOutcome.kind === 'out_of_date'}
+									This review is out of date.
+								{:else}
+									Checking {staleReview.count.toLocaleString()}
+									{staleReview.count === 1 ? 'album' : 'albums'} that follow older rules...
+								{/if}
+							</span>
+						</div>
+						{#if staleReviewEnded}
+							<Button
+								variant="outline"
+								size="xs"
+								onclick={() => void runReviewFirst({ staleRulesOnly: true })}
+							>
+								Review updates
+							</Button>
+						{/if}
+					</div>
+				{:else if staleRulesCount > 0}
+					<div
+						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-line bg-base-200 px-3.5 py-2.5 text-sm"
 					>
 						<div class="flex items-center gap-2">
 							<TriangleAlert class="size-4 shrink-0 text-muted" aria-hidden="true" />
@@ -595,6 +699,11 @@
 	<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
 		<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
 			<strong class="font-medium text-title">{scopeLabel}</strong>
+			{#if staleReviewShown}
+				<Button variant="caps-link" size="xs" onclick={() => setPreview(null)}>
+					Close review updates
+				</Button>
+			{/if}
 			<span>·</span>
 			<span>{activeProfileName}</span>
 			{#if includeOrganized}
@@ -678,7 +787,8 @@
 				setPreview(null);
 				void overviewQuery.refetch();
 			}}
-			onrefresh={runReviewFirst}
+			onrefresh={() => runReviewFirst({ staleRulesOnly: staleReviewShown })}
+			scoped={staleReviewShown}
 		/>
 	{:else}
 		<NeedsCallQueue totalCount={needsCallCount} />

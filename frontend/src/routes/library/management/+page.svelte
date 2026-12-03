@@ -20,6 +20,9 @@
 	const policyRevision = $derived(settingsQuery.data?.policy_revision ?? '');
 
 	let activePreviewId = $state<string | null>(null);
+	// Only an Organize tab on show reports the plan's build, so only then
+	// does the header leave its progress strip to it.
+	const organizeShown = $derived(!settingsQuery.isLoading && libraryEnabled);
 
 	function mapTab(raw: string | null, hasRunner: boolean): ManagementTabId {
 		if (raw === 'organize' || raw === 'rules' || raw === 'activity') return raw;
@@ -58,6 +61,7 @@
 		hasRoots={roots.length > 0}
 		onselecttab={selectTab}
 		onopenpreview={openPreview}
+		previewJobId={organizeShown ? activePreviewId : null}
 	/>
 
 	<main class="px-4 sm:px-6 lg:px-8">
