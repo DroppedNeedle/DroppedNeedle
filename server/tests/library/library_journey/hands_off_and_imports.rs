@@ -4781,7 +4781,7 @@ async fn an_open_automatic_run_is_a_write_to_come() {
         .queue_automatic_management(&album);
     assert!(writes().by_itself);
     assert!(writes().pending, "queued");
-    assert!(management.automatic_next().expect("automatic step"));
+    assert!(automatic_next(&managed.library).await);
     let queued: bool = managed
         .db()
         .query_row(
@@ -4811,12 +4811,7 @@ async fn a_run_planned_after_the_stamp_writes_nothing() {
         .library
         .identification
         .queue_automatic_management(&album);
-    assert!(
-        managed
-            .management()
-            .automatic_next()
-            .expect("automatic step")
-    );
+    assert!(automatic_next(&managed.library).await);
     managed.rename_outside(&tracks, "Renamed").await;
     assert!(managed.stamped(&album));
     let bytes: Vec<String> = tracks

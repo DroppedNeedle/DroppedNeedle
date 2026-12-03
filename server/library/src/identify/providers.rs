@@ -313,39 +313,14 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
             listed.clone_from(&named);
         }
 
-        // Tier 0: direct barcode / catalog number lookup before title/artist
-        // text tiers. A strong hit skips Tiers 1-4.
-        let mut tier0_strong = false;
-        let (raw_barcode, raw_catno) = raw_barcode_and_catno(facts);
-        if raw_barcode.is_some() || raw_catno.is_some() {
-            let id_hits = self
-                .releases
-                .search_by_identifiers(raw_barcode.as_deref(), raw_catno.as_deref())
-                .await?;
-            for hit in pick_hits(&id_hits, local.tracks.len(), &releases) {
-                if let Some(release) = self.release(&hit.id, Some(&hit.release_group_id)).await? {
-                    push_new(&mut releases, release);
-                }
+        let hits = self.search(facts, local.tracks.len()).await?;
+        for hit in pick_hits(&hits, local.tracks.len(), &releases) {
+            if let Some(release) = self.release(&hit.id, Some(&hit.release_group_id)).await? {
+                push_new(&mut releases, release);
             }
-            self.score_new(&local, &releases, &mut scored, &no_aliases)
-                .await?;
-            tier0_strong = scored.iter().any(|matched| {
-                matched.conflicts.is_empty()
-                    && matched.names_agree
-                    && matched.library_distance() <= STRONG
-            });
         }
-
-        if !tier0_strong {
-            let hits = self.search(facts, local.tracks.len()).await?;
-            for hit in pick_hits(&hits, local.tracks.len(), &releases) {
-                if let Some(release) = self.release(&hit.id, Some(&hit.release_group_id)).await? {
-                    push_new(&mut releases, release);
-                }
-            }
-            self.score_new(&local, &releases, &mut scored, &no_aliases)
-                .await?;
-        }
+        self.score_new(&local, &releases, &mut scored, &no_aliases)
+            .await?;
 
         if let Some(group) = best_group(&releases, &scored)
             && listed.as_deref() != Some(group.as_str())
@@ -354,6 +329,7 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
             let editions = group_editions_with_hints(self.releases, &group, &hints).await?;
             self.fetch_editions(&local, &mut releases, &group, &editions)
                 .await?;
+            listed = Some(group);
         }
         let recording_aliases = self.resolve_aliases(&local, &releases).await?;
         if !recording_aliases.is_empty() {
@@ -361,6 +337,47 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
         }
         self.score_new(&local, &releases, &mut scored, &recording_aliases)
             .await?;
+
+        // Identifier fallback: when title/artist search and group expansion did
+        // not yield a strong match, try direct barcode / catalog number lookup
+        // before falling back to audio fingerprinting.
+        let strong_match = scored.iter().any(|matched| {
+            matched.conflicts.is_empty()
+                && matched.names_agree
+                && matched.library_distance() <= STRONG
+        });
+        if !strong_match {
+            let (raw_barcode, raw_catno) = raw_barcode_and_catno(facts);
+            if raw_barcode.is_some() || raw_catno.is_some() {
+                let id_hits = self
+                    .releases
+                    .search_by_identifiers(raw_barcode.as_deref(), raw_catno.as_deref())
+                    .await?;
+                let before = releases.len();
+                for hit in pick_hits(&id_hits, local.tracks.len(), &releases) {
+                    if let Some(release) =
+                        self.release(&hit.id, Some(&hit.release_group_id)).await?
+                    {
+                        push_new(&mut releases, release);
+                    }
+                }
+                if releases.len() > before {
+                    self.score_new(&local, &releases, &mut scored, &recording_aliases)
+                        .await?;
+                    if let Some(group) = best_group(&releases, &scored)
+                        && listed.as_deref() != Some(group.as_str())
+                    {
+                        let hints = group_edition_hints(&local, facts);
+                        let editions =
+                            group_editions_with_hints(self.releases, &group, &hints).await?;
+                        self.fetch_editions(&local, &mut releases, &group, &editions)
+                            .await?;
+                        self.score_new(&local, &releases, &mut scored, &recording_aliases)
+                            .await?;
+                    }
+                }
+            }
+        }
         let mut fingerprint_support = HashMap::new();
         if should_fingerprint(&local, &scored) {
             let Ok(heard) = self.audio.identify(&facts.tracks, self.priority).await else {
@@ -1205,6 +1222,10 @@ pub(crate) fn pick_distinctive_tracks(
         cleaned.sort_by_key(|(_, track)| (track.disc_number, track.track_number));
         return dedup_take_two(cleaned);
     }
+    distinctive.sort_by_key(|(_, track)| (track.disc_number, track.track_number));
+    let first = distinctive.remove(0);
+    let first_folded = fold(&first.0);
+    let mut out = vec![first];
     distinctive.sort_by(|(a_title, a_track), (b_title, b_track)| {
         b_title
             .chars()
@@ -1215,7 +1236,13 @@ pub(crate) fn pick_distinctive_tracks(
                     .cmp(&(b_track.disc_number, b_track.track_number))
             })
     });
-    dedup_take_two(distinctive)
+    if let Some(second) = distinctive
+        .into_iter()
+        .find(|(clean, _)| fold(clean) != first_folded)
+    {
+        out.push(second);
+    }
+    out
 }
 
 /// The title before a trailing "(...)" or "[...]", when something is left.
@@ -1352,8 +1379,8 @@ mod tests {
         ];
         let picked = pick_distinctive_tracks(&tracks, false);
         assert_eq!(picked.len(), 2);
-        assert_eq!(picked[0].0, "Another Very Distinctive Track");
-        assert_eq!(picked[1].0, "The Longest Distinctive Title");
+        assert_eq!(picked[0].0, "Short");
+        assert_eq!(picked[1].0, "Another Very Distinctive Track");
 
         // All generic falls back to ordered non-empty tracks.
         let generic_only = vec![track(1, "Intro"), track(2, "Outro")];

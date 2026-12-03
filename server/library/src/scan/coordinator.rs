@@ -65,7 +65,7 @@ pub const INDEX_PAGE_SIZE: usize = 5_000;
 /// a crash re-offers at most one window next run.
 pub const INDEX_FLUSH_EVERY: usize = 256;
 /// Upper cap on a single directory-aligned index window before splitting mid-directory.
-pub const MAX_DIRECTORY_WINDOW: usize = 4 * INDEX_FLUSH_EVERY;
+pub const MAX_DIRECTORY_WINDOW: usize = INDEX_FLUSH_EVERY;
 
 /// Split sorted inventory rows into windows targeting `flush_every` rows
 /// without cutting across a `(root_id, grouping_directory)` folder unless a
