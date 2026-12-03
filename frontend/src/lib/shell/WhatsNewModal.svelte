@@ -59,7 +59,7 @@
 				{#if i > 0}
 					<div class="divider my-4 opacity-20"></div>
 				{/if}
-				<p class="mb-3 border-l-2 border-accent/50 pl-3 text-sm font-semibold text-base-content">
+				<p class="mb-3 border-b border-line pb-2 text-sm font-semibold text-base-content">
 					{section.name ?? section.tag}
 				</p>
 				<SafeHtml markdown={section.body} class="prose prose-sm max-w-none text-base-content/75" />

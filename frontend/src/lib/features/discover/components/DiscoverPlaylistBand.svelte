@@ -124,7 +124,7 @@
 		gap: 1rem 1.5rem;
 		min-width: 0;
 		padding-left: 1.75rem;
-		border-left: 2px solid color-mix(in oklab, var(--dn-title) 70%, transparent);
+		border-left: 1px solid var(--dn-line);
 	}
 	.dn-pband__body p {
 		max-width: 16rem;
