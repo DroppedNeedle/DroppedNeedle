@@ -103,7 +103,7 @@ services:
 
 | Setting | Location |
 |-|-|
-| Library paths, import folder, import naming script, scan schedule, folder watching, AcoustID key, online lyrics (LRCLIB), storage cap | Settings > Library |
+| Library paths, import folder, import naming script, scan schedule, folder watching, AcoustID application and user keys, online lyrics (LRCLIB), storage cap | Settings > Library |
 | Prefer local cover art before online covers | Settings > Library > Covers |
 | Sound analysis: on or off, and pause (admin) | Settings > Library |
 | Library Management profiles, previews, recovery, the recycle bin folder and retention | Library Management (admin), also reached from Organize files under Settings > Library |

@@ -15,6 +15,7 @@ const baseSettings = {
 	staging_path: '/staging',
 	naming_script: '{albumartist}/{album}/{track} {title}.{ext}',
 	acoustid_api_key: '••••',
+	acoustid_user_key: '••••',
 	enabled: true,
 	policy_revision: 'policy-1',
 	reconciliation_required: false,

@@ -58713,7 +58713,12 @@
         "properties": {
           "acoustid_api_key": {
             "type": "string",
-            "description": "AcoustID key (encrypted at rest).",
+            "description": "AcoustID application key, sent as `client` (encrypted at rest).",
+            "default": ""
+          },
+          "acoustid_user_key": {
+            "type": "string",
+            "description": "The admin's own AcoustID user key, sent as `user` beside the\napplication key: AcoustID needs both for lookups from 2027-01-01\n(encrypted at rest).",
             "default": ""
           },
           "enabled": {

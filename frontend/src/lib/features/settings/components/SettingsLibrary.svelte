@@ -265,6 +265,12 @@
 				a key to enable it.
 			</span>
 		</div>
+	{:else if section.draft && !section.draft.acoustid_user_key}
+		<div class="alert alert-warning">
+			<TriangleAlert class="h-5 w-5" /><span class="text-sm">
+				Add your AcoustID user key: from 1 January 2027 AcoustID answers lookups only with it.
+			</span>
+		</div>
 	{/if}
 
 	{#if currentSettings?.reconciliation_required}

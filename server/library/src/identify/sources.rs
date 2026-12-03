@@ -2008,11 +2008,12 @@ impl AcoustIdFingerprints {
         }
     }
 
-    /// The AcoustID key to look up with, read per job so a change applies
-    /// without a restart. `None` means fingerprinting is off. Settings that
+    /// The AcoustID application key and the user key (blank when not set)
+    /// to look up with, read per job so a change applies without a
+    /// restart. `None` means fingerprinting is off. Settings that
     /// do not read, or AcoustID resting after an outage, wait before any
     /// audio is decoded.
-    fn lookup_key(&self) -> Result<Option<String>, AcoustIdUnavailable> {
+    fn lookup_key(&self) -> Result<Option<(String, String)>, AcoustIdUnavailable> {
         let settings = self
             .library
             .read()
@@ -2024,7 +2025,8 @@ impl AcoustIdFingerprints {
         if self.client.resting_after_failures() {
             return Err(AcoustIdUnavailable::Unreachable);
         }
-        Ok(Some(key))
+        let user = settings.acoustid_user_key.expose().trim().to_owned();
+        Ok(Some((key, user)))
     }
 
     async fn identify_tracks(
@@ -2032,7 +2034,7 @@ impl AcoustIdFingerprints {
         tracks: &[LocalTrackFacts],
         priority: RequestPriority,
     ) -> Result<AudioMatches, AcoustIdUnavailable> {
-        let Some(key) = self.lookup_key()? else {
+        let Some((key, user)) = self.lookup_key()? else {
             return Ok(AudioMatches::default());
         };
         // Prints already taken for these exact files come from the store.
@@ -2086,7 +2088,10 @@ impl AcoustIdFingerprints {
                 duration_secs: u64::from(*seconds),
             })
             .collect();
-        let lookup = self.client.lookup_batch(&key, &queries, priority).await;
+        let lookup = self
+            .client
+            .lookup_batch(&key, &user, &queries, priority)
+            .await;
         let revisions: HashMap<String, String> = tracks
             .iter()
             .map(|track| (track.local_track_id.clone(), track.stat_revision.clone()))
@@ -2230,7 +2235,7 @@ impl AcoustIdFingerprints {
         if files.is_empty() {
             return Ok(HashMap::new());
         }
-        let Some(key) = self.lookup_key()? else {
+        let Some((key, user)) = self.lookup_key()? else {
             return Ok(HashMap::new());
         };
         let jobs = files
@@ -2247,7 +2252,7 @@ impl AcoustIdFingerprints {
             .collect();
         let found = self
             .client
-            .lookup_batch(&key, &queries, priority)
+            .lookup_batch(&key, &user, &queries, priority)
             .await
             .map_err(|why| {
                 tracing::info!(?why, "AcoustID did not answer; the lookup waits");
