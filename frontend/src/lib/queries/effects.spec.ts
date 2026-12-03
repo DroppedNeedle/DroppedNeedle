@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/queries/QueryClient', () => ({ invalidateQueriesWithPersister: vi.fn() }));
 
-import { EFFECTS, type Sweep } from './effects';
+import { applyEffectsIn, EFFECTS, favoritesChanged, type Sweep } from './effects';
+import { invalidateQueriesWithPersister } from '$lib/queries/QueryClient';
 
 const every = (feature: string, ...parts: string[]): Sweep => ({
 	everyScope: [feature, ...parts]
@@ -237,7 +238,9 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	albumHistoryChanged: [key(U, 'library', 'catalog', 'album-history', 'job')],
 	favoritesChanged: [
 		{ key: [U, 'library', 'catalog'], mark: true },
-		{ key: [U, 'library', 'album'], mark: true }
+		{ key: [U, 'library', 'album'], mark: true },
+		{ key: [U, 'library', 'catalog', 'stats'], exact: true },
+		{ key: [U, 'library', 'catalog'], favoritesLists: true }
 	],
 	downloadTaskListChanged: [{ key: [U, 'downloads', 'tasks', 'anon', 0], exact: true }],
 	downloadActivityChanged: [{ key: [U, 'downloads', 'tasks', 'anon', 0, 'activity'], exact: true }],
@@ -268,5 +271,36 @@ describe('effects', () => {
 
 	it('names every fact in the table', () => {
 		expect(Object.keys(EFFECTS).sort()).toEqual(Object.keys(EXPECTED).sort());
+	});
+
+	it('favoritesChanged actively refetches stats and mounted favourites list queries only', async () => {
+		const mockInvalidate = vi.mocked(invalidateQueriesWithPersister);
+		mockInvalidate.mockClear();
+
+		await applyEffectsIn(undefined, [favoritesChanged('u')]);
+
+		const filters = mockInvalidate.mock.calls.map(([filter]) => filter);
+		expect(filters).toContainEqual({
+			queryKey: [U, 'library', 'catalog', 'stats'],
+			exact: true
+		});
+		const listSweep = filters.find(
+			(filter) =>
+				Array.isArray(filter?.queryKey) &&
+				filter.queryKey.join('/') === `${U}/library/catalog` &&
+				typeof filter.predicate === 'function'
+		);
+		expect(listSweep).toBeDefined();
+		const matches = listSweep!.predicate!;
+		const check = (queryKey: readonly unknown[]) =>
+			matches({ queryKey } as Parameters<typeof matches>[0]);
+
+		expect(check([U, 'library', 'catalog', 'album-block', { favorites: true }, 0])).toBe(true);
+		expect(check([U, 'library', 'catalog', 'artist-block', { favorites: true }, 0])).toBe(true);
+		expect(check([U, 'library', 'catalog', 'track-block', { favorites: true }, 0])).toBe(true);
+		expect(check([U, 'library', 'catalog', 'album-letters', { favorites: true }])).toBe(true);
+		expect(check([U, 'library', 'catalog', 'album-block', { favorites: false }, 0])).toBe(false);
+		expect(check([U, 'library', 'catalog', 'track-block', { limit: 100 }, 0])).toBe(false);
+		expect(check([U, 'library', 'catalog', 'album-detail', 'a1'])).toBe(false);
 	});
 });

@@ -156,4 +156,34 @@ describe('library albums page', () => {
 		expect(sent?.get('sort')).toBe('year');
 		expect(sent?.get('order')).toBe('asc');
 	});
+
+	it('moves Favourites only into Filters, keeps the All Albums header, and resets filters in one update', async () => {
+		const api = fakeApi({
+			'GET /api/v3/library/albums': {
+				items: [album('a1', 'First Light', 2024)],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/albums/formats': { items: [{ format: 'flac', album_count: 1 }] }
+		});
+		await renderWithQuery(AlbumsPage, {});
+
+		await expect.element(page.getByText('First Light')).toBeVisible();
+		expect(page.getByRole('button', { name: 'Favourites' }).elements()).toHaveLength(0);
+
+		await page.getByRole('button', { name: /All formats/ }).click();
+		await page.getByRole('checkbox', { name: 'Favourites only' }).click();
+
+		await expect.poll(() => testPage.url.searchParams.get('favorites')).toBe('1');
+		await expect.element(page.getByRole('heading', { name: 'All Albums' })).toBeVisible();
+		await expect
+			.element(page.getByRole('combobox', { name: 'Sort albums' }))
+			.toHaveValue('hearted');
+		expect(api.calls('GET /api/v3/library/albums').at(-1)?.query.get('favorites')).toBe('true');
+
+		await page.getByRole('button', { name: 'Reset' }).click();
+		await expect.poll(() => testPage.url.searchParams.get('favorites')).toBeNull();
+		expect(testPage.url.searchParams.get('sort')).toBeNull();
+		await expect.element(page.getByRole('combobox', { name: 'Sort albums' })).toHaveValue('recent');
+	});
 });
