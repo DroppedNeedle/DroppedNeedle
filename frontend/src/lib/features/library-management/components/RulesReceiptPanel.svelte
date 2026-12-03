@@ -557,7 +557,7 @@
 									{#if data.tags.normalize_tags || data.tags.scrubbed_tag_count > 0}
 										<p>
 											{[
-												data.tags.normalize_tags ? 'Normalize tags on' : null,
+												data.tags.normalize_tags ? 'Repair tags on' : null,
 												data.tags.scrubbed_tag_count > 0
 													? `${data.tags.scrubbed_tag_count} scrubbed`
 													: null
@@ -568,7 +568,7 @@
 									{/if}
 								{:else}
 									<p>
-										No tag edits needed{data.tags.normalize_tags ? ' · Normalize tags on' : ''}
+										No tag edits needed{data.tags.normalize_tags ? ' · Repair tags on' : ''}
 									</p>
 								{/if}
 							</div>

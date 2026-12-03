@@ -165,8 +165,7 @@
 					{displayCount > 0 ? `Needs your call (${displayCount})` : 'Needs your call'}
 				</h2>
 				<p class="text-xs text-muted">
-					Albums paused until you confirm an edition, use the files as they are now, or resolve a
-					hold.
+					Albums paused until you confirm an edition, keep their files as is, or resolve a hold.
 				</p>
 			</div>
 			<Button
@@ -202,7 +201,7 @@
 			{#if takeovers.length > 0}
 				<Card variant="bordered" padding="none">
 					<div
-						class="flex flex-wrap items-center justify-between gap-3 border-b border-base-content/10 px-4 py-3"
+						class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3"
 					>
 						<div class="flex items-center gap-2">
 							<TriangleAlert class="size-4 text-warning" aria-hidden="true" />
@@ -220,10 +219,10 @@
 								: 'Handing back...'}
 							onclick={handleHandBackAll}
 						>
-							Use files as they are now (all)
+							Keep all as is
 						</AsyncButton>
 					</div>
-					<ul class="divide-y divide-base-content/10">
+					<ul class="divide-y divide-line">
 						{#each takeovers as item (item.album_id)}
 							<li class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm">
 								<div class="min-w-0 flex-1">
@@ -233,7 +232,7 @@
 									>
 										{item.album_title}
 									</a>
-									<p class="truncate text-xs text-muted">
+									<p class="break-words text-xs text-muted">
 										{item.artist_name ?? 'Unknown artist'} · {item.cause === 'run_undone'
 											? 'Left alone after Undo'
 											: item.cause === 'retag_followed'
@@ -247,7 +246,7 @@
 									pending={handingBackAlbumId === item.album_id}
 									onclick={() => handleHandBackOne(item.album_id)}
 								>
-									Use the files as they are now
+									Keep as is
 								</AsyncButton>
 							</li>
 						{/each}
@@ -265,17 +264,22 @@
 								: waitingEdition.length})
 						</h3>
 					</div>
-					<ul class="divide-y divide-base-content/10">
+					<ul class="divide-y divide-line">
 						{#each waitingEdition.slice(0, 8) as waiting (waiting.album_id)}
 							<li class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm">
 								<div class="min-w-0 flex-1">
 									<div class="flex flex-wrap items-center gap-2">
-										<span class="truncate font-medium text-title">{waiting.title}</span>
+										<a
+											class="min-w-0 truncate font-medium text-title hover:underline"
+											href={albumHref(waiting.album_id)}
+										>
+											{waiting.title}
+										</a>
 										<StatusChip size="xs" tone="warning">
 											{waiting.state === 'unconfirmed' ? 'Best guess' : 'Unmatched'}
 										</StatusChip>
 									</div>
-									<p class="truncate text-xs text-muted">
+									<p class="break-words text-xs text-muted">
 										{waiting.artist_name} · {waiting.reason.message}
 									</p>
 								</div>
@@ -301,12 +305,12 @@
 
 			{#if skipped.length > 0}
 				<Card variant="bordered" padding="none">
-					<div class="border-b border-base-content/10 px-4 py-3">
+					<div class="border-b border-line px-4 py-3">
 						<h3 class="text-sm font-semibold text-title">
 							Skipped automatically ({skipped.length})
 						</h3>
 					</div>
-					<ul class="divide-y divide-base-content/10">
+					<ul class="divide-y divide-line">
 						{#each skipped as item (item.album_id)}
 							<li class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm">
 								<div class="min-w-0 flex-1">
@@ -316,7 +320,7 @@
 									>
 										{item.album_title}
 									</a>
-									<p class="truncate text-xs text-muted">
+									<p class="break-words text-xs text-muted">
 										{item.artist_name ?? 'Unknown artist'} · {item.reason.message}
 									</p>
 								</div>

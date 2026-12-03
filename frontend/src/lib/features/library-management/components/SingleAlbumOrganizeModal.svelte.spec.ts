@@ -295,7 +295,7 @@ describe('SingleAlbumOrganizeModal', () => {
 		});
 		expect(readLibraryManagementPreviewToken('preview-1')).toBe('token-1');
 
-		const profileSelect = page.getByLabelText('Profile');
+		const profileSelect = page.getByLabelText('Rule set');
 		await expect.element(profileSelect).toHaveValue(SECOND_PROFILE_ID);
 		await profileSelect.selectOptions(profileId);
 

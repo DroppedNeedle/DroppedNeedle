@@ -127,6 +127,21 @@ const scanRun = {
 	terminal_at: nowSec - 200
 };
 
+const startOfToday = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
+
+/** A finished scan that found nothing new, changed or missing. */
+function quietScan(id: string, at: number) {
+	return {
+		id,
+		kind: 'incremental',
+		state: 'completed',
+		counters: { new_count: 0, changed_count: 0, missing_count: 0, errored_count: 0 },
+		queued_at: at - 20,
+		started_at: at - 10,
+		terminal_at: at
+	};
+}
+
 const h = vi.hoisted(() => ({
 	ops: {
 		data: { pages: [{ items: [] as unknown[] }] } as Record<string, unknown> | undefined,
@@ -251,7 +266,7 @@ describe('ActivityTab', () => {
 		await expect.element(page.getByRole('button', { name: 'Undo...' })).not.toBeInTheDocument();
 
 		// Expanding shows per-run Undo buttons
-		await page.getByRole('button', { name: 'Show runs' }).click();
+		await page.getByRole('button', { name: /^Show 2 runs from / }).click();
 		expect(page.getByRole('button', { name: 'Undo...' }).all()).toHaveLength(2);
 	});
 
@@ -326,7 +341,47 @@ describe('ActivityTab', () => {
 		h.scans.error = new Error('Network error');
 
 		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
-		await expect.element(page.getByText(/No activity recorded yet/)).not.toBeInTheDocument();
+		await expect.element(page.getByText('No activity yet')).not.toBeInTheDocument();
 		await expect.element(page.getByRole('button', { name: /try again/i })).toBeVisible();
+	});
+
+	it('folds a day of scans that changed nothing into one row named by its day', async () => {
+		h.ops.data = { pages: [{ items: [] }] };
+		h.scans.data = {
+			pages: [
+				{
+					items: [
+						scanRun,
+						quietScan('quiet-1', startOfToday + 60),
+						quietScan('quiet-2', startOfToday + 120),
+						quietScan('quiet-3', startOfToday + 180),
+						quietScan('quiet-old', startOfToday - 86400 * 3)
+					]
+				}
+			]
+		};
+		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+
+		await expect.element(page.getByText('3 scans, no changes')).toBeVisible();
+		await expect.element(page.getByText('Today', { exact: true })).toBeVisible();
+		// A lone quiet scan on another day stays its own row; the scan with changes too.
+		expect(page.getByText('Scanned library').all()).toHaveLength(2);
+		expect(page.getByRole('button', { name: 'Details' }).all()).toHaveLength(2);
+
+		await page.getByRole('button', { name: 'Show 3 scans from Today' }).click();
+		expect(page.getByRole('button', { name: 'Details' }).all()).toHaveLength(5);
+		await expect.element(page.getByRole('list', { name: '3 scans from Today' })).toBeVisible();
+	});
+
+	it('says what each filter would show when it has nothing', async () => {
+		h.ops.data = { pages: [{ items: [] }] };
+		h.scans.data = { pages: [{ items: [] }] };
+		await render(ActivityTab, { onopenpreview: h.onOpenPreview });
+
+		await expect.element(page.getByText('No activity yet')).toBeVisible();
+		await page.getByRole('radio', { name: 'Scans' }).click();
+		await expect.element(page.getByText('No scans yet')).toBeVisible();
+		await page.getByRole('radio', { name: 'Organized' }).click();
+		await expect.element(page.getByText('Nothing organized yet')).toBeVisible();
 	});
 });

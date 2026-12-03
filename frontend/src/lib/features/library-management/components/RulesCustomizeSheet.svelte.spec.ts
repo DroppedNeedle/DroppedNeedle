@@ -152,17 +152,17 @@ describe('RulesCustomizeSheet', () => {
 		await page.getByRole('button', { name: 'Move Soundtracks up' }).click();
 		await page.getByRole('button', { name: 'Delete Compilations' }).click();
 
-		// Blank rule label disables Apply changes with an inline validation alert.
+		// Blank rule label disables Done with an inline validation alert.
 		const labelInput = page.getByRole('textbox', { name: 'Rule label' });
 		await labelInput.fill('');
-		await expect.element(page.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
+		await expect.element(page.getByRole('button', { name: 'Done' })).toBeDisabled();
 		await expect
 			.element(
 				page.getByText('Fill in label, condition, and destination template for every path rule.')
 			)
 			.toBeVisible();
 		await labelInput.fill('Soundtracks');
-		await expect.element(page.getByRole('button', { name: 'Apply changes' })).toBeEnabled();
+		await expect.element(page.getByRole('button', { name: 'Done' })).toBeEnabled();
 
 		// Switch to Tag rules tab: hydrated `unmatched_albums` starts at 'skip', `normalize_tags` false.
 		await page.getByRole('tab', { name: 'Tag rules' }).click();
@@ -170,7 +170,7 @@ describe('RulesCustomizeSheet', () => {
 		const unmatchedSelect = page.getByRole('combobox', { name: 'Unmatched albums' });
 		await expect.element(unmatchedSelect).toHaveValue('skip');
 		await unmatchedSelect.selectOptions('local_tags');
-		await page.getByRole('checkbox', { name: 'Normalize / heal damaged tags' }).click();
+		await page.getByRole('checkbox', { name: 'Repair tags' }).click();
 
 		// Switch to Artwork tab: embedded is on, external is off, archive cover stays enabled!
 		await page.getByRole('tab', { name: 'Artwork' }).click();
@@ -178,7 +178,7 @@ describe('RulesCustomizeSheet', () => {
 		await expect.element(archiveToggle).toBeEnabled();
 		await archiveToggle.click();
 
-		await page.getByRole('button', { name: 'Apply changes' }).click();
+		await page.getByRole('button', { name: 'Done' }).click();
 
 		expect(onapply).toHaveBeenCalledTimes(1);
 		const applied = onapply.mock.calls[0][0] as { profile: LibraryManagementProfile };
@@ -214,7 +214,7 @@ describe('RulesCustomizeSheet', () => {
 		await page.getByRole('button', { name: 'Reset to preset' }).click();
 		await expect.element(page.getByText('Rule 1')).not.toBeInTheDocument();
 
-		await page.getByRole('button', { name: 'Apply changes' }).click();
+		await page.getByRole('button', { name: 'Done' }).click();
 		const applied = onapply.mock.calls[0][0] as { profile: LibraryManagementProfile };
 		expect(applied.profile.organization.path_rules).toEqual([]);
 	});

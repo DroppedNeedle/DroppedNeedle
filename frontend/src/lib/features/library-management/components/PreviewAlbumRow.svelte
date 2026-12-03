@@ -12,6 +12,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import {
+		albumWarnings,
 		managementAudioFormat,
 		managementPlanTitle,
 		managementReasonLabel
@@ -23,6 +24,8 @@
 		checked?: boolean;
 		expanded?: boolean;
 		replanning?: boolean;
+		/** Warnings the list already says once above every album, left out here. */
+		hiddenWarnings?: string[];
 		ontogglecheck?: () => void;
 		ontoggleexpand: () => void;
 		onselecttrack: (item: LibraryManagementPlanItem) => void;
@@ -36,6 +39,7 @@
 		checked = true,
 		expanded = false,
 		replanning = false,
+		hiddenWarnings = [],
 		ontogglecheck,
 		ontoggleexpand,
 		onselecttrack,
@@ -113,7 +117,6 @@
 		let embeddedArtCount = 0;
 		let hasExternalArt = false;
 		let replacesCover = false;
-		let warnings = 0;
 		for (const item of album.items) {
 			if (item.diff?.path_changed) renames += 1;
 			const muts = Array.isArray(item.diff?.field_mutations) ? item.diff.field_mutations.length : 0;
@@ -122,11 +125,10 @@
 			if (art.hasEmbed) embeddedArtCount += 1;
 			if (art.hasExternal) hasExternalArt = true;
 			if (art.replacesCover) replacesCover = true;
-			const itemWarnings = Array.isArray(item.capability?.warnings)
-				? item.capability.warnings.length
-				: 0;
-			warnings += itemWarnings;
 		}
+		const warnings = albumWarnings(album.items).filter(
+			(warning) => !hiddenWarnings.includes(warning)
+		).length;
 		const ops: string[] = [];
 		if (folderChanged) ops.push('MOVE');
 		if (renames > 0) ops.push(`RENAME ${renames}`);
@@ -223,7 +225,7 @@
 	}
 </script>
 
-<div class="border-b border-base-content/10 last:border-b-0">
+<div class="border-b border-line last:border-b-0">
 	<div
 		class="flex flex-wrap items-center gap-3 px-4 py-3 transition-colors {expanded
 			? 'bg-base-200/45'
@@ -386,7 +388,7 @@
 
 		<button
 			type="button"
-			class="grid size-8 shrink-0 place-items-center rounded-md border border-base-content/10 text-muted transition-colors hover:border-base-content/25 hover:text-title focus-visible:outline-2 focus-visible:outline-focus"
+			class="grid size-8 shrink-0 place-items-center rounded-md border border-line text-muted transition-colors hover:border-base-content/25 hover:text-title focus-visible:outline-2 focus-visible:outline-focus"
 			aria-expanded={expanded}
 			aria-label="Toggle {album.title} tracks"
 			onclick={ontoggleexpand}
@@ -399,12 +401,10 @@
 	</div>
 
 	{#if expanded}
-		<div class="border-t border-base-content/10 bg-base-200/30 px-4 py-3">
-			<div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
+		<div class="border-t border-line bg-base-200/30 px-4 py-3">
+			<div class="overflow-x-auto rounded-box border border-line bg-base-100">
 				<table class="w-full text-left text-xs" aria-label="{album.title} file changes">
-					<thead
-						class="border-b border-base-content/10 font-mono text-[0.68rem] text-muted uppercase"
-					>
+					<thead class="border-b border-line font-mono text-[0.68rem] text-muted uppercase">
 						<tr>
 							<th class="px-3 py-2">Was</th>
 							<th class="px-3 py-2">Now</th>

@@ -95,12 +95,6 @@
 		--btn-fg: var(--color-base-content);
 		--btn-border: var(--color-base-content);
 	}
-	/* the current one of a row of outline buttons: the selected fill, a 2px edge */
-	.btn.dn-btn-outline:is([aria-current='page'], [aria-current='step']) {
-		--btn-bg: var(--color-selected);
-		--btn-border: var(--color-primary);
-		box-shadow: inset 0 0 0 1px var(--color-primary);
-	}
 	/* an outline in the paper's ink, for a button on a paper card */
 	.dn-btn-paper {
 		--btn-color: var(--dn-paper);
@@ -505,6 +499,14 @@
 		text-transform: uppercase;
 		letter-spacing: 0.01em;
 		color: var(--dn-title);
+	}
+	/* a small heading inside a dialog is a plain Inter label, not a display title */
+	:where(.modal-box) :is(h1, h2, h3):where(.text-xs, .text-sm, .text-base) {
+		font-family: var(--font-sans);
+		font-weight: 600;
+		text-transform: none;
+		letter-spacing: normal;
+		color: var(--color-base-content);
 	}
 
 	/* Tabs: the chosen one is inked in, like a label on a sleeve */

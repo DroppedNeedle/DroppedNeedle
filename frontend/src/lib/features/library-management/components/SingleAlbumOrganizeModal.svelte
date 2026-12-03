@@ -642,7 +642,7 @@
 			</div>
 		{:else if settings && settings.profiles.length === 0}
 			<div class="alert alert-warning text-sm" role="status">
-				<span>No organization profile is configured yet.</span>
+				<span>No rule set is set up yet.</span>
 				<a class="link font-medium" href={managementSettingsHref} onclick={closeModal}>
 					Library Management
 				</a>
@@ -650,7 +650,7 @@
 		{:else}
 			{#if profileOptions.length > 1}
 				<SelectField
-					label="Profile"
+					label="Rule set"
 					size="sm"
 					options={profileOptions}
 					disabled={createPreview.isPending || Boolean(applyJobId)}
@@ -658,7 +658,7 @@
 				/>
 			{:else if activeProfileName}
 				<p class="text-xs text-muted">
-					Profile: <span class="font-medium text-base-content">{activeProfileName}</span>
+					Rule set: <span class="font-medium text-base-content">{activeProfileName}</span>
 				</p>
 			{/if}
 
@@ -792,7 +792,7 @@
 						<div>
 							<p class="font-semibold">Already organized</p>
 							<p class="text-xs text-muted">
-								All {managementQuantity(preview.summary.item_count, 'file')} already match this profile.
+								All {managementQuantity(preview.summary.item_count, 'file')} already match this rule set.
 							</p>
 						</div>
 					</div>

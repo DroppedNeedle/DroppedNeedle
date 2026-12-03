@@ -6,9 +6,6 @@
 	import { goto } from '$app/navigation';
 	import {
 		ArchiveRestore,
-		ArrowRight,
-		ArrowUpRight,
-		ChevronRight,
 		FolderCog,
 		History,
 		RefreshCw,
@@ -53,7 +50,6 @@
 		policyRevision: string;
 		libraryEnabled: boolean;
 		hasRoots: boolean;
-		onselecttab: (tab: ManagementTabId) => void;
 		onopenpreview?: (jobId: string) => void;
 		/** The review plan Organize shows; its build reports progress there, not here. */
 		previewJobId?: string | null;
@@ -64,7 +60,6 @@
 		policyRevision,
 		libraryEnabled,
 		hasRoots,
-		onselecttab,
 		onopenpreview,
 		previewJobId = null
 	}: Props = $props();
@@ -182,7 +177,7 @@
 		{
 			label: 'Purge original backups',
 			icon: ArchiveRestore,
-			className: 'text-error',
+			className: 'text-error whitespace-nowrap',
 			onclick: () => void purgeDialog?.open()
 		}
 	]);
@@ -301,84 +296,26 @@
 			position="end"
 		/>
 	{/snippet}
+	{#snippet below()}
+		<p
+			class="min-h-5 font-mono text-xs font-medium tracking-normal tabular-nums text-muted normal-case"
+		>
+			{#if overview}
+				{overview.total_albums.toLocaleString()} scanned · {overview.matched_albums.toLocaleString()}
+				matched
+				{#if overview.needs_identification_albums > 0}
+					·
+					<a class="link link-primary" href={withBasePath('/library/review')}>
+						{overview.needs_identification_albums.toLocaleString()} to identify
+					</a>
+				{/if}
+				· {overview.organized_albums.toLocaleString()} organized
+			{/if}
+		</p>
+	{/snippet}
 </ListPageHeader>
 
 <div class="space-y-4 px-4 sm:px-6 lg:px-8">
-	<nav
-		class="flex flex-wrap items-center gap-x-1.5 gap-y-2 text-sm text-muted"
-		aria-label="Library pipeline"
-	>
-		<Button
-			variant="outline"
-			size="sm"
-			wrap
-			class="min-h-11 gap-x-2 gap-y-0.5 md:min-h-8"
-			disabled={!libraryEnabled || !hasRoots}
-			onclick={() => void startScan('incremental')}
-		>
-			<span class="whitespace-nowrap">Scan</span>
-			{#if overview}
-				<span class="whitespace-nowrap font-normal tabular-nums">
-					<strong class="font-semibold">{overview.total_albums.toLocaleString()}</strong>
-					{overview.total_albums === 1 ? 'album' : 'albums'}
-				</span>
-			{/if}
-			<span class="inline-flex items-center gap-1 whitespace-nowrap text-xs">
-				<ScanSearch class="size-3.5" aria-hidden="true" />
-				Rescan
-			</span>
-		</Button>
-		<ChevronRight class="hidden size-3.5 shrink-0 sm:block" aria-hidden="true" />
-		<Button
-			variant="outline"
-			size="sm"
-			wrap
-			class="min-h-11 gap-x-2 gap-y-0.5 md:min-h-8"
-			href={withBasePath('/library/review')}
-		>
-			<span class="whitespace-nowrap">Match</span>
-			{#if overview}
-				<span class="whitespace-nowrap font-normal tabular-nums">
-					<strong class="font-semibold">{overview.matched_albums.toLocaleString()}</strong>
-					{#if overview.needs_identification_albums > 0}
-						· {overview.needs_identification_albums.toLocaleString()} to check
-					{/if}
-				</span>
-			{/if}
-			<span class="inline-flex items-center gap-1 whitespace-nowrap text-xs">
-				<ArrowUpRight class="size-3.5" aria-hidden="true" />
-				Check
-			</span>
-		</Button>
-		<ChevronRight class="hidden size-3.5 shrink-0 sm:block" aria-hidden="true" />
-		<Button
-			variant="outline"
-			size="sm"
-			wrap
-			class="min-h-11 gap-x-2 gap-y-0.5 md:min-h-8"
-			aria-current={activeTab === 'organize' ? 'page' : undefined}
-			onclick={() => onselecttab('organize')}
-		>
-			<span class="whitespace-nowrap">Organize</span>
-			{#if overview}
-				<span class="whitespace-nowrap font-normal tabular-nums">
-					<strong class="font-semibold">
-						{overview.organized_albums.toLocaleString()}/{overview.total_albums.toLocaleString()}
-					</strong>
-					{#if overview.waiting_clean_albums > 0}
-						· {overview.waiting_clean_albums.toLocaleString()} to go
-					{/if}
-				</span>
-			{/if}
-			{#if activeTab !== 'organize'}
-				<span class="inline-flex items-center gap-1 whitespace-nowrap text-xs">
-					<ArrowRight class="size-3.5" aria-hidden="true" />
-					Open
-				</span>
-			{/if}
-		</Button>
-	</nav>
-
 	<PageTabs tabs={pageTabs} current={activeTab} label="Library Management sections" />
 
 	{#if runningWork && !shownInPreview}

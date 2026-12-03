@@ -378,7 +378,7 @@ describe('RulesTab', () => {
 		await expect
 			.element(
 				page.getByRole('checkbox', {
-					name: 'Refresh when using Names, folders and missing tags (this rule set)'
+					name: 'Refresh for rule set "Names, folders and missing tags"'
 				})
 			)
 			.toBeVisible();

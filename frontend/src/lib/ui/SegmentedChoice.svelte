@@ -2,7 +2,9 @@
 	One choice from two or three short options, shown side by side as one
 	small control. A radio group underneath: one tab stop, arrow keys move,
 	`label` is the group's accessible name. `look="caps"` sets the options
-	in mono capitals, a size up, for a page header.
+	in mono capitals, a size up, for a page header. On a phone or a touch
+	screen each option is 44px tall, and when a toolbar stretches the group
+	the options share its width evenly.
 -->
 <script lang="ts" generics="T extends string">
 	interface Option {
@@ -50,7 +52,7 @@
 >
 	{#each options as each (each.value)}
 		<label
-			class="{option} whitespace-nowrap transition-colors duration-150 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus {value ===
+			class="{option} inline-flex items-center justify-center whitespace-nowrap transition-colors max-sm:min-h-11 max-sm:flex-1 pointer-coarse:min-h-11 duration-150 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus {value ===
 			each.value
 				? 'bg-primary text-primary-content'
 				: 'text-muted hover:text-title'} {disabled ? '' : 'cursor-pointer'}"
