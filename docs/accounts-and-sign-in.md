@@ -95,7 +95,7 @@ Things worth knowing:
 
 ## Signing in with Plex or Jellyfin
 
-Turn on **Allow login with Plex** on the Plex page (with a valid `http://` or `https://` Plex URL and token saved), or both **Use Jellyfin** and **Sign in with Jellyfin** on the Jellyfin page, whose URL must be an http or https address. The login page then shows the matching tab, and the sign-in only works while the switch is on.
+Turn on **Allow login with Plex** on the Plex page (with a valid `http://` or `https://` Plex URL and token saved), or **Sign in with Jellyfin** on the Jellyfin page, whose URL must be an http or https address. Jellyfin sign-in works without **Use Jellyfin**, as Plex sign-in works without the Plex integration, so a Jellyfin server you use only for accounts doesn't need its music shown in DroppedNeedle. The login page then shows the matching tab, and the sign-in only works while the switch is on.
 
 - Jellyfin checks the username and password against your Jellyfin server. A redirect from it to another host or port is not followed, so the password goes nowhere else, and the sign-in fails until the Jellyfin URL is the address the server answers on.
 - Plex sends the user to plex.tv to approve the sign-in, then verifies that the account has access to the configured Plex server. Only accounts that can reach that server get in, and if DroppedNeedle cannot reach the server to check, nobody gets in until it can.

@@ -159,7 +159,10 @@ impl UserDirectory for JellyfinHttp {
                 DirectoryError::NotConfigured
             })?;
             let api_key = section.api_key.expose();
-            if !section.enabled || section.jellyfin_url.trim().is_empty() || api_key.is_empty() {
+            if (!section.enabled && !section.login_enabled)
+                || section.jellyfin_url.trim().is_empty()
+                || api_key.is_empty()
+            {
                 return Err(DirectoryError::NotConfigured);
             }
             let Some(base_url) = web_address(&section.jellyfin_url) else {
