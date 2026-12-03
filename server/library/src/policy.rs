@@ -325,6 +325,7 @@ pub fn normalize(settings: &TypedLibrary) -> Result<TypedLibrary, SettingsError>
         staging_path: settings.staging_path.clone(),
         naming_script: settings.naming_script.clone(),
         acoustid_api_key: settings.acoustid_api_key.clone(),
+        acoustid_user_key: settings.acoustid_user_key.clone(),
         enabled: settings.enabled,
         import_write_tags: settings.import_write_tags,
         import_embed_artwork: settings.import_embed_artwork,

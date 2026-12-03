@@ -1389,7 +1389,7 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
             // decode: the outcome carries no error to tell more.
             match providers
                 .acoustid
-                .lookup_batch_request("key", &query, PRIORITY)
+                .lookup_batch_request("key", "", &query, PRIORITY)
                 .await
             {
                 BatchOutcome::Answered(entries) => {

@@ -123,12 +123,18 @@ async fn acoustid_requests_and_recorded_answers_map_to_recordings() {
         .collect();
     let found = providers
         .acoustid
-        .lookup_batch("api-key", &queries, PRIORITY)
+        .lookup_batch("api-key", "user-key", &queries, PRIORITY)
         .await
         .expect("batch: answered");
     let sent = wire.sent();
     assert_eq!(sent.len(), 2, "batch");
     assert_eq!(form_value(&sent[0], "batch").as_deref(), Some("1"), "batch");
+    // The application key goes as `client`, the person's own as `user`,
+    // on every request: AcoustID needs both from 2027-01-01.
+    for request in &sent {
+        assert_eq!(form_value(request, "client").as_deref(), Some("api-key"));
+        assert_eq!(form_value(request, "user").as_deref(), Some("user-key"));
+    }
     assert_eq!(
         form_value(&sent[0], "fingerprint.19").as_deref(),
         Some("print-19"),
@@ -153,7 +159,7 @@ async fn acoustid_requests_and_recorded_answers_map_to_recordings() {
     assert!(
         providers
             .acoustid
-            .lookup_batch("", &queries, PRIORITY)
+            .lookup_batch("", "", &queries, PRIORITY)
             .await
             .expect("no key hears nothing")
             .is_empty(),
@@ -167,7 +173,7 @@ async fn acoustid_requests_and_recorded_answers_map_to_recordings() {
         acoustid_providers([bytes_answer(200, acoustid_fixture("batch_lookup.json"))]);
     let outcome = providers
         .acoustid
-        .lookup_batch_request("key", &one_query("print"), PRIORITY)
+        .lookup_batch_request("key", "", &one_query("print"), PRIORITY)
         .await;
     let acoustid::BatchOutcome::Answered(entries) = outcome else {
         panic!("recorded batch: expected an answer, got {outcome:?}");
@@ -194,7 +200,7 @@ async fn acoustid_requests_and_recorded_answers_map_to_recordings() {
     );
     let found = providers
         .acoustid
-        .lookup_batch("key", &one_query("print"), PRIORITY)
+        .lookup_batch("key", "", &one_query("print"), PRIORITY)
         .await
         .expect("recorded batch: answered");
     assert_eq!(
@@ -208,8 +214,8 @@ async fn acoustid_requests_and_recorded_answers_map_to_recordings() {
 /// An AcoustID answer that could not be had is never "heard nothing". One
 /// request AcoustID does not serve fails the whole lookup; a print it cannot
 /// read is steady, not an outage: left out of an answer or refused with its
-/// code, it is absent and the other files still answer. Only error code 4 is
-/// a refused key, which reads as no key; an outage, a redirect, a bare 401, a
+/// code, it is absent and the other files still answer. Only error code 4, a
+/// refused key, and 21, a missing user key, read as no key; an outage, a redirect, a bare 401, a
 /// 400 naming another code, a 429 or a result without its id is unavailable,
 /// so the work waits.
 #[tokio::test(start_paused = true)]
@@ -236,25 +242,26 @@ async fn acoustid_never_reads_an_unanswered_print_as_heard_nothing() {
         error(3),
         json_answer(200, &batch_payload(4)),
         error(4),
+        error(21),
     ] {
         let (_, providers) = acoustid_providers([json_answer(200, &batch_payload(20)), second]);
         let found = providers
             .acoustid
-            .lookup_batch("key", &queries, PRIORITY)
+            .lookup_batch("key", "", &queries, PRIORITY)
             .await;
         outcomes.push(found.map(|found| found.len()));
     }
     assert_eq!(
         outcomes,
-        [Err(Unanswered::Code(2)), Ok(20), Ok(24), Ok(0)],
-        "second batch answered with code 2, code 3, a short answer, code 4"
+        [Err(Unanswered::Code(2)), Ok(20), Ok(24), Ok(0), Ok(0)],
+        "second batch answered with code 2, code 3, a short answer, code 4, code 21"
     );
 
     let lookup = |answer: Scripted| async move {
         let (_, providers) = acoustid_providers([answer]);
         providers
             .acoustid
-            .lookup_batch_request("key", &one_query("print"), PRIORITY)
+            .lookup_batch_request("key", "", &one_query("print"), PRIORITY)
             .await
     };
     let unavailable = BatchOutcome::Unavailable(Unanswered::Failed);
@@ -316,7 +323,7 @@ async fn acoustid_never_reads_an_unanswered_print_as_heard_nothing() {
     assert_eq!(
         providers
             .acoustid
-            .lookup_batch_request("", &one_query("print"), PRIORITY)
+            .lookup_batch_request("", "", &one_query("print"), PRIORITY)
             .await,
         BatchOutcome::NoKey,
         "no key"

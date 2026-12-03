@@ -118,12 +118,16 @@ impl LiveEnrichment {
         }
     }
 
-    /// The AcoustID key from the settings, blank when none is set; `None`
-    /// when the settings do not read, which is never "no key".
-    fn acoustid_key(&self) -> Option<String> {
-        self.library
-            .read()
-            .map(|settings| settings.acoustid_api_key.expose().trim().to_owned())
+    /// The AcoustID application key and user key from the settings, each
+    /// blank when not set; `None` when the settings do not read, which is
+    /// never "no key".
+    fn acoustid_key(&self) -> Option<(String, String)> {
+        self.library.read().map(|settings| {
+            (
+                settings.acoustid_api_key.expose().trim().to_owned(),
+                settings.acoustid_user_key.expose().trim().to_owned(),
+            )
+        })
     }
 }
 
@@ -388,7 +392,7 @@ impl EnrichmentPort for LiveEnrichment {
         use droppedneedle_providers::acoustid::{BatchOutcome, BatchQuery, Unanswered};
         Box::pin(async move {
             // Settings that do not read make the work wait.
-            let Some(key) = self.acoustid_key() else {
+            let Some((key, user)) = self.acoustid_key() else {
                 return AcoustIdAnswer::SettingsUnreadable;
             };
             if key.is_empty() {
@@ -416,7 +420,7 @@ impl EnrichmentPort for LiveEnrichment {
                 .collect();
             match self
                 .acoustid
-                .lookup_batch_request(&key, &queries, priority(background))
+                .lookup_batch_request(&key, &user, &queries, priority(background))
                 .await
             {
                 BatchOutcome::Answered(entries) => {

@@ -1417,6 +1417,7 @@ async fn acoustid_hooks() {
             .acoustid
             .lookup_batch_request(
                 "key",
+                "",
                 &[acoustid::BatchQuery {
                     fingerprint: "print",
                     duration_secs: 200,
@@ -1443,6 +1444,7 @@ async fn acoustid_hooks() {
         .acoustid
         .lookup_batch_request(
             "key",
+            "",
             &[acoustid::BatchQuery {
                 fingerprint: "print",
                 duration_secs: 200,

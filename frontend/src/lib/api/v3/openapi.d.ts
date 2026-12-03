@@ -19439,10 +19439,17 @@ export interface components {
         /** @description Typed library settings: roots, policies, staging, naming, AcoustID. */
         LibrarySettings: {
             /**
-             * @description AcoustID key (encrypted at rest).
+             * @description AcoustID application key, sent as `client` (encrypted at rest).
              * @default
              */
             acoustid_api_key: string;
+            /**
+             * @description The admin's own AcoustID user key, sent as `user` beside the
+             *     application key: AcoustID needs both for lookups from 2027-01-01
+             *     (encrypted at rest).
+             * @default
+             */
+            acoustid_user_key: string;
             /**
              * @description Master switch: when false the app claims no new library work.
              * @default true
