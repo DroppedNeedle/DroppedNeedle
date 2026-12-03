@@ -30,7 +30,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::error::{GENERIC, NOT_AUTHORIZED, NOT_FOUND, SubsonicError};
 use super::ids::{IdKind, decode};
-use super::library::{current_id, current_tracks, effective_username};
+use super::library::effective_username;
 use super::media::{library_picture, serve_outcome};
 use super::models::{SShare, Wrap};
 use super::picture::PictureKind;
@@ -38,6 +38,7 @@ use super::stream::{StreamParams, cover_bucket, serve};
 use super::value::Rendered;
 use super::views::{ViewTrack, iso};
 use super::{Ctx, Outcome, Settings};
+use crate::library::CompatError;
 use crate::setup::CompatAudio;
 use crate::shares::{MAX_SHARE_TRACKS, ShareRow};
 use crate::subsonic::store::SubsonicStore;
@@ -106,7 +107,7 @@ impl ShareSigner {
 /// Whether someone with `role` may share: an admin or trusted user whom
 /// the admin's download setting also lets download, since a link hands
 /// out the original files.
-fn role_may_share(settings: &Settings, role: &str) -> bool {
+pub(crate) fn role_may_share(settings: &Settings, role: &str) -> bool {
     matches!(role, "admin" | "trusted") && settings.download_access.admits(role)
 }
 
@@ -138,14 +139,18 @@ fn may_share(ctx: &Ctx<'_>) -> Result<(), SubsonicError> {
 /// admin allows when none is asked, `0` is asked (apps send it for "no
 /// expiry") or more is asked. One in the past is refused.
 fn expiry(ctx: &Ctx<'_>, now_ms: i64, asked: Option<i64>) -> Result<i64, SubsonicError> {
-    let longest = now_ms.saturating_add(ctx.settings.share_max_days.saturating_mul(DAY_MS));
+    clamp_expiry(ctx.settings, now_ms, asked)
+        .ok_or_else(|| SubsonicError::new(GENERIC, "The expiry must be in the future"))
+}
+
+/// The expiry asked for, cut to the longest the admin allows, or that
+/// longest when none or `0` is asked; none for one in the past.
+pub(crate) fn clamp_expiry(settings: &Settings, now_ms: i64, asked: Option<i64>) -> Option<i64> {
+    let longest = now_ms.saturating_add(settings.share_max_days.saturating_mul(DAY_MS));
     match asked {
-        None | Some(0) => Ok(longest),
-        Some(at) if at <= now_ms => Err(SubsonicError::new(
-            GENERIC,
-            "The expiry must be in the future",
-        )),
-        Some(at) => Ok(at.min(longest)),
+        None | Some(0) => Some(longest),
+        Some(at) if at <= now_ms => None,
+        Some(at) => Some(at.min(longest)),
     }
 }
 
@@ -157,35 +162,54 @@ fn description(ctx: &Ctx<'_>) -> Result<Option<String>, SubsonicError> {
     ctx.params.string_max("description", None, MAX_DESCRIPTION)
 }
 
-/// The songs `ids` name, in order and each once: a song, every song of an
-/// album, or every song of a playlist the caller may see that is in the
-/// library. Anything else is 70.
-async fn songs_of(ctx: &Ctx<'_>, ids: &[String]) -> Result<Vec<String>, SubsonicError> {
+/// Why a share cannot be made of what was named.
+pub(crate) enum Unshareable {
+    /// Nothing named is in the library, or an album or playlist is not.
+    NotFound(&'static str),
+    /// More than [`MAX_SHARE_TRACKS`] songs.
+    TooMany,
+    /// The store failed.
+    Store(CompatError),
+}
+
+/// The songs `items` name, in order and each once: a song, every song of an
+/// album, or every song of a playlist `user_id` may see, as they are in the
+/// library now.
+pub(crate) async fn songs_for(
+    store: &SubsonicStore,
+    user_id: &str,
+    items: Vec<(IdKind, String)>,
+) -> Result<Vec<String>, Unshareable> {
+    let current = |kind: IdKind, id: String| async move {
+        Ok::<_, Unshareable>(
+            store
+                .current_id(kind, &id)
+                .await
+                .map_err(Unshareable::Store)?
+                .unwrap_or(id),
+        )
+    };
     let mut songs = Vec::new();
-    for sid in ids {
-        let (kind, internal) = decode(sid)?;
+    for (kind, internal) in items {
         match kind {
             IdKind::Track => songs.push(internal),
             IdKind::Album => {
-                let album = current_id(ctx, IdKind::Album, internal).await?;
-                let tracks = ctx
-                    .store
+                let album = current(IdKind::Album, internal).await?;
+                let tracks = store
                     .get_album_tracks(&album)
                     .await
-                    .map_err(Ctx::store_err)?;
+                    .map_err(Unshareable::Store)?;
                 if tracks.is_empty() {
-                    return Err(SubsonicError::new(NOT_FOUND, "Album not found"));
+                    return Err(Unshareable::NotFound("Album not found"));
                 }
                 songs.extend(tracks.into_iter().map(|track| track.file_id));
             }
             IdKind::Playlist => {
-                let user_id = ctx.user()?.user_id().to_owned();
-                let detail = ctx
-                    .store
-                    .get_playlist_with_tracks(&internal, &user_id)
+                let detail = store
+                    .get_playlist_with_tracks(&internal, user_id)
                     .await
-                    .map_err(Ctx::store_err)?
-                    .ok_or_else(|| SubsonicError::new(NOT_FOUND, "Playlist not found"))?;
+                    .map_err(Unshareable::Store)?
+                    .ok_or(Unshareable::NotFound("Playlist not found"))?;
                 songs.extend(
                     detail
                         .tracks
@@ -193,30 +217,47 @@ async fn songs_of(ctx: &Ctx<'_>, ids: &[String]) -> Result<Vec<String>, Subsonic
                         .filter_map(|entry| entry.library_file_id),
                 );
             }
-            _ => return Err(SubsonicError::new(NOT_FOUND, "Nothing to share")),
+            _ => return Err(Unshareable::NotFound("Nothing to share")),
         }
         if songs.len() > MAX_SHARE_TRACKS {
-            return Err(too_many());
+            return Err(Unshareable::TooMany);
         }
     }
-    let songs = current_tracks(ctx, songs).await?;
-    let found = ctx
-        .store
-        .get_tracks_by_file_ids(&songs)
+    let mut now = Vec::with_capacity(songs.len());
+    for song in songs {
+        now.push(current(IdKind::Track, song).await?);
+    }
+    let found = store
+        .get_tracks_by_file_ids(&now)
         .await
-        .map_err(Ctx::store_err)?;
+        .map_err(Unshareable::Store)?;
     let mut seen = HashSet::new();
-    let songs: Vec<String> = songs
+    let songs: Vec<String> = now
         .into_iter()
         .filter(|fid| found.contains_key(fid) && seen.insert(fid.clone()))
         .collect();
     if songs.is_empty() {
-        return Err(SubsonicError::new(NOT_FOUND, "Nothing to share"));
+        return Err(Unshareable::NotFound("Nothing to share"));
     }
     if songs.len() > MAX_SHARE_TRACKS {
-        return Err(too_many());
+        return Err(Unshareable::TooMany);
     }
     Ok(songs)
+}
+
+/// The songs `ids` name, as [`songs_for`] reads them. Anything else is 70.
+async fn songs_of(ctx: &Ctx<'_>, ids: &[String]) -> Result<Vec<String>, SubsonicError> {
+    let items = ids
+        .iter()
+        .map(|sid| decode(sid))
+        .collect::<Result<Vec<_>, _>>()?;
+    songs_for(ctx.store, ctx.user()?.user_id(), items)
+        .await
+        .map_err(|why| match why {
+            Unshareable::NotFound(message) => SubsonicError::new(NOT_FOUND, message),
+            Unshareable::TooMany => too_many(),
+            Unshareable::Store(error) => Ctx::store_err(error),
+        })
 }
 
 fn too_many() -> SubsonicError {

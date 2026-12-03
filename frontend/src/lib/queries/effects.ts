@@ -252,6 +252,8 @@ export const EFFECTS = {
 	appPasswordsChanged: (userId: string): Sweep[] => [
 		{ key: ConnectAppsQueryKeyFactory.appPasswords(userId) }
 	],
+	/** The caller's share links. */
+	sharesChanged: (userId: string): Sweep[] => [{ key: ConnectAppsQueryKeyFactory.shares(userId) }],
 	/** Every account's app passwords, as the admin sees them. */
 	appPasswordRosterChanged: (): Sweep[] => [
 		{ key: ConnectAppsQueryKeyFactory.adminAppPasswords() }
@@ -667,6 +669,7 @@ export const userQuotaChanged = fact('userQuotaChanged');
 export const albumReread = fact('albumReread');
 export const albumHeaderChanged = fact('albumHeaderChanged');
 export const appPasswordsChanged = fact('appPasswordsChanged');
+export const sharesChanged = fact('sharesChanged');
 export const appPasswordRosterChanged = fact('appPasswordRosterChanged');
 export const connectAppsSettingsChanged = fact('connectAppsSettingsChanged');
 export const appConnectSettingsChanged = fact('appConnectSettingsChanged');

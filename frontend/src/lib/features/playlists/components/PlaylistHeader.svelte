@@ -41,8 +41,10 @@
 		Users,
 		FileMusic,
 		FileSpreadsheet,
+		Link,
 		Radio
 	} from 'lucide-svelte';
+	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
 	import { startRadio } from '$lib/features/player/playback/launchRadio';
 	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
 	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
@@ -238,6 +240,8 @@
 
 	let exportModal = $state<ReturnType<typeof PlaylistExportModal> | null>(null);
 
+	const shareLink = createShareLink();
+
 	const menuItems = $derived.by(() => {
 		const items: MenuItem[] = [
 			{
@@ -246,6 +250,13 @@
 				onclick: () => void startRadio({ seed_type: 'playlist', seed_id: playlist.id })
 			}
 		];
+		if (shareLink.can) {
+			items.push({
+				label: 'Share link',
+				icon: Link,
+				onclick: () => void shareLink.share('playlist', playlist.id, playlist.name)
+			});
+		}
 		if (canEdit) {
 			items.push({ label: 'Edit name', icon: PencilLine, onclick: startEditName });
 			items.push({ label: 'Share', icon: Users, onclick: () => onshare?.() });

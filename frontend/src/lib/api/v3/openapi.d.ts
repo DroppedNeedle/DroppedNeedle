@@ -6955,6 +6955,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Your share links, and whether you may make one. */
+        get: operations["list_my_shares"];
+        put?: never;
+        /** Make a share link to a song, an album or a playlist. */
+        post: operations["create_my_share"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/shares/{share_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete one of your share links: it stops opening at once. */
+        delete: operations["delete_my_share"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/username": {
         parameters: {
             query?: never;
@@ -21152,6 +21187,60 @@ export interface components {
             /** @description The sheet, empty when there is none. */
             text: string;
         };
+        /** @description One of the caller's shares. */
+        MyShare: {
+            /**
+             * Format: int64
+             * @description When it was made, unix milliseconds.
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description When it stops opening, unix milliseconds.
+             */
+            expires_at: number;
+            /**
+             * Format: int64
+             * @description The share.
+             */
+            id: number;
+            /**
+             * Format: int64
+             * @description Its page's last visit, unix milliseconds.
+             */
+            last_visited_at?: number | null;
+            /** @description The link below the server's address: `/share/<id>?sig=<signature>`. */
+            path: string;
+            /** @description Its songs still in the library. */
+            song_count: number;
+            /** @description What it shows first: its first song's title. */
+            title: string;
+            /**
+             * @description The full link on the server's stated `https` public address; null
+             *     when none is stated, and the web UI builds it from `path`.
+             */
+            url?: string | null;
+            /**
+             * Format: int64
+             * @description Its page's visits.
+             */
+            visit_count: number;
+        };
+        /** @description The caller's shares, and whether they may make one. */
+        MyShares: {
+            /**
+             * @description True when the caller may make a share now: shares and the Subsonic
+             *     API are on, and they are an admin or trusted user who may download.
+             */
+            can_share: boolean;
+            /**
+             * Format: int64
+             * @description The longest a share lasts, in days.
+             */
+            max_days: number;
+            /** @description Their shares, newest first. */
+            shares: components["schemas"]["MyShare"][];
+        };
         /** @description One naming script. */
         NamingScript: {
             /**
@@ -21287,6 +21376,19 @@ export interface components {
              *     follows found.
              */
             updated_at?: number | null;
+        };
+        /** @description A new share. */
+        NewShare: {
+            /**
+             * Format: int64
+             * @description When it stops opening, unix milliseconds; the longest the admin
+             *     allows when missing or later.
+             */
+            expires_at?: number | null;
+            /** @description The song, album or playlist. */
+            id: string;
+            /** @description What it shares. */
+            kind: components["schemas"]["ShareKind"];
         };
         /** @description Whether a pick's artist is new to the person. */
         NewToYou: {
@@ -27545,6 +27647,11 @@ export interface components {
             /** @description True when no users exist yet and setup must run. */
             setup_required: boolean;
         };
+        /**
+         * @description What a share is made of.
+         * @enum {string}
+         */
+        ShareKind: "track" | "album" | "playlist";
         /** @description A release every selected review lists. */
         SharedCandidateView: {
             album_artist_name: string;
@@ -49374,6 +49481,134 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SectionPrefsResponse"];
+                };
+            };
+        };
+    };
+    list_my_shares: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's shares */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyShares"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_my_share: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewShare"];
+            };
+        };
+        responses: {
+            /** @description The new share */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyShare"];
+                };
+            };
+            /** @description The expiry is past, or more than 500 songs (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sharing is off, or the caller may not share (FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Nothing to share (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_my_share: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The share */
+                share_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No share of the caller's has that id (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
