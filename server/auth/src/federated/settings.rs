@@ -116,11 +116,13 @@ impl SignInSettings {
     }
 
     /// The Jellyfin server's address when Jellyfin login is on and the
-    /// server is set up with a web address, else `None`.
+    /// server is set up with a web address, else `None`. Like Plex login,
+    /// it does not need the media integration: a server used only to sign
+    /// in leaves Use Jellyfin off, so nothing reads music from it.
     #[must_use]
     pub fn jellyfin_login_server(&self) -> Option<Url> {
         match self.jellyfin.get() {
-            Ok(section) if section.enabled && section.login_enabled => {
+            Ok(section) if section.login_enabled => {
                 if section.jellyfin_url.trim().is_empty() {
                     return None;
                 }

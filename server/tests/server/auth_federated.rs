@@ -992,7 +992,26 @@ async fn jellyfin_sign_in_links_the_media_account_and_feeds_the_import() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["total_imported"], 1);
 
-    // Switching Jellyfin login off closes the route, not just the tab.
+    // Login and admin user import need only the sign-in switch: with
+    // Use Jellyfin off, both still work.
+    settings.enabled = false;
+    e2e.store
+        .save_secret_blocking(settings.clone())
+        .expect("settings save");
+    assert_eq!(providers(e2e.router()).await["jellyfin"], true);
+    let (status, body, _) = login("right-password").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, _) = call(
+        e2e.router(),
+        "GET",
+        "/api/v3/admin/import/jellyfin",
+        &[("authorization", &bearer(&token))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Switching Jellyfin login off closes sign-in and user import too.
     settings.login_enabled = false;
     e2e.store
         .save_secret_blocking(settings)
@@ -1000,6 +1019,15 @@ async fn jellyfin_sign_in_links_the_media_account_and_feeds_the_import() {
     assert_eq!(providers(e2e.router()).await["jellyfin"], false);
     let (status, _, _) = login("right-password").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body, _) = call(
+        e2e.router(),
+        "GET",
+        "/api/v3/admin/import/jellyfin",
+        &[("authorization", &bearer(&token))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 }
 
 /// While the boot setup code is required, a Jellyfin sign-in is refused
