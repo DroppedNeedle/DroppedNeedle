@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use rusqlite::Transaction;
 
 use super::store::{self, Change, Found, Written};
-use super::{RotationIdea, Standing, pick, week_start};
+use super::{RotationIdea, Standing, pick, week_start, year_of};
 use crate::collections::db::StoreError;
 use crate::collections::service::import_entry;
 use crate::collections::state::CollectionsState;
@@ -68,6 +68,17 @@ pub async fn refresh(
             });
             playlist_id = None;
         }
+        // Needle Drop is named for its year: in a new year last year's list
+        // stays with its owner as an ordinary playlist, and a new one starts.
+        if found.idea == RotationIdea::NeedleDrop
+            && playlist_id.is_some()
+            && row
+                .and_then(|row| row.last_live_at)
+                .is_some_and(|at| year_of(at.0) < year_of(now_ms))
+        {
+            changes.push(Change::Hand { idea: found.idea });
+            playlist_id = None;
+        }
         match (live.contains(&found.idea), playlist_id) {
             (true, Some(playlist_id)) => {
                 let current = look.entries.get(&playlist_id).cloned().unwrap_or_default();
@@ -95,7 +106,7 @@ pub async fn refresh(
                     .and_then(|decade| i32::try_from(decade).ok());
                 changes.push(Change::Create {
                     idea: found.idea,
-                    name: found.idea.name(decade),
+                    name: found.idea.name(decade, now_ms),
                     entries: Vec::new(),
                 });
             }
@@ -141,7 +152,7 @@ pub async fn refresh(
             Change::Create { idea, entries, .. } | Change::Replace { idea, entries, .. } => {
                 *entries = entries_of(*idea);
             }
-            Change::Keep { .. } | Change::Drop { .. } => {}
+            Change::Keep { .. } | Change::Drop { .. } | Change::Hand { .. } => {}
         }
     }
 

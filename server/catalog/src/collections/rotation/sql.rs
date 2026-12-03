@@ -40,7 +40,8 @@ droppedneedle_kernel::sql! {
          CROSS JOIN local_tracks t ON t.id = p.track_id WHERE " + LIVE_TRACK
         + " ORDER BY p.plays DESC, p.last_at DESC, t.id LIMIT ?3";
     /// The songs person `?1` played from `?2` up to `?3`, most played then
-    /// first. Binds: the person, the two times, the limit.
+    /// first: A year ago, and Needle Drop from the year's start. Binds: the
+    /// person, the two times, the limit.
     pub(crate) A_YEAR_AGO = "SELECT t.id AS id, COUNT(*) OVER () AS matches FROM \
          (SELECT h.local_track_id AS track_id, COUNT(*) AS plays, MAX(h.played_at) AS last_at \
          FROM " + PLAYS + " WHERE h.user_id = ?1 AND h.local_track_id IS NOT NULL \

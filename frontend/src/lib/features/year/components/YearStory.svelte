@@ -21,6 +21,16 @@
 	import Tape from '$lib/ui/Tape.svelte';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import VinylSleeve from '$lib/ui/VinylSleeve.svelte';
+	import {
+		playlistTrackToQueueItem,
+		withPlayedFrom
+	} from '$lib/features/player/playback/queueHelpers';
+	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import {
+		getPlaylistDetailV3Query,
+		getPlaylistListV3Query
+	} from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
+	import { toPageTrack } from '$lib/features/playlists/queries/playlistV3Adapter';
 	import { toastStore } from '$lib/stores/toast';
 	import { saveBlob } from '$lib/utils/blobDownload';
 	import type { YearReview } from '../queries/year.svelte';
@@ -51,7 +61,40 @@
 
 	let tones = $state<number[]>(DEFAULT_TONES);
 	let monthTones = $state<(number | null)[]>([]);
-	const cards = $derived(storyCards(review, tones, monthTones));
+	// The person's Needle Drop playlist, kept by the lists on rotation.
+	const playlists = getPlaylistListV3Query(() => open);
+	const needleDrop = $derived(
+		playlists.data?.flatMap((list) =>
+			'rotation' in list && list.rotation?.idea === 'needle_drop' ? [list] : []
+		)[0] ?? null
+	);
+	const needleDropSongs = getPlaylistDetailV3Query(
+		() => needleDrop?.id ?? '',
+		() => open && needleDrop !== null
+	);
+	const cards = $derived(
+		storyCards(
+			review,
+			tones,
+			monthTones,
+			needleDrop ? { name: needleDrop.name, songs: needleDrop.track_count } : null
+		)
+	);
+
+	/** Play the year's playlist from its first song, and close the story to hear it. */
+	function playNeedleDrop() {
+		const detail = needleDropSongs.data;
+		if (!detail) return;
+		const items = detail.tracks
+			.map((track) => playlistTrackToQueueItem(toPageTrack(track)))
+			.filter((item) => item !== null);
+		if (items.length === 0) {
+			toastStore.show({ message: 'Nothing here can be played right now', type: 'info' });
+			return;
+		}
+		playerStore.playQueue(withPlayedFrom(items, { kind: 'playlist', id: detail.id }), 0, false);
+		open = false;
+	}
 	let index = $state(0);
 	let progress = $state(0);
 	let held = $state(false);
@@ -109,7 +152,8 @@
 	let press: { x: number; y: number; at: number; timer: number } | null = null;
 
 	function down(event: PointerEvent) {
-		if (event.button !== 0) return;
+		// A button on the card does its own thing; the card doesn't move on.
+		if (event.button !== 0 || (event.target as Element).closest('button')) return;
 		// Keep the finger's moves and its lift here, even past the card's edge.
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 		press = {
@@ -353,6 +397,18 @@
 								<VinylRecord sheen="acid" label class="yr-story__record" />
 							{:else if card.art?.round}
 								<div class="yr-story__portrait">{@render picture(card.art)}</div>
+							{:else if card.mosaic}
+								<div class="yr-story__cover">
+									<div class="yr-story__cover-art">
+										{#each card.mosaic as art, i (i)}
+											<span>{@render picture(art)}</span>
+										{/each}
+									</div>
+									<div class="yr-story__cover-name">
+										<Tape size="sm">{review.year}</Tape>
+										<span>{STORY_NAME}</span>
+									</div>
+								</div>
 							{:else if card.art}
 								<VinylSleeve playing class="yr-story__sleeve">
 									{@render picture(card.art)}
@@ -411,13 +467,25 @@
 								<h2
 									class={[
 										'yr-story__headline',
-										(card.art || card.list || card.months) && 'yr-story__headline--small'
+										(card.art || card.list || card.months || card.mosaic) &&
+											'yr-story__headline--small'
 									]}
 								>
 									{card.headline}
 								</h2>
 								{#if card.line}
 									<p class="yr-story__line">{card.line}</p>
+								{/if}
+								{#if card.key === 'playlist'}
+									<Button
+										variant="primary"
+										size="display-sm"
+										icon={Play}
+										disabled={!needleDropSongs.data}
+										onclick={playNeedleDrop}
+									>
+										Play {card.headline}
+									</Button>
 								{/if}
 								{#if card.months}
 									<ol class="yr-story__months">
@@ -642,6 +710,35 @@
 	.yr-story__portrait :global(img),
 	.yr-story__portrait :global(*) {
 		border-radius: 999px;
+	}
+	/* The year's playlist cover: four covers under a dark fade, its name on top. */
+	.yr-story__cover {
+		position: relative;
+		width: min(70%, 20rem);
+		aspect-ratio: 1;
+		overflow: hidden;
+		border-radius: 4px;
+		box-shadow: 0 1rem 2.5rem rgb(0 0 0 / 0.55);
+	}
+	.yr-story__cover-art {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+	}
+	.yr-story__cover-name {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		justify-content: flex-end;
+		gap: 0.35rem;
+		padding: 0.8rem;
+		background: linear-gradient(transparent 35%, rgb(0 0 0 / 0.85));
+		color: var(--pale);
+		font-family: var(--font-display);
+		font-size: 2.4rem;
+		line-height: 0.9;
+		text-transform: uppercase;
 	}
 	.yr-story__headline {
 		color: inherit;

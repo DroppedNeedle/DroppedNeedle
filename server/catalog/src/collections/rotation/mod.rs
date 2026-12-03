@@ -9,6 +9,9 @@
 //! first. Shuffled ideas draw the same songs all week from a seed of the
 //! person, the idea and the week; ranked ideas follow the data.
 //!
+//! Needle Drop, the year's most played songs, is kept beside the five
+//! while it has enough songs, and starts again as each new year's list.
+//!
 //! A live list is an ordinary `catalog_playlists` row, so the web UI and
 //! both compat protocols list it; its row in `catalog_rotation_lists` is
 //! what makes it a list on rotation. Only [`refresh`] writes its songs, so
@@ -62,6 +65,9 @@ pub enum RotationIdea {
     Decade,
     /// Songs of seven minutes or more.
     LongOnes,
+    /// The songs played most this year (from 1 January UTC), up to 100,
+    /// most played first: the year's Needle Drop. Kept beside the five.
+    NeedleDrop,
 }
 
 droppedneedle_kernel::spelled!(RotationIdea {
@@ -76,12 +82,22 @@ droppedneedle_kernel::spelled!(RotationIdea {
     AYearAgo => "a_year_ago",
     Decade => "decade",
     LongOnes => "long_ones",
+    NeedleDrop => "needle_drop",
 });
 
 impl RotationIdea {
     /// True for the ideas that are live whenever they have enough songs.
     pub const fn always_on(self) -> bool {
-        matches!(self, Self::AddedRecently | Self::OnRepeat)
+        matches!(
+            self,
+            Self::AddedRecently | Self::OnRepeat | Self::NeedleDrop
+        )
+    }
+
+    /// True for the idea kept beside the [`LIVE_LISTS`], live whenever it
+    /// has enough songs.
+    pub const fn beside(self) -> bool {
+        matches!(self, Self::NeedleDrop)
     }
 
     /// The fewest songs it goes live with.
@@ -93,6 +109,7 @@ impl RotationIdea {
     pub const fn size(self) -> i64 {
         match self {
             Self::OnRepeat => 40,
+            Self::NeedleDrop => 100,
             _ => 50,
         }
     }
@@ -100,11 +117,15 @@ impl RotationIdea {
     /// True when its songs are drawn by the week's shuffle; false when they
     /// are ranked.
     pub const fn shuffled(self) -> bool {
-        !matches!(self, Self::AddedRecently | Self::OnRepeat | Self::AYearAgo)
+        !matches!(
+            self,
+            Self::AddedRecently | Self::OnRepeat | Self::AYearAgo | Self::NeedleDrop
+        )
     }
 
-    /// The playlist's name. The decade idea names its decade.
-    pub fn name(self, decade: Option<i32>) -> String {
+    /// The playlist's name. The decade idea names its decade, and Needle
+    /// Drop the year of `now_ms`.
+    pub fn name(self, decade: Option<i32>, now_ms: i64) -> String {
         match self {
             Self::AddedRecently => "Added recently".to_owned(),
             Self::OnRepeat => "On repeat".to_owned(),
@@ -120,8 +141,24 @@ impl RotationIdea {
                 None => "A decade".to_owned(),
             },
             Self::LongOnes => "Long ones".to_owned(),
+            Self::NeedleDrop => format!("Needle Drop {}", year_of(now_ms)),
         }
     }
+}
+
+/// The UTC year of `ms`.
+pub fn year_of(ms: i64) -> i16 {
+    jiff::Timestamp::from_millisecond(ms)
+        .unwrap_or_default()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .year()
+}
+
+/// 1 January 00:00 UTC of the year `ms` falls in, ms.
+pub fn year_start(ms: i64) -> i64 {
+    jiff::civil::date(year_of(ms), 1, 1)
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .map_or(0, |start| start.timestamp().as_millisecond())
 }
 
 /// The start of the week `now_ms` falls in: Monday 00:00 UTC, ms. The
@@ -177,7 +214,9 @@ pub(crate) struct Standing {
 /// ago first (never live before all), ties broken by the week's hash. In
 /// the week, the live lists stay while they have songs, and an always-on
 /// idea joins when a list is free, unless the person deleted its list this
-/// week: a list deleted in the week stays out until Monday.
+/// week: a list deleted in the week stays out until Monday. Needle Drop is
+/// live beside them on the same rules as an always-on idea, outside the
+/// count.
 pub(crate) fn pick(
     user_id: &str,
     ideas: &[Standing],
@@ -186,6 +225,20 @@ pub(crate) fn pick(
 ) -> Vec<RotationIdea> {
     let week = week_start(now_ms);
     let qualifies = |standing: &Standing| standing.matches >= standing.idea.bar();
+    // The idea kept beside the five: on with enough songs, unless its list
+    // was deleted this week.
+    let beside = ideas.iter().filter(|standing| {
+        standing.idea.beside()
+            && qualifies(standing)
+            && (repick || standing.live || !standing.last_live_at.is_some_and(|at| at >= week))
+    });
+    let beside: Vec<RotationIdea> = beside.map(|standing| standing.idea).collect();
+    let ideas: Vec<Standing> = ideas
+        .iter()
+        .filter(|standing| !standing.idea.beside())
+        .cloned()
+        .collect();
+    let ideas = ideas.as_slice();
     let mut live: Vec<RotationIdea> = Vec::new();
     if repick {
         live.extend(
@@ -245,6 +298,7 @@ pub(crate) fn pick(
         }
     }
     live.truncate(LIVE_LISTS);
+    live.extend(beside);
     let order = |idea: &RotationIdea| RotationIdea::ALL.iter().position(|one| one == idea);
     live.sort_by_key(order);
     live

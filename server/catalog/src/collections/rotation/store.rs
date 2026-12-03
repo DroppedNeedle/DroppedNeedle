@@ -6,7 +6,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
 use super::sql::{self, ListRow};
-use super::{DAY_MS, RotationIdea, week_hash, week_start};
+use super::{DAY_MS, RotationIdea, week_hash, week_start, year_start};
 use crate::collections::db::{CollectionsDb, StoreError};
 use crate::collections::sql as playlist_sql;
 use crate::collections::store::playlists::{NewEntry, insert_entries, insert_playlist};
@@ -56,6 +56,7 @@ fn statement(idea: RotationIdea) -> Statement {
         RotationIdea::AYearAgo => sql::A_YEAR_AGO,
         RotationIdea::Decade => sql::DECADE,
         RotationIdea::LongOnes => sql::LONG_ONES,
+        RotationIdea::NeedleDrop => sql::A_YEAR_AGO,
     }
 }
 
@@ -92,6 +93,12 @@ fn binds(idea: RotationIdea, user_id: &str, now_ms: i64, decade: i64) -> Vec<Val
         }
         RotationIdea::Lossless | RotationIdea::LongOnes => values.push(size),
         RotationIdea::Decade => values.extend([Value::Integer(decade), size]),
+        RotationIdea::NeedleDrop => values.extend([
+            user(),
+            Value::Integer(year_start(now_ms)),
+            Value::Integer(i64::MAX),
+            size,
+        ]),
     }
     values
 }
@@ -249,6 +256,12 @@ pub(crate) enum Change {
         /// Its playlist.
         playlist_id: String,
     },
+    /// The idea lets its playlist go to its owner as an ordinary playlist
+    /// of theirs: last year's Needle Drop.
+    Hand {
+        /// The idea.
+        idea: RotationIdea,
+    },
 }
 
 /// What a refresh wrote.
@@ -329,6 +342,9 @@ pub(crate) async fn write(
                     tx.execute(sql::DROP_LIST.text(), params![user_id, playlist_id])?;
                     tx.execute(sql::GO_OUT.text(), params![user_id, idea])?;
                     written.dropped += 1;
+                }
+                Change::Hand { idea } => {
+                    tx.execute(sql::GO_OUT.text(), params![user_id, idea])?;
                 }
             }
         }

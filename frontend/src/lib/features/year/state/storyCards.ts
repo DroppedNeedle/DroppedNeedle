@@ -74,6 +74,8 @@ export interface StoryCard {
 	backdrop?: StoryArt;
 	list?: StoryRow[];
 	months?: StoryMonth[];
+	/** The year's playlist cover: four of its covers, with its name over them. */
+	mosaic?: StoryArt[];
 	ticket?: StoryTicket;
 }
 
@@ -112,6 +114,12 @@ export function artistArt(artist: Artist): StoryArt {
 	return { path, seed: artist.mbid ?? artist.name, round: true };
 }
 
+/** The person's Needle Drop playlist, when they have one live. */
+export interface StoryPlaylist {
+	name: string;
+	songs: number;
+}
+
 /**
  * The story's cards, first to last. A year under the minimum has none.
  * `tones` is the year's palette, most used first: cards without art take
@@ -121,7 +129,8 @@ export function artistArt(artist: Artist): StoryArt {
 export function storyCards(
 	review: YearReview,
 	tones: number[] = DEFAULT_TONES,
-	monthTones: (number | null)[] = []
+	monthTones: (number | null)[] = [],
+	playlist: StoryPlaylist | null = null
 ): StoryCard[] {
 	if (review.state === 'too_few_plays') return [];
 	const cards: StoryCard[] = [];
@@ -290,6 +299,16 @@ export function storyCards(
 				: `${plural(month.plays, 'play')}.`,
 			art: month.album ? albumArt(month.album) : undefined,
 			backdrop: month.album ? albumArt(month.album) : undefined
+		});
+	}
+	if (playlist && song) {
+		add({
+			key: 'playlist',
+			kicker: 'Your playlist',
+			headline: playlist.name,
+			line: `Your ${plural(playlist.songs, 'most played song')} this year, kept up to date until the year ends. It's in your playlists and your music apps.`,
+			backdrop: songArt(song),
+			mosaic: review.top_songs.slice(0, 4).map(songArt)
 		});
 	}
 	const toneAt = (i: number) => tones[i % tones.length] ?? 1;
