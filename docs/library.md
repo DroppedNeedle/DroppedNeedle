@@ -198,7 +198,7 @@ The "highest rated" album list in Subsonic apps shows the albums you rated, best
 
 ## Favorites
 
-The heart beside the stars adds an album, a track that has a file in your library, or an artist to your favorites; click it again to take it off. To see them, turn on Favourites on the Albums, Artists or Tracks list, or open the Favourites tile on the Library page. The list starts with your newest favorite, and the sort menu still works. On the Tracks list, Play All and Shuffle play only your favorites while the filter is on.
+The heart beside the stars adds an album, a track that has a file in your library, or an artist to your favorites; click it again to take it off. The Favourites tile on the Library page shows your combined count across all three and opens the Favourites section, with Albums, Artists and Tracks tabs (each showing its own count) starting on the first tab that has favorites. Each tab starts with your newest favorite, keeps its own filters apart from the main library lists, and supports search and sorting; on the Tracks tab, Play All and Shuffle play only your favorite tracks. You can also narrow the main Albums, Artists and Tracks lists with the "Favourites only" switch in the Filters menu.
 
 Favorites are kept per account, and they are the same list player apps use: a heart in the web app is a star in Subsonic apps and a favorite in Jellyfin apps, and the other way round. When albums, artists or tracks are merged, their favorites move to the one that stays, and a heart on an album left with no files moves to the copy of it that has files (see [Albums with no files](#albums-with-no-files)). Favorites on a Jellyfin or Navidrome server you linked are that server's own and are shown on its page, apart from these.
 

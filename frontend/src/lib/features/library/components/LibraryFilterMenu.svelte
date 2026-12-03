@@ -17,6 +17,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Popover from '$lib/ui/Popover.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import type { components } from '$lib/api/v3/openapi';
 
 	type FormatCount = components['schemas']['AlbumFormatCount'];
@@ -39,6 +40,11 @@
 		rating?: number;
 		ratingMode?: RatingMode;
 		onRating?: (stars: number, mode: RatingMode) => void;
+		/** Narrow a main library list to favourited items only. */
+		favoritesOnly?: boolean;
+		onFavoritesOnly?: (value: boolean) => void;
+		/** Clear every filter in one update instead of calling each handler in turn. */
+		onReset?: () => void;
 	}
 
 	let {
@@ -53,7 +59,10 @@
 		onFormats = undefined,
 		rating = 0,
 		ratingMode = 'atLeast',
-		onRating = undefined
+		onRating = undefined,
+		favoritesOnly = false,
+		onFavoritesOnly = undefined,
+		onReset = undefined
 	}: Props = $props();
 
 	const PRESETS = [1, 2, 3, 5, 10];
@@ -63,7 +72,8 @@
 	const active = $derived(
 		(onMinTracks && minTracks > 1 ? 1 : 0) +
 			(onFormats && formats.length > 0 ? 1 : 0) +
-			(onRating && rating > 0 ? 1 : 0)
+			(onRating && rating > 0 ? 1 : 0) +
+			(onFavoritesOnly && favoritesOnly ? 1 : 0)
 	);
 	const label = (min: number) =>
 		tracksMode === 'below' ? `< ${min}` : min <= 1 ? 'Any' : `${min}+`;
@@ -82,9 +92,14 @@
 	}
 
 	function reset() {
+		if (onReset) {
+			onReset();
+			return;
+		}
 		onMinTracks?.(1, 'atLeast');
 		onFormats?.([], 'with');
 		onRating?.(0, 'atLeast');
+		onFavoritesOnly?.(false);
 	}
 </script>
 
@@ -241,6 +256,16 @@
 							: `Only what you rated ${rating} star${rating === 1 ? '' : 's'} or fewer.`}
 				</p>
 			</div>
+		{/if}
+
+		{#if onFavoritesOnly}
+			{#if onMinTracks || (formatCounts && onFormats) || onRating}
+				<div class="divider my-0"></div>
+			{/if}
+			<ToggleRow
+				label="Favourites only"
+				bind:checked={() => favoritesOnly, (value) => onFavoritesOnly(value)}
+			/>
 		{/if}
 
 		<div class="flex justify-between pt-1">

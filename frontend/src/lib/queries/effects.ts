@@ -56,7 +56,8 @@ type SourcePlaylistSource = Parameters<typeof SourcePlaylistQueryKeyFactory.sour
  * itself when `exact`), or under `[feature, ...parts]` in every scope.
  * `dropSaved` also removes the saved copies, for a change where painting the
  * old answer first would be wrong; `mark` only marks the queries stale, for a
- * page that refetches them itself.
+ * page that refetches them itself; `favoritesLists` narrows a catalog sweep to
+ * active `favorites: true` list and letter queries.
  */
 export type Sweep =
 	| {
@@ -64,6 +65,7 @@ export type Sweep =
 			readonly exact?: true;
 			readonly dropSaved?: true;
 			readonly mark?: true;
+			readonly favoritesLists?: true;
 	  }
 	| { readonly everyScope: readonly [feature: string, ...parts: string[]] };
 
@@ -580,11 +582,14 @@ export const EFFECTS = {
 	],
 	/**
 	 * The caller's favourites. Their flags ride on the library's views, which
-	 * a heart patches in place, so those are only marked stale.
+	 * a heart patches in place, so general catalog views are only marked stale
+	 * while stats and any mounted favourites lists refetch immediately.
 	 */
 	favoritesChanged: (userId: UserId): Sweep[] => [
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
-		{ key: LibraryQueryKeyFactory.albumPrefix(userId), mark: true }
+		{ key: LibraryQueryKeyFactory.albumPrefix(userId), mark: true },
+		{ key: LibraryQueryKeyFactory.catalog.stats(userId), exact: true },
+		{ key: LibraryQueryKeyFactory.catalog.root(userId), favoritesLists: true }
 	],
 	/** The caller's task list itself, not the lists nested under it. */
 	downloadTaskListChanged: (userId: UserId): Sweep[] => [
@@ -756,12 +761,36 @@ export const artistLinkChanged = fact('artistLinkChanged');
 export const playlistSourcesDropped = fact('playlistSourcesDropped');
 export const discoverRadioChanged = fact('discoverRadioChanged');
 
+const FAVORITE_LIST_SEGMENTS = new Set([
+	'albums',
+	'tracks',
+	'album-block',
+	'artist-block',
+	'track-block',
+	'album-letters',
+	'artist-letters',
+	'track-letters'
+]);
+
+function isFavoritesListQuery(query: { queryKey: QueryKey }): boolean {
+	const segment = query.queryKey[3];
+	const params = query.queryKey[4];
+	return (
+		typeof segment === 'string' &&
+		FAVORITE_LIST_SEGMENTS.has(segment) &&
+		typeof params === 'object' &&
+		params !== null &&
+		(params as { favorites?: unknown }).favorites === true
+	);
+}
+
 function filterFor(sweep: Sweep) {
 	if ('everyScope' in sweep) return everyScope(...sweep.everyScope);
 	return {
 		queryKey: sweep.key,
 		...(sweep.exact ? { exact: true } : {}),
-		...(sweep.mark ? { refetchType: 'none' as const } : {})
+		...(sweep.mark ? { refetchType: 'none' as const } : {}),
+		...(sweep.favoritesLists ? { predicate: isFavoritesListQuery } : {})
 	};
 }
 

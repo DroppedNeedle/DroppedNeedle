@@ -72,4 +72,34 @@ describe('LibraryFilterMenu.svelte', () => {
 		expect(onFormats).toHaveBeenLastCalledWith([], 'with');
 		expect(onRating).toHaveBeenLastCalledWith(0, 'atLeast');
 	});
+
+	it('toggles favourites only, counts it when active, and uses batched onReset when provided', async () => {
+		const onMinTracks = vi.fn();
+		const onRating = vi.fn();
+		const onFavoritesOnly = vi.fn();
+		const onReset = vi.fn();
+		render(LibraryFilterMenu, {
+			minTracks: 3,
+			onMinTracks,
+			rating: 4,
+			onRating,
+			favoritesOnly: true,
+			onFavoritesOnly,
+			onReset
+		});
+
+		const button = page.getByRole('button', { name: /Filter/ });
+		await expect.element(button).toHaveTextContent('3');
+		await button.click();
+
+		const toggle = page.getByRole('checkbox', { name: 'Favourites only' });
+		await expect.element(toggle).toBeChecked();
+		await toggle.click();
+		expect(onFavoritesOnly).toHaveBeenLastCalledWith(false);
+
+		await page.getByRole('button', { name: 'Reset' }).click();
+		expect(onReset).toHaveBeenCalledTimes(1);
+		expect(onMinTracks).not.toHaveBeenCalled();
+		expect(onRating).not.toHaveBeenCalled();
+	});
 });

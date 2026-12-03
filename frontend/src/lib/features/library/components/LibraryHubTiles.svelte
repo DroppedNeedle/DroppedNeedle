@@ -12,6 +12,7 @@
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
 	import type { components } from '$lib/api/v3/openapi';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { firstFavoriteTab } from './favoriteTab';
 
 	type LibraryStats = components['schemas']['StatsView'];
 
@@ -47,6 +48,11 @@
 	);
 
 	const ALBUM_WINDOW = 5;
+
+	const totalFavorites = $derived(
+		stats.favorite_albums + stats.favorite_artists + stats.favorite_tracks
+	);
+	const favoritesHref = $derived(withBasePath(`/library/favorites/${firstFavoriteTab(stats)}`));
 
 	// one shared heartbeat advances both decks; the artists' offset staggers them
 	const beat = createDeckBeat();
@@ -140,11 +146,11 @@
 	<Card
 		variant="bordered"
 		padding="none"
-		href={withBasePath('/library/albums?favorites=1')}
-		aria-label="Browse your favourite albums"
+		href={favoritesHref}
+		aria-label="View your favourites"
 		class="hub-tile hub-tile--dark hub-tile--favourites"
 	>
-		{@render tileText(stats.favorite_albums, 'Favourites', Heart, 'View favourites')}
+		{@render tileText(totalFavorites, 'Favourites', Heart, 'View favourites')}
 		<Illustration name="drip-heart" class="hub-heart" />
 	</Card>
 </div>
