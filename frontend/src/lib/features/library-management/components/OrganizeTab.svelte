@@ -1,6 +1,7 @@
 <script lang="ts">
 	import {
 		Check,
+		ChevronRight,
 		FolderCog,
 		RefreshCw,
 		RotateCcw,
@@ -39,16 +40,20 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import StatRow from '$lib/ui/StatRow.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { createUuid } from '$lib/utils/uuid';
 	import {
 		changeKindsSentence,
+		effectiveChangeKinds,
 		profileChangeKinds,
-		undoUntilDate
+		undoUntilDate,
+		unionChangeKinds
 	} from './LibraryManagementDisplay';
 	import MixedUndoSheet from './MixedUndoSheet.svelte';
 	import NeedsCallQueue from './NeedsCallQueue.svelte';
+	import { distinctProfileIds, setupBand, type SetupCell, type SetupFolder } from './organizeSetup';
 	import PreviewReviewWorkspace from './PreviewReviewWorkspace.svelte';
 
 	const TRY_FIVE_STORAGE_KEY = 'dn:mgmt:try-five';
@@ -124,26 +129,101 @@
 
 	const overview = $derived(overviewQuery.data ?? null);
 	const roots = $derived(policyQuery.data?.library_roots ?? []);
-	const rootIds = $derived(
-		roots.length > 0
-			? roots.map((root) => root.id)
-			: (overview?.roots.map((root) => root.root_id) ?? [])
-	);
-	const hasScopeRoots = $derived(Boolean(selectedRootId) || rootIds.length > 0);
 	const profiles = $derived(settingsQuery.data?.profiles ?? []);
-	const defaultProfileId = $derived(
-		selectedProfileId ||
-			settingsQuery.data?.root_assignments.find(
-				(assignment) => !selectedRootId || assignment.root_id === selectedRootId
-			)?.profile_id ||
-			settingsQuery.data?.default_profile_id ||
-			profiles[0]?.id ||
-			''
+
+	// Each folder's saved setup. A folder with no saved row is organized when asked,
+	// with no automatic triggers, under the default rule set.
+	const folders = $derived.by((): SetupFolder[] => {
+		const settings = settingsQuery.data;
+		const fallbackProfile = settings?.default_profile_id ?? profiles[0]?.id ?? '';
+		const listed =
+			roots.length > 0
+				? roots.map((root) => ({ id: root.id, name: root.label || root.path }))
+				: (overview?.roots.map((root) => ({ id: root.root_id, name: root.name })) ?? []);
+		return listed.map(({ id, name }) => {
+			const assignment = settings?.root_assignments.find((item) => item.root_id === id);
+			const summary = overview?.roots.find((item) => item.root_id === id);
+			return {
+				id,
+				name,
+				enabled: assignment ? assignment.enabled !== false : summary?.enabled !== false,
+				profileId: assignment?.profile_id || summary?.assigned_profile_id || fallbackProfile,
+				overrides: assignment?.overrides ?? null,
+				downloads: Boolean(assignment?.automatic_acquisitions),
+				imports: Boolean(assignment?.automatic_drop_imports),
+				scans: Boolean(assignment?.automatic_scan_discovered)
+			};
+		});
+	});
+	// A wide run covers only the folders that are not left alone.
+	const rootIds = $derived(folders.filter((folder) => folder.enabled).map((folder) => folder.id));
+	const selectedFolder = $derived(folders.find((folder) => folder.id === selectedRootId));
+	const hasScopeRoots = $derived(
+		selectedRootId ? selectedFolder?.enabled !== false : rootIds.length > 0
 	);
-	const activeProfile = $derived(profiles.find((profile) => profile.id === defaultProfileId));
-	const activeProfileName = $derived(activeProfile?.name ?? 'Default rules');
-	// What the confirms promise: only the kinds of change this rule set has switched on.
-	const changeKindsLine = $derived(changeKindsSentence(profileChangeKinds(activeProfile)));
+	const noManagedFolder = $derived(folders.length > 0 && !hasScopeRoots);
+	// The folder list has loaded and holds nothing.
+	const noFolders = $derived(
+		Boolean(settingsQuery.data && policyQuery.data) && folders.length === 0
+	);
+
+	// A chosen folder that is removed or left alone while the tab is open drops back
+	// to the whole library.
+	$effect(() => {
+		if (!selectedRootId || folders.length === 0) return;
+		if (selectedFolder?.enabled !== true) selectedRootId = '';
+	});
+
+	function profileName(id: string): string {
+		return profiles.find((profile) => profile.id === id)?.name ?? 'Default rules';
+	}
+	function profileById(id: string) {
+		return profiles.find((profile) => profile.id === id);
+	}
+
+	const band = $derived(
+		settingsQuery.data && (folders.length > 0 || noFolders) ? setupBand(folders, profileName) : null
+	);
+
+	// The rule sets this run uses: the chosen override, else each folder's own.
+	const scopeFolders = $derived(
+		selectedRootId ? folders.filter((folder) => folder.id === selectedRootId) : folders
+	);
+	const savedProfileIds = $derived(distinctProfileIds(scopeFolders));
+	const runProfileIds = $derived(selectedProfileId ? [selectedProfileId] : savedProfileIds);
+	const runRulesLabel = $derived.by(() => {
+		if (selectedProfileId) {
+			const name = profileName(selectedProfileId);
+			if (!savedProfileIds.some((id) => id !== selectedProfileId)) return name;
+			return selectedRootId ? `${name} (for this run)` : `${name} (override)`;
+		}
+		if (runProfileIds.length > 1) return "each folder's rules";
+		if (runProfileIds.length === 1) return profileName(runProfileIds[0]);
+		return 'no folders organized';
+	});
+	// The confirms' "Uses ..." sentence.
+	const usesSentence = $derived(
+		selectedProfileId
+			? `Uses ${profileName(selectedProfileId)} for this run.`
+			: runProfileIds.length > 1
+				? "Uses each folder's rules."
+				: `Uses ${profileName(runProfileIds[0] ?? '')}.`
+	);
+	// What the confirms promise, matching how the server pins the run: a chosen rule
+	// set as it is, else each organized folder's rule set with its own overrides on top.
+	const changeKindsLine = $derived(
+		changeKindsSentence(
+			selectedProfileId
+				? profileChangeKinds(profileById(selectedProfileId))
+				: unionChangeKinds(
+						scopeFolders
+							.filter((folder) => folder.enabled)
+							.map((folder) =>
+								effectiveChangeKinds(profileById(folder.profileId), folder.overrides)
+							)
+					)
+		)
+	);
 	const undoUntil = $derived(undoUntilDate(settingsQuery.data?.undo_retention_days ?? 90));
 	let workspace = $state<ReturnType<typeof PreviewReviewWorkspace> | null>(null);
 
@@ -195,8 +275,7 @@
 			return `Review updates · ${staleReview.count.toLocaleString()} ${staleReview.count === 1 ? 'album' : 'albums'}`;
 		}
 		if (!selectedRootId) return 'Whole library';
-		const root = roots.find((item) => item.id === selectedRootId);
-		return root ? `Folder: ${root.label || root.path}` : 'Selected folder';
+		return selectedFolder?.name ?? 'Selected folder';
 	});
 
 	const waitingCount = $derived.by(() => {
@@ -235,17 +314,6 @@
 		return overview.stale_rules_albums;
 	});
 
-	const automaticOff = $derived(
-		settingsQuery.data !== undefined &&
-			!settingsQuery.data.root_assignments.some(
-				(assignment) =>
-					assignment.enabled &&
-					(assignment.automatic_acquisitions ||
-						assignment.automatic_drop_imports ||
-						assignment.automatic_scan_discovered)
-			)
-	);
-
 	const activeJob = $derived(overview?.active_job ?? null);
 	const activeJobRunning = $derived(
 		Boolean(
@@ -259,6 +327,15 @@
 				? 'Wait for the current review build to finish.'
 				: 'Wait for the current run to finish.'
 			: undefined
+	);
+	// Why the run buttons wait, for the reserved line under them.
+	const waitReason = $derived(
+		busyReason ??
+			(noFolders
+				? 'Add a library folder in Settings first.'
+				: noManagedFolder
+					? 'Turn on a folder in Rules first.'
+					: undefined)
 	);
 	const activeJobHasFailures = $derived(
 		Boolean(activeJob && activeJob.failed_count > 0 && !activeJobRunning)
@@ -475,8 +552,85 @@
 	}
 </script>
 
+{#snippet responsive(phone: string, wide: string)}
+	{#if phone === wide}{wide}{:else}<span class="sm:hidden">{phone}</span><span
+			class="max-sm:hidden"
+		>
+			{wide}
+		</span>{/if}
+{/snippet}
+
+{#snippet setupCell(cell: SetupCell)}
+	<div
+		class="relative flex min-h-11 min-w-0 items-center gap-2.5 py-1.5 max-sm:not-first:border-t max-sm:not-first:border-line sm:not-first:border-l sm:not-first:border-line sm:not-first:pl-4 sm:not-last:pr-4"
+	>
+		<span
+			class="min-w-12 shrink-0 font-mono text-[0.6875rem] font-semibold tracking-[0.12em] text-muted uppercase"
+		>
+			{@render responsive(cell.phoneLabel, cell.label)}
+		</span>
+		{#if cell.on !== null}
+			<StatusChip size="xs" tone={cell.on ? 'success' : 'neutral'}>
+				{cell.on ? 'On' : 'Off'}
+			</StatusChip>
+		{/if}
+		<span class="min-w-0 flex-1 truncate text-sm" title={cell.full}>
+			{@render responsive(cell.short, cell.text)}
+		</span>
+		<!-- On a phone or a touch screen the whole row is the link -->
+		<a
+			class="link link-primary inline-flex shrink-0 items-center gap-0.5 text-xs font-medium no-underline after:rounded-field after:outline-offset-2 hover:underline max-sm:after:absolute max-sm:after:inset-0 max-sm:focus-visible:outline-none max-sm:focus-visible:after:outline-2 max-sm:focus-visible:after:outline-focus pointer-coarse:after:absolute pointer-coarse:after:inset-0 pointer-coarse:focus-visible:outline-none pointer-coarse:focus-visible:after:outline-2 pointer-coarse:focus-visible:after:outline-focus"
+			href={withBasePath(cell.href)}
+			aria-label={cell.linkName}
+		>
+			<span class="max-sm:hidden">{cell.link}</span>
+			<ChevronRight class="size-4" aria-hidden="true" />
+		</a>
+	</div>
+{/snippet}
+
 <div class="space-y-5">
 	<Card variant="bordered" padding="md">
+		<!-- The saved setup at a glance, each half a way into Rules -->
+		{#if band}
+			<div
+				class="-mt-1.5 mb-4 grid border-b border-line pb-1.5 {band.kind === 'split'
+					? 'sm:grid-cols-2'
+					: ''}"
+			>
+				{#if band.kind === 'split'}
+					{@render setupCell(band.cells[0])}
+					{@render setupCell(band.cells[1])}
+				{:else}
+					{@render setupCell(band.cell)}
+				{/if}
+			</div>
+		{:else if settingsQuery.isError}
+			<div
+				class="-mt-1.5 mb-4 flex min-h-11 items-center justify-between gap-3 border-b border-line pb-1.5 text-sm"
+				role="alert"
+			>
+				<span class="text-muted">Could not load folder setup.</span>
+				<Button
+					variant="outline"
+					size="xs"
+					icon={RefreshCw}
+					class="max-sm:min-h-11"
+					onclick={() => void settingsQuery.refetch()}
+				>
+					Retry
+				</Button>
+			</div>
+		{:else}
+			<div class="-mt-1.5 mb-4 border-b border-line pb-1.5" aria-hidden="true">
+				<div class="flex min-h-11 items-center py-1.5">
+					<div class="skeleton h-6 w-full rounded-field"></div>
+				</div>
+				<div class="flex min-h-11 items-center border-t border-line py-1.5 sm:hidden">
+					<div class="skeleton h-6 w-full rounded-field"></div>
+				</div>
+			</div>
+		{/if}
 		<QueryBoundary query={overviewQuery} what="your library organization status">
 			{#snippet loading()}
 				<div class="skeleton h-16 w-full rounded-box"></div>
@@ -488,7 +642,11 @@
 						stats={[
 							{ label: 'Up to date', value: organizedCount.toLocaleString() },
 							{ label: 'To organize', value: waitingCount.toLocaleString(), accent: true },
-							{ label: 'Need your call', value: needsCallCount.toLocaleString() }
+							{
+								label: 'Need your call',
+								value: needsCallCount.toLocaleString(),
+								href: needsCallCount > 0 && !activePreviewId ? '#organize-needs-call' : undefined
+							}
 						]}
 					/>
 
@@ -499,7 +657,7 @@
 								size="sm"
 								class="w-full sm:w-auto"
 								disabled={activeJobRunning || !hasScopeRoots}
-								title={busyReason}
+								title={waitReason}
 								loading={directOrganize.isPending && pendingDirectAction === 'try5'}
 								onclick={() => (tryFiveConfirmOpen = true)}
 							>
@@ -511,6 +669,7 @@
 							size="sm"
 							class="w-full sm:w-auto"
 							disabled={!hasScopeRoots}
+							title={hasScopeRoots ? undefined : waitReason}
 							pending={createPreview.isPending}
 							pendingLabel="Building preview..."
 							onclick={() => runReviewFirst()}
@@ -523,7 +682,7 @@
 							icon={FolderCog}
 							class="order-first w-full sm:order-none sm:w-auto"
 							disabled={waitingCount === 0 || activeJobRunning || !hasScopeRoots}
-							title={busyReason}
+							title={waitReason}
 							loading={directOrganize.isPending && pendingDirectAction === 'all'}
 							onclick={() => (organizeConfirmOpen = true)}
 						>
@@ -533,20 +692,8 @@
 					</div>
 				</div>
 
-				<!-- One reserved line: a build's wait, else automatic organizing being off -->
-				<p class="mt-3 min-h-4 text-xs text-muted" role="status">
-					{#if busyReason}
-						{busyReason}
-					{:else if automaticOff}
-						Automatic organizing is off.
-						<a
-							class="link link-primary"
-							href={withBasePath('/library/management?tab=rules#rules-automatic')}
-						>
-							Turn on in Rules
-						</a>
-					{/if}
-				</p>
+				<!-- One reserved line: why the run buttons wait -->
+				<p class="mt-3 min-h-4 text-xs text-muted" role="status">{waitReason ?? ''}</p>
 
 				{#if staleReview && staleReviewOutcome}
 					<div
@@ -696,9 +843,10 @@
 
 	<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
 		<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+			<span>This run:</span>
 			<strong class="font-medium text-base-content">{scopeLabel}</strong>
 			<span>·</span>
-			<span>{activeProfileName}</span>
+			<span>{runRulesLabel}</span>
 			{#if includeOrganized}
 				<span>·</span>
 				<span>Including already organized</span>
@@ -724,7 +872,11 @@
 							label="Folder"
 							options={[
 								{ value: '', label: 'Whole library' },
-								...roots.map((root) => ({ value: root.id, label: root.label || root.path }))
+								...folders.map((folder) => ({
+									value: folder.id,
+									label: folder.enabled ? folder.name : `${folder.name} (left alone)`,
+									disabled: !folder.enabled
+								}))
 							]}
 							bind:value={selectedRootId}
 						/>
@@ -732,7 +884,7 @@
 							<SelectField
 								label="Rule set"
 								options={[
-									{ value: '', label: 'Folder default' },
+									{ value: '', label: "Each folder's rules" },
 									...profiles.map((profile) => ({ value: profile.id, label: profile.name }))
 								]}
 								bind:value={selectedProfileId}
@@ -791,16 +943,18 @@
 			scoped={staleReviewShown}
 		/>
 	{:else}
-		<NeedsCallQueue totalCount={needsCallCount} />
+		<div id="organize-needs-call" class="scroll-mt-20">
+			<NeedsCallQueue totalCount={needsCallCount} />
+		</div>
 	{/if}
 </div>
 
 <ConfirmDialog
 	bind:open={tryFiveConfirmOpen}
 	title="Try organizing 5 albums?"
-	message="Organizes 5 ready albums with {activeProfileName} so you can check them in your player first.{changeKindsLine
+	message="Organizes 5 ready albums so you can check them in your player first. {usesSentence}{changeKindsLine
 		? ` ${changeKindsLine}`
-		: ''} You can undo the run here or from Activity."
+		: ''} You can undo the run here or from Activity until {undoUntil}."
 	confirmLabel="Organize 5 albums"
 	tone="warning"
 	paper
@@ -824,7 +978,7 @@
 <ConfirmDialog
 	bind:open={organizeConfirmOpen}
 	title="Organize {waitingCount.toLocaleString()} {waitingCount === 1 ? 'album' : 'albums'}?"
-	message="Uses {activeProfileName}.{changeKindsLine
+	message="{usesSentence}{changeKindsLine
 		? ` ${changeKindsLine}`
 		: ''} Albums that need your call stay untouched. You can undo this from Activity until {undoUntil}."
 	confirmLabel="Organize {waitingCount.toLocaleString()} {waitingCount === 1 ? 'album' : 'albums'}"

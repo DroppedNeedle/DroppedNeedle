@@ -1,6 +1,6 @@
 # Library Management
 
-Library Management writes MusicBrainz Picard-style tags, artwork and lyrics, and names and files your music safely against interrupted writes with one-click Undo. It lives on the **Library Management** page (admins), organized into three tabs: **Organize**, **Rules** and **Activity**. A status line under the page title counts albums scanned, matched and organized, with a link to [Check albums](library.md) while some wait to be identified; **Scan library** at the top right scans for changes, and **Full rescan** is in the **Tools** menu. Automatic management stays off until an admin turns it on for a library folder. How albums are scanned, matched and checked (including **Duplicates** on Check albums) is in [Your library](library.md).
+Library Management writes MusicBrainz Picard-style tags, artwork and lyrics, and names and files your music safely against interrupted writes with one-click Undo. It lives on the **Library Management** page (admins), organized into three tabs: **Organize**, **Rules** and **Activity**. A status line under the page title counts albums scanned, matched and up to date, with a link to [Check albums](library.md) while some wait to be identified; **Scan library** at the top right scans for changes, and **Full rescan** is in the **Tools** menu. Automatic management stays off until an admin turns it on for a library folder. How albums are scanned, matched and checked (including **Duplicates** on Check albums) is in [Your library](library.md).
 
 ## Contents
 
@@ -21,13 +21,15 @@ Library Management writes MusicBrainz Picard-style tags, artwork and lyrics, and
 
 ## Organize, previews and selective apply
 
-The **Organize** tab opens directly on your library's live status: how many albums are already organized, how many clean albums are ready to organize, and how many need your call. Use the scope popover to narrow to one library folder, pick another rule set, or include albums already organized under the current rules.
+The **Organize** tab opens directly on your library's live status. A band at the top sums up the saved setup: **Automatic** says whether automatic organizing is on and after what (or for how many folders), and **Rules** names the rule set each folder uses or which folders are left alone. Each half links to that part of the **Rules** tab. Under it are how many albums are up to date, how many clean albums are ready to organize, and how many need your call; the last one jumps to the albums that need you.
+
+The line under the card says what the next run covers, such as "This run: Whole library · each folder's rules". Use **Change** to narrow it to one library folder, run every folder under one rule set instead of **Each folder's rules**, or include albums already organized under the current rules. A run covers only folders DroppedNeedle organizes: folders left alone are marked in the folder list and can't be picked, and while every folder is left alone the run buttons wait until you turn one on in **Rules**.
 
 From live status you have three ways to run:
 
 - **Try it on 5 albums**: organizes 5 ready albums straight away under the same safety gates as automatic management so you can check the results in your player first, with one-click **Undo** right on the banner before organizing the rest.
 - **Review changes first**: builds a local, cache-only preview with nothing written yet and opens the album-grouped review workspace.
-- **Organize N albums**: organizes all ready albums in the chosen scope behind a one-click paper confirmation (no typed `CONFIRM`), leaving albums that need your call untouched. The confirmation names only the kinds of change the rule set has switched on (moves, renames, tags, cover art) and the last day the run can be undone.
+- **Organize N albums**: organizes all ready albums in the chosen scope behind a one-click paper confirmation (no typed `CONFIRM`), leaving albums that need your call untouched. The confirmation names the rule set it uses, or says each folder uses its own saved one, only the kinds of change those rule sets have switched on (moves, renames, tags, cover art), and the last day the run can be undone.
 
 The review workspace groups albums into **Ready**, **Needs a check** and **No changes**, and opens on the first of them that holds albums. **Close review** in the bar above it closes the preview. It paginates strictly by album so an album's tracks are never split across pages. Under **Ready**, riskier edits (**Worth a look**: artist folder moves, cover replacements, wide tag edits) expand first while routine filename and tag tidy-ups stay collapsed under **Routine**. You can uncheck individual albums (selective apply), expand an album to inspect its tracks, click any track to inspect field-by-field diffs in the side drawer, and apply the selected albums in one click. A warning is counted once per album however many of its files carry it, and a warning every listed album shares is said once above the list. The apply confirmation gives the album and file counts and only the kinds of change the plan holds and its rule set has switched on.
 

@@ -13,6 +13,17 @@ const standardProfile = {
 	artwork: { embedded_enabled: false, external_enabled: true }
 };
 
+// A second rule set that only writes tags.
+const tagsOnlyProfile = {
+	id: 'prof-2',
+	name: 'Tags only',
+	organization: { move_enabled: false, rename_enabled: false },
+	metadata: { enabled: true },
+	genres: { enabled: false },
+	enrichment: { lyrics: { enabled: false }, replaygain: { enabled: false } },
+	artwork: { embedded_enabled: false, external_enabled: false }
+};
+
 const h = vi.hoisted(() => ({
 	overview: {
 		data: {
@@ -54,9 +65,13 @@ const h = vi.hoisted(() => ({
 			settings_revision: 'set-1',
 			retention_days: 30,
 			undo_retention_days: 90,
+			default_profile_id: 'prof-1',
 			profiles: [] as Record<string, unknown>[],
-			root_assignments: [{ root_id: 'root-1', profile_id: 'prof-1' }]
-		}
+			root_assignments: [{ root_id: 'root-1', profile_id: 'prof-1' }] as Record<string, unknown>[]
+		},
+		isPending: false,
+		isError: false,
+		refetch: vi.fn()
 	},
 	policy: {
 		data: {
@@ -130,11 +145,16 @@ vi.mock('$lib/features/library/queries/LibraryReviewQueries.svelte', () => ({
 
 import OrganizeTab from './OrganizeTab.svelte';
 
+const settingsFixture = h.settings.data;
+
 beforeEach(() => {
 	vi.clearAllMocks();
 	sessionStorage.clear();
 	h.shownPreview.data = undefined;
+	(h.settings as Record<string, unknown>).data = settingsFixture;
+	h.settings.isError = false;
 	h.settings.data.profiles = [standardProfile];
+	h.settings.data.root_assignments = [{ root_id: 'root-1', profile_id: 'prof-1' }];
 	h.overview.data = {
 		organized_albums: 48,
 		waiting_clean_albums: 12,
@@ -384,15 +404,200 @@ describe('OrganizeTab', () => {
 			.element(page.getByRole('button', { name: 'Review updates', exact: true }))
 			.toBeVisible();
 	});
-	it('points to Rules while no folder is organized automatically', async () => {
+	it('sums up a manual single folder in the setup band and links each half into Rules', async () => {
 		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
 
-		await expect.element(page.getByText('Automatic organizing is off.')).toBeVisible();
+		await expect.element(page.getByTitle('Manual only')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Turn on automatic organizing in Rules' }))
+			.toHaveAttribute('href', expect.stringContaining('?tab=rules#rules-automatic'));
+		await expect.element(page.getByTitle('Standard', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Folder rules' }))
+			.toHaveAttribute('href', expect.stringContaining('?tab=rules#rules-folders'));
+		await expect.element(page.getByText('This run:')).toBeVisible();
+		await expect.element(page.getByText('Whole library')).toBeVisible();
+		await expect.element(page.getByText('Automatic organizing is off.')).not.toBeInTheDocument();
+	});
+
+	it('names the shared triggers while automatic organizing is on', async () => {
+		h.settings.data.root_assignments = [
+			{
+				root_id: 'root-1',
+				profile_id: 'prof-1',
+				enabled: true,
+				automatic_acquisitions: true,
+				automatic_drop_imports: true,
+				automatic_scan_discovered: false
+			}
+		];
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect.element(page.getByText('On', { exact: true })).toBeVisible();
+		await expect.element(page.getByTitle('Downloads, imports')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Automatic organizing rules' }))
+			.toHaveAttribute('href', expect.stringContaining('#rules-automatic'));
+	});
+
+	it("runs mixed folders on each folder's own rule set unless one is chosen", async () => {
+		await page.viewport(1280, 800);
+		h.settings.data.profiles = [standardProfile, tagsOnlyProfile];
+		h.settings.data.root_assignments = [
+			{
+				root_id: 'root-1',
+				profile_id: 'prof-1',
+				enabled: true,
+				automatic_acquisitions: true,
+				automatic_drop_imports: false,
+				automatic_scan_discovered: false
+			},
+			{ root_id: 'root-2', profile_id: 'prof-2', enabled: true }
+		];
+		h.policy.data = {
+			policy_revision: 'pol-1',
+			library_roots: [
+				{ id: 'root-1', label: 'Main', path: '/music' },
+				{ id: 'root-2', label: 'Classical', path: '/classical' }
+			]
+		};
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect.element(page.getByText('1 of 2 folders')).toBeVisible();
+		await expect.element(page.getByText('Main: Standard · Classical: Tags only')).toBeVisible();
+		await expect.element(page.getByText("each folder's rules", { exact: true })).toBeVisible();
+
+		await page.getByRole('button', { name: 'Organize 12 albums' }).click();
+		await expect
+			.element(
+				page
+					.getByRole('dialog')
+					.getByText(
+						/^Uses each folder's rules\. Moves, renames, tags, and cover art\. Albums that need your call stay untouched\./
+					)
+			)
+			.toBeVisible();
+		await page.getByRole('dialog').getByRole('button', { name: 'Organize 12 albums' }).click();
+		expect(h.directOrganize).toHaveBeenCalledWith(
+			expect.objectContaining({
+				selection: { kind: 'roots', ids: ['root-1', 'root-2'] },
+				profile_id: null
+			})
+		);
+
+		await page.getByRole('button', { name: /Change/ }).click();
+		const ruleSet = page.getByRole('combobox', { name: 'Rule set' });
+		await expect.element(ruleSet).toHaveDisplayValue("Each folder's rules");
+		await ruleSet.selectOptions('prof-2');
+		await expect.element(page.getByText('Tags only (override)')).toBeVisible();
+		await page.getByRole('combobox', { name: 'Folder' }).selectOptions('root-1');
+		await expect.element(page.getByText('Tags only (for this run)')).toBeVisible();
+	});
+
+	it('keeps folders left alone out of a run and says so', async () => {
+		await page.viewport(1280, 800);
+		h.settings.data.root_assignments = [
+			{ root_id: 'root-1', profile_id: 'prof-1', enabled: true },
+			{ root_id: 'root-2', profile_id: 'prof-1', enabled: false }
+		];
+		h.policy.data = {
+			policy_revision: 'pol-1',
+			library_roots: [
+				{ id: 'root-1', label: 'Main', path: '/music' },
+				{ id: 'root-2', label: 'Classical', path: '/classical' }
+			]
+		};
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect.element(page.getByText('Main: Standard · Classical: left alone')).toBeVisible();
+		await page.getByRole('button', { name: 'Review changes first' }).click();
+		expect(h.createPreview).toHaveBeenCalledWith(
+			expect.objectContaining({ selection: { kind: 'roots', ids: ['root-1'] } })
+		);
+
+		await page.getByRole('button', { name: /Change/ }).click();
+		await expect
+			.element(page.getByRole('option', { name: 'Classical (left alone)' }))
+			.toBeDisabled();
+	});
+
+	it('holds the run buttons while every folder is left alone', async () => {
+		h.settings.data.root_assignments = [
+			{ root_id: 'root-1', profile_id: 'prof-1', enabled: false }
+		];
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect.element(page.getByTitle('Left alone')).toBeVisible();
 		await expect
 			.element(page.getByRole('link', { name: 'Turn on in Rules' }))
-			.toHaveAttribute(
-				'href',
-				expect.stringContaining('/library/management?tab=rules#rules-automatic')
-			);
+			.toHaveAttribute('href', expect.stringContaining('#rules-folders'));
+		await expect
+			.element(page.getByRole('status').getByText('Turn on a folder in Rules first.'))
+			.toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Try it on 5 albums' })).toBeDisabled();
+		await expect.element(page.getByRole('button', { name: 'Review changes first' })).toBeDisabled();
+		await expect.element(page.getByRole('button', { name: 'Organize 12 albums' })).toBeDisabled();
+	});
+
+	it('links the albums that need a call to their list', async () => {
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect
+			.element(page.getByRole('link', { name: '3 Need your call' }))
+			.toHaveAttribute('href', '#organize-needs-call');
+		expect(document.getElementById('organize-needs-call')).not.toBeNull();
+	});
+
+	it("lists the change kinds a folder's own overrides add, but not under a chosen rule set", async () => {
+		h.settings.data.profiles = [standardProfile, tagsOnlyProfile];
+		h.settings.data.root_assignments = [
+			{
+				root_id: 'root-1',
+				profile_id: 'prof-2',
+				enabled: true,
+				overrides: { external_artwork_enabled: true }
+			}
+		];
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await page.getByRole('button', { name: 'Organize 12 albums' }).click();
+		await expect
+			.element(page.getByRole('dialog').getByText(/^Uses Tags only\. Tags and cover art\. /))
+			.toBeVisible();
+		await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+
+		await page.getByRole('button', { name: /Change/ }).click();
+		await page.getByRole('combobox', { name: 'Rule set' }).selectOptions('prof-2');
+		await page.getByRole('button', { name: 'Done' }).click();
+		await page.getByRole('button', { name: 'Organize 12 albums' }).click();
+		await expect
+			.element(page.getByRole('dialog').getByText(/^Uses Tags only for this run\. Tags\. /))
+			.toBeVisible();
+	});
+
+	it('points to Settings while there is no library folder', async () => {
+		h.policy.data = { policy_revision: 'pol-1', library_roots: [] };
+		(h.overview.data as Record<string, unknown>).roots = [];
+		h.settings.data.root_assignments = [];
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect
+			.element(page.getByRole('link', { name: 'Library folders in Settings' }))
+			.toHaveAttribute('href', expect.stringContaining('/settings?tab=library'));
+		await expect
+			.element(page.getByRole('status').getByText('Add a library folder in Settings first.'))
+			.toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Organize 12 albums' })).toBeDisabled();
+		await expect.element(page.getByRole('button', { name: 'Review changes first' })).toBeDisabled();
+	});
+
+	it('says when the folder setup did not load and retries it', async () => {
+		(h.settings as Record<string, unknown>).data = undefined;
+		h.settings.isError = true;
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await expect.element(page.getByText('Could not load folder setup.')).toBeVisible();
+		await page.getByRole('button', { name: 'Retry' }).click();
+		expect(h.settings.refetch).toHaveBeenCalled();
 	});
 });
