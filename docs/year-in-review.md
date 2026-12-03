@@ -52,12 +52,14 @@ The Wrapped API an admin can set up for outside services is a separate thing (se
 
 **Play your year**, at the top of the page, opens your year as a story called Needle Drop: one fact to a card, full screen, ending on a summary ticket. Each card moves on by itself after a few seconds.
 
-The cards go: your minutes (with the hours beneath), your No. 1 artist and then your top five with their minutes, the same for songs and for albums, your top genres, the artists new to you, your No. 1 artist in each month, your biggest month, and the summary. Your No. 1 artist prints as a halftone on dark stock, covers sit whole on sleeves, each month's avatar ring takes the colour of its artist's photo, and the coloured cards take their colours from your year: the covers of your top albums and songs are matched to the app's colours, the ones they use most coming first, so the story's colours change with your music. A year whose covers have little colour takes the colours next to its main one, and a year with no covers to read takes the app's colours in order.
+The cards go: your minutes (with the hours beneath), your No. 1 artist and then your top five with their minutes, the same for songs and for albums, your top genres, the artists new to you, your No. 1 artist in each month, your biggest month, your Needle Drop playlist with a button to play it, and the summary. Your No. 1 artist prints as a halftone on dark stock, covers sit whole on sleeves, each month's avatar ring takes the colour of its artist's photo, and the coloured cards take their colours from your year: the covers of your top albums and songs are matched to the app's colours, the ones they use most coming first, so the story's colours change with your music. A year whose covers have little colour takes the colours next to its main one, and a year with no covers to read takes the app's colours in order.
 
 - **On a phone:** tap the right side or swipe left for the next card, tap the left side or swipe right to go back, hold to pause, and swipe down to close. Previous and Next buttons sit beside Share at the bottom too.
 - **On a computer:** the story is a card in the middle of the screen with buttons beside it. The arrow keys move, Space pauses and Escape closes.
 
 With reduced motion set on your device, the cards don't move on by themselves.
+
+Your Needle Drop playlist, the year's 100 most played songs, is kept up to date with your lists on rotation (see [Lists on rotation](playlists-on-rotation.md)).
 
 **Share this card** draws the card shown as an image (1080 by 1920) on your device, in the card's own look, and opens the share sheet, or saves the image where the browser can't share files. The summary shares its ticket. As with Save image, the cards show no name or server address, and nothing is uploaded.
 

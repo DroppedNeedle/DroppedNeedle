@@ -550,6 +550,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0194_compat_shares.sql",
         "0a9905923c6c6a98c3f9e3fdd6f5d5518b8a5d9aa9f676c2cb46ff0f54b83ed4",
     ),
+    (
+        "0195_needle_drop_list.sql",
+        "7234db8815b3c036a10c665d20e900b81574445e11c66685a1029f563383851d",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -8927,4 +8931,84 @@ fn shares_upgrade_adds_two_empty_tables() {
         ["2:t1"],
         "shares and their songs cascade with their account"
     );
+}
+
+/// 0195 lets a list on rotation be Needle Drop: the rows, their playlists
+/// and the one-list-a-playlist index come across unchanged, the table is
+/// still STRICT, and an idea outside the list is still refused.
+#[test]
+fn needle_drop_list_upgrade_keeps_the_rows() {
+    let dir = ScratchDir::new("needle-drop-list-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 195)
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);
+             INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id)
+                 VALUES ('p1', 'Lossless', 1, 1, 'u1');
+             INSERT INTO catalog_rotation_lists (user_id, idea, playlist_id, pinned, match_count,
+                 last_live_at, checked_at) VALUES ('u1', 'lossless', 'p1', 1, 30, 5, 6);
+             INSERT INTO catalog_rotation_lists (user_id, idea, decade, match_count)
+                 VALUES ('u1', 'decade', 1990, 25);",
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute_batch(
+                "INSERT INTO catalog_rotation_lists (user_id, idea) VALUES ('u1', 'needle_drop')"
+            )
+            .is_err(),
+        "before 0195 Needle Drop is refused"
+    );
+    let rows = table_rows(&connection, "catalog_rotation_lists", "rowid, *");
+    let before_schema = schema_rows(&connection);
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON")
+        .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 195);
+    assert_eq!(
+        table_rows(&connection, "catalog_rotation_lists", "rowid, *"),
+        rows
+    );
+    let after_schema = schema_rows(&connection);
+    let names = |schema: &[(String, String, String, Option<String>)]| {
+        let mut names: Vec<String> = schema.iter().map(|(_, name, _, _)| name.clone()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        names(&after_schema),
+        names(&before_schema),
+        "the same tables and indexes"
+    );
+    let table_sql = after_schema
+        .iter()
+        .find(|(_, name, _, _)| name == "catalog_rotation_lists")
+        .and_then(|(_, _, _, sql)| sql.clone())
+        .unwrap_or_default();
+    assert!(table_sql.ends_with("STRICT"), "{table_sql}");
+    connection
+        .execute_batch(
+            "INSERT INTO catalog_rotation_lists (user_id, idea) VALUES ('u1', 'needle_drop')",
+        )
+        .expect("Needle Drop is stored");
+    for refused in [
+        "INSERT INTO catalog_rotation_lists (user_id, idea) VALUES ('u1', 'mood')",
+        "INSERT INTO catalog_rotation_lists (user_id, idea, playlist_id)
+             VALUES ('u1', 'five_stars', 'p1')",
+    ] {
+        assert!(connection.execute_batch(refused).is_err(), "{refused}");
+    }
 }

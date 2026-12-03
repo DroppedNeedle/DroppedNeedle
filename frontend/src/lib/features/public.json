@@ -150,6 +150,7 @@
 	"playlists": [
 		"components/AddToPlaylistModal.svelte",
 		"queries/PlaylistV3Queries.svelte.ts",
+		"queries/playlistV3Adapter.ts",
 		"queries/spotify.svelte.ts",
 		"state/playlistModal.svelte.ts"
 	],

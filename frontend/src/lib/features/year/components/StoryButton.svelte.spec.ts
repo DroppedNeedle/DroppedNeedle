@@ -1,7 +1,9 @@
 import { cdp, page, userEvent } from 'vitest/browser';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
-import { fakeApi, textReply } from '$lib/test/api';
+import { fakeApi, textReply, type RouteData } from '$lib/test/api';
+import { renderWithQuery } from '$lib/test/render';
+import { authStore } from '$lib/stores/authStore.svelte';
+import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { YearReview } from '../queries/year.svelte';
 import StoryButton from './StoryButton.svelte';
 
@@ -64,7 +66,7 @@ function browserShares() {
 describe('Play your year', () => {
 	it('is not offered for a year with too few plays', async () => {
 		fakeApi({});
-		render(StoryButton, { review: review('too_few_plays') });
+		await renderWithQuery(StoryButton, { review: review('too_few_plays') });
 
 		await expect
 			.element(page.getByRole('button', { name: 'Play your year' }))
@@ -74,7 +76,7 @@ describe('Play your year', () => {
 	it('steps through the cards by key, closes, and shares the card shown', async () => {
 		fakeApi({});
 		const share = browserShares();
-		render(StoryButton, { review: review() });
+		await renderWithQuery(StoryButton, { review: review() });
 
 		await page.getByRole('button', { name: 'Play your year' }).click();
 		const story = page.getByRole('dialog', { name: 'Needle Drop 2026' });
@@ -102,7 +104,7 @@ describe('Play your year', () => {
 
 	it('lets Space activate a focused button instead of toggling pause twice', async () => {
 		fakeApi({});
-		render(StoryButton, { review: review() });
+		await renderWithQuery(StoryButton, { review: review() });
 
 		await page.getByRole('button', { name: 'Play your year' }).click();
 		const story = page.getByRole('dialog', { name: 'Needle Drop 2026' });
@@ -177,7 +179,7 @@ describe('Play your year', () => {
 				release_group_mbid: null
 			}
 		];
-		const { unmount } = await render(StoryButton, { review: data });
+		const { unmount } = await renderWithQuery(StoryButton, { review: data });
 
 		await page.getByRole('button', { name: 'Play your year' }).click();
 		const story = page.getByRole('dialog', { name: 'Needle Drop 2026' });
@@ -191,5 +193,58 @@ describe('Play your year', () => {
 		// Unmounting while open releases timers and bitmaps without throwing.
 		await unmount();
 		await expect.element(story).not.toBeInTheDocument();
+	});
+
+	it("offers to play the year's Needle Drop playlist", async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Someone',
+				role: 'user',
+				email: null,
+				avatar_url: null,
+				username: 'someone',
+				username_display: 'Someone'
+			})
+		);
+		onTestFinished(() => authStore.clear());
+		const needleDrop: RouteData<'GET /api/v3/playlists/{playlist_id}'> = {
+			id: 'pl-needle',
+			name: 'Needle Drop 2026',
+			track_count: 1,
+			tracks: [],
+			cover_urls: [],
+			created_at: 0,
+			updated_at: 0,
+			is_owner: true,
+			is_public: false,
+			is_shared: false,
+			is_redacted: false,
+			can_edit: false,
+			can_delete: true,
+			kind: 'rotation',
+			rotation: {
+				idea: 'needle_drop',
+				decade: null,
+				pinned: false,
+				always_on: true,
+				next_change_at: 0
+			}
+		};
+		const { tracks: _, ...summary } = needleDrop;
+		fakeApi({
+			'GET /api/v3/playlists': { playlists: [summary] },
+			'GET /api/v3/playlists/{playlist_id}': needleDrop
+		});
+		await renderWithQuery(StoryButton, { review: review() });
+
+		await page.getByRole('button', { name: 'Play your year' }).click();
+		const story = page.getByRole('dialog', { name: 'Needle Drop 2026' });
+		await story.getByRole('button', { name: 'Pause' }).click();
+		for (let i = 0; i < 6; i++) await userEvent.keyboard('{ArrowRight}');
+		await expect.element(story.getByText(/kept up to date until the year ends/)).toBeVisible();
+		await expect
+			.element(story.getByRole('button', { name: 'Play Needle Drop 2026' }))
+			.toBeEnabled();
 	});
 });
