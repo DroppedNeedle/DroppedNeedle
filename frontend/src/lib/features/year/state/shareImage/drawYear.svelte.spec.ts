@@ -56,6 +56,7 @@ function review(albums: YearReview['top_albums']): YearReview {
 		month_artists: [],
 		top_genres: [],
 		genres: 0,
+		includes_listens: false,
 		new_artists: { count: 19, artists: [], first: null }
 	};
 }

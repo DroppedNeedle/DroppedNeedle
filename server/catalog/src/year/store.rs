@@ -57,8 +57,21 @@ pub fn read_year(
     span: Span,
     zone: &TimeZone,
     current: bool,
+    listens: bool,
 ) -> rusqlite::Result<YearRead> {
-    let worked = review::work_out(&year_plays(conn, user_id, span)?, zone, current);
+    let mut plays = year_plays(conn, user_id, span)?;
+    if listens {
+        plays.extend(
+            conn.prepare(sql::YEAR_LISTENS.text())?
+                .query_map(
+                    params![user_id, Millis(span.start), Millis(span.end)],
+                    YearPlay::read,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        );
+        plays.sort_by_key(|play| play.played_at.0);
+    }
+    let worked = review::work_out(&plays, zone, current);
     let Some(lists) = &worked.lists else {
         return Ok(YearRead {
             worked,

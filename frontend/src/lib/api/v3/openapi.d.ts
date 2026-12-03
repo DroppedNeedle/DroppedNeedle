@@ -30196,6 +30196,11 @@ export interface components {
              * @description Distinct genres played; 0 under too few plays.
              */
             genres: number;
+            /**
+             * @description True when the review counts imported ListenBrainz listens beside the
+             *     plays made here.
+             */
+            includes_listens: boolean;
             /** @description 31 December, or today while the year is in progress, as an ISO date. */
             last_day: string;
             /**
@@ -49736,6 +49741,8 @@ export interface operations {
             query?: {
                 /** @description IANA time zone to count in; the server's when missing or unknown */
                 zone?: string;
+                /** @description Count the caller's imported ListenBrainz listens beside their plays here */
+                listens?: boolean;
             };
             header?: never;
             path: {

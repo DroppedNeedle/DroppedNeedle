@@ -12,7 +12,10 @@
 		getYearReviewQuery,
 		getYearReviewYearsQuery
 	} from '$lib/features/year/queries/year.svelte';
+	import { getListeningHistoryQuery } from '$lib/features/profile/queries/listening-history.svelte';
 	import BarcodeTicket from '$lib/ui/BarcodeTicket.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import { yearListens } from '../state/listens.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import SaveImageButton from './SaveImageButton.svelte';
@@ -35,6 +38,9 @@
 
 	const yearsQuery = getYearReviewYearsQuery();
 	const reviewQuery = getYearReviewQuery(() => year);
+	const historyQuery = getListeningHistoryQuery();
+	// Offered once there are listens to count, and kept while it is on.
+	const offerListens = $derived(yearListens.on || (historyQuery.data?.imported_listens ?? 0) > 0);
 
 	const years = $derived(yearsQuery.data?.years.map((y) => y.year) ?? [year]);
 	const current = $derived(yearsQuery.data?.years[0]?.year ?? new Date().getFullYear());
@@ -53,6 +59,13 @@
 	{#if notFound}
 		<YearNotFound />
 	{:else}
+		{#if offerListens}
+			<ToggleRow
+				label="Include my ListenBrainz listens"
+				description="Count the listens you imported from ListenBrainz beside your plays here, for your year only."
+				bind:checked={() => yearListens.on, (on) => yearListens.set(on)}
+			/>
+		{/if}
 		<QueryBoundary query={reviewQuery} what="your year">
 			{#snippet loading()}
 				<div class="flex flex-col gap-6" aria-busy="true">

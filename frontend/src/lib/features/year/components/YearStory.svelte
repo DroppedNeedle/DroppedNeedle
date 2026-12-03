@@ -600,6 +600,9 @@
 											{#if ticket.soFar}
 												<p class="yr-story__label">So far</p>
 											{/if}
+											{#if ticket.listens}
+												<p class="yr-story__label">With ListenBrainz</p>
+											{/if}
 										</div>
 										{#if ticket.photo}
 											<div class="yr-story__ticket-photo">{@render picture(ticket.photo)}</div>
