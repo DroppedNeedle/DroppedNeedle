@@ -366,21 +366,16 @@ impl SearchJobs {
         self.running().remove(&job.id);
     }
 
-    /// Load a job the principal may act on.
-    async fn owned(
-        &self,
-        principal: &Principal,
-        job_id: &str,
-        admin_ok: bool,
-    ) -> Result<JobRow, SearchJobError> {
+    /// Load a job the principal may act on: their own, or any as an admin,
+    /// who reviews another user's parked download for them.
+    async fn owned(&self, principal: &Principal, job_id: &str) -> Result<JobRow, SearchJobError> {
         let row = self
             .store
             .get(job_id)
             .await
             .map_err(SearchJobError::Internal)?
             .ok_or(SearchJobError::NotFound)?;
-        let admin = admin_ok && principal.is_admin();
-        if row.user_id != principal.user_id() && !admin {
+        if row.user_id != principal.user_id() && !principal.is_admin() {
             return Err(SearchJobError::Forbidden);
         }
         Ok(row)
@@ -392,7 +387,7 @@ impl SearchJobs {
         principal: &Principal,
         job_id: &str,
     ) -> Result<JobView, SearchJobError> {
-        let mut row = self.owned(principal, job_id, false).await?;
+        let mut row = self.owned(principal, job_id).await?;
         if row.status == JobStatus::Searching && !self.running().contains_key(job_id) {
             // Nothing runs it any more: the server restarted mid-search.
             let reason = SearchReason::Interrupted.code();
@@ -412,7 +407,7 @@ impl SearchJobs {
             } else {
                 // The run stored its result and left between the read and
                 // the check: answer what it stored.
-                row = self.owned(principal, job_id, false).await?;
+                row = self.owned(principal, job_id).await?;
             }
         }
         let payload = JobPayload::decode(&row.blob);
@@ -440,7 +435,7 @@ impl SearchJobs {
         candidate_index: usize,
         confirm_policy_break: bool,
     ) -> Result<String, SearchJobError> {
-        let row = self.owned(principal, job_id, false).await?;
+        let row = self.owned(principal, job_id).await?;
         if row.status != JobStatus::Completed {
             return Err(SearchJobError::Conflict(not_open(Some(row.status))));
         }
@@ -474,10 +469,28 @@ impl SearchJobs {
                 source_label(&source)
             )));
         }
+        // The download is the requester's, so their quota applies, whoever picks.
+        let role = if row.user_id == principal.user_id() {
+            principal.role()
+        } else {
+            self.quota
+                .role_of(&row.user_id)
+                .await
+                .map_err(SearchJobError::Refused)?
+                .ok_or(SearchJobError::NotFound)?
+        };
         self.quota
-            .check_storage_admission(&row.user_id, principal.role(), DispatchOrigin::User)
+            .check_storage_admission(&row.user_id, role, DispatchOrigin::User)
             .await
             .map_err(SearchJobError::Refused)?;
+        if row.user_id != principal.user_id() {
+            tracing::info!(
+                job_id,
+                admin = principal.user_id(),
+                requester = %row.user_id,
+                "an admin picked a release for another user's search"
+            );
+        }
         let task_id = uuid::Uuid::new_v4().simple().to_string();
         let picked = PickedTask {
             task: NewTask {
@@ -533,7 +546,7 @@ impl SearchJobs {
     /// Close a job without downloading anything. A download parked on it
     /// waiting for a pick is cancelled with it.
     pub async fn cancel(&self, principal: &Principal, job_id: &str) -> Result<(), SearchJobError> {
-        let row = self.owned(principal, job_id, false).await?;
+        let row = self.owned(principal, job_id).await?;
         self.close(&row).await
     }
 
@@ -567,7 +580,7 @@ impl SearchJobs {
         principal: &Principal,
         job_id: &str,
     ) -> Result<String, SearchJobError> {
-        let row = self.owned(principal, job_id, true).await?;
+        let row = self.owned(principal, job_id).await?;
         let Some(group) = row.release_group_mbid.clone() else {
             return Err(SearchJobError::Invalid(
                 "This search isn't tied to an album, so it can't be watched.".to_owned(),
