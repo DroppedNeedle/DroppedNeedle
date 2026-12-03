@@ -274,6 +274,18 @@ impl EditionPlan {
             .filter(|track| track.local_track_id.is_none())
     }
 
+    /// Missing tracks the library does not hold in any identified version.
+    pub fn unowned(&self) -> impl Iterator<Item = &PlanTrack> {
+        let other_versions: HashSet<_> = self
+            .files
+            .iter()
+            .filter(|file| file.fate == FileFate::OtherVersion)
+            .filter_map(|file| file.edition_track)
+            .collect();
+        self.missing()
+            .filter(move |track| !other_versions.contains(&(track.disc, track.position)))
+    }
+
     /// Files that keep a place on the edition.
     pub fn kept(&self) -> impl Iterator<Item = &PlanFile> {
         self.files.iter().filter(|file| file.fate == FileFate::Keep)

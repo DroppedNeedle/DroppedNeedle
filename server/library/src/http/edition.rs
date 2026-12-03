@@ -480,6 +480,9 @@ pub struct EditionPlanView {
     /// Edition tracks no file holds, including those a file is another
     /// version of.
     pub missing_count: usize,
+    /// Edition tracks the library does not hold in any identified version.
+    #[schema(required = false)]
+    pub unowned_count: usize,
     pub duplicate_count: usize,
     pub other_version_count: usize,
     pub extra_count: usize,
@@ -503,10 +506,12 @@ impl From<PlanReading> for EditionPlanView {
             count(FileFate::Extra),
         );
         let missing_count = plan.missing().count();
+        let unowned_count = plan.unowned().count();
         let edition = plan.edition;
         Self {
             kept_count,
             missing_count,
+            unowned_count,
             duplicate_count,
             other_version_count,
             extra_count,
