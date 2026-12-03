@@ -625,6 +625,31 @@ pub async fn admin_set_role(
         .map_err(ApiError::from)
 }
 
+/// Set one user's display name.
+#[utoipa::path(
+    put,
+    tag = "users",
+    path = "/api/v3/admin/users/{id}/display-name",
+    request_body = DisplayNameUpdate,
+    params(("id" = String, Path, description = "User id")),
+    responses(
+        (status = 200, description = "Updated account", body = UserResponse),
+        (status = 400, description = "The name is empty or too long (INVALID_INPUT)"),
+        (status = 404, description = "No such user (NOT_FOUND)"),
+    )
+)]
+pub async fn admin_set_display_name(
+    State(deps): State<UsersDeps>,
+    admin: Admin,
+    Path(user_id): Path<String>,
+    ValidJson(body): ValidJson<DisplayNameUpdate>,
+) -> Result<Json<UserResponse>, ApiError> {
+    services::admin_set_display_name(&deps, &admin, &user_id, &body.display_name)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
 /// Delete one user.
 #[utoipa::path(
     delete,

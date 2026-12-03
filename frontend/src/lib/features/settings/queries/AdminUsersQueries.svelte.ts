@@ -10,9 +10,11 @@ import {
 	apiKeysChanged,
 	createAppMutation,
 	playlistsChanged,
+	profileChanged,
 	usersChanged
 } from '$lib/queries/effects';
 import { AuthQueryKeyFactory } from '$lib/features/auth/queries/AuthQueryKeyFactory';
+import { toAuthUser } from '$lib/features/auth/queries/types';
 
 export type AdminUser = components['schemas']['UserResponse'];
 type CreateUserBody = V3Body<'/api/v3/admin/users', 'post'>;
@@ -38,6 +40,28 @@ export const createSetUserRoleMutation = () =>
 			api.v3.PUT(v3('/api/v3/admin/users/{id}/role', { path: { id: userId } }), { role }),
 		// Demoting an admin revokes their API keys.
 		effects: () => [...refreshUsers(), apiKeysChanged()]
+	}));
+
+/** Names another account; the name counts as one they chose. */
+export const createSetUserDisplayNameMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: ({ userId, displayName }: { userId: string; displayName: string }) =>
+			api.v3.PUT(v3('/api/v3/admin/users/{id}/display-name', { path: { id: userId } }), {
+				display_name: displayName
+			}),
+		// An admin renaming themselves changes their own name in the top bar.
+		onSuccess: (user) => {
+			if (user.id === authStore.user?.id) authStore.setUser(toAuthUser(user));
+		},
+		// The share list and shared playlists show the name.
+		effects: (_user, { userId }) => {
+			const self = authStore.user?.id;
+			return [
+				...refreshUsers(),
+				playlistsChanged(self),
+				...(self && userId === self ? [profileChanged(self)] : [])
+			];
+		}
 	}));
 
 /** Creates a local account; it always signs in with a username and password. */

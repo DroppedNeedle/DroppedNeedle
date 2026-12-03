@@ -855,6 +855,38 @@ pub async fn admin_set_role(
     user_response(deps, &updated).await
 }
 
+/// PUT /admin/users/{id}/display-name: name another account, as at
+/// creation. The name counts as chosen, as one the person saves does, so
+/// the share directory lists them; they can still change it in Profile.
+pub async fn admin_set_display_name(
+    deps: &UsersDeps,
+    admin: &Admin,
+    user_id: &str,
+    display_name: &str,
+) -> Result<UserResponse, UsersError> {
+    let name = validate_display_name(display_name)?;
+    let found = deps
+        .users
+        .update_profile(user_id, Some(&name), None)
+        .await
+        .map_err(store_internal)?;
+    if !found {
+        return Err(UsersError::NotFound);
+    }
+    tracing::info!(
+        admin = admin.user_id(),
+        user = user_id,
+        "admin set a display name"
+    );
+    let updated = deps
+        .users
+        .get_by_id(user_id)
+        .await
+        .map_err(store_internal)?
+        .ok_or(UsersError::NotFound)?;
+    user_response(deps, &updated).await
+}
+
 /// DELETE /admin/users/{id}: delete an account. Self-deletion is 403;
 /// deleting the last admin, or an account library history still names, is
 /// 409.

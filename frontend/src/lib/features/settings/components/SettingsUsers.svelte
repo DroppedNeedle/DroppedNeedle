@@ -3,6 +3,7 @@
 		createAdminUserMutation,
 		createDeleteUserMutation,
 		createRevokeUserSessionsMutation,
+		createSetUserDisplayNameMutation,
 		createSetUserRoleMutation,
 		getAdminUsersQuery,
 		type AdminUser
@@ -28,7 +29,8 @@
 		Copy,
 		Check,
 		Clock3,
-		LogOut
+		LogOut,
+		PencilLine
 	} from 'lucide-svelte';
 	import UserQuotaEditor from '$lib/features/settings/components/UserQuotaEditor.svelte';
 	import UserCustomCssRow from '$lib/features/settings/components/UserCustomCssRow.svelte';
@@ -69,6 +71,37 @@
 		offset: (page - 1) * PAGE_SIZE
 	}));
 	const setUserRole = createSetUserRoleMutation();
+	const setDisplayName = createSetUserDisplayNameMutation();
+	let renaming = $state<AdminUser | null>(null);
+	// Kept after close so the title holds while the dialog fades out.
+	let renamingName = $state('');
+	let newDisplayName = $state('');
+	let renameError = $state<string | null>(null);
+	const canSaveRename = $derived(
+		newDisplayName.trim() !== '' && newDisplayName.trim() !== renamingName
+	);
+
+	function openRename(user: AdminUser) {
+		renaming = user;
+		renamingName = user.display_name;
+		newDisplayName = user.display_name;
+		renameError = null;
+	}
+
+	async function saveRename() {
+		const user = renaming;
+		if (!user || !canSaveRename || setDisplayName.isPending) return;
+		renameError = null;
+		try {
+			await setDisplayName.mutateAsync({ userId: user.id, displayName: newDisplayName });
+			renaming = null;
+			toastStore.show({ message: 'Name saved', type: 'success' });
+		} catch (e) {
+			renameError =
+				(e instanceof Error ? e.message : (e as { message?: string })?.message) ||
+				"Couldn't save the name";
+		}
+	}
 	const createUser = createAdminUserMutation();
 	const deleteUser = createDeleteUserMutation();
 	const revokeSessions = createRevokeUserSessionsMutation();
@@ -515,7 +548,7 @@
 								</div>
 							{/if}
 							<div
-								class="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto sm:shrink-0"
+								class="flex w-full flex-wrap items-center justify-start gap-2 max-sm:pl-13 sm:w-auto sm:shrink-0 sm:justify-end"
 							>
 								<span class="hidden sm:contents">
 									<StatusChip tone={roleTone(user.role)} icon={RoleIcon}>
@@ -540,46 +573,54 @@
 										<option value="admin">Admin</option>
 									</select>
 								{/if}
-								<IconButton
-									size="sm"
-									icon={Gauge}
-									label="Quota and custom CSS"
-									active={quotaOpen.has(user.id)}
-									aria-expanded={quotaOpen.has(user.id)}
-									onclick={() => toggleQuota(user.id)}
-								/>
-								{#if passwordLogin}
-									<span
-										title={canRecover ? undefined : 'This account does not have a local password'}
-									>
+								<div class="flex items-center gap-2 max-sm:w-full max-sm:justify-between">
+									<IconButton
+										size="sm"
+										icon={PencilLine}
+										label={`Rename ${user.display_name}`}
+										onclick={() => openRename(user)}
+									/>
+									<IconButton
+										size="sm"
+										icon={Gauge}
+										label="Quota and custom CSS"
+										active={quotaOpen.has(user.id)}
+										aria-expanded={quotaOpen.has(user.id)}
+										onclick={() => toggleQuota(user.id)}
+									/>
+									{#if passwordLogin}
+										<span
+											title={canRecover ? undefined : 'This account does not have a local password'}
+										>
+											<IconButton
+												size="sm"
+												icon={KeyRound}
+												label={`Create recovery code for ${user.display_name}`}
+												disabled={!canRecover}
+												onclick={() => openRecoveryDialog(user)}
+											/>
+										</span>
+									{/if}
+									<span title={isSelf ? 'Sign yourself out from your profile' : undefined}>
 										<IconButton
 											size="sm"
-											icon={KeyRound}
-											label={`Create recovery code for ${user.display_name}`}
-											disabled={!canRecover}
-											onclick={() => openRecoveryDialog(user)}
+											icon={LogOut}
+											label="Sign out everywhere"
+											disabled={isSelf}
+											onclick={() => confirmSignOut(user)}
 										/>
 									</span>
-								{/if}
-								<span title={isSelf ? 'Sign yourself out from your profile' : undefined}>
-									<IconButton
-										size="sm"
-										icon={LogOut}
-										label="Sign out everywhere"
-										disabled={isSelf}
-										onclick={() => confirmSignOut(user)}
-									/>
-								</span>
-								<span title={isSelf ? 'You cannot delete your own account' : undefined}>
-									<IconButton
-										size="sm"
-										variant="danger-ghost"
-										icon={Trash2}
-										label="Delete user"
-										disabled={isSelf}
-										onclick={() => confirmDelete(user)}
-									/>
-								</span>
+									<span title={isSelf ? 'You cannot delete your own account' : undefined}>
+										<IconButton
+											size="sm"
+											variant="danger-ghost"
+											icon={Trash2}
+											label="Delete user"
+											disabled={isSelf}
+											onclick={() => confirmDelete(user)}
+										/>
+									</span>
+								</div>
 							</div>
 						</div>
 						{#if quotaOpen.has(user.id)}
@@ -735,6 +776,48 @@
 		browser and device. Their app passwords keep working.
 	</p>
 </ConfirmDialog>
+
+<Modal
+	bind:open={() => renaming !== null, (open) => (open ? undefined : (renaming = null))}
+	title={`Rename ${renamingName}`}
+	description="Shown when someone shares a playlist. They can change it in Profile."
+	dismissible={!setDisplayName.isPending}
+>
+	<form
+		id="rename-user"
+		onsubmit={(event) => {
+			event.preventDefault();
+			void saveRename();
+		}}
+	>
+		<TextField
+			label="Display name"
+			bind:value={
+				() => newDisplayName,
+				(value) => {
+					newDisplayName = value;
+					renameError = null;
+				}
+			}
+			maxlength={64}
+			error={renameError}
+		/>
+	</form>
+	{#snippet actions()}
+		<Button variant="ghost" disabled={setDisplayName.isPending} onclick={() => (renaming = null)}>
+			Cancel
+		</Button>
+		<Button
+			variant="primary"
+			type="submit"
+			form="rename-user"
+			loading={setDisplayName.isPending}
+			disabled={!canSaveRename}
+		>
+			Save
+		</Button>
+	{/snippet}
+</Modal>
 
 <Modal
 	bind:open={recoveryOpen}
