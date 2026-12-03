@@ -1,8 +1,10 @@
 <!--
-	Library Management > Rules tab: presets on top of 9 granular per-aspect
-	controls, sticky live real-album 9-aspect Receipt, per-folder automation
-	modes (Hands off / When I ask / Automatic), coordinated EditionPreferences
-	best-guess toggle, and 5-album Sample Check for widening edits.
+	Library Management > Rules tab. Folders first: whether DroppedNeedle may
+	organize each one, and automatic organizing with its triggers. Then what
+	gets changed: presets over the per-aspect switches beside a live receipt
+	of a real album, and the best-guess switch kept in Edition preferences.
+	Then upkeep: media server refresh and history retention. A save that
+	widens automatic writes goes through the 5-album Sample Check.
 -->
 <script lang="ts">
 	import {
@@ -20,7 +22,10 @@
 		TriangleAlert
 	} from 'lucide-svelte';
 
+	import { tick } from 'svelte';
+
 	import { ApiError } from '$lib/api/errors';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import {
 		createDeleteLibraryManagementProfileMutation,
 		createPreviewLibraryManagementSettingsImpactMutation,
@@ -52,11 +57,11 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RadioCards from '$lib/ui/RadioCards.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
-	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import ToggleSection from '$lib/ui/ToggleSection.svelte';
 	import UnsavedChangesGuard from '$lib/ui/UnsavedChangesGuard.svelte';
 	import { same } from '$lib/ui/settingsSection.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -70,19 +75,17 @@
 		RULE_PRESETS,
 		activeAutomaticTriggerCount,
 		applyPresetToProfile,
-		applyRootAutomationMode,
 		createManagementSettings,
 		describePresetMatch,
 		emptyOverrides,
 		hydrateProfile,
 		profileAcoustIdEnabled,
 		profileTagWriteMode,
-		rootAutomationMode,
 		setProfileAcoustIdEnabled,
 		setProfileMetadataEnabled,
 		setProfileTagWriteMode,
 		writesAutomatically,
-		type RootAutomationMode,
+		type AutomaticTriggers,
 		type RulePresetId
 	} from './managementSettingsDraft.svelte';
 
@@ -558,11 +561,165 @@
 		return items;
 	});
 
-	function handleFolderModeChange(rootId: string, mode: RootAutomationMode): void {
+	function clearMessages(): void {
 		settings.error = '';
 		settings.saveMessage = '';
-		settings.updateAssignment(rootId, (assignment) => applyRootAutomationMode(assignment, mode));
 	}
+
+	function listNames(names: string[]): string {
+		if (names.length <= 1) return names[0] ?? '';
+		return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+	}
+
+	const managedRoots = $derived(roots.filter((root) => settings.assignmentFor(root.id).enabled));
+	const handsOffRoots = $derived(roots.filter((root) => !settings.assignmentFor(root.id).enabled));
+	const automaticRoots = $derived(
+		managedRoots.filter((root) => writesAutomatically(settings.assignmentFor(root.id)))
+	);
+	const automaticOn = $derived(automaticRoots.length > 0);
+
+	const automaticSummary = $derived(
+		managedRoots.length === 0 ? 'Off.' : 'Off - organized only when you ask.'
+	);
+
+	function triggerPhrase(rootId: string): string {
+		const assignment = settings.assignmentFor(rootId);
+		const parts: string[] = [];
+		if (assignment.automatic_acquisitions) parts.push('new downloads');
+		if (assignment.automatic_drop_imports) parts.push('imports');
+		if (assignment.automatic_scan_discovered) parts.push('scans');
+		return listNames(parts);
+	}
+
+	const automaticDescription = $derived.by(() => {
+		if (managedRoots.length === 1 && automaticRoots.length === 1) {
+			return `On - after ${triggerPhrase(managedRoots[0].id)}.`;
+		}
+		if (automaticRoots.length === managedRoots.length) {
+			return `On for all ${managedRoots.length} folders.`;
+		}
+		return `On for ${listNames(automaticRoots.map((root) => root.label))}.`;
+	});
+
+	function setAutomaticEverywhere(on: boolean): void {
+		clearMessages();
+		settings.setAutomaticForRoots(
+			managedRoots.map((root) => root.id),
+			on
+		);
+	}
+
+	/** One row per rule set the automatic folders use, so a shared one shows once. */
+	const unmatchedProfiles = $derived.by(() => {
+		const seen: LibraryManagementProfile[] = [];
+		for (const root of automaticRoots) {
+			const profile = profileForRoot(root.id);
+			if (profile && !seen.some((item) => item.id === profile.id)) seen.push(profile);
+		}
+		return seen;
+	});
+
+	function setRootAutomatic(rootId: string, on: boolean): void {
+		clearMessages();
+		settings.setRootAutomatic(rootId, on);
+	}
+
+	function setRootManaged(rootId: string, on: boolean): void {
+		clearMessages();
+		settings.setRootManaged(rootId, on);
+	}
+
+	function setTrigger(rootId: string, key: keyof AutomaticTriggers, on: boolean): void {
+		const assignment = settings.assignmentFor(rootId);
+		if (
+			!on &&
+			key !== 'automatic_custom_editions' &&
+			activeAutomaticTriggerCount(assignment) <= 1
+		) {
+			return;
+		}
+		clearMessages();
+		settings.updateAssignment(rootId, (value) => ({
+			...value,
+			[key]: on,
+			...(key === 'automatic_scan_discovered' && !on ? { automatic_custom_editions: false } : {})
+		}));
+	}
+
+	function profileForRoot(rootId: string): LibraryManagementProfile | null {
+		const draft = settings.draft;
+		if (!draft) return null;
+		const profileId = settings.assignmentFor(rootId).profile_id ?? draft.default_profile_id;
+		return draft.profiles.find((profile) => profile.id === profileId) ?? null;
+	}
+
+	const integrations = useIntegrationStatus();
+	const refreshServers = $derived.by(() => {
+		const status = integrations.current;
+		const refresh = settings.draft?.external_refresh;
+		return (
+			[
+				{ key: 'plex_enabled', label: 'Plex', connected: status.plex },
+				{ key: 'jellyfin_enabled', label: 'Jellyfin', connected: status.jellyfin },
+				{ key: 'navidrome_enabled', label: 'Navidrome', connected: status.navidrome }
+			] as const
+		).filter((server) => !status.loaded || server.connected || Boolean(refresh?.[server.key]));
+	});
+	const noMediaServer = $derived(
+		integrations.current.loaded &&
+			!integrations.current.plex &&
+			!integrations.current.jellyfin &&
+			!integrations.current.navidrome &&
+			!settings.draft?.external_refresh.enabled
+	);
+	const refreshDescription = $derived.by(() => {
+		const refresh = settings.draft?.external_refresh;
+		if (!refresh) return '';
+		const on = refreshServers.filter((server) => refresh[server.key]).map((server) => server.label);
+		return on.length > 0 ? `On - refreshes ${listNames(on)}.` : 'On - pick a server below.';
+	});
+
+	let historyOpen = $state(false);
+	const historyDirty = $derived.by(() => {
+		const draft = settings.draft;
+		const saved = settings.persisted;
+		if (!draft || !saved) return false;
+		return (
+			draft.undo_retention_days !== saved.undo_retention_days ||
+			draft.preview_retention_hours !== saved.preview_retention_hours ||
+			draft.recycle_retention_days !== saved.recycle_retention_days ||
+			(draft.recycle_bin_path ?? '') !== (saved.recycle_bin_path ?? '')
+		);
+	});
+	const hasBinWarning = $derived(Boolean(recycleBinWarning));
+	$effect(() => {
+		if (hasBinWarning || historyDirty) historyOpen = true;
+	});
+	const historySummary = $derived.by(() => {
+		const draft = settings.draft;
+		if (!draft) return '';
+		const bin = draft.recycle_bin_path ? `, ${draft.recycle_bin_path}` : '';
+		return `Undo ${draft.undo_retention_days} days · Previews ${draft.preview_retention_hours}h · Bin ${draft.recycle_retention_days} days${bin}`;
+	});
+
+	type RuleGroup = 'paths' | 'inside' | 'artwork';
+	let hoverGroup = $state<RuleGroup | null>(null);
+
+	function leaveGroup(group: RuleGroup, event: FocusEvent | PointerEvent): void {
+		const next = 'relatedTarget' in event ? event.relatedTarget : null;
+		if (next instanceof Node && (event.currentTarget as HTMLElement).contains(next)) return;
+		if (hoverGroup === group) hoverGroup = null;
+	}
+
+	let scrolledToHash = false;
+	$effect(() => {
+		if (scrolledToHash || !settings.draft) return;
+		if (window.location.hash !== '#rules-automatic') return;
+		scrolledToHash = true;
+		void tick().then(() =>
+			document.getElementById('rules-automatic')?.scrollIntoView({ block: 'start' })
+		);
+	});
 
 	function openSampleSheetFor(proposed: LibraryManagementSettings, targetRoots: string[]): void {
 		sampleSheetSettings = structuredClone(proposed);
@@ -731,6 +888,73 @@
 	}
 </script>
 
+{#snippet triggerRows(root: LibraryRootSettings)}
+	{@const assignment = settings.assignmentFor(root.id)}
+	{@const triggerCount = activeAutomaticTriggerCount(assignment)}
+	<div class="space-y-2.5">
+		<ToggleRow
+			leading
+			label="New downloads"
+			disabled={assignment.automatic_acquisitions && triggerCount <= 1}
+			bind:checked={
+				() => assignment.automatic_acquisitions,
+				(on) => setTrigger(root.id, 'automatic_acquisitions', on)
+			}
+		/>
+		<ToggleRow
+			leading
+			label="Import folder and uploads"
+			disabled={assignment.automatic_drop_imports && triggerCount <= 1}
+			bind:checked={
+				() => assignment.automatic_drop_imports,
+				(on) => setTrigger(root.id, 'automatic_drop_imports', on)
+			}
+		/>
+		<ToggleRow
+			leading
+			label="New scanned albums"
+			disabled={assignment.automatic_scan_discovered && triggerCount <= 1}
+			bind:checked={
+				() => assignment.automatic_scan_discovered,
+				(on) => setTrigger(root.id, 'automatic_scan_discovered', on)
+			}
+		/>
+		{#if assignment.automatic_scan_discovered}
+			<div class="pl-6">
+				<ToggleRow
+					leading
+					label="Include custom editions"
+					bind:checked={
+						() => assignment.automatic_custom_editions,
+						(on) => setTrigger(root.id, 'automatic_custom_editions', on)
+					}
+				/>
+			</div>
+		{/if}
+		<p class="min-h-4 text-xs text-muted">
+			{triggerCount <= 1 ? 'Keep one trigger on.' : ''}
+		</p>
+	</div>
+{/snippet}
+
+{#snippet unmatchedRows()}
+	{#each unmatchedProfiles as profile (profile.id)}
+		<ToggleRow
+			label="Also organize unmatched albums from local tags"
+			description={unmatchedProfiles.length > 1 || profile.id !== activeProfile?.id
+				? `Rule set: ${profile.name}`
+				: undefined}
+			bind:checked={
+				() => profile.identity.unmatched_albums === 'local_tags',
+				(on) => {
+					clearMessages();
+					profile.identity.unmatched_albums = on ? 'local_tags' : 'skip';
+				}
+			}
+		/>
+	{/each}
+{/snippet}
+
 <UnsavedChangesGuard />
 
 <div class="space-y-8">
@@ -792,25 +1016,274 @@
 				</div>
 			{/if}
 
-			<!-- SECTION 1: WHAT CHANGES -->
+			<!-- SECTION 1: FOLDERS AND AUTOMATIC ORGANIZING -->
+			<section
+				id="rules-automatic"
+				class="scroll-mt-20 space-y-3"
+				aria-labelledby="rules-folders-heading"
+			>
+				<h2
+					id="rules-folders-heading"
+					class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+				>
+					Folders and automatic organizing
+				</h2>
+
+				{#if roots.length === 0}
+					<p class="text-sm text-muted">
+						No library folders yet. Add one in
+						<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
+							Settings &gt; Library
+						</a>.
+					</p>
+				{:else}
+					{#each roots as root (root.id)}
+						{@const assignment = settings.assignmentFor(root.id)}
+						{@const rootSummary = overviewQuery.data?.roots.find(
+							(item) => item.root_id === root.id
+						)}
+						<Card
+							as="article"
+							variant="bordered"
+							padding="md"
+							aria-labelledby={`rules-root-${root.id}`}
+						>
+							<div class="min-w-0">
+								<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+									<h3 id={`rules-root-${root.id}`} class="font-semibold text-title">
+										{root.label}
+									</h3>
+									<span class="min-w-0 max-w-full truncate font-mono text-xs text-muted">
+										{root.path}
+									</span>
+								</div>
+								<p class="mt-0.5 text-xs text-muted">
+									{#if rootSummary}
+										{rootSummary.organized_albums.toLocaleString()} organized ·
+										{rootSummary.waiting_clean_albums.toLocaleString()} to go ·
+									{/if}
+									<a class="link" href={withBasePath('/settings?tab=library')}>
+										Folders are set in Settings
+									</a>
+								</p>
+							</div>
+
+							<div class="mt-3 border-t border-line pt-3">
+								<ToggleRow
+									label="Let DroppedNeedle organize this folder"
+									bind:checked={() => assignment.enabled, (on) => setRootManaged(root.id, on)}
+								/>
+							</div>
+
+							{#if assignment.enabled}
+								<LibraryManagementRootPlacement rootId={root.id} rootLabel={root.label} />
+							{/if}
+
+							<details class="group mt-3 rounded-field border border-line">
+								<summary
+									class="flex cursor-pointer list-none items-center justify-between px-3.5 py-2 text-xs font-medium text-muted"
+								>
+									<span>
+										Folder overrides
+										<span class="font-normal">
+											- Use a different rule set or naming override for {root.label}
+										</span>
+									</span>
+									<ChevronDown
+										class="size-3.5 shrink-0 transition-transform group-open:rotate-180"
+										aria-hidden="true"
+									/>
+								</summary>
+								<div class="space-y-3 border-t border-line p-3.5">
+									<SelectField
+										label={`Rule set for ${root.label}`}
+										options={[
+											{
+												value: '',
+												label: `Use default (${settings.defaultProfile?.name ?? 'Default'})`
+											},
+											...draft.profiles.map((profile) => ({
+												value: profile.id,
+												label: profile.name
+											}))
+										]}
+										bind:value={
+											() => assignment.profile_id ?? '',
+											(id) =>
+												settings.updateAssignment(root.id, (value) => ({
+													...value,
+													profile_id: id || null
+												}))
+										}
+									/>
+
+									<ToggleRow
+										label="Override rule set options for this folder"
+										description="Untouched controls continue inheriting the folder's rule set."
+										bind:checked={
+											() => assignment.overrides !== null,
+											(on) =>
+												settings.updateAssignment(root.id, (value) => ({
+													...value,
+													overrides: on ? emptyOverrides() : null
+												}))
+										}
+									/>
+
+									{#if assignment.overrides}
+										{@const overrides = assignment.overrides}
+										<div class="grid gap-3 pt-1 sm:grid-cols-2 lg:grid-cols-3">
+											{#each booleanOverrides as control (control.key)}
+												<SelectField
+													label={control.label}
+													options={overrideChoices}
+													bind:value={
+														() =>
+															overrides[control.key] === null
+																? ''
+																: (String(overrides[control.key]) as 'true' | 'false'),
+														(choice) =>
+															settings.updateOverrides(root.id, {
+																[control.key]: nullableBoolean(choice)
+															})
+													}
+												/>
+											{/each}
+											<SelectField
+												label="Naming script override"
+												options={[
+													{ value: '', label: 'Inherit rule set' },
+													...draft.naming_scripts.map((script) => ({
+														value: script.id,
+														label: script.name
+													}))
+												]}
+												bind:value={
+													() => overrides.naming_script_id ?? '',
+													(id) =>
+														settings.updateOverrides(root.id, {
+															naming_script_id: id || null
+														})
+												}
+											/>
+											<SelectField
+												label="Multi-disc naming"
+												options={[
+													{ value: 'inherit', label: 'Inherit rule set' },
+													{ value: 'standard', label: 'Use single-disc script' },
+													{ value: 'script', label: 'Use selected script' }
+												]}
+												bind:value={
+													() => overrides.multi_disc_naming_mode,
+													(next) => setRootMultiDiscMode(root.id, next)
+												}
+											/>
+											{#if overrides.multi_disc_naming_mode === 'script'}
+												<SelectField
+													label="Multi-disc script override"
+													options={draft.naming_scripts.map((script) => ({
+														value: script.id,
+														label: script.name
+													}))}
+													bind:value={
+														() => overrides.multi_disc_naming_script_id ?? '',
+														(id) =>
+															settings.updateOverrides(root.id, {
+																multi_disc_naming_script_id: id || null
+															})
+													}
+												/>
+											{/if}
+										</div>
+									{/if}
+								</div>
+							</details>
+						</Card>
+					{/each}
+				{/if}
+
+				<ToggleSection
+					title="Automatic organizing"
+					summary={automaticSummary}
+					description={automaticDescription}
+					disabled={managedRoots.length === 0}
+					disabledReason={roots.length > 0
+						? 'Turn on a folder above first.'
+						: 'Add a library folder in Settings first.'}
+					bind:checked={() => automaticOn, (on) => setAutomaticEverywhere(on)}
+				>
+					{#snippet status()}
+						{#if managedRoots.length > 1 && automaticRoots.length > 0 && automaticRoots.length < managedRoots.length}
+							<StatusChip size="xs">
+								{automaticRoots.length} of {managedRoots.length} folders
+							</StatusChip>
+						{/if}
+					{/snippet}
+
+					{#if managedRoots.length === 1}
+						{@render triggerRows(managedRoots[0])}
+					{:else}
+						{#each managedRoots as root (root.id)}
+							{@const folderAutomatic = writesAutomatically(settings.assignmentFor(root.id))}
+							<div class="rounded-field border border-line">
+								<div class="px-3.5 py-2.5">
+									<ToggleRow
+										label={root.label}
+										description={root.path}
+										disabled={folderAutomatic && automaticRoots.length === 1}
+										bind:checked={() => folderAutomatic, (on) => setRootAutomatic(root.id, on)}
+									/>
+								</div>
+								{#if folderAutomatic}
+									<div class="border-t border-line px-3.5 py-3">
+										{@render triggerRows(root)}
+									</div>
+								{/if}
+							</div>
+						{/each}
+						<p class="min-h-4 text-xs text-muted">
+							{automaticRoots.length === 1 ? 'Keep one on, or turn automatic organizing off.' : ''}
+						</p>
+					{/if}
+					{#if unmatchedProfiles.length > 0}
+						<div class="space-y-2.5 border-t border-line pt-3">
+							{@render unmatchedRows()}
+						</div>
+					{/if}
+
+					{#if handsOffRoots.length > 0}
+						<p class="text-xs text-muted">
+							Left alone: {listNames(handsOffRoots.map((root) => root.label))}
+						</p>
+					{/if}
+					<p class="text-xs text-muted">
+						New downloads use your import naming in
+						<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
+							Settings &gt; Library
+						</a>.
+					</p>
+				</ToggleSection>
+			</section>
+
+			<!-- SECTION 2: WHAT GETS CHANGED -->
 			{#if activeProfile}
 				{@const creditsEnabled =
 					activeProfile.metadata.relationships.enabled || profileAcoustIdEnabled(activeProfile)}
 				{@const enrichmentEnabled =
 					activeProfile.enrichment.lyrics.enabled || activeProfile.enrichment.replaygain.enabled}
-				<section class="space-y-4" aria-labelledby="rules-what-changes-heading">
+				<section class="space-y-3" aria-labelledby="rules-what-changes-heading">
 					<h2
 						id="rules-what-changes-heading"
 						class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
 					>
-						What changes
+						What gets changed
 					</h2>
 
 					<div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_23rem] xl:items-start">
 						<div class="min-w-0 space-y-4">
 							<!-- Compact Live Receipt bar below 1280px -->
 							<div
-								class="flex items-center justify-between gap-3 rounded-box border border-line bg-base-200/70 px-3.5 py-2.5 xl:hidden"
+								class="flex items-center justify-between gap-3 rounded-box border border-line bg-base-200 px-3.5 py-2.5 xl:hidden"
 							>
 								<div class="min-w-0 flex-1">
 									<p class="truncate text-xs font-semibold text-title">
@@ -828,29 +1301,26 @@
 								</Button>
 							</div>
 
-							<!-- Compact Profile Switcher + Context Menu -->
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<div class="flex min-w-0 flex-wrap items-center gap-2">
-									{#if draft.profiles.length > 1}
-										<span class="text-xs font-medium text-muted">Rule set:</span>
-										<SelectField
-											bare
-											size="sm"
-											label="Active rule set"
-											options={draft.profiles.map((profile) => ({
-												value: profile.id,
-												label:
-													profile.id === draft.default_profile_id
-														? `${profile.name} (Default)`
-														: profile.name
-											}))}
-											bind:value={selectedProfileId}
-										/>
-									{:else}
-										<span class="text-sm font-semibold text-title">{activeProfile.name}</span>
-										<StatusChip size="xs">Default</StatusChip>
-									{/if}
-								</div>
+							<div class="flex flex-wrap items-center gap-2">
+								{#if draft.profiles.length > 1}
+									<span class="text-xs font-medium text-muted">Rule set:</span>
+									<SelectField
+										bare
+										size="sm"
+										label="Active rule set"
+										options={draft.profiles.map((profile) => ({
+											value: profile.id,
+											label:
+												profile.id === draft.default_profile_id
+													? `${profile.name} (Default)`
+													: profile.name
+										}))}
+										bind:value={selectedProfileId}
+									/>
+								{:else}
+									<span class="text-sm font-semibold text-title">{activeProfile.name}</span>
+									<StatusChip size="xs">Default</StatusChip>
+								{/if}
 								<ContextMenu
 									trigger="button"
 									size="sm"
@@ -860,10 +1330,9 @@
 								/>
 							</div>
 
-							<!-- 2x2 Preset RadioCards -->
 							<RadioCards
 								label="Rule presets"
-								class="sm:grid-cols-2"
+								class="sm:grid-cols-2 min-[1400px]:grid-cols-4"
 								options={presetRadioOptions}
 								value={presetMatch?.selectedPreset ?? ('' as RulePresetId)}
 								onchange={selectPreset}
@@ -871,7 +1340,7 @@
 
 							<!-- Always-reserved preset status line (fixed height, zero layout shift) -->
 							<div
-								class="flex h-9 flex-nowrap items-center justify-between gap-2 rounded-field border border-line bg-base-200/40 px-3 text-xs"
+								class="flex h-9 flex-nowrap items-center justify-between gap-2 rounded-field border border-line bg-base-200 px-3 text-xs"
 								role="status"
 								aria-live="polite"
 							>
@@ -919,255 +1388,310 @@
 								</div>
 							</div>
 
-							<!-- Group 1: Where files live -->
-							<Card as="section" variant="bordered" padding="none">
+							<Card as="section" variant="bordered" padding="none" aria-label="Rules">
+								<!-- Where files live -->
 								<div
-									class="flex items-center justify-between gap-2 border-b border-base-content/10 px-4 py-2.5"
+									role="group"
+									aria-labelledby="rules-group-paths"
+									data-group="paths"
+									onpointerenter={() => (hoverGroup = 'paths')}
+									onpointerleave={(event) => leaveGroup('paths', event)}
+									onfocusin={() => (hoverGroup = 'paths')}
+									onfocusout={(event) => leaveGroup('paths', event)}
 								>
-									<h3 class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
-										Where files live
-									</h3>
-									<Button variant="ghost" size="xs" onclick={() => openCustomize('naming')}>
-										Customize naming...
-									</Button>
+									<div
+										class="flex items-center justify-between gap-2 border-b border-line px-4 py-2.5"
+									>
+										<h3
+											id="rules-group-paths"
+											class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+										>
+											Where files live
+										</h3>
+										<Button variant="ghost" size="xs" onclick={() => openCustomize('naming')}>
+											Customize naming...
+										</Button>
+									</div>
+									<div class="divide-y divide-line">
+										<div class="px-4 py-3">
+											<ToggleRow
+												label="Rename files"
+												bind:checked={activeProfile.organization.rename_enabled}
+											/>
+										</div>
+										<div class="px-4 py-3">
+											<ToggleRow
+												label="Move into folders"
+												bind:checked={activeProfile.organization.move_enabled}
+											/>
+										</div>
+										<div class="px-4 py-3">
+											<ToggleRow
+												label="Move sidecars"
+												description="cover, booklet, cue, log, lrc, ttml"
+												bind:checked={activeProfile.organization.move_sidecars}
+											/>
+										</div>
+									</div>
 								</div>
-								<div class="divide-y divide-base-content/10">
-									<div class="px-4 py-3">
-										<ToggleRow
-											label="Rename files"
-											description="Format track filenames using your naming rules."
-											bind:checked={activeProfile.organization.rename_enabled}
-										/>
-									</div>
-									<div class="px-4 py-3">
-										<ToggleRow
-											label="Move into folders"
-											description="Organize albums into folders inside their library folder."
-											bind:checked={activeProfile.organization.move_enabled}
-										/>
-									</div>
-									<div class="px-4 py-3">
-										<ToggleRow
-											label="Move sidecars"
-											description="cover, booklet, cue, log, lrc, ttml"
-											bind:checked={activeProfile.organization.move_sidecars}
-										/>
-									</div>
-								</div>
-							</Card>
 
-							<!-- Group 2: What is inside files -->
-							<Card as="section" variant="bordered" padding="none">
+								<!-- What is inside files -->
 								<div
-									class="flex items-center justify-between gap-2 border-b border-base-content/10 px-4 py-2.5"
+									class="border-t border-line"
+									role="group"
+									aria-labelledby="rules-group-inside"
+									data-group="inside"
+									onpointerenter={() => (hoverGroup = 'inside')}
+									onpointerleave={(event) => leaveGroup('inside', event)}
+									onfocusin={() => (hoverGroup = 'inside')}
+									onfocusout={(event) => leaveGroup('inside', event)}
 								>
-									<h3 class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
-										What is inside files
-									</h3>
-									<Button variant="ghost" size="xs" onclick={() => openCustomize('tags')}>
-										Customize tags...
-									</Button>
-								</div>
-								<div class="divide-y divide-base-content/10">
-									<div class="px-4 py-3">
-										<ToggleRow
-											label="Write tags"
-											description="Write MusicBrainz metadata tags into your audio files."
-											reserveControl
-											bind:checked={
-												() => activeProfile.metadata.enabled,
-												(on) => setProfileMetadataEnabled(activeProfile, on)
-											}
+									<div
+										class="flex items-center justify-between gap-2 border-b border-line px-4 py-2.5"
+									>
+										<h3
+											id="rules-group-inside"
+											class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
 										>
-											{#snippet control()}
-												{#if activeProfile.metadata.enabled}
-													<div
-														class="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-3"
-													>
-														<SelectField
-															bare
-															size="sm"
-															label="Metadata tag write mode"
-															options={[
-																{ value: 'fill_missing', label: 'Fill missing' },
-																{ value: 'replace', label: 'Replace' }
-															]}
-															bind:value={
-																() => profileTagWriteMode(activeProfile),
-																(mode) => setProfileTagWriteMode(activeProfile, mode)
-															}
-														/>
-														<ToggleRow
-															leading
-															label="Normalize / heal tags"
-															bind:checked={activeProfile.metadata.normalize_tags}
-														/>
-													</div>
-												{/if}
-											{/snippet}
-										</ToggleRow>
+											What is inside files
+										</h3>
+										<Button variant="ghost" size="xs" onclick={() => openCustomize('tags')}>
+											Customize tags...
+										</Button>
 									</div>
-
-									<div class="px-4 py-3">
-										<ToggleRow
-											label="Genres"
-											description="Write genre tags from MusicBrainz or ListenBrainz."
-											reserveControl
-											bind:checked={activeProfile.genres.enabled}
-										>
-											{#snippet control()}
-												{#if activeProfile.genres.enabled}
-													<SelectField
-														bare
-														size="sm"
-														label="Genre write mode"
-														options={[
-															{ value: 'fill_missing', label: 'Fill missing' },
-															{ value: 'merge', label: 'Merge' },
-															{ value: 'replace', label: 'Replace' }
-														]}
-														bind:value={activeProfile.genres.mode}
-													/>
-												{/if}
-											{/snippet}
-										</ToggleRow>
-									</div>
-
-									<div class="px-4 py-3">
-										<ToggleRow
-											label="Credits & AcoustID"
-											description="Composer, performer, producer credits and audio fingerprints."
-											disabled={!activeProfile.metadata.enabled}
-											reserveControl
-											bind:checked={
-												() => activeProfile.metadata.enabled && creditsEnabled,
-												(on) => {
-													activeProfile.metadata.relationships.enabled = on;
-													setProfileAcoustIdEnabled(activeProfile, on);
+									<div class="divide-y divide-line">
+										<div class="px-4 py-3">
+											<ToggleRow
+												label="Write tags"
+												reserveControl
+												bind:checked={
+													() => activeProfile.metadata.enabled,
+													(on) => setProfileMetadataEnabled(activeProfile, on)
 												}
-											}
-										>
-											{#snippet control()}
-												{#if activeProfile.metadata.enabled && creditsEnabled}
-													<div
-														class="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-3"
-													>
-														<ToggleRow
-															leading
-															label="Relationship credits"
-															bind:checked={activeProfile.metadata.relationships.enabled}
-														/>
-														<ToggleRow
-															leading
-															label="AcoustID"
-															bind:checked={
-																() => profileAcoustIdEnabled(activeProfile),
-																(on) => setProfileAcoustIdEnabled(activeProfile, on)
-															}
-														/>
-													</div>
-												{/if}
-											{/snippet}
-										</ToggleRow>
-									</div>
-
-									<div class="px-4 py-3">
-										<ToggleRow
-											label="Lyrics & ReplayGain"
-											description="Optional lyrics and volume leveling tags."
-											bind:checked={
-												() => enrichmentEnabled,
-												(on) => {
-													activeProfile.enrichment.lyrics.enabled = on;
-													activeProfile.enrichment.replaygain.enabled = on;
-													if (on && activeProfile.enrichment.replaygain.mode === 'preserve') {
-														activeProfile.enrichment.replaygain.mode = 'fill_missing';
-													}
-												}
-											}
-										>
-											{#snippet control()}
-												{#if enrichmentEnabled}
-													<div
-														class="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-3"
-													>
-														<ToggleRow
-															leading
-															label="Lyrics"
-															bind:checked={activeProfile.enrichment.lyrics.enabled}
-														/>
-														<ToggleRow
-															leading
-															label="ReplayGain"
-															bind:checked={activeProfile.enrichment.replaygain.enabled}
-														/>
-														{#if activeProfile.enrichment.replaygain.enabled}
+											>
+												{#snippet control()}
+													{#if activeProfile.metadata.enabled}
+														<div
+															class="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-3"
+														>
 															<SelectField
 																bare
 																size="sm"
-																label="ReplayGain policy"
+																label="Metadata tag write mode"
 																options={[
 																	{ value: 'fill_missing', label: 'Fill missing' },
-																	{ value: 'preserve', label: 'Preserve' },
 																	{ value: 'replace', label: 'Replace' }
 																]}
-																bind:value={activeProfile.enrichment.replaygain.mode}
+																bind:value={
+																	() => profileTagWriteMode(activeProfile),
+																	(mode) => setProfileTagWriteMode(activeProfile, mode)
+																}
 															/>
-														{/if}
-													</div>
-												{/if}
-											{/snippet}
-										</ToggleRow>
+															<ToggleRow
+																leading
+																label="Normalize / heal tags"
+																bind:checked={activeProfile.metadata.normalize_tags}
+															/>
+														</div>
+													{/if}
+												{/snippet}
+											</ToggleRow>
+										</div>
+
+										<div class="px-4 py-3">
+											<ToggleRow
+												label="Genres"
+												reserveControl
+												bind:checked={activeProfile.genres.enabled}
+											>
+												{#snippet control()}
+													{#if activeProfile.genres.enabled}
+														<SelectField
+															bare
+															size="sm"
+															label="Genre write mode"
+															options={[
+																{ value: 'fill_missing', label: 'Fill missing' },
+																{ value: 'merge', label: 'Merge' },
+																{ value: 'replace', label: 'Replace' }
+															]}
+															bind:value={activeProfile.genres.mode}
+														/>
+													{/if}
+												{/snippet}
+											</ToggleRow>
+										</div>
+
+										<div class="px-4 py-3">
+											<ToggleRow
+												label="Credits & AcoustID"
+												description="Composer, performer and producer credits, and audio fingerprints."
+												disabled={!activeProfile.metadata.enabled}
+												reserveControl
+												bind:checked={
+													() => activeProfile.metadata.enabled && creditsEnabled,
+													(on) => {
+														activeProfile.metadata.relationships.enabled = on;
+														setProfileAcoustIdEnabled(activeProfile, on);
+													}
+												}
+											>
+												{#snippet control()}
+													{#if activeProfile.metadata.enabled && creditsEnabled}
+														<div
+															class="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-3"
+														>
+															<ToggleRow
+																leading
+																label="Relationship credits"
+																bind:checked={activeProfile.metadata.relationships.enabled}
+															/>
+															<ToggleRow
+																leading
+																label="AcoustID"
+																bind:checked={
+																	() => profileAcoustIdEnabled(activeProfile),
+																	(on) => setProfileAcoustIdEnabled(activeProfile, on)
+																}
+															/>
+														</div>
+													{/if}
+												{/snippet}
+											</ToggleRow>
+										</div>
+
+										<div class="px-4 py-3">
+											<ToggleRow
+												label="Lyrics & ReplayGain"
+												bind:checked={
+													() => enrichmentEnabled,
+													(on) => {
+														activeProfile.enrichment.lyrics.enabled = on;
+														activeProfile.enrichment.replaygain.enabled = on;
+														if (on && activeProfile.enrichment.replaygain.mode === 'preserve') {
+															activeProfile.enrichment.replaygain.mode = 'fill_missing';
+														}
+													}
+												}
+											>
+												{#snippet control()}
+													{#if enrichmentEnabled}
+														<div
+															class="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-3"
+														>
+															<ToggleRow
+																leading
+																label="Lyrics"
+																bind:checked={activeProfile.enrichment.lyrics.enabled}
+															/>
+															<ToggleRow
+																leading
+																label="ReplayGain"
+																bind:checked={activeProfile.enrichment.replaygain.enabled}
+															/>
+															{#if activeProfile.enrichment.replaygain.enabled}
+																<SelectField
+																	bare
+																	size="sm"
+																	label="ReplayGain policy"
+																	options={[
+																		{ value: 'fill_missing', label: 'Fill missing' },
+																		{ value: 'preserve', label: 'Preserve' },
+																		{ value: 'replace', label: 'Replace' }
+																	]}
+																	bind:value={activeProfile.enrichment.replaygain.mode}
+																/>
+															{/if}
+														</div>
+													{/if}
+												{/snippet}
+											</ToggleRow>
+										</div>
+									</div>
+								</div>
+
+								<!-- Artwork -->
+								<div
+									class="border-t border-line"
+									role="group"
+									aria-labelledby="rules-group-artwork"
+									data-group="artwork"
+									onpointerenter={() => (hoverGroup = 'artwork')}
+									onpointerleave={(event) => leaveGroup('artwork', event)}
+									onfocusin={() => (hoverGroup = 'artwork')}
+									onfocusout={(event) => leaveGroup('artwork', event)}
+								>
+									<div
+										class="flex items-center justify-between gap-2 border-b border-line px-4 py-2.5"
+									>
+										<h3
+											id="rules-group-artwork"
+											class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+										>
+											Artwork
+										</h3>
+										<Button variant="ghost" size="xs" onclick={() => openCustomize('artwork')}>
+											Customize artwork...
+										</Button>
+									</div>
+									<div class="divide-y divide-line">
+										<div class="px-4 py-3">
+											<ToggleRow
+												label="Embed cover art"
+												bind:checked={activeProfile.artwork.embedded_enabled}
+											/>
+										</div>
+										<div class="px-4 py-3">
+											<ToggleRow
+												label="Save cover image beside tracks"
+												description="Writes cover.jpg in the album folder when missing."
+												bind:checked={activeProfile.artwork.external_enabled}
+											/>
+										</div>
+										<div class="px-4 py-3">
+											<ToggleRow
+												label="Use edition's archive cover"
+												description="Replaced covers go to the recycle bin."
+												disabled={!activeProfile.artwork.embedded_enabled &&
+													!activeProfile.artwork.external_enabled}
+												bind:checked={
+													() => activeProfile.artwork.use_edition_cover ?? false,
+													(on) => (activeProfile.artwork.use_edition_cover = on)
+												}
+											/>
+										</div>
 									</div>
 								</div>
 							</Card>
 
-							<!-- Group 3: Artwork -->
-							<Card as="section" variant="bordered" padding="none">
-								<div
-									class="flex items-center justify-between gap-2 border-b border-base-content/10 px-4 py-2.5"
-								>
-									<h3 class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
-										Artwork
+							<Card
+								as="section"
+								variant="bordered"
+								padding="none"
+								aria-labelledby="rules-which-albums"
+							>
+								<div class="border-b border-line px-4 py-2.5">
+									<h3
+										id="rules-which-albums"
+										class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+									>
+										Which albums
 									</h3>
-									<Button variant="ghost" size="xs" onclick={() => openCustomize('artwork')}>
-										Customize artwork...
-									</Button>
 								</div>
-								<div class="divide-y divide-base-content/10">
-									<div class="px-4 py-3">
-										<ToggleRow
-											label="Embed cover art"
-											description="Write front cover art into each audio file."
-											bind:checked={activeProfile.artwork.embedded_enabled}
-										/>
-									</div>
-									<div class="px-4 py-3">
-										<ToggleRow
-											label="Save cover image beside tracks"
-											description="Write cover.jpg in the album folder when missing."
-											bind:checked={activeProfile.artwork.external_enabled}
-										/>
-									</div>
-									<div class="px-4 py-3">
-										<ToggleRow
-											label="Use edition's archive cover"
-											description="Use Cover Art Archive's front cover for the accepted edition. Replaced folder covers go to the recycle bin."
-											disabled={!activeProfile.artwork.embedded_enabled &&
-												!activeProfile.artwork.external_enabled}
-											bind:checked={
-												() => activeProfile.artwork.use_edition_cover ?? false,
-												(on) => (activeProfile.artwork.use_edition_cover = on)
-											}
-										/>
-									</div>
+								<div class="px-4 py-3">
+									<ToggleRow
+										label="Also organize best-guess matches"
+										description="Every rule set, when you ask and automatically. Off holds them in Organize to check first."
+										disabled={settings.editionPrefsQuery.isPending}
+										bind:checked={settings.manageUnconfirmed}
+									/>
 								</div>
 							</Card>
 						</div>
 
-						<!-- Desktop Sticky Right Column: PaperPanel Live Receipt -->
+						<!-- Desktop sticky right column: the live receipt -->
 						<aside
-							class="hidden xl:sticky xl:top-4 xl:block"
+							class="hidden xl:sticky xl:top-20 xl:block xl:self-start"
 							aria-label="Live album preview receipt"
 						>
 							<RulesReceiptPanel
@@ -1176,6 +1700,7 @@
 								taggingScripts={draft.tagging_scripts}
 								bind:selectedAlbumId={selectedSampleAlbumId}
 								bind:receipt={liveReceipt}
+								highlightGroup={hoverGroup}
 								sticky
 							/>
 						</aside>
@@ -1183,413 +1708,112 @@
 				</section>
 			{/if}
 
-			<!-- SECTION 2: WHEN IT RUNS -->
-			<section class="space-y-4" aria-labelledby="rules-when-runs-heading">
+			<!-- SECTION 3: UPKEEP -->
+			<section class="space-y-3" aria-labelledby="rules-upkeep-heading">
 				<h2
-					id="rules-when-runs-heading"
+					id="rules-upkeep-heading"
 					class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
 				>
-					When it runs
+					Upkeep
 				</h2>
 
-				<!-- Top safety card -->
-				<Card as="section" variant="bordered" padding="none">
-					<div class="divide-y divide-base-content/10">
-						<div class="px-4 py-3">
+				<ToggleSection
+					title="Media server refresh"
+					summary="Off - media servers stay quiet."
+					description={refreshDescription}
+					disabled={noMediaServer}
+					disabledReason="Connect a media server in Settings first."
+					bind:checked={draft.external_refresh.enabled}
+				>
+					<div class="grid gap-2 sm:grid-cols-3">
+						{#each refreshServers as server (server.key)}
+							<div class="rounded-field border border-line px-3 py-2">
+								<ToggleRow label={server.label} bind:checked={draft.external_refresh[server.key]} />
+							</div>
+						{/each}
+					</div>
+					{#if activeProfile}
+						<div class="rounded-field border border-line px-3 py-2">
 							<ToggleRow
-								label="Also organize best-guess matches"
-								description="Include matches DroppedNeedle is less sure of instead of holding them in Organize to check first."
-								disabled={settings.editionPrefsQuery.isPending}
-								bind:checked={settings.manageUnconfirmed}
+								label={`Refresh when using ${activeProfile.name} (this rule set)`}
+								bind:checked={activeProfile.notification.refresh_external_servers}
 							/>
 						</div>
-						{#if activeProfile}
-							<div class="px-4 py-3">
-								<ToggleRow
-									label="Also organize unmatched albums from local tags"
-									description="Move and rename albums with no MusicBrainz match using their existing file tags only."
-									bind:checked={
-										() => activeProfile.identity.unmatched_albums === 'local_tags',
-										(on) => (activeProfile.identity.unmatched_albums = on ? 'local_tags' : 'skip')
+					{/if}
+				</ToggleSection>
+
+				<Card as="section" variant="bordered" padding="none" aria-label="History and recycle bin">
+					<details class="group" bind:open={historyOpen}>
+						<summary
+							class="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3"
+						>
+							<span class="min-w-0">
+								<span class="flex flex-wrap items-center gap-2">
+									<span class="text-sm font-semibold text-title">History and recycle bin</span>
+									{#if recycleBinWarning}
+										<StatusChip size="xs" tone="warning">Needs you</StatusChip>
+									{/if}
+								</span>
+								<span class="mt-0.5 block truncate text-sm text-muted">{historySummary}</span>
+							</span>
+							<ChevronDown
+								class="size-4 shrink-0 text-muted transition-transform group-open:rotate-180"
+								aria-hidden="true"
+							/>
+						</summary>
+						<div class="space-y-3 border-t border-line px-4 py-3">
+							<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+								<NumberField
+									label="Keep undo history (days)"
+									min={1}
+									max={3650}
+									bind:value={draft.undo_retention_days}
+								/>
+								<NumberField
+									label="Keep previews (hours)"
+									min={1}
+									max={168}
+									bind:value={draft.preview_retention_hours}
+								/>
+								<NumberField
+									label="Keep recycle bin files (days)"
+									min={1}
+									max={3650}
+									bind:value={draft.recycle_retention_days}
+								/>
+								<TextField
+									label="Recycle bin folder (optional)"
+									help="Leave empty to use .recycle inside each library folder."
+									placeholder="/recycle"
+									bind:value={
+										() => draft.recycle_bin_path ?? '',
+										(value) => (draft.recycle_bin_path = value.trim())
 									}
 								/>
 							</div>
-						{/if}
-					</div>
-					<div class="border-t border-base-content/10 px-4 py-2.5 text-xs text-muted">
-						New downloads and drops land using your Import naming script in
-						<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
-							Settings &gt; Library
-						</a>.
-					</div>
-				</Card>
 
-				<!-- One card per library folder -->
-				{#if roots.length === 0}
-					<Card variant="bordered" padding="md">
-						<p class="text-sm text-muted">
-							No library folders configured yet. Add folders in
-							<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
-								Settings &gt; Library
-							</a>.
-						</p>
-					</Card>
-				{:else}
-					<div class="space-y-3">
-						{#each roots as root (root.id)}
-							{@const assignment = settings.assignmentFor(root.id)}
-							{@const mode = rootAutomationMode(assignment)}
-							{@const triggerCount = activeAutomaticTriggerCount(assignment)}
-							{@const rootSummary = overviewQuery.data?.roots.find(
-								(item) => item.root_id === root.id
-							)}
-							<Card as="article" variant="bordered" padding="md">
+							{#if recycleBinWarning}
 								<div
-									class="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between"
+									class="flex flex-wrap items-center justify-between gap-3 rounded-box border border-warning/45 bg-warning/10 p-3 text-xs"
+									role="status"
 								>
-									<div class="min-w-0 flex-1">
-										<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-											<h3 class="font-semibold text-title">{root.label}</h3>
-											<span class="min-w-0 max-w-full truncate font-mono text-xs text-muted">
-												{root.path}
-											</span>
-										</div>
-										<p class="mt-0.5 text-xs text-muted">
-											{#if rootSummary}
-												{rootSummary.organized_albums.toLocaleString()} up to date ·
-												{rootSummary.waiting_clean_albums.toLocaleString()} to go ·
-											{/if}
-											<a class="link" href={withBasePath('/settings?tab=library')}>
-												Folders are set in Settings
-											</a>
-										</p>
+									<div class="min-w-0 flex-1 space-y-1">
+										<strong class="text-title">Recycle bin folder needs confirmation</strong>
+										<p class="text-muted">{recycleBinWarning.message}</p>
 									</div>
-									<div class="shrink-0">
-										<SegmentedChoice
-											label={`Automation mode for ${root.label}`}
-											options={[
-												{ value: 'hands_off', label: 'Hands off' },
-												{ value: 'manual', label: 'When I ask' },
-												{ value: 'automatic', label: 'Automatic' }
-											]}
-											value={mode}
-											onchange={(next) => handleFolderModeChange(root.id, next)}
+									{#if recycleBinWarning.accept_folder}
+										<RecycleBinFolderAccept
+											path={settings.persisted?.recycle_bin_path || draft.recycle_bin_path}
 										/>
-									</div>
-								</div>
-
-								{#if mode === 'automatic'}
-									<div class="mt-4 space-y-3 border-t border-base-content/10 pt-3">
-										<div class="flex flex-wrap items-center justify-between gap-2">
-											<p
-												class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase"
-											>
-												Run automatically on
-											</p>
-											{#if triggerCount <= 1}
-												<span class="text-xs text-muted">
-													Keep at least one trigger on, or switch to When I ask.
-												</span>
-											{/if}
-										</div>
-										<div class="divide-y divide-base-content/10 rounded-field border border-line">
-											<div class="px-3.5 py-2.5">
-												<ToggleRow
-													label="New downloads"
-													disabled={assignment.automatic_acquisitions && triggerCount <= 1}
-													bind:checked={
-														() => assignment.automatic_acquisitions,
-														(on) => {
-															if (!on && triggerCount <= 1) return;
-															settings.updateAssignment(root.id, (value) => ({
-																...value,
-																automatic_acquisitions: on
-															}));
-														}
-													}
-												/>
-											</div>
-											<div class="px-3.5 py-2.5">
-												<ToggleRow
-													label="Import folder & uploads"
-													disabled={assignment.automatic_drop_imports && triggerCount <= 1}
-													bind:checked={
-														() => assignment.automatic_drop_imports,
-														(on) => {
-															if (!on && triggerCount <= 1) return;
-															settings.updateAssignment(root.id, (value) => ({
-																...value,
-																automatic_drop_imports: on
-															}));
-														}
-													}
-												/>
-											</div>
-											<div class="px-3.5 py-2.5">
-												<ToggleRow
-													label="New scanned albums"
-													description="Organizes newly discovered folders automatically after each scan."
-													disabled={assignment.automatic_scan_discovered && triggerCount <= 1}
-													bind:checked={
-														() => assignment.automatic_scan_discovered,
-														(on) => {
-															if (!on && triggerCount <= 1) return;
-															settings.updateAssignment(root.id, (value) => ({
-																...value,
-																automatic_scan_discovered: on,
-																automatic_custom_editions: on
-																	? value.automatic_custom_editions
-																	: false
-															}));
-														}
-													}
-												/>
-												{#if assignment.automatic_scan_discovered}
-													<div
-														class="mt-3 rounded-field border border-line bg-base-200/40 px-3 py-2"
-													>
-														<ToggleRow
-															label="Include custom editions"
-															description="Also run on scanned folders with hand-edited edition overrides."
-															bind:checked={
-																() => assignment.automatic_custom_editions,
-																(on) =>
-																	settings.updateAssignment(root.id, (value) => ({
-																		...value,
-																		automatic_custom_editions: on
-																	}))
-															}
-														/>
-													</div>
-												{/if}
-											</div>
-										</div>
-									</div>
-								{/if}
-
-								{#if mode !== 'hands_off'}
-									<div class="mt-3">
-										<LibraryManagementRootPlacement rootId={root.id} rootLabel={root.label} />
-									</div>
-								{/if}
-
-								<details class="group mt-3 rounded-field border border-line">
-									<summary
-										class="flex cursor-pointer list-none items-center justify-between px-3.5 py-2 text-xs font-medium text-muted"
-									>
-										<span>
-											Folder overrides
-											<span class="font-normal">
-												- Use a different rule set or naming override for {root.label}
-											</span>
-										</span>
-										<ChevronDown
-											class="size-3.5 shrink-0 transition-transform group-open:rotate-180"
-											aria-hidden="true"
-										/>
-									</summary>
-									<div class="space-y-3 border-t border-line p-3.5">
-										<SelectField
-											label={`Rule set for ${root.label}`}
-											options={[
-												{
-													value: '',
-													label: `Use default (${settings.defaultProfile?.name ?? 'Default'})`
-												},
-												...draft.profiles.map((profile) => ({
-													value: profile.id,
-													label: profile.name
-												}))
-											]}
-											bind:value={
-												() => assignment.profile_id ?? '',
-												(id) =>
-													settings.updateAssignment(root.id, (value) => ({
-														...value,
-														profile_id: id || null
-													}))
-											}
-										/>
-
-										<ToggleRow
-											label="Override rule set options for this folder"
-											description="Untouched controls continue inheriting the folder's rule set."
-											bind:checked={
-												() => assignment.overrides !== null,
-												(on) =>
-													settings.updateAssignment(root.id, (value) => ({
-														...value,
-														overrides: on ? emptyOverrides() : null
-													}))
-											}
-										/>
-
-										{#if assignment.overrides}
-											{@const overrides = assignment.overrides}
-											<div class="grid gap-3 pt-1 sm:grid-cols-2 lg:grid-cols-3">
-												{#each booleanOverrides as control (control.key)}
-													<SelectField
-														label={control.label}
-														options={overrideChoices}
-														bind:value={
-															() =>
-																overrides[control.key] === null
-																	? ''
-																	: (String(overrides[control.key]) as 'true' | 'false'),
-															(choice) =>
-																settings.updateOverrides(root.id, {
-																	[control.key]: nullableBoolean(choice)
-																})
-														}
-													/>
-												{/each}
-												<SelectField
-													label="Naming script override"
-													options={[
-														{ value: '', label: 'Inherit rule set' },
-														...draft.naming_scripts.map((script) => ({
-															value: script.id,
-															label: script.name
-														}))
-													]}
-													bind:value={
-														() => overrides.naming_script_id ?? '',
-														(id) =>
-															settings.updateOverrides(root.id, {
-																naming_script_id: id || null
-															})
-													}
-												/>
-												<SelectField
-													label="Multi-disc naming"
-													options={[
-														{ value: 'inherit', label: 'Inherit rule set' },
-														{ value: 'standard', label: 'Use single-disc script' },
-														{ value: 'script', label: 'Use selected script' }
-													]}
-													bind:value={
-														() => overrides.multi_disc_naming_mode,
-														(next) => setRootMultiDiscMode(root.id, next)
-													}
-												/>
-												{#if overrides.multi_disc_naming_mode === 'script'}
-													<SelectField
-														label="Multi-disc script override"
-														options={draft.naming_scripts.map((script) => ({
-															value: script.id,
-															label: script.name
-														}))}
-														bind:value={
-															() => overrides.multi_disc_naming_script_id ?? '',
-															(id) =>
-																settings.updateOverrides(root.id, {
-																	multi_disc_naming_script_id: id || null
-																})
-														}
-													/>
-												{/if}
-											</div>
-										{/if}
-									</div>
-								</details>
-							</Card>
-						{/each}
-					</div>
-				{/if}
-
-				<!-- Media server refresh after organizing -->
-				<Card as="section" variant="bordered" padding="md">
-					<ToggleRow
-						label="Refresh media servers after organizing"
-						description="Ask connected media servers to rescan once organizing finishes."
-						bind:checked={draft.external_refresh.enabled}
-					/>
-					{#if draft.external_refresh.enabled}
-						<div class="mt-3 space-y-3 border-t border-base-content/10 pt-3">
-							<div class="grid gap-2 sm:grid-cols-3">
-								<div class="rounded-field border border-line px-3 py-2">
-									<ToggleRow label="Plex" bind:checked={draft.external_refresh.plex_enabled} />
-								</div>
-								<div class="rounded-field border border-line px-3 py-2">
-									<ToggleRow
-										label="Jellyfin"
-										bind:checked={draft.external_refresh.jellyfin_enabled}
-									/>
-								</div>
-								<div class="rounded-field border border-line px-3 py-2">
-									<ToggleRow
-										label="Navidrome"
-										bind:checked={draft.external_refresh.navidrome_enabled}
-									/>
-								</div>
-							</div>
-							{#if activeProfile}
-								<div class="rounded-field border border-line bg-base-200/40 px-3 py-2">
-									<ToggleRow
-										label={`Refresh when using ${activeProfile.name}`}
-										description="Each rule set opts in or out of sending refresh signals to the servers above."
-										bind:checked={activeProfile.notification.refresh_external_servers}
-									/>
+									{/if}
 								</div>
 							{/if}
-						</div>
-					{/if}
-				</Card>
 
-				<!-- Undo, Preview & Recycle retention footer card -->
-				<Card as="section" variant="bordered" padding="md">
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<h3 class="text-sm font-semibold text-title">History and recycle bin</h3>
-						<a class="link link-primary text-xs" href={withBasePath('/library/recycle-bin')}>
-							Manage in Recycle Bin
-						</a>
-					</div>
-					<div class="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-						<NumberField
-							label="Keep undo history (days)"
-							min={1}
-							max={3650}
-							bind:value={draft.undo_retention_days}
-						/>
-						<NumberField
-							label="Keep previews (hours)"
-							min={1}
-							max={168}
-							bind:value={draft.preview_retention_hours}
-						/>
-						<NumberField
-							label="Keep recycle bin files (days)"
-							min={1}
-							max={3650}
-							bind:value={draft.recycle_retention_days}
-						/>
-						<TextField
-							label="Recycle bin folder (optional)"
-							help="Leave empty to use .recycle inside each library folder."
-							placeholder="/recycle"
-							bind:value={
-								() => draft.recycle_bin_path ?? '',
-								(value) => (draft.recycle_bin_path = value.trim())
-							}
-						/>
-					</div>
-
-					{#if recycleBinWarning}
-						<div
-							class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-box border border-warning/45 bg-warning/10 p-3 text-xs"
-							role="status"
-						>
-							<div class="min-w-0 flex-1 space-y-1">
-								<strong class="text-title">Recycle bin folder needs confirmation</strong>
-								<p class="text-muted">{recycleBinWarning.message}</p>
-							</div>
-							{#if recycleBinWarning.accept_folder}
-								<RecycleBinFolderAccept
-									path={settings.persisted?.recycle_bin_path || draft.recycle_bin_path}
-								/>
-							{/if}
+							<a class="link link-primary text-xs" href={withBasePath('/library/recycle-bin')}>
+								Manage in Recycle Bin
+							</a>
 						</div>
-					{/if}
+					</details>
 				</Card>
 			</section>
 

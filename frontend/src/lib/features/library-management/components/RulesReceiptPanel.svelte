@@ -2,7 +2,10 @@
 	Sticky live 9-aspect receipt preview on paper stock: shows what the current
 	draft profile would change on a real album from the user's library (or the
 	server's synthetic example when the library has none). Debounced and purely
-	read-only: nothing is written from this panel.
+	read-only: nothing is written from this panel. When the receipt for a
+	changed rule arrives, the rows that rule reads tint for a moment (still
+	under reduced motion) and a screen reader hears that it updated.
+	`highlightGroup` outlines the group a pointer or focus is on beside it.
 -->
 <script lang="ts">
 	import { Search, Shuffle, TriangleAlert } from 'lucide-svelte';
@@ -26,6 +29,9 @@
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { profileAcoustIdEnabled, profileTagWriteMode } from './managementSettingsDraft.svelte';
+
+	type ReceiptGroup = 'paths' | 'inside' | 'artwork';
 
 	interface Props {
 		profile: LibraryManagementProfile;
@@ -35,6 +41,8 @@
 		receipt?: ManagementSampleReceiptResponse | null;
 		sticky?: boolean;
 		hideEyebrow?: boolean;
+		/** The rule group being pointed at or focused beside the receipt. */
+		highlightGroup?: ReceiptGroup | null;
 	}
 
 	let {
@@ -44,8 +52,53 @@
 		selectedAlbumId = $bindable(null),
 		receipt = $bindable(null),
 		sticky = false,
-		hideEyebrow = false
+		hideEyebrow = false,
+		highlightGroup = null
 	}: Props = $props();
+
+	let bodyEl = $state<HTMLElement | null>(null);
+
+	/** What each receipt row reads from the rule set's switches and modes. */
+	function aspectSwitches(rules: LibraryManagementProfile): Record<string, string> {
+		return {
+			naming_and_paths: `${rules.organization.rename_enabled}/${rules.organization.move_enabled}`,
+			sidecars: `${rules.organization.move_sidecars}`,
+			tags: `${rules.metadata.enabled}/${rules.metadata.normalize_tags}/${profileTagWriteMode(rules)}`,
+			genres: `${rules.genres.enabled}/${rules.genres.mode}`,
+			identity_and_credits: `${rules.metadata.enabled}/${rules.metadata.relationships.enabled}/${profileAcoustIdEnabled(rules)}`,
+			lyrics: `${rules.enrichment.lyrics.enabled}`,
+			replaygain: `${rules.enrichment.replaygain.enabled}/${rules.enrichment.replaygain.mode}`,
+			embedded_artwork: `${rules.artwork.embedded_enabled}/${rules.artwork.use_edition_cover}`,
+			external_cover: `${rules.artwork.external_enabled}/${rules.artwork.use_edition_cover}`
+		};
+	}
+
+	function flashRow(aspect: string): void {
+		const row = bodyEl?.querySelector<HTMLElement>(`[data-aspect="${aspect}"]`);
+		if (!row) return;
+		row.removeAttribute('data-flash');
+		void row.offsetWidth;
+		row.setAttribute('data-flash', '');
+		row.addEventListener('animationend', () => row.removeAttribute('data-flash'), { once: true });
+	}
+
+	// Rows whose rule changed, waiting for the receipt that shows the change.
+	let pendingFlash: string[] = [];
+	let lastSwitches: { id: string; switches: Record<string, string> } | null = null;
+	$effect(() => {
+		const switches = aspectSwitches(profile);
+		const previous = lastSwitches;
+		lastSwitches = { id: profile.id, switches };
+		if (!previous || previous.id !== profile.id) {
+			pendingFlash = [];
+			return;
+		}
+		for (const [aspect, value] of Object.entries(switches)) {
+			if (previous.switches[aspect] !== value && !pendingFlash.includes(aspect)) {
+				pendingFlash.push(aspect);
+			}
+		}
+	});
 
 	let pickerOpen = $state(false);
 	let albumSearch = $state('');
@@ -72,6 +125,20 @@
 	$effect(() => {
 		receipt = receiptQuery.data ?? null;
 	});
+
+	let announcement = $state('');
+	let announceTimer: ReturnType<typeof setTimeout> | undefined;
+	$effect(() => {
+		if (!receiptQuery.data || receiptQuery.isFetching || pendingFlash.length === 0) return;
+		const aspects = pendingFlash;
+		pendingFlash = [];
+		for (const aspect of aspects) flashRow(aspect);
+		// Cleared first, so the same words are read again on the next change.
+		announcement = '';
+		clearTimeout(announceTimer);
+		announceTimer = setTimeout(() => (announcement = 'Receipt updated.'), 50);
+	});
+	$effect(() => () => clearTimeout(announceTimer));
 
 	const matchedAlbumCard = $derived.by((): AlbumCardV3 | null => {
 		const id = receiptQuery.data?.local_album_id ?? selectedAlbumId;
@@ -289,9 +356,7 @@
 					Shuffle
 				</Button>
 				{#if receiptQuery.isFetching && receiptQuery.data}
-					<span class="ml-auto font-mono text-[11px] text-muted" aria-live="polite">
-						Updating...
-					</span>
+					<span class="ml-auto font-mono text-[11px] text-muted">Updating...</span>
 				{/if}
 			</div>
 
@@ -328,7 +393,8 @@
 		</div>
 	{/snippet}
 
-	<div class="space-y-2.5 px-3.5 py-3 pb-4">
+	<p class="sr-only" role="status">{announcement}</p>
+	<div class="dn-receipt-body space-y-2.5 px-3.5 py-3 pb-4" bind:this={bodyEl}>
 		<QueryBoundary query={receiptQuery} what="the live receipt">
 			{#snippet loading()}
 				<div class="space-y-2.5">
@@ -369,7 +435,11 @@
 				</div>
 
 				<!-- Group 1: Where files live -->
-				<div class="space-y-1">
+				<div
+					class="dn-receipt-group space-y-1"
+					data-group="paths"
+					data-highlight={highlightGroup === 'paths' || undefined}
+				>
 					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
 						Where files live
 					</p>
@@ -439,7 +509,11 @@
 				</div>
 
 				<!-- Group 2: What is inside files -->
-				<div class="space-y-1">
+				<div
+					class="dn-receipt-group space-y-1"
+					data-group="inside"
+					data-highlight={highlightGroup === 'inside' || undefined}
+				>
 					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
 						What is inside files
 					</p>
@@ -625,7 +699,11 @@
 				</div>
 
 				<!-- Group 3: Artwork -->
-				<div class="space-y-1">
+				<div
+					class="dn-receipt-group space-y-1"
+					data-group="artwork"
+					data-highlight={highlightGroup === 'artwork' || undefined}
+				>
 					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
 						Artwork
 					</p>
@@ -723,3 +801,31 @@
 		</QueryBoundary>
 	</div>
 </PaperPanel>
+
+<style>
+	.dn-receipt-group {
+		border-radius: var(--radius-field);
+		outline: 1px solid transparent;
+		outline-offset: 0.25rem;
+		transition: outline-color 150ms;
+	}
+	.dn-receipt-group[data-highlight] {
+		outline-color: currentColor;
+	}
+	.dn-receipt-body :global([data-aspect][data-flash]) {
+		animation: dn-receipt-flash 600ms ease-out;
+	}
+	@keyframes -global-dn-receipt-flash {
+		from {
+			background-color: color-mix(in oklab, var(--color-action) 45%, transparent);
+		}
+		to {
+			background-color: transparent;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.dn-receipt-body :global([data-aspect][data-flash]) {
+			animation: none;
+		}
+	}
+</style>

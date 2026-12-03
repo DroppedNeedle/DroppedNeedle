@@ -1,4 +1,4 @@
-// Shared by the Automation tab's specs: the mocked query, mutation and
+// Shared by the Rules tab's specs: the mocked query, mutation and
 // session-storage modules, and the settings they start from. Each spec mocks
 // the modules with these objects, so they all drive one set of fakes.
 import { vi } from 'vitest';

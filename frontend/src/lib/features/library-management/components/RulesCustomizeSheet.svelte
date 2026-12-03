@@ -805,7 +805,7 @@
 								/>
 								<ToggleRow
 									label="Send refresh signal for this rule set"
-									description="Allow this rule set to notify the media servers enabled under When it runs."
+									description="Allow this rule set to notify the media servers enabled under Media server refresh."
 									bind:checked={draftProfile.notification.refresh_external_servers}
 								/>
 							</div>

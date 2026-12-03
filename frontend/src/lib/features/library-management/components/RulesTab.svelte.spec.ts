@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { LibraryRootSettings } from '$lib/features/library-management/queries/LibraryOperationsTypes';
 import type {
@@ -9,6 +9,8 @@ import type {
 	ManagementSampleReceiptResponse
 } from '$lib/features/library-management/queries/types';
 import type { EditionPreferences } from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
+import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
+import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type FakeRoutes } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
@@ -363,18 +365,20 @@ describe('RulesTab', () => {
 			.element(page.getByRole('button', { name: 'Updated preset available' }))
 			.not.toBeInTheDocument();
 
-		// Restored preview retention + external media server refresh controls are present.
+		// Retention folds into one summary line until opened.
+		await expect
+			.element(page.getByText('Undo 90 days · Previews 24h · Bin 30 days', { exact: true }))
+			.toBeVisible();
+		await page.getByText('History and recycle bin').click();
 		const retentionInput = page.getByRole('spinbutton', { name: 'Keep previews (hours)' });
 		await expect.element(retentionInput).toBeVisible();
 		await expect.element(retentionInput).toHaveAttribute('max', '168');
-		const refreshToggle = page.getByRole('checkbox', {
-			name: 'Refresh media servers after organizing'
-		});
+		const refreshToggle = page.getByRole('switch', { name: 'Media server refresh' });
 		await refreshToggle.click();
 		await expect
 			.element(
 				page.getByRole('checkbox', {
-					name: 'Refresh when using Names, folders and missing tags'
+					name: 'Refresh when using Names, folders and missing tags (this rule set)'
 				})
 			)
 			.toBeVisible();
@@ -546,14 +550,12 @@ describe('RulesTab', () => {
 
 		await renderWithQuery(RulesTab, { roots: testRoots, policyRevision: 'pol-1' });
 
-		await page.getByRole('radio', { name: 'Automatic' }).click();
+		await page.getByRole('switch', { name: 'Automatic organizing' }).click();
 
 		// Unticking down to 1 trigger disables the last remaining checked trigger instead of flipping mode.
-		await page.getByRole('checkbox', { name: 'Import folder & uploads' }).click();
+		await page.getByRole('checkbox', { name: 'Import folder and uploads' }).click();
 		await expect.element(page.getByRole('checkbox', { name: 'New downloads' })).toBeDisabled();
-		await expect
-			.element(page.getByText('Keep at least one trigger on, or switch to When I ask.'))
-			.toBeVisible();
+		await expect.element(page.getByText('Keep one trigger on.')).toBeVisible();
 
 		const reviewButton = page.getByRole('button', { name: 'Review and turn on' });
 		await expect.element(reviewButton).toBeVisible();
@@ -743,5 +745,169 @@ describe('RulesTab', () => {
 		// Imported profile is selected, and SaveBar stays clean (not dirty).
 		await expect.element(saveButton).toBeDisabled();
 		expect(hasUnsavedSettings()).toBe(false);
+	});
+	it('puts back the chosen triggers when automatic organizing goes off and on in one edit', async () => {
+		fakeApi(baseHandlers(makeSettingsResponse()));
+
+		await renderWithQuery(RulesTab, { roots: testRoots, policyRevision: 'pol-1' });
+
+		const automatic = page.getByRole('switch', { name: 'Automatic organizing' });
+		await expect.element(page.getByText('Off - organized only when you ask.')).toBeVisible();
+		await automatic.click();
+
+		await page.getByRole('checkbox', { name: 'New scanned albums' }).click();
+		await page.getByRole('checkbox', { name: 'New downloads' }).click();
+		await page.getByRole('checkbox', { name: 'Include custom editions' }).click();
+
+		await automatic.click();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'New scanned albums' }))
+			.not.toBeInTheDocument();
+		await automatic.click();
+
+		await expect.element(page.getByRole('checkbox', { name: 'New downloads' })).not.toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Import folder and uploads' }))
+			.toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'New scanned albums' })).toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Include custom editions' }))
+			.toBeChecked();
+		await expect.element(page.getByRole('button', { name: 'Review and turn on' })).toBeVisible();
+
+		const organize = page.getByRole('checkbox', { name: 'Let DroppedNeedle organize this folder' });
+		await organize.click();
+		await expect.element(automatic).toBeDisabled();
+		await organize.click();
+		await expect.element(automatic).toBeChecked();
+		await expect.element(page.getByRole('checkbox', { name: 'New scanned albums' })).toBeChecked();
+	});
+
+	it('turns automatic organizing on and off for every organized folder and leaves hands-off ones alone', async () => {
+		const roots: LibraryRootSettings[] = [
+			testRoots[0],
+			{
+				id: 'root-classical',
+				label: 'Classical',
+				path: '/classical',
+				policy: 'automatic',
+				rules: []
+			},
+			{ id: 'root-archive', label: 'Archive', path: '/archive', policy: 'automatic', rules: [] }
+		];
+		const settings = makeSettingsResponse();
+		const music = settings.root_assignments[0];
+		settings.root_assignments = [
+			music,
+			{ ...music, root_id: 'root-classical' },
+			{ ...music, root_id: 'root-archive', enabled: false }
+		];
+		fakeApi(baseHandlers(settings));
+
+		await renderWithQuery(RulesTab, { roots, policyRevision: 'pol-1' });
+
+		const automatic = page.getByRole('switch', { name: 'Automatic organizing' });
+		await expect.element(page.getByText('Off - organized only when you ask.')).toBeVisible();
+		await automatic.click();
+
+		const musicSwitch = page.getByRole('checkbox', { name: 'Music', exact: true });
+		const classicalSwitch = page.getByRole('checkbox', { name: 'Classical', exact: true });
+		await expect.element(musicSwitch).toBeChecked();
+		await expect.element(classicalSwitch).toBeChecked();
+		await expect.element(page.getByText('Left alone: Archive')).toBeVisible();
+
+		await classicalSwitch.click();
+		await expect.element(page.getByText('1 of 2 folders')).toBeVisible();
+		await expect.element(automatic).toBeChecked();
+		await expect.element(musicSwitch).toBeDisabled();
+		await expect
+			.element(page.getByText('Keep one on, or turn automatic organizing off.'))
+			.toBeVisible();
+
+		await automatic.click();
+		await expect.element(musicSwitch).not.toBeInTheDocument();
+		await expect.element(page.getByText('Off - organized only when you ask.')).toBeVisible();
+
+		await automatic.click();
+		await expect.element(page.getByText('1 of 2 folders')).toBeVisible();
+		await expect.element(musicSwitch).toBeChecked();
+		await expect.element(classicalSwitch).not.toBeChecked();
+	});
+
+	it('keeps automatic organizing off for a folder organized again after it was turned off', async () => {
+		const roots: LibraryRootSettings[] = [
+			testRoots[0],
+			{
+				id: 'root-classical',
+				label: 'Classical',
+				path: '/classical',
+				policy: 'automatic',
+				rules: []
+			}
+		];
+		const settings = makeSettingsResponse();
+		const music = settings.root_assignments[0];
+		settings.root_assignments = [music, { ...music, root_id: 'root-classical' }];
+		fakeApi(baseHandlers(settings));
+
+		await renderWithQuery(RulesTab, { roots, policyRevision: 'pol-1' });
+
+		const automatic = page.getByRole('switch', { name: 'Automatic organizing' });
+		await automatic.click();
+		const organizeMusic = page
+			.getByRole('article', { name: 'Music' })
+			.getByRole('checkbox', { name: 'Let DroppedNeedle organize this folder' });
+		await organizeMusic.click();
+		await expect.element(automatic).toBeChecked();
+
+		await automatic.click();
+		await organizeMusic.click();
+
+		await expect.element(organizeMusic).toBeChecked();
+		await expect.element(automatic).not.toBeChecked();
+		await expect.element(page.getByText('Off - organized only when you ask.')).toBeVisible();
+
+		await automatic.click();
+		await expect.element(page.getByRole('checkbox', { name: 'Music', exact: true })).toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Classical', exact: true }))
+			.toBeChecked();
+	});
+
+	it('disables automatic organizing until a folder is organized', async () => {
+		const settings = makeSettingsResponse();
+		settings.root_assignments = [{ ...settings.root_assignments[0], enabled: false }];
+		fakeApi(baseHandlers(settings));
+
+		await renderWithQuery(RulesTab, { roots: testRoots, policyRevision: 'pol-1' });
+
+		const automatic = page.getByRole('switch', { name: 'Automatic organizing' });
+		await expect.element(automatic).toBeDisabled();
+		await expect.element(page.getByText('Turn on a folder above first.')).toBeVisible();
+
+		await page.getByRole('checkbox', { name: 'Let DroppedNeedle organize this folder' }).click();
+		await expect.element(automatic).toBeEnabled();
+	});
+
+	it('shows only connected media servers and disables refresh while none is connected', async () => {
+		const statusKey = HomeQueryKeyFactory.integrationStatus(authStore.user?.id);
+		onTestFinished(() => queryClient.removeQueries({ queryKey: statusKey }));
+		setQueryDataWithPersister(statusKey, { plex: false, jellyfin: false, navidrome: false });
+		fakeApi(baseHandlers(makeSettingsResponse()));
+
+		await renderWithQuery(RulesTab, { roots: testRoots, policyRevision: 'pol-1' });
+
+		const refresh = page.getByRole('switch', { name: 'Media server refresh' });
+		await expect.element(refresh).toBeDisabled();
+		await expect.element(page.getByText('Connect a media server in Settings first.')).toBeVisible();
+
+		setQueryDataWithPersister(statusKey, { plex: true, jellyfin: false, navidrome: false });
+		await expect.element(refresh).toBeEnabled();
+		await expect.element(page.getByText('Off - media servers stay quiet.')).toBeVisible();
+		await refresh.click();
+		await expect.element(page.getByRole('checkbox', { name: 'Plex' })).toBeVisible();
+		await expect.element(page.getByRole('checkbox', { name: 'Jellyfin' })).not.toBeInTheDocument();
+		await page.getByRole('checkbox', { name: 'Plex' }).click();
+		await expect.element(page.getByText('On - refreshes Plex.')).toBeVisible();
 	});
 });

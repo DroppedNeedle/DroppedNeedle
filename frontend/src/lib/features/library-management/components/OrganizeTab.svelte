@@ -37,6 +37,7 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 	import { createUuid } from '$lib/utils/uuid';
 	import MixedUndoSheet from './MixedUndoSheet.svelte';
 	import NeedsCallQueue from './NeedsCallQueue.svelte';
@@ -174,6 +175,17 @@
 		}
 		return overview.stale_rules_albums;
 	});
+
+	const automaticOff = $derived(
+		settingsQuery.data !== undefined &&
+			!settingsQuery.data.root_assignments.some(
+				(assignment) =>
+					assignment.enabled &&
+					(assignment.automatic_acquisitions ||
+						assignment.automatic_drop_imports ||
+						assignment.automatic_scan_discovered)
+			)
+	);
 
 	const activeJob = $derived(overview?.active_job ?? null);
 	const activeJobRunning = $derived(
@@ -417,7 +429,7 @@
 							<span class="ml-1.5 text-sm text-muted">to organize</span>
 						</div>
 						<div>
-							<span class="font-display text-2xl tabular-nums text-warning">
+							<span class="font-display text-2xl tabular-nums text-title">
 								{needsCallCount.toLocaleString()}
 							</span>
 							<span class="ml-1.5 text-sm text-muted">need your call</span>
@@ -460,6 +472,18 @@
 					</div>
 				</div>
 
+				{#if automaticOff}
+					<p class="mt-3 text-xs text-muted">
+						Automatic organizing is off.
+						<a
+							class="link link-primary"
+							href={withBasePath('/library/management?tab=rules#rules-automatic')}
+						>
+							Turn on in Rules
+						</a>
+					</p>
+				{/if}
+
 				{#if staleRulesCount > 0}
 					<div
 						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-base-content/15 bg-base-200/40 px-3.5 py-2.5 text-sm"
@@ -472,7 +496,7 @@
 							</span>
 						</div>
 						<Button
-							variant="ghost"
+							variant="outline"
 							size="xs"
 							onclick={() => void runReviewFirst({ staleRulesOnly: true })}
 						>
@@ -583,6 +607,7 @@
 				label="Change"
 				title="Choose scope"
 				icon={SlidersHorizontal}
+				size="xs"
 				count={scopeCount}
 				caret
 			>
@@ -630,7 +655,7 @@
 				{/snippet}
 			</Popover>
 			<Button
-				variant="ghost"
+				variant="outline"
 				size="xs"
 				icon={RefreshCw}
 				loading={overviewQuery.isFetching}

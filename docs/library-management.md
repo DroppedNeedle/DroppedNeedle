@@ -41,7 +41,7 @@ To organize a single album without leaving its page, admins can open **Organize 
 
 ## Rules, presets and the live receipt
 
-The **Rules** tab splits configuration into **What changes** and **When it runs**, with a **live preview receipt** beside the controls (or in a sheet on narrow screens) that shows what your draft rules would change on a real album from your library before you save anything. Remote lookups that are skipped during live previews show as "Fetched when organizing".
+The **Rules** tab has three parts: **Folders and automatic organizing** at the top, **What gets changed** with a **live preview receipt** beside the controls (or in a sheet on narrow screens) that shows what your draft rules would change on a real album from your library before you save anything, and **Upkeep** at the bottom. Remote lookups that are skipped during live previews show as "Fetched when organizing". Flipping a switch briefly highlights the receipt row it changes, and pointing at a group of switches outlines its part of the receipt.
 
 Four built-in presets sit above the granular controls:
 
@@ -50,12 +50,12 @@ Four built-in presets sit above the granular controls:
 - **Tag files only**: writes canonical MusicBrainz tags, genres and embedded cover art in place without renaming or moving files.
 - **Everything**: writes full tags, MusicBrainz and ListenBrainz genres, embedded and external edition covers, lyrics, ReplayGain and folder organization.
 
-Existing saved profiles from earlier installs stay untouched. Flipping any of the granular switches under **Where files live**, **What is inside files** or **Artwork** customizes the active rule set with a live diff count and a **Reset** action. Use **Customize naming...**, **Customize tags...** and **Customize artwork...** to open the **Customize rules** sheet for scripts, conditional path rules, per-field modes, genre lists, lyrics, ReplayGain and artwork formats.
+Existing saved profiles from earlier installs stay untouched. Flipping any of the granular switches under **Where files live**, **What is inside files** or **Artwork** customizes the active rule set with a live diff count and a **Reset** action. **Rename files** formats track filenames with the naming script, **Move into folders** files albums into folders inside their library folder, **Write tags** writes MusicBrainz tags into the files, **Genres** writes genre tags from MusicBrainz or ListenBrainz, **Lyrics & ReplayGain** adds lyrics and volume leveling tags, and **Embed cover art** writes the front cover into each file. Use **Customize naming...**, **Customize tags...** and **Customize artwork...** to open the **Customize rules** sheet for scripts, conditional path rules, per-field modes, genre lists, lyrics, ReplayGain and artwork formats.
 
-Two switches at the top of **When it runs** control edge-case albums:
+Two switches decide which edge-case albums are organized:
 
-- **Also organize best-guess matches** (moved here from Settings > Editions): includes albums whose match is still an unconfirmed best guess instead of holding them in **Organize** to check first.
-- **Also organize unmatched albums from local tags** (Unmatched albums): lets automatic management move and rename albums with no MusicBrainz match using their existing file tags only. Manual organization and the Tag Editor already work on unmatched albums without minting fake MusicBrainz IDs.
+- **Also organize best-guess matches** (under **Which albums**, beside the rule set; moved here from Settings > Editions): includes albums whose match is still an unconfirmed best guess instead of holding them in **Organize** to check first. It applies to every rule set, to runs you start from **Organize** and to automatic ones.
+- **Also organize unmatched albums from local tags** (inside **Automatic organizing**, once for each rule set the automatic folders use): lets automatic management move and rename albums with no MusicBrainz match using their existing file tags only. It only changes automatic runs: an **Organize** run you start, and the Tag Editor, already work on unmatched albums from their tags without minting fake MusicBrainz IDs.
 
 New downloads and import-folder drops land using the **Import naming script** and four independent import switches (**Write tags on import**, **Embed cover art on import**, **Save cover image beside tracks**, **Move sidecar files on import**) under **Settings > Library**, kept separate from **Local metadata** so turning off import tag writes never disables MusicBrainz identification. When automatic Library Management is also enabled on the destination folder, imports coordinate with it so files are written once instead of twice.
 
@@ -292,7 +292,7 @@ Press **Undo...** on any eligible organize run to undo it in one click behind a 
 - If every album from that run is untouched since, Undo runs immediately and moves files, tags, artwork and sidecars back.
 - If any album was edited in another app since the run, a **Mixed undo** sheet lets you undo all clean albums in one click while leaving externally edited albums untouched.
 
-The first time Library Management changes a file it keeps the file's original tags, artwork and sidecars. **Restore originals** (in **Activity** and the header `...` menu) opens a sheet to preview restoring chosen albums back to their original state. Once you no longer need those saved originals, **Purge original backups** (in the header `...` menu) shows how many tracks and bytes will be freed and asks you to type `CONFIRM`. Typed `CONFIRM` is reserved strictly for truly irreversible deletions: **Purge original backups** and **Empty Recycle Bin**.
+The first time Library Management changes a file it keeps the file's original tags, artwork and sidecars. **Restore originals** (in **Activity** and the header **Tools** menu) opens a sheet to preview restoring chosen albums back to their original state. Once you no longer need those saved originals, **Purge original backups** (in the header **Tools** menu) shows how many tracks and bytes will be freed and asks you to type `CONFIRM`. Typed `CONFIRM` is reserved strictly for truly irreversible deletions: **Purge original backups** and **Empty Recycle Bin**.
 
 Files a plugin added to the library are listed under "Library files" on that plugin's card in Settings > Plugins. An admin can undo one there: the file is deleted only while it still holds what the plugin wrote, and the folder is scanned again so its track goes missing. See [PLUGINS.md](../PLUGINS.md).
 
@@ -350,11 +350,9 @@ Edition preferences (Settings > Editions) decide between editions that fit your 
 
 ## Automatic management and the 5-album sample check
 
-Under **When it runs** on the **Rules** tab, each library folder has a three-way switch:
+At the top of the **Rules** tab, each library folder has its own card with **Let DroppedNeedle organize this folder**. Off, the folder is left alone. On, its albums are organized when you ask, from **Organize**. **Folder overrides** on the card picks another rule set or naming override for that folder.
 
-- **Hands off**: automatic management is off for this folder.
-- **When I ask**: configured for manual **Organize** runs only.
-- **Automatic**: turns on automatic organization for **New downloads**, **Import folder & uploads**, or **New scanned albums** (plus optional **Include custom editions**), with optional per-folder overrides.
+Under the folder cards, **Automatic organizing** turns automatic runs on. With one folder, turning it on shows the folder's triggers: **New downloads**, **Import folder and uploads** and **New scanned albums** (plus optional **Include custom editions**); keep at least one on. With several folders, each organized folder gets its own switch and triggers, and the last automatic folder's switch stays on: turn **Automatic organizing** off instead. Turning **Automatic organizing** off puts every automatic folder back to organizing when you ask, while folders that are left alone stay that way. Turning it on again before saving turns it back on for the folders that had it, with the triggers you had chosen; otherwise it turns on for every organized folder. A folder you stop organizing and turn back on before saving comes back automatic if it was. Saving while it is off clears the triggers. It can't be turned on until at least one folder is organized.
 
 Narrowing or harmless edits save straight away via **Save rules**, and editing an unrelated library folder never invalidates other folders' activations. Turning on automation or widening what automatic work writes switches the save bar to **Review and turn on** and opens the **5-album Sample Check** sheet:
 
@@ -363,7 +361,9 @@ Narrowing or harmless edits save straight away via **Save rules**, and editing a
 - When waiting unorganized albums already exist in the folder, asks whether to **Organize them now** or apply rules to **Only new music**.
 - Turns on automatic management in one click (no typed `CONFIRM`), and any automatic run can be undone from **Activity**.
 
-Once enabled, an album that lands or gets identified in an automatic folder is organized using the folder's rule set once identification finishes and no scan is running. Albums whose match is still a best guess wait unless **Also organize best-guess matches** is on, unmatched albums wait unless **Also organize unmatched albums from local tags** is on, and albums you restored to their originals stay as they are. An album in a folder or path rule set to Local metadata keeps its own tags: Library Management never retags or renames it automatically or manually, while the tag editor still writes fields you change there. Management never moves a file under an Excluded path. After a successful commit, DroppedNeedle refreshes its own catalog inline and updates its live watcher state without forcing a full-root rescan, carrying forward loudness measurements and sound analyses whenever audio frames stay unchanged. If **Refresh external media servers** is enabled on the rule set and post-commit refresh is enabled in Settings, Jellyfin, Plex and Navidrome are notified after runs finish.
+Once enabled, an album that lands or gets identified in an automatic folder is organized using the folder's rule set once identification finishes and no scan is running. Albums whose match is still a best guess wait unless **Also organize best-guess matches** is on, unmatched albums wait unless **Also organize unmatched albums from local tags** is on, and albums you restored to their originals stay as they are. An album in a folder or path rule set to Local metadata keeps its own tags: Library Management never retags or renames it automatically or manually, while the tag editor still writes fields you change there. Management never moves a file under an Excluded path. After a successful commit, DroppedNeedle refreshes its own catalog inline and updates its live watcher state without forcing a full-root rescan, carrying forward loudness measurements and sound analyses whenever audio frames stay unchanged. With **Media server refresh** on under **Upkeep** on the Rules tab, and **Refresh when using** on for the run's rule set, the media servers switched on there (Plex, Jellyfin, Navidrome; only connected ones are listed) are asked to rescan after runs finish. It can't be turned on until a media server is connected in Settings.
+
+**History and recycle bin**, also under **Upkeep**, folds into one line with its current values (undo history, previews, recycle bin retention and folder). It opens by itself while the recycle bin folder needs confirming or while you have unsaved changes there.
 
 ### Check existing matches and prepare identities
 

@@ -6,6 +6,8 @@
 	import { goto } from '$app/navigation';
 	import {
 		ArchiveRestore,
+		ArrowRight,
+		ArrowUpRight,
 		ChevronRight,
 		FolderCog,
 		History,
@@ -256,6 +258,10 @@
 		if (!runningWork || !runningWork.total || runningWork.indeterminate) return null;
 		return Math.min(100, Math.round((runningWork.processed / runningWork.total) * 100));
 	});
+
+	const phaseDetail = $derived(
+		runningWork?.phase && runningWork.phase !== runningWorkDetail ? runningWork.phase : null
+	);
 </script>
 
 <ListPageHeader
@@ -267,7 +273,7 @@
 	{#snippet actions()}
 		<Button
 			variant="outline"
-			size="sm"
+			size="display"
 			icon={ScanSearch}
 			disabled={!libraryEnabled || !hasRoots}
 			loading={requestRun.isPending}
@@ -276,8 +282,9 @@
 			Scan library
 		</Button>
 		<ContextMenu
-			trigger="button"
-			label="More library actions"
+			trigger="text"
+			label="Tools"
+			textIcon={Wrench}
 			items={overflowItems}
 			position="end"
 		/>
@@ -285,105 +292,157 @@
 </ListPageHeader>
 
 <div class="space-y-4 px-4 sm:px-6 lg:px-8">
-	<nav class="flex flex-wrap items-center gap-2 text-sm text-muted" aria-label="Library pipeline">
-		<button
-			type="button"
-			class="inline-flex items-baseline gap-1.5 rounded px-1.5 py-0.5 transition-colors hover:text-title focus-visible:outline-2 focus-visible:outline-focus"
+	<nav
+		class="flex flex-wrap items-center gap-x-1.5 gap-y-2 text-sm text-muted"
+		aria-label="Library pipeline"
+	>
+		<Button
+			variant="outline"
+			size="sm"
+			wrap
+			class="min-h-11 gap-x-2 gap-y-0.5 md:min-h-8"
 			disabled={!libraryEnabled || !hasRoots}
 			onclick={() => void startScan('incremental')}
 		>
-			<span>Scan</span>
-			<strong class="font-semibold tabular-nums text-title">
-				{(overview?.total_albums ?? 0).toLocaleString()}
-			</strong>
-			<span class="hidden sm:inline">albums</span>
-			<span class="sr-only">Scan now</span>
-		</button>
-		<ChevronRight class="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
-		<a
-			href={withBasePath('/library/review')}
-			class="inline-flex items-baseline gap-1.5 rounded px-1.5 py-0.5 transition-colors hover:text-title focus-visible:outline-2 focus-visible:outline-focus"
-		>
-			<span>Match</span>
-			<strong class="font-semibold tabular-nums text-title">
-				{(overview?.matched_albums ?? 0).toLocaleString()}
-			</strong>
-			{#if overview && overview.needs_identification_albums > 0}
-				<span class="text-xs text-muted">
-					· {overview.needs_identification_albums.toLocaleString()} to check
+			<span class="whitespace-nowrap">Scan</span>
+			{#if overview}
+				<span class="whitespace-nowrap font-normal tabular-nums">
+					<strong class="font-semibold">{overview.total_albums.toLocaleString()}</strong>
+					{overview.total_albums === 1 ? 'album' : 'albums'}
 				</span>
 			{/if}
-		</a>
-		<ChevronRight class="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
-		<button
-			type="button"
-			class="inline-flex items-baseline gap-1.5 rounded px-1.5 py-0.5 transition-colors hover:text-title focus-visible:outline-2 focus-visible:outline-focus {activeTab ===
-			'organize'
-				? 'text-title'
-				: ''}"
+			<span class="inline-flex items-center gap-1 whitespace-nowrap text-xs">
+				<ScanSearch class="size-3.5" aria-hidden="true" />
+				Rescan
+			</span>
+		</Button>
+		<ChevronRight class="size-3.5 shrink-0" aria-hidden="true" />
+		<Button
+			variant="outline"
+			size="sm"
+			wrap
+			class="min-h-11 gap-x-2 gap-y-0.5 md:min-h-8"
+			href={withBasePath('/library/review')}
+		>
+			<span class="whitespace-nowrap">Match</span>
+			{#if overview}
+				<span class="whitespace-nowrap font-normal tabular-nums">
+					<strong class="font-semibold">{overview.matched_albums.toLocaleString()}</strong>
+					{#if overview.needs_identification_albums > 0}
+						· {overview.needs_identification_albums.toLocaleString()} to check
+					{/if}
+				</span>
+			{/if}
+			<span class="inline-flex items-center gap-1 whitespace-nowrap text-xs">
+				<ArrowUpRight class="size-3.5" aria-hidden="true" />
+				Check
+			</span>
+		</Button>
+		<ChevronRight class="size-3.5 shrink-0" aria-hidden="true" />
+		<Button
+			variant="outline"
+			size="sm"
+			wrap
+			class="min-h-11 gap-x-2 gap-y-0.5 md:min-h-8"
+			active={activeTab === 'organize'}
 			aria-current={activeTab === 'organize' ? 'page' : undefined}
 			onclick={() => onselecttab('organize')}
 		>
-			<span>Organize</span>
-			<strong class="font-semibold tabular-nums text-title">
-				{(overview?.organized_albums ?? 0).toLocaleString()}
-			</strong>
-			<span>up to date</span>
-			{#if overview && overview.waiting_clean_albums > 0}
-				<span class="text-xs text-muted">
-					· {overview.waiting_clean_albums.toLocaleString()} to go
+			<span class="whitespace-nowrap">Organize</span>
+			{#if overview}
+				<span class="whitespace-nowrap font-normal tabular-nums">
+					<strong class="font-semibold">
+						{overview.organized_albums.toLocaleString()}/{overview.total_albums.toLocaleString()}
+					</strong>
+					{#if overview.waiting_clean_albums > 0}
+						· {overview.waiting_clean_albums.toLocaleString()} to go
+					{/if}
 				</span>
 			{/if}
-		</button>
+			{#if activeTab !== 'organize'}
+				<span class="inline-flex items-center gap-1 whitespace-nowrap text-xs">
+					<ArrowRight class="size-3.5" aria-hidden="true" />
+					Open
+				</span>
+			{/if}
+		</Button>
 	</nav>
 
 	<PageTabs tabs={pageTabs} current={activeTab} label="Library Management sections" />
 
 	{#if runningWork}
 		<div
-			class="flex flex-wrap items-center justify-between gap-3 rounded-box border border-base-content/15 bg-base-200/55 px-3.5 py-2.5 text-sm"
+			class="space-y-2 rounded-box border border-line bg-base-200 px-3.5 py-2.5 text-sm"
 			role="status"
 			aria-live="polite"
 		>
-			<div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-				<span class="size-2 shrink-0 rounded-full bg-primary" aria-hidden="true"></span>
-				<span class="font-medium text-title">{runningWorkTitle}</span>
-				{#if runningWorkDetail}
-					<span class="truncate text-xs text-muted">{runningWorkDetail}</span>
-				{/if}
-				{#if progressPct !== null}
-					<progress class="progress progress-primary h-1.5 w-28" value={progressPct} max="100"
-					></progress>
-					<span class="font-mono text-xs tabular-nums text-muted">
-						{runningWorkProgress ? `${runningWorkProgress} · ${progressPct}%` : `${progressPct}%`}
-					</span>
-				{/if}
-			</div>
-			{#if canControlRunning}
-				<div class="flex shrink-0 items-center gap-1.5">
-					{#if runningWork.state === 'paused'}
-						<AsyncButton variant="outline" size="xs" onclick={() => controlRunning('resume')}>
-							Resume
-						</AsyncButton>
-					{:else if runningWork.state === 'running' || runningWork.state === 'pausing'}
+			<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+				<div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
+					<span
+						class="size-2 shrink-0 rounded-full bg-primary {runningWork.state === 'running'
+							? 'motion-keep animate-pulse'
+							: ''}"
+						aria-hidden="true"
+					></span>
+					<span class="font-medium text-title">{runningWorkTitle}</span>
+					{#if runningWorkDetail}
+						<span class="min-w-0 truncate text-xs text-muted">{runningWorkDetail}</span>
+					{/if}
+					{#if phaseDetail}
+						<span class="min-w-0 truncate text-xs text-muted">{phaseDetail}</span>
+					{/if}
+					{#if progressPct !== null}
+						<span class="font-mono text-xs tabular-nums text-muted">
+							{runningWorkProgress ? `${runningWorkProgress} · ${progressPct}%` : `${progressPct}%`}
+						</span>
+					{/if}
+				</div>
+				{#if canControlRunning}
+					<div class="flex shrink-0 items-center gap-1.5">
+						{#if runningWork.state === 'paused'}
+							<AsyncButton variant="outline" size="xs" onclick={() => controlRunning('resume')}>
+								Resume
+							</AsyncButton>
+						{:else if runningWork.state === 'running' || runningWork.state === 'pausing'}
+							<AsyncButton
+								variant="outline"
+								size="xs"
+								disabled={isTransitioning}
+								onclick={() => controlRunning('pause')}
+							>
+								Pause
+							</AsyncButton>
+						{/if}
 						<AsyncButton
-							variant="outline"
+							variant="danger-outline"
 							size="xs"
 							disabled={isTransitioning}
-							onclick={() => controlRunning('pause')}
+							onclick={() => controlRunning('stop')}
 						>
-							Pause
+							Stop
 						</AsyncButton>
-					{/if}
-					<AsyncButton
-						variant="ghost"
-						size="xs"
-						disabled={isTransitioning}
-						onclick={() => controlRunning('stop')}
-					>
-						Stop
-					</AsyncButton>
-				</div>
+					</div>
+				{/if}
+			</div>
+			{#if progressPct !== null}
+				<progress
+					class="progress progress-primary block h-1.5 w-full"
+					value={progressPct}
+					max="100"
+					aria-label="{runningWorkTitle} progress"
+				></progress>
+			{:else if runningWork.state === 'running'}
+				<progress
+					class="progress progress-primary block h-1.5 w-full"
+					aria-label="{runningWorkTitle} progress"
+				></progress>
+			{:else}
+				<progress
+					class="progress progress-primary block h-1.5 w-full"
+					value="0"
+					max="100"
+					aria-label="{runningWorkTitle} progress"
+				></progress>
 			{/if}
 		</div>
 	{/if}

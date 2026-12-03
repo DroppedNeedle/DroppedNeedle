@@ -169,7 +169,12 @@
 					hold.
 				</p>
 			</div>
-			<Button variant="ghost" size="sm" icon={ArrowUpRight} href={withBasePath('/library/review')}>
+			<Button
+				variant="outline"
+				size="xs"
+				icon={ArrowUpRight}
+				href={withBasePath('/library/review')}
+			>
 				Open Check albums
 			</Button>
 		</div>
