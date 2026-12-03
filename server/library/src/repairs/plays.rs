@@ -259,6 +259,7 @@ pub fn queue(
     if queued == 0 {
         return Ok(false);
     }
+    crate::jobs::bump_operation_stream(tx)?;
     let purpose = Purpose::PlayHistoryFiling;
     let scope = serde_json::to_string(&Scope::default())
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
@@ -389,5 +390,6 @@ pub fn step(tx: &Transaction<'_>, job_id: &str, limit: usize, now: f64) -> rusql
         crate::repairs::sql::ADD_JOB_COUNTS.text(),
         params![job_id, looked_at, filed, left, crate::clock::ms(now)],
     )?;
+    crate::jobs::bump_operation_stream(tx)?;
     Ok(rows.len() < limit)
 }

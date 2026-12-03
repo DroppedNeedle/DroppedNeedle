@@ -335,6 +335,7 @@ pub fn clear_dead_chunk(
     if items + refs > 0 {
         tx.prepare_cached(crate::jobs::sql::PLAN_CHANGED.text())?
             .execute(params![job_id])?;
+        crate::jobs::bump_operation_stream(tx)?;
     }
     Ok(Cleared { items, refs })
 }
@@ -1837,7 +1838,7 @@ pub fn revert_tag_edit(
 pub fn bump_plan_changed(tx: &Transaction<'_>, job_id: &str) -> rusqlite::Result<()> {
     tx.prepare_cached(crate::jobs::sql::PLAN_CHANGED.text())?
         .execute(params![job_id])?;
-    Ok(())
+    crate::jobs::bump_operation_stream(tx)
 }
 
 /// Look up the local track id currently indexed at `(root_id, relative_path)`.

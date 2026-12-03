@@ -2092,6 +2092,7 @@ async fn an_expired_preview_never_applied_loses_its_plan_a_day_later() {
                 overrides: None,
                 include_organized: false,
                 fetch_online: true,
+                stale_rules_only: false,
             },
             "admin",
         )
@@ -2445,6 +2446,7 @@ async fn a_busy_database_leaves_a_management_job_runnable() {
                 overrides: None,
                 include_organized: false,
                 fetch_online: true,
+                stale_rules_only: false,
             },
             "admin",
         )
@@ -2542,6 +2544,7 @@ async fn each_library_worker_recovers_and_wakes() {
                 overrides: None,
                 include_organized: false,
                 fetch_online: true,
+                stale_rules_only: false,
             },
             "admin",
         )
@@ -2631,6 +2634,7 @@ async fn each_library_worker_recovers_and_wakes() {
                     overrides: None,
                     include_organized: false,
                     fetch_online: true,
+                    stale_rules_only: false,
                 },
                 "admin",
             )
@@ -3094,6 +3098,7 @@ async fn library_management_preview_apply_undo() {
             overrides: None,
             include_organized: false,
             fetch_online: true,
+            stale_rules_only: false,
         };
 
     // The tie was decided as a best guess: its files wait, and say why.
@@ -3893,6 +3898,7 @@ async fn library_management_tools_journey() {
                     overrides: None,
                     include_organized: false,
                     fetch_online: true,
+                    stale_rules_only: false,
                 },
                 "admin",
             )
@@ -4190,6 +4196,7 @@ async fn library_management_tools_journey() {
         overrides: None,
         include_organized: false,
         fetch_online: true,
+        stale_rules_only: false,
     };
     let ready = management
         .create_preview(album_preview("before-off"), "admin")
@@ -4426,6 +4433,7 @@ async fn library_management_tools_journey() {
                 overrides: None,
                 include_organized: false,
                 fetch_online: true,
+                stale_rules_only: false,
             },
             "admin",
         )
@@ -4711,6 +4719,7 @@ async fn library_management_custom_edition_journey() {
         overrides: None,
         include_organized: false,
         fetch_online: true,
+        stale_rules_only: false,
     };
     let handle = management
         .create_preview(preview("custom-1"), "admin")
@@ -4891,6 +4900,7 @@ async fn library_management_artwork_journey() {
         overrides: None,
         include_organized: false,
         fetch_online: true,
+        stale_rules_only: false,
     };
     let managed_path = || {
         let rel: String = db()

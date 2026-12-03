@@ -4,7 +4,7 @@ use droppedneedle_kernel::db::time::Millis;
 
 use super::store::QueueSwitch;
 use crate::identify::models::JobState;
-use crate::jobs::{OperationKind, OperationState};
+use crate::jobs::{ControlRequest, OperationKind, OperationState};
 
 droppedneedle_kernel::sql! {
     pub(super) IDENTIFICATION_CONTROL = "SELECT state, row_revision FROM library_work_control \
@@ -70,7 +70,7 @@ droppedneedle_kernel::sql! {
          COALESCE(s.purpose, ms.mode) AS purpose, \
          COALESCE(s.phase, ms.phase) AS phase, \
          json_extract(ms.profile_snapshot_json, '$.profile.name') AS profile_name, \
-         j.state, j.expected_work_count, j.completed_count, j.succeeded_count, \
+         j.state, j.control_request, j.expected_work_count, j.completed_count, j.succeeded_count, \
          j.failed_count, j.skipped_count, j.started_at, j.updated_at \
          FROM library_operation_jobs j \
          LEFT JOIN library_repair_snapshots s ON s.job_id = j.id \
@@ -120,6 +120,7 @@ droppedneedle_kernel::sql! {
         phase: Option<String>,
         profile_name: Option<String>,
         state: OperationState,
+        control_request: ControlRequest,
         expected_work_count: i64,
         completed_count: i64,
         succeeded_count: i64,

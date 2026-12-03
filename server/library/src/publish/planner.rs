@@ -16,7 +16,7 @@ use crate::identity::ReleaseIdentity;
 use std::collections::{BTreeMap, HashSet};
 
 use super::PublishError;
-use super::paths::{CollisionKey, Sandbox, collision_key};
+use super::paths::{CollisionKey, FileStat, Sandbox, collision_key};
 use super::tags_seam::TagUpdates;
 use crate::scan::models::Availability;
 use crate::tags::AudioFormat;
@@ -26,8 +26,35 @@ use crate::tags::AudioFormat;
 pub struct FileFingerprint {
     /// Byte length at plan time.
     pub size: u64,
-    /// SHA-256 of the file bytes at plan time.
+    /// SHA-256 of the file bytes at plan time, or empty when full-file
+    /// hashing was deferred to apply under [`Self::stat`].
     pub sha256: String,
+    /// Regular-file identity (`dev`, `ino`, `size`, `mtime_ns`, `ctime_ns`)
+    /// pinned at plan time when full-file hashing is deferred to apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stat: Option<FileStat>,
+}
+
+impl FileFingerprint {
+    /// Whether `live` matches this pinned fingerprint.
+    ///
+    /// Fails closed if `live.sha256` is empty. When `self.sha256` is present,
+    /// compares `(size, sha256)` so legacy previews and stat-free fingerprints
+    /// keep matching. When `self.sha256` is empty (deferred hashing), requires
+    /// both `self.stat` and `live.stat` to be present and equal alongside `size`.
+    pub fn matches_live(&self, live: &Self) -> bool {
+        if live.sha256.is_empty() {
+            return false;
+        }
+        if !self.sha256.is_empty() {
+            live.size == self.size && live.sha256 == self.sha256
+        } else {
+            match (self.stat, live.stat) {
+                (Some(expected), Some(actual)) => actual == expected && live.size == self.size,
+                _ => false,
+            }
+        }
+    }
 }
 
 /// One independently toggleable management capability.
@@ -1708,7 +1735,7 @@ impl SealedPreview {
         }
         for item in self.bundle.items.iter() {
             match live.fingerprints.get(&item.track_id) {
-                Some(current) if *current == item.fingerprint => {}
+                Some(current) if item.fingerprint.matches_live(current) => {}
                 _ => {
                     return Err(SealError::StaleFile(format!(
                         "track {} changed under the preview",
@@ -1790,6 +1817,7 @@ mod tests {
             fingerprint: FileFingerprint {
                 size: 10_000,
                 sha256: "abc".to_owned(),
+                stat: None,
             },
             identity: ReleaseIdentity {
                 release_mbid: "r".to_owned(),
@@ -1929,6 +1957,7 @@ mod tests {
                         fingerprint: FileFingerprint {
                             size: 20_000,
                             sha256: "abc".to_owned(),
+                            stat: None,
                         },
                         stat: crate::publish::paths::FileStat {
                             dev: 7,
@@ -1995,5 +2024,152 @@ mod tests {
             ..cross_dev_short
         };
         assert!(DiskPreflight::check(&removal_bundle, &cross_dev_ok).is_ok());
+    }
+
+    #[test]
+    fn deferred_stat_pinned_fingerprint_recheck_enforces_fail_closed() {
+        let base_stat = FileStat {
+            dev: 1,
+            ino: 42,
+            size: 1234,
+            mtime_ns: 1_700_000_000_000_000_000,
+            ctime_ns: 1_700_000_000_000_000_000,
+        };
+        let identity = ReleaseIdentity {
+            release_mbid: "r".to_owned(),
+            release_group_mbid: "rg".to_owned(),
+            recording_mbid: "rec".to_owned(),
+            release_track_mbid: "rt".to_owned(),
+            album_identity_revision: 1,
+            mapping_revision: 1,
+        };
+        let mk_sealed = |fingerprint: FileFingerprint| {
+            let bundle = PlanBundle {
+                id: "b-deferred".to_owned(),
+                items: vec![PlanItem {
+                    track_id: "t1".to_owned(),
+                    kind: PlanKind::SamePath,
+                    format: crate::tags::AudioFormat::Flac,
+                    source_root: "music".to_owned(),
+                    source_rel: "01.flac".to_owned(),
+                    dest_root: "music".to_owned(),
+                    dest_rel: "01.flac".to_owned(),
+                    fingerprint,
+                    identity: identity.clone(),
+                    override_revision: 0,
+                    capabilities: vec![Capability::Metadata],
+                    managed_updates: Default::default(),
+                    sidecars: Vec::new(),
+                    staged_bytes_estimate: 1234,
+                    adopt: None,
+                    replaces: None,
+                    outputs: Vec::new(),
+                    removals: Vec::new(),
+                    sealed: None,
+                    normalize_tags: false,
+                    raw_header_restore: None,
+                }],
+                profile_revision: 1,
+                naming_revision: 1,
+                policy_revision: 1,
+                put_back: None,
+                added: None,
+                removal: None,
+                from_match: true,
+                commit_as_undone: false,
+            };
+            SealedPreview::seal(bundle, "tok".to_owned(), 1, 100)
+        };
+        let mk_live = |fp: FileFingerprint| SealRecheck {
+            fingerprints: BTreeMap::from([("t1".to_owned(), fp)]),
+            identities: BTreeMap::from([("t1".to_owned(), identity.clone())]),
+            overrides: BTreeMap::from([("t1".to_owned(), 0)]),
+            profile_revision: 1,
+            naming_revision: 1,
+            policy_revision: 1,
+            settings_revision: 1,
+            today_day: 50,
+            token_hash: "tok".to_owned(),
+        };
+
+        // 1. Deferred stat-pinned fingerprint matches exact live stat + non-empty sha256.
+        let deferred = mk_sealed(FileFingerprint {
+            size: base_stat.size,
+            sha256: String::new(),
+            stat: Some(base_stat),
+        });
+        let live_ok = mk_live(FileFingerprint {
+            size: base_stat.size,
+            sha256: "a".repeat(64),
+            stat: Some(base_stat),
+        });
+        assert!(deferred.recheck(&live_ok).is_ok());
+
+        // 2. Modified stat (mtime, ctime, size, ino, dev) fails closed with StaleFile.
+        for mutated in [
+            FileStat {
+                mtime_ns: base_stat.mtime_ns + 1,
+                ..base_stat
+            },
+            FileStat {
+                ctime_ns: base_stat.ctime_ns + 1,
+                ..base_stat
+            },
+            FileStat {
+                size: base_stat.size + 1,
+                ..base_stat
+            },
+            FileStat {
+                ino: base_stat.ino + 1,
+                ..base_stat
+            },
+            FileStat {
+                dev: base_stat.dev + 1,
+                ..base_stat
+            },
+        ] {
+            let live_changed = mk_live(FileFingerprint {
+                size: mutated.size,
+                sha256: "a".repeat(64),
+                stat: Some(mutated),
+            });
+            assert!(
+                matches!(
+                    deferred.recheck(&live_changed),
+                    Err(SealError::StaleFile(_))
+                ),
+                "mutated stat {mutated:?} must fail closed"
+            );
+        }
+
+        // 3. Deferred fingerprint with empty sha256 AND stat: None fails closed.
+        let unpinned = mk_sealed(FileFingerprint {
+            size: base_stat.size,
+            sha256: String::new(),
+            stat: None,
+        });
+        assert!(matches!(
+            unpinned.recheck(&live_ok),
+            Err(SealError::StaleFile(_))
+        ));
+
+        // 4. Live fingerprint with empty sha256 fails closed even when stat matches.
+        let live_no_hash = mk_live(FileFingerprint {
+            size: base_stat.size,
+            sha256: String::new(),
+            stat: Some(base_stat),
+        });
+        assert!(matches!(
+            deferred.recheck(&live_no_hash),
+            Err(SealError::StaleFile(_))
+        ));
+
+        // 5. Legacy full-hash fingerprint with stat: None matches live with stat: Some(_).
+        let legacy = mk_sealed(FileFingerprint {
+            size: base_stat.size,
+            sha256: "a".repeat(64),
+            stat: None,
+        });
+        assert!(legacy.recheck(&live_ok).is_ok());
     }
 }

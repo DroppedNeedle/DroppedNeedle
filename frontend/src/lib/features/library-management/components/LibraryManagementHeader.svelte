@@ -88,8 +88,16 @@
 
 	const runningWork = $derived(
 		workItems.find(
-			(item) => item.state === 'running' || item.state === 'paused' || item.state === 'queued'
+			(item) =>
+				item.state === 'running' ||
+				item.state === 'paused' ||
+				item.state === 'queued' ||
+				item.state === 'pausing' ||
+				item.state === 'stopping'
 		) ?? null
+	);
+	const isTransitioning = $derived(
+		runningWork?.state === 'stopping' || runningWork?.state === 'pausing'
 	);
 	const activeMgmtOpQuery = getLibraryManagementOperationQuery(
 		() => authStore.user?.id,
@@ -198,6 +206,14 @@
 
 	const runningWorkTitle = $derived.by(() => {
 		if (!runningWork) return '';
+		if (runningWork.state === 'stopping') {
+			return runningWork.kind === 'library_management' && runningWork.mode === 'preview'
+				? 'Stopping review plan'
+				: 'Stopping...';
+		}
+		if (runningWork.state === 'pausing') {
+			return 'Pausing...';
+		}
 		if (runningWork.kind === 'library_management') {
 			return runningWork.mode === 'undo'
 				? 'Undoing changes'
@@ -349,12 +365,22 @@
 						<AsyncButton variant="outline" size="xs" onclick={() => controlRunning('resume')}>
 							Resume
 						</AsyncButton>
-					{:else if runningWork.state === 'running'}
-						<AsyncButton variant="outline" size="xs" onclick={() => controlRunning('pause')}>
+					{:else if runningWork.state === 'running' || runningWork.state === 'pausing'}
+						<AsyncButton
+							variant="outline"
+							size="xs"
+							disabled={isTransitioning}
+							onclick={() => controlRunning('pause')}
+						>
 							Pause
 						</AsyncButton>
 					{/if}
-					<AsyncButton variant="ghost" size="xs" onclick={() => controlRunning('stop')}>
+					<AsyncButton
+						variant="ghost"
+						size="xs"
+						disabled={isTransitioning}
+						onclick={() => controlRunning('stop')}
+					>
 						Stop
 					</AsyncButton>
 				</div>

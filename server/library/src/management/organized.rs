@@ -208,7 +208,6 @@ fn plans_no_change(item: &PlannedItem, file: &FileAt<'_>) -> bool {
         && item.reason().is_none()
         && item.facts.blockers.is_empty()
         && !item.diff.changes_anything()
-        && !item.fingerprint.is_empty()
         && item.source_root == file.root_id
         && item.source_rel == file.relative_path
         && item
@@ -414,7 +413,7 @@ impl Management {
         if files.is_empty() || items.len() != files.len() {
             return Ok(false);
         }
-        let mut found = Vec::with_capacity(files.len());
+        let mut matched_items: Vec<&PlannedItem> = Vec::with_capacity(files.len());
         for (file, path) in files.iter().zip(&before.paths) {
             let Some(item) = items
                 .iter()
@@ -426,7 +425,32 @@ impl Management {
             if !plans_no_change(item, file) || path.is_none() || now != *path {
                 return Ok(false);
             }
-            found.push(item.fingerprint.as_str());
+            matched_items.push(item);
+        }
+        // Only once every track in the album qualifies as no-change, resolve
+        // any deferred source hashes so `written_sha256` is recorded cleanly.
+        let mut found: Vec<String> = Vec::with_capacity(files.len());
+        for ((file, path), item) in files.iter().zip(&before.paths).zip(&matched_items) {
+            if !item.fingerprint.is_empty() {
+                found.push(item.fingerprint.clone());
+            } else {
+                let Ok(file_path) = sandbox.resolve_no_symlink(file.root_id, file.relative_path)
+                else {
+                    return Ok(false);
+                };
+                let Ok(hashed) = crate::publish::paths::hash_regular_file(&file_path) else {
+                    return Ok(false);
+                };
+                let after = automatic::path_revision_from_stat(
+                    file.root_id,
+                    file.relative_path,
+                    hashed.stat,
+                );
+                if path.as_deref() != Some(after.as_str()) {
+                    return Ok(false);
+                }
+                found.push(hashed.sha256);
+            }
         }
         let now = self.parts.clock.now_secs();
         self.parts
@@ -466,7 +490,7 @@ impl Management {
                             release_mbid: identities.release.as_deref(),
                             release_track_mbid: identity.release_track.as_deref(),
                             path_revision: path.clone(),
-                            found_sha256: Some(sha),
+                            found_sha256: Some(sha.as_str()),
                             sources_deferred: false,
                         },
                         now,

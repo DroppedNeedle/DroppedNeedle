@@ -20202,6 +20202,11 @@ export interface components {
             overrides?: null | components["schemas"]["LibraryManagementRootOverrides"];
             profile_id: string;
             selection: components["schemas"]["ManagementSelectionBody"];
+            /**
+             * @description Plan only albums previously organized under older rules (excluding
+             *     excluded and taken-over albums).
+             */
+            stale_rules_only?: boolean;
             /** @description Move the files into this library folder instead of their own. */
             target_root_id?: string | null;
         };
@@ -21702,6 +21707,8 @@ export interface components {
             organized_albums: number;
             policy: components["schemas"]["IdentificationPolicy"];
             root_id: string;
+            /** Format: int64 */
+            stale_rules_albums: number;
             /** Format: int64 */
             waiting_clean_albums: number;
         };

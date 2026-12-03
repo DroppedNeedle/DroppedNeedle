@@ -727,6 +727,51 @@ droppedneedle_kernel::sql! {
                COALESCE(SUM(CASE WHEN is_excluded THEN 1 ELSE 0 END), 0) AS excluded_albums \
         FROM album_flags \
         GROUP BY root_id";
+    /// Filter candidate album ids (`?1` JSON array) to only those following
+    /// older rules relative to the preview's pins (`?2` profile_id, `?3` JSON
+    /// array of accepted profile revisions, `?4` naming_revision, `?5`
+    /// tagging_scripts_key), using the same predicate as [`OVERVIEW_ROOT_COUNTS`]
+    /// and excluding excluded and taken-over albums.
+    pub(super) STALE_RULES_ALBUMS = "WITH candidate_albums AS ( \
+            SELECT value AS album_id FROM json_each(?1) \
+        ), \
+        accepted_profile_revs AS ( \
+            SELECT value AS profile_rev FROM json_each(?3) \
+        ), \
+        job_scripts AS ( \
+            SELECT js.job_id, \
+                   COALESCE( \
+                       (SELECT group_concat(json_extract(ts.value, '$.id') || ':' || json_extract(ts.value, '$.revision'), char(10)) \
+                        FROM (SELECT value FROM json_each(js.profile_snapshot_json, '$.tagging_scripts') ORDER BY CAST(key AS INTEGER)) ts), \
+                       '' \
+                   ) AS tagging_scripts_key \
+            FROM library_management_job_snapshots js \
+            WHERE js.job_id IN ( \
+                SELECT DISTINCT s.last_operation_job_id \
+                FROM candidate_albums ca \
+                JOIN local_tracks t ON t.local_album_id = ca.album_id AND +t.availability = 'indexed' \
+                JOIN library_track_management_state s ON s.local_track_id = t.id \
+                WHERE s.last_operation_job_id IS NOT NULL \
+            ) \
+        ) \
+        SELECT DISTINCT ca.album_id \
+        FROM candidate_albums ca \
+        JOIN local_albums a ON a.id = ca.album_id AND " + (owned_album!("a")) + " \
+        JOIN local_tracks t ON t.local_album_id = a.id AND +t.availability = 'indexed' \
+        JOIN library_track_management_state s ON s.local_track_id = t.id \
+        LEFT JOIN accepted_profile_revs apr ON apr.profile_rev = s.applied_profile_revision \
+        LEFT JOIN job_scripts jsc ON jsc.job_id = s.last_operation_job_id \
+        WHERE ?2 <> '' \
+          AND NOT EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) \
+          AND NOT EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) \
+          AND s.last_outcome = 'succeeded' \
+          AND ( \
+              s.applied_profile_id IS NOT ?2 \
+              OR apr.profile_rev IS NULL \
+              OR s.applied_naming_script_revision IS NOT ?4 \
+              OR jsc.job_id IS NULL \
+              OR jsc.tagging_scripts_key IS NOT ?5 \
+          )";
     /// Most recent active/running management job for the overview card.
     pub(super) OVERVIEW_ACTIVE_JOB = "SELECT j.id, s.mode, s.phase, j.state, j.expected_work_count, \
         j.completed_count, j.succeeded_count, j.failed_count, j.created_at, j.updated_at \

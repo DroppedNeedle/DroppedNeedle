@@ -244,6 +244,7 @@ fn write_source(fix: &Fixture, root: &str, rel: &str, bytes: &[u8]) -> FileFinge
     FileFingerprint {
         size: bytes.len() as u64,
         sha256: sha256_hex(bytes),
+        stat: None,
     }
 }
 
@@ -465,6 +466,7 @@ fn seal_refuses_stale_or_unsealed_previews() {
                     FileFingerprint {
                         size: 3,
                         sha256: "changed".to_string(),
+                        stat: None,
                     },
                 );
             },
@@ -2407,6 +2409,7 @@ fn generated_files_land_and_go_away_journaled() {
         sha256: sha256_hex(
             &std::fs::read(fix.sandbox.resolve("music", "staging/a.flac").unwrap()).unwrap(),
         ),
+        stat: None,
     };
     let mut item = plan_item(
         "track-a",
@@ -4782,6 +4785,7 @@ fn undo_input(published_sha: &str) -> UndoInput {
         published: FileFingerprint {
             size: 10,
             sha256: published_sha.to_string(),
+            stat: None,
         },
         published_root: "music".to_string(),
         published_rel: "organized/a.flac".to_string(),
@@ -4798,6 +4802,7 @@ fn undo_live(published_sha: &str) -> UndoLive {
         FileFingerprint {
             size: 10,
             sha256: published_sha.to_string(),
+            stat: None,
         },
     );
     let mut locations = BTreeMap::new();
@@ -4851,6 +4856,7 @@ fn plan_undo_blocks_changed_moved_and_occupied() {
         FileFingerprint {
             size: 10,
             sha256: "published-sha".to_string(),
+            stat: None,
         },
     );
     moved.locations.insert(
@@ -4897,10 +4903,12 @@ fn baseline_input() -> BaselineInput {
         current: FileFingerprint {
             size: 12,
             sha256: "current-sha".to_string(),
+            stat: None,
         },
         pinned_current: FileFingerprint {
             size: 12,
             sha256: "current-sha".to_string(),
+            stat: None,
         },
         identity: test_identity(),
         pinned_identity: test_identity(),
@@ -4932,6 +4940,7 @@ fn baseline_restore_blocks_missing_changed_and_occupied() {
         current: FileFingerprint {
             size: 99,
             sha256: "other".to_string(),
+            stat: None,
         },
         ..input.clone()
     };
@@ -5109,6 +5118,7 @@ fn capability_gate_rejects_wma_and_unhandled_capabilities() {
     let fp = FileFingerprint {
         size: 1,
         sha256: "x".to_string(),
+        stat: None,
     };
     // WMA has no reader, so no plan can name it: a stored one that does
     // never decodes.
@@ -5210,6 +5220,7 @@ fn retag_bundle(
     let fingerprint = FileFingerprint {
         size: bytes.len() as u64,
         sha256: sha256_hex(&bytes),
+        stat: None,
     };
     let mut item = plan_item("track-s", rel, rel, fingerprint, PlanKind::SamePath);
     item.managed_updates
@@ -5456,6 +5467,7 @@ fn mp3_unknown_frames_survive_publish_staging() {
     let fp = FileFingerprint {
         size: bytes.len() as u64,
         sha256: sha256_hex(&bytes),
+        stat: None,
     };
     let mut item = plan_item(
         "track-s",
@@ -7490,6 +7502,7 @@ fn swap_crash_point_matrix_recovers_and_unwinds_cleanly() {
     let fp_b = FileFingerprint {
         size: hashed_b.size,
         sha256: hashed_b.sha256,
+        stat: None,
     };
     let orig_a = std::fs::read(fix.sandbox.resolve("music", "staging/a.flac").unwrap()).unwrap();
     let orig_b = std::fs::read(&path_b).unwrap();
@@ -7594,6 +7607,7 @@ fn swap_crash_point_matrix_recovers_and_unwinds_cleanly() {
     let fp_pb = FileFingerprint {
         size: hashed_pb.size,
         sha256: hashed_pb.sha256,
+        stat: None,
     };
     let orig_pa = std::fs::read(&path_pa).unwrap();
     let orig_pb = std::fs::read(&path_pb).unwrap();
@@ -8721,6 +8735,7 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         FileFingerprint {
             size: fp_mid_a.size,
             sha256: fp_mid_a.sha256,
+            stat: None,
         },
         PlanKind::SamePath,
     );
@@ -8739,6 +8754,7 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         FileFingerprint {
             size: fp_mid_b.size,
             sha256: fp_mid_b.sha256,
+            stat: None,
         },
         PlanKind::SamePath,
     );
@@ -8813,6 +8829,7 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         FileFingerprint {
             size: fp_mid_a2.size,
             sha256: fp_mid_a2.sha256,
+            stat: None,
         },
         PlanKind::Move,
     );
@@ -8868,6 +8885,7 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         FileFingerprint {
             size: fp_a_raw.size,
             sha256: fp_a_raw.sha256,
+            stat: None,
         },
         PlanKind::Move,
     );
@@ -8925,6 +8943,7 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         FileFingerprint {
             size: fp_a_v1.size,
             sha256: fp_a_v1.sha256,
+            stat: None,
         },
         PlanKind::Move,
     );
@@ -8938,6 +8957,7 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         rewritten: Some(FileFingerprint {
             size: rewritten_m3u.len() as u64,
             sha256: rewritten_sha,
+            stat: None,
         }),
     });
     let brw = PlanBundle {
@@ -9291,6 +9311,7 @@ fn inline_refresh_and_zero_trigger_storm_on_pure_move_and_tag_edits() {
     let fp_moved = FileFingerprint {
         size: moved_stat.size,
         sha256: sha256_hex(&std::fs::read(&moved_path).unwrap()),
+        stat: None,
     };
     let mut seed_updates = TagUpdates::new();
     seed_updates.insert(
@@ -9339,6 +9360,7 @@ fn inline_refresh_and_zero_trigger_storm_on_pure_move_and_tag_edits() {
     let fp_after_seed = FileFingerprint {
         size: stat_after_seed.size,
         sha256: sha256_hex(&std::fs::read(&moved_path).unwrap()),
+        stat: None,
     };
     let mut title_updates = TagUpdates::new();
     title_updates.insert(
@@ -9406,6 +9428,7 @@ fn inline_refresh_and_zero_trigger_storm_on_pure_move_and_tag_edits() {
     let fp_before_genre = FileFingerprint {
         size: stat_before_genre.size,
         sha256: sha256_hex(&std::fs::read(&moved_path).unwrap()),
+        stat: None,
     };
     let mut genre_updates = TagUpdates::new();
     genre_updates.insert(TagTarget::Field(TagField::Genre), vec!["Jazz".to_owned()]);
@@ -9553,6 +9576,7 @@ fn loudness_and_sound_analyses_carry_forward_on_audio_preserving_publish() {
     let fp_now = FileFingerprint {
         size: stat_now.size,
         sha256: sha256_hex(&std::fs::read(&moved_path).unwrap()),
+        stat: None,
     };
     let mut updates = TagUpdates::new();
     updates.insert(
@@ -9627,6 +9651,7 @@ fn loudness_and_sound_analyses_carry_forward_on_audio_preserving_publish() {
     let fp_before_final = FileFingerprint {
         size: stat_before_final.size,
         sha256: sha256_hex(&std::fs::read(&moved_path).unwrap()),
+        stat: None,
     };
     let mut final_item = plan_item(
         "track-a",
@@ -9800,6 +9825,7 @@ fn post_cleanup_watcher_sync_and_empty_root_baseline_guard() {
     let fp_dir1 = FileFingerprint {
         size: stat_dir1.size,
         sha256: sha256_hex(&std::fs::read(&dir1_path).unwrap()),
+        stat: None,
     };
     let mut updates = TagUpdates::new();
     updates.insert(TagTarget::Field(TagField::Title), vec!["Synced".to_owned()]);
@@ -10611,6 +10637,7 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
     let healed_fp = FileFingerprint {
         size: healed_bytes.len() as u64,
         sha256: sha256_hex(&healed_bytes),
+        stat: None,
     };
     let undo_plan = plan_undo(
         "bundle-heal-1",
@@ -10678,6 +10705,7 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
     let fp2 = FileFingerprint {
         size: after_undo_bytes.len() as u64,
         sha256: orig_sha.clone(),
+        stat: None,
     };
     let mut item2 = plan_item(
         "track-a",
@@ -10719,6 +10747,7 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
     let healed2_fp = FileFingerprint {
         size: healed2_bytes.len() as u64,
         sha256: sha256_hex(&healed2_bytes),
+        stat: None,
     };
     let base_plan = plan_baseline_restore(
         &[BaselineInput {
@@ -10843,6 +10872,7 @@ fn normalize_tags_on_mixed_v23_mp3_with_empty_updates_upgrades_and_restores_exac
     let healed_fp = FileFingerprint {
         size: healed_bytes.len() as u64,
         sha256: sha256_hex(&healed_bytes),
+        stat: None,
     };
 
     let mut bad_restore_item = plan_item(

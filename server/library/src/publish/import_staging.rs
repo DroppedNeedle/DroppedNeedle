@@ -105,7 +105,11 @@ pub(crate) fn copy_in(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    Ok(FileFingerprint { size, sha256 })
+    Ok(FileFingerprint {
+        size,
+        sha256,
+        stat: None,
+    })
 }
 
 /// Remove import folders a stopped process left behind, once no publish

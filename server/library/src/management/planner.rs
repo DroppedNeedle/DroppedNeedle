@@ -186,6 +186,11 @@ pub struct PlanContext<'a> {
     /// skips full-file SHA-256 hashing of source audio and sidecar files while
     /// still proving regular symlink-free files and reading their byte sizes.
     pub hash_source_files: bool,
+    /// When `true` alongside `hash_source_files`, reuses cached `written_sha256`
+    /// for unchanged managed tracks and pins exact [`FileStat`] instead of
+    /// reading audio bytes for never-managed tracks (deferring full hashing to
+    /// apply, no-change recording, or collision checks).
+    pub defer_unmanaged_hash: bool,
     /// When `true`, plan directly from the album's local tags (`local:<album_id>`)
     /// even if a match or match flag exists (used by inline `UseLocalTags` replan).
     pub force_local_tags: bool,
@@ -1067,17 +1072,95 @@ fn plan_file(
         ctx.sandbox.root_dir(&track.root_id).map_err(unreadable)?,
         &path,
     );
-    let fingerprint = if ctx.hash_source_files {
-        let hashed = crate::publish::paths::hash_regular_file(&path).map_err(unreadable)?;
-        FileFingerprint {
-            size: hashed.size,
-            sha256: hashed.sha256,
-        }
-    } else {
+    let fingerprint = if !ctx.hash_source_files {
         let size = crate::publish::paths::stat_regular_file(&path).map_err(unreadable)?;
         FileFingerprint {
             size,
             sha256: String::new(),
+            stat: None,
+        }
+    } else if ctx.defer_unmanaged_hash {
+        let (_, stat) = crate::publish::paths::open_regular(&path).map_err(unreadable)?;
+        let hint = match ctx
+            .parts
+            .db
+            .read_blocking("management.track_hash_hint", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(crate::publish::record::hash_hint(
+                    conn, &track.id,
+                )?)
+            }) {
+            Ok(hint) => Some(hint),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    track = track.id,
+                    "hash hint read failed; hashing source file"
+                );
+                None
+            }
+        };
+        if let Some(hint) = hint {
+            let live_stat_rev = crate::scan::exact_stat_revision(stat.size, stat.mtime_ns);
+            let stat_matches = stat.mtime_ns >= 0
+                && hint.managed_path_revision.as_deref().is_some_and(|stored| {
+                    stored
+                        == super::automatic::path_revision_from_stat(
+                            &track.root_id,
+                            &track.relative_path,
+                            stat,
+                        )
+                })
+                && hint
+                    .written_stat_revision
+                    .as_deref()
+                    .is_none_or(|ws| ws == live_stat_rev);
+            if let Some(sha) = hint.written_sha256.as_deref().filter(|sha| {
+                !sha.is_empty()
+                    && stat_matches
+                    && hint
+                        .applied_projection_hash
+                        .as_deref()
+                        .is_none_or(|applied| applied == *sha)
+            }) {
+                // Layer 1: already-managed track whose on-disk stat matches our
+                // recorded state; reuse stored hash without reading audio bytes.
+                FileFingerprint {
+                    size: stat.size,
+                    sha256: sha.to_owned(),
+                    stat: Some(stat),
+                }
+            } else if hint.written_sha256.is_some() || hint.has_v2_record || hint.stands_in {
+                // Existing record whose stat no longer matches, v2 record, or
+                // missing-sibling stand-in: hash now for takeover detection.
+                let hashed = crate::publish::paths::hash_regular_file(&path).map_err(unreadable)?;
+                FileFingerprint {
+                    size: hashed.size,
+                    sha256: hashed.sha256,
+                    stat: Some(hashed.stat),
+                }
+            } else {
+                // Layer 2: never-managed track; pin exact FileStat and defer
+                // SHA-256 hashing until apply, no-change recording, or collision.
+                FileFingerprint {
+                    size: stat.size,
+                    sha256: String::new(),
+                    stat: Some(stat),
+                }
+            }
+        } else {
+            let hashed = crate::publish::paths::hash_regular_file(&path).map_err(unreadable)?;
+            FileFingerprint {
+                size: hashed.size,
+                sha256: hashed.sha256,
+                stat: Some(hashed.stat),
+            }
+        }
+    } else {
+        let hashed = crate::publish::paths::hash_regular_file(&path).map_err(unreadable)?;
+        FileFingerprint {
+            size: hashed.size,
+            sha256: hashed.sha256,
+            stat: Some(hashed.stat),
         }
     };
     let writable = tags::save::writable(format);
@@ -3649,11 +3732,13 @@ fn plan_track_stem_sidecars(
                     crate::publish::paths::hash_regular_file(&path).map(|hashed| FileFingerprint {
                         size: hashed.size,
                         sha256: hashed.sha256,
+                        stat: Some(hashed.stat),
                     })
                 } else {
                     crate::publish::paths::stat_regular_file(&path).map(|size| FileFingerprint {
                         size,
                         sha256: String::new(),
+                        stat: None,
                     })
                 }
             });
@@ -3803,6 +3888,7 @@ fn plan_folder_sidecars(
                             rewritten = Some(FileFingerprint {
                                 size: new_bytes.len() as u64,
                                 sha256,
+                                stat: None,
                             });
                         }
                         Err(error) => {
@@ -3870,11 +3956,13 @@ fn plan_folder_sidecars(
                     crate::publish::paths::hash_regular_file(&path).map(|hashed| FileFingerprint {
                         size: hashed.size,
                         sha256: hashed.sha256,
+                        stat: Some(hashed.stat),
                     })
                 } else {
                     crate::publish::paths::stat_regular_file(&path).map(|size| FileFingerprint {
                         size,
                         sha256: String::new(),
+                        stat: None,
                     })
                 }
             });

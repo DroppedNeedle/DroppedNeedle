@@ -393,6 +393,10 @@ pub struct JobIntent {
     pub skip_organized: bool,
     /// True when the preview was asked to fetch uncached online enrichments live.
     pub fetch_online: bool,
+    /// Plan only albums previously organized under older rules (excluding
+    /// excluded and taken-over albums).
+    #[serde(default)]
+    pub stale_rules_only: bool,
     /// Per-root policy revisions (`root_id -> policy::root_revision`) for only
     /// the source and destination roots touched by this job.
     pub touched_root_policy_revisions: BTreeMap<String, String>,

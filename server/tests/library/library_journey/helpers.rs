@@ -1564,6 +1564,7 @@ impl ManagedLibrary {
                     overrides: None,
                     include_organized,
                     fetch_online: true,
+                    stale_rules_only: false,
                 },
                 "admin",
             )
@@ -1638,6 +1639,7 @@ impl ManagedLibrary {
                     overrides: Some(overrides),
                     include_organized: false,
                     fetch_online: true,
+                    stale_rules_only: false,
                 },
                 "admin",
             )
@@ -1847,6 +1849,7 @@ impl ManagedLibrary {
                 overrides: None,
                 include_organized: false,
                 fetch_online: true,
+                stale_rules_only: false,
             },
         )
         .await

@@ -290,9 +290,26 @@ describe('OrganizeTab', () => {
 			expected_policy_revision: 'pol-1',
 			include_organized: false,
 			fetch_online: false,
+			stale_rules_only: false,
 			idempotency_key: 'uuid-1'
 		});
 		expect(h.rememberToken).toHaveBeenCalledWith('prev-1', 'tok-1');
 		expect(h.onPreviewChange).toHaveBeenCalledWith('prev-1');
+	});
+
+	it('scopes Review updates to stale_rules_only', async () => {
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await page.getByRole('button', { name: 'Review updates' }).click();
+		expect(h.createPreview).toHaveBeenCalledWith({
+			selection: { kind: 'roots', ids: ['root-1'] },
+			profile_id: 'prof-1',
+			expected_settings_revision: 'set-1',
+			expected_policy_revision: 'pol-1',
+			include_organized: false,
+			fetch_online: false,
+			stale_rules_only: true,
+			idempotency_key: 'uuid-1'
+		});
 	});
 });

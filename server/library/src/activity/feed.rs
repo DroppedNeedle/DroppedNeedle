@@ -12,7 +12,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::store::{DeferredJob, IdentificationSnapshot, OperationWork};
-use crate::jobs::{OperationKind, OperationState};
+use crate::jobs::{ControlRequest, OperationKind, OperationState};
 use crate::scan::models::{Counter, Counters, ScanPhase, ScanRun, ScanState};
 
 /// A failed scan stays on the strip this long after it ended.
@@ -433,14 +433,16 @@ fn operation_item(job: &OperationWork) -> WorkItem {
     };
     // The list holds queued, running and paused jobs; the rest are spelled
     // out so a new state cannot pass unnoticed.
-    let state = match job.state {
-        OperationState::Queued => ActivityState::Queued,
-        OperationState::Running => ActivityState::Running,
-        OperationState::Paused => ActivityState::Paused,
-        OperationState::Ready => ActivityState::Idle,
-        OperationState::Succeeded => ActivityState::Completed,
-        OperationState::Failed => ActivityState::Failed,
-        OperationState::Cancelled | OperationState::Stopped => ActivityState::Cancelled,
+    let state = match (job.state, job.control_request) {
+        (OperationState::Queued, _) => ActivityState::Queued,
+        (OperationState::Running, ControlRequest::Stop) => ActivityState::Stopping,
+        (OperationState::Running, ControlRequest::Pause) => ActivityState::Pausing,
+        (OperationState::Running, ControlRequest::None) => ActivityState::Running,
+        (OperationState::Paused, _) => ActivityState::Paused,
+        (OperationState::Ready, _) => ActivityState::Idle,
+        (OperationState::Succeeded, _) => ActivityState::Completed,
+        (OperationState::Failed, _) => ActivityState::Failed,
+        (OperationState::Cancelled | OperationState::Stopped, _) => ActivityState::Cancelled,
     };
     let mut work = WorkItem::new(&job.id, kind, state, unit);
     work.phase = match (job.kind, job.phase.as_deref()) {
