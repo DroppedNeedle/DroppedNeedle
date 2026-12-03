@@ -437,7 +437,6 @@ async fn search_responses(
     }
 }
 
-/// Plain array body `[{filename, size}]` -> 201 `{Enqueued, Failed}` (v2).
 /// slskd's 409 while its Soulseek server connection is not connected and
 /// logged in. The search text is the one a live slskd answered (#533); the
 /// enqueue text follows the same pattern and was not captured.
@@ -449,6 +448,7 @@ fn refused(what: &str) -> Response {
         .into_response()
 }
 
+/// Plain array body `[{filename, size}]` -> 201 `{Enqueued, Failed}` (v2).
 async fn enqueue(
     State(state): State<AppState>,
     headers: HeaderMap,

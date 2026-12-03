@@ -293,13 +293,20 @@ impl<T: SlskdHttp> SlskdRepository<T> {
     /// the music, so that answers as slskd being away: the task waits
     /// rather than failing.
     async fn nothing_found(&self) -> Result<Vec<SearchResult>, ClientError> {
-        if logged_in(&self.client.health_check().await?) == Some(false) {
-            return Err(ClientError::Unavailable {
+        match self.client.health_check().await {
+            Ok(info) if logged_in(&info) == Some(false) => Err(ClientError::Unavailable {
                 service: Service::Slskd,
                 detail: NOT_LOGGED_IN.to_owned(),
-            });
+            }),
+            Ok(_) => Ok(Vec::new()),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "slskd login check failed after empty search; treating search as empty"
+                );
+                Ok(Vec::new())
+            }
         }
-        Ok(Vec::new())
     }
 
     /// Enqueue files from one peer. The correlation key is
