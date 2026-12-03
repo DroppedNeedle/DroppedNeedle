@@ -71,7 +71,7 @@ Target the attribute with an attribute selector:
   font-size: 0.8rem;
 }
 
-[data-part="sidebar"] [data-part="button"] {
+[data-part="page-header"] [data-part="button"] {
   border-radius: 0;
 }
 ```

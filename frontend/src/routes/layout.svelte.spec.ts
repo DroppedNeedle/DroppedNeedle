@@ -328,6 +328,7 @@ describe('+layout.svelte sidebar', () => {
 				};
 				return appearance;
 			},
+			'GET /api/v3/admin/problems': { checked_at: 0, problems: [] },
 			'GET /api/v3/system/health': { degraded: [] },
 			'GET /api/v3/version': { version: '3.2.0', build_date: '' },
 			'GET /api/v3/version/check-update': {
@@ -366,8 +367,16 @@ describe('+layout.svelte sidebar', () => {
 		await expect
 			.element(page.getByRole('checkbox', { name: 'Collapse sidebar', includeHidden: true }))
 			.toBeChecked();
-		const collapseButton = page.getByTitle('Collapse sidebar');
+		const collapseButton = page.getByRole('button', { name: 'Collapse sidebar' });
 		await expect.element(collapseButton).toBeVisible();
+		await expect.element(collapseButton).toHaveAttribute('aria-expanded', 'true');
+		await expect.element(page.getByRole('button', { name: 'Log out' })).toBeVisible();
+		await expect.element(page.getByText('Collapse sidebar', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Log out', { exact: true })).toBeVisible();
+		// Rotation stays on the icon only so the visible label text is never mirrored.
+		expect(
+			getComputedStyle(page.getByText('Collapse sidebar', { exact: true }).element()).transform
+		).toBe('none');
 
 		await collapseButton.click();
 		await expect
@@ -376,14 +385,82 @@ describe('+layout.svelte sidebar', () => {
 		await expect
 			.element(page.getByRole('checkbox', { name: 'Expand sidebar', includeHidden: true }))
 			.not.toBeChecked();
+		const expandButton = page.getByRole('button', { name: 'Expand sidebar' });
+		await expect.element(expandButton).toHaveAttribute('aria-expanded', 'false');
+		await expect.element(page.getByText('Expand sidebar', { exact: true })).not.toBeVisible();
+		await expect.element(page.getByText('Log out', { exact: true })).not.toBeVisible();
+		// Collapsed rail allows tooltip-right overflow instead of clipping footer tooltips.
+		const rail = document.querySelector<HTMLElement>('.dn-rail');
+		expect(rail).not.toBeNull();
+		expect(getComputedStyle(rail!).overflow).toBe('visible');
 
-		await page.getByTitle('Expand sidebar').click();
+		await expandButton.click();
 		await expect
 			.poll(() => api.calls('PUT /api/v3/me/appearance').at(-1)?.body)
 			.toEqual({ sidebar_expanded: true });
 		await expect
 			.element(page.getByRole('checkbox', { name: 'Collapse sidebar', includeHidden: true }))
 			.toBeChecked();
+		await expect.element(page.getByText('Collapse sidebar', { exact: true })).toBeVisible();
+	});
+
+	it('shows Settings label in the expanded sidebar footer and marks it active on /settings', async () => {
+		const appearance: components['schemas']['MyAppearance'] = {
+			theme: 'dark',
+			custom_css: { text: '', enabled: true, saved_at: null },
+			sidebar_expanded: true,
+			site: { css: '', allow_user_css: true },
+			stored: true
+		};
+		fakeApi({
+			'GET /api/v3/me/appearance': () => appearance,
+			'GET /api/v3/admin/problems': { checked_at: 0, problems: [] },
+			'GET /api/v3/system/health': { degraded: [] },
+			'GET /api/v3/version': { version: '3.2.0', build_date: '' },
+			'GET /api/v3/version/check-update': {
+				check_failed: false,
+				comparison_failed: false,
+				current_version: '3.2.0',
+				latest_version: '3.3.0',
+				update_available: true
+			},
+			'GET /api/v3/version/releases': [],
+			'GET /api/v3/download/access': { allowed: false },
+			'GET /api/v3/library/activity': { items: [], revisions: {}, work_items: [] },
+			'GET /api/v3/library/stats': {
+				check_count: 0,
+				favorite_albums: 0,
+				favorite_artists: 0,
+				favorite_tracks: 0,
+				format_breakdown: {},
+				guess_count: 0,
+				local_only_count: 0,
+				looks_wrong_count: 0,
+				not_found_count: 0,
+				review_count: 0,
+				total_albums: 0,
+				total_artists: 0,
+				total_size_bytes: 0,
+				total_tracks: 0
+			},
+			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
+			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
+			'GET /api/v3/me/section-prefs': { pages: {} }
+		});
+		const prevPath = window.location.pathname;
+		window.history.replaceState({}, '', '/settings');
+		routeState.pathname = '/settings';
+		try {
+			authStore.setUser({ ...testUser('admin'), id: 'admin-shell-sidebar' });
+			await renderLayout();
+
+			const settingsLink = page.getByRole('link', { name: /Settings/i }).first();
+			await expect.element(settingsLink).toBeVisible();
+			await expect.element(settingsLink).toHaveAttribute('aria-current', 'page');
+			await expect.element(settingsLink.getByText('Settings', { exact: true })).toBeVisible();
+		} finally {
+			window.history.replaceState({}, '', prevPath);
+		}
 	});
 
 	it('leaves #main-drawer unchecked on narrow viewports so mobile scrolling is not locked', async () => {
@@ -398,6 +475,7 @@ describe('+layout.svelte sidebar', () => {
 		const api = fakeApi({
 			'GET /api/v3/me/appearance': () => appearance,
 			'PUT /api/v3/me/appearance': () => appearance,
+			'GET /api/v3/admin/problems': { checked_at: 0, problems: [] },
 			'GET /api/v3/system/health': { degraded: [] },
 			'GET /api/v3/version': { version: '3.2.0', build_date: '' },
 			'GET /api/v3/version/check-update': {

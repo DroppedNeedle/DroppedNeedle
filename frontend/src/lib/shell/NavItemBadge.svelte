@@ -46,7 +46,7 @@
 		</span>
 	{:else}
 		<span
-			class="pointer-events-none absolute -top-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-accent text-accent-content shadow-sm shadow-accent/30"
+			class="pointer-events-none absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-info text-info-content ring-1 ring-base-100"
 		>
 			<CircleArrowUp class="h-3 w-3" />
 		</span>

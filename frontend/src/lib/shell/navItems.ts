@@ -250,7 +250,7 @@ export const navItems: NavItem[] = [
 		updateHref: '/settings?tab=about',
 		audience: 'admin',
 		badge: 'update',
-		sidebar: { group: 'footer' },
+		sidebar: { group: 'footer', active: within('/settings') },
 		bottom: { active: within('/settings') }
 	}
 ];

@@ -429,6 +429,9 @@
 		{viewer}
 		updateAvailable={versionUpdateAvailable}
 		onsearch={() => (searchOpen = true)}
+		ontoggle={() => {
+			if (isDesktopSidebar) saveSidebar(!sidebarStore.expanded);
+		}}
 	/>
 </div>
 
