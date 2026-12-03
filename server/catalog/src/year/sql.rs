@@ -56,7 +56,35 @@ droppedneedle_kernel::sql! {
          LEFT JOIN local_artist_external_identities ai \
            ON ai.local_artist_id = h.local_artist_id AND " + (musicbrainz!("ai")) + " \
          WHERE " + COUNTED + " ORDER BY h.played_at";
-    pub(crate) row YearPlay for [YEAR_PLAYS] {
+    /// The person `?1`'s imported ListenBrainz listens from `?2` up to `?3`,
+    /// oldest first, in the shape of [`YEAR_PLAYS`], for a year that counts
+    /// them. A listen is the library's song when a track carries its
+    /// recording, and the library's artist when one carries its artist id;
+    /// otherwise it counts under its own names. Its length is its track's,
+    /// so a listen the library lacks adds no time.
+    pub(super) YEAR_LISTENS = "SELECT l.listened_at AS played_at, \
+         t.id AS track_id, t.title AS track_title, l.track_name AS track_name, \
+         a.id AS album_id, a.title AS album_title, \
+         COALESCE(" + (owned_album!("a")) + ", 0) AS album_listed, \
+         r.id AS artist_id, r.display_name AS artist_display, \
+         " + PLACEHOLDER + " AS artist_placeholder, \
+         lower(l.artist_mbid) AS artist_mbid, l.artist_name AS artist_name, \
+         lower(NULLIF(l.recording_mbid, '')) AS recording, \
+         CASE WHEN t.duration_seconds > 0 THEN CAST(t.duration_seconds * 1000 AS INTEGER) \
+         END AS length_ms \
+         FROM media_imported_listens l \
+         LEFT JOIN local_tracks t ON t.id = (SELECT tri.local_track_id \
+           FROM local_track_external_identities tri \
+           WHERE lower(tri.recording_mbid) = lower(l.recording_mbid) \
+           ORDER BY tri.local_track_id LIMIT 1) \
+         LEFT JOIN local_albums a ON a.id = t.local_album_id \
+         LEFT JOIN local_artists r ON r.id = (SELECT ai.local_artist_id \
+           FROM local_artist_external_identities ai \
+           WHERE lower(ai.provider_artist_id) = lower(l.artist_mbid) \
+           AND " + (musicbrainz!("ai")) + " ORDER BY ai.local_artist_id LIMIT 1) \
+         WHERE l.user_id = ?1 AND l.listened_at >= ?2 AND l.listened_at < ?3 \
+         ORDER BY l.listened_at";
+    pub(crate) row YearPlay for [YEAR_PLAYS, YEAR_LISTENS] {
         played_at: Millis,
         track_id: Option<String>,
         track_title: Option<String>,

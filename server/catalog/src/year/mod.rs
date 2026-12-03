@@ -191,7 +191,8 @@ impl YearReviews {
     }
 
     /// `user_id`'s review of `year` (as the path names it) in the zone
-    /// `asked`.
+    /// `asked`, counting their imported ListenBrainz listens beside their
+    /// plays when `listens` (their opt-in).
     ///
     /// # Errors
     ///
@@ -203,6 +204,7 @@ impl YearReviews {
         user_id: &str,
         year: &str,
         asked: Option<&ZoneName>,
+        listens: bool,
     ) -> Result<YearReview, YearError> {
         let year: i32 = year.parse().map_err(|_| YearError::NotFound)?;
         if !YEARS.contains(&year) {
@@ -224,7 +226,14 @@ impl YearReviews {
             .library
             .catalog
             .read_long("year.review", move |conn| {
-                store::read_year(conn, &user, Span { start, end }, &counting, in_progress)
+                store::read_year(
+                    conn,
+                    &user,
+                    Span { start, end },
+                    &counting,
+                    in_progress,
+                    listens,
+                )
             })
             .await?;
         let totals = &read.worked.totals;
@@ -263,6 +272,7 @@ impl YearReviews {
             month_artists: Vec::new(),
             top_genres: Vec::new(),
             genres: 0,
+            includes_listens: listens,
         };
         let Some(lists) = &read.worked.lists else {
             return Ok(review);

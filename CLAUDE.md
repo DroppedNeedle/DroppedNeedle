@@ -355,7 +355,9 @@ Run from the repo root. `make help` lists every target.
   export API (`export.rs`), then kept current by `listens.sync`, each listen
   once by its time and names. An imported listen is never a play: nothing
   writes `library_play_history` from it, no play count, scrobble or statistic
-  reads it, and a listen in the same second as one of their plays here is not
+  reads it (except Your year, only while the person turns on "Include my
+  ListenBrainz listens"), and a listen in the same second as one of their
+  plays here is not
   kept. Every import write checks the person's `media_history_imports` row
   still reads the same file, so a forget stops an import already under way.
 - "Forget my history" (`catalog/src/discover/forget.rs`) deletes a person's

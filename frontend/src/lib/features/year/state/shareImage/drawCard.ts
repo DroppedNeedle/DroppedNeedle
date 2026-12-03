@@ -543,7 +543,11 @@ function drawTicket(
 	const titleW = left + width - pad - (photo ? photo + pad : 0) - x;
 	const titleLines = wrap(ctx, `${STORY_NAME} ${year}`.toUpperCase(), TICKET_TITLE, titleW, 2);
 	const titleLineH = capHeight(ctx, TICKET_TITLE) + 12;
-	const subLines = ['DROPPEDNEEDLE', ...(ticket.soFar ? ['SO FAR'] : [])];
+	const subLines = [
+		'DROPPEDNEEDLE',
+		...(ticket.soFar ? ['SO FAR'] : []),
+		...(ticket.listens ? ['WITH LISTENBRAINZ'] : [])
+	];
 	const subLineH = capHeight(ctx, TICKET_SMALL);
 	const subGap = 8;
 	const block =

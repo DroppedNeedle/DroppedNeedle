@@ -18,6 +18,7 @@ const base: YearReview = {
 	month_artists: [],
 	top_genres: [],
 	genres: 0,
+	includes_listens: false,
 	top_albums: [],
 	top_artists: [],
 	top_songs: [],

@@ -30,7 +30,9 @@ A part with too little in it is left out: a top list needs three entries, and th
 
 Your plays made here: in the web player and in every music app you connect to DroppedNeedle (see [Connect your music app](connect-your-app.md)). A play counts for the album its track is on now, and a song on an album and on a best-of counts as one song.
 
-Your ListenBrainz history is used only to tell which artists you had heard before the year, so an artist you played for years elsewhere is not "new to you". It never adds a play, an hour or a place in a list. In your first year, with no plays here and no ListenBrainz history before it, every artist would be new, so "new to you" is left out.
+Your ListenBrainz history tells which artists you had heard before the year, so an artist you played for years elsewhere is not "new to you". On its own it adds no play, minute or place in a list.
+
+**Include my ListenBrainz listens**, at the top of the page once you have imported your ListenBrainz history (Profile > Scrobbling & Discovery), counts the year's imported listens beside your plays here: in the numbers, the lists, the story and the images, which then say so. It is off until you turn it on, it changes only your year, and this device remembers it for you. A listen counts as the library's song when one of your tracks carries its recording, and as the library's artist when one carries its artist; otherwise it counts under its own names. Its minutes are its track's length, so a listen of a song the library lacks adds a play but no minutes. A listen in the same second as one of your plays here was never imported, so nothing counts twice. In your first year, with no plays here and no ListenBrainz history before it, every artist would be new, so "new to you" is left out.
 
 How a playback ended (finished, skipped, stopped) never counts: a play is a play.
 

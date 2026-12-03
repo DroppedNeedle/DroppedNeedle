@@ -58,6 +58,7 @@ function fullYear(): Review {
 		month_artists: [],
 		top_genres: [],
 		genres: 0,
+		includes_listens: false,
 		top_albums: albums,
 		top_artists: artists,
 		top_songs: songs,
@@ -82,10 +83,14 @@ const years: Years = {
 	]
 };
 
-function serve(review: Review) {
-	fakeApi({
+function serve(review: Review, importedListens = 0) {
+	return fakeApi({
 		'GET /api/v3/me/year-in-review': years,
-		'GET /api/v3/me/year-in-review/{year}': review
+		'GET /api/v3/me/year-in-review/{year}': (request) => ({
+			...review,
+			includes_listens: request.query.get('listens') === 'true'
+		}),
+		'GET /api/v3/me/listening-history': { imported_listens: importedListens, plays: 0 }
 	});
 }
 
@@ -189,5 +194,33 @@ describe('a year in review', () => {
 		const hero = page.getByRole('region', { name: 'Your year' });
 		await expect.element(hero.getByText('Artists', { exact: true })).toBeVisible();
 		await expect.element(hero.getByText('New to you')).not.toBeInTheDocument();
+	});
+
+	it('counts ListenBrainz listens only once the person turns them on', async () => {
+		const api = serve(fullYear(), 1200);
+		await open('2025');
+
+		const hero = page.getByRole('region', { name: 'Your year' });
+		await expect.element(hero.getByText(/Plays made here/)).toBeVisible();
+		const toggle = page.getByRole('checkbox', { name: 'Include my ListenBrainz listens' });
+		await expect.element(toggle).not.toBeChecked();
+		await toggle.click();
+		await expect.element(hero.getByText(/Plays here and ListenBrainz listens/)).toBeVisible();
+		const asked = api.calls('GET /api/v3/me/year-in-review/{year}');
+		expect(asked.at(0)?.query.get('listens')).toBeNull();
+		expect(asked.at(-1)?.query.get('listens')).toBe('true');
+
+		// Turned off again, the year counts plays here only.
+		await toggle.click();
+		await expect.element(hero.getByText(/Plays made here/)).toBeVisible();
+	});
+
+	it('offers no switch to someone with no listens imported', async () => {
+		serve(fullYear());
+		await open('2025');
+		await expect.element(page.getByRole('region', { name: 'Your year' })).toBeVisible();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Include my ListenBrainz listens' }))
+			.not.toBeInTheDocument();
 	});
 });
