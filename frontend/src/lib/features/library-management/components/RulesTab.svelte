@@ -1404,12 +1404,18 @@
 									>
 										<h3
 											id="rules-group-paths"
-											class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+											class="min-w-0 font-mono text-xs font-semibold tracking-wider text-muted uppercase"
 										>
 											Where files live
 										</h3>
-										<Button variant="ghost" size="xs" onclick={() => openCustomize('naming')}>
-											Customize naming...
+										<Button
+											variant="primary"
+											size="xs"
+											icon={SlidersHorizontal}
+											class="shrink-0 max-sm:min-h-11"
+											onclick={() => openCustomize('naming')}
+										>
+											Customize naming
 										</Button>
 									</div>
 									<div class="divide-y divide-line">
@@ -1451,12 +1457,18 @@
 									>
 										<h3
 											id="rules-group-inside"
-											class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+											class="min-w-0 font-mono text-xs font-semibold tracking-wider text-muted uppercase"
 										>
 											What is inside files
 										</h3>
-										<Button variant="ghost" size="xs" onclick={() => openCustomize('tags')}>
-											Customize tags...
+										<Button
+											variant="primary"
+											size="xs"
+											icon={SlidersHorizontal}
+											class="shrink-0 max-sm:min-h-11"
+											onclick={() => openCustomize('tags')}
+										>
+											Customize tags
 										</Button>
 									</div>
 									<div class="divide-y divide-line">
@@ -1626,12 +1638,18 @@
 									>
 										<h3
 											id="rules-group-artwork"
-											class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+											class="min-w-0 font-mono text-xs font-semibold tracking-wider text-muted uppercase"
 										>
 											Artwork
 										</h3>
-										<Button variant="ghost" size="xs" onclick={() => openCustomize('artwork')}>
-											Customize artwork...
+										<Button
+											variant="primary"
+											size="xs"
+											icon={SlidersHorizontal}
+											class="shrink-0 max-sm:min-h-11"
+											onclick={() => openCustomize('artwork')}
+										>
+											Customize artwork
 										</Button>
 									</div>
 									<div class="divide-y divide-line">
