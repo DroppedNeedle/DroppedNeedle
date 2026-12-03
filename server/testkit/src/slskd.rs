@@ -6,7 +6,7 @@
 //! `(username, filename)`). No test touches a live slskd instance; every
 //! contract test runs against this on loopback.
 //!
-//! It also pins three verified behaviors as scriptable modes so the tests can assert them:
+//! It also pins verified behaviors as scriptable modes so the tests can assert them:
 //!
 //! - 429 single-op: one-shot flags make the next search or enqueue answer
 //!   429 (slskd permits only one concurrent operation).
@@ -14,6 +14,8 @@
 //!   with zero peers, the live-verified "a specific query sometimes returns
 //!   nothing when a broader one returns thousands" that justifies the query
 //!   ladder (v2 `search_album`).
+//! - Duplicate files: an enqueue that names a file twice answers 500, as
+//!   slskd 0.25.1 does (issue #677).
 //! - Partial rejection: enqueued filenames containing `REJECT-ME` land in
 //!   `Failed`, so the accepted-filenames correlation test can fail.
 
@@ -471,6 +473,21 @@ async fn enqueue(
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 Json(json!({"detail": "only one concurrent operation is permitted"})),
+            )
+                .into_response();
+        }
+        // slskd refuses a request that names a file twice, with this text
+        // (0.25.1, issue #677). 0.25.1 and 0.26.2 compare name and size,
+        // slskd's main branch the name alone, which this follows.
+        let mut names = std::collections::HashSet::new();
+        if !files
+            .iter()
+            .filter_map(|entry| entry.get("filename").and_then(Value::as_str))
+            .all(|name| names.insert(name))
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Two or more files in request are duplicated (Parameter 'files')",
             )
                 .into_response();
         }
