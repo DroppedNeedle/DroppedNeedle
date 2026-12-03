@@ -95,7 +95,7 @@
 </script>
 
 {#if href}
-	<SectionHead title="New from your artists" {href} moreLabel="All">
+	<SectionHead title="New from your artists" {href}>
 		{#snippet chips()}
 			<span class="dn-arrivals__when">
 				Last 90 days{#if updated}&nbsp;- updated {updated}{/if}

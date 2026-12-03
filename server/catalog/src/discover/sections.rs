@@ -65,7 +65,7 @@ pub enum SectionKey {
     DailyMixes,
     /// Discover: album radios per seed artist.
     RadioSections,
-    /// Discover: the last 90 days' releases from the person's artists.
+    /// Home and Discover: the last 90 days' releases from the person's artists.
     NewFromYourArtists,
     /// Discover: albums missing from artists the person plays and the
     /// library collects.
@@ -326,6 +326,14 @@ pub const SECTIONS: &[SectionDef] = &[
         "The newest imports in your library.",
         Some(Requires::Library),
         B::Library,
+    ),
+    home(
+        K::NewFromYourArtists,
+        Z::ForYou,
+        "New from your artists",
+        "New music from artists you play, own or follow.",
+        None,
+        B::Personal,
     ),
     home(
         K::GenreList,

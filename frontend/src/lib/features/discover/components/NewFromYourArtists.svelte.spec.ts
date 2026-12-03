@@ -88,7 +88,7 @@ describe('NewFromYourArtists.svelte', () => {
 		await expect.element(list.getByText('Someone - EP - Live')).toBeVisible();
 		await expect.element(list.getByText('New from Someone, close to Radiohead.')).toBeVisible();
 		await expect
-			.element(page.getByRole('link', { name: /^All/ }))
+			.element(page.getByRole('link', { name: /^See all/ }))
 			.toHaveAttribute('href', withBasePath('/discover/new-releases'));
 
 		await list.getByRole('button', { name: 'Keep Plain Single' }).click();
