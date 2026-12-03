@@ -89,6 +89,13 @@ impl Snapshot {
                 .unwrap_or_default()
                 .to_owned()
         };
+        if value
+            .get("root_profiles")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|map| map.len() > 1)
+        {
+            return (String::new(), "Folder defaults".to_owned());
+        }
         (text("/profile/id"), text("/profile/name"))
     }
 }

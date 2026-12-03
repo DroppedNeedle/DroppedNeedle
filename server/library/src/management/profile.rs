@@ -13,7 +13,7 @@ use crate::publish::{TagDocument, TagTarget, TagUpdate, TagUpdates};
 use crate::tags::{TagEdit, TagField, picard, save};
 use droppedneedle_kernel::runtime_config::sections::{
     FieldMode, LibraryManagement, LibraryManagementProfile, LibraryManagementRootAssignment,
-    LibraryManagementRootOverrides, TaggingScript,
+    LibraryManagementRootOverrides, MultiDiscNamingMode, TaggingScript,
 };
 
 /// Freeze the profile a manual preview runs with: the stored profile with
@@ -43,8 +43,8 @@ pub fn pin(
     Ok(pinned)
 }
 
-/// The assignment a library folder has, or the default profile when it
-/// has none.
+/// The assignment a library folder has, or an enabled manual-only default
+/// using the default profile when the folder has no stored assignment.
 pub fn root_assignment(
     stored: &LibraryManagement,
     root_id: &str,
@@ -57,8 +57,66 @@ pub fn root_assignment(
         .unwrap_or_else(|| LibraryManagementRootAssignment {
             root_id: root_id.to_owned(),
             profile_id: Some(stored.default_profile_id.clone()),
+            enabled: true,
             ..LibraryManagementRootAssignment::default()
         })
+}
+
+/// Overlay request-level overrides on top of a folder assignment's overrides.
+pub fn merge_overrides(
+    base: Option<&LibraryManagementRootOverrides>,
+    overlay: Option<&LibraryManagementRootOverrides>,
+) -> Option<LibraryManagementRootOverrides> {
+    match (base, overlay) {
+        (None, None) => None,
+        (Some(base), None) => Some(base.clone()),
+        (None, Some(overlay)) => Some(overlay.clone()),
+        (Some(base), Some(overlay)) => {
+            let (multi_disc_naming_mode, multi_disc_naming_script_id) =
+                match overlay.multi_disc_naming_mode {
+                    MultiDiscNamingMode::Inherit => (
+                        base.multi_disc_naming_mode,
+                        base.multi_disc_naming_script_id.clone(),
+                    ),
+                    MultiDiscNamingMode::Standard => (MultiDiscNamingMode::Standard, None),
+                    MultiDiscNamingMode::Script => (
+                        MultiDiscNamingMode::Script,
+                        overlay.multi_disc_naming_script_id.clone(),
+                    ),
+                };
+            Some(LibraryManagementRootOverrides {
+                metadata_enabled: overlay.metadata_enabled.or(base.metadata_enabled),
+                genres_enabled: overlay.genres_enabled.or(base.genres_enabled),
+                embedded_artwork_enabled: overlay
+                    .embedded_artwork_enabled
+                    .or(base.embedded_artwork_enabled),
+                external_artwork_enabled: overlay
+                    .external_artwork_enabled
+                    .or(base.external_artwork_enabled),
+                rename_enabled: overlay.rename_enabled.or(base.rename_enabled),
+                move_enabled: overlay.move_enabled.or(base.move_enabled),
+                move_sidecars: overlay.move_sidecars.or(base.move_sidecars),
+                naming_script_id: overlay
+                    .naming_script_id
+                    .clone()
+                    .or_else(|| base.naming_script_id.clone()),
+                multi_disc_naming_mode,
+                multi_disc_naming_script_id,
+            })
+        }
+    }
+}
+
+/// Pin a folder's assigned profile with its folder overrides plus optional
+/// request-level overrides layered on top.
+pub fn pin_root_with_overrides(
+    stored: &LibraryManagement,
+    root_id: &str,
+    request_overrides: Option<&LibraryManagementRootOverrides>,
+) -> Result<PinnedProfile, ManagementError> {
+    let mut assignment = root_assignment(stored, root_id);
+    assignment.overrides = merge_overrides(assignment.overrides.as_ref(), request_overrides);
+    pin_assignment(stored, &assignment)
 }
 
 /// A tag-only profile for the tag editor: the folder's own
@@ -155,6 +213,7 @@ pub fn pin_assignment(
         multi_disc_naming_script,
         tagging_scripts,
         overrides: assignment.overrides.clone(),
+        root_profiles: BTreeMap::new(),
     })
 }
 
@@ -192,18 +251,87 @@ pub fn tagging_scripts_revision(scripts: &[TaggingScript]) -> String {
     crate::policy::stable_hash(&payload)
 }
 
+/// Content revision of a pinned profile's tagging scripts, hashing all
+/// per-root script lists when `root_profiles` is populated.
+pub fn pinned_tagging_revision(pinned: &PinnedProfile) -> String {
+    if pinned.root_profiles.is_empty() {
+        return tagging_scripts_revision(&pinned.tagging_scripts);
+    }
+    let payload = serde_json::json!(
+        pinned
+            .root_profiles
+            .iter()
+            .map(|(root_id, root_pinned)| serde_json::json!({
+                "root_id": root_id,
+                "scripts": root_pinned
+                    .tagging_scripts
+                    .iter()
+                    .map(|script| serde_json::json!({
+                        "id": script.id,
+                        "revision": script.revision,
+                    }))
+                    .collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>()
+    );
+    crate::policy::stable_hash(&payload)
+}
+
 /// The revisions a preview pins.
 pub fn revisions(stored: &LibraryManagement, pinned: &PinnedProfile, policy: &str) -> Revisions {
-    let overrides = serde_json::to_value(&pinned.overrides).unwrap_or(serde_json::Value::Null);
+    if pinned.root_profiles.is_empty() {
+        let overrides = serde_json::to_value(&pinned.overrides).unwrap_or(serde_json::Value::Null);
+        return Revisions {
+            profile: pinned.profile.revision.clone(),
+            settings: settings::settings_revision(stored),
+            naming: settings::naming_policy_revision(
+                &pinned.naming_script,
+                pinned.multi_disc_naming_script.as_ref(),
+            ),
+            policy: policy.to_owned(),
+            overrides: crate::policy::stable_hash(&overrides),
+        };
+    }
+    let profile_payload = serde_json::json!(
+        pinned
+            .root_profiles
+            .iter()
+            .map(|(root_id, rp)| serde_json::json!({
+                "root_id": root_id,
+                "profile_id": rp.profile.id,
+                "revision": rp.profile.revision,
+            }))
+            .collect::<Vec<_>>()
+    );
+    let naming_payload = serde_json::json!(
+        pinned
+            .root_profiles
+            .iter()
+            .map(|(root_id, rp)| serde_json::json!({
+                "root_id": root_id,
+                "naming": settings::naming_policy_revision(
+                    &rp.naming_script,
+                    rp.multi_disc_naming_script.as_ref(),
+                ),
+            }))
+            .collect::<Vec<_>>()
+    );
+    let overrides_payload = serde_json::json!(
+        pinned
+            .root_profiles
+            .iter()
+            .map(|(root_id, rp)| serde_json::json!({
+                "root_id": root_id,
+                "overrides": serde_json::to_value(&rp.overrides).unwrap_or(serde_json::Value::Null),
+            }))
+            .collect::<Vec<_>>()
+    );
     Revisions {
-        profile: pinned.profile.revision.clone(),
+        profile: crate::policy::stable_hash(&profile_payload),
         settings: settings::settings_revision(stored),
-        naming: settings::naming_policy_revision(
-            &pinned.naming_script,
-            pinned.multi_disc_naming_script.as_ref(),
-        ),
+        naming: crate::policy::stable_hash(&naming_payload),
         policy: policy.to_owned(),
-        overrides: crate::policy::stable_hash(&overrides),
+        overrides: crate::policy::stable_hash(&overrides_payload),
     }
 }
 
@@ -2735,6 +2863,7 @@ mod tests {
             multi_disc_naming_script: None,
             tagging_scripts: Vec::new(),
             overrides: None,
+            root_profiles: BTreeMap::new(),
         };
         assert!(super::super::enrich::script_names_wanted(&pinned(script)));
         assert!(!super::super::enrich::script_names_wanted(&pinned(

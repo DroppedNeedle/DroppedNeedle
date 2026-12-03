@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
 				{
 					root_id: 'root-1',
 					label: 'Music',
+					enabled: true,
 					organized_albums: 48,
 					waiting_clean_albums: 12,
 					needs_call_albums: 3,
@@ -145,6 +146,7 @@ beforeEach(() => {
 			{
 				root_id: 'root-1',
 				label: 'Music',
+				enabled: true,
 				organized_albums: 48,
 				waiting_clean_albums: 12,
 				needs_call_albums: 3,
@@ -323,7 +325,7 @@ describe('OrganizeTab', () => {
 		await page.getByRole('button', { name: 'Review changes first' }).click();
 		expect(h.createPreview).toHaveBeenCalledWith({
 			selection: { kind: 'roots', ids: ['root-1'] },
-			profile_id: 'prof-1',
+			profile_id: null,
 			expected_settings_revision: 'set-1',
 			expected_policy_revision: 'pol-1',
 			include_organized: false,
@@ -341,7 +343,7 @@ describe('OrganizeTab', () => {
 		await page.getByRole('button', { name: 'Review updates' }).click();
 		expect(h.createPreview).toHaveBeenCalledWith({
 			selection: { kind: 'roots', ids: ['root-1'] },
-			profile_id: 'prof-1',
+			profile_id: null,
 			expected_settings_revision: 'set-1',
 			expected_policy_revision: 'pol-1',
 			include_organized: false,

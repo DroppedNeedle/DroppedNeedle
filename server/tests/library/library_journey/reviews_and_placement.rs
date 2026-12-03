@@ -845,7 +845,7 @@ async fn management_preview_blocks_an_album_whose_edition_is_being_placed() {
                     ids: vec![waiting.clone(), other.clone()],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: managed.settings_revision(),
                 expected_policy_revision: managed
                     .library

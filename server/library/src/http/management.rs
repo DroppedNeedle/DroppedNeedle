@@ -69,11 +69,13 @@ impl From<ManagementError> for ApiError {
             ManagementError::Invalid(message) => ApiError::invalid_input(message),
             ManagementError::Conflict(message) => ApiError::conflict(message),
             ManagementError::Forbidden(message) => ApiError::forbidden(message),
-            // An apply that would begin past the preview's expiry or a CAS
-            // mismatch on inline re-plan is refused with 409 Conflict.
+            // An apply that would begin past the preview's expiry, a CAS
+            // mismatch on inline re-plan, or a wide run selecting only disabled
+            // folders is refused with 409 Conflict.
             ManagementError::Refused(reason)
                 if reason == crate::management::service::PREVIEW_EXPIRED
-                    || reason == crate::management::service::STALE_REVISION =>
+                    || reason == crate::management::service::STALE_REVISION
+                    || reason == crate::management::service::NO_MANAGED_FOLDERS =>
             {
                 super::error::refused(axum::http::StatusCode::CONFLICT, reason)
             }
@@ -97,7 +99,10 @@ impl From<ManagementError> for ApiError {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct ManagementPreviewCreateBody {
     pub selection: Selection,
-    pub profile_id: String,
+    /// Optional explicit profile override. When omitted or null, each folder
+    /// uses its own assigned rule set and folder overrides.
+    #[serde(default)]
+    pub profile_id: Option<String>,
     /// The settings revision the page loaded; refused when it moved.
     pub expected_settings_revision: String,
     /// The library policy revision the page loaded; refused when it moved.
@@ -841,7 +846,7 @@ pub async fn get_management_overview(
         (status = 400, description = "Bad selection, profile or destination"),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Admin role required"),
-        (status = 409, description = "Settings or library policy changed since the page loaded, or the library is off"),
+        (status = 409, description = "Settings or library policy changed since the page loaded, the library is off, or no managed folders are enabled (NO_MANAGED_FOLDERS)"),
     )
 )]
 pub async fn create_management_preview(
@@ -851,7 +856,7 @@ pub async fn create_management_preview(
 ) -> Result<Json<ManagementPreviewCreatedResponse>, ApiError> {
     let request = PreviewRequest {
         selection: body.selection,
-        profile_id: body.profile_id,
+        profile_id: body.profile_id.filter(|id| !id.trim().is_empty()),
         expected_settings_revision: body.expected_settings_revision,
         expected_policy_revision: body.expected_policy_revision,
         idempotency_key: body.idempotency_key.filter(|key| !key.trim().is_empty()),
@@ -1170,7 +1175,7 @@ pub async fn replan_failed_management_job(
         (status = 400, description = "Bad selection, profile, limit or destination"),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Admin role required"),
-        (status = 409, description = "No clean albums available, conflicting idempotency key, or library off"),
+        (status = 409, description = "No clean albums available, conflicting idempotency key, library off, or no managed folders are enabled (NO_MANAGED_FOLDERS)"),
     )
 )]
 pub async fn direct_organize_management(

@@ -182,7 +182,8 @@ impl Management {
                     ));
                 }
 
-                let mut pinned = pinned_base.clone();
+                let album_root_id = tracks[0].root_id.as_str();
+                let mut pinned = pinned_base.for_root(album_root_id).clone();
                 let mut wide = preview_was_wide;
                 let mut force_local_tags = false;
                 let mut run_hold_changed = false;
@@ -329,7 +330,17 @@ impl Management {
             }
         };
 
-        let cover_patterns = pinned_base.profile.artwork.local_file_patterns.clone();
+        let cover_patterns = new_items
+            .first()
+            .map(|item| {
+                pinned_base
+                    .for_root(&item.source_root)
+                    .profile
+                    .artwork
+                    .local_file_patterns
+                    .clone()
+            })
+            .unwrap_or_else(|| pinned_base.profile.artwork.local_file_patterns.clone());
         let commit_now = self.parts.clock.now_secs();
 
         let (summary, operation_row_revision, meta, committed_items) = self
@@ -371,7 +382,17 @@ impl Management {
                         store::other_writable_bundle_items(tx, job_id, bundle_ordinal)?;
                     let mut claimed = ClaimedDestinations::default();
                     for bundle_items in &other_bundles {
-                        claimed.seed_bundle(&cover_patterns, bundle_items);
+                        let other_patterns = bundle_items
+                            .first()
+                            .map(|item| {
+                                &pinned_base
+                                    .for_root(&item.source_root)
+                                    .profile
+                                    .artwork
+                                    .local_file_patterns
+                            })
+                            .unwrap_or(&cover_patterns);
+                        claimed.seed_bundle(other_patterns, bundle_items);
                     }
                     planner::resolve_preview_collisions(
                         &mut claimed,

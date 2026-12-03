@@ -60,10 +60,18 @@ pub fn script_pins(scripts: &[TaggingScript]) -> Vec<ScriptPin> {
         .collect()
 }
 
-/// The tagging scripts each applied job ran with, kept for a whole run so
-/// a job's snapshot is read once. `None` when its snapshot does not say.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ScriptCacheKey {
+    job_id: String,
+    root_id: String,
+    profile_id: Option<String>,
+}
+
+/// The tagging scripts each applied `(job_id, root_id, profile_id)` ran with,
+/// kept for a whole run so a job's snapshot is read once per key. `None` when
+/// its snapshot does not say.
 #[derive(Default)]
-pub struct AppliedScripts(HashMap<String, Option<Vec<ScriptPin>>>);
+pub struct AppliedScripts(HashMap<ScriptCacheKey, Option<Vec<ScriptPin>>>);
 
 /// The release an album's files are written from: its MusicBrainz release,
 /// for a custom edition the sealed manifest (a new one at every seal), or
@@ -220,14 +228,18 @@ fn plans_no_change(item: &PlannedItem, file: &FileAt<'_>) -> bool {
             .is_none_or(|rel| rel == file.relative_path)
 }
 
-/// The tagging scripts job `job_id` was pinned with.
+/// The tagging scripts job `job_id` was pinned with for `root_id` (falling back
+/// to matching `profile_id` inside `root_profiles` for cross-root moves, then to
+/// the job's top-level tagging scripts when it did not carry `root_profiles`).
 fn job_tagging_scripts(
     conn: &Connection,
     job_id: &str,
+    root_id: &str,
+    profile_id: Option<&str>,
 ) -> rusqlite::Result<Option<Vec<ScriptPin>>> {
     let text: Option<String> = conn
         .prepare_cached(super::sql::JOB_TAGGING_SCRIPTS.text())?
-        .query_row(params![job_id], |row| row.get(0))
+        .query_row(params![job_id, root_id, profile_id], |row| row.get(0))
         .optional()?
         .flatten();
     Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
@@ -312,7 +324,7 @@ impl Management {
                 // snapshot, so a run committing in between cannot pair one
                 // file's old state with another's new one.
                 let mut states = Vec::with_capacity(files.len());
-                let mut scripts: Vec<(String, Option<Vec<ScriptPin>>)> = Vec::new();
+                let mut scripts = Vec::new();
                 for file in files {
                     let Some(state) = store::track_state(conn, file.track_id)? else {
                         return Ok::<_, ManagementError>(None);
@@ -320,11 +332,21 @@ impl Management {
                     if !written(&state) {
                         return Ok(None);
                     }
-                    if let Some(job) = state.last_operation_job_id.as_deref()
-                        && !known.contains_key(job)
-                        && !scripts.iter().any(|(id, _)| id == job)
-                    {
-                        scripts.push((job.to_owned(), job_tagging_scripts(conn, job)?));
+                    if let Some(job) = state.last_operation_job_id.as_deref() {
+                        let key = ScriptCacheKey {
+                            job_id: job.to_owned(),
+                            root_id: file.root_id.to_owned(),
+                            profile_id: state.profile_id.clone(),
+                        };
+                        if !known.contains_key(&key) && !scripts.iter().any(|(k, _)| k == &key) {
+                            let loaded = job_tagging_scripts(
+                                conn,
+                                job,
+                                file.root_id,
+                                state.profile_id.as_deref(),
+                            )?;
+                            scripts.push((key, loaded));
+                        }
                     }
                     states.push(state);
                 }
@@ -346,7 +368,13 @@ impl Management {
                 applied_scripts: state
                     .last_operation_job_id
                     .as_deref()
-                    .and_then(|job| applied.0.get(job))
+                    .and_then(|job| {
+                        applied.0.get(&ScriptCacheKey {
+                            job_id: job.to_owned(),
+                            root_id: file.root_id.to_owned(),
+                            profile_id: state.profile_id.clone(),
+                        })
+                    })
                     .and_then(Option::as_deref),
                 album_revision: identities.album_revision,
                 release: identities.release.as_deref(),

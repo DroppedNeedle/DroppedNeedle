@@ -19569,7 +19569,7 @@
             }
           },
           "409": {
-            "description": "No clean albums available, conflicting idempotency key, or library off",
+            "description": "No clean albums available, conflicting idempotency key, library off, or no managed folders are enabled (NO_MANAGED_FOLDERS)",
             "content": {
               "application/json": {
                 "schema": {
@@ -19773,7 +19773,7 @@
             }
           },
           "409": {
-            "description": "Settings or library policy changed since the page loaded, or the library is off",
+            "description": "Settings or library policy changed since the page loaded, the library is off, or no managed folders are enabled (NO_MANAGED_FOLDERS)",
             "content": {
               "application/json": {
                 "schema": {
@@ -60786,7 +60786,6 @@
         "description": "Make a preview.",
         "required": [
           "selection",
-          "profile_id",
           "expected_settings_revision",
           "expected_policy_revision"
         ],
@@ -60826,7 +60825,11 @@
             "description": "Switches for this run only, on top of the profile."
           },
           "profile_id": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit profile override. When omitted or null, each folder\nuses its own assigned rule set and folder overrides."
           },
           "selection": {
             "$ref": "#/components/schemas/ManagementSelectionBody"
@@ -64156,6 +64159,7 @@
           "root_id",
           "name",
           "policy",
+          "enabled",
           "assigned_profile_id",
           "activation_state",
           "waiting_clean_albums",
@@ -64169,6 +64173,9 @@
           },
           "assigned_profile_id": {
             "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
           },
           "name": {
             "type": "string"

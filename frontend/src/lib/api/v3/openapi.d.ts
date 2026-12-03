@@ -20200,7 +20200,11 @@ export interface components {
             include_organized?: boolean;
             /** @description Switches for this run only, on top of the profile. */
             overrides?: null | components["schemas"]["LibraryManagementRootOverrides"];
-            profile_id: string;
+            /**
+             * @description Optional explicit profile override. When omitted or null, each folder
+             *     uses its own assigned rule set and folder overrides.
+             */
+            profile_id?: string | null;
             selection: components["schemas"]["ManagementSelectionBody"];
             /**
              * @description Plan only albums previously organized under older rules (excluding
@@ -21700,6 +21704,7 @@ export interface components {
         OverviewRootSummary: {
             activation_state: components["schemas"]["RootActivationState"];
             assigned_profile_id: string;
+            enabled: boolean;
             name: string;
             /** Format: int64 */
             needs_call_albums: number;
@@ -44069,7 +44074,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description No clean albums available, conflicting idempotency key, or library off */
+            /** @description No clean albums available, conflicting idempotency key, library off, or no managed folders are enabled (NO_MANAGED_FOLDERS) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -44227,7 +44232,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Settings or library policy changed since the page loaded, or the library is off */
+            /** @description Settings or library policy changed since the page loaded, the library is off, or no managed folders are enabled (NO_MANAGED_FOLDERS) */
             409: {
                 headers: {
                     [name: string]: unknown;
