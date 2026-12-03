@@ -93,7 +93,13 @@
 </script>
 
 {#if files.length > 0}
-	<Card as="section" padding="md" class="border-l-4 border-warning" aria-label="Unmatched files">
+	<Card
+		as="section"
+		variant="bordered"
+		padding="md"
+		class="border-warning/60!"
+		aria-label="Unmatched files"
+	>
 		<div class="flex flex-wrap items-center gap-2">
 			<TriangleAlert class="h-4 w-4 text-warning" />
 			<h2 class="text-sm font-bold">Unmatched files</h2>

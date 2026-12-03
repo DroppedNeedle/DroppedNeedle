@@ -109,7 +109,6 @@
 		gap: 0.625rem;
 		padding: 0.75rem 0.875rem;
 		border: 1px solid color-mix(in oklab, var(--color-error) 55%, transparent);
-		border-left-width: 4px;
 		border-radius: 0.375rem;
 		background: color-mix(in oklab, var(--color-error) 10%, transparent);
 		color: var(--color-error);

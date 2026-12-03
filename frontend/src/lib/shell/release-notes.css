@@ -59,10 +59,11 @@
 }
 
 .release-notes-prose blockquote {
-	border-left: 3px solid oklch(from var(--color-accent) l c h / 0.3);
-	padding-left: 1em;
+	border: 1px solid var(--dn-line);
+	border-radius: var(--radius-field);
+	padding: 0.5em 0.875em;
 	margin: 0.5em 0;
-	color: oklch(from var(--color-base-content) l c h / 0.6);
+	color: var(--dn-muted);
 }
 
 .release-notes-prose pre {

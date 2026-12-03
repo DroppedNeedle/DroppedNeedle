@@ -303,8 +303,8 @@
 		gap: 0.5rem 1rem;
 		max-width: 42rem;
 		padding: 0.65rem 0.75rem;
-		border-left: 2px solid var(--dn-title);
-		border-radius: 0.25rem 0.75rem 0.75rem 0.25rem;
+		border: 1px solid var(--dn-line);
+		border-radius: var(--radius-box);
 		background: var(--color-base-300);
 	}
 	.source-quality {

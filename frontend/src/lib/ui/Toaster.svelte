@@ -21,10 +21,10 @@
 
 	// Whole class strings, so Tailwind's scan finds every one.
 	const tones: Record<string, { edge: string; icon: string }> = {
-		success: { edge: 'border-l-success', icon: 'text-success' },
-		error: { edge: 'border-l-error', icon: 'text-error' },
-		warning: { edge: 'border-l-warning', icon: 'text-warning' },
-		info: { edge: 'border-l-info', icon: 'text-info' }
+		success: { edge: 'border-success/50', icon: 'text-success' },
+		error: { edge: 'border-error/55', icon: 'text-error' },
+		warning: { edge: 'border-warning/55', icon: 'text-warning' },
+		info: { edge: 'border-info/50', icon: 'text-info' }
 	};
 
 	function runAction(action: ToastAction) {
@@ -54,7 +54,7 @@
 	>
 		<div
 			role={tone === 'error' ? 'alert' : 'status'}
-			class="flex min-w-64 max-w-md items-center gap-3 rounded-box border border-l-4 border-line bg-base-200 py-2 pr-2 pl-3 text-base-content shadow-lg motion-safe:animate-fade-in-up {look.edge}"
+			class="flex min-w-64 max-w-md items-center gap-3 rounded-box border bg-base-200 py-2 pr-2 pl-3 text-base-content shadow-lg motion-safe:animate-fade-in-up {look.edge}"
 		>
 			{#if tone === 'success'}
 				<Check class="size-5 shrink-0 {look.icon}" aria-hidden="true" />
