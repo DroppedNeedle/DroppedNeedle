@@ -225,6 +225,31 @@ async fn each_person_sees_their_own_artists_new_releases_from_one_read() {
         "newest first, the follow poll's release joined in: {list}"
     );
     assert_eq!(list["total"], 8);
+    let (status, home) = call(&ada, "GET", "/api/v3/home", None).await;
+    assert_eq!(status, 200, "{home}");
+    let recently_released = |home: &serde_json::Value| {
+        home["sections"]
+            .as_array()
+            .expect("Home sections")
+            .iter()
+            .find(|section| section["key"] == "new_from_your_artists")
+            .cloned()
+    };
+    let home_section = recently_released(&home).expect("Recently Released on Home");
+    assert_eq!(
+        groups_of(&home_section["content"]["new_releases"]["releases"]),
+        groups_of(items)
+    );
+    insert(
+        &db,
+        "INSERT INTO app_section_prefs (user_id, page, section_key, enabled, updated_at) \
+         VALUES ('user-1', 'home', 'new_from_your_artists', 0, 1);"
+            .to_owned(),
+    )
+    .await;
+    let (status, hidden) = call(&ada, "GET", "/api/v3/home", None).await;
+    assert_eq!(status, 200, "{hidden}");
+    assert!(recently_released(&hidden).is_none());
     let owned = &items[2]["album"];
     assert_eq!(
         (owned["in_library"].clone(), owned["requested"].clone()),

@@ -21,13 +21,19 @@
 
 	interface Props {
 		releases: NewRelease[];
+		title?: string;
 		/** When ListenBrainz's list was read (unix seconds), for the head. */
 		updatedAt?: number | null;
 		/** The whole list's page; with it the sheet has its head. */
 		href?: string | null;
 	}
 
-	let { releases, updatedAt = null, href = null }: Props = $props();
+	let {
+		releases,
+		title = 'New from your artists',
+		updatedAt = null,
+		href = null
+	}: Props = $props();
 
 	const request = createRequestAlbumMutation();
 	let keeping = $state<string | null>(null);
@@ -95,7 +101,7 @@
 </script>
 
 {#if href}
-	<SectionHead title="New from your artists" {href} moreLabel="All">
+	<SectionHead {title} {href} moreLabel="All">
 		{#snippet chips()}
 			<span class="dn-arrivals__when">
 				Last 90 days{#if updated}&nbsp;- updated {updated}{/if}
@@ -105,7 +111,7 @@
 {/if}
 
 <Card variant="bordered" padding="none">
-	<ul aria-label="New from your artists">
+	<ul aria-label={title}>
 		{#each releases as row (row.album.musicbrainz_id)}
 			{@const mbid = row.album.musicbrainz_id ?? ''}
 			{@const at = dateOf(row)}

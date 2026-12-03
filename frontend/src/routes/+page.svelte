@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Download, Music, CircleAlert, Settings } from 'lucide-svelte';
 	import HomeSection from '$lib/features/discover/components/HomeSection.svelte';
+	import NewFromYourArtists from '$lib/features/discover/components/NewFromYourArtists.svelte';
 	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import WeeklyExploration from '$lib/features/discover/components/WeeklyExploration.svelte';
 	import ServicePromptCard, {
@@ -15,7 +16,7 @@
 		SectionZone,
 		WeeklyExploration as WeeklyExplorationSectionType
 	} from '$lib/features/discover/queries/types';
-	import { shelfOf, zoneSections } from '$lib/features/discover/queries/sections';
+	import { newReleasesOf, shelfOf, zoneSections } from '$lib/features/discover/queries/sections';
 	import CarouselSkeleton from '$lib/ui/CarouselSkeleton.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { genreRows } from '$lib/features/discover/components/sectionRows';
@@ -81,6 +82,7 @@
 
 	let whatsHotBlocks = $derived(blocks('whats_hot'));
 	let forYouBlocks = $derived(blocks('for_you'));
+	const recentlyReleased = $derived(newReleasesOf(homeData?.sections));
 	let genreList = $derived(shelfOf(homeData?.sections, 'genre_list'));
 	let postGenreSections = $derived(blocks('your_library'));
 	let hasContent = $derived((homeData?.sections.length ?? 0) > 0);
@@ -237,6 +239,16 @@
 								{/if}
 							{/each}
 						</div>
+					{/if}
+					{#if recentlyReleased}
+						<section class="discover-section-enter">
+							<NewFromYourArtists
+								title="New from your artists"
+								releases={recentlyReleased.releases.slice(0, 6)}
+								updatedAt={recentlyReleased.updated_at}
+								href={withBasePath('/discover/new-releases')}
+							/>
+						</section>
 					{/if}
 				{/if}
 
