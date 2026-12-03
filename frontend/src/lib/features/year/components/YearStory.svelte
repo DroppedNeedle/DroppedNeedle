@@ -428,7 +428,9 @@
 										<div class="min-w-0">
 											<h2 class="yr-story__ticket-title">{STORY_NAME} {review.year}</h2>
 											<p class="yr-story__label">
-												DroppedNeedle{ticket.soFar ? ' · so far' : ''}
+												DroppedNeedle{ticket.listens ? ' · with ListenBrainz' : ''}{ticket.soFar
+													? ' · so far'
+													: ''}
 											</p>
 										</div>
 										{#if ticket.photo}

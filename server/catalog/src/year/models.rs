@@ -92,6 +92,9 @@ pub struct YearReview {
     pub top_genres: Vec<YearReviewGenre>,
     /// Distinct genres played.
     pub genres: u64,
+    /// True when the review counts imported ListenBrainz listens beside the
+    /// plays made here.
+    pub includes_listens: bool,
 }
 
 /// A genre in the list.
@@ -235,6 +238,9 @@ pub struct YearReviewFirstArtist {
 pub struct YearReviewQuery {
     /// The IANA time zone to count in.
     pub zone: Option<ZoneName>,
+    /// Count the person's imported ListenBrainz listens beside their plays
+    /// here: their opt-in, for this review only.
+    pub listens: Option<bool>,
 }
 
 /// A time zone name as a request sends it: at most [`ZONE_NAME_MAX`]

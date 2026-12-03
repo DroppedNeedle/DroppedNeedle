@@ -342,9 +342,16 @@ function drawTicket(
 		drawText(ctx, line, TICKET_TITLE, x, ty, { color: ink, maxWidth: titleW });
 		ty += titleLineH;
 	}
-	drawText(ctx, `DROPPEDNEEDLE${ticket.soFar ? ' · SO FAR' : ''}`, TICKET_SMALL, x, ty + 2, {
-		color: ink
-	});
+	drawText(
+		ctx,
+		`DROPPEDNEEDLE${ticket.listens ? ' · WITH LISTENBRAINZ' : ''}${ticket.soFar ? ' · SO FAR' : ''}`,
+		TICKET_SMALL,
+		x,
+		ty + 2,
+		{
+			color: ink
+		}
+	);
 	if (ticket.photo) {
 		const px = left + width - pad - photo;
 		drawPicture(

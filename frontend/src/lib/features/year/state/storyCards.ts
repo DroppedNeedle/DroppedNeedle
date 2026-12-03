@@ -44,6 +44,8 @@ export interface StoryTicket {
 	lists: { label: string; tone: number; items: string[] }[];
 	stats: { label: string; value: string; tone: number }[];
 	soFar: boolean;
+	/** It counts ListenBrainz listens beside the plays here. */
+	listens: boolean;
 }
 
 /** One month on the month by month card: its No. 1 artist, in a colour of its own. */
@@ -340,7 +342,8 @@ export function storyCards(
 			photo: artist ? artistArt(artist) : null,
 			lists: lists.map((list, i) => ({ ...list, tone: toneAt(i) })),
 			stats: stats.map((stat, i) => ({ ...stat, tone: toneAt(i) })),
-			soFar: review.state === 'in_progress'
+			soFar: review.state === 'in_progress',
+			listens: review.includes_listens
 		}
 	});
 	return cards;

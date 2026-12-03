@@ -45,6 +45,7 @@ function review(state: YearReview['state'] = 'complete'): YearReview {
 		month_artists: [],
 		top_genres: [],
 		genres: 0,
+		includes_listens: false,
 		top_albums: [],
 		top_artists: [artist(1), artist(2), artist(3)],
 		top_songs: [song(1), song(2), song(3)],

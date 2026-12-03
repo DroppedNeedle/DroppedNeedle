@@ -40,7 +40,9 @@
 			{#if review.state === 'in_progress'}<Tape look="ink" class="yr-hero__tape">So far</Tape>{/if}
 		</div>
 		<p class="yr-hero__span">
-			{day(review.first_day)} - {day(review.last_day)} · Plays made here
+			{day(review.first_day)} - {day(review.last_day)} · {review.includes_listens
+				? 'Plays here and ListenBrainz listens'
+				: 'Plays made here'}
 		</p>
 		<StatRow {stats} label="Your year in numbers" class="yr-hero__stats" />
 		<div class="yr-hero__actions">

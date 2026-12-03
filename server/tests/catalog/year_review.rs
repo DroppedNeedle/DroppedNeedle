@@ -491,3 +491,86 @@ async fn new_to_you_skips_artists_heard_before_the_year() {
     assert_eq!(first_year["new_artists"], Value::Null, "{first_year}");
     app.stop().await;
 }
+
+/// Imported ListenBrainz listens count only when the person asks: a year
+/// of listens alone has no review without them, and with them it counts
+/// each listen, files one whose recording a track carries under that track
+/// and its album, one whose artist id an artist carries under that artist,
+/// and the rest under their own names, with the track's length as minutes.
+#[tokio::test]
+async fn listens_count_only_when_asked() {
+    const RECORDING: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const ARTIST: &str = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e";
+    let app = TestApp::start("year-review-listens").await;
+    let ada = app.login_user("ada").await;
+    let mut seed = [
+        artist("art-1", "Library Band"),
+        artist_mbid("art-1", ARTIST),
+        album("alb-1", "Held Here", "art-1"),
+        track("trk-1", "alb-1", "Known Song", 200.0, "indexed"),
+        format!(
+            "INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
+             decision_source, selected_at) VALUES ('trk-1', '{RECORDING}', 'manual', 0);"
+        ),
+    ]
+    .concat();
+    let listen = |n: i64, recording: Option<&str>, artist_mbid: Option<&str>, artist: &str| {
+        let text = |value: Option<&str>| value.map_or("NULL".to_owned(), |v| format!("'{v}'"));
+        format!(
+            "INSERT INTO media_imported_listens (user_id, listened_at, recording_mbid, \
+             artist_mbid, artist_name, track_name, imported_at) VALUES ('{user}', {at}, \
+             {recording}, {artist_mbid}, '{artist}', 'Song {n}', 0);",
+            user = ada.user_id,
+            at = at(2025, 6, 1, 12, 0) + n * 60_000,
+            recording = text(recording),
+            artist_mbid = text(artist_mbid),
+        )
+    };
+    for n in 0..20 {
+        seed += &listen(n, Some(RECORDING), Some(ARTIST), "Library Band");
+    }
+    for (n, name) in [
+        "Elsewhere One",
+        "Elsewhere Two",
+        "Elsewhere Three",
+        "Elsewhere Four",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for k in 0..3 {
+            seed += &listen(100 + n as i64 * 10 + k, None, None, name);
+        }
+    }
+    app.seed(seed).await;
+
+    let (status, body) = get(
+        &app,
+        &ada.authorization,
+        "/api/v3/me/year-in-review/2025?zone=UTC",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no plays here: {body}");
+
+    let year = review(
+        &app,
+        &ada.authorization,
+        "/api/v3/me/year-in-review/2025?zone=UTC&listens=true",
+    )
+    .await;
+    assert_eq!(year["includes_listens"], true, "{year}");
+    assert_eq!(year["state"], "complete", "{year}");
+    assert_eq!(
+        (year["plays"].clone(), year["artists"].clone()),
+        (json!(32), json!(5)),
+        "{year}"
+    );
+    assert_eq!(year["listened_ms"], 20 * 200_000, "{year}");
+    assert_eq!(year["top_songs"][0]["id"], "trk-1", "{year}");
+    assert_eq!(year["top_songs"][0]["plays"], 20, "{year}");
+    assert_eq!(year["top_albums"][0]["id"], "alb-1", "{year}");
+    assert_eq!(year["top_artists"][0]["id"], "art-1", "{year}");
+    assert_eq!(year["top_artists"][1]["id"], Value::Null, "{year}");
+    assert_eq!(year["top_artists"][1]["name"], "Elsewhere One", "{year}");
+    app.stop().await;
+}

@@ -27455,6 +27455,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "listens",
+            "in": "query",
+            "description": "Count the caller's imported ListenBrainz listens beside their plays here",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -83778,7 +83787,8 @@
           "songs",
           "month_artists",
           "top_genres",
-          "genres"
+          "genres",
+          "includes_listens"
         ],
         "properties": {
           "artists": {
@@ -83835,6 +83845,10 @@
             "format": "int64",
             "description": "Distinct genres played.",
             "minimum": 0
+          },
+          "includes_listens": {
+            "type": "boolean",
+            "description": "True when the review counts imported ListenBrainz listens beside the\nplays made here."
           },
           "last_day": {
             "type": "string",
