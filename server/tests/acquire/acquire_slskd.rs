@@ -1325,3 +1325,83 @@ async fn a_slskd_refusing_while_disconnected_is_away() {
         .await
         .expect("connected again, it enqueues");
 }
+
+/// If `/api/v0/application` fails or omits `server` after an empty search,
+/// the search still answers empty instead of failing or looping in backoff.
+#[tokio::test]
+async fn empty_search_degrades_to_empty_when_application_check_fails() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct OverrideApplication {
+        inner: ReqwestSlskdHttp,
+        reply: HttpReply,
+        application_calls: Arc<AtomicUsize>,
+    }
+
+    impl SlskdHttp for OverrideApplication {
+        async fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<HttpReply, HttpFault> {
+            if path == ["application"] {
+                self.application_calls.fetch_add(1, Ordering::SeqCst);
+                return Ok(self.reply.clone());
+            }
+            self.inner.get(path, query).await
+        }
+
+        async fn post(&self, path: &[&str], body: Vec<u8>) -> Result<HttpReply, HttpFault> {
+            self.inner.post(path, body).await
+        }
+
+        async fn delete(
+            &self,
+            path: &[&str],
+            query: &[(&str, &str)],
+        ) -> Result<HttpReply, HttpFault> {
+            self.inner.delete(path, query).await
+        }
+    }
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(Vec::new());
+    let mount = std::env::temp_dir().join(format!("slskd-unused-{}", std::process::id()));
+
+    for (label, status, body) in [
+        ("404", 404, b"not found".as_slice()),
+        ("500", 500, b"internal error".as_slice()),
+        (
+            "missing server",
+            200,
+            br#"{"version": {"current": "0.25.1.0"}}"#.as_slice(),
+        ),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let transport = OverrideApplication {
+            inner: ReqwestSlskdHttp::new(reqwest::Client::new(), &mock.base_url(), MOCK_API_KEY),
+            reply: HttpReply {
+                status,
+                retry_after: None,
+                body: body.to_vec(),
+            },
+            application_calls: calls.clone(),
+        };
+        let repo = SlskdRepository::new(
+            SlskdClient::new(transport),
+            &mock.base_url(),
+            MOCK_API_KEY,
+            mount.clone(),
+            test_policy(),
+        );
+        let found = repo
+            .search_album("Radiohead", "OK Computer", Some(1997))
+            .await
+            .unwrap_or_else(|err| panic!("{label}: expected Ok(empty), got {err:?}"));
+        assert!(found.is_empty(), "{label}: search should be empty");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "{label}: login check ran once"
+        );
+        if status == 200 {
+            assert!(repo.health_check().await.ok, "{label}: health stays ok");
+        }
+    }
+}
