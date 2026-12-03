@@ -115,7 +115,7 @@ export function planFit(plan: EditionPlan): string | null {
 
 /** Tracks of the edition no file holds in any version. */
 export function trulyMissing(plan: EditionPlan): number {
-	return Math.max(0, plan.missing_count - plan.other_version_count);
+	return plan.unowned_count ?? Math.max(0, plan.missing_count - plan.other_version_count);
 }
 
 const isAre = (n: number) => (n === 1 ? 'is' : 'are');

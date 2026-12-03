@@ -95,10 +95,7 @@ fn gap_of(plan: &EditionPlan, below: &[String], replace: bool, held: bool) -> Ga
             Some((track, file.local_track_id.as_str()))
         })
         .collect();
-    let missing: Vec<&PlanTrack> = plan
-        .missing()
-        .filter(|track| !others.iter().any(|(other, _)| spot(other) == spot(track)))
-        .collect();
+    let missing: Vec<&PlanTrack> = plan.unowned().collect();
     let versions: &[(&PlanTrack, &str)] = if replace && !held { &others } else { &[] };
     let upgrades: Vec<&PlanTrack> = plan
         .tracks
@@ -714,8 +711,13 @@ mod tests {
             is_current: true,
             same_album: true,
             edition: EditionFacts::default(),
-            tracks: vec![track(1, Some("f1")), track(2, None), track(3, Some("f3"))],
-            files: ["f1", "f3"]
+            tracks: vec![
+                track(1, Some("f1")),
+                track(2, None),
+                track(3, Some("f3")),
+                track(4, None),
+            ],
+            files: ["f1", "f3", "alt4", "alt4b"]
                 .iter()
                 .map(|id| PlanFile {
                     local_track_id: (*id).into(),
@@ -723,17 +725,23 @@ mod tests {
                     disc: 1,
                     track: 0,
                     length_ms: None,
-                    fate: FileFate::Keep,
-                    edition_track: None,
+                    fate: if id.starts_with("alt") {
+                        FileFate::OtherVersion
+                    } else {
+                        FileFate::Keep
+                    },
+                    edition_track: id.starts_with("alt").then_some((1, 4)),
                     note: None,
                     suggested: None,
                 })
                 .collect(),
         };
+        assert_eq!(plan.missing().count(), 2);
+        assert_eq!(plan.unowned().count(), 1);
         let gap = gap_of(&plan, &["f3".to_owned()], false, false);
         assert_eq!(gap.missing, vec![(1, 2)]);
         assert_eq!(gap.upgrades, vec![(1, 3)]);
-        assert_eq!(gap.total_tracks, 3);
+        assert_eq!(gap.total_tracks, 4);
         assert!(gap.estimate_bytes >= 2 * TRACK_FLOOR_BYTES);
     }
 }
