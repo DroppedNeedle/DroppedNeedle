@@ -81,9 +81,11 @@ droppedneedle_kernel::sql! {
         WHERE id = ?1 AND (user_id = ?4 OR ?5 = 1)";
     /// Delete a share, when ?2 may: its owner, or any share when ?3 is 1.
     pub(super) DELETE_SHARE = "DELETE FROM compat_shares WHERE id = ?1 AND (user_id = ?2 OR ?3 = 1)";
-    /// Count a visit to a share's page.
+    /// Count a visit to a share's page at ?2, unless one was counted less
+    /// than ?3 milliseconds before, so two opens at once count once.
     pub(super) VISIT_SHARE = "UPDATE compat_shares SET last_visited_at = ?2, \
-        visit_count = visit_count + 1 WHERE id = ?1";
+        visit_count = visit_count + 1 WHERE id = ?1 \
+        AND (last_visited_at IS NULL OR last_visited_at <= ?2 - ?3)";
     /// Which of some artists (?1, a JSON array) lead or are credited on a
     /// live album with its own art, folder or embedded in an indexed track.
     pub(super) ARTISTS_WITH_LOCAL_ART = "SELECT DISTINCT credit.artist_id FROM ( \

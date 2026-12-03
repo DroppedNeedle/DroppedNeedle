@@ -1327,6 +1327,7 @@ pub async fn user(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
             effective_username(caller),
             caller.is_admin(),
             ctx.settings.download_access.admits(caller.role()),
+            super::share::caller_may_share(ctx.settings, caller.role()),
             ctx.settings.transcode_max_bitrate_kbps,
         ),
     )

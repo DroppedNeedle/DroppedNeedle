@@ -1117,6 +1117,11 @@ Run from the repo root. `make help` lists every target.
 - Which Jellyfin routes are public is the one route table in
   `compat/src/jellyfin/router.rs`; every other row is signed in by its
   layer before the handler runs, and the limiter reads the same table.
+- `/share/` is the public compat prefix for signed share links
+  (`compat/src/shares.rs`, `compat/src/subsonic/share.rs`), open while
+  share links are on, whether or not the OpenSubsonic API is. The link's
+  HMAC is checked in constant time before any database read, and every
+  refusal is the same empty 404.
 - The apps' similar songs and instant mix (Subsonic `getSimilarSongs`,
   `sonicSimilarity`, Jellyfin `Similar` and `InstantMix`) answer from the
   library's sound search, library tracks only, with no provider call and

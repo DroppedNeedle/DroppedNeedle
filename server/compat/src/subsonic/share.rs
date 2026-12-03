@@ -1,13 +1,15 @@
 //! Share links: `createShare`, `getShares`, `updateShare`, `deleteShare`,
-//! and the page anyone with a link opens, `/share/<id>-<signature>`.
+//! and the page anyone with a link opens, `/share/<id>?sig=<signature>`.
 //!
 //! A link names one share by its id and carries a signature made with the
 //! data key under a purpose of its own, as an open picture link does
 //! ([`super::picture`]): nothing else the key signs is ever a valid share
 //! signature, an id nobody was given cannot be opened, and nothing secret
 //! is stored, so `getShares` can hand the link back. A link stops working
-//! when it expires, when its share is deleted, when an admin turns shares
-//! off, while the Subsonic API is off, and when the data key is replaced.
+//! when it expires, when its share is deleted, while an admin has shares
+//! off, and when the data key is replaced. The page, its covers and its
+//! songs stay open while the Subsonic API is off: only making and changing
+//! shares from an app needs it.
 //!
 //! Shares are off until an admin turns them on. Only admins and trusted
 //! users make or change them, every one expires (at most after the admin's
@@ -108,6 +110,12 @@ fn role_may_share(settings: &Settings, role: &str) -> bool {
     matches!(role, "admin" | "trusted") && settings.download_access.admits(role)
 }
 
+/// Whether a Subsonic caller with `role` may make share links now, as
+/// `getUser`'s `shareRole` reports it.
+pub(crate) fn caller_may_share(settings: &Settings, role: &str) -> bool {
+    settings.enabled && settings.shares_enabled && role_may_share(settings, role)
+}
+
 /// Refuses a caller who may not make or change shares: shares are off, or
 /// the caller is not an admin or trusted user allowed to download.
 fn may_share(ctx: &Ctx<'_>) -> Result<(), SubsonicError> {
@@ -127,17 +135,17 @@ fn may_share(ctx: &Ctx<'_>) -> Result<(), SubsonicError> {
 }
 
 /// The expiry asked for (`expires`, unix milliseconds), or the longest the
-/// admin allows when none is asked or more is asked. One in the past is
-/// refused.
+/// admin allows when none is asked, `0` is asked (apps send it for "no
+/// expiry") or more is asked. One in the past is refused.
 fn expiry(ctx: &Ctx<'_>, now_ms: i64, asked: Option<i64>) -> Result<i64, SubsonicError> {
     let longest = now_ms.saturating_add(ctx.settings.share_max_days.saturating_mul(DAY_MS));
     match asked {
+        None | Some(0) => Ok(longest),
         Some(at) if at <= now_ms => Err(SubsonicError::new(
             GENERIC,
             "The expiry must be in the future",
         )),
         Some(at) => Ok(at.min(longest)),
-        None => Ok(longest),
     }
 }
 
@@ -358,16 +366,23 @@ pub async fn delete_share(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 
 // --- the public page ---------------------------------------------------------
 
-/// The page's whole stylesheet; the page allows only this one, by its hash.
-const STYLE: &str = "body{margin:0;background:#111;color:#eee;font:16px/1.4 system-ui,sans-serif}\
-main{max-width:40rem;margin:0 auto;padding:1.5rem 1rem}\
-h1{font-size:1.5rem;margin:0 0 .25rem}\
-p{margin:0 0 1.5rem;color:#aaa}\
+/// The page's whole stylesheet (mirrors `theme.css`); the page allows only this one, by its hash.
+const STYLE: &str = ":root{color-scheme:light dark}\
+body{margin:0;padding:2rem 1rem;background:#090e0b;color:#f3f5ef;font:16px/1.4 system-ui,sans-serif}\
+main{max-width:40rem;margin:0 auto}\
+h1{font-size:1.75rem;line-height:1.1;margin:0;color:#b8ef64}\
+.cap{font:600 .75rem/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.08em;text-transform:uppercase;color:#bac9b8;margin:.25rem 0 1rem}\
 ol{list-style:none;margin:0;padding:0}\
-li{display:grid;grid-template-columns:4rem 1fr;gap:.25rem 1rem;align-items:center;margin:0 0 1.25rem}\
-img{width:4rem;height:4rem;object-fit:cover;border-radius:.25rem;grid-row:span 2;background:#222}\
-b{display:block}span{color:#aaa;font-size:.9rem}\
-audio{width:100%;grid-column:2}";
+li{display:grid;grid-template-columns:4rem minmax(0,1fr);column-gap:1rem;row-gap:.25rem;align-items:start;padding:1rem 0;margin:0;border-top:1px solid #4d604d}\
+img{width:4rem;height:4rem;object-fit:cover;border-radius:.25rem;grid-row:1/span 4;align-self:start;background:#192219}\
+h1,h2,span{overflow-wrap:anywhere}\
+h2{grid-column:2;font-size:1rem;line-height:1.3;margin:.125rem 0 0}\
+span{grid-column:2;color:#bac9b8;font-size:.9rem}\
+.d{font-family:ui-monospace,monospace;font-variant-numeric:tabular-nums}\
+audio{width:100%;grid-column:2;margin-top:.5rem}\
+a:focus-visible,audio:focus-visible{outline:2px solid #d9f69a;outline-offset:2px}\
+@media (prefers-color-scheme:light){body{background:#f6f3e8;color:#0e2e1d}h1{color:#07331e}.cap,span{color:#3f5649}img{background:#e6e2d4}li{border-color:#9fb49c}a:focus-visible,audio:focus-visible{outline-color:#1e6a38}}\
+@media (max-width:30rem){audio{grid-column:1/-1}}";
 
 /// `'sha256-<base64>'` of [`STYLE`], for the page's content-security policy.
 fn style_hash() -> String {
@@ -435,7 +450,7 @@ async fn opened(
     id: &str,
     sig: &str,
 ) -> Result<Option<ShareRow>, ()> {
-    if !settings.enabled || !settings.shares_enabled {
+    if !settings.shares_enabled {
         return Ok(None);
     }
     let Some(id) = store.share_links().open(id, sig) else {
@@ -532,7 +547,7 @@ pub async fn page(
         .is_none_or(|at| now_ms.saturating_sub(at) >= VISIT_EVERY_MS);
     if !head_only
         && due
-        && let Err(error) = store.shares().visit(row.id, now_ms).await
+        && let Err(error) = store.shares().visit(row.id, now_ms, VISIT_EVERY_MS).await
     {
         tracing::warn!(cause = %error, "share visit not counted");
     }
@@ -543,14 +558,22 @@ pub async fn page(
         .enumerate()
         .filter_map(|(index, fid)| found.get(fid).map(|track| (index, track)))
         .collect();
-    let title = if row.description.is_empty() {
+    let title = if !row.description.trim().is_empty() {
+        row.description.clone()
+    } else {
         tracks
             .first()
-            .map(|(_, track)| format!("{} - {}", track.artist_name, track.title))
-            .unwrap_or_default()
-    } else {
-        row.description.clone()
+            .filter(|(_, track)| !track.title.trim().is_empty())
+            .map(|(_, track)| {
+                if track.artist_name.trim().is_empty() {
+                    track.title.clone()
+                } else {
+                    format!("{} - {}", track.artist_name, track.title)
+                }
+            })
+            .unwrap_or_else(|| "Shared music".to_owned())
     };
+    let song_word = if tracks.len() == 1 { "song" } else { "songs" };
     let mut html = String::new();
     let _ = write!(
         html,
@@ -558,20 +581,41 @@ pub async fn page(
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <meta name=\"robots\" content=\"noindex\"><title>{title}</title>\
          <style>{STYLE}</style></head><body><main><h1>{title}</h1>\
-         <p>Shared from DroppedNeedle</p><ol>",
+         <p class=cap>Shared from DroppedNeedle &middot; {count} {song_word}</p><ol>",
         title = escape(&title),
+        count = tracks.len(),
     );
     let sig = escape(sig);
     for (index, track) in tracks {
+        // A song with no release group has no cover to serve, so it gets
+        // no picture rather than a broken one.
+        let cover = if track.rg_mbid.is_some() {
+            format!(
+                "<img src=\"{}/{index}/cover?sig={sig}\" alt=\"\" loading=\"lazy\">",
+                row.id
+            )
+        } else {
+            String::new()
+        };
+        let title = escape(&track.title);
+        let artist = escape(&track.artist_name);
+        let duration = if track.duration_seconds.is_finite() && track.duration_seconds > 0.0 {
+            let total = track.duration_seconds.round() as u64;
+            if total > 0 {
+                let sep = if artist.is_empty() { "" } else { " &middot; " };
+                format!("{sep}<span class=d>{}:{:02}</span>", total / 60, total % 60)
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
         let _ = write!(
             html,
-            "<li><img src=\"{id}/{index}/cover?sig={sig}\" alt=\"\" loading=\"lazy\">\
-             <b>{title}</b><span>{artist}</span>\
+            "<li>{cover}<h2>{title}</h2><span>{artist}{duration}</span>\
              <audio controls preload=\"none\" controlslist=\"nodownload\" \
-             src=\"{id}/{index}?sig={sig}\"></audio></li>",
+             aria-label=\"{title}\" src=\"{id}/{index}?sig={sig}\"></audio></li>",
             id = row.id,
-            title = escape(&track.title),
-            artist = escape(&track.artist_name),
         );
     }
     html.push_str("</ol></main></body></html>");

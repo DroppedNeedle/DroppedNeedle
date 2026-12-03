@@ -28,8 +28,6 @@ pub struct ShareRow {
     pub owner_role: String,
 }
 
-impl ShareRow {}
-
 impl From<sql::ShareColumns> for ShareRow {
     fn from(row: sql::ShareColumns) -> Self {
         Self {
@@ -175,11 +173,12 @@ impl CompatShares {
             .await
     }
 
-    /// Count a visit to a share's page.
-    pub async fn visit(&self, id: i64, now_ms: i64) -> Result<(), StoreError> {
+    /// Count a visit to a share's page, unless one was counted less than
+    /// `every_ms` before.
+    pub async fn visit(&self, id: i64, now_ms: i64, every_ms: i64) -> Result<(), StoreError> {
         self.db
             .write("compat.share.visit", move |tx| {
-                tx.execute(sql::VISIT_SHARE.text(), params![id, now_ms])?;
+                tx.execute(sql::VISIT_SHARE.text(), params![id, now_ms, every_ms])?;
                 Ok(())
             })
             .await

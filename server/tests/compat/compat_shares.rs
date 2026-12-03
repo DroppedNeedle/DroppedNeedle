@@ -1,6 +1,7 @@
 //! Share links: a trusted user makes one from a Subsonic app, anyone opens
-//! it with no account and hears only its songs, and it stops working when
-//! it expires, is deleted or shares are turned off.
+//! it with no account and hears only its songs, also while the OpenSubsonic
+//! API is off, and it stops working when it expires, is deleted or shares
+//! are turned off.
 
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -148,6 +149,10 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{wrong}");
         assert!(body.is_empty(), "{wrong}");
     }
+    let (status, _, body) =
+        crate::common::through_busy(|| rig.app.raw("POST", &page, &[], None)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.is_empty(), "a wrong method names no server");
 
     // Its owner sees the visit; someone else sees nothing of it and can't
     // change or delete it.
@@ -174,8 +179,15 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
     .await;
     assert_eq!(code(&refused), 70, "{refused}");
 
-    // A whole album can be shared.
-    let album = call(&rig, "tina", &tina, &format!("createShare?id={album_id}")).await;
+    // A whole album can be shared, and an expiry of 0 means the longest.
+    let album = call(
+        &rig,
+        "tina",
+        &tina,
+        &format!("createShare?id={album_id}&expires=0"),
+    )
+    .await;
+    assert_eq!(album["status"], "ok", "{album}");
     assert!(
         !album["shares"]["share"][0]["entry"]
             .as_array()
@@ -237,11 +249,24 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
     rig.set_connect_apps(serde_json::json!({"share_max_days": 365}))
         .await;
 
+    // The OpenSubsonic API turned off: links still open.
+    rig.set_connect_apps(serde_json::json!({"subsonic_enabled": false}))
+        .await;
+    let (status, _, _) = open(&rig, &page, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = open(&rig, &song_at(0), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    rig.set_connect_apps(serde_json::json!({"subsonic_enabled": true}))
+        .await;
+
     // Shares turned off: closed, and back when turned on again.
     rig.set_connect_apps(serde_json::json!({"shares_enabled": false}))
         .await;
-    let (status, _, _) = open(&rig, &song_at(0), &[]).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    for closed in [&page, &song_at(0)] {
+        let (status, _, body) = open(&rig, closed, &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{closed}");
+        assert!(body.is_empty(), "{closed}");
+    }
     rig.set_connect_apps(serde_json::json!({"shares_enabled": true}))
         .await;
 
