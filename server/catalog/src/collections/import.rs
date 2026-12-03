@@ -114,6 +114,7 @@ fn parse_m3u(content: &str) -> Parsed {
     let mut read: Vec<(Option<&str>, &str, &str)> = Vec::new();
     let mut pending: Option<&str> = None;
     let mut album: Option<&str> = None;
+    let mut over_limit = 0usize;
     for raw in content.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -130,21 +131,20 @@ fn parse_m3u(content: &str) -> Parsed {
         if line.starts_with('#') {
             continue;
         }
-        read.push((pending.take(), album.take().unwrap_or_default(), line));
+        if read.len() < MAX_IMPORT_ENTRIES {
+            read.push((pending.take(), album.take().unwrap_or_default(), line));
+        } else {
+            pending.take();
+            album.take();
+            over_limit += 1;
+        }
     }
     let swapped = title_first(&read);
-    let mut parsed = Parsed::default();
-    for (extinf, album, path) in read {
-        parsed.take(|| {
+    let entries = read
+        .into_iter()
+        .map(|(extinf, album, path)| {
             let (artist, title) = match extinf {
-                Some(rest) => {
-                    let (left, right) = extinf_names(rest);
-                    if swapped && !left.is_empty() {
-                        (right, left)
-                    } else {
-                        (left, right)
-                    }
-                }
+                Some(rest) => extinf_names(rest, swapped),
                 None => (String::new(), path_title(path)),
             };
             ParsedEntry {
@@ -156,42 +156,105 @@ fn parse_m3u(content: &str) -> Parsed {
                 disc_number: None,
                 isrc: None,
             }
-        });
+        })
+        .collect();
+    Parsed {
+        entries,
+        over_limit,
     }
-    parsed
 }
 
 /// Whether a file's `#EXTINF` labels read `<title> - <artist>`. Each entry
 /// whose file name holds one side of its label and not the other votes for
 /// that side being the title; the file is title first only when such
-/// votes are at least three and outnumber the others two to one, so an
-/// ordinary file, or one that can't tell, reads artist first.
+/// votes are at least three, outnumber entries matching both sides, and
+/// outnumber the others two to one, so an ordinary file, or one that can't
+/// tell, reads artist first.
 fn title_first(read: &[(Option<&str>, &str, &str)]) -> bool {
-    let (mut title_first, mut artist_first) = (0usize, 0usize);
+    let (mut title_first, mut artist_first, mut both) = (0usize, 0usize, 0usize);
     for (extinf, _, path) in read {
-        let Some((left, right)) = extinf.map(extinf_names) else {
+        if is_http_url(path) {
+            continue;
+        }
+        let Some((left, right)) = extinf.map(|rest| extinf_names(rest, false)) else {
             continue;
         };
-        let name = fold_text(&path_title(path));
-        let (left, right) = (fold_text(&left), fold_text(&right));
+        let (left, right) = (vote_text(&left), vote_text(&right));
         if left.is_empty() || right.is_empty() {
             continue;
         }
-        match (name.contains(&left), name.contains(&right)) {
+        let name = vote_text(&path_title(path));
+        match (contains_term(&name, &left), contains_term(&name, &right)) {
             (true, false) => title_first += 1,
             (false, true) => artist_first += 1,
-            _ => {}
+            (true, true) => both += 1,
+            (false, false) => {}
         }
     }
-    title_first >= 3 && title_first >= artist_first.saturating_mul(2).max(1)
+    title_first >= 3 && title_first > both && title_first >= artist_first.saturating_mul(2)
 }
 
-/// The two sides of an `#EXTINF` tail, `<seconds>,<left> - <right>`:
-/// artist and title unless the file is title first. A label with no
-/// ` - ` is a title alone, with the left side empty.
-fn extinf_names(rest: &str) -> (String, String) {
+/// Whether `path` is an HTTP or HTTPS URL, which carries no local file name
+/// to vote on `#EXTINF` label order.
+fn is_http_url(path: &str) -> bool {
+    let path = path.trim();
+    path.get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+        || path
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+}
+
+/// Fold and normalize text for label-order voting, turning punctuation and
+/// underscores into spaces so filename sanitization does not hide a title.
+fn vote_text(value: &str) -> String {
+    let folded = fold_text(value);
+    let cleaned: String = folded
+        .chars()
+        .map(|ch| if ch.is_alphanumeric() { ch } else { ' ' })
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `haystack` contains `needle` with no immediately adjacent ASCII
+/// letter, so short names do not match inside unrelated words.
+fn contains_term(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut offset = 0;
+    while let Some(rel) = haystack[offset..].find(needle) {
+        let start = offset + rel;
+        let end = start + needle.len();
+        let before = haystack[..start].chars().next_back();
+        let after = haystack[end..].chars().next();
+        if !before.is_some_and(|ch| ch.is_ascii_alphabetic())
+            && !after.is_some_and(|ch| ch.is_ascii_alphabetic())
+        {
+            return true;
+        }
+        let Some(ch) = haystack[start..].chars().next() else {
+            break;
+        };
+        offset = start + ch.len_utf8();
+    }
+    false
+}
+
+/// Artist and title from an `#EXTINF` tail, `<seconds>,<left> - <right>`.
+/// When `swapped` is true, the label is `<title> - <artist>`, split on the
+/// last ` - ` so a title with its own ` - ` stays intact. A label with no
+/// ` - ` is a title alone, with the artist empty.
+fn extinf_names(rest: &str, swapped: bool) -> (String, String) {
     let label = rest.split_once(',').map_or(rest, |(_, label)| label).trim();
-    match label.split_once(" - ") {
+    let split = if swapped {
+        label
+            .rsplit_once(" - ")
+            .map(|(title, artist)| (artist, title))
+    } else {
+        label.split_once(" - ")
+    };
+    match split {
         Some((artist, title)) => (artist.trim().to_owned(), title.trim().to_owned()),
         None => (String::new(), label.to_owned()),
     }
@@ -472,5 +535,139 @@ impl ImportIndex {
         }
         let key = (title.to_owned(), artist.to_owned());
         self.by_names.get(&key).map(String::as_str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+
+    use super::*;
+
+    #[test]
+    fn artist_first_filenames_with_sanitized_or_truncated_titles_stay_artist_first() {
+        let m3u = "\
+#EXTM3U
+#EXTINF:380,The Who - Who Are You?
+/music/The Who - Who Are You_.flac
+#EXTINF:370,David Bowie - \"Heroes\"
+/music/David Bowie - Heroes.flac
+#EXTINF:810,Pink Floyd - Shine On: Part I
+/music/Pink Floyd - Shine On_ Part I.flac
+#EXTINF:300,Sufjan Stevens - The Black Hawk War, or, How to Demolish an Entire Civilization
+/music/Sufjan Stevens - The Black Hawk War, or, How to Demolish.flac
+#EXTINF:290,Fiona Apple - Every Single Night Across the Whole Wide World
+/music/Fiona Apple - Every Single Night Across.flac
+#EXTINF:280,Red Sparowes - Buildings Began to Stretch Wide Across the Sky
+/music/Red Sparowes - Buildings Began to Stretch.flac
+#EXTINF:200,Portishead - Mysterons
+/music/Portishead - Mysterons.flac
+";
+        let parsed = parse(ImportFormat::M3u8, m3u);
+        assert_eq!(parsed.entries.len(), 7);
+        assert_eq!(parsed.entries[0].artist, "The Who");
+        assert_eq!(parsed.entries[0].title, "Who Are You?");
+        assert_eq!(parsed.entries[1].artist, "David Bowie");
+        assert_eq!(parsed.entries[1].title, "\"Heroes\"");
+        assert_eq!(parsed.entries[2].artist, "Pink Floyd");
+        assert_eq!(parsed.entries[2].title, "Shine On: Part I");
+        assert_eq!(parsed.entries[3].artist, "Sufjan Stevens");
+        assert_eq!(
+            parsed.entries[3].title,
+            "The Black Hawk War, or, How to Demolish an Entire Civilization"
+        );
+        assert_eq!(parsed.entries[6].artist, "Portishead");
+        assert_eq!(parsed.entries[6].title, "Mysterons");
+    }
+
+    #[test]
+    fn short_artist_names_do_not_match_inside_unrelated_filename_words() {
+        let m3u = "\
+#EXTM3U
+#EXTINF:180,A - Nothing
+/music/A/track01.mp3
+#EXTINF:190,A - Starbucks
+/music/A/track02.mp3
+#EXTINF:200,M - Pop Muzik
+/music/M/01_My_Song.mp3
+#EXTINF:210,M - Moonlight and Muzak
+/music/M/02_More_Music.mp3
+";
+        let parsed = parse(ImportFormat::M3u8, m3u);
+        assert_eq!(parsed.entries.len(), 4);
+        assert_eq!(parsed.entries[0].artist, "A");
+        assert_eq!(parsed.entries[0].title, "Nothing");
+        assert_eq!(parsed.entries[2].artist, "M");
+        assert_eq!(parsed.entries[2].title, "Pop Muzik");
+    }
+
+    #[test]
+    fn title_first_labels_with_multiple_separators_keep_last_part_as_artist() {
+        let m3u = "\
+#EXTM3U
+#EXTINF:355,Bohemian Rhapsody - Remastered 2011 - Queen
+/music/Queen/01 Bohemian Rhapsody - Remastered 2011.flac
+#EXTINF:296,Somebody to Love - Remastered 2011 - Queen
+/music/Queen/02 Somebody to Love - Remastered 2011.flac
+#EXTINF:210,Don't Stop Me Now - Queen
+/music/Queen/03 Don't Stop Me Now.flac
+";
+        let parsed = parse(ImportFormat::M3u8, m3u);
+        assert_eq!(parsed.entries.len(), 3);
+        assert_eq!(
+            parsed.entries[0].title,
+            "Bohemian Rhapsody - Remastered 2011"
+        );
+        assert_eq!(parsed.entries[0].artist, "Queen");
+        assert_eq!(
+            parsed.entries[1].title,
+            "Somebody to Love - Remastered 2011"
+        );
+        assert_eq!(parsed.entries[1].artist, "Queen");
+        assert_eq!(parsed.entries[2].title, "Don't Stop Me Now");
+        assert_eq!(parsed.entries[2].artist, "Queen");
+    }
+
+    #[test]
+    fn entries_past_import_limit_are_only_counted_and_do_not_vote() {
+        let mut m3u = String::from("#EXTM3U\n");
+        for i in 0..MAX_IMPORT_ENTRIES {
+            let _ = writeln!(
+                m3u,
+                "#EXTINF:200,Portishead - Track {i}\n/music/01 Track {i}.flac"
+            );
+        }
+        for i in 0..50_000 {
+            let _ = writeln!(
+                m3u,
+                "#EXTINF:200,Other {i} - Nobody\n/music/01 Other {i}.flac"
+            );
+        }
+        let parsed = parse(ImportFormat::M3u8, &m3u);
+        assert_eq!(parsed.entries.len(), MAX_IMPORT_ENTRIES);
+        assert_eq!(parsed.over_limit, 50_000);
+        assert_eq!(parsed.entries[0].artist, "Portishead");
+        assert_eq!(parsed.entries[0].title, "Track 0");
+    }
+
+    #[test]
+    fn http_urls_do_not_vote_on_label_order() {
+        let m3u = "\
+#EXTM3U
+#EXTINF:305,Portishead - Mysterons
+https://example.com/stream?artist=Portishead&id=1
+#EXTINF:254,Portishead - Sour Times
+HTTP://example.com/stream?artist=Portishead&id=2
+#EXTINF:200,Portishead - Roads
+https://example.com/stream?artist=Portishead&id=3
+";
+        let parsed = parse(ImportFormat::M3u8, m3u);
+        assert_eq!(parsed.entries.len(), 3);
+        assert_eq!(parsed.entries[0].artist, "Portishead");
+        assert_eq!(parsed.entries[0].title, "Mysterons");
+        assert_eq!(parsed.entries[1].artist, "Portishead");
+        assert_eq!(parsed.entries[1].title, "Sour Times");
+        assert_eq!(parsed.entries[2].artist, "Portishead");
+        assert_eq!(parsed.entries[2].title, "Roads");
     }
 }
