@@ -43,7 +43,9 @@
 		/** Narrow a main library list to favourited items only. */
 		favoritesOnly?: boolean;
 		onFavoritesOnly?: (value: boolean) => void;
-		/** Clear every filter in one update instead of calling each handler in turn. */
+		missingTracks?: boolean;
+		onMissingTracks?: (enabled: boolean) => void;
+		/** Reset all filters together when the list stores them in the URL. */
 		onReset?: () => void;
 	}
 
@@ -62,6 +64,8 @@
 		onRating = undefined,
 		favoritesOnly = false,
 		onFavoritesOnly = undefined,
+		missingTracks = false,
+		onMissingTracks = undefined,
 		onReset = undefined
 	}: Props = $props();
 
@@ -73,7 +77,8 @@
 		(onMinTracks && minTracks > 1 ? 1 : 0) +
 			(onFormats && formats.length > 0 ? 1 : 0) +
 			(onRating && rating > 0 ? 1 : 0) +
-			(onFavoritesOnly && favoritesOnly ? 1 : 0)
+			(onFavoritesOnly && favoritesOnly ? 1 : 0) +
+			(onMissingTracks && missingTracks ? 1 : 0)
 	);
 	const label = (min: number) =>
 		tracksMode === 'below' ? `< ${min}` : min <= 1 ? 'Any' : `${min}+`;
@@ -100,6 +105,7 @@
 		onFormats?.([], 'with');
 		onRating?.(0, 'atLeast');
 		onFavoritesOnly?.(false);
+		onMissingTracks?.(false);
 	}
 </script>
 
@@ -265,6 +271,16 @@
 			<ToggleRow
 				label="Favourites only"
 				bind:checked={() => favoritesOnly, (value) => onFavoritesOnly(value)}
+			/>
+		{/if}
+
+		{#if onMissingTracks}
+			{#if onMinTracks || (formatCounts && onFormats) || onRating || onFavoritesOnly}
+				<div class="divider my-0"></div>
+			{/if}
+			<ToggleRow
+				label="Missing Tracks"
+				bind:checked={() => missingTracks, (value) => onMissingTracks(value)}
 			/>
 		{/if}
 
