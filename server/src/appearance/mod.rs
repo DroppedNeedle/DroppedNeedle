@@ -3,7 +3,7 @@
 //! own CSS.
 //!
 //! - A person's row is in `app_user_appearances`; no row means the
-//!   defaults (no theme chosen, sidebar collapsed, no CSS, CSS switched on).
+//!   defaults (no theme chosen, sidebar collapsed, no CSS, CSS and red flames switched on).
 //!   Each save that changes the CSS to something not empty is kept in
 //!   `app_custom_css_saves`, the newest ten per person.
 //! - The site CSS and the switch that lets people add their own are the

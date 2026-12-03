@@ -14,6 +14,23 @@ use utoipa::{IntoParams, ToSchema};
 use crate::collections::state::AutoDownloadState;
 use droppedneedle_kernel::runtime_config::sections::ListenSource;
 
+/// The recordings on one displayed album tracklist.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AlbumTrackPopularityRequest {
+    /// MusicBrainz recording IDs, across all discs of the edition.
+    #[schema(max_items = 1000)]
+    pub recording_mbids: Vec<String>,
+}
+
+/// ListenBrainz counts and rankings for the displayed album tracklist.
+#[derive(Debug, Default, Serialize, ToSchema)]
+pub struct AlbumTrackPopularityResponse {
+    /// Up to three standouts, ranked by community plays on this tracklist.
+    pub album_standouts: Vec<String>,
+    /// Distinct listeners, keyed by MusicBrainz recording ID.
+    pub listener_counts: BTreeMap<String, u64>,
+}
+
 /// How one optional source fared while a page was built. Sources that
 /// answered normally are left out of the map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

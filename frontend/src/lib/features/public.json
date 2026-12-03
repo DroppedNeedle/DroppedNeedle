@@ -157,6 +157,7 @@
 		"components/cssVocabulary.ts",
 		"queries/ConnectionsMutations.svelte.ts",
 		"queries/ConnectionsQuery.svelte.ts",
+		"queries/appearance.svelte.ts",
 		"queries/connect-apps.svelte.ts",
 		"queries/listening-history.svelte.ts",
 		"queries/scrobble-preferences.svelte.ts"

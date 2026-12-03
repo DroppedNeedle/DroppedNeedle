@@ -784,6 +784,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/albums/track-popularity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The most played recordings on the displayed tracklist. */
+        post: operations["album_track_popularity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/albums/{album_id}/about": {
         parameters: {
             query?: never;
@@ -11668,6 +11685,20 @@ export interface components {
             /** @description Track title. */
             title: string;
         };
+        /** @description The recordings on one displayed album tracklist. */
+        AlbumTrackPopularityRequest: {
+            /** @description MusicBrainz recording IDs, across all discs of the edition. */
+            recording_mbids: string[];
+        };
+        /** @description ListenBrainz counts and rankings for the displayed album tracklist. */
+        AlbumTrackPopularityResponse: {
+            /** @description Up to three standouts, ranked by community plays on this tracklist. */
+            album_standouts: string[];
+            /** @description Distinct listeners, keyed by MusicBrainz recording ID. */
+            listener_counts: {
+                [key: string]: number;
+            };
+        };
         /**
          * @description `GET /albums/{album_id}/tracks`: the tracklist of the edition the page
          *     shows (pinned, owned, or MusicBrainz's best).
@@ -12121,6 +12152,8 @@ export interface components {
             sidebar_expanded?: boolean;
             /** @description The theme to use. */
             theme?: components["schemas"]["ThemeChoice"];
+            /** @description The red flame switch and listener cutoff. */
+            track_popularity?: components["schemas"]["TrackPopularityAppearance"];
         };
         /**
          * @description What Apply did with a finding.
@@ -20471,6 +20504,8 @@ export interface components {
             stored: boolean;
             /** @description The theme the caller chose, or null while they chose none. */
             theme?: null | components["schemas"]["ThemeChoice"];
+            /** @description How to mark widely played tracks in the album view. */
+            track_popularity: components["schemas"]["TrackPopularityAppearance"];
         };
         /** @description The caller's choices for their music apps. */
         MyConnectApps: {
@@ -27918,6 +27953,16 @@ export interface components {
              */
             play_count: number;
         };
+        /** @description A person's red flame preferences for album tracklists. */
+        TrackPopularityAppearance: {
+            /**
+             * Format: int32
+             * @description Minimum distinct ListenBrainz listeners. Kept when the switch is off.
+             */
+            red_flame_min_listeners: number;
+            /** @description Show a red flame on recordings that meet the cutoff. */
+            red_flames_enabled: boolean;
+        };
         /** @description A 30-second track preview. Empty (no URL) means no provider had one. */
         TrackPreviewResponse: {
             /**
@@ -30944,6 +30989,57 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    album_track_popularity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlbumTrackPopularityRequest"];
+            };
+        };
+        responses: {
+            /** @description Popular recordings on this tracklist */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumTrackPopularityResponse"];
+                };
+            };
+            /** @description Invalid recording MBID or too many recordings */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ListenBrainz unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
         };
     };

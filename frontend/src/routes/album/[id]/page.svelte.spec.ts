@@ -36,7 +36,7 @@ import { editionSheet } from '$lib/features/library/components/edition/editionSh
 import AlbumPage from '$lib/features/album/components/ProviderAlbumPage.svelte';
 import AlbumRoute from './+page.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
+import { AppearanceQueryKeyFactory, HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { STALE_DEFAULT } from '$lib/queries/staleTime';
 import { libraryStore } from '$lib/stores/library';
@@ -146,8 +146,18 @@ let editionFetch: Fetch;
 let downloadAllowed: boolean;
 let api: FakeApi;
 
+const defaultAppearance: RouteData<'GET /api/v3/me/appearance'> = {
+	theme: null,
+	sidebar_expanded: false,
+	custom_css: { text: '', enabled: true, saved_at: null },
+	site: { css: '', allow_user_css: true },
+	stored: false,
+	track_popularity: { red_flames_enabled: true, red_flame_min_listeners: 10_000 }
+};
+
 function routes(): FakeApi {
 	return fakeApi({
+		'GET /api/v3/me/appearance': defaultAppearance,
 		'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
 		'GET /api/v3/albums/{album_id}/basic': ({ params }) => basic(params.album_id),
 		'GET /api/v3/albums/{album_id}/tracks': {
@@ -339,6 +349,63 @@ describe('album detail page remote match', () => {
 			'Lumen'
 		]);
 	});
+});
+
+it('shows both popularity tiers across discs without changing track order', async () => {
+	const recordingMbids = [
+		'78d4c1be-5701-4651-9b37-15664d6a8418',
+		'09db8a2b-5d97-4dbf-b2b4-303f0b838d28'
+	];
+	const popularity = Promise.withResolvers<RouteData<'POST /api/v3/albums/track-popularity'>>();
+	api.use({
+		'GET /api/v3/albums/{album_id}/tracks': {
+			tracks: [songs[0], songs[2]].map(([disc, position, title, length], index) => ({
+				disc_number: disc,
+				position,
+				title,
+				length,
+				recording_id: recordingMbids[index]
+			})),
+			total_tracks: 2,
+			total_length: songs[0][3] + songs[2][3],
+			selected_release_mbid: 'release-remaster'
+		},
+		'POST /api/v3/albums/track-popularity': () => popularity.promise
+	});
+	const { client } = await renderPage();
+	const widelyPlayed = { name: 'Widely played track' };
+	const standout = { name: 'Album standout' };
+	await expect.element(trackRow('Ambrosia')).toBeVisible();
+	await expect.element(page.getByRole('img', widelyPlayed)).not.toBeInTheDocument();
+
+	popularity.resolve({
+		album_standouts: [recordingMbids[0]],
+		listener_counts: { [recordingMbids[0]]: 9000, [recordingMbids[1]]: 10_000 }
+	});
+	await expect
+		.element(trackRow('Ambrosia').getByRole('img', widelyPlayed))
+		.toHaveClass(/\btext-error\b/);
+	await expect
+		.element(trackRow(songs[0][2]).getByRole('img', standout))
+		.toHaveClass(/\btext-warning\b/);
+	const badges = page.getByRole('img', { name: /Widely played track|Album standout/ });
+	await expect.element(badges.nth(0)).toHaveAccessibleName('Album standout');
+	await expect.element(badges.nth(1)).toHaveAccessibleName('Widely played track');
+
+	const appearanceKey = AppearanceQueryKeyFactory.mine(authStore.user?.id);
+	client.setQueryData(appearanceKey, {
+		...defaultAppearance,
+		track_popularity: { red_flames_enabled: true, red_flame_min_listeners: 9000 }
+	});
+	await expect.element(page.getByRole('img', widelyPlayed).nth(1)).toBeInTheDocument();
+
+	client.setQueryData(appearanceKey, {
+		...defaultAppearance,
+		track_popularity: { red_flames_enabled: false, red_flame_min_listeners: 9000 }
+	});
+	await expect.element(page.getByRole('img', widelyPlayed)).not.toBeInTheDocument();
+	await expect.element(page.getByRole('img', standout)).toBeInTheDocument();
+	expect(api.calls('POST /api/v3/albums/track-popularity')).toHaveLength(1);
 });
 
 describe('album download', () => {

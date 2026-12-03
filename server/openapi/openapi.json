@@ -1889,6 +1889,74 @@
         ]
       }
     },
+    "/api/v3/albums/track-popularity": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "The most played recordings on the displayed tracklist.",
+        "operationId": "album_track_popularity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlbumTrackPopularityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Popular recordings on this tracklist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumTrackPopularityResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid recording MBID or too many recordings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ListenBrainz unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/albums/{album_id}/about": {
       "get": {
         "tags": [
@@ -41785,6 +41853,52 @@
           }
         }
       },
+      "AlbumTrackPopularityRequest": {
+        "type": "object",
+        "description": "The recordings on one displayed album tracklist.",
+        "required": [
+          "recording_mbids"
+        ],
+        "properties": {
+          "recording_mbids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "MusicBrainz recording IDs, across all discs of the edition.",
+            "maxItems": 1000
+          }
+        }
+      },
+      "AlbumTrackPopularityResponse": {
+        "type": "object",
+        "description": "ListenBrainz counts and rankings for the displayed album tracklist.",
+        "required": [
+          "album_standouts",
+          "listener_counts"
+        ],
+        "properties": {
+          "album_standouts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to three standouts, ranked by community plays on this tracklist."
+          },
+          "listener_counts": {
+            "type": "object",
+            "description": "Distinct listeners, keyed by MusicBrainz recording ID.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "AlbumTracksInfo": {
         "type": "object",
         "description": "`GET /albums/{album_id}/tracks`: the tracklist of the edition the page\nshows (pinned, owned, or MusicBrainz's best).",
@@ -42643,6 +42757,10 @@
           "theme": {
             "$ref": "#/components/schemas/ThemeChoice",
             "description": "The theme to use."
+          },
+          "track_popularity": {
+            "$ref": "#/components/schemas/TrackPopularityAppearance",
+            "description": "The red flame switch and listener cutoff."
           }
         }
       },
@@ -60770,6 +60888,7 @@
         "required": [
           "custom_css",
           "sidebar_expanded",
+          "track_popularity",
           "site",
           "stored"
         ],
@@ -60800,6 +60919,10 @@
               }
             ],
             "description": "The theme the caller chose, or null while they chose none."
+          },
+          "track_popularity": {
+            "$ref": "#/components/schemas/TrackPopularityAppearance",
+            "description": "How to mark widely played tracks in the album view."
           }
         }
       },
@@ -77417,6 +77540,27 @@
             "format": "int64",
             "description": "Number of plays, including zero for an unplayed track.",
             "minimum": 0
+          }
+        }
+      },
+      "TrackPopularityAppearance": {
+        "type": "object",
+        "description": "A person's red flame preferences for album tracklists.",
+        "required": [
+          "red_flames_enabled",
+          "red_flame_min_listeners"
+        ],
+        "properties": {
+          "red_flame_min_listeners": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minimum distinct ListenBrainz listeners. Kept when the switch is off.",
+            "maximum": 4294967295,
+            "minimum": 1
+          },
+          "red_flames_enabled": {
+            "type": "boolean",
+            "description": "Show a red flame on recordings that meet the cutoff."
           }
         }
       },

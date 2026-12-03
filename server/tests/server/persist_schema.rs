@@ -542,6 +542,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0192_api_keys.sql",
         "f96b0c4b1ae116e40c17af4e45d079cc4864e8e80c2cc8936574fdfe056f0349",
     ),
+    (
+        "0193_track_popularity_appearance.sql",
+        "20b2a224e7a9dd095a5e7ecc1543b7292bf2809318cde5c04bc5a8316cd38a67",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -8631,5 +8635,40 @@ fn api_keys_upgrade_adds_one_empty_table() {
         texts(&connection, "SELECT id FROM auth_api_keys", []),
         ["k2"],
         "rows cascade with their account"
+    );
+}
+
+#[test]
+fn track_popularity_upgrade_defaults_existing_appearance() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 193)
+        .expect("migration 0193 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'Ada', 1);
+             INSERT INTO app_user_appearances
+                 (user_id, theme, custom_css, updated_at, sidebar_expanded)
+             VALUES ('u1', 'dark', 'a {}', 10, 1);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let row: (String, String, bool, bool, u32) = connection
+        .query_row(
+            "SELECT theme, custom_css, sidebar_expanded, red_flames_enabled, red_flame_min_listeners
+             FROM app_user_appearances WHERE user_id = 'u1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        ("dark".to_owned(), "a {}".to_owned(), true, true, 10_000)
     );
 }
