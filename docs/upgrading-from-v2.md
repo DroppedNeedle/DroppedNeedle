@@ -559,6 +559,9 @@ Then check:
 - If you use Jellyfin, Settings > Jellyfin shows your address. An address v2
   kept only in its older top-level setting moves there, and "Worth a look"
   says so.
+- If v2 had **Allow login with Plex** switched on without a valid Plex server
+  URL and token, the upgrade switches it off and notes this in the summary.
+  Configure Plex under Settings > Plex before turning it back on.
 - Your library folders are listed under Settings > Library. They come across
   with your settings, so check them rather than adding them again: a folder
   added a second time gets a new id, and your carried library is filed under

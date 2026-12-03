@@ -27,12 +27,38 @@
 	let libraries = $state<PlexLibrarySection[]>([]);
 	let loadingLibraries = $state(false);
 
+	function isValidPlexUrl(raw: string): boolean {
+		const trimmed = raw.trim();
+		if (
+			!trimmed ||
+			/[\s\p{Cc}]/u.test(trimmed) ||
+			trimmed.includes('@') ||
+			trimmed.includes('?') ||
+			trimmed.includes('#') ||
+			(!trimmed.startsWith('http://') && !trimmed.startsWith('https://'))
+		) {
+			return false;
+		}
+		try {
+			const url = new URL(trimmed);
+			return (
+				url.hostname.length > 0 &&
+				url.username === '' &&
+				url.password === '' &&
+				url.search === '' &&
+				url.hash === ''
+			);
+		} catch {
+			return false;
+		}
+	}
+
 	const verify = createVerifyPlexMutation();
 
 	const section = createSettingsSection(getPlexSettingsQuery(), createSavePlexSettingsMutation(), {
 		refreshIntegration: true,
 		test: async (draft) => {
-			if (!draft.plex_url || !draft.plex_token) {
+			if (!draft.plex_url.trim() || !draft.plex_token.trim()) {
 				return { passed: false, message: 'Add the URL and token first.' };
 			}
 			const result = await verify.mutateAsync(draft);
@@ -45,9 +71,20 @@
 		}
 	});
 
+	const hasCredentials = $derived(
+		Boolean(
+			section.draft && isValidPlexUrl(section.draft.plex_url) && section.draft.plex_token.trim()
+		)
+	);
+
 	// The switches stay locked until a test passes, unless already on.
+	// Allow login with Plex also requires a valid URL and non-blank token to
+	// turn on, while staying enabled when on so an incomplete row can be turned off.
 	const enableLocked = $derived(!section.testPassed && !section.saved?.enabled);
-	const loginLocked = $derived(!section.testPassed && !section.saved?.login_enabled);
+	const loginLocked = $derived(
+		!section.draft?.login_enabled &&
+			(!hasCredentials || (!section.testPassed && !section.saved?.login_enabled))
+	);
 
 	async function startOAuth() {
 		oauthPending = true;
@@ -106,7 +143,7 @@
 		const saved = section.saved;
 		if (!saved || librariesAsked) return;
 		librariesAsked = true;
-		if (saved.plex_url && saved.plex_token) void fetchLibraries();
+		if (isValidPlexUrl(saved.plex_url) && saved.plex_token.trim()) void fetchLibraries();
 	});
 
 	function toggleLibrary(draft: PlexSettings, key: string) {
@@ -211,9 +248,11 @@
 
 					<ToggleRow
 						label="Allow login with Plex"
-						description={loginLocked
-							? 'Test the connection first.'
-							: 'Let users sign in to DroppedNeedle with their Plex account'}
+						description={draft.login_enabled && !hasCredentials
+							? 'Needs a valid Plex URL and token. Sign-in stays off until both are set.'
+							: loginLocked
+								? 'Test the connection first.'
+								: 'Accounts with access to this Plex server can sign in.'}
 						bind:checked={draft.login_enabled}
 						disabled={loginLocked}
 					/>

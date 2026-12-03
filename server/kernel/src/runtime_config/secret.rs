@@ -46,6 +46,12 @@ impl Secret {
         self.value.is_empty()
     }
 
+    /// Whether no usable secret is set (empty or whitespace-only).
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        self.value.trim().is_empty()
+    }
+
     /// Hold a decrypted value, which refuses to serialize from now on.
     pub(crate) fn open(&mut self, plaintext: String) {
         self.value = plaintext;
@@ -112,5 +118,14 @@ mod tests {
         let shown = format!("{secret:?}");
         assert!(!shown.contains("hunter2-live-key"));
         assert!(shown.contains("[redacted]"));
+    }
+
+    #[test]
+    fn is_blank_treats_empty_and_whitespace_as_blank() {
+        assert!(Secret::new("").is_blank());
+        assert!(Secret::new("   ").is_blank());
+        assert!(Secret::new("\t\r\n").is_blank());
+        assert!(!Secret::new("token").is_blank());
+        assert!(!Secret::new(" token ").is_blank());
     }
 }

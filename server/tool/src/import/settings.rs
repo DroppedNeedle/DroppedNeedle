@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use droppedneedle_kernel::runtime_config::ingest::{
     move_recycle_bin, move_recycle_retention, read_legacy, retire_fast_scan_schedule,
 };
+use droppedneedle_kernel::runtime_config::secret_sections::is_valid_plex_url;
 use droppedneedle_kernel::runtime_config::sql as settings_sql;
 use droppedneedle_kernel::runtime_config::store::{decode_text, encode_text};
 use droppedneedle_kernel::runtime_config::{ConfigError, Crypto, LegacyConfig};
@@ -198,6 +199,9 @@ pub(super) fn stage_settings(
                 if section == "oidc_settings" {
                     carry_oidc_redirect(&mut filtered, report);
                 }
+                if section == "plex_settings" {
+                    carry_plex_login(&mut filtered, unsealed, report);
+                }
                 let applied = rekey_section(
                     &filtered,
                     &format!("settings.{section}"),
@@ -305,6 +309,41 @@ fn carry_oidc_redirect(section: &mut Value, report: &mut ReportBuilder) {
             "Single sign-on still redirects to {text}, v2's address. Enter v3's under \
              Settings > Security."
         ));
+    }
+}
+
+/// Plex login in v3 always requires a valid server URL and a non-blank token.
+/// If v2 had `login_enabled` on without both, switch it off and note it in
+/// the upgrade summary.
+fn carry_plex_login(
+    section: &mut Value,
+    unsealed: &HashMap<String, String>,
+    report: &mut ReportBuilder,
+) {
+    let Some(object) = section.as_object_mut() else {
+        return;
+    };
+    if object.get("login_enabled").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let url_ok = object
+        .get("plex_url")
+        .and_then(Value::as_str)
+        .is_some_and(is_valid_plex_url);
+    let token_ok = match object.get("plex_token") {
+        Some(value) if is_sealed(value) => unsealed
+            .get("settings.plex_settings.plex_token")
+            .is_some_and(|token| !token.trim().is_empty()),
+        Some(Value::String(token)) => !token.trim().is_empty(),
+        _ => false,
+    };
+    if !url_ok || !token_ok {
+        object.insert("login_enabled".to_owned(), Value::Bool(false));
+        report.add_note(
+            "Plex login was switched off because no valid Plex server URL and token were set. \
+             Configure Plex under Settings > Plex to turn it back on."
+                .to_owned(),
+        );
     }
 }
 

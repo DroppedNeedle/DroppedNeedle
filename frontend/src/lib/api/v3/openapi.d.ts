@@ -1492,7 +1492,8 @@ export interface paths {
         put?: never;
         /**
          * Start a Plex sign-in: mints a PIN, its browser URL, and the secret
-         *     every poll must present. 503 while Plex login is switched off.
+         *     every poll must present. 503 while Plex login is switched off or no Plex
+         *     server is set up.
          */
         post: operations["plex_start_handler"];
         delete?: never;
@@ -33585,7 +33586,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Plex login is off, or Plex is unreachable */
+            /** @description Plex login is off, no Plex server is set up, or Plex is unreachable */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -57120,6 +57121,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlexConnection"];
+                };
+            };
+            /** @description Invalid Plex URL or missing token while login is enabled */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

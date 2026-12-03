@@ -26,9 +26,10 @@
 //!   unreachable) keeps the record, and the poll reads as pending: plex.tv
 //!   hands an approved PIN's token to every poll until the PIN expires.
 //! - Login starts and completes only while the admin's Plex login switch
-//!   is on (v2 only hid the tab).
-//! - When a Plex server is configured, a login whose membership cannot be
-//!   checked fails (v2 skipped the check when the server lookup failed).
+//!   is on and a valid Plex server URL and token are configured (v2 only
+//!   hid the tab and skipped membership when no server URL was set).
+//! - Every login and link verifies membership on the configured Plex server;
+//!   if the server's machine id cannot be read, the sign-in fails.
 //! - Connect (the settings flow) is admin only; link needs a session.
 
 use std::collections::HashMap;
@@ -87,7 +88,7 @@ pub struct PlexProfile {
     pub thumb: Option<String>,
     /// The authorized account token.
     pub auth_token: String,
-    /// Server-scoped token; empty when no server is configured (login).
+    /// Server-scoped token for the configured Plex server.
     pub server_access_token: String,
 }
 
@@ -95,9 +96,9 @@ pub struct PlexProfile {
 /// it cuts a crate dependency: the media-server adapters live in the media
 /// crate, above auth.
 pub trait PlexServerIdentity: Send + Sync {
-    /// `Ok(None)` only when no Plex server URL is saved; a configured
-    /// server that cannot be read is an error, so the membership gate
-    /// never fails open.
+    /// `Ok(None)` only when no Plex server URL is saved (so link start can
+    /// answer 400); a configured server that cannot be read is an error, and
+    /// login and link both require a machine id.
     fn machine_id(&self) -> BoxFuture<'_, Result<Option<String>, FederatedError>>;
 }
 
@@ -113,7 +114,7 @@ pub enum PlexPoll<T> {
 /// Which flow a Plex PIN serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlexPurpose {
-    /// Login flow: public, works with no server configured.
+    /// Login flow: public, requires Plex login enabled with a configured server.
     Login,
     /// Per-user connection link: needs a session and the configured server.
     Link,
@@ -363,9 +364,8 @@ impl PlexJourney {
         &self,
         pin_id: i64,
         auth_token: &str,
-        require_machine: bool,
     ) -> Result<Option<PlexProfile>, FederatedError> {
-        match self.verified_profile(auth_token, require_machine).await {
+        match self.verified_profile(auth_token).await {
             Ok(profile) => {
                 self.pins.consume(pin_id)?;
                 Ok(Some(profile))
@@ -380,8 +380,8 @@ impl PlexJourney {
         }
     }
 
-    /// Login flow: poll, gate membership when a server is configured,
-    /// import the user, auto-link, and mint a session.
+    /// Login flow: poll, verify membership on the configured server, import
+    /// the user, auto-link, and mint a session.
     pub async fn poll_login(
         &self,
         claim: &PinClaim<'_>,
@@ -396,7 +396,7 @@ impl PlexJourney {
         let Some(auth_token) = self.approved_token(claim, PlexPurpose::Login).await? else {
             return Ok(PlexPoll::Pending);
         };
-        let Some(profile) = self.verified_once(claim.pin_id, &auth_token, false).await? else {
+        let Some(profile) = self.verified_once(claim.pin_id, &auth_token).await? else {
             return Ok(PlexPoll::Pending);
         };
         let email = if profile.email.is_empty() {
@@ -438,7 +438,7 @@ impl PlexJourney {
         let Some(auth_token) = self.approved_token(claim, PlexPurpose::Link).await? else {
             return Ok(PlexPoll::Pending);
         };
-        let Some(profile) = self.verified_once(claim.pin_id, &auth_token, true).await? else {
+        let Some(profile) = self.verified_once(claim.pin_id, &auth_token).await? else {
             return Ok(PlexPoll::Pending);
         };
         self.links
@@ -460,15 +460,10 @@ impl PlexJourney {
         Ok(PlexPoll::Complete(token))
     }
 
-    /// Fetch the profile and enforce the membership gate. With no server
-    /// URL configured the gate is skipped, except for the link flow
-    /// (`require_machine`), which always needs one. A configured server
-    /// that cannot be read fails the sign-in.
-    async fn verified_profile(
-        &self,
-        auth_token: &str,
-        require_machine: bool,
-    ) -> Result<PlexProfile, Verify> {
+    /// Fetch the profile and unconditionally enforce membership on the
+    /// configured Plex server. A missing or unreadable server fails the
+    /// sign-in.
+    async fn verified_profile(&self, auth_token: &str) -> Result<PlexProfile, Verify> {
         let denied =
             |message: &str| Verify::Denied(FederatedError::Authentication(message.to_owned()));
         let account = match self.client.account_profile(auth_token).await {
@@ -481,28 +476,29 @@ impl PlexJourney {
             .server_machine_id()
             .await
             .map_err(Verify::Denied)?;
-        if machine_id.is_none() && require_machine {
+        let Some(machine_id) = machine_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
             return Err(denied("Could not verify the configured Plex server"));
-        }
-        let mut server_access_token = String::new();
-        if let Some(machine_id) = machine_id {
-            let access = match self.client.server_access(auth_token, &machine_id).await {
-                Ok(access) => access,
-                Err(PlexTvError::Retry) => return Err(Verify::Retry),
-                Err(PlexTvError::Failed(_)) => {
-                    return Err(denied("Could not verify server access"));
-                }
-            };
-            if !access.member {
-                return Err(denied(
-                    "Your Plex account does not have access to this server",
-                ));
+        };
+        let access = match self.client.server_access(auth_token, machine_id).await {
+            Ok(access) => access,
+            Err(PlexTvError::Retry) => return Err(Verify::Retry),
+            Err(PlexTvError::Failed(_)) => {
+                return Err(denied("Could not verify server access"));
             }
-            server_access_token = match access.token {
-                Some(token) if !token.is_empty() => token,
-                _ => return Err(denied("Could not verify Plex server access")),
-            };
+        };
+        if !access.member {
+            return Err(denied(
+                "Your Plex account does not have access to this server",
+            ));
         }
+        let server_access_token = match access.token {
+            Some(token) if !token.trim().is_empty() => token,
+            _ => return Err(denied("Could not verify Plex server access")),
+        };
         Ok(PlexProfile {
             uuid: account.uuid,
             email: account.email,
@@ -542,6 +538,19 @@ pub fn plex_token_json(auth_token: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::federated::MediaLinkStore;
+    use crate::federated::jellyfin_login::JellyfinProfile;
+    use crate::sqlite::AuthDb;
+    use droppedneedle_kernel::clock::SystemClock;
+    use droppedneedle_kernel::db::Db;
+    use droppedneedle_kernel::ids::UuidGenerator;
+    use droppedneedle_kernel::runtime_config::secret_sections::PlexConnection;
+    use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto, Secret};
+    use droppedneedle_kernel::test_support::ScratchDir;
+    use droppedneedle_providers::LimiterSet;
+    use droppedneedle_providers::executor::{Executor, Prepared, Wire, WireAnswer, WireError};
+    use droppedneedle_providers::health::ServiceHealth;
+    use droppedneedle_providers::plextv::{self, PlexTvClient};
 
     fn pending(started: Instant) -> PendingPin {
         PendingPin {
@@ -568,5 +577,154 @@ mod tests {
         let later = start + PIN_TTL + Duration::from_secs(1);
         pins.insert(-1, pending(later), later).unwrap();
         assert_eq!(pins.lock().unwrap().len(), 1);
+    }
+
+    /// Always answers `machine_id()` with a scripted result, simulating a
+    /// mid-poll race where no server identity is returned.
+    struct NoServerIdentity(Option<String>);
+
+    impl PlexServerIdentity for NoServerIdentity {
+        fn machine_id(&self) -> BoxFuture<'_, Result<Option<String>, FederatedError>> {
+            let answer = self.0.clone();
+            Box::pin(async move { Ok(answer) })
+        }
+    }
+
+    struct ApprovedPinWire;
+
+    impl Wire for ApprovedPinWire {
+        fn send<'a>(
+            &'a self,
+            prepared: Prepared<'a>,
+        ) -> BoxFuture<'a, Result<WireAnswer, WireError>> {
+            let path = prepared.url.path().to_owned();
+            Box::pin(async move {
+                let (status, body) = if path.ends_with("/pins") {
+                    (201, r#"{"id":77,"code":"RACE"}"#.as_bytes().to_vec())
+                } else if path.ends_with("/pins/77") {
+                    (
+                        200,
+                        r#"{"id":77,"authToken":"race-token"}"#.as_bytes().to_vec(),
+                    )
+                } else if path.ends_with("/user") {
+                    (
+                        200,
+                        r#"{"uuid":"plex-uuid-race","username":"racer"}"#.as_bytes().to_vec(),
+                    )
+                } else {
+                    (404, b"{}".to_vec())
+                };
+                Ok(WireAnswer {
+                    status,
+                    headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                    body,
+                    peer_public: Some(true),
+                })
+            })
+        }
+    }
+
+    struct NoopMediaLinks;
+
+    impl MediaLinkStore for NoopMediaLinks {
+        fn link_plex<'a>(
+            &'a self,
+            _user_id: &'a str,
+            _profile: &'a PlexProfile,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn link_jellyfin<'a>(
+            &'a self,
+            _user_id: &'a str,
+            _profile: &'a JellyfinProfile,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Even when login is enabled and a PIN was approved, losing the Plex
+    /// server identity mid-poll fails closed, consumes the PIN, and creates
+    /// no user.
+    #[tokio::test]
+    async fn poll_login_fails_closed_when_server_identity_is_missing_mid_poll() {
+        for returned in [None, Some("   ".to_owned())] {
+            let dir = ScratchDir::new("plex-no-server-id").unwrap();
+            let store = Arc::new(
+                ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[9u8; 32]).unwrap()).unwrap(),
+            );
+            let crypto = Arc::new(Crypto::from_key_bytes(&[9u8; 32]).unwrap());
+            store
+                .save_secret_blocking(PlexConnection {
+                    plex_url: "http://plex:32400".to_owned(),
+                    plex_token: Secret::new("admin-token"),
+                    enabled: false,
+                    login_enabled: true,
+                    music_library_ids: Vec::new(),
+                })
+                .unwrap();
+
+            let db = Db::scratch("plex-no-server-id").unwrap();
+            let clock: Arc<dyn droppedneedle_kernel::clock::Clock> = Arc::new(SystemClock);
+            let ids: Arc<dyn droppedneedle_kernel::ids::IdGenerator> = Arc::new(UuidGenerator);
+            let auth_db = AuthDb::new(&db, Arc::clone(&clock));
+            let users = FederatedUsers::new(&auth_db, crypto, Arc::clone(&ids));
+            let sessions = Sessions::new(&auth_db, ids);
+
+            let limiters = LimiterSet::new();
+            let executor = Executor::new(
+                &plextv::SPEC,
+                limiters.for_executor(plextv::SOURCE),
+                Arc::new(ApprovedPinWire),
+                Arc::new(ServiceHealth::new()),
+                clock,
+            );
+            let plex_tv = PlexTv::new(
+                PlexTvClient::new(executor, "https://plex.test/api/v2"),
+                store,
+                Arc::new(NoServerIdentity(returned.clone())),
+            );
+            let journey = PlexJourney::new(
+                users.clone(),
+                plex_tv,
+                MediaLinks::new(Arc::new(NoopMediaLinks)),
+                sessions,
+            );
+
+            let started = journey.start(PlexPurpose::Login, None).await.unwrap();
+            let claim = PinClaim {
+                pin_id: started.pin_id,
+                pin_secret: &started.pin_secret,
+                user_id: None,
+            };
+
+            let first = journey.poll_login(&claim, None).await;
+            assert!(
+                matches!(first, Err(FederatedError::Authentication(_))),
+                "returned {returned:?}: expected Authentication error, got {first:?}"
+            );
+            // The refusal consumed the PIN.
+            let second = journey.poll_login(&claim, None).await;
+            assert_eq!(
+                second,
+                Err(FederatedError::Authentication(
+                    "Unknown or expired Plex sign-in".to_owned()
+                )),
+                "returned {returned:?}: PIN must be consumed"
+            );
+            assert!(
+                users
+                    .get_provider(PROVIDER_PLEX, "plex-uuid-race")
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "returned {returned:?}: no user may be created"
+            );
+            assert!(
+                users.get_user_by_username("racer").await.unwrap().is_none(),
+                "returned {returned:?}: no account may be created"
+            );
+        }
     }
 }
