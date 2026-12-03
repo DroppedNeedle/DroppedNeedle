@@ -215,7 +215,6 @@ describe('buildDiscoveryQueueFromLocal', () => {
 			expect(item.albumId).toBe('local-album-9');
 			expect(item.sourceType).toBe('local');
 			expect(streamUrlFor(item)).toBe('/api/v3/stream/local/file-7');
-			expect(item.coverUrl).toBe('/cover/local-album-9');
 			expect(item.format).toBe('flac');
 			expect(item.bitRate).toBe(1024);
 			expect(item.sampleRate).toBe(48000);
@@ -228,9 +227,26 @@ describe('buildDiscoveryQueueFromLocal', () => {
 			// Keeps the local album ID and normalizes an invalid disc number.
 			const [item] = buildDiscoveryQueueFromLocal([{ ...nativeTrack, disc_number: 0 }]);
 			expect(item.albumId).toBe('local-album-9');
-			expect(item.coverUrl).toBe('/cover/local-album-9');
 			expect(item.discNumber).toBe(1);
 		}
+	});
+
+	it("covers a row with its album's release group, else the album's own art, else none", () => {
+		const albumId = '0b6f5f7e-3f4c-4d3a-9d2e-6a1c8e5b7d10';
+		const rgMbid = '8a7b6c5d-1234-4abc-9def-0123456789ab';
+		const track = { ...nativeTrack, album_id: albumId };
+		const coverOf = (view: TrackView) => buildDiscoveryQueueFromLocal([view])[0].coverUrl;
+
+		// The release group's cover, never a release-group route built from the album id.
+		expect(coverOf({ ...track, release_group_mbid: rgMbid })).toBe(
+			`/api/v3/covers/release-group/${rgMbid}?size=250`
+		);
+		// No release group: the library's own art for the album.
+		expect(coverOf({ ...track, release_group_mbid: null })).toBe(
+			`/api/v3/library/albums/${albumId}/artwork?size=250`
+		);
+		// The server knows the album has no art.
+		expect(coverOf({ ...track, release_group_mbid: null, art_missing: true })).toBeNull();
 	});
 });
 
