@@ -10,6 +10,8 @@ import type {
 import type { RemoteTrack } from '$lib/features/remote-library/queries/types';
 import type { PlaylistTrack } from '$lib/api/playlists';
 import { getCoverUrl } from '$lib/utils/errorHandling';
+import { getApiUrl } from '$lib/api/api-utils';
+import { libraryCoverPath } from '$lib/features/library/queries/LocalV3Adapters';
 
 /** The key a remote track streams by: Plex streams a media part, the others the item. */
 export function remoteStreamKey(track: RemoteTrack): string | null {
@@ -304,25 +306,31 @@ export function playlistTrackToQueueItem(track: PlaylistTrack): QueueItem | null
 }
 
 export function buildDiscoveryQueueFromLocal(tracks: TrackView[]): QueueItem[] {
-	return tracks.map((t) => ({
-		trackSourceId: t.id,
-		trackName: t.title,
-		artistName: t.artist_name,
-		trackNumber: t.track_number,
-		discNumber: normalizeDiscNumber(t.disc_number),
-		albumId: t.album_id,
-		albumName: t.album_title,
-		coverUrl: getCoverUrl(null, t.album_id),
-		coverRemoteUrl: null,
-		sourceType: 'local' as const,
-		artistId: t.artist_id ?? undefined,
-		format: (t.format ?? '').toLowerCase(),
-		bitRate: t.bit_rate ?? null,
-		sampleRate: t.sample_rate ?? null,
-		audioChannels: t.channels ?? null,
-		availableSources: ['local'] as SourceType[],
-		duration: t.duration_seconds ?? undefined
-	}));
+	return tracks.map((t) => {
+		// A library album id is a UUID like a MusicBrainz id, so `getCoverUrl` would
+		// build a release-group route from it. Use the album's linked release group,
+		// else its own art, else none.
+		const coverPath = libraryCoverPath(t.album_id, t.release_group_mbid, t.art_missing);
+		return {
+			trackSourceId: t.id,
+			trackName: t.title,
+			artistName: t.artist_name,
+			trackNumber: t.track_number,
+			discNumber: normalizeDiscNumber(t.disc_number),
+			albumId: t.album_id,
+			albumName: t.album_title,
+			coverUrl: coverPath ? getApiUrl(coverPath) : null,
+			coverRemoteUrl: null,
+			sourceType: 'local' as const,
+			artistId: t.artist_id ?? undefined,
+			format: (t.format ?? '').toLowerCase(),
+			bitRate: t.bit_rate ?? null,
+			sampleRate: t.sample_rate ?? null,
+			audioChannels: t.channels ?? null,
+			availableSources: ['local'] as SourceType[],
+			duration: t.duration_seconds ?? undefined
+		};
+	});
 }
 
 /** Queue items for loose remote tracks (a list, a mix, a genre), each with its own album. */
