@@ -115,6 +115,32 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
     let policy = headers["content-security-policy"].to_str().unwrap();
     assert!(policy.starts_with("default-src 'none'"), "{policy}");
     assert!(!policy.contains("script"), "{policy}");
+    // Each song links to a search for it in the streaming services.
+    for search in [
+        "https://open.spotify.com/search/",
+        "https://music.apple.com/search?term=",
+        "https://music.youtube.com/search?q=",
+        "https://www.deezer.com/search/",
+    ] {
+        assert!(html.contains(search), "{search}: {html}");
+    }
+    assert!(html.contains("rel=\"noopener noreferrer\""), "{html}");
+    let words = format!(
+        "{} {}",
+        song["artist"].as_str().expect("artist"),
+        song["title"].as_str().expect("title")
+    );
+    let query: String = words
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect();
+    let deezer = format!("href=\"https://www.deezer.com/search/{query}\"");
+    assert!(html.contains(&deezer), "{deezer}: {html}");
 
     // The song streams with ranges and its length, HEAD answers its
     // headers only, and nothing past it opens.

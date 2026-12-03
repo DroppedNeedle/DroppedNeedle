@@ -446,8 +446,56 @@ span{grid-column:2;color:#bac9b8;font-size:.9rem}\
 .d{font-family:ui-monospace,monospace;font-variant-numeric:tabular-nums}\
 audio{width:100%;grid-column:2;margin-top:.5rem}\
 a:focus-visible,audio:focus-visible{outline:2px solid #d9f69a;outline-offset:2px}\
-@media (prefers-color-scheme:light){body{background:#f6f3e8;color:#0e2e1d}h1{color:#07331e}.cap,span{color:#3f5649}img{background:#e6e2d4}li{border-color:#9fb49c}a:focus-visible,audio:focus-visible{outline-color:#1e6a38}}\
-@media (max-width:30rem){audio{grid-column:1/-1}}";
+.o{grid-column:2;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.5rem 0 0;font-size:.8125rem;color:#bac9b8}\
+.o a{display:inline-flex;align-items:center;min-height:2.25rem;padding:0 .75rem;border:1px solid #4d604d;border-radius:.5rem;color:#f3f5ef;text-decoration:none;white-space:nowrap}\
+.o a:hover{border-color:#b8ef64}\
+@media (pointer:coarse){.o a{min-height:2.75rem}}\
+@media (prefers-color-scheme:light){body{background:#f6f3e8;color:#0e2e1d}h1{color:#07331e}.cap,span,.o{color:#3f5649}img{background:#e6e2d4}li,.o a{border-color:#9fb49c}.o a{color:#0e2e1d}.o a:hover{border-color:#1e6a38}a:focus-visible,audio:focus-visible{outline-color:#1e6a38}}\
+@media (max-width:30rem){audio,.o{grid-column:1/-1}}";
+
+/// The services a song's "Open in" links search, as (name, address the
+/// query ends): a search for the song's artist and title, for a friend who
+/// listens there.
+const OPEN_IN: [(&str, &str); 4] = [
+    ("Spotify", "https://open.spotify.com/search/"),
+    ("Apple Music", "https://music.apple.com/search?term="),
+    ("YouTube Music", "https://music.youtube.com/search?q="),
+    ("Deezer", "https://www.deezer.com/search/"),
+];
+
+/// `text` percent-encoded for a URL's path segment or query value: every
+/// byte but RFC 3986's unreserved characters is escaped.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// A song's "Open in" links: each service's search for its artist and title.
+/// `/`, `?`, `#` and `\` become spaces first, so "AC/DC" searches as words
+/// rather than putting an escaped slash in a service's search path.
+fn open_in(track: &ViewTrack) -> String {
+    let words =
+        format!("{} {}", track.artist_name, track.title).replace(['/', '?', '#', '\\'], " ");
+    let query = percent_encode(&words);
+    let escaped_title = escape(&track.title);
+    let mut links = String::from("<p class=o>Open in ");
+    for (name, search) in OPEN_IN {
+        let _ = write!(
+            links,
+            "<a href=\"{search}{query}\" rel=\"noopener noreferrer\" target=\"_blank\" \
+             aria-label=\"{name}: search for {escaped_title}\">{name}</a>"
+        );
+    }
+    links.push_str("</p>");
+    links
+}
 
 /// `'sha256-<base64>'` of [`STYLE`], for the page's content-security policy.
 fn style_hash() -> String {
@@ -679,8 +727,9 @@ pub async fn page(
             html,
             "<li>{cover}<h2>{title}</h2><span>{artist}{duration}</span>\
              <audio controls preload=\"none\" controlslist=\"nodownload\" \
-             aria-label=\"{title}\" src=\"{id}/{index}?sig={sig}\"></audio></li>",
+             aria-label=\"{title}\" src=\"{id}/{index}?sig={sig}\"></audio>{open}</li>",
             id = row.id,
+            open = open_in(track),
         );
     }
     html.push_str("</ol></main></body></html>");
@@ -805,6 +854,36 @@ pub async fn cover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_query_is_percent_encoded_so_it_cannot_leave_the_link() {
+        assert_eq!(
+            percent_encode("AC/DC & \"Me\" <ü>"),
+            "AC%2FDC%20%26%20%22Me%22%20%3C%C3%BC%3E"
+        );
+        assert_eq!(percent_encode("a-b_c.d~e"), "a-b_c.d~e");
+    }
+
+    #[test]
+    fn a_search_query_takes_a_slash_as_a_space() {
+        let track = ViewTrack {
+            artist_name: "AC/DC".to_owned(),
+            title: "T.N.T.".to_owned(),
+            ..ViewTrack::default()
+        };
+        let links = open_in(&track);
+        assert!(links.starts_with("<p class=o>"), "{links}");
+        assert!(!links.contains("<nav"), "{links}");
+        assert!(
+            links.contains("href=\"https://open.spotify.com/search/AC%20DC%20T.N.T.\""),
+            "{links}"
+        );
+        assert!(
+            links.contains("aria-label=\"Spotify: search for T.N.T.\""),
+            "{links}"
+        );
+        assert!(!links.contains("%2F"), "{links}");
+    }
 
     #[test]
     fn escape_keeps_markup_out_of_the_page() {
