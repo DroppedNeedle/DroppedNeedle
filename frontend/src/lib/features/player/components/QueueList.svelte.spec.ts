@@ -4,6 +4,12 @@ import { fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import type { QueueItem } from '$lib/features/player/playback/types';
 
+// Keep album covers on their initial source: these specs have no image server.
+vi.mock('$lib/media/lazyImage', () => ({
+	lazyImage: () => ({ destroy() {} }),
+	resetLazyImage: () => {}
+}));
+
 // The queue never loads audio here: a source that does nothing.
 vi.mock('$lib/features/player/playback/createSource', () => ({
 	createPlaybackSource: () => ({
@@ -98,5 +104,45 @@ describe('the queue under a rating floor', () => {
 
 		await skipped.click();
 		await expect.poll(() => playerStore.currentIndex).toBe(1);
+	});
+});
+
+describe('local album artwork in the queue', () => {
+	const LOCAL_ALBUM_ID = '0b6f5f7e-3f4c-4d3a-9d2e-6a1c8e5b7d10';
+	const RG_MBID = '8a7b6c5d-1234-4abc-9def-0123456789ab';
+
+	it('uses coverUrl for a queued local track with a UUID albumId and draws only the placeholder when art is missing', async () => {
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': {
+				track_gain_db: null,
+				track_peak: null,
+				album_gain_db: null,
+				album_peak: null
+			},
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+		});
+		const ownArtUrl = `/api/v3/library/albums/${LOCAL_ALBUM_ID}/artwork?size=250`;
+		const linkedArtUrl = `/api/v3/covers/release-group/${RG_MBID}?size=250`;
+		playerStore.appendQueueSilent([
+			{ ...item(0), albumId: LOCAL_ALBUM_ID, albumName: 'Own Art', coverUrl: ownArtUrl },
+			{ ...item(1), albumId: LOCAL_ALBUM_ID, albumName: 'Linked Art', coverUrl: linkedArtUrl },
+			{ ...item(2), albumId: LOCAL_ALBUM_ID, albumName: 'Missing Art', coverUrl: null }
+		]);
+		await renderWithQuery(QueueList, { oncleared: () => undefined }, { client: queryClient });
+
+		await expect
+			.element(page.getByRole('button', { name: /Song 0/ }).getByRole('img', { name: 'Own Art' }))
+			.toHaveAttribute('data-src', ownArtUrl);
+		await expect
+			.element(
+				page.getByRole('button', { name: /Song 1/ }).getByRole('img', { name: 'Linked Art' })
+			)
+			.toHaveAttribute('data-src', linkedArtUrl);
+
+		const missingRow = page.getByRole('button', { name: /Song 2/ });
+		await expect.element(missingRow.getByTestId('cover-placeholder')).toBeInTheDocument();
+		await expect
+			.element(missingRow.getByRole('img', { name: 'Missing Art' }))
+			.not.toBeInTheDocument();
 	});
 });

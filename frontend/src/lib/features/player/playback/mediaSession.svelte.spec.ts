@@ -12,6 +12,7 @@ import { startMediaSession, type MediaSessionPlayer } from './mediaSession.svelt
 import type { NowPlaying, PlaybackState } from './types';
 
 const MBID = '0b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+const LOCAL_ALBUM_ID = '0b6f5f7e-3f4c-4d3a-9d2e-6a1c8e5b7d10';
 
 function song(overrides: Partial<NowPlaying> = {}): NowPlaying {
 	return {
@@ -19,7 +20,7 @@ function song(overrides: Partial<NowPlaying> = {}): NowPlaying {
 		albumName: 'Album',
 		artistName: 'Artist',
 		coverUrl: null,
-		sourceType: 'local',
+		sourceType: 'jellyfin',
 		trackName: 'Song',
 		...overrides
 	};
@@ -115,6 +116,7 @@ describe('media session', () => {
 		player.set({
 			nowPlaying: song({
 				albumId: 'local-1',
+				sourceType: 'local',
 				trackName: 'Next',
 				coverUrl: '/api/v3/library/albums/local-1/artwork'
 			})
@@ -123,6 +125,46 @@ describe('media session', () => {
 		expect(fake.raw.metadata?.artwork.map((a) => new URL(a.src).pathname)).toEqual([
 			'/api/v3/library/albums/local-1/artwork'
 		]);
+
+		// A local track with a UUID albumId keeps its coverUrl instead of turning the UUID into a release-group cover.
+		const localArtPath = `/api/v3/library/albums/${LOCAL_ALBUM_ID}/artwork?size=250`;
+		player.set({
+			nowPlaying: song({
+				albumId: LOCAL_ALBUM_ID,
+				sourceType: 'local',
+				trackName: 'Local With Art',
+				coverUrl: localArtPath
+			})
+		});
+		expect(
+			fake.raw.metadata?.artwork.map((a) => `${new URL(a.src).pathname}${new URL(a.src).search}`)
+		).toEqual([localArtPath]);
+
+		// A local track with a UUID albumId and no coverUrl leaves artwork empty instead of requesting a 404 release-group cover.
+		player.set({
+			nowPlaying: song({
+				albumId: LOCAL_ALBUM_ID,
+				sourceType: 'local',
+				trackName: 'Local Without Art',
+				coverUrl: null
+			})
+		});
+		expect(fake.raw.metadata?.artwork).toEqual([]);
+
+		// Previews from the sampler still fall back to their release-group MBID when coverUrl is null.
+		player.set({
+			nowPlaying: song({
+				albumId: MBID,
+				sourceType: 'local',
+				isPreview: true,
+				trackName: 'Sampler Clip',
+				coverUrl: null
+			})
+		});
+		expect(fake.raw.metadata?.artwork.map((a) => a.sizes)).toEqual(['250x250', '500x500']);
+		expect(fake.raw.metadata?.artwork[0].src).toBe(
+			new URL(coverSrc('release-group', MBID, 250), location.href).href
+		);
 
 		// An address that is neither ours nor https is never handed to the system,
 		// and one that does not parse leaves the song shown without a cover.
