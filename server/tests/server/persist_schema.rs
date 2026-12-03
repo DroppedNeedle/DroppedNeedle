@@ -7056,6 +7056,8 @@ fn every_registered_statement_prepares() {
 /// once a day for each active person, in the background.
 /// The support bundle's counts, which count every track once when an admin
 /// downloads it.
+/// The library management overview's per-root counts, which scan every
+/// indexed track across configured roots when an admin opens the overview.
 const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::collections::rotation::sql::ADDED_RECENTLY",
     "droppedneedle_catalog::collections::rotation::sql::NEVER_PLAYED",
@@ -7067,6 +7069,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_library::corrections::sql::CANDIDATE_ALBUMS",
     "droppedneedle_library::corrections::sql::CANDIDATES",
     "droppedneedle_library::duplicates::sql::DUPLICATE_ALBUMS",
+    "droppedneedle_library::management::sql::OVERVIEW_ROOT_COUNTS",
     "droppedneedle_library::loudness::sql::DUE",
     "droppedneedle_library::sound::sql::DUE",
     "droppedneedle_library::sound::sql::ANY_DUE",

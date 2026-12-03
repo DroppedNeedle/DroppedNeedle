@@ -37,8 +37,7 @@ pub mod service;
 
 pub use activation::{
     ActivationHealth, activation_health, activation_is_current, activation_is_current_for_root,
-    migration_carry_applies, migration_carry_applies_for_root, pin_naming_scripts, pin_profile,
-    validate_root_assignments,
+    migration_carry_applies_for_root, pin_naming_scripts, pin_profile, validate_root_assignments,
 };
 pub use bundle::{
     EncodedProfileBundle, MAX_MANAGEMENT_NAME_LENGTH, MAX_PROFILE_BUNDLE_BYTES,

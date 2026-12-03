@@ -336,18 +336,9 @@ pub struct SavedInPlace {
 /// Apply `edits` (and `pictures`, as [`save_tags_with_pictures`] takes
 /// them) to `path` itself, through the full wrapper pipeline: for a file
 /// that is already a private copy, such as the publisher's journal temp.
-/// A refusal may leave `path` part written. Its extension names the
-/// container.
-pub fn save_in_place(
-    path: &Path,
-    edits: &[TagEdit],
-    pictures: Option<&[PictureSpec]>,
-) -> Result<SavedInPlace, TagsError> {
-    save_in_place_with_bytes(path, edits, pictures, None)
-}
-
-/// [`save_in_place`], reusing `original_bytes` when the caller already read
-/// the file during staging so the pre-edit parse avoids an extra disk read.
+/// Reuses `original_bytes` when the caller already read the file during
+/// staging so the pre-edit parse avoids an extra disk read. A refusal may
+/// leave `path` part written. Its extension names the container.
 pub fn save_in_place_with_bytes(
     path: &Path,
     edits: &[TagEdit],

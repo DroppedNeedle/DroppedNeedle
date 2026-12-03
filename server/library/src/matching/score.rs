@@ -422,14 +422,16 @@ fn score(
     if !local.title.trim().is_empty() {
         distance.add_string("album", &local.title, &release.title);
     }
-    if let Some(year) = local.year {
+    if let Some(year) = local.year
+        && release.year().is_some()
+    {
         let min_delta = [release.year(), release.original_year()]
             .into_iter()
             .flatten()
             .map(|candidate| year.abs_diff(candidate))
             .min();
         if let Some(delta) = min_delta {
-            distance.add("year", (delta as f64 / 5.0).min(1.0));
+            distance.add("year", (delta as f64 / 2.0).min(1.0));
         }
     }
     let local_live_date = extract_live_date(&local.title).or_else(|| {
@@ -836,13 +838,25 @@ fn track_distance(
         if various {
             distance.add("track_artist", artist_dist(&local.artist, &release_artist));
         } else if !release_artist.is_empty() {
-            distance.add(
-                "track_artist_solo",
-                artist_dist(
-                    strip_featuring_boundary(&local.artist),
-                    strip_featuring_boundary(&release_artist),
-                ),
+            fn strip_the(name: &str) -> &str {
+                let trimmed = name.trim();
+                if trimmed
+                    .as_bytes()
+                    .get(..4)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"the "))
+                {
+                    trimmed[4..].trim()
+                } else {
+                    trimmed
+                }
+            }
+            let solo_artist_dist = artist_dist(
+                strip_the(strip_featuring_boundary(&local.artist)),
+                strip_the(strip_featuring_boundary(&release_artist)),
             );
+            if solo_artist_dist > 0.0 {
+                distance.add("track_artist_solo", solo_artist_dist);
+            }
         }
     }
     if let Some(fits) = index_fits(local, candidate) {
@@ -1070,11 +1084,11 @@ mod tests {
             "matching live dates must not penalize"
         );
 
-        // 2. Graded year penalty works even when release.year() is None and
-        // original_year() is present, scaling by delta / 5.0 capped at 1.0.
-        let mut orig_only = release_of(&[("Opening", 240)]);
-        orig_only.date = None;
-        orig_only.original_date = Some("1990-01-01".to_owned());
+        // 2. Graded year penalty softens 1-year release-date drift (0 -> 0.0,
+        // 1 -> 0.5, >=2 -> 1.0) on dated releases while skipping undated ones.
+        let mut dated = release_of(&[("Opening", 240)]);
+        dated.date = Some("1990-01-01".to_owned());
+        dated.original_date = Some("1990-01-01".to_owned());
         let year_local = |year: i32| LocalAlbum {
             title: "Night Shift".to_owned(),
             year: Some(year),
@@ -1088,15 +1102,15 @@ mod tests {
             }],
             ..LocalAlbum::default()
         };
-        let d0 = match_release(&year_local(1990), &orig_only, &HashMap::new()).library_distance();
-        let d1 = match_release(&year_local(1991), &orig_only, &HashMap::new()).library_distance();
-        let d5 = match_release(&year_local(1995), &orig_only, &HashMap::new()).library_distance();
-        let d10 = match_release(&year_local(2000), &orig_only, &HashMap::new()).library_distance();
+        let d0 = match_release(&year_local(1990), &dated, &HashMap::new()).library_distance();
+        let d1 = match_release(&year_local(1991), &dated, &HashMap::new()).library_distance();
+        let d2 = match_release(&year_local(1992), &dated, &HashMap::new()).library_distance();
+        let d10 = match_release(&year_local(2000), &dated, &HashMap::new()).library_distance();
         assert_eq!(d0, 0.0);
-        assert!(d1 > d0 && d1 < d5, "d0={d0} d1={d1} d5={d5}");
+        assert!(d1 > d0 && d1 < d2, "d0={d0} d1={d1} d2={d2}");
         assert!(
-            (d5 - d10).abs() < 1e-9,
-            "capped at 1.0 after 5 years: d5={d5} d10={d10}"
+            (d2 - d10).abs() < 1e-9,
+            "capped at 1.0 from 2 years onward: d2={d2} d10={d10}"
         );
 
         // 3. Symmetric media_count: penalizes 1-disc vs 2-disc ONLY when total_discs is Some.
@@ -1169,6 +1183,22 @@ mod tests {
             feat_pair, 0.0,
             "featuring variation must not penalize solo track"
         );
+        let the_pair = match_release(&solo_local("The Alice"), &solo_rel, &HashMap::new())
+            .pair_for(0)
+            .expect("paired")
+            .distance;
+        assert_eq!(
+            the_pair, 0.0,
+            "leading 'The ' variation must not penalize solo track"
+        );
+        // Non-ASCII artist names whose byte offset 4 falls mid-character must not panic.
+        let mut hangul_rel = solo_rel.clone();
+        hangul_rel.tracks[0].artists[0].name = "볼빨간사춘기".to_owned();
+        let hangul_pair = match_release(&solo_local("볼빨간사춘기"), &hangul_rel, &HashMap::new())
+            .pair_for(0)
+            .expect("paired")
+            .distance;
+        assert_eq!(hangul_pair, 0.0, "multi-byte UTF-8 artist matches cleanly");
         assert!(
             wrong_pair > 0.0 && wrong_pair < 0.2,
             "wrong track artist gets gentle solo penalty: {wrong_pair}"

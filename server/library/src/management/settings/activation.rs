@@ -192,20 +192,10 @@ pub fn activation_is_current_for_root(
     naming_policy_revision(&standard, multi_disc.as_ref()) == pinned_naming
 }
 
-/// Whether a default-only migration is the sole activation drift: the
-/// stored profile carries the current project defaults and the
-/// activation is current for that same effective profile with a
-/// historical default list substituted back in. Read-only: pins
-/// converge on the next confirmed dry run.
-pub fn migration_carry_applies(
-    settings: &LibraryManagement,
-    assignment: &LibraryManagementRootAssignment,
-    library_policy_revision: &str,
-) -> bool {
-    migration_carry_applies_for_root(settings, assignment, None, library_policy_revision)
-}
-
-/// Per-root counterpart to [`migration_carry_applies`].
+/// Whether a default-only migration is the sole activation drift for a root:
+/// the stored profile carries the current project defaults and the activation
+/// is current for that same effective profile with a historical default list
+/// substituted back in. Read-only: pins converge on the next confirmed dry run.
 pub fn migration_carry_applies_for_root(
     settings: &LibraryManagement,
     assignment: &LibraryManagementRootAssignment,

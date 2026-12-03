@@ -842,20 +842,29 @@ impl ImportSpec for PinnedEdition {
             if !subject.target.release_group_mbid.is_empty()
                 && let Some(found) = subject.matched.and_then(MatchSummary::best)
                 && !found.release.release_group_id.is_empty()
-                && !found
+            {
+                let in_expected_group = found
                     .release
                     .release_group_id
                     .eq_ignore_ascii_case(&subject.target.release_group_mbid)
-            {
-                return Verdict::reject(
-                    Reason::WrongAlbum,
-                    Disposition::Permanent,
-                    Some(QuarantineReason::VerifyFailed),
-                    format!(
-                        "matched release {} belongs to another album",
-                        found.release.id
-                    ),
-                );
+                    || subject
+                        .matched
+                        .and_then(|matched| matched.preferred_group.as_deref())
+                        .filter(|group| !group.is_empty())
+                        .is_some_and(|group| {
+                            found.release.release_group_id.eq_ignore_ascii_case(group)
+                        });
+                if !in_expected_group {
+                    return Verdict::reject(
+                        Reason::WrongAlbum,
+                        Disposition::Permanent,
+                        Some(QuarantineReason::VerifyFailed),
+                        format!(
+                            "matched release {} belongs to another album",
+                            found.release.id
+                        ),
+                    );
+                }
             }
             return Verdict::accept();
         }
@@ -2078,6 +2087,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn landed_track(
         path: &str,
         artist: &str,
@@ -2117,11 +2127,13 @@ mod tests {
         }
     }
 
+    type TestReleaseTrack<'a> = (&'a str, &'a str, u32, Option<u64>, &'a [&'a str]);
+
     fn test_release(
         artist: &str,
         title: &str,
         date: Option<&str>,
-        tracks: &[(&str, &str, u32, Option<u64>, &[&str])],
+        tracks: &[TestReleaseTrack<'_>],
     ) -> droppedneedle_library::matching::Release {
         use droppedneedle_library::matching::{
             CreditedArtist, Release, ReleaseMedium, ReleaseTrack,
@@ -2812,6 +2824,7 @@ mod tests {
             album_copies: HashMap::new(),
             set_aside: HashMap::new(),
             other_album: None,
+            preferred_group: None,
         };
         let subject_same = Subject {
             target: &target,
