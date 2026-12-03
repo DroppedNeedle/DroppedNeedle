@@ -52,12 +52,14 @@ pub(crate) fn scratch_dir(tag: &str) -> crate::common::ScratchDir {
 /// beside the test executable: Rust 1.100's build-dir layout moved test
 /// executables out of `target/<profile>/deps`.
 pub(crate) fn tool() -> PathBuf {
+    // `option_env!` avoids failing compilation under POSIX `/bin/sh` rustc
+    // wrappers that strip hyphenated env vars; `cargo test` and `nextest`
+    // still set them at runtime.
     std::env::var_os("NEXTEST_BIN_EXE_droppedneedle-tool")
         .or_else(|| std::env::var_os("CARGO_BIN_EXE_droppedneedle-tool"))
-        .map_or_else(
-            || PathBuf::from(env!("CARGO_BIN_EXE_droppedneedle-tool")),
-            PathBuf::from,
-        )
+        .map(PathBuf::from)
+        .or_else(|| option_env!("CARGO_BIN_EXE_droppedneedle-tool").map(PathBuf::from))
+        .expect("droppedneedle-tool binary path not set; run under cargo test or nextest")
 }
 
 fn passphrase_file(dir: &std::path::Path, passphrase: &str) -> PathBuf {
