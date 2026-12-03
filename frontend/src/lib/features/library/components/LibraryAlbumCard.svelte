@@ -5,7 +5,7 @@
 	import LibraryFormatBadge from './LibraryFormatBadge.svelte';
 	import LocalIdentityBadge from './LocalIdentityBadge.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
-	import { libraryAlbumHref } from '$lib/utils/entityRoutes';
+	import { libraryAlbumHref, localAlbumHref } from '$lib/utils/entityRoutes';
 	import { trackCountLabel } from '$lib/utils/trackCount';
 
 	interface Props {
@@ -15,7 +15,7 @@
 	}
 
 	let { album, kind }: Props = $props();
-	let href = $derived(libraryAlbumHref(album));
+	let href = $derived(album.unowned_count ? localAlbumHref(album.id) : libraryAlbumHref(album));
 </script>
 
 <MediaTile
@@ -51,6 +51,9 @@
 			<span class="whitespace-nowrap">
 				{trackCountLabel(album.track_count, album.expected_track_count)}
 			</span>
+			{#if album.unowned_count}
+				<span class="whitespace-nowrap">· {album.unowned_count} missing</span>
+			{/if}
 			{#if kind}
 				<span class="whitespace-nowrap"><span aria-hidden="true" class="mr-1">·</span>{kind}</span>
 			{/if}

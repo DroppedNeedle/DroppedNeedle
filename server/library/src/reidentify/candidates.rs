@@ -69,7 +69,7 @@ pub fn evaluation(
     }
 }
 
-fn candidate(
+pub(crate) fn candidate(
     facts: &LocalAlbumFacts,
     release: &Release,
     matched: &ReleaseMatch,

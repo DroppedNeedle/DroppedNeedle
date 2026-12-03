@@ -10364,6 +10364,15 @@
             }
           },
           {
+            "name": "missing_tracks",
+            "in": "query",
+            "description": "Only copies with unowned tracks on a locally known edition.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "sort",
             "in": "query",
             "description": "Default `name`.",
@@ -10574,6 +10583,15 @@
         "description": "Takes the list's filters, sort and order. Sorted by title (`name`) or\nalbum artist (`artist`), it answers each letter's first position and\ncount in the list's own order, the letter read from the folded text the\nlist sorts on; any other sort has no letters.",
         "operationId": "album_letters",
         "parameters": [
+          {
+            "name": "missing_tracks",
+            "in": "query",
+            "description": "Only copies with unowned tracks on a locally known edition.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
           {
             "name": "sort",
             "in": "query",
@@ -44270,6 +44288,14 @@
             "type": "integer",
             "format": "int64",
             "description": "Streamable tracks on this album.",
+            "minimum": 0
+          },
+          "unowned_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Tracks missing from this copy's edition, when filtering by missing tracks.",
             "minimum": 0
           },
           "year": {

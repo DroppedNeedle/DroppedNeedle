@@ -612,77 +612,85 @@ impl SqliteIdentifyStore {
     /// `None` means the album does not exist.
     pub fn album_facts(&self, local_album_id: &str) -> Result<Option<LocalAlbumFacts>, StoreError> {
         self.db.read_blocking("identify.album_facts", |conn| {
-            let album = conn
-                .query_row(
-                    crate::identify::sql::ALBUM_FACTS.text(),
-                    params![local_album_id],
-                    AlbumFactsRow::read,
-                )
-                .optional()?;
-            let Some(album) = album else {
-                return Ok(None);
-            };
-            // In the same read as the facts, so a seal can tell whether the
-            // files moved after they were read.
-            let input_revision = album_input_revision(conn, local_album_id)?;
-            let mut stmt = conn.prepare(crate::identify::sql::ALBUM_FACT_TRACKS.text())?;
-            let mut tracks = Vec::new();
-            let mut locked = Vec::new();
-            let rows = stmt.query_map(params![local_album_id], |row| {
-                let row = AlbumFactTrack::read(row)?;
-                Ok((
-                    LocalTrackFacts {
-                        local_track_id: row.id,
-                        title: row.title,
-                        artist_name: row.artist_name,
-                        track_number: row.track_number.max(0) as u32,
-                        disc_number: row.disc_number.max(0) as u32,
-                        duration_secs: row.duration_seconds.map(|seconds| seconds.max(0.0) as u64),
-                        recording_mbid: row.embedded_recording_mbid,
-                        release_track_mbid: row.embedded_release_track_mbid,
-                        release_mbid: row.embedded_release_mbid,
-                        release_group_mbid: row.embedded_release_group_mbid,
-                        root_id: row.root_id,
-                        relative_path: row.relative_path,
-                        stat_revision: row.stat_revision,
-                        duration_exact: row.duration_seconds.filter(|seconds| *seconds > 0.0),
-                        duration_measured: row.duration_measured == Some(1),
-                        media: row.media,
-                        barcode: row.barcode,
-                        catalog_number: row.catalog_number,
-                        release_country: row.release_country,
-                        total_discs: row.total_discs.and_then(|total| u32::try_from(total).ok()),
-                        isrcs: row
-                            .isrcs
-                            .as_deref()
-                            .unwrap_or_default()
-                            .split(',')
-                            .filter(|isrc| !isrc.is_empty())
-                            .map(str::to_owned)
-                            .collect(),
-                    },
-                    row.membership_locked,
-                ))
-            })?;
-            for row in rows {
-                let (track, membership_locked) = row?;
-                if membership_locked {
-                    locked.push(track.local_track_id.clone());
-                }
-                tracks.push(track);
-            }
-            Ok(Some(LocalAlbumFacts {
-                local_album_id: local_album_id.to_owned(),
-                title: album.title,
-                album_artist_name: album.album_artist_name,
-                year: album.year.and_then(|year| i32::try_from(year).ok()),
-                tracks,
-                locked_track_ids: locked,
-                is_compilation: album.is_compilation,
-                input_revision,
-            }))
+            Ok(album_facts_on(conn, local_album_id)?)
         })
     }
+}
+
+/// Facts for callers that already hold a catalog read snapshot.
+pub(crate) fn album_facts_on(
+    conn: &rusqlite::Connection,
+    local_album_id: &str,
+) -> rusqlite::Result<Option<LocalAlbumFacts>> {
+    let album = conn
+        .query_row(
+            crate::identify::sql::ALBUM_FACTS.text(),
+            params![local_album_id],
+            AlbumFactsRow::read,
+        )
+        .optional()?;
+    let Some(album) = album else {
+        return Ok(None);
+    };
+    // In the same read as the facts, so a seal can tell whether the
+    // files moved after they were read.
+    let input_revision = album_input_revision(conn, local_album_id)?;
+    let mut stmt = conn.prepare_cached(crate::identify::sql::ALBUM_FACT_TRACKS.text())?;
+    let mut tracks = Vec::new();
+    let mut locked = Vec::new();
+    let rows = stmt.query_map(params![local_album_id], |row| {
+        let row = AlbumFactTrack::read(row)?;
+        Ok((
+            LocalTrackFacts {
+                local_track_id: row.id,
+                title: row.title,
+                artist_name: row.artist_name,
+                track_number: row.track_number.max(0) as u32,
+                disc_number: row.disc_number.max(0) as u32,
+                duration_secs: row.duration_seconds.map(|seconds| seconds.max(0.0) as u64),
+                recording_mbid: row.embedded_recording_mbid,
+                release_track_mbid: row.embedded_release_track_mbid,
+                release_mbid: row.embedded_release_mbid,
+                release_group_mbid: row.embedded_release_group_mbid,
+                root_id: row.root_id,
+                relative_path: row.relative_path,
+                stat_revision: row.stat_revision,
+                duration_exact: row.duration_seconds.filter(|seconds| *seconds > 0.0),
+                duration_measured: row.duration_measured == Some(1),
+                media: row.media,
+                barcode: row.barcode,
+                catalog_number: row.catalog_number,
+                release_country: row.release_country,
+                total_discs: row.total_discs.and_then(|total| u32::try_from(total).ok()),
+                isrcs: row
+                    .isrcs
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter(|isrc| !isrc.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            },
+            row.membership_locked,
+        ))
+    })?;
+    for row in rows {
+        let (track, membership_locked) = row?;
+        if membership_locked {
+            locked.push(track.local_track_id.clone());
+        }
+        tracks.push(track);
+    }
+    Ok(Some(LocalAlbumFacts {
+        local_album_id: local_album_id.to_owned(),
+        title: album.title,
+        album_artist_name: album.album_artist_name,
+        year: album.year.and_then(|year| i32::try_from(year).ok()),
+        tracks,
+        locked_track_ids: locked,
+        is_compilation: album.is_compilation,
+        input_revision,
+    }))
 }
 
 /// Version tag for stored prints: the Chromaprint pipeline in
