@@ -1691,9 +1691,10 @@ impl HeldService {
     }
 
     /// One pass of the prune loop: finish actions a restart cut off,
-    /// remove the held copies of entries past their expiry, then retry the
-    /// files our side could not take where their next try is due. Answers
-    /// how many entries expired.
+    /// remove the held copies of entries past their expiry, drop
+    /// import-folder files that left the folder, then retry the files our
+    /// side could not take where their next try is due. Answers how many
+    /// entries expired.
     pub async fn tend(&self) -> usize {
         self.finish_cut_off().await;
         let expired = self.expire_due().await;
@@ -1704,10 +1705,10 @@ impl HeldService {
 
     /// Import-folder files a person moved away or deleted leave the list,
     /// as an action on them would: each held file of an entry waiting for a
-    /// person is looked for beneath the import folder, and one the
-    /// filesystem says is absent is resolved as discarded. A folder that
-    /// cannot be used, a file that cannot be checked or an entry a person
-    /// is acting on is left as it is.
+    /// person is looked for beneath the import folder without following
+    /// links, and one the filesystem says is absent is resolved as
+    /// discarded. A folder that cannot be used, a file that cannot be
+    /// checked or an entry a person is acting on is left as it is.
     async fn forget_vanished(&self) {
         let entries = match self
             .read("held.import_folder_entries", |rows| {
@@ -1734,30 +1735,41 @@ impl HeldService {
                     continue;
                 }
             };
-            let mut gone = Vec::new();
-            for file in entry
+            let candidates: Vec<(i64, PathBuf)> = entry
                 .files
                 .iter()
                 .filter(|file| file.root == HeldRoot::Import)
-            {
-                let Some(path) = super::below(&folder, &file.path) else {
-                    continue;
-                };
-                match tokio::fs::symlink_metadata(&path).await {
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        gone.push(file.id)
-                    }
-                    Err(error) => {
-                        tracing::warn!(file_id = file.id, %error, "held file could not be checked");
+                .filter_map(|file| Some((file.id, super::below(&folder, &file.path)?)))
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let gone = match tokio::task::spawn_blocking(move || {
+                let mut gone = Vec::new();
+                for (file_id, path) in candidates {
+                    match confine::exists_beneath(std::slice::from_ref(&folder), &path) {
+                        Ok(true) => {}
+                        Ok(false) => gone.push(file_id),
+                        Err(error) => {
+                            tracing::warn!(file_id, %error, "held file could not be checked");
+                        }
                     }
                 }
-            }
+                gone
+            })
+            .await
+            {
+                Ok(gone) => gone,
+                Err(error) => {
+                    tracing::warn!(entry_id = entry.id, %error, "held file check did not run");
+                    continue;
+                }
+            };
             if gone.is_empty() {
                 continue;
             }
             let (entry_id, now) = (entry.id, self.now());
-            if let Err(error) = self
+            match self
                 .write("held.vanished", move |rows, _| {
                     if !rows.claim(entry_id)? {
                         return Ok(0);
@@ -1768,7 +1780,17 @@ impl HeldService {
                 })
                 .await
             {
-                tracing::warn!(entry_id, %error, "vanished import-folder files stay listed");
+                Ok(0) => {}
+                Ok(moved) => {
+                    tracing::info!(
+                        entry_id,
+                        files = moved,
+                        "vanished import-folder files taken off the held list"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(entry_id, %error, "vanished import-folder files stay listed");
+                }
             }
         }
     }
@@ -2277,8 +2299,9 @@ const HELD_PRUNE_DELAY: Duration = Duration::from_secs(60);
 
 /// The held list's loop: a minute after start, then every five
 /// minutes, it finishes actions a restart cut off, removes the held
-/// copies of entries past their expiry and retries the files our side
-/// could not take whose next try is due.
+/// copies of entries past their expiry, drops import-folder files that
+/// left the folder and retries the files our side could not take whose
+/// next try is due.
 pub(crate) fn spawn_held_prune(
     supervisor: &Supervisor,
     held: Arc<HeldService>,
