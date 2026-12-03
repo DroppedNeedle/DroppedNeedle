@@ -549,6 +549,69 @@ async fn similar_songs_take_a_song_or_album_id() {
     rig.stop().await;
 }
 
+/// An album's release types in every list that names it, not only in
+/// `getAlbum`: the type most of its tracks carry, lowercased, plus
+/// "compilation" for a compilation, and "album" when no track names one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn album_lists_name_the_release_type_of_their_tracks() {
+    let rig = CompatApp::start("compat-sub-release-types").await;
+    rig.app
+        .seed(
+            "UPDATE local_tracks SET release_type = ' EP ' WHERE title = 'Airbag'; \
+             UPDATE local_tracks SET release_type = 'ep' WHERE title = 'Paranoid Android'; \
+             UPDATE local_tracks SET release_type = 'Single' WHERE title = 'Teardrop'; \
+             UPDATE local_tracks SET release_type = 'Soundtrack' WHERE title = 'Song A'; \
+             UPDATE local_tracks SET release_type = '  ' WHERE title = 'One'",
+        )
+        .await;
+    let client = Client::player(&rig);
+    let ids = Ids::read(&client).await;
+    let expected = [
+        ("OK Computer", json!(["ep"])),
+        ("Mezzanine", json!(["single"])),
+        ("Now Thats Music", json!(["soundtrack", "compilation"])),
+        ("Achtung Baby", json!(["album"])),
+        ("望厚", json!(["album"])),
+    ];
+    let types_in = |albums: &Value, name: &str| named(albums, "name", name)["releaseTypes"].clone();
+
+    let listed = client
+        .ok(
+            "getAlbumList2",
+            &[("type", "alphabeticalByName"), ("size", "50")],
+        )
+        .await;
+    let searched = client
+        .ok(
+            "search3",
+            &[("query", ""), ("albumCount", "50"), ("songCount", "0")],
+        )
+        .await;
+    for (name, types) in &expected {
+        assert_eq!(
+            &types_in(&listed["albumList2"]["album"], name),
+            types,
+            "list {name}"
+        );
+        assert_eq!(
+            &types_in(&searched["searchResult3"]["album"], name),
+            types,
+            "search {name}"
+        );
+        let album = client.ok("getAlbum", &[("id", &ids.album(name))]).await;
+        assert_eq!(&album["album"]["releaseTypes"], types, "getAlbum {name}");
+    }
+    let artist = client
+        .ok("getArtist", &[("id", &ids.artist("Radiohead"))])
+        .await;
+    assert_eq!(
+        types_in(&artist["artist"]["album"], "OK Computer"),
+        json!(["ep"]),
+        "getArtist"
+    );
+    rig.stop().await;
+}
+
 /// The library's six tracks planted around Airbag, at these angles: their
 /// distances from it are 0.0038, 0.0055, 0.0152 and 0.0219, and Paranoid
 /// Android, at 60 degrees, is past the cut-off. 桃源へ is left out of

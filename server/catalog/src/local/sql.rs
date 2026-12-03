@@ -1220,13 +1220,17 @@ droppedneedle_kernel::sql! {
 
     /// Album extras appended to the shared album columns. The release date
     /// is kept only when every indexed track has the same one, as Navidrome
-    /// does.
+    /// does. The release type is the one most indexed tracks carry, trimmed
+    /// and lowercased, the first by name on a tie, and NULL when none has one.
     pub(crate) fragment ALBUM_EXTRAS = "a.primary_genre AS primary_genre, \
         a.album_artist_sort_name AS album_sort_name, \
         a.original_release_date AS original_release_date, \
         CASE WHEN COUNT(h.release_date) = COUNT(t.id) \
          AND MIN(h.release_date) = MAX(h.release_date) \
-         THEN MIN(h.release_date) END AS release_date";
+         THEN MIN(h.release_date) END AS release_date, \
+        (SELECT LOWER(TRIM(r.release_type)) FROM local_tracks r WHERE "
+        + (album_track!("r", "a.id")) + " AND TRIM(r.release_type) <> '' \
+         GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 1) AS release_type";
     /// The edition hints of the tracks [`ALBUM_JOINS`] joins, at most one
     /// row each, for the release date in [`ALBUM_EXTRAS`].
     pub(crate) fragment ALBUM_EXTRA_JOINS =
