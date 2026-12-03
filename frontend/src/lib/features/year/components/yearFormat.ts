@@ -25,8 +25,8 @@ export const MIN_MONTHS = 2;
 
 export const count = (n: number): string => n.toLocaleString();
 
-/** Whole hours of the songs played. */
-export const hours = (ms: number): number => Math.floor(ms / 3_600_000);
+/** Whole minutes of the songs played. */
+export const minutes = (ms: number): number => Math.floor(ms / 60_000);
 
 /** A list rank as printed beside a cover: "02". */
 export const rank = (place: number): string => String(place).padStart(2, '0');

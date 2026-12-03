@@ -26,6 +26,8 @@
 	`paper` prints the dialog on paper stock (the sheet's theme inside, an
 	Anton title), for a confirm that starts a write to files; a sheet takes it
 	too, for a decision that ends in one.
+	`size="story"` fills the whole screen with the caller's own content and no
+	chrome, for a full-screen story; its title is for screen readers only.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -42,7 +44,7 @@
 		titleHref?: string;
 		/** One line under the title; the dialog's accessible description. */
 		description?: string;
-		size?: 'sm' | 'md' | 'lg' | 'xl' | 'sheet';
+		size?: 'sm' | 'md' | 'lg' | 'xl' | 'sheet' | 'story';
 		/** A lucide icon shown in a tinted mark beside the title. */
 		icon?: KitIcon;
 		iconTone?: 'accent' | 'action' | 'warning' | 'error';
@@ -174,7 +176,15 @@
 	onclose={handleClose}
 	oncancel={handleCancel}
 >
-	{#if sheet}
+	{#if size === 'story'}
+		<div
+			class="modal-box h-dvh max-h-dvh w-full max-w-none overflow-hidden rounded-none bg-transparent p-0 shadow-none"
+			data-part={part('modal')}
+		>
+			{@render heading('sr-only')}
+			{@render children()}
+		</div>
+	{:else if sheet}
 		<div
 			class={[
 				'modal-box flex h-dvh max-h-dvh w-full max-w-none flex-col overflow-y-auto rounded-none p-0 md:h-[min(88dvh,52rem)] md:max-h-[min(88dvh,52rem)] md:max-w-6xl md:overflow-hidden md:rounded-box',
