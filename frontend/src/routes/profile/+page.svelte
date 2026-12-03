@@ -51,6 +51,7 @@
 	import ScrobblingDiscoveryCard from '$lib/features/profile/components/ScrobblingDiscoveryCard.svelte';
 	import SpotifyConnectionCard from '$lib/features/profile/components/SpotifyConnectionCard.svelte';
 	import ProfileConnectApps from '$lib/features/profile/components/ProfileConnectApps.svelte';
+	import ProfileShareLinks from '$lib/features/profile/components/ProfileShareLinks.svelte';
 	import YearReviewCard from '$lib/features/year/components/YearReviewCard.svelte';
 	import RotationSwitch from '$lib/features/playlists/components/RotationSwitch.svelte';
 	import '$lib/features/profile/components/profile.css';
@@ -344,6 +345,7 @@
 						{/if}
 					{/snippet}
 					<ProfileConnectApps />
+					<ProfileShareLinks />
 				</ProfileSection>
 
 				<ProfileSection

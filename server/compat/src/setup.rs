@@ -24,6 +24,7 @@ use crate::jellyfin::ids::{JellyfinIds, RESOLVE_WAIT};
 use crate::jellyfin::library::{CatalogIds, JellyfinLibrary};
 use crate::jellyfin::{JellyfinState, routes as jellyfin_routes};
 use crate::library::CompatLibrary;
+use crate::my_shares::ShareLinks;
 use crate::playback::CompatPlayback;
 use crate::queues::CompatQueues;
 use crate::settings::LiveSettings;
@@ -111,6 +112,7 @@ pub struct CompatSetup {
     ids: JellyfinIds,
     settings: LiveSettings,
     user_settings: UserSettings,
+    share_links: ShareLinks,
     router: Router,
     templates: Arc<[&'static str]>,
 }
@@ -154,10 +156,13 @@ impl CompatSetup {
             &limits,
             &deps.listener,
         );
+        let share_links =
+            ShareLinks::new(store.clone(), deps.settings.clone(), deps.listener.clone());
         Self {
             ids,
             settings: deps.settings,
             user_settings,
+            share_links,
             router,
             templates,
         }
@@ -172,6 +177,11 @@ impl CompatSetup {
     /// Each person's choices for their apps, for the route that saves them.
     pub fn user_settings(&self) -> UserSettings {
         self.user_settings.clone()
+    }
+
+    /// The web app's share links, for their routes.
+    pub fn share_links(&self) -> ShareLinks {
+        self.share_links.clone()
     }
 
     /// The stored Jellyfin ids, for a caller that waits for the fill.

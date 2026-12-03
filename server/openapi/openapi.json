@@ -27156,6 +27156,173 @@
         ]
       }
     },
+    "/api/v3/me/shares": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Your share links, and whether you may make one.",
+        "operationId": "list_my_shares",
+        "responses": {
+          "200": {
+            "description": "The caller's shares",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyShares"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Make a share link to a song, an album or a playlist.",
+        "operationId": "create_my_share",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewShare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new share",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyShare"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The expiry is past, or more than 500 songs (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sharing is off, or the caller may not share (FORBIDDEN)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing to share (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/shares/{share_id}": {
+      "delete": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Delete one of your share links: it stops opening at once.",
+        "operationId": "delete_my_share",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "description": "The share",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No share of the caller's has that id (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/username": {
       "put": {
         "tags": [
@@ -63201,6 +63368,96 @@
           }
         }
       },
+      "MyShare": {
+        "type": "object",
+        "description": "One of the caller's shares.",
+        "required": [
+          "id",
+          "path",
+          "title",
+          "song_count",
+          "created_at",
+          "expires_at",
+          "visit_count"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was made, unix milliseconds."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it stops opening, unix milliseconds."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The share."
+          },
+          "last_visited_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its page's last visit, unix milliseconds."
+          },
+          "path": {
+            "type": "string",
+            "description": "The link below the server's address: `/share/<id>?sig=<signature>`."
+          },
+          "song_count": {
+            "type": "integer",
+            "description": "Its songs still in the library.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "What it shows first: its first song's title."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The full link on the server's stated `https` public address; null\nwhen none is stated, and the web UI builds it from `path`."
+          },
+          "visit_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its page's visits."
+          }
+        }
+      },
+      "MyShares": {
+        "type": "object",
+        "description": "The caller's shares, and whether they may make one.",
+        "required": [
+          "can_share",
+          "max_days",
+          "shares"
+        ],
+        "properties": {
+          "can_share": {
+            "type": "boolean",
+            "description": "True when the caller may make a share now: shares and the Subsonic\nAPI are on, and they are an admin or trusted user who may download."
+          },
+          "max_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The longest a share lasts, in days."
+          },
+          "shares": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyShare"
+            },
+            "description": "Their shares, newest first."
+          }
+        }
+      },
       "NamingScript": {
         "type": "object",
         "description": "One naming script.",
@@ -63418,6 +63675,32 @@
             ],
             "format": "int64",
             "description": "When ListenBrainz's list of new releases was read (unix seconds);\nnone when none is kept, and the list holds only what the person's\nfollows found."
+          }
+        }
+      },
+      "NewShare": {
+        "type": "object",
+        "description": "A new share.",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it stops opening, unix milliseconds; the longest the admin\nallows when missing or later."
+          },
+          "id": {
+            "type": "string",
+            "description": "The song, album or playlist."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ShareKind",
+            "description": "What it shares."
           }
         }
       },
@@ -77671,6 +77954,15 @@
             "description": "True when no users exist yet and setup must run."
           }
         }
+      },
+      "ShareKind": {
+        "type": "string",
+        "description": "What a share is made of.",
+        "enum": [
+          "track",
+          "album",
+          "playlist"
+        ]
       },
       "SharedCandidateView": {
         "type": "object",

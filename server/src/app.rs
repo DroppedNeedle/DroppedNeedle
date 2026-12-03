@@ -229,6 +229,9 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
         .area(droppedneedle_compat::user_settings::routes(), |state| {
             state.compat.user_settings()
         })
+        .area(droppedneedle_compat::my_shares::routes(), |state| {
+            state.compat.share_links()
+        })
         .area(
             droppedneedle_media::remotes::playlist_sync::routes(),
             |state| state.jobs.playlist_sync(),

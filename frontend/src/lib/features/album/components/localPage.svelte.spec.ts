@@ -73,6 +73,7 @@ const track: RouteData<'GET /api/v3/library/albums/{id}/tracks'>['items'][number
 
 function fakeLibrary(options: { downloadAllowed: boolean }): FakeApi {
 	return fakeApi({
+		'GET /api/v3/me/shares': { can_share: false, max_days: 365, shares: [] },
 		'GET /api/v3/library/albums/{id}': album,
 		'GET /api/v3/library/albums/{id}/tracks': { items: [track], total: 1, offset: 0, limit: 100 },
 		'GET /api/v3/download/access': { allowed: options.downloadAllowed },
