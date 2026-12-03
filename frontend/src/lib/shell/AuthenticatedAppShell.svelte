@@ -533,7 +533,7 @@
 
 	.droppedneedle-main-content.droppedneedle-player-visible {
 		padding-bottom: calc(
-			var(--ms-bottom-nav-offset) + var(--ms-player-height) + var(--ms-page-bottom-gap)
+			var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + var(--ms-page-bottom-gap)
 		);
 	}
 
@@ -560,7 +560,7 @@
 		}
 
 		.droppedneedle-main-content.droppedneedle-player-visible {
-			padding-bottom: 6rem;
+			padding-bottom: var(--ms-player-clearance);
 		}
 	}
 </style>

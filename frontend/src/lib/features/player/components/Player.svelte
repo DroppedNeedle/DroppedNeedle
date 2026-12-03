@@ -346,27 +346,33 @@
 							Track {playerStore.currentTrackNumber} of {playerStore.queueLength}
 						</p>
 					{/if}
-					{#if stationItem}
+					{#if stationItem && (bySound || reason || steerable || keepWhat)}
 						<div class="dn-player__station">
-							{#if bySound}
-								<Tape look="embossed" size="sm">Found by sound</Tape>
-							{/if}
-							{#if reason}
-								<p class="dn-player__why truncate" title={reason.line}>{reason.line}</p>
+							{#if bySound || reason}
+								<p class="dn-player__station-why">
+									{#if bySound}
+										<Tape look="embossed" size="sm">Found by sound</Tape>
+									{/if}
+									{#if reason}
+										<span class="truncate" title={reason.line}>{reason.line}</span>
+									{/if}
+								</p>
 							{/if}
 							{#if steerable}
 								<Button
-									variant="ghost"
+									variant="neutral"
 									size="xs"
 									icon={Plus}
+									class="dn-player__tab"
 									onclick={() => stationItem && void steerRadio('more_like', stationItem)}
 								>
 									More like this
 								</Button>
 								<Button
-									variant="ghost"
+									variant="neutral"
 									size="xs"
 									icon={Ban}
+									class="dn-player__tab"
 									onclick={() => stationItem && void steerRadio('not_this', stationItem)}
 								>
 									Not this
@@ -377,6 +383,7 @@
 									size="xs"
 									icon={kept ? Check : Download}
 									disabled={kept}
+									class="dn-player__tab"
 									onclick={keep}
 								>
 									{kept ? 'Requested' : 'Keep'}
@@ -689,12 +696,17 @@
 		bottom: 100%;
 		display: flex;
 	}
-	.dn-player__tabs :global(.dn-player__tab) {
+	:is(.dn-player__tabs, .dn-player__station) :global(.dn-player__tab) {
+		flex: none;
 		border-bottom-width: 0;
 		border-bottom-right-radius: 0;
 		border-bottom-left-radius: 0;
 	}
-	.dn-player__tabs :global(.dn-player__tab + .dn-player__tab) {
+	:is(.dn-player__tabs, .dn-player__station) :global(.dn-player__tab:is(:hover, :focus-visible)) {
+		position: relative;
+		z-index: 1;
+	}
+	:is(.dn-player__tabs, .dn-player__station) > :global(* + *) {
 		margin-left: -1px;
 	}
 
@@ -732,24 +744,42 @@
 		color: var(--dn-muted);
 	}
 
-	/* a station's line and its steering, on a pointer-sized bar only */
+	/* a station's line and its steering, perched on the bar's top-left edge
+	   mirroring Close player on the top-right so the bar keeps its fixed height */
 	.dn-player__station {
+		position: absolute;
+		bottom: 100%;
+		left: 1rem;
 		display: none;
-		align-items: center;
-		gap: 0.375rem;
-		min-width: 0;
-		margin-top: 0.25rem;
+		max-width: min(calc(100% - 7rem), 44rem);
 	}
 	@media (min-width: 640px) {
 		.dn-player__station {
 			display: flex;
 		}
 	}
-	.dn-player__why {
+	@media (min-width: 768px) {
+		.dn-player__station {
+			max-width: min(calc(100% - 11rem), 44rem);
+		}
+	}
+	.dn-player__station-why {
+		display: flex;
+		align-items: center;
+		gap: 0.375rem;
 		min-width: 0;
+		height: var(--ms-player-tabs-height);
 		margin: 0;
+		padding: 0 0.5rem;
+		border: 1px solid var(--dn-edge);
+		border-bottom-width: 0;
+		border-radius: var(--radius-field) var(--radius-field) 0 0;
+		background: var(--color-base-200);
 		font-size: 0.75rem;
 		color: var(--dn-muted);
+	}
+	.dn-player__station-why :global(.dn-tape) {
+		flex: none;
 	}
 
 	.dn-player__transport {

@@ -91,7 +91,7 @@
 	});
 	const drawerBottom = $derived(
 		playerStore.isPlayerVisible
-			? 'calc(var(--ms-bottom-nav-offset, 0px) + var(--ms-player-height, 0px) + 0.5rem)'
+			? 'calc(var(--ms-bottom-nav-offset, 0px) + var(--ms-player-clearance, var(--ms-player-height, 0px)) + 0.5rem)'
 			: 'calc(var(--ms-bottom-nav-offset, 0px) + 0.75rem)'
 	);
 	const pathChanged = $derived(
