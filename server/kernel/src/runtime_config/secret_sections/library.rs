@@ -73,9 +73,14 @@ pub struct TypedLibrary {
     pub staging_path: String,
     /// The naming script that places downloaded and dropped files.
     pub naming_script: String,
-    /// AcoustID key (encrypted at rest).
+    /// AcoustID application key, sent as `client` (encrypted at rest).
     #[schema(value_type = String)]
     pub acoustid_api_key: Secret,
+    /// The admin's own AcoustID user key, sent as `user` beside the
+    /// application key: AcoustID needs both for lookups from 2027-01-01
+    /// (encrypted at rest).
+    #[schema(value_type = String)]
+    pub acoustid_user_key: Secret,
     /// Master switch: when false the app claims no new library work.
     pub enabled: bool,
     /// Whether imports write release tags to audio files when automatic
@@ -99,6 +104,7 @@ impl Default for TypedLibrary {
             staging_path: String::new(),
             naming_script: DEFAULT_NAMING_SCRIPT.to_owned(),
             acoustid_api_key: Secret::default(),
+            acoustid_user_key: Secret::default(),
             enabled: true,
             import_write_tags: true,
             import_embed_artwork: false,
@@ -121,9 +127,15 @@ impl Section for TypedLibrary {
 
 impl SecretSection for TypedLibrary {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
-        vec![SecretField {
-            value: &mut self.acoustid_api_key,
-            strip: false,
-        }]
+        vec![
+            SecretField {
+                value: &mut self.acoustid_api_key,
+                strip: false,
+            },
+            SecretField {
+                value: &mut self.acoustid_user_key,
+                strip: false,
+            },
+        ]
     }
 }

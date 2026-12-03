@@ -418,6 +418,7 @@ impl FingerprintSource for RecordedPrints {
                 .client
                 .lookup_batch(
                     "recorded-answers",
+                    "",
                     &queries,
                     RequestPriority::BackgroundSync,
                 )

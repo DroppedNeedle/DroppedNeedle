@@ -11,6 +11,7 @@ const library: RouteData<'GET /api/v3/settings/library'> = {
 	staging_path: '',
 	naming_script: '',
 	acoustid_api_key: '',
+	acoustid_user_key: '',
 	enabled: true,
 	import_write_tags: true,
 	import_embed_artwork: false,
