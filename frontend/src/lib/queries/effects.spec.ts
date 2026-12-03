@@ -92,6 +92,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	],
 	albumHeaderChanged: [key(U, 'albums', 'basic', 'job')],
 	appPasswordsChanged: [key(U, 'connect-apps', 'app-passwords')],
+	sharesChanged: [key(U, 'connect-apps', 'shares')],
 	appPasswordRosterChanged: [key('admin', 'connect-apps', 'app-passwords')],
 	connectAppsSettingsChanged: [
 		key('shared', 'connect-apps', 'settings'),

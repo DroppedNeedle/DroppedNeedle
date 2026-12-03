@@ -267,3 +267,118 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
 
     rig.stop().await;
 }
+
+/// The web app's share links: off and refused until an admin turns shares
+/// on, refused for a plain user, then a trusted user shares a song and an
+/// album, lists them with their links, which open, and deletes one, which
+/// stops opening. Nobody else deletes theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_web_app_makes_lists_and_deletes_share_links() {
+    use droppedneedle_compat::subsonic::ids::decode;
+    use serde_json::json;
+
+    let rig = CompatApp::start("web-shares").await;
+    let tina = rig.trusted_secret("tina").await;
+    let songs = call(&rig, "tina", &tina, "search3?query=&songCount=5").await;
+    let song = &songs["searchResult3"]["song"][0];
+    let (_, song_id) = decode(song["id"].as_str().expect("a song")).expect("song id");
+    let (_, album_id) = decode(song["albumId"].as_str().expect("its album")).expect("album id");
+    let (status, signed_in) = rig
+        .app
+        .call_through_busy(
+            "POST",
+            "/api/v3/auth/login",
+            &[],
+            Some(json!({
+                "username": "tina",
+                "password": "tina-password-1234",
+                "transport": "bearer",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{signed_in}");
+    let tina = format!("Bearer {}", signed_in["token"].as_str().expect("token"));
+    let tina = [("authorization", tina.as_str())];
+    let bob = rig.app.login_user("bob").await;
+    let bob = [("authorization", bob.authorization.as_str())];
+
+    let (status, mine) = rig
+        .app
+        .call_through_busy("GET", "/api/v3/me/shares", &tina, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    assert_eq!(mine["can_share"], false, "off until an admin turns it on");
+    let song_share = json!({"kind": "track", "id": song_id});
+    let (status, _) = rig
+        .app
+        .call_through_busy("POST", "/api/v3/me/shares", &tina, Some(song_share.clone()))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    rig.set_connect_apps(json!({"shares_enabled": true})).await;
+    let (status, _) = rig
+        .app
+        .call_through_busy("POST", "/api/v3/me/shares", &bob, Some(song_share.clone()))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a plain user can't share");
+
+    let (status, made) = rig
+        .app
+        .call_through_busy("POST", "/api/v3/me/shares", &tina, Some(song_share))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["song_count"], 1, "{made}");
+    assert_eq!(made["title"], song["title"], "{made}");
+    let path = made["path"].as_str().expect("path").to_owned();
+    let (status, _, _) = open(&rig, &path, &[]).await;
+    assert_eq!(status, StatusCode::OK, "the link opens");
+
+    let (status, album) = rig
+        .app
+        .call_through_busy(
+            "POST",
+            "/api/v3/me/shares",
+            &tina,
+            Some(json!({"kind": "album", "id": album_id})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{album}");
+    assert!(album["song_count"].as_u64().unwrap_or(0) >= 1, "{album}");
+    let (status, _) = rig
+        .app
+        .call_through_busy(
+            "POST",
+            "/api/v3/me/shares",
+            &tina,
+            Some(json!({"kind": "album", "id": "no-such-album"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, mine) = rig
+        .app
+        .call_through_busy("GET", "/api/v3/me/shares", &tina, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    assert_eq!(mine["can_share"], true, "{mine}");
+    assert_eq!(mine["shares"].as_array().map(Vec::len), Some(2), "{mine}");
+
+    let id = made["id"].as_i64().expect("id");
+    let (status, _) = rig
+        .app
+        .call_through_busy("DELETE", &format!("/api/v3/me/shares/{id}"), &bob, None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "not bob's to delete");
+    let (status, _, _) = rig
+        .app
+        .raw("DELETE", &format!("/api/v3/me/shares/{id}"), &tina, None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = open(&rig, &path, &[]).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a deleted link stops opening"
+    );
+    rig.stop().await;
+}

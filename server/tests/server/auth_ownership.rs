@@ -111,6 +111,8 @@ enum Owned {
     /// A held entry of one of two trusted users, which only a curator may
     /// match to an album.
     HeldMatch,
+    /// A share link, which only its owner deletes through `/me/shares`.
+    Share,
 }
 
 const ADMITTED: u16 = 0;
@@ -439,6 +441,13 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         Owned::AppPassword,
         "DELETE",
         "/api/v3/me/app-passwords/{id}",
+        404,
+        404,
+    ),
+    (
+        Owned::Share,
+        "DELETE",
+        "/api/v3/me/shares/{share_id}",
         404,
         404,
     ),
@@ -1145,6 +1154,16 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
                 batch["id"].as_str().expect("batch id").to_owned(),
             );
         }
+        Owned::Share => {
+            let id = 5000 + n;
+            app.seed(format!(
+                "INSERT INTO compat_shares (id, user_id, description, created_at, expires_at) \
+                 VALUES ({id}, '{owner}', '', 0, 9999999999999)",
+                owner = owner.id
+            ))
+            .await;
+            ids.insert("share_id", id.to_string());
+        }
         Owned::AppPassword => {
             let (status, made) = call(
                 app,
@@ -1478,6 +1497,7 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
         }
         Owned::Batch => read(fill("/api/v3/discover/batches/{batch_id}", ids)).await,
         Owned::AppPassword => read("/api/v3/me/app-passwords".to_owned()).await,
+        Owned::Share => read("/api/v3/me/shares".to_owned()).await["shares"].clone(),
         Owned::Session => {
             let sessions = read("/api/v3/auth/sessions".to_owned()).await;
             json!(
@@ -1641,6 +1661,7 @@ async fn another_users_resources_stay_out_of_reach() {
         Owned::HeldMatch,
         Owned::SearchJob,
         Owned::TagWrite,
+        Owned::Share,
     ];
     let mut wrong = Vec::new();
     for (n, kind) in (0u32..).step_by(2).zip(families) {

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { Check, Disc3, FileUp, FolderCog, FolderTree, Play, Trash2 } from 'lucide-svelte';
+	import { Check, Disc3, FileUp, FolderCog, FolderTree, Link, Play, Trash2 } from 'lucide-svelte';
+	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import NoFilesBadge from '$lib/features/library/components/NoFilesBadge.svelte';
 	import LocalIdentityBadge from '$lib/features/library/components/LocalIdentityBadge.svelte';
@@ -134,6 +135,7 @@
 	}
 
 	let playlistModal = $state<{ open: (tracks: QueueItem[]) => void } | null>(null);
+	const shareLink = createShareLink();
 
 	// Same 4-item menu as provider rows, via the shared builder: the native
 	// track adapts to the provider shapes (the backend download param is the
@@ -158,7 +160,7 @@
 			sample_rate: track.sample_rate ?? null,
 			channels: track.channels ?? null
 		};
-		return getTrackContextMenuItems(
+		const items = getTrackContextMenuItems(
 			{ position: track.track_number, disc_number: track.disc_number, title: track.title },
 			albumForMenu,
 			resolvedLocal,
@@ -168,6 +170,14 @@
 			playlistModal,
 			downloadAllowed
 		);
+		if (shareLink.can) {
+			items.push({
+				label: 'Share link',
+				icon: Link,
+				onclick: () => void shareLink.share('track', track.id, track.title)
+			});
+		}
+		return items;
 	}
 
 	const formatLabel = $derived.by(() => {
@@ -203,6 +213,14 @@
 	// curator on a local-only album.
 	const menuItems = $derived.by(() => {
 		const items: MenuItem[] = [];
+		if (shareLink.can && album && hasFiles) {
+			const shared = album;
+			items.push({
+				label: 'Share link',
+				icon: Link,
+				onclick: () => void shareLink.share('album', shared.id, shared.title)
+			});
+		}
 		if (authStore.isAdmin) {
 			if (canManageFiles && album) {
 				items.push({
