@@ -51,6 +51,19 @@ export interface StoryTicket {
 	soFar: boolean;
 }
 
+/** One month on the month by month card: its No. 1 artist, in a colour of its own. */
+export interface StoryMonth {
+	label: string;
+	name: string;
+	art: StoryArt;
+	minutes: number;
+	/** Its minutes against the year's biggest month, 0 to 1. */
+	share: number;
+	tone: number;
+	/** The year's No. 1 artist led this month too. */
+	top: boolean;
+}
+
 export interface StoryCard {
 	key: string;
 	/** Which of the cover palette's colours the card is printed in, 1 to 7, unless it is dark. */
@@ -63,6 +76,7 @@ export interface StoryCard {
 	/** The picture the card shows, on its sleeve or as a halftone/round photo. */
 	art?: StoryArt;
 	list?: StoryRow[];
+	months?: StoryMonth[];
 	ticket?: StoryTicket;
 }
 
@@ -125,9 +139,14 @@ export function artistArt(artist: Artist): StoryArt {
 /**
  * The story's cards, first to last. A year under the minimum has none.
  * `tones` is the year's palette, most used first: coloured cards take
- * its colours in turn.
+ * its colours in turn. `monthTones` is each month's artist's own colour,
+ * January first; a month without one takes the palette's.
  */
-export function storyCards(review: YearReview, tones: number[] = DEFAULT_TONES): StoryCard[] {
+export function storyCards(
+	review: YearReview,
+	tones: number[] = DEFAULT_TONES,
+	monthTones: (number | null)[] = []
+): StoryCard[] {
 	if (review.state === 'too_few_plays') return [];
 	const cards: StoryCard[] = [];
 	let plain = 0;
@@ -163,7 +182,7 @@ export function storyCards(review: YearReview, tones: number[] = DEFAULT_TONES):
 			kicker: 'Your No. 1 artist',
 			headline: artist.name,
 			dark: true,
-			line: `${plural(artist.plays, 'play')}.`,
+			line: `${plural(minutes(artist.listened_ms), 'minute')} over ${plural(artist.plays, 'play')}.`,
 			art: artistArt(artist)
 		});
 		if (review.top_artists.length >= MIN_LIST) {
@@ -173,7 +192,7 @@ export function storyCards(review: YearReview, tones: number[] = DEFAULT_TONES):
 				headline: 'Top artists',
 				list: ranked(review.top_artists, (a) => ({
 					name: a.name,
-					sub: plural(a.plays, 'play'),
+					sub: `${plural(minutes(a.listened_ms), 'minute')} · ${plural(a.plays, 'play')}`,
 					art: artistArt(a)
 				}))
 			});
@@ -223,6 +242,19 @@ export function storyCards(review: YearReview, tones: number[] = DEFAULT_TONES):
 			});
 		}
 	}
+	if (review.top_genres.length >= MIN_LIST) {
+		add({
+			key: 'top-genres',
+			kicker: 'Your top genres',
+			headline: 'Top genres',
+			line: `${plural(review.genres, 'genre')} in all.`,
+			list: review.top_genres.map((g, i) => ({
+				rank: i + 1,
+				name: g.name,
+				sub: plural(g.plays, 'play')
+			}))
+		});
+	}
 	const found = review.new_artists;
 	if (found && found.count > 0) {
 		add({
@@ -238,6 +270,34 @@ export function storyCards(review: YearReview, tones: number[] = DEFAULT_TONES):
 				sub: plural(a.plays, 'play'),
 				art: artistArt(a)
 			}))
+		});
+	}
+	const led = review.month_artists.filter((m) => m !== null);
+	if (artist && led.length >= MIN_MONTHS) {
+		const most = Math.max(...led.map((m) => m.listened_ms), 1);
+		const topId = artist.id ?? artist.name;
+		const ledByTop = led.filter((m) => (m.id ?? m.name) === topId).length;
+		add({
+			key: 'by-month',
+			kicker: 'Month by month',
+			headline: 'Your No. 1 each month',
+			line: ledByTop > 1 ? `${artist.name} led ${ledByTop} of ${led.length} months.` : undefined,
+			dark: true,
+			months: review.month_artists.flatMap((m, i) =>
+				m
+					? [
+							{
+								label: monthShort(i + 1),
+								name: m.name,
+								art: artistArt(m),
+								minutes: minutes(m.listened_ms),
+								share: m.listened_ms / most,
+								tone: monthTones[i] ?? tones[i % tones.length] ?? 1,
+								top: (m.id ?? m.name) === topId
+							}
+						]
+					: []
+			)
 		});
 	}
 	const month = review.busiest_month;
@@ -257,13 +317,17 @@ export function storyCards(review: YearReview, tones: number[] = DEFAULT_TONES):
 		{ label: 'Top artists', items: review.top_artists.slice(0, 5).map((a) => a.name) },
 		{ label: 'Top songs', items: review.top_songs.slice(0, 5).map((s) => s.name) },
 		{ label: 'Top albums', items: review.top_albums.slice(0, 5).map((a) => a.name) },
-		{ label: 'New to you', items: (found?.artists ?? []).slice(0, 5).map((a) => a.name) }
+		review.top_genres.length > 0
+			? { label: 'Top genres', items: review.top_genres.slice(0, 5).map((g) => g.name) }
+			: { label: 'New to you', items: (found?.artists ?? []).slice(0, 5).map((a) => a.name) }
 	].filter((list) => list.items.length >= MIN_LIST);
 	const stats = [
 		{ label: 'Minutes', value: count(minutes(review.listened_ms)) },
 		{ label: 'Plays', value: count(review.plays) },
+		review.songs > 0
+			? { label: 'Songs', value: count(review.songs) }
+			: { label: 'Days', value: count(review.days_played) },
 		{ label: 'Artists', value: count(review.artists) },
-		{ label: 'Days', value: count(review.days_played) },
 		found && found.count > 0 ? { label: 'New to you', value: count(found.count) } : null,
 		month ? { label: 'Top month', value: monthShort(month.month) } : null
 	].filter((stat) => stat !== null);

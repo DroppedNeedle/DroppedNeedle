@@ -30186,6 +30186,11 @@ export interface components {
             first_day: string;
             /** @description The year's first play; null under too few plays. */
             first_play?: null | components["schemas"]["YearReviewFirstPlay"];
+            /**
+             * Format: int64
+             * @description Distinct genres played.
+             */
+            genres: number;
             /** @description 31 December, or today while the year is in progress, as an ISO date. */
             last_day: string;
             /**
@@ -30195,6 +30200,12 @@ export interface components {
             listened_ms: number;
             /** @description The most days in a row with a play; null under too few plays. */
             longest_streak?: null | components["schemas"]["YearReviewStreak"];
+            /**
+             * @description Each month's most played artist, January first, its `plays` and
+             *     `listened_ms` that month's; null for a month without a play. Empty
+             *     under too few plays.
+             */
+            month_artists: (null | components["schemas"]["YearReviewArtist"])[];
             /** @description Plays in each month, January first. */
             months: number[];
             /**
@@ -30212,12 +30223,22 @@ export interface components {
              * @description Plays with no known length, left out of `listened_ms`.
              */
             plays_without_length: number;
+            /**
+             * Format: int64
+             * @description Distinct songs played; 0 under too few plays.
+             */
+            songs: number;
             /** @description How far the review has come. */
             state: components["schemas"]["YearReviewState"];
             /** @description Up to ten albums, most played first. */
             top_albums: components["schemas"]["YearReviewAlbum"][];
             /** @description Up to ten artists, most played first. */
             top_artists: components["schemas"]["YearReviewArtist"][];
+            /**
+             * @description Up to five genres, most played first. A play counts for each genre
+             *     its track carries, else for the genres learned for its artist.
+             */
+            top_genres: components["schemas"]["YearReviewGenre"][];
             /** @description Up to ten songs, most played first. */
             top_songs: components["schemas"]["YearReviewSong"][];
             /**
@@ -30261,6 +30282,11 @@ export interface components {
             /** @description The library artist; null for plays filed by name alone. */
             id?: string | null;
             /**
+             * Format: int64
+             * @description The lengths of its songs played that year, in milliseconds.
+             */
+            listened_ms: number;
+            /**
              * @description Its MusicBrainz id, for the artist's photo; null when it has none
              *     or for plays filed by name alone.
              */
@@ -30301,6 +30327,16 @@ export interface components {
             played_at_ms: number;
             /** @description The song's title. */
             song: string;
+        };
+        /** @description A genre in the list. */
+        YearReviewGenre: {
+            /** @description Its name. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Plays that counted for it.
+             */
+            plays: number;
         };
         /** @description The month with most plays. */
         YearReviewMonth: {

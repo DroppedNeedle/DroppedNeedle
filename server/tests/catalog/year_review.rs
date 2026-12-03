@@ -1,8 +1,9 @@
 //! A person's year in review over the production builder: it counts only
 //! their own plays here, in the calendar year of the zone they name, an
 //! album by where its track is now and only while it is owned, a song once
-//! however many copies were played, and an artist as new only when nothing
-//! before the year says it was heard.
+//! however many copies were played, a genre from the track's tags else
+//! its artist's, and an artist as new only when nothing before the year
+//! says it was heard.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -110,6 +111,7 @@ fn ids(list: &Value) -> Vec<Value> {
 #[tokio::test]
 async fn a_year_counts_the_callers_own_plays_here() {
     const GROUP: &str = "1f9e3a5c-7b2d-4c8e-9a6f-0d1e2b3c4a5d";
+    const ARTIST: &str = "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
     let app = TestApp::start("year-review-counts").await;
     let ada = app.login_user("ada").await;
     let bob = app.login_user("bob").await;
@@ -129,6 +131,14 @@ async fn a_year_counts_the_callers_own_plays_here() {
             "INSERT INTO local_album_external_identities (local_album_id, \
              release_group_mbid, decision_source, selected_at) \
              VALUES ('alb-now', '{GROUP}', 'manual', 0);"
+        ),
+        artist_mbid("art-1", ARTIST),
+        format!(
+            "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, \
+             source) VALUES ('trk-1', 0, 'Shoegaze', 'shoegaze', 'local'), \
+             ('trk-1', 1, 'Dream Pop', 'dream pop', 'local'); \
+             INSERT INTO catalog_artist_genres (artist_mbid, genre_folded, genre, learned_at) \
+             VALUES ('{ARTIST}', 'indie', 'Indie', 0), ('{ARTIST}', 'shoegaze', 'Shoegaze', 0);"
         ),
     ]
     .concat();
@@ -258,6 +268,41 @@ async fn a_year_counts_the_callers_own_plays_here() {
     );
     assert_eq!(year["busiest_month"]["month"], 3, "{year}");
     assert_eq!(year["busiest_month"]["album"]["id"], "alb-now", "{year}");
+    assert_eq!(
+        year["top_artists"][0]["listened_ms"],
+        20 * 200_000 + 6 * 100_000,
+        "an artist's minutes are its plays' lengths: {year}"
+    );
+    assert_eq!(year["songs"], 7, "{year}");
+    let months = year["month_artists"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(months.len(), 12, "{year}");
+    assert_eq!(
+        (
+            months[2]["id"].clone(),
+            months[2]["plays"].clone(),
+            months[2]["listened_ms"].clone()
+        ),
+        (json!("art-1"), json!(26), json!(20 * 200_000 + 6 * 100_000)),
+        "a month's No. 1 with that month's plays and lengths: {year}"
+    );
+    assert_eq!(
+        months[3]["id"], "art-2",
+        "a tie goes to the earlier play: {year}"
+    );
+    assert_eq!(months[0], Value::Null, "a month without a play: {year}");
+    assert_eq!(
+        year["top_genres"],
+        json!([
+            {"name": "Shoegaze", "plays": 26},
+            {"name": "Dream Pop", "plays": 20},
+            {"name": "Indie", "plays": 6}
+        ]),
+        "a track's own genres, else its artist's, one genre however it came: {year}"
+    );
+    assert_eq!(year["genres"], 3, "{year}");
 
     let years = review(
         &app,

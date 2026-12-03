@@ -83773,7 +83773,11 @@
           "top_albums",
           "top_artists",
           "top_songs",
-          "months"
+          "months",
+          "songs",
+          "month_artists",
+          "top_genres",
+          "genres"
         ],
         "properties": {
           "artists": {
@@ -83825,6 +83829,12 @@
             ],
             "description": "The year's first play; null under too few plays."
           },
+          "genres": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct genres played.",
+            "minimum": 0
+          },
           "last_day": {
             "type": "string",
             "description": "31 December, or today while the year is in progress, as an ISO date."
@@ -83845,6 +83855,20 @@
               }
             ],
             "description": "The most days in a row with a play; null under too few plays."
+          },
+          "month_artists": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/YearReviewArtist"
+                }
+              ]
+            },
+            "description": "Each month's most played artist, January first, its `plays` and\n`listened_ms` that month's; null for a month without a play. Empty\nunder too few plays."
           },
           "months": {
             "type": "array",
@@ -83878,6 +83902,12 @@
             "description": "Plays with no known length, left out of `listened_ms`.",
             "minimum": 0
           },
+          "songs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct songs played; 0 under too few plays.",
+            "minimum": 0
+          },
           "state": {
             "$ref": "#/components/schemas/YearReviewState",
             "description": "How far the review has come."
@@ -83895,6 +83925,13 @@
               "$ref": "#/components/schemas/YearReviewArtist"
             },
             "description": "Up to ten artists, most played first."
+          },
+          "top_genres": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/YearReviewGenre"
+            },
+            "description": "Up to five genres, most played first. A play counts for each genre\nits track carries, else for the genres learned for its artist."
           },
           "top_songs": {
             "type": "array",
@@ -83967,6 +84004,7 @@
         "required": [
           "name",
           "plays",
+          "listened_ms",
           "art_missing"
         ],
         "properties": {
@@ -83980,6 +84018,12 @@
               "null"
             ],
             "description": "The library artist; null for plays filed by name alone."
+          },
+          "listened_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The lengths of its songs played that year, in milliseconds.",
+            "minimum": 0
           },
           "mbid": {
             "type": [
@@ -84059,6 +84103,26 @@
           "song": {
             "type": "string",
             "description": "The song's title."
+          }
+        }
+      },
+      "YearReviewGenre": {
+        "type": "object",
+        "description": "A genre in the list.",
+        "required": [
+          "name",
+          "plays"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Plays that counted for it.",
+            "minimum": 0
           }
         }
       },

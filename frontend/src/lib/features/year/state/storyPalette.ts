@@ -65,13 +65,8 @@ function nearest([l, a, b]: Lab): number {
 	return best + 1;
 }
 
-/**
- * The year's colours, most used first: at least four, each 1 to 7. Covers
- * weigh as they are given; within a cover each colourful pixel counts once.
- * A year whose covers give fewer colours is filled with the palette's
- * neighbours of its main one, and a year with none takes the palette order.
- */
-export function storyTones(covers: WeightedPixels[]): number[] {
+/** How much of each palette colour the covers hold, weighed. */
+function tallyTones(covers: WeightedPixels[]): number[] {
 	const tally = new Array<number>(DEFAULT_TONES.length).fill(0);
 	for (const { data, weight } of covers) {
 		const counts = new Array<number>(DEFAULT_TONES.length).fill(0);
@@ -88,6 +83,24 @@ export function storyTones(covers: WeightedPixels[]): number[] {
 		if (seen === 0) continue;
 		counts.forEach((n, i) => (tally[i] += (n / seen) * weight));
 	}
+	return tally;
+}
+
+/** The palette colour a picture holds most, or null for one with no colour (grey, black, white). */
+export function mainTone(data: ArrayLike<number>): number | null {
+	const tally = tallyTones([{ data, weight: 1 }]);
+	const most = Math.max(...tally);
+	return most > 0 ? tally.indexOf(most) + 1 : null;
+}
+
+/**
+ * The year's colours, most used first: at least four, each 1 to 7. Covers
+ * weigh as they are given; within a cover each colourful pixel counts once.
+ * A year whose covers give fewer colours is filled with the palette's
+ * neighbours of its main one, and a year with none takes the palette order.
+ */
+export function storyTones(covers: WeightedPixels[]): number[] {
+	const tally = tallyTones(covers);
 	const total = tally.reduce((sum, n) => sum + n, 0);
 	if (total === 0) return [...DEFAULT_TONES];
 	const tones = DEFAULT_TONES.filter((tone) => tally[tone - 1] / total >= MIN_SHARE).sort(
