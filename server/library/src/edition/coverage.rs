@@ -88,7 +88,11 @@ pub fn unowned_by_copy(
             (Some(&release.id), None),
         );
         let count = plan.unowned().count();
-        if count == 0 {
+        if count == 0
+            || !plan
+                .audio_tracks()
+                .any(|track| track.local_track_id.is_some())
+        {
             continue;
         }
 

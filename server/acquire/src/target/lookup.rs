@@ -22,27 +22,7 @@ pub const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 /// with every release lookup.
 const RELEASE_INCLUDES: [&str; 4] = ["artist-credits", "isrcs", "recordings", "release-groups"];
 
-/// Medium formats that carry video, not downloadable audio.
-/// DVD-Audio stays.
-const VIDEO_FORMATS: [&str; 12] = [
-    "dvd",
-    "dvd-video",
-    "blu-ray",
-    "hd-dvd",
-    "hdv",
-    "vhs",
-    "betamax",
-    "video cd",
-    "video-cd",
-    "vcd",
-    "svcd",
-    "laserdisc",
-];
-
-/// Whether a medium format carries video, not downloadable audio.
-pub fn is_video_format(format: &str) -> bool {
-    VIDEO_FORMATS.contains(&format.trim().to_ascii_lowercase().as_str())
-}
+pub use droppedneedle_library::matching::model::is_video_format;
 
 /// One release carrying a recording, with the fields release choice ranks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
