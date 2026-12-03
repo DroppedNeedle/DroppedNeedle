@@ -161,6 +161,20 @@ impl HomeLibrary {
         Ok(rows.into_iter().map(album).collect())
     }
 
+    /// Library albums with a release year, newest release year first.
+    pub async fn latest_release_albums(&self, limit: i64) -> Result<Vec<HomeAlbum>, String> {
+        let rows = read_all(
+            &self.db,
+            "discover.home.latest_release_albums",
+            sql::LATEST_RELEASE_ALBUMS.text(),
+            (limit.max(1),),
+            sql::HomeAlbumColumns::read,
+        )
+        .await
+        .map_err(|error| format!("latest release albums read: {error}"))?;
+        Ok(rows.into_iter().map(album).collect())
+    }
+
     /// Library albums released exactly one of `ages` years before
     /// `this_year`, oldest first.
     pub async fn anniversary_albums(

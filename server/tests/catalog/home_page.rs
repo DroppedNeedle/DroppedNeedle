@@ -21,7 +21,7 @@ use droppedneedle_catalog::discover::listening::{
     ArtistRow, ListenedAlbum, ListeningData, LovedTrack, TagAlbum, UserMusic,
 };
 use droppedneedle_catalog::discover::models::{
-    ArtworkKind, PromptService, SectionItem, SectionKey,
+    ArtworkKind, PromptService, SectionItem, SectionKey, SectionZone, ShelfSource,
 };
 use droppedneedle_catalog::discover::page::shelves::shelf_of;
 use droppedneedle_catalog::discover::page::{DiscoverPages, PageInputs};
@@ -653,4 +653,202 @@ async fn home_teaser_is_the_next_pick_and_anniversaries_are_home() {
 async fn home_shows_only_this_weeks_playlist() {
     assert!(!home_shows_weekly("2026-09-14T00:21:44.054723+00:00").await);
     assert!(home_shows_weekly("2026-09-21T00:00:00+00:00").await);
+}
+
+/// Latest Releases reads across the whole library ordered by release year
+/// descending (breaking ties by newest added), skips untagged years,
+/// retired albums and albums without indexed tracks, sits in YourLibrary
+/// between LibraryAlbums and Anniversaries, and hides when switched off in
+/// section preferences.
+#[tokio::test]
+async fn home_latest_releases_orders_whole_library_by_year_and_respects_toggle() {
+    let dir = crate::common::ScratchDir::new("home-latest-releases");
+    let runtime = crate::common::scratch_runtime(&dir.join("app.db")).await;
+    let db = runtime.db().clone();
+    let now = 1_790_000_000_000_i64;
+    let mut seed = String::from(
+        "INSERT INTO auth_users (id, display_name, role, created_at) \
+         VALUES ('user-1', 'Ada', 'user', 0); \
+         INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+         updated_at) VALUES ('a1', 'Aurora', 'aurora', 'group', 1, 1);",
+    );
+    // 16 recently added albums with older release years (1981..=1996) that
+    // fill the top 15 of Recently Added; 1996 also triggers Anniversaries in 2026.
+    for n in 1..=16_i64 {
+        let year = 1980 + n;
+        let created_at = 100 + n;
+        seed += &format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at, year) \
+             VALUES ('al-old-{n}', 'r1', 'g-old-{n}', 'Catalog {n}', 'catalog {n}', 'a1', \
+             'automatic', {created_at}, {created_at}, {year}); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, file_format, availability, ingest_source, \
+             imported_at, membership_source) VALUES ('t-old-{n}', 'al-old-{n}', 'r1', \
+             '/music/old-{n}.flac', 'old-{n}.flac', 'h-old-{n}', 1, 1, 's-old-{n}', 'Song', \
+             'song', 'Catalog {n}', 'catalog {n}', 'flac', 'indexed', 'scan', 1, 'automatic');"
+        );
+    }
+    // Added long before the newest 15, but newest release years: 2026 and two 2025 ties.
+    for (id, title, created_at, year) in [
+        ("al-newest", "Brand New", 10, 2026),
+        ("al-tie-early", "Tie Early", 20, 2025),
+        ("al-tie-late", "Tie Late", 30, 2025),
+    ] {
+        seed += &format!(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at, year) \
+             VALUES ('{id}', 'r1', 'g-{id}', '{title}', '{title}', 'a1', 'automatic', \
+             {created_at}, {created_at}, {year}); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, file_format, availability, ingest_source, \
+             imported_at, membership_source) VALUES ('t-{id}', '{id}', 'r1', \
+             '/music/{id}.flac', '{id}.flac', 'h-{id}', 1, 1, 's-{id}', 'Song', 'song', \
+             '{title}', '{title}', 'flac', 'indexed', 'scan', 1, 'automatic');"
+        );
+    }
+    // Excluded: null release year, retired album, and album with only a missing track.
+    seed += "\
+        INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_id, grouping_source, created_at, updated_at, year) \
+         VALUES ('al-null', 'r1', 'g-null', 'Untagged Year', 'untagged year', 'a1', \
+         'automatic', 200, 200, NULL); \
+        INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+         path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+         album_title, album_title_folded, file_format, availability, ingest_source, \
+         imported_at, membership_source) VALUES ('t-null', 'al-null', 'r1', \
+         '/music/null.flac', 'null.flac', 'h-null', 1, 1, 's-null', 'Song', 'song', \
+         'Untagged Year', 'untagged year', 'flac', 'indexed', 'scan', 1, 'automatic'); \
+        INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_id, grouping_source, created_at, updated_at, year, retired_into_album_id) \
+         VALUES ('al-retired', 'r1', 'g-retired', 'Retired Album', 'retired album', 'a1', \
+         'automatic', 201, 201, 2027, 'al-newest'); \
+        INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+         path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+         album_title, album_title_folded, file_format, availability, ingest_source, \
+         imported_at, membership_source) VALUES ('t-retired', 'al-retired', 'r1', \
+         '/music/retired.flac', 'retired.flac', 'h-retired', 1, 1, 's-retired', 'Song', 'song', \
+         'Retired Album', 'retired album', 'flac', 'indexed', 'scan', 1, 'automatic'); \
+        INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_id, grouping_source, created_at, updated_at, year) \
+         VALUES ('al-missing', 'r1', 'g-missing', 'Missing Track Album', 'missing track album', \
+         'a1', 'automatic', 202, 202, 2028); \
+        INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+         path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+         album_title, album_title_folded, file_format, availability, ingest_source, \
+         imported_at, membership_source) VALUES ('t-missing', 'al-missing', 'r1', \
+         '/music/missing.flac', 'missing.flac', 'h-missing', 1, 1, 's-missing', 'Song', 'song', \
+         'Missing Track Album', 'missing track album', 'flac', 'missing', 'scan', 1, 'automatic');";
+
+    db.write(Lane::Foreground, "latest releases seed", move |tx| {
+        tx.execute_batch(&seed).map_err(DbError::from)
+    })
+    .await
+    .expect("seed");
+
+    let listening = ListeningData::new(
+        Arc::new(Script::default()),
+        droppedneedle_providers::Providers::closed().cache,
+        KeptFacts::new(db.clone(), Arc::new(SystemClock)),
+    );
+    let settings = crate::common::config_store(&dir);
+    let integrations = || {
+        droppedneedle_catalog::discover::content::IntegrationSettings::new(
+            &settings,
+            Arc::new(crate::common::bundles::NoDownloadSource),
+        )
+    };
+    let clock = Arc::new(ManualClock::at(now));
+    let warm = crate::common::bundles::cover_warm_at(&db, clock.clone());
+    let home = LiveHome::new(HomeInputs {
+        listening: listening.clone(),
+        db: db.clone(),
+        clock: clock.clone(),
+        integrations: integrations(),
+        art: Arc::new(GenreArt::new(HomeLibrary::new(db.clone()))),
+        warm: warm.clone(),
+        discover: DiscoverPages::new(PageInputs {
+            listening,
+            queue_db: QueueDb::new(db.clone()),
+            db: db.clone(),
+            clock,
+            advanced: settings.live(),
+            integrations: integrations(),
+            warm,
+            forgets: Default::default(),
+            sound: SoundSearch::new(db.clone(), settings.live()),
+        }),
+        forgets: Default::default(),
+    });
+
+    let page = home.page("user-1").await;
+    let section = page
+        .sections
+        .iter()
+        .find(|section| section.key == SectionKey::LatestReleases)
+        .expect("latest releases section");
+    assert_eq!(section.zone, SectionZone::YourLibrary);
+    let pos = |key: SectionKey| {
+        page.sections
+            .iter()
+            .position(|section| section.key == key)
+            .expect("section present")
+    };
+    assert!(
+        pos(SectionKey::LibraryAlbums) < pos(SectionKey::LatestReleases)
+            && pos(SectionKey::LatestReleases) < pos(SectionKey::Anniversaries),
+        "Latest Releases sits after Library Albums and before Anniversaries"
+    );
+
+    let shelf = shelf_of(&page.sections, SectionKey::LatestReleases).expect("latest releases");
+    assert_eq!(shelf.title, "Latest Releases");
+    assert_eq!(shelf.source, Some(ShelfSource::Library));
+    let albums: Vec<(String, Option<String>)> = shelf
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            SectionItem::Album(album) => Some((album.title.clone(), album.release_date.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(albums.len(), 15);
+    assert_eq!(
+        &albums[..4],
+        &[
+            ("Brand New".to_owned(), Some("2026".to_owned())),
+            ("Tie Late".to_owned(), Some("2025".to_owned())),
+            ("Tie Early".to_owned(), Some("2025".to_owned())),
+            ("Catalog 16".to_owned(), Some("1996".to_owned())),
+        ],
+        "reads across the whole library by release year desc, ties by newest added"
+    );
+    assert_eq!(
+        albums.last(),
+        Some(&("Catalog 5".to_owned(), Some("1985".to_owned())))
+    );
+    for forbidden in ["Untagged Year", "Retired Album", "Missing Track Album"] {
+        assert!(
+            !albums.iter().any(|(title, _)| title == forbidden),
+            "{forbidden} must be skipped"
+        );
+    }
+
+    db.write(Lane::Foreground, "hide latest releases", |tx| {
+        tx.execute(
+            "INSERT INTO app_section_prefs (user_id, page, section_key, enabled, updated_at) \
+             VALUES ('user-1', 'home', 'latest_releases', 0, 1)",
+            [],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .expect("disable latest releases");
+
+    let hidden = home.page("user-1").await;
+    assert!(
+        shelf_of(&hidden.sections, SectionKey::LatestReleases).is_none(),
+        "switched off in section prefs hides Latest Releases"
+    );
 }

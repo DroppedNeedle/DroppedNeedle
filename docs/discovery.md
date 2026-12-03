@@ -24,7 +24,7 @@ Home, Discover, radio and mixes, where covers and artist pictures come from, and
 
 ## Home
 
-Home shows your library first: recently added albums, your albums, the artists you have the most albums by, what you played lately in DroppedNeedle, Milestone Anniversaries and a Browse Genres grid. These come straight from the database, so the page is up as soon as you open it. Milestone Anniversaries lists library albums turning 10, 20, 25, 30, 40, 50 or 60 this year, oldest first. Your Top Albums are the albums you played most in DroppedNeedle over the last 30 days, once you have played at least three; until then they are your top albums this month from ListenBrainz.
+Home shows your library first: recently added albums, your albums, Latest Releases (albums in your library, newest release year first), the artists you have the most albums by, what you played lately in DroppedNeedle, Milestone Anniversaries and a Browse Genres grid. These come straight from the database, so the page is up as soon as you open it. Milestone Anniversaries lists library albums turning 10, 20, 25, 30, 40, 50 or 60 this year, oldest first. Your Top Albums are the albums you played most in DroppedNeedle over the last 30 days, once you have played at least three; until then they are your top albums this month from ListenBrainz.
 
 Trending artists and popular albums (from ListenBrainz), loved tracks, your own genres and your ListenBrainz weekly exploration load in the background and slide in a few seconds later. They are saved, so they survive a restart, and are rebuilt when they are more than five minutes old. The cards asking to connect a download client or Jellyfin show only to admins, who set those up.
 
