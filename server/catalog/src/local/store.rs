@@ -81,7 +81,7 @@ impl LocalCatalog {
         let counts = self
             .read_long("library.albums.missing_tracks", |conn| {
                 let copies = rows(conn, sql::ALBUMS_WITH_EDITIONS.text(), &[], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                 })?;
                 droppedneedle_library::edition::coverage::unowned_by_copy(conn, copies)
             })

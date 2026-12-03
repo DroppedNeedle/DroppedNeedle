@@ -14,38 +14,60 @@ use crate::matching::score::unknown_recordings;
 use crate::reidentify::candidates::candidate;
 
 /// Count demonstrably unowned tracks for copies with a known edition. The
-/// caller supplies their exact release IDs ordered by release so copies can
-/// share one parsed document. No provider is called.
+/// caller supplies the exact release and indexed file count for each copy,
+/// ordered by release so copies share one parsed document. No provider is called.
 pub fn unowned_by_copy(
     conn: &Connection,
-    copies: Vec<(String, String)>,
+    copies: Vec<(String, String, usize)>,
 ) -> rusqlite::Result<HashMap<String, usize>> {
     let mut current = None;
-    let mut release = None;
+    let mut edition = None;
     let mut missing = HashMap::new();
-    for (album, mbid) in copies {
+    for (album, mbid, indexed_count) in copies {
         if current.as_ref() != Some(&mbid) {
-            release = stored_release(conn, &mbid, 0.0)?;
+            edition = stored_release(conn, &mbid, 0.0)?.map(|release| {
+                let videos = plan::video_discs(&release);
+                let audio: HashSet<_> = release
+                    .tracks
+                    .iter()
+                    .filter(|track| !videos.contains(&track.disc))
+                    .map(|track| track.id.to_ascii_lowercase())
+                    .collect();
+                let track_ids: HashSet<_> = release
+                    .tracks
+                    .iter()
+                    .map(|track| track.id.to_ascii_lowercase())
+                    .collect();
+                (release, audio, track_ids)
+            });
             current = Some(mbid);
         }
-        let Some(release) = release
-            .as_ref()
-            .filter(|release| !release.tracks.is_empty())
-        else {
+        let Some((release, audio, track_ids)) = edition.as_ref() else {
             continue;
         };
+        if audio.is_empty() {
+            continue;
+        }
 
         let stored = hand_match::on_release(hand_match::stored_placements(conn, &album)?, release);
         let placed: HashSet<_> = stored
             .iter()
             .map(|row| row.release_track_mbid.to_ascii_lowercase())
+            .filter(|track| track_ids.contains(track))
             .collect();
-        if release
-            .tracks
-            .iter()
-            .all(|track| placed.contains(&track.id.to_ascii_lowercase()))
-        {
-            continue;
+        let held_audio = audio.intersection(&placed).count();
+        if track_ids.len() == release.tracks.len() {
+            if held_audio == audio.len() {
+                continue;
+            }
+            // Every indexed file already has a distinct edition position.
+            // Scoring or examining other versions cannot fill any more seats.
+            if placed.len() == indexed_count {
+                if held_audio != 0 {
+                    missing.insert(album, audio.len() - held_audio);
+                }
+                continue;
+            }
         }
 
         let Some(facts) = album_facts_on(conn, &album)? else {
