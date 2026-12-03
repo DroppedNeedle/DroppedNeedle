@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Download, Music, CircleAlert, Settings } from 'lucide-svelte';
 	import HomeSection from '$lib/features/discover/components/HomeSection.svelte';
+	import NewFromYourArtists from '$lib/features/discover/components/NewFromYourArtists.svelte';
 	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import WeeklyExploration from '$lib/features/discover/components/WeeklyExploration.svelte';
 	import ServicePromptCard, {
@@ -11,6 +12,7 @@
 	import LiveUpdatingBadge from '$lib/ui/LiveUpdatingBadge.svelte';
 	import type {
 		ChartSection as HomeSectionType,
+		NewReleaseSheet,
 		SectionKey,
 		SectionZone,
 		WeeklyExploration as WeeklyExplorationSectionType
@@ -48,7 +50,11 @@
 				link?: string;
 				showPreview?: boolean;
 		  }
-		| { key: SectionKey; kind: 'weekly'; section: WeeklyExplorationSectionType };
+		| { key: SectionKey; kind: 'weekly'; section: WeeklyExplorationSectionType }
+		| { key: SectionKey; kind: 'releases'; sheet: NewReleaseSheet };
+
+	// rows New from your artists shows on Home; the rest are a click away
+	const HOME_RELEASES = 6;
 
 	// where a shelf's header links to, and which shelves skip the hover preview
 	const SHELF_LINKS: Partial<Record<SectionKey, { link: string; showPreview?: boolean }>> = {
@@ -65,6 +71,8 @@
 		return zoneSections(homeData?.sections, zone).flatMap((entry): Block[] => {
 			const { content, key } = entry;
 			if (content.shape === 'weekly') return [{ key, kind: 'weekly', section: content.weekly }];
+			if (content.shape === 'new_releases')
+				return [{ key, kind: 'releases', sheet: content.new_releases }];
 			if (content.shape !== 'shelf') return [];
 			const shelf = SHELF_LINKS[key];
 			return [
@@ -103,6 +111,16 @@
 <svelte:head>
 	<title>Home - DroppedNeedle</title>
 </svelte:head>
+
+{#snippet releases(sheet: NewReleaseSheet)}
+	<section class="mb-6 sm:mb-8">
+		<NewFromYourArtists
+			releases={sheet.releases.slice(0, HOME_RELEASES)}
+			updatedAt={sheet.updated_at ?? null}
+			href={withBasePath('/discover/new-releases')}
+		/>
+	</section>
+{/snippet}
 
 <div class="min-h-[calc(100vh-200px)]">
 	<header
@@ -209,8 +227,10 @@
 										eager={i < 2}
 										madeFrom="home_shelf"
 									/>
-								{:else}
+								{:else if block.kind === 'weekly'}
 									<WeeklyExploration section={block.section} madeFrom="home_shelf" />
+								{:else}
+									{@render releases(block.sheet)}
 								{/if}
 							{/each}
 						</div>
@@ -232,8 +252,10 @@
 										showPreview={block.showPreview}
 										madeFrom="home_shelf"
 									/>
-								{:else}
+								{:else if block.kind === 'weekly'}
 									<WeeklyExploration section={block.section} madeFrom="home_shelf" />
+								{:else}
+									{@render releases(block.sheet)}
 								{/if}
 							{/each}
 						</div>
@@ -272,6 +294,8 @@
 									showPreview={block.showPreview}
 									madeFrom="home_shelf"
 								/>
+							{:else if block.kind === 'releases'}
+								{@render releases(block.sheet)}
 							{/if}
 						{/each}
 					</div>

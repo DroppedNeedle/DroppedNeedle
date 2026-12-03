@@ -38,6 +38,7 @@ use super::cache::{PageKind, Timing, UserPageCache, Variant};
 use super::content::IntegrationSettings;
 use super::feedback::Feedback;
 use super::listening::{Ask, ListenSource, ListenedAlbum, ListeningData, StatsRange, UserMusic};
+use super::new_releases;
 use super::ownership;
 use super::page::build::{genre_list, weekly_exploration};
 use super::page::shelves::{self as page_shelves, RowMut, one};
@@ -439,7 +440,28 @@ impl LiveHome {
                 .await
             }
         };
-        let (recent, latest_releases, artists, plays, top_albums, anniversaries, teaser) = tokio::join!(
+        let releases = async {
+            if purpose == Purpose::Warm || off.contains(&SectionKey::NewFromYourArtists) {
+                return None;
+            }
+            new_releases::sheet(
+                bounded(
+                    "new releases",
+                    new_releases::list(&self.inner.db, &self.inner.listening, user_id),
+                )
+                .await,
+            )
+        };
+        let (
+            recent,
+            latest_releases,
+            artists,
+            plays,
+            top_albums,
+            anniversaries,
+            teaser,
+            mut releases,
+        ) = tokio::join!(
             bounded("recent albums", library.recent_albums(LIBRARY_ROWS)),
             latest_releases,
             bounded("library artists", library.top_artists(LIBRARY_ROWS)),
@@ -452,6 +474,7 @@ impl LiveHome {
                     Purpose::Warm => None,
                 }
             },
+            releases,
         );
         let mut page = empty_page(status.clone(), false);
         page.sections = sections::wanted(Page::Home, off)
@@ -459,6 +482,7 @@ impl LiveHome {
             .filter_map(|def| {
                 let content = match def.key {
                     SectionKey::RecentlyAdded => one(shelves::recently_added(&recent)),
+                    SectionKey::NewFromYourArtists => releases.take(),
                     SectionKey::LibraryAlbums => one(shelves::your_albums(&recent)),
                     SectionKey::LatestReleases => one(shelves::latest_releases(&latest_releases)),
                     SectionKey::LibraryArtists => one(shelves::your_artists(&artists)),
