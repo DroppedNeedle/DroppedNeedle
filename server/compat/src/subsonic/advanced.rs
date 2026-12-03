@@ -14,7 +14,7 @@ use super::media::client_info::{CodecLimitation, DirectPlayProfile};
 use super::records::{ClientInfo, StreamDetailsData, TranscodeDecisionData};
 use super::views::ViewTrack;
 use droppedneedle_kernel::runtime_config::Crypto;
-use droppedneedle_media::stream::transcode::MIN_BITRATE_KBPS;
+use droppedneedle_media::stream::transcode::{MIN_BITRATE_KBPS, OutFormat};
 
 /// How long sealed parameters stay valid.
 const TOKEN_TTL_SECONDS: i64 = 5 * 60;
@@ -60,6 +60,30 @@ fn invalid(message: &str) -> SubsonicError {
     SubsonicError::new(10, message)
 }
 
+fn known_protocol(protocol: &str) -> bool {
+    PROTOCOLS
+        .iter()
+        .any(|known| protocol.eq_ignore_ascii_case(known))
+}
+
+/// Profile channel limit: `0` and `None` both mean no limit.
+fn max_channels(value: Option<i64>) -> Option<i64> {
+    value.filter(|&max| max > 0)
+}
+
+/// Map a transcoding profile's `(audioCodec, container)` to a format our
+/// transcoder produces.
+fn transcode_output(audio_codec: &str, container: &str) -> Option<OutFormat> {
+    match (
+        audio_codec.to_ascii_lowercase().as_str(),
+        container.to_ascii_lowercase().as_str(),
+    ) {
+        ("mp3", "" | "mp3") => Some(OutFormat::Mp3),
+        ("opus", "" | "ogg" | "opus") => Some(OutFormat::Opus),
+        _ => None,
+    }
+}
+
 /// Reject malformed client descriptions with code 10.
 pub fn validate(client: &ClientInfo) -> Result<(), SubsonicError> {
     let bad_text = |value: &str| value.is_empty() || value.len() > 256;
@@ -81,21 +105,20 @@ pub fn validate(client: &ClientInfo) -> Result<(), SubsonicError> {
     if client.direct_play_profiles.len() > 100 || client.transcoding_profiles.len() > 100 {
         return Err(invalid("Too many transcode profiles"));
     }
-    let bad_channels = |value: Option<i64>| value.is_some_and(|n| !(1..=128).contains(&n));
+    // 0 means "no limit" (Symfonium sends it).
+    let bad_channels = |value: Option<i64>| value.is_some_and(|n| !(0..=128).contains(&n));
     for profile in &client.direct_play_profiles {
         if profile
             .protocols
             .iter()
-            .any(|protocol| !PROTOCOLS.contains(&protocol.as_str()))
+            .any(|protocol| !known_protocol(protocol))
             || bad_channels(profile.max_audio_channels)
         {
             return Err(invalid("Invalid direct-play profile"));
         }
     }
     for profile in &client.transcoding_profiles {
-        if !PROTOCOLS.contains(&profile.protocol.as_str())
-            || bad_channels(profile.max_audio_channels)
-        {
+        if !known_protocol(&profile.protocol) || bad_channels(profile.max_audio_channels) {
             return Err(invalid("Invalid transcoding profile"));
         }
     }
@@ -126,10 +149,12 @@ fn direct_profile_matches(profile: &DirectPlayProfile, track: &ViewTrack, format
     };
     listed(&profile.containers)
         && listed(&profile.audio_codecs)
-        && (profile.protocols.is_empty() || profile.protocols.iter().any(|p| p == "http"))
-        && profile
-            .max_audio_channels
-            .is_none_or(|max| channels(track) <= max)
+        && (profile.protocols.is_empty()
+            || profile
+                .protocols
+                .iter()
+                .any(|protocol| protocol.eq_ignore_ascii_case("http")))
+        && max_channels(profile.max_audio_channels).is_none_or(|max| channels(track) <= max)
 }
 
 fn limitation_allows(limitation: &CodecLimitation, track: &ViewTrack) -> bool {
@@ -201,15 +226,18 @@ pub fn negotiate(track: &ViewTrack, client: &ClientInfo, policy: Policy) -> Deci
     {
         direct = false;
     }
-    let profile = client.transcoding_profiles.iter().find(|profile| {
-        profile.protocol == "http"
-            && OUTPUT_FORMATS.contains(&profile.audio_codec.to_lowercase().as_str())
-            && OUTPUT_FORMATS.contains(&profile.container.to_lowercase().as_str())
-            && profile
-                .max_audio_channels
-                .is_none_or(|max| channels(track) <= max)
+    let matched = client.transcoding_profiles.iter().find_map(|profile| {
+        if !profile.protocol.eq_ignore_ascii_case("http") {
+            return None;
+        }
+        let output = transcode_output(&profile.audio_codec, &profile.container)?;
+        let channel_cap = max_channels(profile.max_audio_channels);
+        if channel_cap.is_some_and(|max| channels(track) > max) {
+            return None;
+        }
+        Some((output, channel_cap))
     });
-    let can_transcode = profile.is_some() && policy.transcoding_enabled && policy.ffmpeg_available;
+    let can_transcode = matched.is_some() && policy.transcoding_enabled && policy.ffmpeg_available;
     let unknown = || "unknown".to_owned();
     let source = StreamDetailsData {
         protocol: "http".to_owned(),
@@ -239,7 +267,7 @@ pub fn negotiate(track: &ViewTrack, client: &ClientInfo, policy: Policy) -> Deci
             grant: Some((true, None, None)),
         };
     }
-    let Some(profile) = profile.filter(|_| can_transcode) else {
+    let Some((output, channel_cap)) = matched.filter(|_| can_transcode) else {
         return Decision {
             answer: TranscodeDecisionData {
                 can_direct_play: false,
@@ -269,7 +297,7 @@ pub fn negotiate(track: &ViewTrack, client: &ClientInfo, policy: Policy) -> Deci
         .min()
         .unwrap_or(320)
         .max(MIN_BITRATE_KBPS);
-    let output = profile.audio_codec.to_lowercase();
+    let codec = output.name().to_owned();
     Decision {
         answer: TranscodeDecisionData {
             can_direct_play: false,
@@ -278,16 +306,18 @@ pub fn negotiate(track: &ViewTrack, client: &ClientInfo, policy: Policy) -> Deci
             source_stream: Some(source),
             transcode_stream: Some(StreamDetailsData {
                 protocol: "http".to_owned(),
-                container: profile.container.to_lowercase(),
-                codec: output.clone(),
-                audio_channels: Some(channels(track).min(profile.max_audio_channels.unwrap_or(2))),
+                container: output.container().to_owned(),
+                codec: codec.clone(),
+                audio_channels: Some(
+                    channel_cap.map_or_else(|| channels(track), |max| channels(track).min(max)),
+                ),
                 audio_bitrate: Some(bitrate * 1000),
                 audio_samplerate: None,
                 audio_bitdepth: None,
             }),
             ..TranscodeDecisionData::default()
         },
-        grant: Some((false, Some(output), Some(bitrate))),
+        grant: Some((false, Some(codec), Some(bitrate))),
     }
 }
 
@@ -416,5 +446,290 @@ mod tests {
         );
         assert_eq!(open(&crypto, &sealed, "u1", "t1", 2_000), None, "expired");
         assert_eq!(open(&crypto, "v3:forged", "u1", "t1", 1_100), None);
+    }
+
+    fn policy() -> Policy {
+        Policy {
+            transcoding_enabled: true,
+            ffmpeg_available: true,
+            max_bitrate_kbps: 320,
+        }
+    }
+
+    fn symfonium(max_audio_bitrate: Option<i64>) -> ClientInfo {
+        ClientInfo {
+            name: "Symfonium".to_owned(),
+            platform: "Android".to_owned(),
+            max_audio_bitrate,
+            direct_play_profiles: vec![DirectPlayProfile {
+                containers: vec![
+                    "flac".to_owned(),
+                    "mp3".to_owned(),
+                    "ogg".to_owned(),
+                    "opus".to_owned(),
+                ],
+                audio_codecs: Vec::new(),
+                protocols: Vec::new(),
+                max_audio_channels: Some(0),
+            }],
+            transcoding_profiles: vec![
+                TranscodingProfile {
+                    container: "ogg".to_owned(),
+                    audio_codec: "opus".to_owned(),
+                    protocol: "http".to_owned(),
+                    max_audio_channels: Some(0),
+                },
+                TranscodingProfile {
+                    container: "mp3".to_owned(),
+                    audio_codec: "mp3".to_owned(),
+                    protocol: "http".to_owned(),
+                    max_audio_channels: Some(0),
+                },
+            ],
+            ..ClientInfo::default()
+        }
+    }
+
+    #[test]
+    fn symfonium_payload_direct_plays_uncapped_and_transcodes_when_capped() {
+        let uncapped = symfonium(Some(0));
+        assert!(validate(&uncapped).is_ok());
+        let direct = negotiate(&flac(), &uncapped, policy());
+        assert!(direct.answer.can_direct_play && !direct.answer.can_transcode);
+        assert_eq!(direct.grant, Some((true, None, None)));
+
+        let capped = symfonium(Some(128_000));
+        assert!(validate(&capped).is_ok());
+        let transcoded = negotiate(&flac(), &capped, policy());
+        assert!(!transcoded.answer.can_direct_play && transcoded.answer.can_transcode);
+        assert_eq!(
+            transcoded.grant,
+            Some((false, Some("opus".to_owned()), Some(128)))
+        );
+        let stream = transcoded.answer.transcode_stream.expect("transcodeStream");
+        assert_eq!(stream.container, "ogg");
+        assert_eq!(stream.codec, "opus");
+        assert_eq!(stream.audio_channels, Some(2));
+        assert_eq!(stream.audio_bitrate, Some(128_000));
+    }
+
+    #[test]
+    fn max_audio_channels_zero_means_unlimited_and_preserves_track_channels() {
+        let mut surround = flac();
+        surround.channels = Some(6);
+
+        let uncapped_direct = symfonium(Some(0));
+        assert!(validate(&uncapped_direct).is_ok());
+        assert!(
+            negotiate(&surround, &uncapped_direct, policy())
+                .answer
+                .can_direct_play
+        );
+
+        for max_channels in [Some(0), None] {
+            let client = ClientInfo {
+                name: "Player".to_owned(),
+                platform: "Android".to_owned(),
+                transcoding_profiles: vec![TranscodingProfile {
+                    container: "ogg".to_owned(),
+                    audio_codec: "opus".to_owned(),
+                    protocol: "http".to_owned(),
+                    max_audio_channels: max_channels,
+                }],
+                ..ClientInfo::default()
+            };
+            assert!(validate(&client).is_ok(), "{max_channels:?}");
+            let decision = negotiate(&surround, &client, policy());
+            assert!(decision.answer.can_transcode, "{max_channels:?}");
+            assert_eq!(
+                decision.answer.transcode_stream.unwrap().audio_channels,
+                Some(6),
+                "{max_channels:?}"
+            );
+        }
+
+        // A positive cap still excludes tracks with more channels and caps the reported count.
+        let stereo_cap = ClientInfo {
+            name: "Player".to_owned(),
+            platform: "Android".to_owned(),
+            transcoding_profiles: vec![TranscodingProfile {
+                container: "mp3".to_owned(),
+                audio_codec: "mp3".to_owned(),
+                protocol: "http".to_owned(),
+                max_audio_channels: Some(2),
+            }],
+            ..ClientInfo::default()
+        };
+        assert!(
+            !negotiate(&surround, &stereo_cap, policy())
+                .answer
+                .can_transcode
+        );
+        let stereo_decision = negotiate(&flac(), &stereo_cap, policy());
+        assert_eq!(
+            stereo_decision
+                .answer
+                .transcode_stream
+                .unwrap()
+                .audio_channels,
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn invalid_max_audio_channels_are_rejected() {
+        for bad in [-1, 129] {
+            let direct = ClientInfo {
+                name: "Player".to_owned(),
+                platform: "Android".to_owned(),
+                direct_play_profiles: vec![DirectPlayProfile {
+                    containers: vec!["flac".to_owned()],
+                    audio_codecs: Vec::new(),
+                    protocols: vec!["http".to_owned()],
+                    max_audio_channels: Some(bad),
+                }],
+                ..ClientInfo::default()
+            };
+            let err = validate(&direct).expect_err("direct invalid");
+            assert_eq!(err.code, 10);
+            assert_eq!(err.message, "Invalid direct-play profile");
+
+            let transcode = ClientInfo {
+                name: "Player".to_owned(),
+                platform: "Android".to_owned(),
+                transcoding_profiles: vec![TranscodingProfile {
+                    container: "mp3".to_owned(),
+                    audio_codec: "mp3".to_owned(),
+                    protocol: "http".to_owned(),
+                    max_audio_channels: Some(bad),
+                }],
+                ..ClientInfo::default()
+            };
+            let err = validate(&transcode).expect_err("transcode invalid");
+            assert_eq!(err.code, 10);
+            assert_eq!(err.message, "Invalid transcoding profile");
+        }
+    }
+
+    #[test]
+    fn protocol_validation_and_matching_are_case_insensitive() {
+        let direct = ClientInfo {
+            name: "Player".to_owned(),
+            platform: "Android".to_owned(),
+            direct_play_profiles: vec![DirectPlayProfile {
+                containers: vec!["flac".to_owned()],
+                audio_codecs: Vec::new(),
+                protocols: vec!["HTTP".to_owned(), "HLS".to_owned()],
+                max_audio_channels: Some(0),
+            }],
+            ..ClientInfo::default()
+        };
+        assert!(validate(&direct).is_ok());
+        assert!(negotiate(&flac(), &direct, policy()).answer.can_direct_play);
+
+        let transcode = ClientInfo {
+            name: "Player".to_owned(),
+            platform: "Android".to_owned(),
+            transcoding_profiles: vec![TranscodingProfile {
+                container: "mp3".to_owned(),
+                audio_codec: "mp3".to_owned(),
+                protocol: "HTTP".to_owned(),
+                max_audio_channels: Some(0),
+            }],
+            ..ClientInfo::default()
+        };
+        assert!(validate(&transcode).is_ok());
+        assert!(
+            negotiate(&flac(), &transcode, policy())
+                .answer
+                .can_transcode
+        );
+
+        let bad_direct = ClientInfo {
+            name: "Player".to_owned(),
+            platform: "Android".to_owned(),
+            direct_play_profiles: vec![DirectPlayProfile {
+                containers: vec!["flac".to_owned()],
+                audio_codecs: Vec::new(),
+                protocols: vec!["ftp".to_owned()],
+                max_audio_channels: None,
+            }],
+            ..ClientInfo::default()
+        };
+        assert_eq!(
+            validate(&bad_direct)
+                .expect_err("bad direct protocol")
+                .message,
+            "Invalid direct-play profile"
+        );
+
+        let bad_transcode = ClientInfo {
+            name: "Player".to_owned(),
+            platform: "Android".to_owned(),
+            transcoding_profiles: vec![TranscodingProfile {
+                container: "mp3".to_owned(),
+                audio_codec: "mp3".to_owned(),
+                protocol: "ftp".to_owned(),
+                max_audio_channels: None,
+            }],
+            ..ClientInfo::default()
+        };
+        assert_eq!(
+            validate(&bad_transcode)
+                .expect_err("bad transcode protocol")
+                .message,
+            "Invalid transcoding profile"
+        );
+    }
+
+    #[test]
+    fn transcode_output_pairs_match_real_containers() {
+        for (codec, container, want_codec, want_container) in [
+            ("opus", "ogg", "opus", "ogg"),
+            ("opus", "opus", "opus", "ogg"),
+            ("OPUS", "", "opus", "ogg"),
+            ("mp3", "mp3", "mp3", "mp3"),
+            ("MP3", "", "mp3", "mp3"),
+        ] {
+            let client = ClientInfo {
+                name: "Player".to_owned(),
+                platform: "Android".to_owned(),
+                transcoding_profiles: vec![TranscodingProfile {
+                    container: container.to_owned(),
+                    audio_codec: codec.to_owned(),
+                    protocol: "http".to_owned(),
+                    max_audio_channels: None,
+                }],
+                ..ClientInfo::default()
+            };
+            let decision = negotiate(&flac(), &client, policy());
+            assert!(decision.answer.can_transcode, "{codec}/{container}");
+            let stream = decision.answer.transcode_stream.expect("transcodeStream");
+            assert_eq!(stream.codec, want_codec, "{codec}/{container}");
+            assert_eq!(stream.container, want_container, "{codec}/{container}");
+            assert_eq!(
+                decision.grant,
+                Some((false, Some(want_codec.to_owned()), Some(320))),
+                "{codec}/{container}"
+            );
+        }
+
+        for (codec, container) in [("opus", "webm"), ("mp3", "ogg"), ("aac", "mp4")] {
+            let client = ClientInfo {
+                name: "Player".to_owned(),
+                platform: "Android".to_owned(),
+                transcoding_profiles: vec![TranscodingProfile {
+                    container: container.to_owned(),
+                    audio_codec: codec.to_owned(),
+                    protocol: "http".to_owned(),
+                    max_audio_channels: None,
+                }],
+                ..ClientInfo::default()
+            };
+            assert!(
+                !negotiate(&flac(), &client, policy()).answer.can_transcode,
+                "{codec}/{container} should not match"
+            );
+        }
     }
 }

@@ -2223,10 +2223,54 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
         .await;
     assert_eq!(stream.body, rig.file("airbag"));
 
+    // Symfonium sends empty audioCodecs/protocols and maxAudioChannels: 0 for
+    // "no limit", and protocol matching is case-insensitive.
+    let symfonium_direct = br#"{"name":"Symfonium","platform":"Android","maxAudioBitrate":0,
+        "directPlayProfiles":[{"containers":["flac"],"audioCodecs":[],"protocols":[],"maxAudioChannels":0}]}"#;
+    let text = client
+        .post(
+            "getTranscodeDecision",
+            &song,
+            "application/json",
+            symfonium_direct,
+        )
+        .await
+        .text();
+    assert!(text.contains("canDirectPlay=\"true\""), "{text}");
+    let params = regex::Regex::new("transcodeParams=\"([^\"]+)\"")
+        .expect("pattern")
+        .captures(&text)
+        .unwrap_or_else(|| panic!("no transcodeParams: {text}"))[1]
+        .to_owned();
+    let stream = client
+        .get(
+            "getTranscodeStream",
+            &[
+                ("mediaId", &airbag),
+                ("mediaType", "song"),
+                ("transcodeParams", &params),
+            ],
+        )
+        .await;
+    assert_eq!(stream.body, rig.file("airbag"));
+
+    let upper_http = br#"{"name":"Symfonium","platform":"Android","maxAudioBitrate":0,
+        "directPlayProfiles":[{"containers":["flac"],"audioCodecs":[],"protocols":["HTTP"],"maxAudioChannels":0}]}"#;
+    let text = client
+        .post(
+            "getTranscodeDecision",
+            &song,
+            "application/json",
+            upper_http,
+        )
+        .await
+        .text();
+    assert!(text.contains("canDirectPlay=\"true\""), "{text}");
+
     /// Query pairs, content type, body and a needle the answer carries.
     type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a [u8], &'a str);
     let minimal = br#"{"name":"x","platform":"y"}"#;
-    let cases: [Case; 4] = [
+    let cases: [Case; 7] = [
         (
             &song,
             "application/x-www-form-urlencoded",
@@ -2238,6 +2282,24 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
             "application/json",
             br#"{"name":"x","platform":"y","bogus":1}"#,
             "code=\"10\"",
+        ),
+        (
+            &song,
+            "application/json",
+            br#"{"name":"x","platform":"y","directPlayProfiles":[{"containers":["flac"],"maxAudioChannels":-1}]}"#,
+            "Invalid direct-play profile",
+        ),
+        (
+            &song,
+            "application/json",
+            br#"{"name":"x","platform":"y","transcodingProfiles":[{"container":"mp3","audioCodec":"mp3","protocol":"http","maxAudioChannels":129}]}"#,
+            "Invalid transcoding profile",
+        ),
+        (
+            &song,
+            "application/json",
+            br#"{"name":"x","platform":"y","directPlayProfiles":[{"containers":["flac"],"protocols":["ftp"]}]}"#,
+            "Invalid direct-play profile",
         ),
         (
             &[("mediaId", airbag.as_str()), ("mediaType", "podcast")],
@@ -2526,6 +2588,101 @@ async fn transcoding_streams() {
     ];
     let stream = client.get("getTranscodeStream", &signed).await;
     assert_eq!(stream.text(), "ffmpeg stand-in: mp3 320k\n");
+
+    // Give the synthetic FLAC fixture a realistic bitrate so Symfonium's
+    // bitrate cap triggers transcoding while uncapped direct-plays it.
+    rig.app
+        .seed_with(
+            "UPDATE local_tracks SET bit_rate = 900 WHERE relative_path = ?1",
+            ["Radiohead/OK Computer/01 Airbag.flac"],
+        )
+        .await;
+
+    let symfonium_opus = br#"{"name":"Symfonium","platform":"Android","maxAudioBitrate":128000,
+        "directPlayProfiles":[{"containers":["flac","mp3","ogg","opus"],"audioCodecs":[],"protocols":[],"maxAudioChannels":0}],
+        "transcodingProfiles":[{"container":"ogg","audioCodec":"opus","protocol":"http","maxAudioChannels":0}]}"#;
+    let text = client
+        .post(
+            "getTranscodeDecision",
+            &song,
+            "application/json",
+            symfonium_opus,
+        )
+        .await
+        .text();
+    for needle in [
+        "canDirectPlay=\"false\"",
+        "canTranscode=\"true\"",
+        "container=\"ogg\"",
+        "codec=\"opus\"",
+        "audioChannels=\"2\"",
+        "audioBitrate=\"128000\"",
+    ] {
+        assert!(text.contains(needle), "{needle}: {text}");
+    }
+    let opus_params = regex::Regex::new("transcodeParams=\"([^\"]+)\"")
+        .expect("pattern")
+        .captures(&text)
+        .unwrap_or_else(|| panic!("no transcodeParams: {text}"))[1]
+        .to_owned();
+    let opus_stream = client
+        .get(
+            "getTranscodeStream",
+            &[
+                ("mediaId", airbag.as_str()),
+                ("mediaType", "song"),
+                ("transcodeParams", opus_params.as_str()),
+            ],
+        )
+        .await;
+    assert_eq!(
+        (opus_stream.status, opus_stream.content_type()),
+        (StatusCode::OK, "audio/ogg")
+    );
+    assert_eq!(opus_stream.text(), "ffmpeg stand-in: ogg 128k\n");
+
+    let symfonium_mp3 = br#"{"name":"Symfonium","platform":"Android","maxAudioBitrate":192000,
+        "directPlayProfiles":[{"containers":["flac","mp3"],"audioCodecs":[],"protocols":[],"maxAudioChannels":0}],
+        "transcodingProfiles":[{"container":"mp3","audioCodec":"mp3","protocol":"HTTP","maxAudioChannels":0}]}"#;
+    let text = client
+        .post(
+            "getTranscodeDecision",
+            &song,
+            "application/json",
+            symfonium_mp3,
+        )
+        .await
+        .text();
+    for needle in [
+        "canDirectPlay=\"false\"",
+        "canTranscode=\"true\"",
+        "container=\"mp3\"",
+        "codec=\"mp3\"",
+        "audioChannels=\"2\"",
+        "audioBitrate=\"192000\"",
+    ] {
+        assert!(text.contains(needle), "{needle}: {text}");
+    }
+    let mp3_params = regex::Regex::new("transcodeParams=\"([^\"]+)\"")
+        .expect("pattern")
+        .captures(&text)
+        .unwrap_or_else(|| panic!("no transcodeParams: {text}"))[1]
+        .to_owned();
+    let mp3_stream = client
+        .get(
+            "getTranscodeStream",
+            &[
+                ("mediaId", airbag.as_str()),
+                ("mediaType", "song"),
+                ("transcodeParams", mp3_params.as_str()),
+            ],
+        )
+        .await;
+    assert_eq!(
+        (mp3_stream.status, mp3_stream.content_type()),
+        (StatusCode::OK, "audio/mpeg")
+    );
+    assert_eq!(mp3_stream.text(), "ffmpeg stand-in: mp3 192k\n");
 
     rig.set_connect_apps(json!({"transcoding_enabled": false}))
         .await;
