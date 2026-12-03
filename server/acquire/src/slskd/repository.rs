@@ -319,6 +319,13 @@ impl<T: SlskdHttp> SlskdRepository<T> {
             detail: "enqueue requires at least one file".to_owned(),
         })?;
         let username = first.username.clone();
+        // slskd refuses a request that names a file twice (HTTP 500 "Two or
+        // more files in request are duplicated"), so each name goes once.
+        let mut seen = HashSet::new();
+        let files: Vec<&EnqueueFile> = files
+            .iter()
+            .filter(|file| seen.insert(file.filename.as_str()))
+            .collect();
         let requested: Vec<String> = files.iter().map(|file| file.filename.clone()).collect();
         let payload: Vec<(String, i64)> = files
             .iter()
@@ -549,11 +556,17 @@ impl<T: SlskdHttp> SlskdRepository<T> {
 
 /// Translate peer responses to per-file hits.
 /// Walks up past disc-pattern directories (`Disc N` / `CD N`)
-/// so multi-disc albums group by the album-level folder.
+/// so multi-disc albums group by the album-level folder. A peer can list a
+/// file more than once; it is kept once, so the folder holds each file once
+/// and an enqueue never names one twice.
 pub fn parse_search_responses(responses: &[SlskdUserSearchResponse]) -> Vec<SearchResult> {
     let mut out = Vec::new();
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     for response in responses {
         for file in &response.files {
+            if !seen.insert((response.username.as_str(), file.filename.as_str())) {
+                continue;
+            }
             let parts: Vec<&str> = file.filename.split(['/', '\\']).collect();
             let mut parent = parts.get(parts.len().saturating_sub(2)).unwrap_or(&"");
             if !parent.is_empty() && is_disc_dir(parent) && parts.len() >= 3 {
@@ -1005,7 +1018,38 @@ fn mount_has_any_file(mount: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_datetime;
+    use super::{SlskdUserSearchResponse, parse_datetime, parse_search_responses};
+
+    /// A peer that lists a file twice, in one response or in two, gives it
+    /// once; another peer's copy of the same name stays.
+    #[test]
+    fn a_file_listed_twice_by_one_peer_is_kept_once() {
+        let peer = |name: &str, files: &[&str]| -> SlskdUserSearchResponse {
+            let files: Vec<serde_json::Value> = files
+                .iter()
+                .map(|file| serde_json::json!({"filename": file, "size": 10}))
+                .collect();
+            serde_json::from_value(serde_json::json!({"username": name, "files": files}))
+                .expect("response decodes")
+        };
+        let found = parse_search_responses(&[
+            peer("alice", &["A\\Album\\01 One.flac", "A\\Album\\01 One.flac"]),
+            peer("bob", &["A\\Album\\01 One.flac"]),
+            peer("alice", &["A\\Album\\01 One.flac", "A\\Album\\02 Two.flac"]),
+        ]);
+        let listed: Vec<(&str, &str)> = found
+            .iter()
+            .map(|hit| (hit.username.as_str(), hit.filename.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("alice", "A\\Album\\01 One.flac"),
+                ("bob", "A\\Album\\01 One.flac"),
+                ("alice", "A\\Album\\02 Two.flac"),
+            ]
+        );
+    }
 
     /// slskd's timestamps read to unix seconds, naive ones as UTC, with an
     /// offset taken off and fractions dropped; a date that does not exist
