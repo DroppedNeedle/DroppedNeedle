@@ -253,7 +253,9 @@
 					{/if}
 
 					<AlbumImage
-						mbid={isValidMbid(item.albumId) ? item.albumId : ''}
+						mbid={!item.coverUrl && item.sourceType !== 'local' && isValidMbid(item.albumId)
+							? item.albumId
+							: ''}
 						customUrl={item.coverUrl ?? null}
 						alt={item.albumName}
 						size="full"

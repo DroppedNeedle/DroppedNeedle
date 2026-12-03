@@ -2,6 +2,12 @@ import '../../../../app.css';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
+// Keep album covers on their initial source: these specs have no image server.
+vi.mock('$lib/media/lazyImage', () => ({
+	lazyImage: () => ({ destroy() {} }),
+	resetLazyImage: () => {}
+}));
+
 import { launchRadio } from '$lib/features/player/playback/launchRadio';
 import type { QueueItem } from '$lib/features/player/playback/types';
 import { playerStore } from '$lib/features/player/state/player.svelte';
@@ -315,6 +321,64 @@ describe('a station in the player bar', () => {
 			}
 		} finally {
 			await page.viewport(prevWidth, prevHeight);
+		}
+	});
+});
+
+describe('local album artwork in the player bar', () => {
+	const LOCAL_ALBUM_ID = '0b6f5f7e-3f4c-4d3a-9d2e-6a1c8e5b7d10';
+	const RG_MBID = '8a7b6c5d-1234-4abc-9def-0123456789ab';
+
+	beforeEach(async () => {
+		await playSeekableTrack();
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+			'GET /api/v3/library/tracks/{id}/loudness': {},
+			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+		});
+	});
+
+	afterEach(() => {
+		playerStore.stop();
+		vi.restoreAllMocks();
+	});
+
+	it('uses coverUrl for a local track with a UUID albumId and draws only the placeholder when art is missing', async () => {
+		const cases: [string, string | null][] = [
+			['Own Art', `/api/v3/library/albums/${LOCAL_ALBUM_ID}/artwork?size=250`],
+			['Linked Art', `/api/v3/covers/release-group/${RG_MBID}?size=250`],
+			['Missing Art', null]
+		];
+
+		for (const [albumName, coverUrl] of cases) {
+			playerStore.playQueue([
+				{
+					trackSourceId: 't-local',
+					trackName: 'Local Song',
+					artistName: 'Local Artist',
+					trackNumber: 1,
+					albumId: LOCAL_ALBUM_ID,
+					albumName,
+					coverUrl,
+					sourceType: 'local',
+					format: 'mp3',
+					duration: 200,
+					availableSources: ['local'],
+					sourceIds: { local: 't-local' }
+				}
+			]);
+			await expect.poll(() => playerStore.nowPlaying?.albumName).toBe(albumName);
+
+			const view = await renderWithQuery(Player, {});
+			const image = page.getByRole('img', { name: albumName });
+			if (coverUrl) {
+				await expect.element(image).toHaveAttribute('data-src', coverUrl);
+			} else {
+				await expect.element(page.getByTestId('cover-placeholder')).toBeInTheDocument();
+				await expect.element(image).not.toBeInTheDocument();
+			}
+			view.unmount();
 		}
 	});
 });

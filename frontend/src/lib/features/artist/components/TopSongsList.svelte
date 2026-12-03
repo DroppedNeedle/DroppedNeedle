@@ -3,6 +3,7 @@
 	import type { QueueItem, SourceType } from '$lib/features/player/playback/types';
 	import { getResolvedTracksQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { getCoverUrl } from '$lib/utils/errorHandling';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
@@ -67,7 +68,7 @@
 				trackNumber: song.track_number ?? 0,
 				albumId: song.release_group_mbid ?? '',
 				albumName: song.release_name ?? '',
-				coverUrl: null,
+				coverUrl: getCoverUrl(null, song.release_group_mbid ?? ''),
 				sourceType: resolved.source as SourceType,
 				format: resolved.format ?? undefined,
 				duration: resolved.duration ?? undefined,

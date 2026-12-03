@@ -30,22 +30,24 @@ const SEEKING = ['seekto'] as const;
 
 /** The cover the player bar shows, as the lock screen's artwork. */
 export function artworkFor(np: NowPlaying): MediaImage[] {
-	if (isValidMbid(np.albumId)) {
+	const url = np.coverUrl;
+	if (url) {
+		// One of our own routes, or an address the player already loads as its cover:
+		// https, or the configured API origin's own http.
+		const ours = url.startsWith('/') && !url.startsWith('//');
+		const parsed = parsedUrl(ours ? getApiUrl(url) : url);
+		if (!parsed) return [];
+		const apiAt = parsedUrl(apiOrigin() ?? '')?.origin;
+		if (!ours && parsed.protocol !== 'https:' && parsed.origin !== apiAt) return [];
+		return [{ src: parsed.href }];
+	}
+	if ((np.sourceType !== 'local' || np.isPreview) && isValidMbid(np.albumId)) {
 		return COVER_SIZES.map((size) => ({
 			src: coverSrc('release-group', np.albumId, size),
 			sizes: `${size}x${size}`
 		}));
 	}
-	const url = np.coverUrl;
-	if (!url) return [];
-	// One of our own routes, or an address the player already loads as its cover:
-	// https, or the configured API origin's own http.
-	const ours = url.startsWith('/') && !url.startsWith('//');
-	const parsed = parsedUrl(ours ? getApiUrl(url) : url);
-	if (!parsed) return [];
-	const apiAt = parsedUrl(apiOrigin() ?? '')?.origin;
-	if (!ours && parsed.protocol !== 'https:' && parsed.origin !== apiAt) return [];
-	return [{ src: parsed.href }];
+	return [];
 }
 
 /** An address read against the page, or null when it does not parse. */

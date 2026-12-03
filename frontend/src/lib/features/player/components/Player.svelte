@@ -324,7 +324,9 @@
 		<div class="dn-player__grid">
 			<div class="dn-player__now" data-part={part('player-bar-now')}>
 				<AlbumImage
-					mbid={isValidMbid(np.albumId) ? np.albumId : ''}
+					mbid={!np.coverUrl && np.sourceType !== 'local' && isValidMbid(np.albumId)
+						? np.albumId
+						: ''}
 					customUrl={np.coverUrl ?? null}
 					alt={np.albumName}
 					size="full"

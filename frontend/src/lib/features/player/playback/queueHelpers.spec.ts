@@ -247,6 +247,7 @@ describe('buildDiscoveryQueueFromLocal', () => {
 		);
 		// The server knows the album has no art.
 		expect(coverOf({ ...track, release_group_mbid: null, art_missing: true })).toBeNull();
+		expect(coverOf({ ...track, release_group_mbid: rgMbid, art_missing: true })).toBeNull();
 	});
 });
 

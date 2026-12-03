@@ -90,7 +90,11 @@
 	<div class="flex items-center gap-3 border-b border-line px-4 py-3">
 		{#if nowPlaying}
 			<AlbumImage
-				mbid={isValidMbid(nowPlaying.albumId) ? nowPlaying.albumId : ''}
+				mbid={!nowPlaying.coverUrl &&
+				nowPlaying.sourceType !== 'local' &&
+				isValidMbid(nowPlaying.albumId)
+					? nowPlaying.albumId
+					: ''}
 				customUrl={nowPlaying.coverUrl ?? null}
 				alt={nowPlaying.albumName}
 				size="full"
