@@ -1,13 +1,13 @@
 <!--
 	The player bar: a bordered panel along the bottom of every signed-in page
 	while a track is loaded. Left, what is playing, with its heart and stars;
-	middle, skip by rating, the transport and the seek bar; right (medium
-	width and up), the buttons that open the drawer on its Queue, Lyrics and
-	Sound tabs, the volume and where the track comes from. "Close
-	player" is a tab on the bar's top edge. Phones get the cover, the names,
-	the heart and previous, play and next, and a queue tab beside "Close
-	player" that opens the drawer (its own tabs hold the lyrics and the
-	sound settings). While a station plays (not on a phone), the track's
+	middle, skip by rating, the transport (shuffle, previous, play, next,
+	repeat) and the seek bar; right (medium width and up), the buttons that
+	open the drawer on its Queue, Lyrics and Sound tabs, the volume and
+	where the track comes from. "Close player" is a tab on the bar's top
+	edge. Phones get the cover, the names, the heart and previous, play
+	and next, and a queue tab beside "Close player" that opens the drawer
+	(its own tabs hold the lyrics and the sound settings). While a station plays (not on a phone), the track's
 	reason, the "Found by sound" mark on a track found by sound, More like
 	this and Not this for a library track, and Keep for one the library lacks,
 	which asks for its album at once.
@@ -15,7 +15,11 @@
 <script lang="ts">
 	import { isValidMbid } from '$lib/utils/formatting';
 	import { part } from '$lib/ui/parts';
-	import { formatLabel, playerStore } from '$lib/features/player/state/player.svelte';
+	import {
+		formatLabel,
+		playerStore,
+		REPEAT_LABELS
+	} from '$lib/features/player/state/player.svelte';
 	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
 	import { eqStore } from '$lib/features/player/state/eq.svelte';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
@@ -59,6 +63,8 @@
 		X,
 		Music,
 		Shuffle,
+		Repeat,
+		Repeat1,
 		SkipBack,
 		CircleAlert,
 		Pause,
@@ -523,6 +529,17 @@
 						disabled={!playerStore.hasNext}
 						onclick={() => playerStore.nextTrack()}
 					/>
+					{#if playerStore.hasQueue}
+						<IconButton
+							icon={playerStore.repeatMode === 'one' ? Repeat1 : Repeat}
+							label={REPEAT_LABELS[playerStore.repeatMode]}
+							active={playerStore.repeatMode !== 'off'}
+							aria-pressed={playerStore.repeatMode !== 'off'}
+							disabled={!playerStore.canRepeat}
+							class="hidden sm:inline-flex"
+							onclick={() => playerStore.cycleRepeat()}
+						/>
+					{/if}
 				</div>
 
 				<div class="hidden w-full items-center gap-2.5 sm:flex">

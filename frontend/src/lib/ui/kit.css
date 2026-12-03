@@ -121,6 +121,13 @@
 		--btn-bg: transparent;
 		--btn-border: transparent;
 	}
+	/* a pressed ghost toggle (Shuffle, Repeat): a soft primary disc behind a
+	   primary icon, see-through so it reads on any surface */
+	.btn.dn-btn-ghost.btn-active:not(:disabled, [aria-disabled='true'], .btn-disabled) {
+		--btn-bg: color-mix(in oklab, var(--color-primary) 18%, transparent);
+		--btn-fg: var(--color-primary);
+		color: var(--color-primary);
+	}
 	.dn-btn-caps {
 		font-family: var(--font-mono);
 		font-size: 0.8125rem;
@@ -205,6 +212,9 @@
 		}
 		.dn-btn-ghost:hover {
 			--btn-bg: color-mix(in oklab, var(--color-base-content) 9%, transparent);
+		}
+		.btn.dn-btn-ghost.btn-active:not(:disabled, [aria-disabled='true'], .btn-disabled):hover {
+			--btn-bg: color-mix(in oklab, var(--color-primary) 26%, transparent);
 		}
 		.dn-btn-paper:hover {
 			--btn-bg: color-mix(in oklab, var(--dn-paper-content) 10%, var(--dn-paper));

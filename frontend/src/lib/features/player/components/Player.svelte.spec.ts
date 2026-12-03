@@ -45,6 +45,48 @@ describe("the player bar's seek bar", () => {
 	});
 });
 
+describe("the player bar's Repeat", () => {
+	beforeEach(async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Ada',
+				role: 'user',
+				email: null,
+				avatar_url: null,
+				username: 'ada',
+				username_display: 'Ada'
+			})
+		);
+		await playSeekableTrack();
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+		});
+	});
+
+	afterEach(() => {
+		playerStore.stop();
+		for (let i = 0; i < 3 && playerStore.repeatMode !== 'off'; i++) playerStore.cycleRepeat();
+		authStore.clear();
+		vi.restoreAllMocks();
+	});
+
+	it('cycles off, the queue and this track', async () => {
+		await renderWithQuery(Player, {});
+		await page.getByRole('button', { name: 'Repeat: off' }).click();
+		await expect
+			.element(page.getByRole('button', { name: 'Repeat: queue' }))
+			.toHaveAttribute('aria-pressed', 'true');
+		await page.getByRole('button', { name: 'Repeat: queue' }).click();
+		await page.getByRole('button', { name: 'Repeat: this track' }).click();
+		await expect
+			.element(page.getByRole('button', { name: 'Repeat: off' }))
+			.toHaveAttribute('aria-pressed', 'false');
+	});
+});
+
 describe('a station in the player bar', () => {
 	const GROUP = '11111111-2222-4333-8444-555555555555';
 	const owned = (n: number) => ({
@@ -88,6 +130,11 @@ describe('a station in the player bar', () => {
 		playerStore.stop();
 		authStore.clear();
 		vi.restoreAllMocks();
+	});
+
+	it('greys Repeat while the station plays', async () => {
+		await renderWithQuery(Player, {});
+		await expect.element(page.getByRole('button', { name: 'Repeat: off' })).toBeDisabled();
 	});
 
 	it('says why the track is on and steers by it', async () => {
