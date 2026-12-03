@@ -1405,3 +1405,63 @@ async fn empty_search_degrades_to_empty_when_application_check_fails() {
         }
     }
 }
+
+/// A peer's answer can list every file twice. slskd refuses an enqueue
+/// that names a file twice (500 "Two or more files in request are
+/// duplicated"), and a task that read that as slskd being away kept
+/// picking the same copy. Each file goes once, whether the repeat came
+/// with the search or reaches the enqueue some other way.
+#[tokio::test]
+async fn a_file_a_peer_lists_twice_is_enqueued_once() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let repo = repository(&mock);
+    let twice = |filename: &str| EnqueueFile {
+        username: "alice".to_owned(),
+        filename: filename.to_owned(),
+        size: 10,
+    };
+    let handle = repo
+        .enqueue(&[twice("a.flac"), twice("b.flac"), twice("a.flac")])
+        .await
+        .expect("a repeated name is sent once");
+    assert_eq!(handle.filenames, ["a.flac", "b.flac"]);
+
+    let mut peer = album_peer("echo", "flac");
+    let files = peer["files"].as_array().cloned().expect("files");
+    peer["files"] = serde_json::Value::Array([files.clone(), files].concat());
+    mock.script_responses(vec![peer]);
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&dir.join("settings"))
+        .expect("settings");
+    settings
+        .save_secret_blocking(SlskdConnection {
+            enabled: true,
+            url: mock.base_url(),
+            api_key: MOCK_API_KEY.into(),
+            ..SlskdConnection::default()
+        })
+        .expect("slskd connection saves");
+    settings
+        .save_blocking(one_tier_policy(
+            "lossless",
+            RecipeFormat::Flac,
+            RecipeQuality::Cd,
+        ))
+        .expect("a FLAC policy saves");
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let (worker, _) = worker_over(
+        &db,
+        journal.clone(),
+        &settings,
+        dir.join("slskd"),
+        Arc::new(FixedAlbums::default()),
+        None,
+        droppedneedle_kernel::events::EventHub::new(),
+    )
+    .await;
+    seed_album_task(&journal, "task-twice").await;
+    worker.run_once(1).await;
+    assert_eq!(enqueued_peer(&journal, "task-twice").await, "echo");
+}
