@@ -1236,18 +1236,19 @@ Run from the repo root. `make help` lists every target.
   preset-linked group), `RadioCards`, `SegmentedChoice`
   (two or three short options side by side, one radio group, 44px tall on
   a phone or touch screen; `look="caps"` in mono capitals, for a page
-  header), `StatusChip`, `SectionHead` (a
-  shelf's title row), `ListPageHeader` (a browse page's title, count, lede
-  or a hub's tagline, ticket and record, with an optional brush stroke
-  after the title; `backStyle="link"` puts a mono caps back link over the
-  title, `compact` suits a working page, `facts` puts a figure and two
-  lines on the ticket, which a phone leaves out), `SaveBar` (`tone` for
-  primary or warning actions, `sticky` pin to the foot of the scroll view
-  while dirty), `AsyncButton`, `QueryBoundary`, `RatingStars` (`quiet`
+  header; `size="sm"` as tall as a small button beside it), `StatusChip`,
+  `SectionHead` (a shelf's title row), `ListPageHeader` (a browse page's
+  title, count, lede or a hub's tagline, ticket and record, with an optional
+  brush stroke after the title; `backStyle="link"` puts a mono caps back
+  link over the title, `compact` suits a working page, `facts` puts a figure
+  and two lines on the ticket, which a phone leaves out), `SaveBar` (`tone`
+  for primary or warning actions, `sticky` pin to the foot of the scroll
+  view while dirty), `AsyncButton`, `QueryBoundary`, `RatingStars` (`quiet`
   in list rows), `StatRow` (counts split by rules, an `accent` one in the
-  title colour), `JumpTabs` (a page's sticky section strip; `look="pills"`
-  fills the current link, `actions` sit at its end, `look="rail"` stands it
-  in a left column with icons, `onjump` opens a folded section first),
+  title colour, an `href` one a link to where those items are listed),
+  `JumpTabs` (a page's sticky section strip; `look="pills"` fills the
+  current link, `actions` sit at its end, `look="rail"` stands it in a left
+  column with icons, `onjump` opens a folded section first),
   `PageTabs` (a strip of links between sibling pages, the current one
   filled, scrolling sideways on a narrow screen), `HalftonePhoto` (a photo
   printed as a fading halftone), `FillText` (text that fills its flex

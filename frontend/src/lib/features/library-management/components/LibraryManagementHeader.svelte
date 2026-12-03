@@ -309,7 +309,7 @@
 						{overview.needs_identification_albums.toLocaleString()} to identify
 					</a>
 				{/if}
-				· {overview.organized_albums.toLocaleString()} organized
+				· {overview.organized_albums.toLocaleString()} up to date
 			{/if}
 		</p>
 	{/snippet}

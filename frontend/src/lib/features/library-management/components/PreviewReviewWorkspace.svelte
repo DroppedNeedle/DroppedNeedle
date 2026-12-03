@@ -297,8 +297,8 @@
 		const mode = preview?.mode;
 		const selectionSummary =
 			selectedFileCount !== null
-				? `${selectedAlbumCount} ${albumWord} · ${selectedFileCount} ${selectedFileCount === 1 ? 'file' : 'files'}`
-				: `${selectedAlbumCount} of ${readyTotalCount} ${readyTotalCount === 1 ? 'album' : 'albums'} selected`;
+				? `${selectedAlbumCount.toLocaleString()} ${albumWord} · ${selectedFileCount.toLocaleString()} ${selectedFileCount === 1 ? 'file' : 'files'}`
+				: `${selectedAlbumCount.toLocaleString()} of ${readyTotalCount.toLocaleString()} ${readyTotalCount === 1 ? 'album' : 'albums'} selected`;
 		if (mode === 'baseline_restore') {
 			return {
 				readyNoun: 'ready to restore',

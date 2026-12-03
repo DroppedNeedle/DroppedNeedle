@@ -711,14 +711,15 @@
 		if (hoverGroup === group) hoverGroup = null;
 	}
 
+	// The Organize tab links straight to the folders or to automatic organizing.
+	const JUMP_TARGETS = ['rules-folders', 'rules-automatic'];
 	let scrolledToHash = false;
 	$effect(() => {
 		if (scrolledToHash || !settings.draft) return;
-		if (window.location.hash !== '#rules-automatic') return;
+		const target = window.location.hash.slice(1);
+		if (!JUMP_TARGETS.includes(target)) return;
 		scrolledToHash = true;
-		void tick().then(() =>
-			document.getElementById('rules-automatic')?.scrollIntoView({ block: 'start' })
-		);
+		void tick().then(() => document.getElementById(target)?.scrollIntoView({ block: 'start' }));
 	});
 
 	function openSampleSheetFor(proposed: LibraryManagementSettings, targetRoots: string[]): void {
@@ -1018,7 +1019,7 @@
 
 			<!-- SECTION 1: FOLDERS AND AUTOMATIC ORGANIZING -->
 			<section
-				id="rules-automatic"
+				id="rules-folders"
 				class="scroll-mt-20 space-y-3"
 				aria-labelledby="rules-folders-heading"
 			>
@@ -1202,67 +1203,71 @@
 					{/each}
 				{/if}
 
-				<ToggleSection
-					title="Automatic organizing"
-					summary={automaticSummary}
-					description={automaticDescription}
-					disabled={managedRoots.length === 0}
-					disabledReason={roots.length > 0
-						? 'Turn on a folder above first.'
-						: 'Add a library folder in Settings first.'}
-					bind:checked={() => automaticOn, (on) => setAutomaticEverywhere(on)}
-				>
-					{#snippet status()}
-						{#if managedRoots.length > 1 && automaticRoots.length > 0 && automaticRoots.length < managedRoots.length}
-							<StatusChip size="xs">
-								{automaticRoots.length} of {managedRoots.length} folders
-							</StatusChip>
-						{/if}
-					{/snippet}
+				<div id="rules-automatic" class="scroll-mt-20">
+					<ToggleSection
+						title="Automatic organizing"
+						summary={automaticSummary}
+						description={automaticDescription}
+						disabled={managedRoots.length === 0}
+						disabledReason={roots.length > 0
+							? 'Turn on a folder above first.'
+							: 'Add a library folder in Settings first.'}
+						bind:checked={() => automaticOn, (on) => setAutomaticEverywhere(on)}
+					>
+						{#snippet status()}
+							{#if managedRoots.length > 1 && automaticRoots.length > 0 && automaticRoots.length < managedRoots.length}
+								<StatusChip size="xs">
+									{automaticRoots.length} of {managedRoots.length} folders
+								</StatusChip>
+							{/if}
+						{/snippet}
 
-					{#if managedRoots.length === 1}
-						{@render triggerRows(managedRoots[0])}
-					{:else}
-						{#each managedRoots as root (root.id)}
-							{@const folderAutomatic = writesAutomatically(settings.assignmentFor(root.id))}
-							<div class="rounded-field border border-line">
-								<div class="px-3.5 py-2.5">
-									<ToggleRow
-										label={root.label}
-										description={root.path}
-										disabled={folderAutomatic && automaticRoots.length === 1}
-										bind:checked={() => folderAutomatic, (on) => setRootAutomatic(root.id, on)}
-									/>
-								</div>
-								{#if folderAutomatic}
-									<div class="border-t border-line px-3.5 py-3">
-										{@render triggerRows(root)}
+						{#if managedRoots.length === 1}
+							{@render triggerRows(managedRoots[0])}
+						{:else}
+							{#each managedRoots as root (root.id)}
+								{@const folderAutomatic = writesAutomatically(settings.assignmentFor(root.id))}
+								<div class="rounded-field border border-line">
+									<div class="px-3.5 py-2.5">
+										<ToggleRow
+											label={root.label}
+											description={root.path}
+											disabled={folderAutomatic && automaticRoots.length === 1}
+											bind:checked={() => folderAutomatic, (on) => setRootAutomatic(root.id, on)}
+										/>
 									</div>
-								{/if}
+									{#if folderAutomatic}
+										<div class="border-t border-line px-3.5 py-3">
+											{@render triggerRows(root)}
+										</div>
+									{/if}
+								</div>
+							{/each}
+							<p class="-mt-2 h-4 text-xs leading-4 text-muted">
+								{automaticRoots.length === 1
+									? 'Keep one on, or turn automatic organizing off.'
+									: ''}
+							</p>
+						{/if}
+						{#if unmatchedProfiles.length > 0}
+							<div class="space-y-2.5 border-t border-line pt-3">
+								{@render unmatchedRows()}
 							</div>
-						{/each}
-						<p class="-mt-2 h-4 text-xs leading-4 text-muted">
-							{automaticRoots.length === 1 ? 'Keep one on, or turn automatic organizing off.' : ''}
-						</p>
-					{/if}
-					{#if unmatchedProfiles.length > 0}
-						<div class="space-y-2.5 border-t border-line pt-3">
-							{@render unmatchedRows()}
-						</div>
-					{/if}
+						{/if}
 
-					{#if handsOffRoots.length > 0}
+						{#if handsOffRoots.length > 0}
+							<p class="text-xs text-muted">
+								Left alone: {listNames(handsOffRoots.map((root) => root.label))}
+							</p>
+						{/if}
 						<p class="text-xs text-muted">
-							Left alone: {listNames(handsOffRoots.map((root) => root.label))}
+							New downloads use your import naming in
+							<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
+								Settings &gt; Library
+							</a>.
 						</p>
-					{/if}
-					<p class="text-xs text-muted">
-						New downloads use your import naming in
-						<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
-							Settings &gt; Library
-						</a>.
-					</p>
-				</ToggleSection>
+					</ToggleSection>
+				</div>
 			</section>
 
 			<!-- SECTION 2: WHAT GETS CHANGED -->
