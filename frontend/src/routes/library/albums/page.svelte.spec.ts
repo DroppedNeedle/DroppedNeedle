@@ -187,3 +187,28 @@ describe('library albums page', () => {
 		await expect.element(page.getByRole('combobox', { name: 'Sort albums' })).toHaveValue('recent');
 	});
 });
+it('filters the album list and letter index, then clears missing tracks and format together', async () => {
+	testPage.url = new URL('http://localhost/library/albums?sort=title&formats=flac');
+	const feed = { items: [], total: 0, next: null };
+	const api = fakeApi({
+		'GET /api/v3/library/albums': feed,
+		'GET /api/v3/library/albums/letters': { letters: [] },
+		'GET /api/v3/library/albums/formats': { items: [{ format: 'flac', album_count: 4 }] }
+	});
+	await renderWithQuery(AlbumsPage, {});
+	await page.getByRole('button', { name: /FLAC/ }).click();
+	await page.getByRole('checkbox', { name: 'Missing Tracks' }).click();
+
+	await expect
+		.poll(() => api.calls('GET /api/v3/library/albums').at(-1)?.query.get('missing_tracks'))
+		.toBe('true');
+	await expect
+		.poll(() => api.calls('GET /api/v3/library/albums/letters').at(-1)?.query.get('missing_tracks'))
+		.toBe('true');
+	expect(testPage.url.searchParams.get('formats')).toBe('flac');
+
+	await page.getByRole('button', { name: 'Reset' }).click();
+	expect(testPage.url.searchParams.get('missing_tracks')).toBeNull();
+	expect(testPage.url.searchParams.get('formats')).toBeNull();
+	expect(testPage.url.searchParams.get('sort')).toBe('title');
+});

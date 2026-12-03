@@ -12115,6 +12115,8 @@ export interface components {
              * @description Streamable tracks on this album.
              */
             track_count: number;
+            /** @description Tracks missing from this copy's edition, when filtering by missing tracks. */
+            unowned_count?: number | null;
             /**
              * Format: int64
              * @description Release year, when known.
@@ -37853,6 +37855,8 @@ export interface operations {
                  *     `offset` to read one shuffle by position. Not with `after`.
                  */
                 seed?: number;
+                /** @description Only copies with unowned tracks on a locally known edition. */
+                missing_tracks?: boolean;
                 /** @description Default `name`. */
                 sort?: components["schemas"]["AlbumListSort"];
                 /** @description Default `asc`. */
@@ -37963,6 +37967,8 @@ export interface operations {
     album_letters: {
         parameters: {
             query?: {
+                /** @description Only copies with unowned tracks on a locally known edition. */
+                missing_tracks?: boolean;
                 /** @description Default `name`. */
                 sort?: components["schemas"]["AlbumListSort"];
                 /** @description Default `asc`. */
