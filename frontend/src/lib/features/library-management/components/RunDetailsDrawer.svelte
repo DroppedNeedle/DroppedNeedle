@@ -113,13 +113,13 @@
 	);
 
 	const receiptTitle = $derived.by(() => {
-		if (!target) return 'ORGANIZE RECEIPT';
-		if (target.kind === 'scan') return 'SCAN RECEIPT';
+		if (!target) return 'SUMMARY';
+		if (target.kind === 'scan') return 'SUMMARY';
 		const mode = opQuery.data?.mode ?? target.item.mode;
-		if (mode === 'undo') return 'UNDO RECEIPT';
-		if (mode === 'baseline_restore') return 'RESTORE RECEIPT';
-		if (mode === 'tag_edit') return 'TAG EDIT RECEIPT';
-		return 'ORGANIZE RECEIPT';
+		if (mode === 'undo') return 'UNDO SUMMARY';
+		if (mode === 'baseline_restore') return 'RESTORE SUMMARY';
+		if (mode === 'tag_edit') return 'TAG EDIT SUMMARY';
+		return 'SUMMARY';
 	});
 
 	const totalAlbumCount = $derived.by(() => {
@@ -137,7 +137,7 @@
 			const failed = detail?.failed_count ?? target.item.operation.failed_count;
 			return [
 				{
-					head: 'SUMMARY',
+					head: 'RESULTS',
 					rows: [
 						{ label: 'Updated', values: [String(succeeded)] },
 						{ label: 'Skipped', values: [String(skipped)] },
@@ -150,7 +150,7 @@
 		const run = scanQuery.data?.run ?? target.run;
 		return [
 			{
-				head: 'SCAN SUMMARY',
+				head: 'FILES',
 				rows: [
 					{ label: 'Added', values: [String(run.counters.new_count)] },
 					{ label: 'Updated', values: [String(run.counters.changed_count)] },
@@ -199,9 +199,9 @@
 			</div>
 		</header>
 
-		<div class="flex-1 space-y-4 overflow-y-auto p-4 text-sm">
+		<div class="flex-1 space-y-3 overflow-y-auto p-4 text-sm">
 			{#if target}
-				<Receipt title={receiptTitle} subtitle={target.subtitle} sections={receiptSections} />
+				<Receipt compact title={receiptTitle} sections={receiptSections} />
 
 				{#if target.kind === 'operation'}
 					<section class="space-y-2">

@@ -61,43 +61,51 @@
 </script>
 
 <div
-	class="dn-savebar flex flex-wrap items-center gap-3"
+	class="dn-savebar flex flex-col items-stretch gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
 	data-dirty={dirty || undefined}
 	data-sticky={sticky || undefined}
 	data-tone={tone}
 >
-	{#if ontest}
-		<AsyncButton size="sm" onclick={ontest} pending={testing} {disabled}>
-			{testLabel}
-		</AsyncButton>
-	{/if}
-	<p
-		class="flex min-w-0 flex-1 items-center gap-1.5 text-sm {status ? tones[status.tone] : ''}"
-		role="status"
-	>
-		{#if status}
-			{#if status.tone === 'success'}
-				<CircleCheck class="size-4 shrink-0" aria-hidden="true" />
-			{:else if status.tone === 'error'}
-				<CircleX class="size-4 shrink-0" aria-hidden="true" />
-			{:else}
-				<Info class="size-4 shrink-0" aria-hidden="true" />
-			{/if}
-			<span>{status.message}</span>
+	<div class="min-w-0 flex-1 items-center gap-3 {!status && !ontest ? 'hidden sm:flex' : 'flex'}">
+		{#if ontest}
+			<AsyncButton size="sm" onclick={ontest} pending={testing} {disabled}>
+				{testLabel}
+			</AsyncButton>
 		{/if}
-	</p>
-	{#if ondiscard && dirty}
-		<Button variant="ghost" size="sm" onclick={ondiscard} disabled={saving}>{discardLabel}</Button>
-	{/if}
-	<AsyncButton
-		variant={tone}
-		size="sm"
-		onclick={onsave}
-		pending={saving}
-		disabled={disabled || !dirty}
-	>
-		{saveLabel}
-	</AsyncButton>
+		<p
+			class="flex min-w-0 flex-1 items-start gap-1.5 text-sm sm:items-center {status
+				? tones[status.tone]
+				: ''}"
+			role="status"
+		>
+			{#if status}
+				{#if status.tone === 'success'}
+					<CircleCheck class="mt-0.5 size-4 shrink-0 sm:mt-0" aria-hidden="true" />
+				{:else if status.tone === 'error'}
+					<CircleX class="mt-0.5 size-4 shrink-0 sm:mt-0" aria-hidden="true" />
+				{:else}
+					<Info class="mt-0.5 size-4 shrink-0 sm:mt-0" aria-hidden="true" />
+				{/if}
+				<span class="min-w-0">{status.message}</span>
+			{/if}
+		</p>
+	</div>
+	<div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+		{#if ondiscard && dirty}
+			<Button variant="ghost" size="sm" onclick={ondiscard} disabled={saving}>
+				{discardLabel}
+			</Button>
+		{/if}
+		<AsyncButton
+			variant={tone}
+			size="sm"
+			onclick={onsave}
+			pending={saving}
+			disabled={disabled || !dirty}
+		>
+			{saveLabel}
+		</AsyncButton>
+	</div>
 </div>
 
 <style>

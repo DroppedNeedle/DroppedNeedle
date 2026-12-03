@@ -34,6 +34,7 @@
 		selectedAlbumId?: string | null;
 		receipt?: ManagementSampleReceiptResponse | null;
 		sticky?: boolean;
+		hideEyebrow?: boolean;
 	}
 
 	let {
@@ -42,7 +43,8 @@
 		taggingScripts,
 		selectedAlbumId = $bindable(null),
 		receipt = $bindable(null),
-		sticky = false
+		sticky = false,
+		hideEyebrow = false
 	}: Props = $props();
 
 	let pickerOpen = $state(false);
@@ -100,6 +102,85 @@
 		selectedAlbumId = availableAlbums[nextIdx].id;
 	}
 
+	const SOURCE_NAMES: Record<string, string> = {
+		musicbrainz: 'MusicBrainz',
+		listenbrainz: 'ListenBrainz',
+		lastfm: 'Last.fm',
+		spotify: 'Spotify',
+		discogs: 'Discogs'
+	};
+
+	const TAG_FIELD_LABELS: Record<string, string> = {
+		acoustid_fingerprint: 'AcoustID fingerprint',
+		acoustid_id: 'AcoustID',
+		album_artist: 'Album artist',
+		track_number: 'Track number',
+		disc_number: 'Disc number',
+		total_tracks: 'Total tracks',
+		total_discs: 'Total discs',
+		original_date: 'Original date',
+		catalog_number: 'Catalog number'
+	};
+
+	function formatSourceName(source: string): string {
+		const key = source.trim().toLowerCase();
+		return (
+			SOURCE_NAMES[key] ?? (source ? source.charAt(0).toUpperCase() + source.slice(1) : source)
+		);
+	}
+
+	function formatSourceList(sources: string[]): string {
+		const names = sources.map(formatSourceName).filter(Boolean);
+		if (names.length <= 1) return names[0] ?? '';
+		if (names.length === 2) return `${names[0]} and ${names[1]}`;
+		return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+	}
+
+	function formatTagFieldLabel(field: string): string {
+		const mapped = TAG_FIELD_LABELS[field];
+		if (mapped) return mapped;
+		const cleaned = field.replaceAll('_', ' ').trim();
+		if (!cleaned) return 'Tag';
+		return (cleaned.charAt(0).toUpperCase() + cleaned.slice(1))
+			.replace(/\bMusicbrainz\b/gi, 'MusicBrainz')
+			.replace(/\bAcoustid\b/gi, 'AcoustID')
+			.replace(/\bIsrc\b/gi, 'ISRC')
+			.replace(/\bId\b/g, 'ID');
+	}
+
+	function isOpaqueTagField(field: string, values: string[]): boolean {
+		if (
+			field === 'acoustid_fingerprint' ||
+			field === 'acoustid_id' ||
+			field.startsWith('musicbrainz_')
+		) {
+			return true;
+		}
+		return values.some((value) => value.length > 48 && !value.includes(' '));
+	}
+
+	function formatTagChangeSummary(change: {
+		field: string;
+		before: string[];
+		after: string[];
+	}): string {
+		const label = formatTagFieldLabel(change.field);
+		if (isOpaqueTagField(change.field, [...change.before, ...change.after])) {
+			const action =
+				change.before.length === 0 ? 'added' : change.after.length === 0 ? 'removed' : 'updated';
+			return `${label} · ${action}`;
+		}
+		return `${label}: ${formatTagSample(change.before)} -> ${formatTagSample(change.after)}`;
+	}
+
+	function formatDeferredCredits(data: ManagementSampleReceiptResponse): string {
+		const { credits_enabled, acoustid_enabled } = data.identity_and_credits;
+		if (credits_enabled && acoustid_enabled) return 'Artist credits and fingerprints';
+		if (credits_enabled) return 'Artist credits';
+		if (acoustid_enabled) return 'AcoustID fingerprints';
+		return 'Credits and fingerprints';
+	}
+
 	function formatTagSample(values: string[]): string {
 		return values.length > 0 ? values.join('; ') : '(empty)';
 	}
@@ -121,7 +202,7 @@
 	}
 </script>
 
-<PaperPanel scrollBody={sticky} class={sticky ? 'max-h-[calc(100vh-3rem)]' : ''}>
+<PaperPanel scrollBody={sticky} class={sticky ? 'max-h-[calc(100vh-2rem)]' : ''}>
 	{#snippet head()}
 		{@const current = receiptQuery.data}
 		{@const hasLocalCover = Boolean(
@@ -135,9 +216,9 @@
 			(matchedAlbumCard.cover_available ||
 				(matchedAlbumCard.release_group_mbid && !matchedAlbumCard.art_missing))
 		)}
-		<div class="space-y-3 p-4">
-			<div class="flex items-start gap-3">
-				<div class="relative size-12 shrink-0 overflow-hidden rounded-field border border-line">
+		<div class="space-y-2.5 px-3.5 py-3">
+			<div class="flex items-start gap-2.5">
+				<div class="relative size-10 shrink-0 overflow-hidden rounded-field border border-line">
 					{#if current && !current.is_synthetic && current.local_album_id && (hasLocalCover || hasCardFallbackCover)}
 						<AlbumImage
 							albumId={current.local_album_id}
@@ -156,15 +237,19 @@
 					{/if}
 				</div>
 				<div class="min-w-0 flex-1">
-					<div class="flex flex-wrap items-center gap-1.5">
-						<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
-							Live receipt
-						</p>
-						{#if current?.is_synthetic}
-							<StatusChip size="xs">Example album</StatusChip>
-						{/if}
-					</div>
-					<h3 class="truncate font-semibold text-title">
+					{#if !hideEyebrow || current?.is_synthetic}
+						<div class="flex flex-wrap items-center gap-1.5">
+							{#if !hideEyebrow}
+								<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
+									Live receipt
+								</p>
+							{/if}
+							{#if current?.is_synthetic}
+								<StatusChip size="xs">Example album</StatusChip>
+							{/if}
+						</div>
+					{/if}
+					<h3 class="truncate text-sm font-semibold text-title">
 						{current?.album_title ?? 'Loading sample...'}
 					</h3>
 					<p class="truncate text-xs text-muted">
@@ -243,7 +328,7 @@
 		</div>
 	{/snippet}
 
-	<div class="space-y-4 p-4">
+	<div class="space-y-2.5 px-3.5 py-3 pb-4">
 		<QueryBoundary query={receiptQuery} what="the live receipt">
 			{#snippet loading()}
 				<div class="space-y-2.5">
@@ -271,7 +356,7 @@
 
 				<!-- Fixed-height status slot so toggling aspects never shifts the 9 receipt lines -->
 				<div
-					class="flex h-8 items-center rounded-field border border-line bg-base-200/60 px-3 text-xs text-muted"
+					class="flex h-7 items-center rounded-field border border-line bg-base-200/60 px-2.5 text-xs text-muted"
 					role="status"
 				>
 					<span class="truncate">
@@ -284,13 +369,13 @@
 				</div>
 
 				<!-- Group 1: Where files live -->
-				<div class="space-y-2">
+				<div class="space-y-1">
 					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
 						Where files live
 					</p>
 					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
 						<!-- 1. naming_and_paths -->
-						<div class="py-2 text-xs" data-aspect="naming_and_paths">
+						<div class="py-1.5 text-xs" data-aspect="naming_and_paths">
 							<div class="flex items-center justify-between gap-2">
 								<span class={namingOn ? 'font-medium text-title' : 'text-muted line-through'}>
 									Names &amp; folders
@@ -305,7 +390,7 @@
 									{/if}
 								</span>
 							</div>
-							<div class="mt-1 space-y-0.5 font-mono text-[11px] text-muted">
+							<div class="mt-0.5 space-y-0.5 font-mono text-[11px] text-muted">
 								{#if !namingOn}
 									<p class="truncate">Left where they are</p>
 									<p class="truncate opacity-75">Paths stay unchanged</p>
@@ -325,7 +410,7 @@
 						</div>
 
 						<!-- 2. sidecars -->
-						<div class="py-2 text-xs" data-aspect="sidecars">
+						<div class="py-1.5 text-xs" data-aspect="sidecars">
 							<div class="flex items-center justify-between gap-2">
 								<span class={sidecarsOn ? 'font-medium text-title' : 'text-muted line-through'}>
 									Sidecar files
@@ -354,13 +439,13 @@
 				</div>
 
 				<!-- Group 2: What is inside files -->
-				<div class="space-y-2">
+				<div class="space-y-1">
 					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
 						What is inside files
 					</p>
 					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
 						<!-- 3. tags -->
-						<div class="py-2 text-xs" data-aspect="tags">
+						<div class="py-1.5 text-xs" data-aspect="tags">
 							<div class="flex items-center justify-between gap-2">
 								<span class={tagsOn ? 'font-medium text-title' : 'text-muted line-through'}>
 									Write tags
@@ -382,9 +467,7 @@
 								{:else if data.tags.sample_changes.length > 0}
 									{@const change = data.tags.sample_changes[0]}
 									<p class="truncate">
-										{change.field}: {formatTagSample(change.before)} -> {formatTagSample(
-											change.after
-										)}
+										{formatTagChangeSummary(change)}
 									</p>
 									{#if data.tags.normalize_tags || data.tags.scrubbed_tag_count > 0}
 										<p>
@@ -407,7 +490,7 @@
 						</div>
 
 						<!-- 4. genres -->
-						<div class="py-2 text-xs" data-aspect="genres">
+						<div class="py-1.5 text-xs" data-aspect="genres">
 							<div class="flex items-center justify-between gap-2">
 								<span class={genresOn ? 'font-medium text-title' : 'text-muted line-through'}>
 									Genres
@@ -416,7 +499,7 @@
 									{#if !genresOn}
 										OFF
 									{:else if data.genres.deferred}
-										Fetched when organizing
+										When organizing
 									{:else if data.genres.sample_values.length > 0}
 										{data.genres.sample_values.length} genres
 									{:else}
@@ -428,7 +511,9 @@
 								{#if !genresOn}
 									Genre tags left untouched
 								{:else if data.genres.deferred}
-									Fetched when organizing ({data.genres.sources.join(', ')})
+									{data.genres.sources.length > 0
+										? `${formatSourceList(data.genres.sources)} genres`
+										: 'Genres from online sources'}
 								{:else if data.genres.sample_values.length > 0}
 									{data.genres.sample_values.join(', ')}
 								{:else}
@@ -438,7 +523,7 @@
 						</div>
 
 						<!-- 5. identity_and_credits -->
-						<div class="py-2 text-xs" data-aspect="identity_and_credits">
+						<div class="py-1.5 text-xs" data-aspect="identity_and_credits">
 							<div class="flex items-center justify-between gap-2">
 								<span class={creditsOn ? 'font-medium text-title' : 'text-muted line-through'}>
 									Credits &amp; AcoustID
@@ -447,7 +532,7 @@
 									{#if !creditsOn}
 										OFF
 									{:else if data.identity_and_credits.deferred}
-										Fetched when organizing
+										When organizing
 									{:else if data.identity_and_credits.changed_fields.length > 0}
 										{data.identity_and_credits.changed_fields.length} fields
 									{:else}
@@ -459,9 +544,12 @@
 								{#if !creditsOn}
 									Credits and AcoustID skipped
 								{:else if data.identity_and_credits.deferred}
-									Fetched when organizing
+									{formatDeferredCredits(data)}
 								{:else if data.identity_and_credits.changed_fields.length > 0}
-									{data.identity_and_credits.changed_fields.slice(0, 4).join(', ')}
+									{data.identity_and_credits.changed_fields
+										.slice(0, 4)
+										.map(formatTagFieldLabel)
+										.join(', ')}
 								{:else}
 									{[
 										data.identity_and_credits.credits_enabled ? 'Credits' : null,
@@ -474,7 +562,7 @@
 						</div>
 
 						<!-- 6. lyrics -->
-						<div class="py-2 text-xs" data-aspect="lyrics">
+						<div class="py-1.5 text-xs" data-aspect="lyrics">
 							<div class="flex items-center justify-between gap-2">
 								<span class={lyricsOn ? 'font-medium text-title' : 'text-muted line-through'}>
 									Lyrics
@@ -483,7 +571,7 @@
 									{#if !lyricsOn}
 										OFF
 									{:else if data.lyrics.deferred}
-										Fetched when organizing
+										When organizing
 									{:else if data.lyrics.changed_track_count > 0 || data.lyrics.generated_paths.length > 0}
 										{Math.max(data.lyrics.changed_track_count, data.lyrics.generated_paths.length)}
 										tracks
@@ -496,7 +584,7 @@
 								{#if !lyricsOn}
 									Lyrics untouched
 								{:else if data.lyrics.deferred}
-									Fetched when organizing
+									Plain and synced lyrics
 								{:else if data.lyrics.generated_paths[0]}
 									{data.lyrics.generated_paths[0]}
 								{:else}
@@ -506,7 +594,7 @@
 						</div>
 
 						<!-- 7. replaygain -->
-						<div class="py-2 text-xs" data-aspect="replaygain">
+						<div class="py-1.5 text-xs" data-aspect="replaygain">
 							<div class="flex items-center justify-between gap-2">
 								<span class={rgOn ? 'font-medium text-title' : 'text-muted line-through'}>
 									ReplayGain
@@ -515,7 +603,7 @@
 									{#if !rgOn}
 										OFF
 									{:else if data.replaygain.deferred}
-										Fetched when organizing
+										When organizing
 									{:else if data.replaygain.changed_track_count > 0}
 										{data.replaygain.changed_track_count} tracks
 									{:else}
@@ -527,7 +615,7 @@
 								{#if !rgOn}
 									Loudness tags left untouched
 								{:else if data.replaygain.deferred}
-									Measured when organizing
+									Track and album loudness tags
 								{:else}
 									Track and album loudness tags
 								{/if}
@@ -537,13 +625,13 @@
 				</div>
 
 				<!-- Group 3: Artwork -->
-				<div class="space-y-2">
+				<div class="space-y-1">
 					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
 						Artwork
 					</p>
 					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
 						<!-- 8. embedded_artwork -->
-						<div class="py-2 text-xs" data-aspect="embedded_artwork">
+						<div class="py-1.5 text-xs" data-aspect="embedded_artwork">
 							<div class="flex items-center justify-between gap-2">
 								<span class={embOn ? 'font-medium text-title' : 'text-muted line-through'}>
 									Embed cover art
@@ -552,7 +640,7 @@
 									{#if !embOn}
 										OFF
 									{:else if data.embedded_artwork.deferred}
-										Fetched when organizing
+										When organizing
 									{:else if data.embedded_artwork.changed_track_count > 0}
 										{data.embedded_artwork.changed_track_count} tracks
 									{:else}
@@ -563,8 +651,6 @@
 							<p class="mt-0.5 truncate text-[11px] text-muted">
 								{#if !embOn}
 									Embedded pictures left untouched
-								{:else if data.embedded_artwork.deferred}
-									Fetched when organizing
 								{:else if profile.artwork.use_edition_cover}
 									Uses edition's Cover Art Archive front cover
 								{:else}
@@ -574,7 +660,7 @@
 						</div>
 
 						<!-- 9. external_cover -->
-						<div class="py-2 text-xs" data-aspect="external_cover">
+						<div class="py-1.5 text-xs" data-aspect="external_cover">
 							<div class="flex items-center justify-between gap-2">
 								<span class={extOn ? 'font-medium text-title' : 'text-muted line-through'}>
 									Save cover image
@@ -583,7 +669,7 @@
 									{#if !extOn}
 										OFF
 									{:else if data.external_cover.deferred}
-										Fetched when organizing
+										When organizing
 									{:else if data.external_cover.generated_paths.length > 0}
 										Write file
 									{:else}
@@ -595,7 +681,7 @@
 								{#if !extOn}
 									No cover image written beside tracks
 								{:else if data.external_cover.deferred}
-									Fetched when organizing
+									Cover image written beside tracks
 								{:else if data.external_cover.generated_paths[0]}
 									{data.external_cover.generated_paths[0]}
 								{:else}
@@ -607,7 +693,7 @@
 				</div>
 
 				{#if data.blockers.length > 0}
-					<div class="space-y-1.5 rounded-field border border-error/45 bg-error/10 p-2.5 text-xs">
+					<div class="space-y-1 rounded-field border border-error/45 bg-error/10 p-2.5 text-xs">
 						<p class="flex items-center gap-1.5 font-semibold text-error">
 							<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
 							Blocked on this sample
@@ -619,9 +705,7 @@
 				{/if}
 
 				{#if data.warnings.length > 0}
-					<div
-						class="space-y-1.5 rounded-field border border-warning/45 bg-warning/10 p-2.5 text-xs"
-					>
+					<div class="space-y-1 rounded-field border border-warning/45 bg-warning/10 p-2.5 text-xs">
 						<p class="flex items-center gap-1.5 font-semibold text-warning">
 							<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
 							Warnings
@@ -632,7 +716,7 @@
 					</div>
 				{/if}
 
-				<div class="border-t border-base-content/10 pt-3 text-center">
+				<div class="border-t border-base-content/10 pt-2 text-center">
 					<p class="font-mono text-[11px] text-muted">Nothing is written from this page</p>
 				</div>
 			{/snippet}

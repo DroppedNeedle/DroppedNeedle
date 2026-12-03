@@ -121,6 +121,15 @@
 			.replace('Asin', 'ASIN');
 	}
 
+	function fieldHint(field: LibraryManagementTagEditorField): string | null {
+		const isAlbum = field.scope === 'album';
+		const isMulti = field.cardinality === 'ordered_strings';
+		if (isAlbum && isMulti) return 'Applies to all tracks · One per line';
+		if (isAlbum) return 'Applies to all tracks on this album';
+		if (isMulti) return 'One per line';
+		return null;
+	}
+
 	function formatValue(field: LibraryManagementTagEditorField): string {
 		if (Array.isArray(field.current_value)) return field.current_value.join('\n');
 		if (field.current_value === null) return '';
@@ -288,16 +297,8 @@
 				<div class="skeleton h-72 w-full"></div>
 			</div>
 		{:else}
-			<div class="management-write-notice">
-				<ShieldAlert class="h-5 w-5" />
-				<div>
-					<strong>This writes to the audio file.</strong>
-					<p>Saves straight to your files. You can undo changes from Activity.</p>
-				</div>
-			</div>
-
 			{#if !canEdit}
-				<div class="alert alert-warning mt-4">
+				<div class="alert alert-warning mb-4">
 					<ShieldAlert class="h-5 w-5" />
 					<span>
 						Tags cannot be edited for this file right now ({context.identity_reason
@@ -306,7 +307,7 @@
 					</span>
 				</div>
 			{:else if context.local_tags && !context.accepted_identity}
-				<div class="alert alert-info mt-4 text-sm">
+				<div class="alert alert-info mb-4 text-sm">
 					<span>
 						Editing this file's local tags directly. Match the album to a MusicBrainz edition if you
 						want MusicBrainz values later.
@@ -314,8 +315,11 @@
 				</div>
 			{/if}
 
-			<section class="mt-5" aria-labelledby="tag-save-behavior">
-				<h3 id="tag-save-behavior" class="font-display text-base font-semibold">
+			<section aria-labelledby="tag-save-behavior">
+				<h3
+					id="tag-save-behavior"
+					class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+				>
 					Choose future behavior
 				</h3>
 				<div class="management-tag-modes mt-2" class:management-tag-modes--two={!canResetCanonical}>
@@ -365,7 +369,10 @@
 
 			{#if mode === 'reset_canonical' && canResetCanonical}
 				<section class="mt-5" aria-labelledby="tag-reset-fields">
-					<h3 id="tag-reset-fields" class="font-display text-base font-semibold">
+					<h3
+						id="tag-reset-fields"
+						class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+					>
 						Select overrides to reset
 					</h3>
 					{#if overriddenFields.length}
@@ -384,7 +391,9 @@
 										<strong>{fieldLabel(field.field_name)}</strong><small
 											class="text-xs text-muted"
 										>
-											{field.scope}-level override
+											{field.scope === 'album'
+												? 'Applies to all tracks on this album'
+												: 'This track only'}
 										</small>
 									</span>
 								</label>
@@ -400,8 +409,13 @@
 				<section class="mt-5" aria-labelledby="tag-core-fields">
 					<div class="flex items-end justify-between gap-3">
 						<div>
-							<h3 id="tag-core-fields" class="font-display text-base font-semibold">Core tags</h3>
-							<p class="text-xs text-muted">Artists and genres use one value per line.</p>
+							<h3
+								id="tag-core-fields"
+								class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+							>
+								Core tags
+							</h3>
+							<p class="mt-0.5 text-xs text-muted">Artists and genres use one value per line.</p>
 						</div>
 						<span class="badge badge-ghost badge-sm">{changedFields.length} changed</span>
 					</div>
@@ -471,22 +485,23 @@
 />
 
 {#snippet fieldControl(field: LibraryManagementTagEditorField)}
+	{@const hint = fieldHint(field)}
 	<label
 		class="management-tag-field"
 		class:changed={drafts[field.field_name] !== originals[field.field_name]}
 	>
 		<span>
 			<strong>{fieldLabel(field.field_name)}</strong>
-			<small>{field.scope} · {field.cardinality.replace('_', ' ')}</small>
+			{#if hint}<small>{hint}</small>{/if}
 		</span>
 		{#if field.override_id}<span class="badge badge-warning badge-outline badge-xs">
 				Local override
 			</span>{/if}
 		{#if field.cardinality === 'ordered_strings'}
-			<textarea class="textarea min-h-20 sm:col-span-2" bind:value={drafts[field.field_name]}
+			<textarea class="textarea col-span-2 min-h-20 w-full" bind:value={drafts[field.field_name]}
 			></textarea>
 		{:else if field.cardinality === 'boolean'}
-			<select class="select select-sm sm:col-span-2" bind:value={drafts[field.field_name]}>
+			<select class="select select-sm col-span-2 w-full" bind:value={drafts[field.field_name]}>
 				<option value="">Not set</option>
 				<option value="true">Yes</option>
 				<option value="false">No</option>
@@ -497,7 +512,7 @@
 				min={field.cardinality === 'integer' ? 0 : undefined}
 				size="sm"
 				label={fieldLabel(field.field_name)}
-				class="sm:col-span-2"
+				class="col-span-2 w-full"
 				bind:value={drafts[field.field_name]}
 			/>
 		{/if}
@@ -505,27 +520,6 @@
 {/snippet}
 
 <style>
-	.management-write-notice {
-		display: flex;
-		align-items: flex-start;
-		gap: 0.75rem;
-		padding: 0.9rem 1rem;
-		border: 1px solid color-mix(in oklab, var(--color-library-manage) 28%, transparent);
-		border-radius: 0.8rem;
-		background: color-mix(in oklab, var(--color-library-manage) 8%, var(--color-base-100));
-	}
-
-	.management-write-notice > :global(svg) {
-		flex: none;
-		color: var(--color-library-manage);
-	}
-
-	.management-write-notice p {
-		margin-top: 0.1rem;
-		color: color-mix(in oklab, var(--color-base-content) 58%, transparent);
-		font-size: 0.75rem;
-	}
-
 	.management-tag-modes {
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -546,18 +540,25 @@
 		border: 1px solid color-mix(in oklab, var(--color-base-content) 11%, transparent);
 		border-radius: 0.8rem;
 		background: color-mix(in oklab, var(--color-base-100) 88%, var(--color-base-200));
+		transition:
+			border-color 150ms,
+			background-color 150ms;
 	}
 
 	.management-tag-modes > button.active {
-		border-color: color-mix(in oklab, var(--color-library-manage) 48%, transparent);
-		background: color-mix(in oklab, var(--color-library-manage) 9%, var(--color-base-100));
-		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-library-manage) 12%, transparent);
+		border-color: color-mix(in oklab, var(--color-primary) 55%, transparent);
+		background: color-mix(in oklab, var(--color-primary) 10%, var(--color-base-100));
+		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-primary) 15%, transparent);
 	}
 
 	.management-tag-modes > button > :global(svg) {
 		margin-top: 0.12rem;
 		flex: none;
-		color: var(--color-library-manage);
+		color: var(--dn-muted);
+	}
+
+	.management-tag-modes > button.active > :global(svg) {
+		color: var(--color-primary);
 	}
 
 	.management-tag-modes span,

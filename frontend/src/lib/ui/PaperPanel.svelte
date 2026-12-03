@@ -76,5 +76,8 @@
 		min-height: 0;
 		flex: 1;
 		overflow-y: auto;
+		scrollbar-gutter: stable;
+		padding-bottom: 0.25rem;
+		scroll-padding-bottom: 1rem;
 	}
 </style>

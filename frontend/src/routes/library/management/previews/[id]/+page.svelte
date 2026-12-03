@@ -4,7 +4,7 @@
 	import PreviewReviewWorkspace from '$lib/features/library-management/components/PreviewReviewWorkspace.svelte';
 	import { getLibraryManagementPreviewQuery } from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import PageHeader from '$lib/ui/PageHeader.svelte';
+	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 
 	const jobId = $derived(page.params.id ?? '');
@@ -43,14 +43,16 @@
 <svelte:head><title>{headerCopy.title} - DroppedNeedle</title></svelte:head>
 
 <div class="min-h-[calc(100vh-200px)] pb-16">
-	<PageHeader
-		subtitle={headerCopy.subtitle}
-		backHref={headerCopy.backHref}
+	<ListPageHeader
+		compact
+		title={headerCopy.title}
+		lede={headerCopy.subtitle}
+		ticket="DN / CC 3.2"
+		backHref={withBasePath(headerCopy.backHref)}
 		backLabel={headerCopy.backLabel}
-	>
-		{#snippet title()}{headerCopy.title}{/snippet}
-	</PageHeader>
-	<div class="mx-auto max-w-[96rem] px-4 sm:px-6 lg:px-8">
+		backStyle="link"
+	/>
+	<div class="mx-auto max-w-[96rem] px-4 pt-2 sm:px-6 lg:px-8">
 		<PreviewReviewWorkspace
 			{jobId}
 			ondiscard={() => void goto(withBasePath(headerCopy.backHref))}

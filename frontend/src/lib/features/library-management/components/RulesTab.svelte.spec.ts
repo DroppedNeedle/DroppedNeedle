@@ -635,7 +635,7 @@ describe('RulesTab', () => {
 		await expect.element(page.getByText('Preset update')).toBeVisible();
 
 		await page.getByRole('button', { name: 'Reset section' }).click();
-		await expect.element(page.getByText('Up to date')).toBeVisible();
+		await expect.element(page.getByText('Up to date', { exact: true })).toBeVisible();
 
 		await page.getByRole('button', { name: 'Update rule set' }).click();
 		await page.getByRole('button', { name: 'Save rules' }).click();

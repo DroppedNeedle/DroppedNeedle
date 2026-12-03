@@ -30,6 +30,35 @@ async fn overview_counts_pipeline_buckets_without_touching_disk() {
     .expect("unmatched tagged");
     rescan(&managed.library).await;
 
+    // An album that has not been flagged for review must not inflate
+    // needs_identification_albums above Check albums; once flagged unmatched,
+    // both Check albums and overview agree.
+    let unmatched_id: String = managed
+        .db()
+        .query_row(
+            "SELECT id FROM local_albums WHERE title = 'Unmatched Album'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("unmatched album id");
+    let before_flag = managed
+        .management()
+        .overview()
+        .expect("overview before flag");
+    assert_eq!(
+        before_flag.needs_identification_albums, 0,
+        "unflagged album not in Check albums must not inflate needs_identification_albums"
+    );
+    managed
+        .db()
+        .execute(
+            "INSERT INTO library_album_match_state \
+             (local_album_id, state, reason_code, updated_at) \
+             VALUES (?1, 'unmatched', 'NO_CANDIDATE', 1)",
+            [&unmatched_id],
+        )
+        .expect("flag unmatched album");
+
     // Organize the first album so it is managed and undoable.
     let (handle_org, _) = managed
         .preview(
@@ -68,7 +97,7 @@ async fn overview_counts_pipeline_buckets_without_touching_disk() {
     assert_eq!(overview.needs_identification_albums, 1);
     assert_eq!(overview.organized_albums, 1);
     assert_eq!(overview.waiting_clean_albums, 1);
-    assert_eq!(overview.needs_call_albums, 1);
+    assert_eq!(overview.needs_call_albums, 2);
     assert_eq!(overview.stale_rules_albums, 0);
     assert_eq!(overview.excluded_albums, 0);
     assert_eq!(overview.roots.len(), 1);

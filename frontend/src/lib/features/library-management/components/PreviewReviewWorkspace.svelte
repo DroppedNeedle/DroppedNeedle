@@ -132,8 +132,21 @@
 	const bucketTabs = $derived<TabItem<AlbumBucket>[]>([
 		{ id: 'ready', label: 'Ready', count: readyTotalCount },
 		{ id: 'needs_call', label: 'Needs your call', count: needsCallCount },
-		{ id: 'organized', label: 'Organized', count: organizedCount }
+		{ id: 'organized', label: 'No changes', count: organizedCount }
 	]);
+
+	const readyBreakdownNote = $derived.by(() => {
+		const parts: string[] = [];
+		if (needsCallCount > 0) {
+			parts.push(
+				`${needsCallCount} ${needsCallCount === 1 ? 'needs' : 'need'} your call after checking files`
+			);
+		}
+		if (organizedCount > 0) {
+			parts.push(`${organizedCount} ${organizedCount === 1 ? 'needs' : 'need'} no changes`);
+		}
+		return parts.join(' · ');
+	});
 
 	const activeFilterCount = $derived(
 		Number(Boolean(rootFilter)) + Number(Boolean(changeKindFilter))
@@ -387,7 +400,7 @@
 	}
 </script>
 
-<section class="space-y-4" aria-label="Album review workspace">
+<section class="space-y-4 pb-24" aria-label="Album review workspace">
 	<QueryBoundary query={previewQuery} what="this preview">
 		{#snippet loading()}
 			<Card variant="bordered" padding="md">
@@ -464,6 +477,7 @@
 					label="Album review buckets"
 					idPrefix="organize-review"
 					look="border"
+					scroll
 				>
 					{#snippet aside()}
 						<div class="flex flex-wrap items-center gap-2">
@@ -479,6 +493,7 @@
 							<Popover
 								label="Filter"
 								title="Filter albums"
+								size="sm"
 								icon={Filter}
 								count={activeFilterCount}
 								caret
@@ -533,15 +548,20 @@
 							<div
 								class="flex flex-wrap items-center justify-between gap-3 border-b border-base-content/10 px-4 py-3 text-sm"
 							>
-								<p class="text-muted">
-									<strong class="text-title">
-										{readyTotalCount}
-										{readyTotalCount === 1 ? 'album' : 'albums'}
-									</strong>
-									{modeCopy.readyNoun}{#if hasActiveFilter}
-										<span> · showing {filteredBucketTotal}</span>
+								<div class="min-w-0">
+									<p class="text-muted">
+										<strong class="text-title">
+											{readyTotalCount}
+											{readyTotalCount === 1 ? 'album' : 'albums'}
+										</strong>
+										{modeCopy.readyNoun}{#if hasActiveFilter}
+											<span> · showing {filteredBucketTotal}</span>
+										{/if}
+									</p>
+									{#if readyBreakdownNote}
+										<p class="mt-0.5 text-xs text-muted">{readyBreakdownNote}</p>
 									{/if}
-								</p>
+								</div>
 								{#if readyTotalCount > 0}
 									<label
 										class="flex cursor-pointer items-center gap-2 text-xs font-medium text-title"
@@ -576,7 +596,7 @@
 									{:else if bucket === 'needs_call'}
 										Nothing needs your call in this preview.
 									{:else}
-										No already-organized albums are listed in this preview.
+										No unchanged albums are listed in this preview.
 									{/if}
 								</div>
 							{:else if bucket === 'ready'}

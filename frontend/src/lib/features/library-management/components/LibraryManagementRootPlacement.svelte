@@ -28,7 +28,7 @@
 	const check = createCheckLibraryManagementPlacementMutation(() => authStore.user?.id);
 	const checking = $derived(check.isPending && check.variables === rootId);
 	const checkNote =
-		'Check again creates a small test folder at the top of this library and removes it again.';
+		'Checking creates a small test folder at the top of this library and removes it again.';
 </script>
 
 <QueryBoundary query={placementQuery} what="the overwrite check for this library">
@@ -72,7 +72,7 @@
 					pending={checking}
 					onclick={() => check.mutate(rootId)}
 				>
-					Check again
+					Check now
 				</AsyncButton>
 				<span class="basis-full">{checkNote}</span>
 			</p>

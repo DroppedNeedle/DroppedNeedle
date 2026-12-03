@@ -110,7 +110,8 @@
 	const summaryStats = $derived.by(() => {
 		let renames = 0;
 		let tagMutations = 0;
-		let artCount = 0;
+		let embeddedArtCount = 0;
+		let hasExternalArt = false;
 		let replacesCover = false;
 		let warnings = 0;
 		for (const item of album.items) {
@@ -118,7 +119,8 @@
 			const muts = Array.isArray(item.diff?.field_mutations) ? item.diff.field_mutations.length : 0;
 			tagMutations += muts;
 			const art = itemArtworkSummary(item);
-			if (art.hasEmbed || art.hasExternal) artCount += 1;
+			if (art.hasEmbed) embeddedArtCount += 1;
+			if (art.hasExternal) hasExternalArt = true;
 			if (art.replacesCover) replacesCover = true;
 			const itemWarnings = Array.isArray(item.capability?.warnings)
 				? item.capability.warnings.length
@@ -129,9 +131,13 @@
 		if (folderChanged) ops.push('MOVE');
 		if (renames > 0) ops.push(`RENAME ${renames}`);
 		if (tagMutations > 0) ops.push(`TAGS ${tagMutations}`);
-		if (replacesCover) ops.push('COVER REPLACE');
-		else if (artCount > 0) ops.push('ART');
-		return { ops: ops.join(' · ') || 'NO FILE CHANGES', warnings, replacesCover };
+		if (embeddedArtCount > 0) ops.push(`ART ${embeddedArtCount}`);
+		else if (hasExternalArt && !replacesCover) ops.push('COVER');
+		return {
+			ops: ops.join(' · ') || (replacesCover ? '' : 'NO FILE CHANGES'),
+			warnings,
+			replacesCover
+		};
 	});
 
 	const blockedItem = $derived(
@@ -272,7 +278,7 @@
 			{/if}
 
 			<div class="flex flex-wrap items-center gap-2">
-				{#if bucket !== 'needs_call'}
+				{#if bucket !== 'needs_call' && summaryStats.ops}
 					<span class="font-mono text-[0.7rem] tracking-wide text-muted">
 						{summaryStats.ops}
 					</span>

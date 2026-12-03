@@ -312,6 +312,7 @@
 			<strong class="font-semibold tabular-nums text-title">
 				{(overview?.organized_albums ?? 0).toLocaleString()}
 			</strong>
+			<span>up to date</span>
 			{#if overview && overview.waiting_clean_albums > 0}
 				<span class="text-xs text-muted">
 					· {overview.waiting_clean_albums.toLocaleString()} to go

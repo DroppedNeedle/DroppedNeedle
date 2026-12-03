@@ -30,11 +30,13 @@
 		title: string;
 		subtitle?: string;
 		sections: ReceiptSection[];
+		/** Tighter slip spacing and no decorative barcode, for drawers and panels. */
+		compact?: boolean;
 		/** Layout only: width, margin. */
 		class?: string;
 	}
 
-	let { title, subtitle, sections, class: className = '' }: Props = $props();
+	let { title, subtitle, sections, compact = false, class: className = '' }: Props = $props();
 
 	// every section's values line up in the same columns
 	const width = $derived(
@@ -50,7 +52,7 @@
 	const bars = `url("${withBasePath('/img/barcode.svg')}")`;
 </script>
 
-<div class="dn-till {className}">
+<div class="dn-till {className}" class:dn-till--compact={compact}>
 	<div class="dn-till__paper">
 		<p class="dn-till__title">{title}</p>
 		{#if subtitle}<p class="dn-till__sub">{subtitle}</p>{/if}
@@ -81,12 +83,14 @@
 				</tbody>
 			{/each}
 		</table>
-		<span
-			class="dn-till__bars dn-decor"
-			aria-hidden="true"
-			style:mask-image={bars}
-			style:-webkit-mask-image={bars}
-		></span>
+		{#if !compact}
+			<span
+				class="dn-till__bars dn-decor"
+				aria-hidden="true"
+				style:mask-image={bars}
+				style:-webkit-mask-image={bars}
+			></span>
+		{/if}
 	</div>
 </div>
 
@@ -94,6 +98,16 @@
 	.dn-till {
 		filter: drop-shadow(0 30px 40px rgb(0 0 0 / 0.45));
 		animation: dn-till-unroll 700ms steps(14) both;
+	}
+	.dn-till--compact {
+		filter: drop-shadow(0 8px 18px rgb(0 0 0 / 0.25));
+		animation: none;
+	}
+	.dn-till--compact .dn-till__paper {
+		padding: 1.125rem 1.25rem 1.625rem;
+	}
+	.dn-till--compact .dn-till__title {
+		font-size: 1.5rem;
 	}
 	@keyframes dn-till-unroll {
 		from {
@@ -165,7 +179,8 @@
 	.dn-till__table {
 		width: 100%;
 		margin-top: 0.625rem;
-		border-collapse: collapse;
+		border-collapse: separate;
+		border-spacing: 0;
 	}
 	.dn-till__table th,
 	.dn-till__table td {
@@ -187,7 +202,7 @@
 	}
 	.dn-till__head > * {
 		padding-top: 0.625rem;
-		border-top: 1.5px dashed var(--dn-paper-content);
+		border-top: 1px dashed var(--dn-paper-content);
 		font-size: 0.6875rem;
 		font-weight: 700;
 		letter-spacing: 0.16em;

@@ -295,6 +295,23 @@ fn select_stratified_sample(
     picked
 }
 
+/// Rank tag fields so human-readable tags appear ahead of opaque IDs and
+/// fingerprints in sample previews.
+fn tag_change_priority(field: &str) -> u8 {
+    match field {
+        "title" | "artist" | "album_artist" | "album" | "date" | "original_date" | "genre"
+        | "track_number" | "total_tracks" | "disc_number" | "total_discs" => 0,
+        f if f == "acoustid_fingerprint"
+            || f == "acoustid_id"
+            || f.starts_with("musicbrainz_")
+            || f.starts_with("replaygain_") =>
+        {
+            2
+        }
+        _ => 1,
+    }
+}
+
 fn summarize_preflight_album(
     candidate: &PreflightAlbumCandidate,
     stratum: PreflightStratum,
@@ -347,9 +364,7 @@ fn summarize_preflight_album(
             }
         }
         for mutation in &item.diff.field_mutations {
-            if sample_tag_changes.len() < MAX_PREFLIGHT_TAG_CHANGES
-                && seen_tag_fields.insert(mutation.name.clone())
-            {
+            if seen_tag_fields.insert(mutation.name.clone()) {
                 sample_tag_changes.push(SampleTagChangeView {
                     field: mutation.name.clone(),
                     before: value_to_strings(&mutation.before),
@@ -358,6 +373,8 @@ fn summarize_preflight_album(
             }
         }
     }
+    sample_tag_changes.sort_by_key(|change| tag_change_priority(&change.field));
+    sample_tag_changes.truncate(MAX_PREFLIGHT_TAG_CHANGES);
 
     let mut sample_paths: Vec<SamplePathChangeView> = Vec::new();
     for item in items.iter().filter(|i| i.diff.path_changed) {
@@ -484,6 +501,23 @@ impl Management {
             .unwrap_or(DEFAULT_PREFLIGHT_SAMPLE_SIZE)
             .clamp(1, MAX_PREFLIGHT_SAMPLE_SIZE);
 
+        let mut profile_revisions = vec![revisions.profile.clone()];
+        profile_revisions.extend(profile::pre_migration_revisions(&pinned.profile));
+        let profile_revisions_json = serde_json::to_string(&profile_revisions)?;
+        let tagging_scripts_key = pinned
+            .tagging_scripts
+            .iter()
+            .map(|script| format!("{}:{}", script.id, script.revision))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let root_disallowed = matches!(
+            root.policy,
+            crate::scan::models::EffectivePolicy::Excluded
+                | crate::scan::models::EffectivePolicy::LocalMetadata
+        );
+        let allow_unmatched =
+            pinned.profile.identity.unmatched_albums == UnmatchedAlbumsPolicy::LocalTags;
+
         let (total_root_albums, waiting_unorganized_albums, picked_with_tracks) = self
             .parts
             .db
@@ -492,11 +526,28 @@ impl Management {
                     conn,
                     &request.root_id,
                     &pinned.profile.id,
-                    &revisions.profile,
+                    &profile_revisions_json,
                     &revisions.naming,
+                    &tagging_scripts_key,
                 )?;
                 let total = candidates.len();
-                let waiting = candidates.iter().filter(|c| !c.is_organized).count();
+                let waiting = if root_disallowed {
+                    0
+                } else {
+                    candidates
+                        .iter()
+                        .filter(|c| {
+                            let eligible_identity = c.is_matched
+                                || (c.is_custom && !c.is_flagged)
+                                || (allow_unmatched && !c.is_unconfirmed);
+                            eligible_identity
+                                && !c.is_excluded
+                                && !c.is_taken_over
+                                && !c.is_organized
+                                && !c.has_queue_error
+                        })
+                        .count()
+                };
                 let picked = select_stratified_sample(
                     &candidates,
                     sample_size,

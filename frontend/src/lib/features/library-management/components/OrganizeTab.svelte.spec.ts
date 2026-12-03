@@ -175,9 +175,7 @@ describe('OrganizeTab', () => {
 		await expect.element(page.getByText('48', { exact: true })).toBeVisible();
 		await expect.element(page.getByText('12', { exact: true })).toBeVisible();
 		await expect.element(page.getByText('3', { exact: true })).toBeVisible();
-		await expect
-			.element(page.getByText('2 albums were organized under older rules.'))
-			.toBeVisible();
+		await expect.element(page.getByText('2 albums follow older rules.')).toBeVisible();
 
 		await page.getByRole('button', { name: 'Try it on 5 albums' }).click();
 		await expect
@@ -281,10 +279,10 @@ describe('OrganizeTab', () => {
 		});
 	});
 
-	it('builds a review preview when Review them first is clicked', async () => {
+	it('builds a review preview when Review changes first is clicked', async () => {
 		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
 
-		await page.getByRole('button', { name: 'Review them first' }).click();
+		await page.getByRole('button', { name: 'Review changes first' }).click();
 		expect(h.createPreview).toHaveBeenCalledWith({
 			selection: { kind: 'roots', ids: ['root-1'] },
 			profile_id: 'prof-1',

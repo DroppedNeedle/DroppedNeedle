@@ -65,6 +65,7 @@
 		USE_ANYWAY,
 		USE_ANYWAY_NOTE,
 		count,
+		editionExtraDetails,
 		editionFactsLine,
 		editionName,
 		failureSentence,
@@ -406,7 +407,12 @@
 			date: item.date,
 			country: item.country,
 			formats: item.media_formats,
-			track_count: item.track_count
+			track_count: item.track_count,
+			label: item.label,
+			catalog_number: item.catalog_number,
+			barcode: item.barcode,
+			packaging: item.packaging,
+			status: item.status
 		};
 	}
 
@@ -424,6 +430,7 @@
 					release: item.release_mbid,
 					name: editionName(facts),
 					facts: editionFactsLine(facts),
+					extraFacts: editionExtraDetails(facts),
 					fit: null,
 					current: item.release_mbid === pick.release,
 					bestGuess: false
@@ -461,6 +468,7 @@
 				release: currentRelease,
 				name: editionName(facts),
 				facts: editionFactsLine(facts),
+				extraFacts: editionExtraDetails(facts),
 				fit: fits[currentRelease] ?? null,
 				matchPercent: currentCandidate ? candidateMatchPercent(currentCandidate.distance) : null,
 				penalties: currentCandidate
@@ -483,6 +491,7 @@
 						release: item.release_mbid,
 						name: editionName(facts),
 						facts: editionFactsLine(facts),
+						extraFacts: editionExtraDetails(facts),
 						fit: fits[item.release_mbid] ?? null,
 						current: false,
 						bestGuess: false
@@ -508,6 +517,7 @@
 				release,
 				name: editionName(facts),
 				facts: factsSummary || candidate.album_artist_name,
+				extraFacts: editionExtraDetails(facts),
 				fit: fits[release] ?? fitLine(candidate.matched_files, fileCount),
 				matchPercent: candidateMatchPercent(candidate.distance),
 				penalties: formatCandidatePenalties(candidate.penalties),
@@ -519,25 +529,28 @@
 		const other = editionRows(editions);
 		const found: EditionRow[] = (searchQuery.data?.items ?? [])
 			.filter((item) => !shown.includes(item.release_mbid))
-			.map((item) => ({
-				key: `search-${item.release_mbid}`,
-				release: item.release_mbid,
-				name: item.disambiguation ? `${item.title} (${item.disambiguation})` : item.title,
-				facts: [
-					item.artist_name,
-					editionFactsLine({
-						date: item.date,
-						country: item.country,
-						formats: item.media_formats,
-						track_count: item.track_count
-					})
-				]
-					.filter(Boolean)
-					.join(' · '),
-				fit: fits[item.release_mbid] ?? null,
-				current: false,
-				bestGuess: false
-			}));
+			.map((item) => {
+				const searchFacts: EditionFactsLike = {
+					date: item.date,
+					country: item.country,
+					formats: item.media_formats,
+					track_count: item.track_count,
+					label: item.label,
+					catalog_number: item.catalogue_number,
+					barcode: item.barcode,
+					status: item.status
+				};
+				return {
+					key: `search-${item.release_mbid}`,
+					release: item.release_mbid,
+					name: item.disambiguation ? `${item.title} (${item.disambiguation})` : item.title,
+					facts: [item.artist_name, editionFactsLine(searchFacts)].filter(Boolean).join(' · '),
+					extraFacts: editionExtraDetails(searchFacts),
+					fit: fits[item.release_mbid] ?? null,
+					current: false,
+					bestGuess: false
+				};
+			});
 		return [
 			{ id: 'current', label: 'Yours now', rows: current },
 			{ id: 'pasted', label: 'Editions of the album you pasted', rows: pasted },

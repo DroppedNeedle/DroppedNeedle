@@ -348,12 +348,59 @@
 		return 'Turn on automatic management';
 	});
 
+	const TAG_FIELD_LABELS: Record<string, string> = {
+		acoustid_fingerprint: 'AcoustID fingerprint',
+		acoustid_id: 'AcoustID',
+		album_artist: 'Album artist',
+		track_number: 'Track number',
+		disc_number: 'Disc number',
+		total_tracks: 'Total tracks',
+		total_discs: 'Total discs',
+		original_date: 'Original date',
+		catalog_number: 'Catalog number'
+	};
+
+	function formatTagFieldLabel(field: string): string {
+		const mapped = TAG_FIELD_LABELS[field];
+		if (mapped) return mapped;
+		const cleaned = field.replaceAll('_', ' ').trim();
+		if (!cleaned) return 'Tag';
+		return (cleaned.charAt(0).toUpperCase() + cleaned.slice(1))
+			.replace(/\bMusicbrainz\b/gi, 'MusicBrainz')
+			.replace(/\bAcoustid\b/gi, 'AcoustID')
+			.replace(/\bIsrc\b/gi, 'ISRC')
+			.replace(/\bId\b/g, 'ID');
+	}
+
+	function isOpaqueTagChange(field: string, before: string[], after: string[]): boolean {
+		if (
+			field === 'acoustid_fingerprint' ||
+			field === 'acoustid_id' ||
+			field.startsWith('musicbrainz_')
+		) {
+			return true;
+		}
+		return [...before, ...after].some((value) => value.length > 48 && !value.includes(' '));
+	}
+
+	function opaqueTagAction(before: string[], after: string[]): string {
+		if (before.length === 0) return 'added';
+		if (after.length === 0) return 'removed';
+		return 'updated';
+	}
+
 	function summarizeAlbum(album: ActivationPreflightAlbumView): string {
 		const parts: string[] = [];
 		if (album.path_change_count > 0) parts.push(`${album.path_change_count} moved/renamed`);
-		if (album.tag_change_count > 0) parts.push(`${album.tag_change_count} tags`);
+		if (album.tag_change_count > 0) {
+			parts.push(`${album.tag_change_count} ${album.tag_change_count === 1 ? 'tag' : 'tags'}`);
+		}
 		if (album.artwork_change_count > 0) parts.push(`${album.artwork_change_count} artwork`);
-		if (album.sidecar_change_count > 0) parts.push(`${album.sidecar_change_count} sidecars`);
+		if (album.sidecar_change_count > 0) {
+			parts.push(
+				`${album.sidecar_change_count} ${album.sidecar_change_count === 1 ? 'sidecar' : 'sidecars'}`
+			);
+		}
 		if (parts.length > 0) return parts.join(' · ');
 		if (album.blocked_count > 0) return 'Needs attention before organizing';
 		return 'No file changes needed';
@@ -599,15 +646,23 @@
 							{@const firstPath =
 								album.sample_paths.find((item) => item.changed) ?? album.sample_paths[0]}
 							{@const firstTag = album.sample_tag_changes[0]}
+							{@const metaParts = [
+								album.artist_name ?? 'Unknown artist',
+								album.year ? String(album.year) : null
+							].filter(Boolean)}
 							<li class="space-y-1.5 px-4 py-3 text-sm">
-								<div class="flex flex-wrap items-center justify-between gap-2">
+								<div class="flex flex-wrap items-start justify-between gap-2">
 									<div class="min-w-0 flex-1">
-										<span class="font-medium text-title">{album.album_title}</span>
-										<span class="ml-1.5 text-xs text-muted">
-											{album.artist_name ?? 'Unknown artist'}{#if album.year}
-												· {album.year}{/if} · {album.track_count}
-											{album.track_count === 1 ? 'track' : 'tracks'}
-										</span>
+										<div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+											<span class="font-medium text-title">{album.album_title}</span>
+											<span class="inline-flex flex-wrap items-baseline gap-x-1 text-xs text-muted">
+												<span>{metaParts.join(' · ')} ·</span>
+												<span class="whitespace-nowrap">
+													{album.track_count}
+													{album.track_count === 1 ? 'track' : 'tracks'}
+												</span>
+											</span>
+										</div>
 									</div>
 									<div class="flex shrink-0 items-center gap-1.5">
 										<StatusChip size="xs">{STRATUM_LABELS[album.stratum]}</StatusChip>
@@ -627,14 +682,24 @@
 								{/if}
 
 								{#if firstTag}
-									<div class="space-y-0.5 font-mono text-xs text-muted">
-										<p class="truncate opacity-75">
-											{firstTag.field} was {firstTag.before.join('; ') || '(empty)'}
+									{@const fieldLabel = formatTagFieldLabel(firstTag.field)}
+									{#if isOpaqueTagChange(firstTag.field, firstTag.before, firstTag.after)}
+										<p class="text-xs text-muted">
+											<span class="text-title">{fieldLabel}</span> · {opaqueTagAction(
+												firstTag.before,
+												firstTag.after
+											)}
 										</p>
-										<p class="truncate text-title">
-											{firstTag.field} now {firstTag.after.join('; ') || '(empty)'}
-										</p>
-									</div>
+									{:else}
+										<div class="space-y-0.5 font-mono text-xs text-muted">
+											<p class="truncate opacity-75">
+												{fieldLabel} was {firstTag.before.join('; ') || '(empty)'}
+											</p>
+											<p class="truncate text-title">
+												{fieldLabel} now {firstTag.after.join('; ') || '(empty)'}
+											</p>
+										</div>
+									{/if}
 								{/if}
 
 								{#if album.blockers.length > 0}

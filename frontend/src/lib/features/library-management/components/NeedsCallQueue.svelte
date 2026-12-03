@@ -272,7 +272,7 @@
 									<div class="flex flex-wrap items-center gap-2">
 										<span class="truncate font-medium text-title">{waiting.title}</span>
 										<StatusChip size="xs" tone="warning">
-											{waiting.state === 'unconfirmed' ? 'Best guess' : 'Not matched'}
+											{waiting.state === 'unconfirmed' ? 'Best guess' : 'Unmatched'}
 										</StatusChip>
 									</div>
 									<p class="truncate text-xs text-muted">

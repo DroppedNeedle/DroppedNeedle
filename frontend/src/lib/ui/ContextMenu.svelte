@@ -164,7 +164,7 @@
 	interface Props {
 		items: MenuItem[];
 		position?: 'start' | 'end';
-		size?: 'xs' | 'sm';
+		size?: 'xs' | 'sm' | 'md';
 		/** What the button is called; name the row when a list has many. */
 		label?: string;
 		/**
@@ -186,7 +186,7 @@
 	let {
 		items,
 		position = 'end',
-		size = 'sm',
+		size = undefined,
 		label = 'More actions',
 		trigger = 'icon',
 		textIcon,
@@ -373,7 +373,7 @@
 				bind:ref={summaryEl}
 				variant={trigger === 'button' ? 'outline' : 'ghost'}
 				shape={trigger === 'button' ? 'square' : 'circle'}
-				size={trigger === 'button' ? 'md' : size === 'xs' ? 'xs' : 'sm'}
+				size={trigger === 'button' ? (size ?? 'md') : size === 'xs' ? 'xs' : 'sm'}
 				icon={trigger === 'button' ? Ellipsis : EllipsisVertical}
 				{label}
 				aria-haspopup="menu"
