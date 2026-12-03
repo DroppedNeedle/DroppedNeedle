@@ -875,7 +875,7 @@ function emptyAssignment(rootId: string): LibraryManagementRootAssignment {
 		root_id: rootId,
 		profile_id: null,
 		overrides: null,
-		enabled: false,
+		enabled: true,
 		automatic_acquisitions: false,
 		automatic_drop_imports: false,
 		automatic_scan_discovered: false,

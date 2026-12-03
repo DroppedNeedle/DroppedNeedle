@@ -371,7 +371,7 @@
 		const staleRulesOnly = options.staleRulesOnly ?? false;
 		const settingsRevision = settingsQuery.data?.settings_revision;
 		const policyRevision = policyQuery.data?.policy_revision;
-		if (!settingsRevision || !policyRevision || !defaultProfileId || !hasScopeRoots) {
+		if (!settingsRevision || !policyRevision || !hasScopeRoots) {
 			errorMessage = 'Library rules are still loading. Try again in a moment.';
 			return;
 		}
@@ -379,7 +379,7 @@
 		try {
 			const created = await createPreview.mutateAsync({
 				selection: buildSelection(),
-				profile_id: defaultProfileId,
+				profile_id: selectedProfileId || null,
 				expected_settings_revision: settingsRevision,
 				expected_policy_revision: policyRevision,
 				include_organized: staleRulesOnly ? false : includeOrganized,

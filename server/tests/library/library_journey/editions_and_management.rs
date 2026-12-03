@@ -2078,9 +2078,10 @@ async fn an_expired_preview_never_applied_loses_its_plan_a_day_later() {
                     ids: vec![albums["source"].0.clone()],
                     catalog_filter: None,
                 },
-                profile_id:
+                profile_id: Some(
                     droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
                         .to_owned(),
+                ),
                 expected_settings_revision: managed.settings_revision(),
                 expected_policy_revision: managed
                     .library
@@ -2438,7 +2439,7 @@ async fn a_busy_database_leaves_a_management_job_runnable() {
                     ids: vec![album],
                     catalog_filter: None,
                 },
-                profile_id: lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned()),
                 expected_settings_revision: lm::settings_revision(&settings),
                 expected_policy_revision: library.core.policy_revision().expect("policy revision"),
                 idempotency_key: Some("preview-busy".to_owned()),
@@ -2536,7 +2537,7 @@ async fn each_library_worker_recovers_and_wakes() {
                     ids: vec![album],
                     catalog_filter: None,
                 },
-                profile_id: lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned()),
                 expected_settings_revision: lm::settings_revision(&settings),
                 expected_policy_revision: library.core.policy_revision().expect("policy revision"),
                 idempotency_key: Some("preview-dead-worker".to_owned()),
@@ -2623,7 +2624,7 @@ async fn each_library_worker_recovers_and_wakes() {
                         ids: vec![album.clone()],
                         catalog_filter: None,
                     },
-                    profile_id: lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned(),
+                    profile_id: Some(lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned()),
                     expected_settings_revision: lm::settings_revision(&settings),
                     expected_policy_revision: library
                         .core
@@ -3090,7 +3091,7 @@ async fn library_management_preview_apply_undo() {
                 ids,
                 catalog_filter: None,
             },
-            profile_id: profile.to_owned(),
+            profile_id: Some(profile.to_owned()),
             expected_settings_revision: lm::settings_revision(&settings),
             expected_policy_revision: library.core.policy_revision().expect("policy revision"),
             idempotency_key: Some(key.to_owned()),
@@ -3890,7 +3891,7 @@ async fn library_management_tools_journey() {
                         ids: vec![album.clone()],
                         catalog_filter: None,
                     },
-                    profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                    profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                     expected_settings_revision: revision(),
                     expected_policy_revision: policy.clone(),
                     idempotency_key: Some("parity".to_owned()),
@@ -4188,7 +4189,7 @@ async fn library_management_tools_journey() {
             ids: vec![album.clone()],
             catalog_filter: None,
         },
-        profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+        profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
         expected_settings_revision: revision(),
         expected_policy_revision: policy.clone(),
         idempotency_key: Some(key.to_owned()),
@@ -4425,7 +4426,7 @@ async fn library_management_tools_journey() {
                     ids: vec![second_album.clone()],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: settings_now.clone(),
                 expected_policy_revision: policy.clone(),
                 idempotency_key: Some("clash".to_owned()),
@@ -4711,7 +4712,7 @@ async fn library_management_custom_edition_journey() {
             ids: vec![album.clone()],
             catalog_filter: None,
         },
-        profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+        profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
         expected_settings_revision: revision.clone(),
         expected_policy_revision: library.core.policy_revision().expect("policy revision"),
         idempotency_key: Some(key.to_owned()),
@@ -4886,7 +4887,7 @@ async fn library_management_artwork_journey() {
             ids: vec![album.clone()],
             catalog_filter: None,
         },
-        profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+        profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
         expected_settings_revision: lm::settings_revision(
             &library
                 .settings

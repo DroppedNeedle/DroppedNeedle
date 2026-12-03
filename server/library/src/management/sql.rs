@@ -427,10 +427,19 @@ droppedneedle_kernel::sql! {
          FROM library_track_management_state s \
          LEFT JOIN library_track_management_identity i ON i.local_track_id = s.local_track_id \
          WHERE s.local_track_id = ?1";
-    /// The tagging scripts a job was pinned with (`?1` job), as its
-    /// profile snapshot holds them.
-    pub(super) JOB_TAGGING_SCRIPTS = "SELECT json_extract(profile_snapshot_json, '$.tagging_scripts') \
-         FROM library_management_job_snapshots WHERE job_id = ?1";
+    /// The tagging scripts a job was pinned with (`?1` job, `?2` root_id,
+    /// `?3` optional applied_profile_id), matching `$.root_profiles` by exact
+    /// `json_each` key equality, then by `$.profile.id` (for cross-root moves),
+    /// and falling back to top-level `$.tagging_scripts`.
+    pub(super) JOB_TAGGING_SCRIPTS = "SELECT COALESCE( \
+             (SELECT json_extract(rp.value, '$.tagging_scripts') \
+              FROM json_each(js.profile_snapshot_json, '$.root_profiles') rp \
+              WHERE rp.key = ?2 LIMIT 1), \
+             (SELECT json_extract(rp.value, '$.tagging_scripts') \
+              FROM json_each(js.profile_snapshot_json, '$.root_profiles') rp \
+              WHERE ?3 IS NOT NULL AND json_extract(rp.value, '$.profile.id') = ?3 LIMIT 1), \
+             json_extract(js.profile_snapshot_json, '$.tagging_scripts') \
+         ) FROM library_management_job_snapshots js WHERE js.job_id = ?1";
     pub(super) EDIT_OVERRIDE_REVISIONS = "SELECT json_extract(result_json, '$.override_revisions') FROM library_operation_work \
              WHERE job_id = ?1 AND ordinal = ?2";
     pub(super) TRACK_TO_EDIT = "SELECT t.id AS track_id, t.local_album_id AS album_id, t.root_id, t.relative_path, \
@@ -580,7 +589,9 @@ droppedneedle_kernel::sql! {
            OR s.selection_json LIKE '%' || ?3 || '%') \
          AND (?4 IS NULL OR j.state = ?4) AND (?5 IS NULL OR s.mode = ?5) \
          AND (?6 IS NULL OR j.created_at >= ?6) AND (?7 IS NULL OR j.created_at <= ?7) \
-         AND (?8 IS NULL OR json_extract(s.profile_snapshot_json, '$.profile.id') = ?8) \
+         AND (?8 IS NULL OR json_extract(s.profile_snapshot_json, '$.profile.id') = ?8 \
+           OR EXISTS (SELECT 1 FROM json_each(s.profile_snapshot_json, '$.root_profiles') rp \
+             WHERE json_extract(rp.value, '$.profile.id') = ?8)) \
          AND (?9 IS NULL OR j.created_at < ?9 OR (j.created_at = ?9 AND j.id < ?10)) \
          ORDER BY j.created_at DESC, j.id DESC LIMIT ?11";
     /// Albums with an indexed file in the library folders of the JSON list `?1`.
@@ -614,10 +625,11 @@ droppedneedle_kernel::sql! {
                  GROUP BY bundle_id ORDER BY bundle_id LIMIT ?1";
     /// Pipeline counts per library root over live owned albums, computed
     /// strictly in SQLite without disk I/O. `?1` is a JSON array of root pin
-    /// objects `{root_id, policy, profile_id, profile_revisions, naming_revision, tagging_scripts_key}`.
+    /// objects `{root_id, policy, enabled, profile_id, profile_revisions, naming_revision, tagging_scripts_key}`.
     pub(super) OVERVIEW_ROOT_COUNTS = "WITH root_pins AS ( \
             SELECT json_extract(value, '$.root_id') AS root_id, \
                    json_extract(value, '$.policy') AS policy, \
+                   COALESCE(json_extract(value, '$.enabled'), 1) AS root_enabled, \
                    json_extract(value, '$.profile_id') AS profile_id, \
                    json_extract(value, '$.profile_revisions') AS profile_revisions, \
                    json_extract(value, '$.naming_revision') AS naming_revision, \
@@ -627,6 +639,31 @@ droppedneedle_kernel::sql! {
         root_profile_revs AS ( \
             SELECT rp.root_id, pr.value AS profile_rev \
             FROM root_pins rp, json_each(rp.profile_revisions) pr \
+        ), \
+        job_root_scripts AS ( \
+            SELECT js.job_id, \
+                   rp.key AS root_id, \
+                   json_extract(rp.value, '$.profile.id') AS profile_id, \
+                   COALESCE( \
+                       (SELECT group_concat(json_extract(ts.value, '$.id') || ':' || json_extract(ts.value, '$.revision'), char(10)) \
+                        FROM (SELECT value FROM json_each(rp.value, '$.tagging_scripts') ORDER BY CAST(key AS INTEGER)) ts), \
+                       '' \
+                   ) AS tagging_scripts_key \
+            FROM library_management_job_snapshots js, \
+                 json_each(js.profile_snapshot_json, '$.root_profiles') rp \
+            WHERE js.job_id IN ( \
+                SELECT DISTINCT last_operation_job_id \
+                FROM library_track_management_state \
+                WHERE last_operation_job_id IS NOT NULL \
+            ) \
+        ), \
+        job_profile_scripts AS ( \
+            SELECT job_id, \
+                   profile_id, \
+                   MIN(tagging_scripts_key) AS tagging_scripts_key \
+            FROM job_root_scripts \
+            WHERE profile_id IS NOT NULL \
+            GROUP BY job_id, profile_id \
         ), \
         job_scripts AS ( \
             SELECT js.job_id, \
@@ -651,7 +688,8 @@ droppedneedle_kernel::sql! {
                        AND s.applied_profile_id = rp.profile_id \
                        AND rpr.profile_rev IS NOT NULL \
                        AND s.applied_naming_script_revision = rp.naming_revision \
-                       AND jsc.job_id IS NOT NULL AND jsc.tagging_scripts_key = rp.tagging_scripts_key \
+                       AND jsc.job_id IS NOT NULL \
+                       AND COALESCE(jrs.tagging_scripts_key, jps.tagging_scripts_key, jsc.tagging_scripts_key) = rp.tagging_scripts_key \
                        AND s.managed_root_id = t.root_id \
                        AND i.applied_album_identity_revision = COALESCE(ae.row_revision, 0) \
                        AND i.applied_track_identity_revision = COALESCE(te.row_revision, 0) \
@@ -675,7 +713,7 @@ droppedneedle_kernel::sql! {
                            OR rpr.profile_rev IS NULL \
                            OR s.applied_naming_script_revision IS NOT rp.naming_revision \
                            OR jsc.job_id IS NULL \
-                           OR jsc.tagging_scripts_key IS NOT rp.tagging_scripts_key \
+                           OR COALESCE(jrs.tagging_scripts_key, jps.tagging_scripts_key, jsc.tagging_scripts_key) IS NOT rp.tagging_scripts_key \
                        ), \
                        0 \
                    ) = 1 THEN 1 ELSE 0 END) AS stale_rule_tracks \
@@ -689,6 +727,8 @@ droppedneedle_kernel::sql! {
             LEFT JOIN local_track_external_identities te ON te.local_track_id = t.id AND te.provider = 'musicbrainz' \
             LEFT JOIN root_profile_revs rpr ON rpr.root_id = rp.root_id AND rpr.profile_rev = s.applied_profile_revision \
             LEFT JOIN job_scripts jsc ON jsc.job_id = s.last_operation_job_id \
+            LEFT JOIN job_root_scripts jrs ON jrs.job_id = s.last_operation_job_id AND jrs.root_id = t.root_id \
+            LEFT JOIN job_profile_scripts jps ON jps.job_id = s.last_operation_job_id AND jps.profile_id = s.applied_profile_id \
             GROUP BY t.local_album_id \
         ), \
         album_flags AS ( \
@@ -702,6 +742,7 @@ droppedneedle_kernel::sql! {
                    EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) AS is_taken_over, \
                    EXISTS (SELECT 1 FROM library_management_automatic_queue q WHERE q.local_album_id = a.id AND q.last_reason_code IS NOT NULL AND q.last_reason_code <> 'SOURCES_DEFERRED') AS has_queue_error, \
                    COALESCE(rp.policy, '') AS root_policy, \
+                   COALESCE(rp.root_enabled, 0) AS root_enabled, \
                    (rp.root_id IS NOT NULL AND COALESCE(rp.profile_id, '') <> '' \
                     AND NOT EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) \
                     AND NOT EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) \
@@ -721,22 +762,58 @@ droppedneedle_kernel::sql! {
                COALESCE(SUM(CASE WHEN is_matched THEN 1 ELSE 0 END), 0) AS matched_albums, \
                COALESCE(SUM(CASE WHEN root_policy NOT IN ('local_metadata', 'excluded') AND (is_flagged OR is_looks_wrong OR has_pending_review) THEN 1 ELSE 0 END), 0) AS needs_identification_albums, \
                COALESCE(SUM(CASE WHEN is_organized THEN 1 ELSE 0 END), 0) AS organized_albums, \
-               COALESCE(SUM(CASE WHEN NOT is_excluded AND NOT is_taken_over AND NOT is_organized AND has_stale_rules THEN 1 ELSE 0 END), 0) AS stale_rules_albums, \
-               COALESCE(SUM(CASE WHEN (is_matched OR (is_custom AND NOT is_flagged)) AND NOT is_excluded AND NOT is_taken_over AND root_policy NOT IN ('local_metadata', 'excluded') AND NOT is_organized AND NOT has_queue_error THEN 1 ELSE 0 END), 0) AS waiting_clean_albums, \
-               COALESCE(SUM(CASE WHEN NOT is_excluded AND root_policy NOT IN ('local_metadata', 'excluded') AND (is_taken_over OR has_queue_error OR is_flagged) THEN 1 ELSE 0 END), 0) AS needs_call_albums, \
+               COALESCE(SUM(CASE WHEN root_enabled = 1 AND NOT is_excluded AND NOT is_taken_over AND NOT is_organized AND has_stale_rules THEN 1 ELSE 0 END), 0) AS stale_rules_albums, \
+               COALESCE(SUM(CASE WHEN root_enabled = 1 AND (is_matched OR (is_custom AND NOT is_flagged)) AND NOT is_excluded AND NOT is_taken_over AND root_policy NOT IN ('local_metadata', 'excluded') AND NOT is_organized AND NOT has_queue_error THEN 1 ELSE 0 END), 0) AS waiting_clean_albums, \
+               COALESCE(SUM(CASE WHEN root_enabled = 1 AND NOT is_excluded AND root_policy NOT IN ('local_metadata', 'excluded') AND (is_taken_over OR has_queue_error OR is_flagged) THEN 1 ELSE 0 END), 0) AS needs_call_albums, \
                COALESCE(SUM(CASE WHEN is_excluded THEN 1 ELSE 0 END), 0) AS excluded_albums \
         FROM album_flags \
         GROUP BY root_id";
     /// Filter candidate album ids (`?1` JSON array) to only those following
-    /// older rules relative to the preview's pins (`?2` profile_id, `?3` JSON
-    /// array of accepted profile revisions, `?4` naming_revision, `?5`
-    /// tagging_scripts_key), using the same predicate as [`OVERVIEW_ROOT_COUNTS`]
-    /// and excluding excluded and taken-over albums.
+    /// older rules relative to the preview's per-root pins (`?2` JSON array of
+    /// `{root_id, profile_id, profile_revisions, naming_revision, tagging_scripts_key}`,
+    /// where `root_id = null` is the fallback pin), using the same predicate as
+    /// [`OVERVIEW_ROOT_COUNTS`] and excluding excluded and taken-over albums.
     pub(super) STALE_RULES_ALBUMS = "WITH candidate_albums AS ( \
             SELECT value AS album_id FROM json_each(?1) \
         ), \
-        accepted_profile_revs AS ( \
-            SELECT value AS profile_rev FROM json_each(?3) \
+        pin_entries AS ( \
+            SELECT json_extract(value, '$.root_id') AS root_id, \
+                   json_extract(value, '$.profile_id') AS profile_id, \
+                   json_extract(value, '$.profile_revisions') AS profile_revisions, \
+                   json_extract(value, '$.naming_revision') AS naming_revision, \
+                   COALESCE(json_extract(value, '$.tagging_scripts_key'), '') AS tagging_scripts_key \
+            FROM json_each(?2) \
+        ), \
+        pin_profile_revs AS ( \
+            SELECT pe.root_id, pr.value AS profile_rev \
+            FROM pin_entries pe, json_each(pe.profile_revisions) pr \
+        ), \
+        job_root_scripts AS ( \
+            SELECT js.job_id, \
+                   rp.key AS root_id, \
+                   json_extract(rp.value, '$.profile.id') AS profile_id, \
+                   COALESCE( \
+                       (SELECT group_concat(json_extract(ts.value, '$.id') || ':' || json_extract(ts.value, '$.revision'), char(10)) \
+                        FROM (SELECT value FROM json_each(rp.value, '$.tagging_scripts') ORDER BY CAST(key AS INTEGER)) ts), \
+                       '' \
+                   ) AS tagging_scripts_key \
+            FROM library_management_job_snapshots js, \
+                 json_each(js.profile_snapshot_json, '$.root_profiles') rp \
+            WHERE js.job_id IN ( \
+                SELECT DISTINCT s.last_operation_job_id \
+                FROM candidate_albums ca \
+                JOIN local_tracks t ON t.local_album_id = ca.album_id AND +t.availability = 'indexed' \
+                JOIN library_track_management_state s ON s.local_track_id = t.id \
+                WHERE s.last_operation_job_id IS NOT NULL \
+            ) \
+        ), \
+        job_profile_scripts AS ( \
+            SELECT job_id, \
+                   profile_id, \
+                   MIN(tagging_scripts_key) AS tagging_scripts_key \
+            FROM job_root_scripts \
+            WHERE profile_id IS NOT NULL \
+            GROUP BY job_id, profile_id \
         ), \
         job_scripts AS ( \
             SELECT js.job_id, \
@@ -759,18 +836,24 @@ droppedneedle_kernel::sql! {
         JOIN local_albums a ON a.id = ca.album_id AND " + (owned_album!("a")) + " \
         JOIN local_tracks t ON t.local_album_id = a.id AND +t.availability = 'indexed' \
         JOIN library_track_management_state s ON s.local_track_id = t.id \
-        LEFT JOIN accepted_profile_revs apr ON apr.profile_rev = s.applied_profile_revision \
+        LEFT JOIN pin_entries pe_root ON pe_root.root_id = t.root_id \
+        LEFT JOIN pin_entries pe_default ON pe_default.root_id IS NULL \
+        LEFT JOIN pin_profile_revs apr \
+          ON apr.root_id IS COALESCE(pe_root.root_id, pe_default.root_id) \
+         AND apr.profile_rev = s.applied_profile_revision \
         LEFT JOIN job_scripts jsc ON jsc.job_id = s.last_operation_job_id \
-        WHERE ?2 <> '' \
+        LEFT JOIN job_root_scripts jrs ON jrs.job_id = s.last_operation_job_id AND jrs.root_id = t.root_id \
+        LEFT JOIN job_profile_scripts jps ON jps.job_id = s.last_operation_job_id AND jps.profile_id = s.applied_profile_id \
+        WHERE COALESCE(pe_root.profile_id, pe_default.profile_id, '') <> '' \
           AND NOT EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) \
           AND NOT EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) \
           AND s.last_outcome = 'succeeded' \
           AND ( \
-              s.applied_profile_id IS NOT ?2 \
+              s.applied_profile_id IS NOT COALESCE(pe_root.profile_id, pe_default.profile_id) \
               OR apr.profile_rev IS NULL \
-              OR s.applied_naming_script_revision IS NOT ?4 \
+              OR s.applied_naming_script_revision IS NOT COALESCE(pe_root.naming_revision, pe_default.naming_revision) \
               OR jsc.job_id IS NULL \
-              OR jsc.tagging_scripts_key IS NOT ?5 \
+              OR COALESCE(jrs.tagging_scripts_key, jps.tagging_scripts_key, jsc.tagging_scripts_key) IS NOT COALESCE(pe_root.tagging_scripts_key, pe_default.tagging_scripts_key) \
           )";
     /// Most recent active/running management job for the overview card.
     pub(super) OVERVIEW_ACTIVE_JOB = "SELECT j.id, s.mode, s.phase, j.state, j.expected_work_count, \
@@ -955,6 +1038,31 @@ droppedneedle_kernel::sql! {
     pub(super) ACTIVATION_PREFLIGHT_ALBUMS = "WITH profile_revs AS ( \
             SELECT value AS profile_rev FROM json_each(?3) \
         ), \
+        job_root_scripts AS ( \
+            SELECT js.job_id, \
+                   rp.key AS root_id, \
+                   json_extract(rp.value, '$.profile.id') AS profile_id, \
+                   COALESCE( \
+                       (SELECT group_concat(json_extract(ts.value, '$.id') || ':' || json_extract(ts.value, '$.revision'), char(10)) \
+                        FROM (SELECT value FROM json_each(rp.value, '$.tagging_scripts') ORDER BY CAST(key AS INTEGER)) ts), \
+                       '' \
+                   ) AS tagging_scripts_key \
+            FROM library_management_job_snapshots js, \
+                 json_each(js.profile_snapshot_json, '$.root_profiles') rp \
+            WHERE js.job_id IN ( \
+                SELECT DISTINCT last_operation_job_id \
+                FROM library_track_management_state \
+                WHERE last_operation_job_id IS NOT NULL \
+            ) \
+        ), \
+        job_profile_scripts AS ( \
+            SELECT job_id, \
+                   profile_id, \
+                   MIN(tagging_scripts_key) AS tagging_scripts_key \
+            FROM job_root_scripts \
+            WHERE profile_id IS NOT NULL \
+            GROUP BY job_id, profile_id \
+        ), \
         job_scripts AS ( \
             SELECT js.job_id, \
                    COALESCE( \
@@ -989,7 +1097,8 @@ droppedneedle_kernel::sql! {
              AND s.applied_profile_id = ?2 \
              AND pr.profile_rev IS NOT NULL \
              AND s.applied_naming_script_revision = ?4 \
-             AND jsc.job_id IS NOT NULL AND jsc.tagging_scripts_key = ?5 \
+             AND jsc.job_id IS NOT NULL \
+             AND COALESCE(jrs.tagging_scripts_key, jps.tagging_scripts_key, jsc.tagging_scripts_key) = ?5 \
              AND s.managed_root_id = t.root_id \
              AND i.applied_album_identity_revision = COALESCE(ae.row_revision, 0) \
              AND i.applied_track_identity_revision = COALESCE(te.row_revision, 0) \
@@ -1014,6 +1123,8 @@ droppedneedle_kernel::sql! {
         LEFT JOIN local_track_external_identities te ON te.local_track_id = t.id AND te.provider = 'musicbrainz' \
         LEFT JOIN profile_revs pr ON pr.profile_rev = s.applied_profile_revision \
         LEFT JOIN job_scripts jsc ON jsc.job_id = s.last_operation_job_id \
+        LEFT JOIN job_root_scripts jrs ON jrs.job_id = s.last_operation_job_id AND jrs.root_id = t.root_id \
+        LEFT JOIN job_profile_scripts jps ON jps.job_id = s.last_operation_job_id AND jps.profile_id = s.applied_profile_id \
         WHERE a.root_id = ?1 AND " + (owned_album!("a")) + " \
         GROUP BY a.id \
         ORDER BY a.id";

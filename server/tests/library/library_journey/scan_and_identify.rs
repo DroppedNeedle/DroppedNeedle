@@ -4258,6 +4258,80 @@ async fn library_journey_undo_automatic_edition() {
     rig.stop().await;
 }
 
+/// An unconfigured Local metadata folder (absent from `root_assignments`) is
+/// not blocked as `LOCAL_METADATA_MANAGED`: one-off re-identification asks for
+/// confirmation (`LOCAL_METADATA_NEEDS_CONFIRMATION`) and succeeds once confirmed.
+#[tokio::test]
+async fn unconfigured_local_metadata_folder_allows_one_off_reidentification() {
+    let rig = Rig::start("lib-unconfigured-local-reid").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-local/01.flac", "flac_full_01.flac");
+    let _paused_at = rig.pause_identification().await;
+    app.add_library_folder("music", &music).await;
+    let track_id = rig
+        .scan_store
+        .track_at("music", "album-local/01.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = track_album(app, &headers, &track_id).await;
+
+    // Confirm root "music" is absent from stored root_assignments.
+    let (status, saved) = app
+        .call("GET", "/api/v3/settings/library-management", &headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert!(
+        saved["root_assignments"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["root_id"] != json!("music"))),
+        "music root should be unconfigured in stored root_assignments: {saved}"
+    );
+
+    app.seed_with(
+        "UPDATE local_tracks SET applied_policy = 'local_metadata' WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+    app.seed_with(
+        "INSERT INTO library_identify_reviews (id, local_album_id, reason_code, \
+         candidates_json, state, created_at, updated_at) \
+         VALUES ('rev-local-unconf', ?1, 'NO_MATCH', '[]', 'pending', 5, 5)",
+        [&album],
+    )
+    .await;
+
+    let retry = "/api/v3/library/reviews/rev-local-unconf/retry";
+    let (status, body) = app
+        .call(
+            "POST",
+            retry,
+            &headers,
+            Some(json!({"confirm_local_metadata": false, "expected_revision": 1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("LOCAL_METADATA_NEEDS_CONFIRMATION")
+    );
+
+    let (status, job) = app
+        .call(
+            "POST",
+            retry,
+            &headers,
+            Some(json!({"confirm_local_metadata": true, "expected_revision": 1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(job["kind"], json!("explicit_reidentification"));
+
+    rig.stop().await;
+}
+
 /// Two "Low" records with music and no MusicBrainz evidence: listed as a
 /// same-name group, opened, refused with a stale revision, then marked
 /// distinct, after which the group stays gone.

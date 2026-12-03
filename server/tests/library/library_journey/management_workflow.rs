@@ -184,7 +184,7 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
                     ids: vec![album.clone()],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: managed.settings_revision(),
                 expected_policy_revision: managed
                     .library
@@ -229,7 +229,7 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
                     ids: vec![album],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: managed.settings_revision(),
                 expected_policy_revision: managed
                     .library
@@ -1405,7 +1405,7 @@ async fn replan_rejects_non_preview_modes_normalizes_without_cross_root_move_and
                     ids: vec![album_a.clone()],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: managed.settings_revision(),
                 expected_policy_revision: managed
                     .library
@@ -1642,7 +1642,7 @@ async fn local_cache_only_skips_unkeyed_acoustid_and_sample_and_search_behave_ac
                     ids: vec![album_a.clone(), album_b.clone()],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: managed.settings_revision(),
                 expected_policy_revision: managed
                     .library
@@ -1882,7 +1882,7 @@ async fn preview_activity_mode_progress_and_stateless_preflight() {
                     ids: album_ids.clone(),
                     catalog_filter: None,
                 },
-                profile_id: profile_id.clone(),
+                profile_id: Some(profile_id.clone()),
                 expected_settings_revision: current.settings_revision.clone(),
                 expected_policy_revision: policy_rev.clone(),
                 idempotency_key: Some("preview-activity-progress".to_owned()),
@@ -2119,7 +2119,7 @@ async fn stale_rules_only_preview_plans_only_stale_albums() {
                     ids: vec!["music".to_owned()],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: current.settings_revision.clone(),
                 expected_policy_revision: policy_rev,
                 idempotency_key: Some("stale-rules-only-run".to_owned()),
@@ -2198,7 +2198,7 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
                     ids: vec![album_a.clone(), album_b.clone()],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: current.settings_revision.clone(),
                 expected_policy_revision: policy_rev.clone(),
                 idempotency_key: Some("deferred-preview-both".to_owned()),
@@ -2325,7 +2325,7 @@ async fn deferred_fingerprint_apply_safety_and_undo() {
                     ids: vec!["music".to_owned()],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: current.settings_revision,
                 expected_policy_revision: policy_rev,
                 idempotency_key: Some("deferred-wide-takeover".to_owned()),
@@ -2469,7 +2469,7 @@ async fn mtime_preserving_edit_without_managed_path_revision_triggers_takeover()
                     ids: vec!["music".to_owned()],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: current.settings_revision,
                 expected_policy_revision: policy_rev,
                 idempotency_key: Some("mtime-preserving-wide-preview".to_owned()),
@@ -2499,5 +2499,1127 @@ async fn mtime_preserving_edit_without_managed_path_revision_triggers_takeover()
         item.reason().map(|r| r.code.as_str()),
         Some(takeover::CHANGED_OUTSIDE),
         "mtime-preserving external edit must trigger CHANGED_OUTSIDE"
+    );
+}
+
+#[tokio::test]
+async fn multi_folder_default_profile_pins_each_folders_rules_overrides_stale_rules_and_undoes() {
+    use droppedneedle_kernel::runtime_config::sections::{
+        LibraryManagement, LibraryManagementRootAssignment, LibraryManagementRootOverrides,
+        NamingScript, TaggingScript,
+    };
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::service::PreviewRequest;
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::scan::EffectivePolicy;
+
+    let managed = ManagedLibrary::start("multi-folder-pin", |_| {}).await;
+
+    // Add a second root ("classical") with its own assigned rule set + root override.
+    let classical_dir = managed.scratch.to_path_buf().join("classical");
+    std::fs::create_dir_all(&classical_dir).expect("classical dir");
+    managed
+        .library
+        .scans
+        .add_root(
+            Some("classical".to_owned()),
+            classical_dir.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("classical root adds");
+
+    let classical_naming_id = "22222222-2222-4222-8222-222222222222";
+    let main_tag_script_id = "33333333-3333-4333-8333-333333333333";
+    managed.edit_settings(|settings: &mut LibraryManagement| {
+        settings.default_profile_id = lm::PICARD_ORGANIZER_PROFILE_ID.to_owned();
+        settings.naming_scripts.push(NamingScript {
+            id: classical_naming_id.to_owned(),
+            name: "Classical Naming".to_owned(),
+            source: "CLS-{track:02d}-{title}.{ext}".to_owned(),
+            revision: String::new(),
+            preset_origin: None,
+            preset_version: None,
+        });
+        settings.tagging_scripts.push(TaggingScript {
+            id: main_tag_script_id.to_owned(),
+            name: "Main Comment".to_owned(),
+            source: "set comment = \"main-v1\"".to_owned(),
+            revision: String::new(),
+            preset_origin: None,
+            preset_version: None,
+        });
+        if let Some(picard) = settings
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == lm::PICARD_ORGANIZER_PROFILE_ID)
+        {
+            picard
+                .metadata
+                .tagging_script_ids
+                .push(main_tag_script_id.to_owned());
+        }
+        settings
+            .root_assignments
+            .retain(|a| a.root_id != "music" && a.root_id != "classical");
+        settings
+            .root_assignments
+            .push(LibraryManagementRootAssignment {
+                root_id: "music".to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                enabled: true,
+                ..LibraryManagementRootAssignment::default()
+            });
+        settings
+            .root_assignments
+            .push(LibraryManagementRootAssignment {
+                root_id: "classical".to_owned(),
+                profile_id: Some(lm::TAG_FILES_ONLY_PROFILE_ID.to_owned()),
+                overrides: Some(LibraryManagementRootOverrides {
+                    rename_enabled: Some(true),
+                    naming_script_id: Some(classical_naming_id.to_owned()),
+                    ..LibraryManagementRootOverrides::default()
+                }),
+                enabled: true,
+                ..LibraryManagementRootAssignment::default()
+            });
+    });
+
+    let (main_album, main_tracks) = managed.add_album("Main Inbox", 1).await;
+    let (classical_album, classical_tracks) = managed
+        .add_album_in_root("classical", &classical_dir, "Classical Inbox", 1)
+        .await;
+
+    let orig_main_rel: String = managed
+        .db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&main_tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("orig main path");
+    let orig_classical_rel: String = managed
+        .db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&classical_tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("orig classical path");
+
+    // 1. Whole-library Preview with profile_id: None must pin each folder's rule set + override.
+    let management = managed.management();
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("settings");
+    let policy_rev = managed.library.core.policy_revision().expect("policy");
+    let handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned(), "classical".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                expected_settings_revision: current.settings_revision.clone(),
+                expected_policy_revision: policy_rev.clone(),
+                idempotency_key: Some("multi-folder-preview-1".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: true,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("mixed-folder preview queued");
+    assert!(management_step(&managed.library).await, "planning runs");
+
+    let items = management
+        .items(&handle.job_id, -1, 50, &Default::default())
+        .expect("items")
+        .items;
+    let main_item = items
+        .iter()
+        .find(|i| i.album_id == main_album)
+        .expect("main item");
+    let classical_item = items
+        .iter()
+        .find(|i| i.album_id == classical_album)
+        .expect("classical item");
+    assert!(
+        main_item.eligibility.writes(),
+        "main item should be ready: {:?}",
+        main_item.reason()
+    );
+    assert!(
+        classical_item.eligibility.writes(),
+        "classical item should be ready: {:?}",
+        classical_item.reason()
+    );
+
+    // Main (Picard) moves out of "Main Inbox/..."; Classical (Tags only + rename override)
+    // stays under "Classical Inbox/" with its overridden "CLS-..." filename.
+    let planned_main = main_item.dest_rel.as_deref().expect("main planned path");
+    let planned_classical = classical_item
+        .dest_rel
+        .as_deref()
+        .expect("classical planned path");
+    assert!(
+        !planned_main.starts_with("Main Inbox/"),
+        "main album should move under Picard rules, got {planned_main}"
+    );
+    assert!(
+        planned_classical.starts_with("Classical Inbox/CLS-"),
+        "classical album should stay in place and rename via root override, got {planned_classical}"
+    );
+
+    // 2. Apply and verify per-track applied profile + revision stamping and overview counts.
+    let applied = management_apply(&managed.library, &handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    assert!(managed.music.join(planned_main).exists());
+    assert!(classical_dir.join(planned_classical).exists());
+
+    let (main_prof_id, main_prof_rev, main_naming_rev): (String, String, String) = managed
+        .db()
+        .query_row(
+            "SELECT applied_profile_id, applied_profile_revision, applied_naming_script_revision \
+             FROM library_track_management_state WHERE local_track_id = ?1",
+            [&main_tracks[0]],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("main track management state");
+    let (cls_prof_id, cls_prof_rev, cls_naming_rev): (String, String, String) = managed
+        .db()
+        .query_row(
+            "SELECT applied_profile_id, applied_profile_revision, applied_naming_script_revision \
+             FROM library_track_management_state WHERE local_track_id = ?1",
+            [&classical_tracks[0]],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("classical track management state");
+    assert_eq!(main_prof_id, lm::PICARD_ORGANIZER_PROFILE_ID);
+    assert_eq!(cls_prof_id, lm::TAG_FILES_ONLY_PROFILE_ID);
+    assert_ne!(main_prof_rev, cls_prof_rev);
+    assert_ne!(main_naming_rev, cls_naming_rev);
+
+    let ov = management.overview().expect("overview after apply");
+    assert_eq!(ov.organized_albums, 2);
+    assert_eq!(ov.waiting_clean_albums, 0);
+    assert_eq!(ov.stale_rules_albums, 0);
+
+    // 3. Edit ONLY Classical's naming script -> only Classical becomes stale in overview AND
+    // in a whole-library stale_rules_only preview with profile_id: None.
+    managed.edit_settings(|settings: &mut LibraryManagement| {
+        if let Some(script) = settings
+            .naming_scripts
+            .iter_mut()
+            .find(|s| s.id == classical_naming_id)
+        {
+            script.source = "CLASSICAL-{track:02d}-{title}.{ext}".to_owned();
+        }
+    });
+    let ov_stale = management.overview().expect("overview after script edit");
+    assert_eq!(ov_stale.organized_albums, 1);
+    assert_eq!(ov_stale.stale_rules_albums, 1);
+
+    let current_after = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("settings after edit");
+    let stale_handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned(), "classical".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                expected_settings_revision: current_after.settings_revision,
+                expected_policy_revision: policy_rev,
+                idempotency_key: Some("multi-folder-stale-only".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: true,
+                stale_rules_only: true,
+            },
+            "admin",
+        )
+        .expect("stale-only preview queued");
+    assert!(
+        management_step(&managed.library).await,
+        "stale planning runs"
+    );
+    let stale_items = management
+        .items(&stale_handle.job_id, -1, 50, &Default::default())
+        .expect("stale items")
+        .items;
+    assert_eq!(
+        stale_items.len(),
+        1,
+        "only the classical album should be stale, got {:?}",
+        stale_items.iter().map(|i| &i.album_id).collect::<Vec<_>>()
+    );
+    assert_eq!(stale_items[0].album_id, classical_album);
+    assert!(
+        stale_items[0]
+            .dest_rel
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("Classical Inbox/CLASSICAL-"),
+        "stale replan must use classical's updated naming script, got dest={:?} eligibility={:?} reason={:?}",
+        stale_items[0].dest_rel,
+        stale_items[0].eligibility,
+        stale_items[0].reason()
+    );
+    let stale_detail = management
+        .detail(&stale_handle.job_id)
+        .expect("stale detail");
+    management
+        .discard(&stale_handle.job_id, stale_detail.job.row_revision)
+        .expect("discard stale preview");
+
+    // 4. Undo the mixed-folder apply and verify both albums restore to their original paths.
+    let undo = management
+        .undo_preview(
+            &applied.job.id,
+            applied.job.row_revision,
+            "multi-folder-undo-1",
+            "admin",
+        )
+        .expect("undo preview queued");
+    assert!(management_step(&managed.library).await, "undo plans");
+    let undone = management_apply(&managed.library, &undo).await;
+    assert_eq!(undone.job.state.as_str(), "succeeded");
+    assert!(managed.music.join(&orig_main_rel).exists());
+    assert!(classical_dir.join(&orig_classical_rel).exists());
+}
+
+#[tokio::test]
+async fn single_folder_direct_organize_pins_folders_assigned_rules_and_overrides() {
+    use droppedneedle_kernel::runtime_config::sections::{
+        LibraryManagement, LibraryManagementRootAssignment, LibraryManagementRootOverrides,
+        NamingScript,
+    };
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::service::DirectOrganizeRequest;
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::scan::EffectivePolicy;
+
+    let managed = ManagedLibrary::start("single-folder-direct", |_| {}).await;
+    let classical_dir = managed.scratch.to_path_buf().join("classical");
+    std::fs::create_dir_all(&classical_dir).expect("classical dir");
+    managed
+        .library
+        .scans
+        .add_root(
+            Some("classical".to_owned()),
+            classical_dir.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("classical root adds");
+
+    let classical_naming_id = "44444444-4444-4444-8444-444444444444";
+    managed.edit_settings(|settings: &mut LibraryManagement| {
+        // Global default is Picard (moves + renames), while Classical is Tags Only + custom rename override.
+        settings.default_profile_id = lm::PICARD_ORGANIZER_PROFILE_ID.to_owned();
+        settings.naming_scripts.push(NamingScript {
+            id: classical_naming_id.to_owned(),
+            name: "Classical Direct Naming".to_owned(),
+            source: "DIRCLS-{track:02d}-{title}.{ext}".to_owned(),
+            revision: String::new(),
+            preset_origin: None,
+            preset_version: None,
+        });
+        settings
+            .root_assignments
+            .retain(|a| a.root_id != "classical");
+        settings
+            .root_assignments
+            .push(LibraryManagementRootAssignment {
+                root_id: "classical".to_owned(),
+                profile_id: Some(lm::TAG_FILES_ONLY_PROFILE_ID.to_owned()),
+                overrides: Some(LibraryManagementRootOverrides {
+                    rename_enabled: Some(true),
+                    naming_script_id: Some(classical_naming_id.to_owned()),
+                    ..LibraryManagementRootOverrides::default()
+                }),
+                enabled: true,
+                ..LibraryManagementRootAssignment::default()
+            });
+    });
+
+    let (_classical_album, classical_tracks) = managed
+        .add_album_in_root("classical", &classical_dir, "Solo Classical", 1)
+        .await;
+
+    let management = managed.management();
+    let handle = management
+        .direct_organize(
+            DirectOrganizeRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["classical".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                limit: None,
+                idempotency_key: "direct-classical-1".to_owned(),
+                target_root_id: None,
+                overrides: None,
+            },
+            "admin",
+        )
+        .expect("direct organize queued");
+    assert_eq!(handle.selected_album_count, 1);
+
+    while management_step(&managed.library).await {}
+    let finished = management.detail(&handle.job_id).expect("finished");
+    assert_eq!(finished.job.state.as_str(), "succeeded");
+
+    let (rel_path, prof_id): (String, String) = managed
+        .db()
+        .query_row(
+            "SELECT lt.relative_path, ms.applied_profile_id \
+             FROM local_tracks lt \
+             JOIN library_track_management_state ms ON ms.local_track_id = lt.id \
+             WHERE lt.id = ?1",
+            [&classical_tracks[0]],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("classical track applied state");
+    assert_eq!(
+        prof_id,
+        lm::TAG_FILES_ONLY_PROFILE_ID,
+        "direct organize with profile_id: None must use classical's assigned profile, not global default"
+    );
+    assert!(
+        rel_path.starts_with("Solo Classical/DIRCLS-"),
+        "direct organize must apply classical's root override (stay in folder + custom naming), got {rel_path}"
+    );
+}
+
+#[tokio::test]
+async fn left_alone_folder_excluded_from_overview_and_wide_runs_while_unconfigured_defaults_enabled()
+ {
+    use droppedneedle_kernel::runtime_config::sections::{
+        LibraryManagement, LibraryManagementRootAssignment,
+    };
+    use droppedneedle_library::management::models::{ManagementError, Selection, SelectionKind};
+    use droppedneedle_library::management::overview::RootActivationState;
+    use droppedneedle_library::management::service::{
+        DirectOrganizeRequest, NO_MANAGED_FOLDERS, PreviewRequest,
+    };
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::scan::EffectivePolicy;
+
+    let managed = ManagedLibrary::start("left-alone-roots", |_| {}).await;
+
+    let archive_dir = managed.scratch.to_path_buf().join("archive");
+    let fresh_dir = managed.scratch.to_path_buf().join("fresh");
+    std::fs::create_dir_all(&archive_dir).expect("archive dir");
+    std::fs::create_dir_all(&fresh_dir).expect("fresh dir");
+    managed
+        .library
+        .scans
+        .add_root(
+            Some("archive".to_owned()),
+            archive_dir.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("archive root adds");
+    managed
+        .library
+        .scans
+        .add_root(
+            Some("fresh".to_owned()),
+            fresh_dir.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("fresh root adds");
+
+    // "music": enabled = true; "archive": explicitly enabled = false ("left alone");
+    // "fresh": absent from root_assignments (unconfigured -> defaults enabled = true, automatic OFF).
+    managed.edit_settings(|settings: &mut LibraryManagement| {
+        settings.default_profile_id = lm::PICARD_ORGANIZER_PROFILE_ID.to_owned();
+        settings
+            .root_assignments
+            .retain(|a| a.root_id != "music" && a.root_id != "archive" && a.root_id != "fresh");
+        settings
+            .root_assignments
+            .push(LibraryManagementRootAssignment {
+                root_id: "music".to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                enabled: true,
+                ..LibraryManagementRootAssignment::default()
+            });
+        settings
+            .root_assignments
+            .push(LibraryManagementRootAssignment {
+                root_id: "archive".to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                enabled: false,
+                ..LibraryManagementRootAssignment::default()
+            });
+    });
+
+    let (main_album, _) = managed.add_album("Enabled Main", 1).await;
+    let (archive_album, archive_tracks) = managed
+        .add_album_in_root("archive", &archive_dir, "Left Alone Archive", 1)
+        .await;
+    let (fresh_album, _) = managed
+        .add_album_in_root("fresh", &fresh_dir, "Unconfigured Fresh", 1)
+        .await;
+
+    let archive_orig_rel: String = managed
+        .db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&archive_tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("archive orig path");
+
+    // 1. Overview must exclude "archive" from actionable counts and expose enabled per root.
+    let management = managed.management();
+    let ov = management.overview().expect("overview");
+    assert_eq!(
+        ov.waiting_clean_albums, 2,
+        "only music + fresh count as waiting"
+    );
+    assert_eq!(ov.needs_call_albums, 0);
+    assert_eq!(ov.stale_rules_albums, 0);
+
+    let r_music = ov
+        .roots
+        .iter()
+        .find(|r| r.root_id == "music")
+        .expect("music");
+    let r_archive = ov
+        .roots
+        .iter()
+        .find(|r| r.root_id == "archive")
+        .expect("archive");
+    let r_fresh = ov
+        .roots
+        .iter()
+        .find(|r| r.root_id == "fresh")
+        .expect("fresh");
+    assert!(r_music.enabled);
+    assert_eq!(r_music.waiting_clean_albums, 1);
+    assert!(!r_archive.enabled);
+    assert_eq!(r_archive.waiting_clean_albums, 0);
+    assert_eq!(r_archive.needs_call_albums, 0);
+    assert_eq!(r_archive.stale_rules_albums, 0);
+    assert!(
+        r_fresh.enabled,
+        "unconfigured folder must default enabled = true"
+    );
+    assert_eq!(r_fresh.activation_state, RootActivationState::Off);
+    assert_eq!(r_fresh.waiting_clean_albums, 1);
+
+    // 2. Targeting ONLY the left-alone folder refuses with NO_MANAGED_FOLDERS on both Preview & Direct Organize.
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("settings");
+    let policy_rev = managed.library.core.policy_revision().expect("policy");
+    let err_preview = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["archive".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                expected_settings_revision: current.settings_revision.clone(),
+                expected_policy_revision: policy_rev.clone(),
+                idempotency_key: Some("only-left-alone-preview".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: false,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect_err("preview of only left-alone folder must be refused");
+    match err_preview {
+        ManagementError::Refused(refused) => assert_eq!(refused.code, NO_MANAGED_FOLDERS.code),
+        other => panic!("expected Refused(NO_MANAGED_FOLDERS), got {other:?}"),
+    }
+
+    let err_direct = management
+        .direct_organize(
+            DirectOrganizeRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["archive".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                limit: None,
+                idempotency_key: "only-left-alone-direct".to_owned(),
+                target_root_id: None,
+                overrides: None,
+            },
+            "admin",
+        )
+        .expect_err("direct organize of only left-alone folder must be refused");
+    match err_direct {
+        ManagementError::Refused(refused) => assert_eq!(refused.code, NO_MANAGED_FOLDERS.code),
+        other => panic!("expected Refused(NO_MANAGED_FOLDERS), got {other:?}"),
+    }
+
+    // 3. Whole-library Preview skips "archive" and includes both "music" and "fresh".
+    let wide_preview = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned(), "archive".to_owned(), "fresh".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                expected_settings_revision: current.settings_revision.clone(),
+                expected_policy_revision: policy_rev.clone(),
+                idempotency_key: Some("wide-skips-left-alone".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: false,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("wide preview queued");
+    assert!(
+        management_step(&managed.library).await,
+        "wide preview plans"
+    );
+    let wide_items = management
+        .items(&wide_preview.job_id, -1, 50, &Default::default())
+        .expect("wide items")
+        .items;
+    let wide_albums: Vec<&str> = wide_items.iter().map(|i| i.album_id.as_str()).collect();
+    assert!(wide_albums.contains(&main_album.as_str()));
+    assert!(wide_albums.contains(&fresh_album.as_str()));
+    assert!(
+        !wide_albums.contains(&archive_album.as_str()),
+        "wide preview must skip enabled: false folder, got {wide_albums:?}"
+    );
+    let wide_detail = management
+        .detail(&wide_preview.job_id)
+        .expect("wide detail");
+    management
+        .discard(&wide_preview.job_id, wide_detail.job.row_revision)
+        .expect("discard wide preview");
+
+    // 4. Whole-library Try 5 (limit: Some(5)) skips "archive" and organizes only "music" + "fresh".
+    let try5 = management
+        .direct_organize(
+            DirectOrganizeRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned(), "archive".to_owned(), "fresh".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                limit: Some(5),
+                idempotency_key: "try5-skips-left-alone".to_owned(),
+                target_root_id: None,
+                overrides: None,
+            },
+            "admin",
+        )
+        .expect("try 5 queued");
+    assert_eq!(try5.selected_album_count, 2);
+    while management_step(&managed.library).await {}
+    let finished = management.detail(&try5.job_id).expect("try5 finished");
+    assert_eq!(finished.job.state.as_str(), "succeeded");
+    assert_eq!(finished.job.succeeded_count, 2);
+
+    // Archive file must still sit at its original path with no applied management row.
+    assert!(archive_dir.join(&archive_orig_rel).exists());
+    let archive_applied: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT applied_profile_id FROM library_track_management_state WHERE local_track_id = ?1",
+            [&archive_tracks[0]],
+            |row| row.get(0),
+        )
+        .ok()
+        .flatten();
+    assert!(
+        archive_applied.is_none(),
+        "left-alone folder track must remain untouched, got {archive_applied:?}"
+    );
+
+    // 5. Explicit single-album SelectionKind::Albums on an archive album still works.
+    let single_preview = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![archive_album.clone()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                expected_settings_revision: current.settings_revision,
+                expected_policy_revision: policy_rev,
+                idempotency_key: Some("explicit-single-album-in-archive".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: false,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("explicit single-album preview still allowed");
+    assert!(management_step(&managed.library).await);
+    let single_items = management
+        .items(&single_preview.job_id, -1, 10, &Default::default())
+        .expect("single items")
+        .items;
+    assert_eq!(single_items.len(), 1);
+    assert_eq!(single_items[0].album_id, archive_album);
+}
+
+#[tokio::test]
+async fn disabling_folder_after_queue_stales_preview_and_blocks_direct_organize_and_cross_root_tracks()
+ {
+    use droppedneedle_kernel::runtime_config::sections::{
+        LibraryManagement, LibraryManagementRootAssignment,
+    };
+    use droppedneedle_library::management::models::{ManagementError, Selection, SelectionKind};
+    use droppedneedle_library::management::service::{
+        ApplyRequest, DirectOrganizeRequest, PreviewRequest,
+    };
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::scan::EffectivePolicy;
+
+    let managed = ManagedLibrary::start("disable-post-queue", |_| {}).await;
+    let classical_dir = managed.scratch.to_path_buf().join("classical");
+    std::fs::create_dir_all(&classical_dir).expect("classical dir");
+    managed
+        .library
+        .scans
+        .add_root(
+            Some("classical".to_owned()),
+            classical_dir.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("classical root adds");
+
+    let set_classical_enabled = |enabled: bool| {
+        managed.edit_settings(|settings: &mut LibraryManagement| {
+            settings
+                .root_assignments
+                .retain(|a| a.root_id != "music" && a.root_id != "classical");
+            settings
+                .root_assignments
+                .push(LibraryManagementRootAssignment {
+                    root_id: "music".to_owned(),
+                    profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                    enabled: true,
+                    ..LibraryManagementRootAssignment::default()
+                });
+            settings
+                .root_assignments
+                .push(LibraryManagementRootAssignment {
+                    root_id: "classical".to_owned(),
+                    profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                    enabled,
+                    ..LibraryManagementRootAssignment::default()
+                });
+        });
+    };
+    set_classical_enabled(true);
+
+    let (_main_album, _) = managed.add_album("Main Keep", 1).await;
+    let (_classical_album, classical_tracks) = managed
+        .add_album_in_root("classical", &classical_dir, "Classical Disable", 1)
+        .await;
+    let classical_orig_rel: String = managed
+        .db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&classical_tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("classical orig path");
+
+    let management = managed.management();
+    let policy_rev = managed.library.core.policy_revision().expect("policy");
+
+    // 1. Turning a folder to enabled: false between preview and apply stales the preview
+    // and refuses apply with Conflict.
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("settings");
+    let preview = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned(), "classical".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                expected_settings_revision: current.settings_revision,
+                expected_policy_revision: policy_rev.clone(),
+                idempotency_key: Some("disable-between-preview-and-apply".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: true,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("preview queued");
+    assert!(management_step(&managed.library).await, "preview plans");
+
+    set_classical_enabled(false);
+    let stale_detail = management.detail(&preview.job_id).expect("stale detail");
+    assert!(
+        !stale_detail.stale_reasons.is_empty(),
+        "disabling a folder must mark an active root-wide preview stale"
+    );
+    assert!(!stale_detail.ready_for_confirmation);
+    let err = management
+        .apply(
+            &preview.job_id,
+            ApplyRequest {
+                preview_token: preview.preview_token.clone(),
+                expected_row_revision: stale_detail.job.row_revision,
+                idempotency_key: "apply-after-disable".to_owned(),
+                confirmation: true,
+                selection: None,
+            },
+            "admin",
+        )
+        .expect_err("apply must refuse after folder disabled");
+    assert!(
+        matches!(err, ManagementError::Conflict(_)),
+        "expected Conflict, got {err:?}"
+    );
+    management
+        .discard(&preview.job_id, stale_detail.job.row_revision)
+        .expect("discard stale preview");
+
+    // 2. Turning a folder to enabled: false after direct_organize is queued (even though
+    // direct_organize narrows selection_json to SelectionKind::Albums) must stop it from
+    // planning/applying writes to the disabled folder.
+    set_classical_enabled(true);
+    let direct = management
+        .direct_organize(
+            DirectOrganizeRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["classical".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                limit: None,
+                idempotency_key: "direct-disable-post-queue".to_owned(),
+                target_root_id: None,
+                overrides: None,
+            },
+            "admin",
+        )
+        .expect("direct organize queued");
+    assert_eq!(direct.selected_album_count, 1);
+
+    set_classical_enabled(false);
+    while management_step(&managed.library).await {}
+
+    let direct_detail = management.detail(&direct.job_id).expect("direct detail");
+    assert!(
+        !direct_detail.stale_reasons.is_empty(),
+        "direct_organize must become stale when its folder is disabled post-queue"
+    );
+    assert_eq!(
+        direct_detail.job.succeeded_count, 0,
+        "direct_organize must not write after folder disabled post-queue"
+    );
+    assert!(classical_dir.join(&classical_orig_rel).exists());
+    let applied_row: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT applied_profile_id FROM library_track_management_state WHERE local_track_id = ?1",
+            [&classical_tracks[0]],
+            |row| row.get(0),
+        )
+        .ok()
+        .flatten();
+    assert!(
+        applied_row.is_none(),
+        "disabled folder track must remain unwritten, got {applied_row:?}"
+    );
+    management
+        .discard(&direct.job_id, direct_detail.job.row_revision)
+        .expect("discard stale direct organize");
+
+    // 3. A cross-root album whose local_albums.root_id is enabled ("music") but which
+    // has a track sitting in an enabled: false root ("classical") must be skipped by
+    // plan_preview under SelectionKind::Roots.
+    let (cross_album, cross_tracks) = managed.add_album("Cross Root Album", 2).await;
+    managed
+        .db()
+        .execute(
+            "UPDATE local_tracks SET root_id = 'classical' WHERE id = ?1",
+            [&cross_tracks[1]],
+        )
+        .expect("move second track to disabled root");
+
+    let current_cross = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("settings");
+    let cross_preview = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: None,
+                expected_settings_revision: current_cross.settings_revision,
+                expected_policy_revision: policy_rev,
+                idempotency_key: Some("skip-cross-root-disabled-track".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: true,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("cross-root preview queued");
+    assert!(management_step(&managed.library).await);
+    let cross_items = management
+        .items(&cross_preview.job_id, -1, 50, &Default::default())
+        .expect("cross items")
+        .items;
+    assert!(
+        cross_items.iter().all(|item| item.album_id != cross_album),
+        "album with a track in a disabled root must be skipped by plan_preview"
+    );
+}
+
+#[tokio::test]
+async fn editing_folder_profile_or_overrides_stales_root_assigned_preview() {
+    use droppedneedle_kernel::runtime_config::sections::{
+        LibraryManagement, LibraryManagementRootAssignment, LibraryManagementRootOverrides,
+    };
+    use droppedneedle_library::management::models::{ManagementError, Selection, SelectionKind};
+    use droppedneedle_library::management::service::{ApplyRequest, PreviewRequest};
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::scan::EffectivePolicy;
+
+    let managed = ManagedLibrary::start("stale-root-assign-edits", |_| {}).await;
+    let classical_dir = managed.scratch.to_path_buf().join("classical");
+    std::fs::create_dir_all(&classical_dir).expect("classical dir");
+    managed
+        .library
+        .scans
+        .add_root(
+            Some("classical".to_owned()),
+            classical_dir.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("classical root adds");
+
+    let configure_roots =
+        |classical_profile: &str, classical_overrides: Option<LibraryManagementRootOverrides>| {
+            managed.edit_settings(|settings: &mut LibraryManagement| {
+                settings.default_profile_id = lm::PICARD_ORGANIZER_PROFILE_ID.to_owned();
+                settings
+                    .root_assignments
+                    .retain(|a| a.root_id != "music" && a.root_id != "classical");
+                settings
+                    .root_assignments
+                    .push(LibraryManagementRootAssignment {
+                        root_id: "music".to_owned(),
+                        profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                        enabled: true,
+                        ..LibraryManagementRootAssignment::default()
+                    });
+                settings
+                    .root_assignments
+                    .push(LibraryManagementRootAssignment {
+                        root_id: "classical".to_owned(),
+                        profile_id: Some(classical_profile.to_owned()),
+                        overrides: classical_overrides.clone(),
+                        enabled: true,
+                        ..LibraryManagementRootAssignment::default()
+                    });
+            });
+        };
+
+    let (_main_album, _) = managed.add_album("Stale Assign Main", 1).await;
+    let (_classical_album, _) = managed
+        .add_album_in_root("classical", &classical_dir, "Stale Assign Classical", 1)
+        .await;
+
+    let management = managed.management();
+    let policy_rev = managed.library.core.policy_revision().expect("policy");
+
+    let make_preview = |key: &str| {
+        let current = managed
+            .library
+            .management_settings
+            .get_settings()
+            .expect("settings");
+        management
+            .create_preview(
+                PreviewRequest {
+                    selection: Selection {
+                        kind: SelectionKind::Roots,
+                        ids: vec!["music".to_owned(), "classical".to_owned()],
+                        catalog_filter: None,
+                    },
+                    profile_id: None,
+                    expected_settings_revision: current.settings_revision,
+                    expected_policy_revision: policy_rev.clone(),
+                    idempotency_key: Some(key.to_owned()),
+                    target_root_id: None,
+                    overrides: None,
+                    include_organized: false,
+                    fetch_online: true,
+                    stale_rules_only: false,
+                },
+                "admin",
+            )
+            .expect("preview queued")
+    };
+
+    let assert_stale_and_refused = |job_id: &str, token: &str, apply_key: &str, label: &str| {
+        let detail = management.detail(job_id).expect("detail");
+        assert!(
+            !detail.stale_reasons.is_empty(),
+            "{label}: expected stale_reasons, got empty"
+        );
+        assert!(!detail.ready_for_confirmation);
+        let err = management
+            .apply(
+                job_id,
+                ApplyRequest {
+                    preview_token: token.to_owned(),
+                    expected_row_revision: detail.job.row_revision,
+                    idempotency_key: apply_key.to_owned(),
+                    confirmation: true,
+                    selection: None,
+                },
+                "admin",
+            )
+            .expect_err("apply must refuse stale preview");
+        assert!(
+            matches!(err, ManagementError::Conflict(_)),
+            "{label}: expected Conflict, got {err:?}"
+        );
+        management
+            .discard(job_id, detail.job.row_revision)
+            .expect("discard stale preview");
+    };
+
+    // 1a. Collapsed single-profile (both roots identical -> root_profiles empty,
+    // use_root_assignments = true): editing a folder's overrides stales the preview.
+    configure_roots(lm::PICARD_ORGANIZER_PROFILE_ID, None);
+    let p1 = make_preview("collapsed-override-edit");
+    assert!(management_step(&managed.library).await);
+    assert!(
+        management
+            .detail(&p1.job_id)
+            .expect("d")
+            .stale_reasons
+            .is_empty()
+    );
+    configure_roots(
+        lm::PICARD_ORGANIZER_PROFILE_ID,
+        Some(LibraryManagementRootOverrides {
+            move_enabled: Some(false),
+            ..LibraryManagementRootOverrides::default()
+        }),
+    );
+    assert_stale_and_refused(
+        &p1.job_id,
+        &p1.preview_token,
+        "apply-collapsed-override",
+        "collapsed override edit",
+    );
+
+    // 1b. Collapsed single-profile: editing a folder's profile_id stales the preview.
+    configure_roots(lm::PICARD_ORGANIZER_PROFILE_ID, None);
+    let p2 = make_preview("collapsed-profile-edit");
+    assert!(management_step(&managed.library).await);
+    assert!(
+        management
+            .detail(&p2.job_id)
+            .expect("d")
+            .stale_reasons
+            .is_empty()
+    );
+    configure_roots(lm::TAG_FILES_ONLY_PROFILE_ID, None);
+    assert_stale_and_refused(
+        &p2.job_id,
+        &p2.preview_token,
+        "apply-collapsed-profile",
+        "collapsed profile_id edit",
+    );
+
+    // 2a. Populated root_profiles (roots diverge): editing a folder's overrides stales the preview.
+    let p3 = make_preview("populated-override-edit");
+    assert!(management_step(&managed.library).await);
+    assert!(
+        management
+            .detail(&p3.job_id)
+            .expect("d")
+            .stale_reasons
+            .is_empty()
+    );
+    configure_roots(
+        lm::TAG_FILES_ONLY_PROFILE_ID,
+        Some(LibraryManagementRootOverrides {
+            rename_enabled: Some(true),
+            ..LibraryManagementRootOverrides::default()
+        }),
+    );
+    assert_stale_and_refused(
+        &p3.job_id,
+        &p3.preview_token,
+        "apply-populated-override",
+        "populated override edit",
+    );
+
+    // 2b. Populated root_profiles: editing a folder's profile_id stales the preview.
+    let p4 = make_preview("populated-profile-edit");
+    assert!(management_step(&managed.library).await);
+    assert!(
+        management
+            .detail(&p4.job_id)
+            .expect("d")
+            .stale_reasons
+            .is_empty()
+    );
+    configure_roots(lm::NAMES_AND_FOLDERS_PROFILE_ID, None);
+    assert_stale_and_refused(
+        &p4.job_id,
+        &p4.preview_token,
+        "apply-populated-profile",
+        "populated profile_id edit",
     );
 }

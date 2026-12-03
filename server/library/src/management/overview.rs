@@ -36,6 +36,7 @@ pub struct OverviewRootSummary {
     pub root_id: String,
     pub name: String,
     pub policy: IdentificationPolicy,
+    pub enabled: bool,
     pub assigned_profile_id: String,
     pub activation_state: RootActivationState,
     pub waiting_clean_albums: i64,
@@ -92,6 +93,7 @@ pub struct ManagementOverviewResponse {
 struct RootPinPayload {
     root_id: String,
     policy: &'static str,
+    enabled: bool,
     profile_id: String,
     profile_revisions: Vec<String>,
     naming_revision: String,
@@ -110,6 +112,13 @@ fn profile_name_from_json(json: &str) -> String {
     serde_json::from_str::<serde_json::Value>(json)
         .ok()
         .and_then(|value| {
+            if value
+                .get("root_profiles")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|map| map.len() > 1)
+            {
+                return Some("Folder defaults".to_owned());
+            }
             value
                 .pointer("/profile/name")
                 .and_then(serde_json::Value::as_str)
@@ -148,12 +157,14 @@ impl Management {
             String,
             String,
             IdentificationPolicy,
+            bool,
             String,
             RootActivationState,
         )> = Vec::with_capacity(library.library_roots.len());
 
         for root in &library.library_roots {
             let assignment = profile::root_assignment(&stored, &root.id);
+            let enabled = assignment.enabled;
             let assigned_profile_id = assignment
                 .profile_id
                 .clone()
@@ -217,6 +228,7 @@ impl Management {
             root_pins.push(RootPinPayload {
                 root_id: root.id.clone(),
                 policy: policy_str(root.policy),
+                enabled,
                 profile_id,
                 profile_revisions,
                 naming_revision,
@@ -226,6 +238,7 @@ impl Management {
                 root.id.clone(),
                 root.label.clone(),
                 root.policy,
+                enabled,
                 assigned_profile_id,
                 activation_state,
             ));
@@ -311,12 +324,13 @@ impl Management {
         let roots = root_meta
             .into_iter()
             .map(
-                |(root_id, name, policy, assigned_profile_id, activation_state)| {
+                |(root_id, name, policy, enabled, assigned_profile_id, activation_state)| {
                     let counts = by_root.get(&root_id);
                     OverviewRootSummary {
                         root_id,
                         name,
                         policy,
+                        enabled,
                         assigned_profile_id,
                         activation_state,
                         waiting_clean_albums: counts.map_or(0, |c| c.waiting_clean_albums),

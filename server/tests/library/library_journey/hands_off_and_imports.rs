@@ -4046,7 +4046,7 @@ async fn import_and_management_name_a_file_alike() {
                         ids: vec![imported.album_id.clone()],
                         catalog_filter: None,
                     },
-                    profile_id: format!("profile-{n}"),
+                    profile_id: Some(format!("profile-{n}")),
                     expected_settings_revision: lm::settings_revision(&settings),
                     expected_policy_revision: library
                         .core

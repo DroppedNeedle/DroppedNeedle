@@ -411,6 +411,20 @@ pub struct JobIntent {
     /// Optional subset of bundle ordinals requested for an undo job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo_bundle_ordinals: Option<Vec<i64>>,
+    /// True when the job was created with `profile_id: None` so each folder uses
+    /// its own assigned rule set and folder overrides (even when all touched roots
+    /// resolved to the same effective profile at creation time).
+    #[serde(default)]
+    pub use_root_assignments: bool,
+    /// Request-level overrides supplied alongside `profile_id: None`, kept so
+    /// staleness checks and re-plans re-derive each root's effective profile accurately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_overrides: Option<LibraryManagementRootOverrides>,
+    /// True when the original request targeted library folders (`SelectionKind::Roots`),
+    /// even after `direct_organize` narrows `selection_json` to `SelectionKind::Albums`,
+    /// so post-queue `enabled: false` checks still apply during planning and staleness checks.
+    #[serde(default)]
+    pub enforce_enabled_roots: bool,
 }
 
 /// Mode for undoing an applied management operation.
@@ -524,6 +538,57 @@ pub struct PinnedProfile {
     /// The manual overrides the preview was asked with.
     #[serde(default)]
     pub overrides: Option<LibraryManagementRootOverrides>,
+    /// Per-root effective pinned profiles when a multi-root run resolves to
+    /// different rule sets or folder overrides across roots. Empty when one
+    /// effective profile governs the entire run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub root_profiles: BTreeMap<String, PinnedProfile>,
+}
+
+impl PinnedProfile {
+    /// The effective pinned profile for `root_id`, falling back to `self`
+    /// when one profile governs the whole run or `root_id` is not separately mapped.
+    pub fn for_root(&self, root_id: &str) -> &Self {
+        self.root_profiles.get(root_id).unwrap_or(self)
+    }
+
+    /// True when this snapshot carries per-root effective profiles.
+    pub fn has_root_profiles(&self) -> bool {
+        !self.root_profiles.is_empty()
+    }
+
+    /// Every effective pinned profile represented by this snapshot.
+    pub fn all_effective(&self) -> Vec<&Self> {
+        if self.root_profiles.is_empty() {
+            vec![self]
+        } else {
+            self.root_profiles.values().collect()
+        }
+    }
+
+    /// True when two single-root pinned profiles resolve to the same effective
+    /// profile, naming scripts, tagging scripts, and overrides.
+    pub fn same_effective(&self, other: &Self) -> bool {
+        self.profile.id == other.profile.id
+            && self.profile.revision == other.profile.revision
+            && self.naming_script.id == other.naming_script.id
+            && self.naming_script.revision == other.naming_script.revision
+            && self
+                .multi_disc_naming_script
+                .as_ref()
+                .map(|script| (&script.id, &script.revision))
+                == other
+                    .multi_disc_naming_script
+                    .as_ref()
+                    .map(|script| (&script.id, &script.revision))
+            && self.tagging_scripts.len() == other.tagging_scripts.len()
+            && self
+                .tagging_scripts
+                .iter()
+                .zip(&other.tagging_scripts)
+                .all(|(a, b)| a.id == b.id && a.revision == b.revision)
+            && self.overrides == other.overrides
+    }
 }
 
 /// Revisions a preview is pinned to; apply refuses when any moved.

@@ -54,7 +54,9 @@ const ORGANIZED_CHECKPOINT: i64 = 100;
 /// A request for a new preview.
 pub struct PreviewRequest {
     pub selection: Selection,
-    pub profile_id: String,
+    /// Optional explicit profile override. When `None`, each folder uses its
+    /// own assigned rule set and folder overrides.
+    pub profile_id: Option<String>,
     pub expected_settings_revision: String,
     pub expected_policy_revision: String,
     pub idempotency_key: Option<String>,
@@ -174,6 +176,69 @@ pub const STALE_REVISION: crate::reasons::Reason = crate::reasons::Reason {
     message: "This preview changed since the page loaded.",
     action: "Reload the preview and try again.",
 };
+
+/// Refusal when a `SelectionKind::Roots` request selects only folders left
+/// alone (`enabled: false`), leaving zero managed folders to operate on.
+pub const NO_MANAGED_FOLDERS: crate::reasons::Reason = crate::reasons::Reason {
+    code: "NO_MANAGED_FOLDERS",
+    message: "None of the selected folders are turned on for organizing.",
+    action: "Turn on at least one folder in Rules first.",
+};
+
+/// Owned per-root pin values used to build [`OrganizedPins`] without repeated
+/// hashing or cloning across albums.
+struct RootOrganizedPins {
+    profile_id: String,
+    profile_revision: String,
+    older_profile_revisions: Vec<String>,
+    naming_revision: String,
+    tagging_scripts: Vec<organized::ScriptPin>,
+}
+
+impl RootOrganizedPins {
+    fn from_pinned(pinned: &PinnedProfile) -> Self {
+        Self {
+            profile_id: pinned.profile.id.clone(),
+            profile_revision: pinned.profile.revision.clone(),
+            older_profile_revisions: profile::pre_migration_revisions(&pinned.profile),
+            naming_revision: crate::management::settings::naming_policy_revision(
+                &pinned.naming_script,
+                pinned.multi_disc_naming_script.as_ref(),
+            ),
+            tagging_scripts: organized::script_pins(&pinned.tagging_scripts),
+        }
+    }
+
+    fn as_pins<'a>(&'a self, expected_root: Option<&'a str>) -> OrganizedPins<'a> {
+        OrganizedPins {
+            profile_id: &self.profile_id,
+            profile_revision: &self.profile_revision,
+            older_profile_revisions: self.older_profile_revisions.clone(),
+            naming_revision: &self.naming_revision,
+            tagging_scripts: self.tagging_scripts.clone(),
+            expected_root,
+        }
+    }
+}
+
+/// Filter `SelectionKind::Roots` to folders with `enabled == true`, refusing
+/// when zero enabled folders remain. Non-root selections (such as explicit
+/// single-album `SelectionKind::Albums`) pass through unchanged.
+fn filter_enabled_roots(
+    stored: &LibraryManagement,
+    mut selection: Selection,
+) -> Result<Selection, ManagementError> {
+    if selection.kind != SelectionKind::Roots {
+        return Ok(selection);
+    }
+    selection
+        .ids
+        .retain(|root_id| profile::root_assignment(stored, root_id).enabled);
+    if selection.ids.is_empty() {
+        return Err(ManagementError::Refused(NO_MANAGED_FOLDERS));
+    }
+    Ok(selection)
+}
 
 /// The refusal of an apply that would begin after its preview expired. It
 /// is not a conflict: automatic management reads a conflict as nothing to
@@ -398,6 +463,83 @@ impl Management {
             .ok_or_else(|| stale(message))
     }
 
+    /// Resolve the source roots touched by `selection`.
+    fn source_roots_for_selection(
+        &self,
+        selection: &Selection,
+    ) -> Result<std::collections::BTreeSet<String>, ManagementError> {
+        let mut root_ids = std::collections::BTreeSet::new();
+        if selection.kind == SelectionKind::Roots {
+            root_ids.extend(selection.ids.iter().cloned());
+        } else {
+            let roots = self
+                .parts
+                .db
+                .read_blocking("management.source_roots", |conn| {
+                    let albums = selection::albums(conn, selection)?;
+                    let album_ids: Vec<String> =
+                        albums.into_iter().map(|scope| scope.album_id).collect();
+                    Ok::<_, ManagementError>(store::distinct_roots_of_albums(conn, &album_ids)?)
+                })?;
+            root_ids.extend(roots);
+        }
+        Ok(root_ids)
+    }
+
+    /// Resolve the pinned profile(s) for a manual preview or Direct Organize run.
+    ///
+    /// - `Some(profile_id)`: pins that explicit profile across the selection
+    ///   (`use_root_assignments = false`).
+    /// - `None`: resolves each touched source root via its folder assignment +
+    ///   overrides (`use_root_assignments = true`). When all touched roots
+    ///   resolve to the same effective profile and overrides, keeps the single
+    ///   top-level `PinnedProfile`; otherwise populates `root_profiles`.
+    fn resolve_request_pins(
+        &self,
+        stored: &LibraryManagement,
+        selection: &Selection,
+        profile_id: Option<&str>,
+        overrides: Option<LibraryManagementRootOverrides>,
+    ) -> Result<(PinnedProfile, bool), ManagementError> {
+        if let Some(profile_id) = profile_id.map(str::trim).filter(|id| !id.is_empty()) {
+            return Ok((profile::pin(stored, profile_id, overrides)?, false));
+        }
+        let source_roots = self.source_roots_for_selection(selection)?;
+        if source_roots.is_empty() {
+            return Ok((
+                profile::pin(stored, &stored.default_profile_id, overrides)?,
+                true,
+            ));
+        }
+        let mut per_root: std::collections::BTreeMap<String, PinnedProfile> =
+            std::collections::BTreeMap::new();
+        for root_id in source_roots {
+            let pinned = profile::pin_root_with_overrides(stored, &root_id, overrides.as_ref())?;
+            per_root.insert(root_id, pinned);
+        }
+        let mut iter = per_root.values();
+        let first = iter
+            .next()
+            .cloned()
+            .ok_or_else(|| ManagementError::Store("no root profiles resolved".to_owned()))?;
+        let all_same = iter.all(|other| first.same_effective(other));
+        if all_same {
+            Ok((first, true))
+        } else {
+            Ok((
+                PinnedProfile {
+                    profile: first.profile,
+                    naming_script: first.naming_script,
+                    multi_disc_naming_script: first.multi_disc_naming_script,
+                    tagging_scripts: first.tagging_scripts,
+                    overrides,
+                    root_profiles: per_root,
+                },
+                true,
+            ))
+        }
+    }
+
     /// Start a preview: pin the profile and revisions, and queue the
     /// planning. A retried request with the same idempotency key returns
     /// the same job with a fresh token. Blocking.
@@ -412,8 +554,13 @@ impl Management {
             &request.expected_settings_revision,
             &request.expected_policy_revision,
         )?;
-        let selection = selection::normalize(request.selection)?;
-        let pinned = profile::pin(&stored, &request.profile_id, request.overrides)?;
+        let selection = filter_enabled_roots(&stored, selection::normalize(request.selection)?)?;
+        let (pinned, use_root_assignments) = self.resolve_request_pins(
+            &stored,
+            &selection,
+            request.profile_id.as_deref(),
+            request.overrides.clone(),
+        )?;
         if let Some(target) = request.target_root_id.as_deref() {
             if registry
                 .resolve(target)
@@ -423,7 +570,11 @@ impl Management {
                     "The destination library folder does not exist or is excluded.".to_owned(),
                 ));
             }
-            if !pinned.profile.organization.move_enabled {
+            if !pinned
+                .all_effective()
+                .iter()
+                .all(|p| p.profile.organization.move_enabled)
+            {
                 return Err(ManagementError::Invalid(
                     "Moving files to another library folder needs file moving turned on in the profile."
                         .to_owned(),
@@ -451,6 +602,13 @@ impl Management {
                 skip_organized: !request.include_organized || request.stale_rules_only,
                 fetch_online: request.fetch_online,
                 stale_rules_only: request.stale_rules_only,
+                use_root_assignments,
+                request_overrides: if use_root_assignments {
+                    request.overrides
+                } else {
+                    None
+                },
+                enforce_enabled_roots: selection.kind == SelectionKind::Roots,
                 ..JobIntent::default()
             },
             proposed_settings_revision: None,
@@ -502,8 +660,7 @@ impl Management {
     ) -> Result<PreviewHandle, ManagementError> {
         self.refuse_while_off()?;
         if spec.intent.tagging_revision.is_empty() {
-            spec.intent.tagging_revision =
-                profile::tagging_scripts_revision(&spec.pinned.tagging_scripts);
+            spec.intent.tagging_revision = profile::pinned_tagging_revision(spec.pinned);
         }
         if spec.intent.touched_root_policy_revisions.is_empty()
             && !spec.mode.restores()
@@ -551,6 +708,9 @@ impl Management {
                 && existing_intent.stale_rules_only == spec.intent.stale_rules_only
                 && existing_intent.direct_apply == spec.intent.direct_apply
                 && existing_intent.album_limit == spec.intent.album_limit
+                && existing_intent.use_root_assignments == spec.intent.use_root_assignments
+                && existing_intent.request_overrides == spec.intent.request_overrides
+                && existing_intent.enforce_enabled_roots == spec.intent.enforce_enabled_roots
                 && snapshot.job.requested_by_user_id.as_deref() == spec.actor;
             if !same {
                 return Err(stale(
@@ -680,94 +840,266 @@ impl Management {
             return found;
         }
 
-        // Profile/naming/tagging revisions scoped to the pinned profile only.
+        // Profile/naming/tagging revisions scoped to the pinned profile(s) only.
+        let push_unique = |list: &mut Vec<String>, message: &str| {
+            if !list.iter().any(|existing| existing == message) {
+                list.push(message.to_owned());
+            }
+        };
         match self.readable_settings() {
             Some(stored) => match Self::pinned(snapshot) {
                 Ok(pinned) => {
+                    let parsed_selection =
+                        serde_json::from_str::<Selection>(&snapshot.selection_json).ok();
                     if snapshot.origin != Origin::Manual.as_str() {
                         let disabled = intent
                             .touched_root_policy_revisions
                             .keys()
                             .any(|root_id| !profile::root_assignment(&stored, root_id).enabled);
                         if disabled {
-                            found.push(
-                                "Automatic management was turned off for this library folder."
-                                    .to_owned(),
+                            push_unique(
+                                &mut found,
+                                "Automatic management was turned off for this library folder.",
+                            );
+                        }
+                    } else if parsed_selection
+                        .as_ref()
+                        .is_some_and(|selection| selection.kind == SelectionKind::Roots)
+                        || intent.enforce_enabled_roots
+                    {
+                        let disabled = match parsed_selection.as_ref() {
+                            Some(selection) if selection.kind == SelectionKind::Roots => selection
+                                .ids
+                                .iter()
+                                .any(|root_id| !profile::root_assignment(&stored, root_id).enabled),
+                            _ => intent
+                                .touched_root_policy_revisions
+                                .keys()
+                                .filter(|root_id| {
+                                    intent.touched_root_policy_revisions.len() == 1
+                                        || snapshot.target_root_id.as_deref()
+                                            != Some(root_id.as_str())
+                                })
+                                .any(|root_id| !profile::root_assignment(&stored, root_id).enabled),
+                        };
+                        if disabled {
+                            push_unique(
+                                &mut found,
+                                "Library management was turned off for a library folder in this preview.",
                             );
                         }
                     }
-                    let live = if intent.edition.is_some() {
-                        intent
-                            .touched_root_policy_revisions
-                            .keys()
-                            .next()
-                            .map(|root_id| profile::tags_only(&stored, root_id))
-                            .unwrap_or_else(|| {
-                                profile::pin(&stored, &pinned.profile.id, pinned.overrides.clone())
-                            })
-                    } else if snapshot.origin != Origin::Manual.as_str() {
-                        intent
-                            .touched_root_policy_revisions
-                            .keys()
-                            .next()
-                            .map(|root_id| {
-                                profile::pin_assignment(
-                                    &stored,
-                                    &profile::root_assignment(&stored, root_id),
-                                )
-                            })
-                            .unwrap_or_else(|| {
-                                profile::pin(&stored, &pinned.profile.id, pinned.overrides.clone())
-                            })
-                    } else {
-                        profile::pin(&stored, &pinned.profile.id, pinned.overrides.clone())
-                    };
-                    match live {
-                        Ok(live_pinned) => {
-                            if live_pinned.profile.revision != snapshot.profile_revision {
-                                found.push(
-                                    "The management profile changed after this preview was made."
-                                        .to_owned(),
-                                );
-                            }
-                            let live_naming = crate::management::settings::naming_policy_revision(
-                                &live_pinned.naming_script,
-                                live_pinned.multi_disc_naming_script.as_ref(),
-                            );
-                            if live_naming != snapshot.naming_revision {
-                                found.push(
-                                    "The naming script changed after this preview was made."
-                                        .to_owned(),
-                                );
-                            }
-                            if !intent.tagging_revision.is_empty()
-                                && profile::tagging_scripts_revision(&live_pinned.tagging_scripts)
-                                    != intent.tagging_revision
-                            {
-                                found.push(
-                                    "The tagging scripts changed after this preview was made."
-                                        .to_owned(),
-                                );
+                    if pinned.has_root_profiles() {
+                        for (root_id, expected_pinned) in &pinned.root_profiles {
+                            match profile::pin_root_with_overrides(
+                                &stored,
+                                root_id,
+                                intent.request_overrides.as_ref(),
+                            ) {
+                                Ok(live_pinned) => {
+                                    if live_pinned.profile.id != expected_pinned.profile.id
+                                        || live_pinned.profile.revision
+                                            != expected_pinned.profile.revision
+                                    {
+                                        push_unique(
+                                            &mut found,
+                                            "The management profile changed after this preview was made.",
+                                        );
+                                    }
+                                    let live_naming =
+                                        crate::management::settings::naming_policy_revision(
+                                            &live_pinned.naming_script,
+                                            live_pinned.multi_disc_naming_script.as_ref(),
+                                        );
+                                    let expected_naming =
+                                        crate::management::settings::naming_policy_revision(
+                                            &expected_pinned.naming_script,
+                                            expected_pinned.multi_disc_naming_script.as_ref(),
+                                        );
+                                    if live_naming != expected_naming {
+                                        push_unique(
+                                            &mut found,
+                                            "The naming script changed after this preview was made.",
+                                        );
+                                    }
+                                    if profile::tagging_scripts_revision(
+                                        &live_pinned.tagging_scripts,
+                                    ) != profile::tagging_scripts_revision(
+                                        &expected_pinned.tagging_scripts,
+                                    ) {
+                                        push_unique(
+                                            &mut found,
+                                            "The tagging scripts changed after this preview was made.",
+                                        );
+                                    }
+                                }
+                                Err(_) => push_unique(
+                                    &mut found,
+                                    "The management profile or one of its scripts was removed after this preview was made.",
+                                ),
                             }
                         }
-                        Err(_) => found.push(
-                            "The management profile or one of its scripts was removed after this preview was made."
-                                .to_owned(),
-                        ),
+                    } else if intent.use_root_assignments
+                        && intent.edition.is_none()
+                        && snapshot.origin == Origin::Manual.as_str()
+                    {
+                        let source_roots: Vec<String> = match parsed_selection.as_ref() {
+                            Some(selection) if selection.kind == SelectionKind::Roots => {
+                                selection.ids.clone()
+                            }
+                            _ => intent
+                                .touched_root_policy_revisions
+                                .keys()
+                                .filter(|root_id| {
+                                    intent.touched_root_policy_revisions.len() == 1
+                                        || snapshot.target_root_id.as_deref()
+                                            != Some(root_id.as_str())
+                                })
+                                .cloned()
+                                .collect(),
+                        };
+                        let lives: Vec<Result<PinnedProfile, ManagementError>> =
+                            if source_roots.is_empty() {
+                                vec![profile::pin(
+                                    &stored,
+                                    &stored.default_profile_id,
+                                    intent.request_overrides.clone(),
+                                )]
+                            } else {
+                                source_roots
+                                    .iter()
+                                    .map(|root_id| {
+                                        profile::pin_root_with_overrides(
+                                            &stored,
+                                            root_id,
+                                            intent.request_overrides.as_ref(),
+                                        )
+                                    })
+                                    .collect()
+                            };
+                        for live in lives {
+                            match live {
+                                Ok(live_pinned) => {
+                                    if live_pinned.profile.id != pinned.profile.id
+                                        || live_pinned.profile.revision != snapshot.profile_revision
+                                    {
+                                        push_unique(
+                                            &mut found,
+                                            "The management profile changed after this preview was made.",
+                                        );
+                                    }
+                                    let live_naming =
+                                        crate::management::settings::naming_policy_revision(
+                                            &live_pinned.naming_script,
+                                            live_pinned.multi_disc_naming_script.as_ref(),
+                                        );
+                                    if live_naming != snapshot.naming_revision {
+                                        push_unique(
+                                            &mut found,
+                                            "The naming script changed after this preview was made.",
+                                        );
+                                    }
+                                    if !intent.tagging_revision.is_empty()
+                                        && profile::tagging_scripts_revision(
+                                            &live_pinned.tagging_scripts,
+                                        ) != intent.tagging_revision
+                                    {
+                                        push_unique(
+                                            &mut found,
+                                            "The tagging scripts changed after this preview was made.",
+                                        );
+                                    }
+                                }
+                                Err(_) => push_unique(
+                                    &mut found,
+                                    "The management profile or one of its scripts was removed after this preview was made.",
+                                ),
+                            }
+                        }
+                    } else {
+                        let live = if intent.edition.is_some() {
+                            intent
+                                .touched_root_policy_revisions
+                                .keys()
+                                .next()
+                                .map(|root_id| profile::tags_only(&stored, root_id))
+                                .unwrap_or_else(|| {
+                                    profile::pin(
+                                        &stored,
+                                        &pinned.profile.id,
+                                        pinned.overrides.clone(),
+                                    )
+                                })
+                        } else if snapshot.origin != Origin::Manual.as_str() {
+                            intent
+                                .touched_root_policy_revisions
+                                .keys()
+                                .next()
+                                .map(|root_id| {
+                                    profile::pin_assignment(
+                                        &stored,
+                                        &profile::root_assignment(&stored, root_id),
+                                    )
+                                })
+                                .unwrap_or_else(|| {
+                                    profile::pin(
+                                        &stored,
+                                        &pinned.profile.id,
+                                        pinned.overrides.clone(),
+                                    )
+                                })
+                        } else {
+                            profile::pin(&stored, &pinned.profile.id, pinned.overrides.clone())
+                        };
+                        match live {
+                            Ok(live_pinned) => {
+                                if live_pinned.profile.revision != snapshot.profile_revision {
+                                    push_unique(
+                                        &mut found,
+                                        "The management profile changed after this preview was made.",
+                                    );
+                                }
+                                let live_naming =
+                                    crate::management::settings::naming_policy_revision(
+                                        &live_pinned.naming_script,
+                                        live_pinned.multi_disc_naming_script.as_ref(),
+                                    );
+                                if live_naming != snapshot.naming_revision {
+                                    push_unique(
+                                        &mut found,
+                                        "The naming script changed after this preview was made.",
+                                    );
+                                }
+                                if !intent.tagging_revision.is_empty()
+                                    && profile::tagging_scripts_revision(
+                                        &live_pinned.tagging_scripts,
+                                    ) != intent.tagging_revision
+                                {
+                                    push_unique(
+                                        &mut found,
+                                        "The tagging scripts changed after this preview was made.",
+                                    );
+                                }
+                            }
+                            Err(_) => push_unique(
+                                &mut found,
+                                "The management profile or one of its scripts was removed after this preview was made.",
+                            ),
+                        }
                     }
                 }
                 Err(_) => {
                     if crate::management::settings::settings_revision(&stored)
                         != snapshot.settings_revision
                     {
-                        found.push(
-                            "Library Management settings changed after this preview was made."
-                                .to_owned(),
+                        push_unique(
+                            &mut found,
+                            "Library Management settings changed after this preview was made.",
                         );
                     }
                 }
             },
-            None => found.push("Library Management settings could not be read.".to_owned()),
+            None => push_unique(&mut found, "Library Management settings could not be read."),
         }
 
         // Touched-root policy revisions (with legacy fallback when empty).
@@ -1426,12 +1758,26 @@ impl Management {
         let stored = self.settings()?;
         let registry = self.parts.core.live_registry();
         let old_pinned = Self::pinned(&source)?;
-        let pinned = profile::pin(&stored, &old_pinned.profile.id, old_pinned.overrides)?;
+        let source_intent = source.intent();
         let selection = Selection {
             kind: SelectionKind::Albums,
             ids: album_ids,
             catalog_filter: None,
         };
+        let (pinned, use_root_assignments) =
+            if source_intent.use_root_assignments || old_pinned.has_root_profiles() {
+                self.resolve_request_pins(
+                    &stored,
+                    &selection,
+                    None,
+                    source_intent.request_overrides.clone(),
+                )?
+            } else {
+                (
+                    profile::pin(&stored, &old_pinned.profile.id, old_pinned.overrides)?,
+                    false,
+                )
+            };
         self.start_job(JobSpec {
             mode: JobMode::Preview,
             origin: Origin::Manual,
@@ -1444,7 +1790,13 @@ impl Management {
             linked_job_id: Some(job_id),
             intent: JobIntent {
                 skip_organized: false,
-                fetch_online: source.intent().fetch_online,
+                fetch_online: source_intent.fetch_online,
+                use_root_assignments,
+                request_overrides: if use_root_assignments {
+                    source_intent.request_overrides
+                } else {
+                    None
+                },
                 ..JobIntent::default()
             },
             proposed_settings_revision: None,
@@ -1477,12 +1829,13 @@ impl Management {
         self.refuse_while_off()?;
         let stored = self.settings()?;
         let registry = self.parts.core.live_registry();
-        let selection = selection::normalize(request.selection)?;
-        let profile_id = request
-            .profile_id
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or_else(|| stored.default_profile_id.clone());
-        let pinned = profile::pin(&stored, &profile_id, request.overrides)?;
+        let selection = filter_enabled_roots(&stored, selection::normalize(request.selection)?)?;
+        let (pinned, use_root_assignments) = self.resolve_request_pins(
+            &stored,
+            &selection,
+            request.profile_id.as_deref(),
+            request.overrides.clone(),
+        )?;
         if let Some(target) = request.target_root_id.as_deref() {
             if registry
                 .resolve(target)
@@ -1492,7 +1845,11 @@ impl Management {
                     "The destination library folder does not exist or is excluded.".to_owned(),
                 ));
             }
-            if !pinned.profile.organization.move_enabled {
+            if !pinned
+                .all_effective()
+                .iter()
+                .all(|p| p.profile.organization.move_enabled)
+            {
                 return Err(ManagementError::Invalid(
                     "Moving files to another library folder needs file moving turned on in the profile."
                         .to_owned(),
@@ -1517,13 +1874,21 @@ impl Management {
             let snapshot = self.snapshot(&existing_id)?;
             let existing_intent = snapshot.intent();
             let existing_pinned = Self::pinned(&snapshot).ok();
-            let same_profile = existing_pinned.as_ref().is_some_and(|existing| {
-                existing.profile.id == pinned.profile.id && existing.overrides == pinned.overrides
-            });
+            let same_profile = if use_root_assignments {
+                existing_intent.use_root_assignments
+                    && existing_intent.request_overrides == request.overrides
+            } else {
+                !existing_intent.use_root_assignments
+                    && existing_pinned.as_ref().is_some_and(|existing| {
+                        existing.profile.id == pinned.profile.id
+                            && existing.overrides == pinned.overrides
+                    })
+            };
             if !existing_intent.direct_apply
                 || snapshot.job.requested_by_user_id.as_deref() != Some(actor)
                 || existing_intent.album_limit != request.limit
                 || snapshot.target_root_id.as_deref() != request.target_root_id.as_deref()
+                || existing_intent.enforce_enabled_roots != (selection.kind == SelectionKind::Roots)
                 || !same_profile
             {
                 return Err(stale(
@@ -1545,15 +1910,12 @@ impl Management {
         let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
             ManagementError::Conflict(format!("No library folder can be written: {error}"))
         })?;
-        let revisions = profile::revisions(&stored, &pinned, registry.fingerprint());
-        let organized_pins = OrganizedPins {
-            profile_id: &pinned.profile.id,
-            profile_revision: &revisions.profile,
-            older_profile_revisions: profile::pre_migration_revisions(&pinned.profile),
-            naming_revision: &revisions.naming,
-            tagging_scripts: organized::script_pins(&pinned.tagging_scripts),
-            expected_root: request.target_root_id.as_deref(),
-        };
+        let default_org_pins = RootOrganizedPins::from_pinned(&pinned);
+        let root_org_pins: std::collections::HashMap<String, RootOrganizedPins> = pinned
+            .root_profiles
+            .iter()
+            .map(|(root_id, rp)| (root_id.clone(), RootOrganizedPins::from_pinned(rp)))
+            .collect();
         let all_scopes = self
             .parts
             .db
@@ -1566,6 +1928,7 @@ impl Management {
             .min(MAX_SELECTION_IDS);
         let mut applied_scripts = AppliedScripts::default();
         let mut candidate_ids: Vec<String> = Vec::new();
+        let filter_disabled_tracks = selection.kind == SelectionKind::Roots;
 
         for scope in all_scopes {
             if candidate_ids.len() >= cap {
@@ -1584,6 +1947,13 @@ impl Management {
                         Ok((true, tracks))
                     })?;
             if !clean || tracks.is_empty() {
+                continue;
+            }
+            if filter_disabled_tracks
+                && tracks
+                    .iter()
+                    .any(|track| !profile::root_assignment(&stored, &track.root_id).enabled)
+            {
                 continue;
             }
             let disallowed_policy = tracks.iter().any(|track| {
@@ -1606,10 +1976,14 @@ impl Management {
                     relative_path: &track.relative_path,
                 })
                 .collect();
+            let album_pins = root_org_pins
+                .get(&tracks[0].root_id)
+                .unwrap_or(&default_org_pins)
+                .as_pins(request.target_root_id.as_deref());
             if self.already_organized(
                 &scope.album_id,
                 &at,
-                &organized_pins,
+                &album_pins,
                 &sandbox,
                 &mut applied_scripts,
             )? {
@@ -1631,6 +2005,12 @@ impl Management {
             ids: candidate_ids,
             catalog_filter: None,
         };
+        let (final_pinned, _) = if use_root_assignments {
+            self.resolve_request_pins(&stored, &narrowed, None, request.overrides.clone())?
+        } else {
+            (pinned, false)
+        };
+        let revisions = profile::revisions(&stored, &final_pinned, registry.fingerprint());
         let handle = self.start_job(JobSpec {
             mode: JobMode::Preview,
             origin: Origin::Manual,
@@ -1638,7 +2018,7 @@ impl Management {
             idempotency_key: Some(&request.idempotency_key),
             revisions,
             selection_json: serde_json::to_string(&narrowed)?,
-            pinned: &pinned,
+            pinned: &final_pinned,
             target_root_id: request.target_root_id.as_deref(),
             linked_job_id: None,
             intent: JobIntent {
@@ -1646,6 +2026,13 @@ impl Management {
                 fetch_online: true,
                 direct_apply: true,
                 album_limit: request.limit,
+                use_root_assignments,
+                request_overrides: if use_root_assignments {
+                    request.overrides
+                } else {
+                    None
+                },
+                enforce_enabled_roots: selection.kind == SelectionKind::Roots,
                 ..JobIntent::default()
             },
             proposed_settings_revision: None,
@@ -3010,27 +3397,47 @@ impl Management {
 
         let pinned = Self::pinned(snapshot)?;
         let intent = planning_intent(snapshot)?;
-        let selection: Selection = serde_json::from_str(&snapshot.selection_json)?;
-        let scripts = CompiledScripts::new(&pinned);
+        let mut selection: Selection = serde_json::from_str(&snapshot.selection_json)?;
+        let is_activation_dry_run =
+            intent.activation_root_id.is_some() || snapshot.proposed_settings_revision.is_some();
+        let enforce_enabled = (selection.kind == SelectionKind::Roots
+            || intent.enforce_enabled_roots)
+            && !is_activation_dry_run;
+        let live_settings = if enforce_enabled {
+            self.readable_settings()
+        } else {
+            None
+        };
+        if selection.kind == SelectionKind::Roots
+            && let Some(stored) = live_settings.as_ref()
+        {
+            selection
+                .ids
+                .retain(|root_id| profile::root_assignment(stored, root_id).enabled);
+        }
+        let default_scripts = CompiledScripts::new(&pinned);
+        let root_scripts: std::collections::HashMap<String, CompiledScripts> = pinned
+            .root_profiles
+            .iter()
+            .map(|(root_id, rp)| (root_id.clone(), CompiledScripts::new(rp)))
+            .collect();
         let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
             ManagementError::Conflict(format!("No library folder can be written: {error}"))
         })?;
         let registry = self.parts.core.live_registry();
-        let organized_pins = OrganizedPins {
-            profile_id: &pinned.profile.id,
-            profile_revision: &snapshot.profile_revision,
-            older_profile_revisions: profile::pre_migration_revisions(&pinned.profile),
-            naming_revision: &snapshot.naming_revision,
-            tagging_scripts: organized::script_pins(&pinned.tagging_scripts),
-            expected_root: snapshot.target_root_id.as_deref(),
-        };
-        let mut albums = self
+        let default_org_pins = RootOrganizedPins::from_pinned(&pinned);
+        let root_org_pins: std::collections::HashMap<String, RootOrganizedPins> = pinned
+            .root_profiles
+            .iter()
+            .map(|(root_id, rp)| (root_id.clone(), RootOrganizedPins::from_pinned(rp)))
+            .collect();
+        let albums = self
             .parts
             .db
             .read_blocking("management.preview_albums", |conn| {
                 let scopes = selection::albums(conn, &selection)?;
                 if intent.stale_rules_only {
-                    selection::filter_stale_rules(conn, scopes, &organized_pins)
+                    selection::filter_stale_rules(conn, scopes, &pinned)
                 } else {
                     Ok(scopes)
                 }
@@ -3048,18 +3455,16 @@ impl Management {
                 )?;
                 Ok::<_, ManagementError>(())
             })?;
-        let is_activation_dry_run =
-            intent.activation_root_id.is_some() || snapshot.proposed_settings_revision.is_some();
         let person = snapshot.origin == Origin::Manual.as_str();
         let enrichment_mode = if !person || intent.fetch_online || intent.direct_apply {
             PlanEnrichmentMode::LiveFetch
         } else {
             PlanEnrichmentMode::LocalCacheOnly
         };
-        let ctx = PlanContext {
+        let mut ctx = PlanContext {
             parts: &self.parts,
             pinned: &pinned,
-            scripts: &scripts,
+            scripts: &default_scripts,
             sandbox: &sandbox,
             registry: &registry,
             target_root: snapshot.target_root_id.as_deref(),
@@ -3089,26 +3494,15 @@ impl Management {
             force_local_tags: false,
             persisted_blobs: std::sync::Mutex::default(),
         };
-        // Files that move take their whole album along, so an album is
-        // never split between its old and new folder. An
-        // album-wide tag edit changes every file of the album too.
-        let organizes = pinned.profile.organization.rename_enabled
-            || pinned.profile.organization.move_enabled
-            || snapshot.target_root_id.is_some()
-            || intent.tag_edit.as_ref().is_some_and(|edit| {
-                edit.fields
-                    .iter()
-                    .any(|field| field.subject_kind == TagScope::Album)
-            });
+        let album_tag_edit = intent.tag_edit.as_ref().is_some_and(|edit| {
+            edit.fields
+                .iter()
+                .any(|field| field.subject_kind == TagScope::Album)
+        });
         let picked: usize = albums
             .iter()
             .filter_map(|scope| scope.track_ids.as_ref().map(Vec::len))
             .sum();
-        if organizes {
-            for scope in &mut albums {
-                scope.track_ids = None;
-            }
-        }
         // A preview of one album always reads it, so previewing an album by
         // itself still writes over changes made outside the app.
         let skip_organized = intent.skip_organized && ctx.wide;
@@ -3119,14 +3513,21 @@ impl Management {
         let mut planned_albums: i64 = 0;
         let mut flushed_albums: i64 = 0;
         let mut last_progress_flush = std::time::Instant::now();
+        let has_disabled_track = |tracks: &[selection::CatalogTrack]| -> bool {
+            live_settings.as_ref().is_some_and(|stored| {
+                tracks
+                    .iter()
+                    .any(|track| !profile::root_assignment(stored, &track.root_id).enabled)
+            })
+        };
         for (bundle_ordinal, scope) in albums.iter().enumerate() {
-            let tracks = self
+            let mut tracks = self
                 .parts
                 .db
                 .read_blocking("management.preview_tracks", |conn| {
                     selection::tracks(conn, scope)
                 })?;
-            if tracks.is_empty() {
+            if tracks.is_empty() || has_disabled_track(&tracks) {
                 planned_albums += 1;
                 if planned_albums - flushed_albums >= PROGRESS_ALBUM_BATCH
                     || last_progress_flush.elapsed() >= PROGRESS_INTERVAL
@@ -3142,6 +3543,53 @@ impl Management {
                 }
                 continue;
             }
+            let album_root_id = tracks[0].root_id.clone();
+            let album_pinned = pinned.for_root(&album_root_id);
+            let album_scripts = root_scripts.get(&album_root_id).unwrap_or(&default_scripts);
+            let album_org_pins = root_org_pins
+                .get(&album_root_id)
+                .unwrap_or(&default_org_pins)
+                .as_pins(snapshot.target_root_id.as_deref());
+            // Files that move take their whole album along, so an album is
+            // never split between its old and new folder. An album-wide tag
+            // edit changes every file of the album too.
+            let album_organizes = album_pinned.profile.organization.rename_enabled
+                || album_pinned.profile.organization.move_enabled
+                || snapshot.target_root_id.is_some()
+                || album_tag_edit;
+            let expanded_scope;
+            let effective_scope = if album_organizes && scope.track_ids.is_some() {
+                expanded_scope = selection::AlbumScope {
+                    album_id: scope.album_id.clone(),
+                    album_revision: scope.album_revision,
+                    track_ids: None,
+                };
+                tracks = self
+                    .parts
+                    .db
+                    .read_blocking("management.preview_tracks_expanded", |conn| {
+                        selection::tracks(conn, &expanded_scope)
+                    })?;
+                if tracks.is_empty() || has_disabled_track(&tracks) {
+                    planned_albums += 1;
+                    if planned_albums - flushed_albums >= PROGRESS_ALBUM_BATCH
+                        || last_progress_flush.elapsed() >= PROGRESS_INTERVAL
+                    {
+                        self.flush_planning_progress(
+                            &snapshot.job.id,
+                            worker,
+                            planned_albums,
+                            &summary,
+                        )?;
+                        flushed_albums = planned_albums;
+                        last_progress_flush = std::time::Instant::now();
+                    }
+                    continue;
+                }
+                &expanded_scope
+            } else {
+                scope
+            };
             let at: Vec<FileAt<'_>> = tracks
                 .iter()
                 .map(|track| FileAt {
@@ -3152,9 +3600,9 @@ impl Management {
                 .collect();
             let before_plan = if skip_organized {
                 if self.already_organized(
-                    &scope.album_id,
+                    &effective_scope.album_id,
                     &at,
-                    &organized_pins,
+                    &album_org_pins,
                     &sandbox,
                     &mut applied_scripts,
                 )? {
@@ -3183,7 +3631,7 @@ impl Management {
                     }
                     continue;
                 }
-                Some(self.before_plan(&scope.album_id, &at, &sandbox)?)
+                Some(self.before_plan(&effective_scope.album_id, &at, &sandbox)?)
             } else {
                 None
             };
@@ -3194,15 +3642,17 @@ impl Management {
                     .read_blocking("management.plan_preview_state_revisions", |conn| {
                         Ok::<_, ManagementError>(takeover::state_revisions(
                             conn,
-                            std::slice::from_ref(&scope.album_id),
+                            std::slice::from_ref(&effective_scope.album_id),
                         )?)
                     })?
             } else {
                 Default::default()
             };
+            ctx.pinned = album_pinned;
+            ctx.scripts = album_scripts;
             let mut items = planner::plan_album(
                 &ctx,
-                scope,
+                effective_scope,
                 &tracks,
                 bundle_ordinal as i64,
                 ordinal,
@@ -3210,11 +3660,16 @@ impl Management {
                 intent.edition.as_ref(),
             )?;
             if held {
-                self.hold_changed(&scope.album_id, &snapshot.job.id, &mut items, &before)?;
+                self.hold_changed(
+                    &effective_scope.album_id,
+                    &snapshot.job.id,
+                    &mut items,
+                    &before,
+                )?;
             }
             planner::resolve_preview_collisions(
                 &mut claimed,
-                &pinned.profile.artwork.local_file_patterns,
+                &album_pinned.profile.artwork.local_file_patterns,
                 &mut items,
             );
             // An album this plan leaves exactly as it is counts as organized
@@ -3224,11 +3679,11 @@ impl Management {
             // must never mark albums organized.
             if !is_activation_dry_run && let Some(before_plan) = &before_plan {
                 self.record_organized(
-                    &scope.album_id,
+                    &effective_scope.album_id,
                     &at,
                     &items,
                     before_plan,
-                    &organized_pins,
+                    &album_org_pins,
                     &snapshot.job.id,
                     &sandbox,
                 )?;
@@ -3579,15 +4034,6 @@ impl Management {
         let snapshot = self.snapshot(job_id)?;
         let undo = snapshot.job_mode().is_some_and(JobMode::restores);
         let whole_profile = profile_run(&snapshot);
-        // Whether the job moves files: then an album must still be
-        // exactly the files that were planned.
-        // A duplicate resolution moves one file of an album on purpose.
-        let organizes = snapshot.job_mode() != Some(JobMode::DuplicateResolution)
-            && (snapshot.target_root_id.is_some()
-                || Self::pinned(&snapshot).is_ok_and(|pinned| {
-                    pinned.profile.organization.rename_enabled
-                        || pinned.profile.organization.move_enabled
-                }));
         let mut min_ordinal: i64 = 0;
         let mut deferred_any = false;
         let mut worked_any = false;
@@ -3718,7 +4164,7 @@ impl Management {
                 return Ok(false);
             }
             let Some((failure, bundle_id, mut result)) =
-                self.apply_album(&snapshot, ordinal, undo, organizes)?
+                self.apply_album(&snapshot, ordinal, undo)?
             else {
                 // The album's earlier publish is not settled yet: put this
                 // album back as waiting on recovery and check whether later
@@ -3857,7 +4303,6 @@ impl Management {
         snapshot: &Snapshot,
         ordinal: i64,
         undo: bool,
-        organizes: bool,
     ) -> Result<Option<(Option<ItemReason>, String, serde_json::Value)>, ManagementError> {
         let job_id = snapshot.job.id.as_str();
         if let Some(earlier) = self
@@ -3913,7 +4358,7 @@ impl Management {
                 Ok::<_, ManagementError>(store::bundle_items(conn, job_id, ordinal)?)
             })?;
         Ok(Some(
-            match self.publish_album(snapshot, &items, undo, organizes, &bundle_id) {
+            match self.publish_album(snapshot, &items, undo, &bundle_id) {
                 Ok(applied) => (
                     None,
                     applied.bundle_id,
@@ -4053,9 +4498,21 @@ impl Management {
         snapshot: &Snapshot,
         items: &[PlannedItem],
         undo: bool,
-        organizes: bool,
         bundle_id: &str,
     ) -> Result<crate::publish::session::AppliedBundle, Refused> {
+        let pinned = Self::pinned(snapshot).ok();
+        let album_root = items.first().map(|item| item.source_root.as_str());
+        let root_pinned = pinned
+            .as_ref()
+            .map(|p| album_root.map_or(p, |root| p.for_root(root)));
+        // Whether this album's root profile moves or renames files: then the
+        // album must still be exactly the files that were planned. A duplicate
+        // resolution moves one file of an album on purpose.
+        let organizes = snapshot.job_mode() != Some(JobMode::DuplicateResolution)
+            && (snapshot.target_root_id.is_some()
+                || root_pinned.is_some_and(|p| {
+                    p.profile.organization.rename_enabled || p.profile.organization.move_enabled
+                }));
         if !undo {
             self.album_gate(snapshot, items, organizes)?;
         }
@@ -4084,9 +4541,28 @@ impl Management {
         let override_of = self
             .override_lookup(&album_id, undoes)
             .map_err(|error| Refused::unread(error, &album_id, "tag edit override record"))?;
+        let (profile_rev, naming_rev) = match root_pinned {
+            Some(p)
+                if pinned
+                    .as_ref()
+                    .is_some_and(PinnedProfile::has_root_profiles) =>
+            {
+                (
+                    p.profile.revision.as_str(),
+                    crate::management::settings::naming_policy_revision(
+                        &p.naming_script,
+                        p.multi_disc_naming_script.as_ref(),
+                    ),
+                )
+            }
+            _ => (
+                snapshot.profile_revision.as_str(),
+                snapshot.naming_revision.clone(),
+            ),
+        };
         let pins = SealPins {
-            profile: profile::seal_revision(&snapshot.profile_revision),
-            naming: profile::seal_revision(&snapshot.naming_revision),
+            profile: profile::seal_revision(profile_rev),
+            naming: profile::seal_revision(&naming_rev),
             settings: profile::seal_revision(&snapshot.settings_revision),
         };
         let commit_as_undone = snapshot.job_mode() == Some(JobMode::Undo);

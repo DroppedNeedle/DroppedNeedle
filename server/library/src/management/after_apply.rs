@@ -174,12 +174,16 @@ impl Management {
             Some(mode @ (JobMode::Apply | JobMode::AutomaticApply))
                 if intent.tag_edit.is_none() =>
             {
-                let (profile_id, _) = snapshot.profile_label();
+                let pinned = Self::pinned(snapshot).ok();
+                let (fallback_profile_id, _) = snapshot.profile_label();
                 let sandbox = self.parts.publishing.publish_sandbox().ok();
                 struct Mark {
                     track_id: String,
                     album_id: String,
                     root: String,
+                    profile_id: String,
+                    profile_revision: String,
+                    naming_revision: String,
                     override_revision: u64,
                     path: Option<String>,
                     found: Option<String>,
@@ -190,6 +194,30 @@ impl Management {
                         let track_id = item.track_id.clone()?;
                         let root = item.dest_root.clone().unwrap_or(item.source_root.clone());
                         let rel = item.dest_rel.clone().unwrap_or(item.source_rel.clone());
+                        let (profile_id, profile_revision, naming_revision) = match pinned.as_ref()
+                        {
+                            Some(p) if p.has_root_profiles() => {
+                                let root_pinned = p.for_root(&item.source_root);
+                                (
+                                    root_pinned.profile.id.clone(),
+                                    root_pinned.profile.revision.clone(),
+                                    crate::management::settings::naming_policy_revision(
+                                        &root_pinned.naming_script,
+                                        root_pinned.multi_disc_naming_script.as_ref(),
+                                    ),
+                                )
+                            }
+                            Some(p) => (
+                                p.profile.id.clone(),
+                                snapshot.profile_revision.clone(),
+                                snapshot.naming_revision.clone(),
+                            ),
+                            None => (
+                                fallback_profile_id.clone(),
+                                snapshot.profile_revision.clone(),
+                                snapshot.naming_revision.clone(),
+                            ),
+                        };
                         let (path, found) =
                             if item.desired.plan.is_none() && item.fingerprint.is_empty() {
                                 // Unchanged sibling whose source hash was deferred:
@@ -227,6 +255,9 @@ impl Management {
                         Some(Mark {
                             override_revision: self.override_revision(&item.album_id, &track_id),
                             album_id: item.album_id.clone(),
+                            profile_id,
+                            profile_revision,
+                            naming_revision,
                             path,
                             found,
                             sources_deferred: !item.diff.deferred_sources.is_empty(),
@@ -290,9 +321,9 @@ impl Management {
                                 &ManagedMark {
                                     track_id: &mark.track_id,
                                     root_id: &mark.root,
-                                    profile_id: &profile_id,
-                                    profile_revision: &snapshot.profile_revision,
-                                    naming_revision: &snapshot.naming_revision,
+                                    profile_id: &mark.profile_id,
+                                    profile_revision: &mark.profile_revision,
+                                    naming_revision: &mark.naming_revision,
                                     override_revision: mark.override_revision,
                                     job_id,
                                     album_identity_revision: album_identity,
@@ -404,11 +435,40 @@ impl Management {
     }
 
     /// The media servers a finished run asks to rescan: every server whose
-    /// own switch is on, when the run's profile and the library-wide
-    /// switch both ask for it. Settings that cannot be read ask for none.
+    /// own switch is on, when the run's profile (or any written root's profile)
+    /// and the library-wide switch both ask for it. Settings that cannot be read
+    /// ask for none.
     pub(super) fn refresh_targets(&self, snapshot: &Snapshot) -> Vec<RefreshTarget> {
-        let wants = Self::pinned(snapshot)
-            .is_ok_and(|pinned| pinned.profile.notification.refresh_external_servers);
+        let wants = match Self::pinned(snapshot) {
+            Ok(pinned) if !pinned.has_root_profiles() => {
+                pinned.profile.notification.refresh_external_servers
+            }
+            Ok(pinned) => {
+                let written_roots = self
+                    .parts
+                    .db
+                    .read_blocking("management.refresh_written_roots", |conn| {
+                        let mut roots = std::collections::BTreeSet::new();
+                        for (ordinal, _) in store::applied_bundles(conn, &snapshot.job.id)? {
+                            for item in store::bundle_items(conn, &snapshot.job.id, ordinal)? {
+                                if item.eligibility.writes() && !item.source_root.is_empty() {
+                                    roots.insert(item.source_root);
+                                }
+                            }
+                        }
+                        Ok::<_, ManagementError>(roots)
+                    })
+                    .unwrap_or_default();
+                written_roots.iter().any(|root_id| {
+                    pinned
+                        .for_root(root_id)
+                        .profile
+                        .notification
+                        .refresh_external_servers
+                })
+            }
+            Err(_) => false,
+        };
         if !wants {
             return Vec::new();
         }

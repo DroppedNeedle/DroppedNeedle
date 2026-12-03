@@ -69,7 +69,11 @@ droppedneedle_kernel::sql! {
     pub(super) OPERATION_WORK = "SELECT j.id, j.kind, \
          COALESCE(s.purpose, ms.mode) AS purpose, \
          COALESCE(s.phase, ms.phase) AS phase, \
-         json_extract(ms.profile_snapshot_json, '$.profile.name') AS profile_name, \
+         CASE WHEN json_type(ms.profile_snapshot_json, '$.root_profiles') = 'object' \
+              AND (SELECT COUNT(*) FROM json_each(ms.profile_snapshot_json, '$.root_profiles')) > 1 \
+              THEN 'Folder defaults' \
+              ELSE json_extract(ms.profile_snapshot_json, '$.profile.name') \
+         END AS profile_name, \
          j.state, j.control_request, j.expected_work_count, j.completed_count, j.succeeded_count, \
          j.failed_count, j.skipped_count, j.started_at, j.updated_at \
          FROM library_operation_jobs j \

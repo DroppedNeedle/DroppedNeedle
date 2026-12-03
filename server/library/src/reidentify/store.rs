@@ -20,7 +20,6 @@ use crate::jobs::OperationState;
 use crate::jobs::models::OperationError;
 use crate::jobs::store::job_after;
 use crate::jobs::{self, NewJob, NewWork, Tally, WorkState};
-use crate::management::profile::root_assignment;
 use crate::reasons;
 use crate::reidentify::models::Evaluation;
 use crate::reidentify::sql::SnapshotRow;
@@ -173,9 +172,13 @@ fn local_metadata_managed(
     let settings = management
         .get()
         .map_err(|error| OperationError::Store(error.to_string()))?;
-    Ok(roots
-        .iter()
-        .any(|root| root_assignment(&settings, root).enabled))
+    Ok(roots.iter().any(|root| {
+        settings
+            .root_assignments
+            .iter()
+            .find(|assignment| assignment.root_id == *root)
+            .is_some_and(|assignment| assignment.enabled)
+    }))
 }
 
 /// A re-identification ready to store.

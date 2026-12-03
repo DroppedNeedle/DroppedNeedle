@@ -303,6 +303,7 @@ function baseHandlers(
 					root_id: 'root-music',
 					name: 'Music',
 					policy: 'automatic',
+					enabled: true,
 					activation_state: 'off',
 					assigned_profile_id: settings.default_profile_id,
 					organized_albums: 80,

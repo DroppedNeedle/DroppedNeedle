@@ -375,6 +375,7 @@ fn validate_and_pin_draft(
         multi_disc_naming_script,
         tagging_scripts: resolved_tagging,
         overrides: None,
+        root_profiles: std::collections::BTreeMap::new(),
     })
 }
 
