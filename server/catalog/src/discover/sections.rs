@@ -77,6 +77,8 @@ pub enum SectionKey {
     SoundBench,
     /// Home: library albums with a round birthday this year.
     Anniversaries,
+    /// Home: library albums ordered by release year, newest first.
+    LatestReleases,
 }
 
 impl SectionKey {
@@ -354,6 +356,14 @@ pub const SECTIONS: &[SectionDef] = &[
         Z::YourLibrary,
         "Library Albums",
         "A shelf of albums from your library.",
+        Some(Requires::Library),
+        B::Library,
+    ),
+    home(
+        K::LatestReleases,
+        Z::YourLibrary,
+        "Latest Releases",
+        "Albums in your library, newest release year first.",
         Some(Requires::Library),
         B::Library,
     ),

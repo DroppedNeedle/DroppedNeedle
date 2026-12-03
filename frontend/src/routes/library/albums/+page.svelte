@@ -37,8 +37,8 @@
 	const LINE_PITCH = 290;
 	const SEARCH_DEBOUNCE_MS = 300;
 	// `hearted` is the favourites' own order: the newest heart first.
-	type Sort = 'recent' | 'title' | 'artist' | 'hearted';
-	const VALID_SORTS: Sort[] = ['recent', 'title', 'artist'];
+	type Sort = 'recent' | 'release_date' | 'release_date_asc' | 'title' | 'artist' | 'hearted';
+	const VALID_SORTS: Sort[] = ['recent', 'release_date', 'release_date_asc', 'title', 'artist'];
 
 	function isSort(value: string | null): value is Sort {
 		return VALID_SORTS.some((sort) => sort === value);
@@ -77,6 +77,8 @@
 	// onto the v3 catalog sorts one row below.
 	const SORT_MAP: Record<Sort, Pick<LibraryV3AlbumsParams, 'sort' | 'order'>> = {
 		recent: { sort: 'date_added', order: 'desc' },
+		release_date: { sort: 'year', order: 'desc' },
+		release_date_asc: { sort: 'year', order: 'asc' },
 		title: { sort: 'name', order: 'asc' },
 		artist: { sort: 'artist', order: 'asc' },
 		hearted: {}
@@ -249,7 +251,9 @@
 			aria-label="Sort albums"
 		>
 			{#if params.favorites}<option value="hearted">Recently Favourited</option>{/if}
-			<option value="recent">Newest First</option>
+			<option value="recent">Recently Added</option>
+			<option value="release_date">Release Date (Newest)</option>
+			<option value="release_date_asc">Release Date (Oldest)</option>
 			<option value="title">Title A-Z</option>
 			<option value="artist">Artist A-Z</option>
 		</select>

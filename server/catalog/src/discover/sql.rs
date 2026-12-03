@@ -264,6 +264,13 @@ droppedneedle_kernel::sql! {
         + " AND EXISTS (SELECT 1 FROM local_tracks t \
          WHERE t.local_album_id = a.id AND t.availability = 'indexed') \
          ORDER BY a.created_at DESC, a.id LIMIT ?1";
+    /// Library albums with a release year and an indexed track, newest release
+    /// year first.
+    pub(super) LATEST_RELEASE_ALBUMS = HOME_ALBUM_SELECT
+        + " AND EXISTS (SELECT 1 FROM local_tracks t \
+         WHERE t.local_album_id = a.id AND t.availability = 'indexed') \
+         AND a.year IS NOT NULL \
+         ORDER BY a.year DESC, a.created_at DESC, a.id LIMIT ?1";
     /// Albums with tracks tagged with one genre, recently changed first.
     pub(super) GENRE_ALBUMS = HOME_ALBUM_SELECT
         + " AND EXISTS (SELECT 1 FROM local_tracks t \
@@ -271,7 +278,7 @@ droppedneedle_kernel::sql! {
          AND EXISTS (SELECT 1 FROM local_track_genres g \
          WHERE g.local_track_id = t.id AND g.folded_name = ?1)) \
          ORDER BY a.updated_at DESC, a.title COLLATE NOCASE, a.id LIMIT ?2";
-    pub(super) row HomeAlbumColumns for [RECENT_ALBUMS, GENRE_ALBUMS] {
+    pub(super) row HomeAlbumColumns for [RECENT_ALBUMS, LATEST_RELEASE_ALBUMS, GENRE_ALBUMS] {
         id: String,
         title: String,
         artist_name: Option<String>,

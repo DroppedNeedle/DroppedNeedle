@@ -74,6 +74,20 @@ pub fn your_albums(albums: &[HomeAlbum]) -> Option<ChartSection> {
     )
 }
 
+/// Latest Releases: library albums ordered by release year, newest first.
+pub fn latest_releases(albums: &[HomeAlbum]) -> Option<ChartSection> {
+    shelf(
+        "Latest Releases",
+        SectionKind::Albums,
+        albums
+            .iter()
+            .take(SHELF_SIZE)
+            .map(|row| SectionItem::Album(library_album(row)))
+            .collect(),
+        Some(ShelfSource::Library),
+    )
+}
+
 /// Milestone Anniversaries: library albums turning 10, 20, 25, ... years
 /// old in `this_year`, oldest first.
 pub fn anniversaries(albums: &[HomeAlbum], this_year: i64) -> Option<ChartSection> {
