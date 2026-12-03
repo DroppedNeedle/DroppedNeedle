@@ -1228,7 +1228,8 @@ Run from the repo root. `make help` lists every target.
   row; `control` and `reserveControl` place a dependent control under the
   label without shifting vertical rhythm), `ToggleSection` (a bordered
   section with its switch in the header and its body mounted only while on,
-  for one saved switch that gates three or more controls; one or two use
+  for one saved switch that gates three or more controls, with `fix`
+  linking a disabled reason to where it is put right; one or two use
   `ToggleRow`'s `control`, and never a setup-first connection card or a
   preset-linked group), `RadioCards`, `SegmentedChoice`
   (two or three short options side by side, one radio group; `look="caps"`
@@ -1251,12 +1252,15 @@ Run from the repo root. `make help` lists every target.
   dial over a dotted scale), `SideDrawer` (a panel from the right over a
   dimmed page, with `Tabs`' `caps` look for its tabs), `PageShell`,
   `Toaster`, `CoverPlaceholder`, `UnsavedChangesGuard`, `Logo`,
-  `PaperPanel` (the light island), `Card`'s `torn` paper, `acid` torn sheet
+  `PaperPanel` (the light island; `foot` keeps a closing line in view
+  under a scrolling body), `Card`'s `torn` paper, `acid` torn sheet
   and `note` callout (a hint beside a page's main actions), `Modal`'s and
-  `ConfirmDialog`'s `paper` stock (a confirm that starts a write),
+  `ConfirmDialog`'s `paper` stock (a confirm that starts a write; a `Modal`
+  sheet takes it too, for a decision that ends in one),
   `Button`'s condensed caps sizes (`display`, `display-sm`), `paper` outline
-  (a button on a paper card, filled while `active`, a pressed toggle) and
-  `danger-outline` (a red outline beside outline buttons), `AuthFrame` and
+  (a button on a paper card, filled while `active`, a pressed toggle),
+  `danger-outline` (a red outline beside outline buttons), `outline`'s
+  selected fill under `aria-current` (a row's current step), `AuthFrame` and
   `AuthCard` (a signed-out page's frame and its torn paper card with folder
   tabs), the `dn-toolbar` and `dn-list-grid` classes for a list's controls
   and grid, and the decoration `FritFrame` (the page's dot frame, mounted

@@ -161,7 +161,7 @@
 	<section class="space-y-4" aria-label="Albums needing your call">
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div>
-				<h2 class="font-display text-lg uppercase text-title">
+				<h2 class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
 					{displayCount > 0 ? `Needs your call (${displayCount})` : 'Needs your call'}
 				</h2>
 				<p class="text-xs text-muted">
@@ -258,17 +258,12 @@
 			{#if unconfirmed.length > 0 || unmatched.length > 0}
 				{@const waitingEdition = [...unconfirmed, ...unmatched]}
 				<Card variant="bordered" padding="none">
-					<div
-						class="flex flex-wrap items-center justify-between gap-3 border-b border-base-content/10 px-4 py-3"
-					>
+					<div class="border-b border-line px-4 py-3">
 						<h3 class="text-sm font-semibold text-title">
 							Waiting for an edition ({waitingEdition.length > 8
 								? `8 of ${waitingEdition.length}`
 								: waitingEdition.length})
 						</h3>
-						<Button variant="ghost" size="xs" href={withBasePath('/library/review')}>
-							View all in Check albums
-						</Button>
 					</div>
 					<ul class="divide-y divide-base-content/10">
 						{#each waitingEdition.slice(0, 8) as waiting (waiting.album_id)}

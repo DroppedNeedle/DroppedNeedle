@@ -7,9 +7,16 @@
 		disabled?: boolean;
 		disabledReason?: string;
 		error?: string | null;
+		fix?: { label: string; href: string };
 	}
 
-	let { initialChecked = false, disabled = false, disabledReason, error = null }: Props = $props();
+	let {
+		initialChecked = false,
+		disabled = false,
+		disabledReason,
+		error = null,
+		fix
+	}: Props = $props();
 
 	const startOn = () => initialChecked;
 	let checked = $state(startOn());
@@ -24,6 +31,7 @@
 		{disabled}
 		{disabledReason}
 		{error}
+		{fix}
 		bind:checked
 		onchange={() => (changes += 1)}
 	>

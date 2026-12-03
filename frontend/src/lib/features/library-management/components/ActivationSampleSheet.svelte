@@ -488,6 +488,7 @@
 		: `5 real albums per folder across ${widenedRootIds.length} folders with your new rules. Nothing has been written.`}
 	icon={TriangleAlert}
 	iconTone="warning"
+	paper
 	focusTitle
 	dismissible={!confirmMutation.isPending}
 >
@@ -513,7 +514,7 @@
 				class="flex flex-wrap items-center justify-between gap-2 rounded-box border border-error/40 bg-error/10 px-3 py-2 text-xs"
 				role="status"
 			>
-				<span class="text-title">
+				<span class="text-base-content">
 					Sample check failed for:
 					<strong>{failedRootIds.map((id) => rootLabel(id)).join(', ')}</strong>.
 				</span>
@@ -567,11 +568,12 @@
 					Sampled {activePreflight.sampled_albums.length} of
 					{activePreflight.total_root_albums.toLocaleString()}
 					{activePreflight.total_root_albums === 1 ? 'album' : 'albums'} in
-					<strong class="text-title">{rootLabel(activePreflight.root_id)}</strong>.
+					<strong class="text-base-content">{rootLabel(activePreflight.root_id)}</strong>.
 				</span>
 				<Button
 					variant="ghost"
 					size="xs"
+					class="max-sm:-ml-2 sm:-mr-2"
 					loading={fullPreviewMutation.isPending}
 					disabled={!canStartFullPreview}
 					onclick={() => void startFullFolderPreview()}
@@ -602,7 +604,7 @@
 				<Card variant="bordered" padding="sm">
 					<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
 						<div>
-							<strong class="text-title">Full folder preview</strong>
+							<strong class="text-base-content">Full folder preview</strong>
 							{#if !isReady && !isFailed && (!detail || !['failed', 'cancelled', 'stopped'].includes(detail.state))}
 								<p class="mt-0.5 text-muted">
 									Inspecting all albums in {rootLabel(activeRootId)}...
@@ -641,7 +643,7 @@
 				</Card>
 			{:else}
 				<Card variant="bordered" padding="none">
-					<ul class="divide-y divide-base-content/10" aria-label="Sampled albums">
+					<ul class="divide-y divide-line" aria-label="Sampled albums">
 						{#each activePreflight.sampled_albums as album (album.local_album_id)}
 							{@const firstPath =
 								album.sample_paths.find((item) => item.changed) ?? album.sample_paths[0]}
@@ -654,7 +656,7 @@
 								<div class="flex flex-wrap items-start justify-between gap-2">
 									<div class="min-w-0 flex-1">
 										<div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-											<span class="font-medium text-title">{album.album_title}</span>
+											<span class="font-medium text-base-content">{album.album_title}</span>
 											<span class="inline-flex flex-wrap items-baseline gap-x-1 text-xs text-muted">
 												<span>{metaParts.join(' · ')} ·</span>
 												<span class="whitespace-nowrap">
@@ -676,8 +678,8 @@
 
 								{#if firstPath && firstPath.changed}
 									<div class="space-y-0.5 font-mono text-xs text-muted">
-										<p class="truncate opacity-75">was {firstPath.before_relative_path}</p>
-										<p class="truncate text-title">now {firstPath.after_relative_path}</p>
+										<p class="truncate">was {firstPath.before_relative_path}</p>
+										<p class="truncate text-base-content">now {firstPath.after_relative_path}</p>
 									</div>
 								{/if}
 
@@ -685,17 +687,17 @@
 									{@const fieldLabel = formatTagFieldLabel(firstTag.field)}
 									{#if isOpaqueTagChange(firstTag.field, firstTag.before, firstTag.after)}
 										<p class="text-xs text-muted">
-											<span class="text-title">{fieldLabel}</span> · {opaqueTagAction(
+											<span class="text-base-content">{fieldLabel}</span> · {opaqueTagAction(
 												firstTag.before,
 												firstTag.after
 											)}
 										</p>
 									{:else}
 										<div class="space-y-0.5 font-mono text-xs text-muted">
-											<p class="truncate opacity-75">
+											<p class="truncate">
 												{fieldLabel} was {firstTag.before.join('; ') || '(empty)'}
 											</p>
-											<p class="truncate text-title">
+											<p class="truncate text-base-content">
 												{fieldLabel} now {firstTag.after.join('; ') || '(empty)'}
 											</p>
 										</div>
@@ -703,7 +705,7 @@
 								{/if}
 
 								{#if album.blockers.length > 0}
-									<p class="text-xs text-warning">{album.blockers[0]}</p>
+									<p class="text-xs text-error">{album.blockers[0]}</p>
 								{:else if album.warnings.length > 0}
 									<p class="text-xs text-muted">{album.warnings[0]}</p>
 								{/if}
@@ -714,12 +716,25 @@
 			{/if}
 		{/if}
 
+		{#if totalWaitingAlbums > 0 && allRootsReady}
+			<div class="space-y-2">
+				<p class="text-xs font-semibold text-base-content">{waitingHeading}</p>
+				<RadioCards
+					label={waitingHeading}
+					options={existingAlbumsOptions}
+					bind:value={organizeExisting}
+					onchange={() => (userPickedExistingScope = true)}
+					class="sm:grid-cols-2"
+				/>
+			</div>
+		{/if}
+
 		{#if confirmError}
 			<div
 				class="flex flex-wrap items-center justify-between gap-3 rounded-box border border-error/45 bg-error/10 p-3 text-sm"
 				role="alert"
 			>
-				<span class="min-w-0 flex-1 text-title">{confirmError}</span>
+				<span class="min-w-0 flex-1 text-base-content">{confirmError}</span>
 				<Button variant="outline" size="xs" icon={RefreshCw} onclick={() => void runPreflights()}>
 					Run sample check again
 				</Button>
@@ -728,42 +743,27 @@
 	</div>
 
 	{#snippet actions()}
-		<div class="space-y-3">
-			{#if totalWaitingAlbums > 0 && allRootsReady}
-				<div class="space-y-2">
-					<p class="text-xs font-semibold text-title">{waitingHeading}</p>
-					<RadioCards
-						label={waitingHeading}
-						options={existingAlbumsOptions}
-						bind:value={organizeExisting}
-						onchange={() => (userPickedExistingScope = true)}
-						class="sm:grid-cols-2"
-					/>
-				</div>
-			{/if}
-
-			<div class="flex flex-wrap items-center justify-between gap-3">
-				<p class="text-xs text-muted">You can undo any automatic run from Activity.</p>
-				<div class="flex flex-wrap items-center gap-2">
-					<Button
-						variant="ghost"
-						size="sm"
-						disabled={confirmMutation.isPending}
-						onclick={() => (open = false)}
-					>
-						Cancel
-					</Button>
-					<AsyncButton
-						variant="warning"
-						size="sm"
-						disabled={anyLoading || !allRootsReady}
-						pending={confirmMutation.isPending}
-						pendingLabel="Turning on..."
-						onclick={handleConfirm}
-					>
-						{confirmButtonLabel}
-					</AsyncButton>
-				</div>
+		<div class="flex flex-wrap items-center justify-between gap-3">
+			<p class="text-xs text-muted">You can undo any automatic run from Activity.</p>
+			<div class="flex flex-wrap items-center gap-2">
+				<Button
+					variant="ghost"
+					size="sm"
+					disabled={confirmMutation.isPending}
+					onclick={() => (open = false)}
+				>
+					Cancel
+				</Button>
+				<AsyncButton
+					variant="warning"
+					size="sm"
+					disabled={anyLoading || !allRootsReady}
+					pending={confirmMutation.isPending}
+					pendingLabel="Turning on..."
+					onclick={handleConfirm}
+				>
+					{confirmButtonLabel}
+				</AsyncButton>
 			</div>
 		</div>
 	{/snippet}

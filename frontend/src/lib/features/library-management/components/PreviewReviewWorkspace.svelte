@@ -4,8 +4,10 @@
 	import EditionSheet from '$lib/features/library/components/edition/EditionSheet.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
 	import { ApiError } from '$lib/api/errors';
+	import { getLibraryActivityQuery } from '$lib/features/library-management/queries/LibraryActivityQueries.svelte';
 	import {
 		createApplyLibraryManagementPreviewMutation,
+		createControlLibraryManagementOperationMutation,
 		createDiscardLibraryManagementPreviewMutation,
 		createReissueLibraryManagementPreviewMutation,
 		createReplanLibraryManagementAlbumMutation
@@ -30,6 +32,7 @@
 	} from '$lib/features/library-management/queries/types';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
@@ -49,9 +52,18 @@
 		ondiscard?: () => void;
 		onapplied?: (operationJobId: string) => void;
 		onrefresh?: () => Promise<void> | void;
+		/** A plan over part of the library, counted against its own albums. */
+		scoped?: boolean;
 	}
 
-	let { jobId, initialBucket = 'ready', ondiscard, onapplied, onrefresh }: Props = $props();
+	let {
+		jobId,
+		initialBucket = 'ready',
+		ondiscard,
+		onapplied,
+		onrefresh,
+		scoped = false
+	}: Props = $props();
 
 	let bucket = $derived<AlbumBucket>(initialBucket);
 	let searchText = $state('');
@@ -104,6 +116,44 @@
 		})
 	);
 
+	// The build's live progress, from the same activity feed the header reads.
+	const activityQuery = getLibraryActivityQuery(() => authStore.user?.id);
+	const buildWork = $derived(
+		activityQuery.data?.work_items.find((item) => item.id === jobId) ?? null
+	);
+	const buildPct = $derived.by(() => {
+		if (!buildWork || !buildWork.total || buildWork.indeterminate) return null;
+		return Math.min(100, Math.round((buildWork.processed / buildWork.total) * 100));
+	});
+	const buildProgress = $derived.by(() => {
+		if (!buildWork || buildPct === null) return null;
+		return `${buildWork.processed.toLocaleString()} / ${(buildWork.total ?? 0).toLocaleString()} · ${buildPct}%`;
+	});
+	const buildTransitioning = $derived(
+		buildWork?.state === 'pausing' || buildWork?.state === 'stopping'
+	);
+	const pauseBuild = createControlLibraryManagementOperationMutation('pause');
+	const resumeBuild = createControlLibraryManagementOperationMutation('resume');
+	const stopBuild = createControlLibraryManagementOperationMutation('stop');
+
+	async function controlBuild(action: 'pause' | 'resume' | 'stop'): Promise<void> {
+		const current = previewQuery.data;
+		if (!current) return;
+		const mutation =
+			action === 'pause' ? pauseBuild : action === 'resume' ? resumeBuild : stopBuild;
+		try {
+			await mutation.mutateAsync({
+				jobId,
+				expectedRevision: current.operation_row_revision
+			});
+		} catch (error) {
+			toastStore.show({
+				message: error instanceof Error ? error.message : 'Could not update the review build.',
+				type: 'error'
+			});
+		}
+	}
+
 	const applyMutation = createApplyLibraryManagementPreviewMutation();
 	const reissueMutation = createReissueLibraryManagementPreviewMutation();
 	const discardMutation = createDiscardLibraryManagementPreviewMutation();
@@ -126,6 +176,7 @@
 	);
 
 	const readyTotalCount = $derived(Math.max(0, preview?.summary?.ready_bundle_count ?? 0));
+	const planAlbumCount = $derived(Math.max(0, preview?.summary?.bundle_count ?? 0));
 	const needsCallCount = $derived(Math.max(0, preview?.summary?.needs_call_bundle_count ?? 0));
 	const organizedCount = $derived(Math.max(0, preview?.summary?.organized_bundle_count ?? 0));
 
@@ -400,34 +451,98 @@
 	}
 </script>
 
-<section class="space-y-4 pb-24" aria-label="Album review workspace">
-	<QueryBoundary query={previewQuery} what="this preview">
-		{#snippet loading()}
-			<Card variant="bordered" padding="md">
-				<div class="flex items-center gap-3 text-sm">
-					<span class="loading loading-spinner loading-sm" aria-hidden="true"></span>
-					<div>
-						<p class="font-medium text-title">Building your review plan...</p>
+{#snippet planningCard(controls: boolean)}
+	<Card variant="bordered" padding="md">
+		<div class="space-y-2.5 text-sm">
+			<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+				<div class="flex min-w-0 items-center gap-3">
+					<span
+						class="size-2 shrink-0 rounded-full bg-primary {buildWork?.state === 'paused'
+							? ''
+							: 'motion-keep animate-pulse'}"
+						aria-hidden="true"
+					></span>
+					<div class="min-w-0">
+						<p class="font-medium text-title" role="status">
+							{buildWork?.state === 'paused'
+								? 'Review plan paused'
+								: buildWork?.state === 'pausing'
+									? 'Pausing review plan...'
+									: buildWork?.state === 'stopping'
+										? 'Stopping review plan...'
+										: 'Building your review plan...'}
+						</p>
 						<p class="text-xs text-muted">
-							Reading local metadata and checking planned file paths. Nothing is written yet.
+							{#if buildProgress}
+								<span class="font-mono tabular-nums">{buildProgress}</span>
+								{#if buildWork?.phase}
+									· {buildWork.phase}
+								{/if}
+							{:else}
+								Reading local metadata and checking planned file paths. Nothing is written yet.
+							{/if}
 						</p>
 					</div>
 				</div>
-			</Card>
+				{#if controls && buildWork}
+					<div class="flex shrink-0 items-center gap-1.5">
+						{#if buildWork.state === 'paused'}
+							<AsyncButton variant="outline" size="xs" onclick={() => controlBuild('resume')}>
+								Resume
+							</AsyncButton>
+						{:else if buildWork.state === 'running' || buildWork.state === 'pausing'}
+							<AsyncButton
+								variant="outline"
+								size="xs"
+								disabled={buildTransitioning}
+								onclick={() => controlBuild('pause')}
+							>
+								Pause
+							</AsyncButton>
+						{/if}
+						<AsyncButton
+							variant="danger-outline"
+							size="xs"
+							disabled={buildTransitioning}
+							onclick={() => controlBuild('stop')}
+						>
+							Stop
+						</AsyncButton>
+					</div>
+				{/if}
+			</div>
+			{#if buildPct !== null}
+				<progress
+					class="progress progress-primary block h-1.5 w-full"
+					value={buildPct}
+					max="100"
+					aria-label="Review plan progress"
+				></progress>
+			{:else if !buildWork || buildWork.state === 'running'}
+				<progress
+					class="progress progress-primary block h-1.5 w-full"
+					aria-label="Review plan progress"
+				></progress>
+			{:else}
+				<progress
+					class="progress progress-primary block h-1.5 w-full"
+					value="0"
+					max="100"
+					aria-label="Review plan progress"
+				></progress>
+			{/if}
+		</div>
+	</Card>
+{/snippet}
+
+<section class="space-y-4 pb-24" aria-label="Album review workspace">
+	<QueryBoundary query={previewQuery} what="this preview">
+		{#snippet loading()}
+			{@render planningCard(false)}
 		{/snippet}
 		{#snippet children(loadedPreview)}
 			{#if isPlanning}
-				<Card variant="bordered" padding="md">
-					<div class="flex items-center gap-3 text-sm">
-						<span class="loading loading-spinner loading-sm" aria-hidden="true"></span>
-						<div>
-							<p class="font-medium text-title">Building your review plan...</p>
-							<p class="text-xs text-muted">
-								Reading local metadata and checking planned file paths. Nothing is written yet.
-							</p>
-						</div>
-					</div>
-				</Card>
+				{@render planningCard(true)}
 			{:else}
 				{#if loadedPreview.stale || loadedPreview.expired}
 					{@const canRebuild = loadedPreview.mode === 'preview' && Boolean(onrefresh)}
@@ -551,8 +666,13 @@
 								<div class="min-w-0">
 									<p class="text-muted">
 										<strong class="text-title">
-											{readyTotalCount}
-											{readyTotalCount === 1 ? 'album' : 'albums'}
+											{#if scoped}
+												{readyTotalCount} of {planAlbumCount}
+												{planAlbumCount === 1 ? 'album' : 'albums'}
+											{:else}
+												{readyTotalCount}
+												{readyTotalCount === 1 ? 'album' : 'albums'}
+											{/if}
 										</strong>
 										{modeCopy.readyNoun}{#if hasActiveFilter}
 											<span> · showing {filteredBucketTotal}</span>
@@ -591,6 +711,22 @@
 									<Search class="mx-auto mb-2 size-5 opacity-60" aria-hidden="true" />
 									{#if hasActiveFilter}
 										No albums match your current filter.
+									{:else if bucket === 'ready' && needsCallCount > 0}
+										<p>
+											Nothing is ready yet. {needsCallCount}
+											{needsCallCount === 1 ? 'album needs' : 'albums need'} your call.
+										</p>
+										<Button
+											variant="outline"
+											size="xs"
+											class="mt-3"
+											onclick={() => {
+												bucket = 'needs_call';
+												expandedBundle = null;
+											}}
+										>
+											Needs your call ({needsCallCount})
+										</Button>
 									{:else if bucket === 'ready'}
 										No albums are waiting to be organized in this preview.
 									{:else if bucket === 'needs_call'}
@@ -712,7 +848,13 @@
 					{/if}
 				</Tabs>
 
-				{#if loadedPreview.ready_for_confirmation && !loadedPreview.stale && !loadedPreview.expired}
+				{#if loadedPreview.ready_for_confirmation && !loadedPreview.stale && !loadedPreview.expired && readyTotalCount === 0}
+					<div class="flex justify-end">
+						<Button variant="outline" size="sm" onclick={() => void handleDiscard()}>
+							Close preview
+						</Button>
+					</div>
+				{:else if loadedPreview.ready_for_confirmation && !loadedPreview.stale && !loadedPreview.expired}
 					<SaveBar
 						tone="warning"
 						sticky

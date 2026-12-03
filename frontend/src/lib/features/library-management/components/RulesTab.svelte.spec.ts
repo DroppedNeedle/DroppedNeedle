@@ -899,7 +899,10 @@ describe('RulesTab', () => {
 
 		const refresh = page.getByRole('switch', { name: 'Media server refresh' });
 		await expect.element(refresh).toBeDisabled();
-		await expect.element(page.getByText('Connect a media server in Settings first.')).toBeVisible();
+		await expect.element(page.getByText('Connect a media server first')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Settings', exact: true }))
+			.toHaveAttribute('href', expect.stringContaining('/settings?tab=jellyfin'));
 
 		setQueryDataWithPersister(statusKey, { plex: true, jellyfin: false, navidrome: false });
 		await expect.element(refresh).toBeEnabled();

@@ -36,6 +36,7 @@ const h = vi.hoisted(() => ({
 		refetch: vi.fn()
 	},
 	fetchOperation: vi.fn(),
+	shownPreview: { data: undefined as Record<string, unknown> | undefined },
 	settings: {
 		data: {
 			settings_revision: 'set-1',
@@ -72,6 +73,7 @@ vi.mock('$lib/features/library-management/queries/LibraryManagementQueries.svelt
 	getLibraryManagementOverviewQuery: () => h.overview,
 	getLibraryManagementSettingsQuery: () => h.settings,
 	getLibraryManagementOperationQuery: () => h.tryFiveOp,
+	getLibraryManagementPreviewQuery: () => h.shownPreview,
 	fetchLibraryManagementOperation: (...args: unknown[]) => h.fetchOperation(...args)
 }));
 vi.mock('$lib/features/library-management/queries/LibraryPolicyQueries.svelte', () => ({
@@ -114,6 +116,7 @@ import OrganizeTab from './OrganizeTab.svelte';
 beforeEach(() => {
 	vi.clearAllMocks();
 	sessionStorage.clear();
+	h.shownPreview.data = undefined;
 	h.overview.data = {
 		organized_albums: 48,
 		waiting_clean_albums: 12,
@@ -311,6 +314,38 @@ describe('OrganizeTab', () => {
 			stale_rules_only: true,
 			idempotency_key: 'uuid-1'
 		});
+	});
+
+	it('names a Review updates plan by its albums and sums up what it found', async () => {
+		h.shownPreview.data = {
+			ready_for_confirmation: true,
+			summary: { ready_bundle_count: 0, needs_call_bundle_count: 1, organized_bundle_count: 1 }
+		};
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await page.getByRole('button', { name: 'Review updates' }).click();
+		await expect.element(page.getByText('Review updates · 2 albums')).toBeVisible();
+		await expect.element(page.getByText('1 needs your call · 1 already match')).toBeVisible();
+		await expect.element(page.getByText('2 albums follow older rules.')).not.toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Close review updates' }).click();
+		await expect.element(page.getByText('Whole library')).toBeVisible();
+		await expect.element(page.getByText('2 albums follow older rules.')).toBeVisible();
+	});
+	it.each([
+		[{ state: 'stopped' }, 'Review updates stopped.'],
+		[{ state: 'failed' }, 'Review updates failed.'],
+		[{ state: 'running', stale: true }, 'This review is out of date.']
+	])('says how a Review updates plan ended and offers it again', async (plan, message) => {
+		h.shownPreview.data = { ready_for_confirmation: false, ...plan };
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await page.getByRole('button', { name: 'Review updates', exact: true }).click();
+		await expect.element(page.getByText(message)).toBeVisible();
+		await expect.element(page.getByText(/^Checking/)).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Review updates', exact: true }))
+			.toBeVisible();
 	});
 	it('points to Rules while no folder is organized automatically', async () => {
 		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });

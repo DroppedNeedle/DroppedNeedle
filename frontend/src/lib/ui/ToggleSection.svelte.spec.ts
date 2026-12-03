@@ -92,6 +92,21 @@ describe('ToggleSection', () => {
 		await expect.element(page.getByText('Off. Scans run when you ask.')).not.toBeInTheDocument();
 	});
 
+	it('keeps the fix link in view however long the reason runs', async () => {
+		await render(ToggleSectionTestHarness, {
+			disabled: true,
+			disabledReason: 'Connect a media server before this can refresh any of its libraries',
+			fix: { label: 'Settings', href: '/settings?tab=jellyfin' }
+		});
+
+		const link = page.getByRole('link', { name: 'Settings' });
+		await expect.element(link).toHaveAttribute('href', '/settings?tab=jellyfin');
+		const linkBox = link.element().getBoundingClientRect();
+		const lineBox = link.element().closest('p')!.getBoundingClientRect();
+		expect(linkBox.width).toBeGreaterThan(0);
+		expect(linkBox.right).toBeLessThanOrEqual(lineBox.right);
+	});
+
 	it('slides the body in when turned on, but not when it loads on', async () => {
 		await render(ToggleSectionTestHarness, { initialChecked: true });
 

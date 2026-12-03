@@ -891,7 +891,7 @@
 {#snippet triggerRows(root: LibraryRootSettings)}
 	{@const assignment = settings.assignmentFor(root.id)}
 	{@const triggerCount = activeAutomaticTriggerCount(assignment)}
-	<div class="space-y-2.5">
+	<div class="flex flex-col items-start gap-2">
 		<ToggleRow
 			leading
 			label="New downloads"
@@ -931,7 +931,7 @@
 				/>
 			</div>
 		{/if}
-		<p class="min-h-4 text-xs text-muted">
+		<p class="-mt-1 h-4 text-xs leading-4 text-muted">
 			{triggerCount <= 1 ? 'Keep one trigger on.' : ''}
 		</p>
 	</div>
@@ -1241,7 +1241,7 @@
 								{/if}
 							</div>
 						{/each}
-						<p class="min-h-4 text-xs text-muted">
+						<p class="-mt-2 h-4 text-xs leading-4 text-muted">
 							{automaticRoots.length === 1 ? 'Keep one on, or turn automatic organizing off.' : ''}
 						</p>
 					{/if}
@@ -1332,7 +1332,7 @@
 
 							<RadioCards
 								label="Rule presets"
-								class="sm:grid-cols-2 min-[1400px]:grid-cols-4"
+								class="sm:grid-cols-2"
 								options={presetRadioOptions}
 								value={presetMatch?.selectedPreset ?? ('' as RulePresetId)}
 								onchange={selectPreset}
@@ -1340,11 +1340,11 @@
 
 							<!-- Always-reserved preset status line (fixed height, zero layout shift) -->
 							<div
-								class="flex h-9 flex-nowrap items-center justify-between gap-2 rounded-field border border-line bg-base-200 px-3 text-xs"
+								class="flex min-h-9 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-field border border-line bg-base-200 px-3 py-1.5 text-xs sm:h-9 sm:flex-nowrap sm:py-0"
 								role="status"
 								aria-live="polite"
 							>
-								<div class="flex min-w-0 flex-1 items-center gap-2">
+								<div class="flex min-w-0 basis-full items-center gap-2 sm:flex-1 sm:basis-auto">
 									{#if presetMatch && presetMatch.changeCount > 0}
 										<StatusChip size="xs" tone="info" class="shrink-0">Custom</StatusChip>
 										<span class="min-w-0 truncate text-muted">
@@ -1689,7 +1689,8 @@
 							</Card>
 						</div>
 
-						<!-- Desktop sticky right column: the live receipt -->
+						<!-- Desktop sticky right column: the live receipt, pinned 5rem down and
+							capped at the viewport less 6rem, so its foot stays in view -->
 						<aside
 							class="hidden xl:sticky xl:top-20 xl:block xl:self-start"
 							aria-label="Live album preview receipt"
@@ -1702,6 +1703,7 @@
 								bind:receipt={liveReceipt}
 								highlightGroup={hoverGroup}
 								sticky
+								pinnedMaxHeight="max-h-[calc(100dvh-6rem)]"
 							/>
 						</aside>
 					</div>
@@ -1722,7 +1724,8 @@
 					summary="Off - media servers stay quiet."
 					description={refreshDescription}
 					disabled={noMediaServer}
-					disabledReason="Connect a media server in Settings first."
+					disabledReason="Connect a media server first"
+					fix={{ label: 'Settings', href: withBasePath('/settings?tab=jellyfin') }}
 					bind:checked={draft.external_refresh.enabled}
 				>
 					<div class="grid gap-2 sm:grid-cols-3">

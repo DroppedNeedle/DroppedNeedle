@@ -95,6 +95,12 @@
 		--btn-fg: var(--color-base-content);
 		--btn-border: var(--color-base-content);
 	}
+	/* the current one of a row of outline buttons: the selected fill, a 2px edge */
+	.btn.dn-btn-outline:is([aria-current='page'], [aria-current='step']) {
+		--btn-bg: var(--color-selected);
+		--btn-border: var(--color-primary);
+		box-shadow: inset 0 0 0 1px var(--color-primary);
+	}
 	/* an outline in the paper's ink, for a button on a paper card */
 	.dn-btn-paper {
 		--btn-color: var(--dn-paper);
@@ -279,6 +285,13 @@
 	}
 	:where(.toggle):not(:checked) {
 		color: var(--dn-edge);
+	}
+	/* a switch that can't be flipped reads as disabled, its edge still crisp */
+	:where(.toggle, .checkbox, .radio):disabled {
+		opacity: 0.55;
+	}
+	:where(.toggle):disabled {
+		border-color: var(--dn-edge);
 	}
 
 	/* Cards and dialogs: flat tone steps with a hairline */
