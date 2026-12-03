@@ -89,17 +89,16 @@ fn gap_of(plan: &EditionPlan, below: &[String], replace: bool, held: bool) -> Ga
         .iter()
         .filter(|file| file.fate == FileFate::OtherVersion)
         .filter_map(|file| {
-            let track = plan
-                .missing()
-                .find(|track| spot(track) == file.edition_track)?;
+            let track = plan.audio_tracks().find(|track| {
+                track.local_track_id.is_none() && spot(track) == file.edition_track
+            })?;
             Some((track, file.local_track_id.as_str()))
         })
         .collect();
     let missing: Vec<&PlanTrack> = plan.unowned().collect();
     let versions: &[(&PlanTrack, &str)] = if replace && !held { &others } else { &[] };
     let upgrades: Vec<&PlanTrack> = plan
-        .tracks
-        .iter()
+        .audio_tracks()
         .filter(|track| {
             track
                 .local_track_id
@@ -112,7 +111,7 @@ fn gap_of(plan: &EditionPlan, below: &[String], replace: bool, held: bool) -> Ga
         release_mbid: plan.release_mbid.clone(),
         artist_name: plan.artist_name.clone(),
         title: plan.title.clone(),
-        total_tracks: count(plan.tracks.len()),
+        total_tracks: count(plan.audio_tracks().count()),
         estimate_bytes: missing
             .iter()
             .chain(&upgrades)

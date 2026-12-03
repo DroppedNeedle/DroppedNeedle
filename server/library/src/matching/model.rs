@@ -172,6 +172,28 @@ pub fn credit_text(artists: &[CreditedArtist]) -> String {
         .to_owned()
 }
 
+/// Medium formats that carry video, not downloadable audio.
+/// DVD-Audio stays.
+const VIDEO_FORMATS: [&str; 12] = [
+    "dvd",
+    "dvd-video",
+    "blu-ray",
+    "hd-dvd",
+    "hdv",
+    "vhs",
+    "betamax",
+    "video cd",
+    "video-cd",
+    "vcd",
+    "svcd",
+    "laserdisc",
+];
+
+/// Whether a medium format carries video, not downloadable audio.
+pub fn is_video_format(format: &str) -> bool {
+    VIDEO_FORMATS.contains(&format.trim().to_ascii_lowercase().as_str())
+}
+
 /// One medium of a release.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseMedium {
