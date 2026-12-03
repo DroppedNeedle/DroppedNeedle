@@ -2523,7 +2523,22 @@ async fn mutations_persist() {
     let admin = Client::admin(&rig).await;
     let user = admin.get("getUser", &[("username", "x")]).await;
     assert!(
-        user.text().contains("adminRole=\"true\""),
+        user.text().contains("adminRole=\"true\"") && user.text().contains("shareRole=\"false\""),
+        "{}",
+        user.text()
+    );
+    // shareRole says whether the caller may share: on once shares are on,
+    // and never for a plain user.
+    rig.set_connect_apps(json!({"shares_enabled": true})).await;
+    let user = admin.get("getUser", &[("username", "x")]).await;
+    assert!(
+        user.text().contains("shareRole=\"true\""),
+        "{}",
+        user.text()
+    );
+    let user = client.get("getUser", &[("username", "x")]).await;
+    assert!(
+        user.text().contains("shareRole=\"false\""),
         "{}",
         user.text()
     );

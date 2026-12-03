@@ -125,19 +125,24 @@
 
 					<ToggleRow
 						label="Share links"
-						description="Admins and trusted users who may download can send a link to songs from Subsonic apps. Anyone with the link can play the original files, with no account, until it expires or is deleted. Only addresses under /share/ need to be reachable from outside."
+						description="Admins and trusted users can send a link anyone can play until it expires."
+						reserveControl
 						bind:checked={draft.shares_enabled}
-					/>
-
-					{#if draft.shares_enabled}
-						<NumberField
-							label="Longest a link lasts (days)"
-							min={1}
-							max={3650}
-							bind:value={draft.share_max_days}
-							error={section.fieldError('share_max_days', 'Longest a link lasts (days)')}
-						/>
-					{/if}
+					>
+						{#snippet control()}
+							<div class="w-full max-w-xs">
+								<NumberField
+									label="Longest a link lasts"
+									unit="days"
+									min={1}
+									max={3650}
+									disabled={!draft.shares_enabled}
+									bind:value={draft.share_max_days}
+									error={section.fieldError('share_max_days', 'Longest a link lasts')}
+								/>
+							</div>
+						{/snippet}
+					</ToggleRow>
 
 					<SaveBar {...section.bar} />
 				</div>

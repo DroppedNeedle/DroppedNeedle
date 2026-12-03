@@ -541,11 +541,17 @@ pub fn subsonic_routes(state: SubsonicState) -> CompatRoutes {
         .with_state(state)
 }
 
-/// Unknown-method fallback: a failed envelope with code 0 and the message "Unknown method".
+/// Unknown-method fallback: a failed envelope with code 0 and the message
+/// "Unknown method", or an empty 404 under the share pages.
 async fn subsonic_method_not_allowed(
     State(state): State<SubsonicState>,
     request: Request,
 ) -> Response {
+    // The public share pages answer every refusal with the same empty 404,
+    // which names no server.
+    if share::is_share_path(request.uri().path()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let (format, callback) = sniff_query(request.uri().query());
     let settings = state.settings.subsonic();
     rendered_response(

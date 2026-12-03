@@ -1,4 +1,5 @@
-//! Case-insensitive path routing for the compat shims.
+//! Case-insensitive path routing for the compat shims (`/subsonic`,
+//! `/jellyfin` and the share links under `/share/`).
 //!
 //! Real Jellyfin
 //! (ASP.NET Core) routes case-insensitively and clients rely on it:

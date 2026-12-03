@@ -5753,8 +5753,6 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("catalog_cached_pages", "user_id", "auth_users", "CASCADE"),
     ("catalog_discover_activity", "user_id", "auth_users", "CASCADE"),
     ("catalog_discover_candidate_paths", "user_id", "auth_users", "CASCADE"),
-    ("compat_share_tracks", "share_id", "compat_shares", "CASCADE"),
-    ("compat_shares", "user_id", "auth_users", "CASCADE"),
     (
         "catalog_discover_candidate_paths",
         "user_id, release_group_mbid_lower",
@@ -5799,6 +5797,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("compat_bookmarks", "user_id", "auth_users", "CASCADE"),
     ("compat_play_queue_items", "user_id", "compat_play_queues", "CASCADE"),
     ("compat_play_queues", "user_id", "auth_users", "CASCADE"),
+    ("compat_share_tracks", "share_id", "compat_shares", "CASCADE"),
+    ("compat_shares", "user_id", "auth_users", "CASCADE"),
     ("compat_user_settings", "user_id", "auth_users", "CASCADE"),
     ("download_idempotency_keys", "task_id", "download_tasks", "CASCADE"),
     ("download_import_decisions", "attempt_id", "download_attempts", "SET NULL"),

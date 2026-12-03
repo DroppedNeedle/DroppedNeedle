@@ -901,7 +901,7 @@ pub struct SUser {
     pub streamRole: bool,
     /// Always false.
     pub jukeboxRole: bool,
-    /// Always false.
+    /// True for a caller who may make share links now.
     pub shareRole: bool,
     /// Always false.
     pub videoConversionRole: bool,
@@ -914,7 +914,13 @@ pub struct SUser {
 
 impl SUser {
     /// Caller user object: admin flips admin+settings roles.
-    pub fn caller(username: String, is_admin: bool, may_download: bool, max_bit_rate: i64) -> Self {
+    pub fn caller(
+        username: String,
+        is_admin: bool,
+        may_download: bool,
+        may_share: bool,
+        max_bit_rate: i64,
+    ) -> Self {
         Self {
             username,
             scrobblingEnabled: true,
@@ -928,7 +934,7 @@ impl SUser {
             podcastRole: false,
             streamRole: true,
             jukeboxRole: false,
-            shareRole: false,
+            shareRole: may_share,
             videoConversionRole: false,
             maxBitRate: Some(max_bit_rate),
             folder: vec![1],
