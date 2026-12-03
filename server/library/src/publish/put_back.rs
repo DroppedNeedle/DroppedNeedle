@@ -452,6 +452,7 @@ pub fn plan(
         let copy_print = copy_read.as_ref().map(|(stat, sha256)| FileFingerprint {
             size: stat.size,
             sha256: sha256.clone(),
+            stat: Some(*stat),
         });
         let Some(track_id) = track_id else {
             // A sidecar comes back when its copy is there and its place is
@@ -475,7 +476,7 @@ pub fn plan(
                 missing.push(rel.to_owned());
                 continue;
             }
-            let own_bytes = fingerprint == file.fingerprint;
+            let own_bytes = file.fingerprint.matches_live(&fingerprint);
             items.push(PutBackItem {
                 track_id: None,
                 root_id: row.dest_root.clone(),
@@ -514,7 +515,9 @@ pub fn plan(
         // A copy holding other bytes than the removal read is there only
         // by its identity, which a hard link changes: it is copied, never
         // linked, so an unwind leaves it as it landed.
-        let own_bytes = copy_print.as_ref() == Some(&file.fingerprint);
+        let own_bytes = copy_print
+            .as_ref()
+            .is_some_and(|print| file.fingerprint.matches_live(print));
         let mut fingerprint = copy_print
             .clone()
             .unwrap_or_else(|| file.fingerprint.clone());

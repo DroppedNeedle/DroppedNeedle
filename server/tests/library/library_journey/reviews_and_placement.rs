@@ -857,6 +857,7 @@ async fn management_preview_blocks_an_album_whose_edition_is_being_placed() {
                 overrides: None,
                 include_organized: false,
                 fetch_online: true,
+                stale_rules_only: false,
             },
             "admin",
         )

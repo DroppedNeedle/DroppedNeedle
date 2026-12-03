@@ -214,7 +214,7 @@ fn check_undo_file(
         return Some(UndoBlock::SnapshotExpired);
     }
     match live.fingerprints.get(&input.track_id) {
-        Some(current) if *current == input.published => {}
+        Some(current) if input.published.matches_live(current) => {}
         _ => return Some(UndoBlock::ExternallyChanged),
     }
     match live.locations.get(&input.track_id) {
@@ -313,7 +313,7 @@ pub fn plan_baseline_restore(
             Some(false) => {
                 if input.format != input.pinned_format {
                     Some(BaselineBlock::FormatMismatch)
-                } else if input.current != input.pinned_current {
+                } else if !input.pinned_current.matches_live(&input.current) {
                     Some(BaselineBlock::CurrentChanged)
                 } else if input.identity != input.pinned_identity {
                     Some(BaselineBlock::IdentityChanged)

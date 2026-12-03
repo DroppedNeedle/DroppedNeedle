@@ -60831,6 +60831,10 @@
           "selection": {
             "$ref": "#/components/schemas/ManagementSelectionBody"
           },
+          "stale_rules_only": {
+            "type": "boolean",
+            "description": "Plan only albums previously organized under older rules (excluding\nexcluded and taken-over albums)."
+          },
           "target_root_id": {
             "type": [
               "string",
@@ -64156,6 +64160,7 @@
           "activation_state",
           "waiting_clean_albums",
           "organized_albums",
+          "stale_rules_albums",
           "needs_call_albums"
         ],
         "properties": {
@@ -64181,6 +64186,10 @@
           },
           "root_id": {
             "type": "string"
+          },
+          "stale_rules_albums": {
+            "type": "integer",
+            "format": "int64"
           },
           "waiting_clean_albums": {
             "type": "integer",

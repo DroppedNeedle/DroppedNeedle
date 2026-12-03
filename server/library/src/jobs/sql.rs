@@ -66,6 +66,10 @@ pub(super) JOB_BY_ROWID = JOB_ROW + " WHERE rowid = ?1";
 pub(super) JOB_BY_KEY = JOB_ROW + " WHERE idempotency_key = ?1";
 /// A job's row number (`?1` is its id), for the lease core.
 pub(super) ROWID = "SELECT rowid FROM library_operation_jobs WHERE id = ?1";
+/// Bump the operation event stream revision so SSE followers emit `activity.changed`.
+pub(super) BUMP_OPERATION_STREAM = "INSERT INTO library_event_stream_revisions (stream_kind, value) \
+         VALUES ('operation', 1) \
+         ON CONFLICT (stream_kind) DO UPDATE SET value = value + 1";
 /// A new queued job.
 pub(super) INSERT_JOB = "INSERT INTO library_operation_jobs (id, kind, state, \
          requested_by_user_id, input_catalog_revision, expected_work_count, idempotency_key, \

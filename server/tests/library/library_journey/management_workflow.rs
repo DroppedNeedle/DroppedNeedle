@@ -196,6 +196,7 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
                 overrides: None,
                 include_organized: false,
                 fetch_online: false,
+                stale_rules_only: false,
             },
             "admin",
         )
@@ -240,6 +241,7 @@ async fn preview_local_cache_only_marks_will_fetch_on_apply_without_network() {
                 overrides: None,
                 include_organized: false,
                 fetch_online: true,
+                stale_rules_only: false,
             },
             "admin",
         )
@@ -1415,6 +1417,7 @@ async fn replan_rejects_non_preview_modes_normalizes_without_cross_root_move_and
                 overrides: None,
                 include_organized: false,
                 fetch_online: false,
+                stale_rules_only: false,
             },
             "admin",
         )
@@ -1651,6 +1654,7 @@ async fn local_cache_only_skips_unkeyed_acoustid_and_sample_and_search_behave_ac
                 overrides: None,
                 include_organized: false,
                 fetch_online: false,
+                stale_rules_only: false,
             },
             "admin",
         )
@@ -1886,6 +1890,7 @@ async fn preview_activity_mode_progress_and_stateless_preflight() {
                 overrides: None,
                 include_organized: false,
                 fetch_online: false,
+                stale_rules_only: false,
             },
             "admin",
         )
@@ -1914,7 +1919,22 @@ async fn preview_activity_mode_progress_and_stateless_preflight() {
     );
 
     // (b) Running plan_preview records expected_work_count and incremental completed_count
-    // updates via event_revision bumps (claim + set_planning_total + batch 5 + batch 6 + park).
+    // updates via event_revision bumps AND bumps the `'operation'` event stream revision.
+    let op_stream_before = tokio::task::spawn_blocking({
+        let activity = managed.library.activity.clone();
+        move || activity.library_activity(true)
+    })
+    .await
+    .expect("spawn_blocking activity before")
+    .expect("activity feed before")
+    .revisions
+    .get("operation")
+    .copied()
+    .unwrap_or(0);
+    assert!(
+        op_stream_before >= 1,
+        "creating a preview must bump the operation stream revision"
+    );
     let before = management.detail(&handle.job_id).expect("queued detail");
     let initial_event_rev = before.job.event_revision;
     assert!(management_step(&managed.library).await);
@@ -1926,17 +1946,38 @@ async fn preview_activity_mode_progress_and_stateless_preflight() {
         "expected incremental planning progress bumps in event_revision (before={initial_event_rev}, after={})",
         ready.job.event_revision
     );
+    let op_stream_after = tokio::task::spawn_blocking({
+        let activity = managed.library.activity.clone();
+        move || activity.library_activity(true)
+    })
+    .await
+    .expect("spawn_blocking activity after")
+    .expect("activity feed after")
+    .revisions
+    .get("operation")
+    .copied()
+    .unwrap_or(0);
+    assert!(
+        op_stream_after >= op_stream_before + 4,
+        "expected incremental operation stream bumps during planning (before={op_stream_before}, after={op_stream_after})"
+    );
 
-    // Verify persisted preview items keep exact non-empty source SHA-256 fingerprints.
+    // Never-managed preview items defer full-file SHA-256 hashing while pinning
+    // exact FileStat for fail-closed verification at apply time.
     let page = management
         .items(&handle.job_id, -1, 50, &Default::default())
         .expect("items");
     assert_eq!(page.items.len(), 6);
     for item in &page.items {
-        assert_eq!(
-            item.fingerprint.len(),
-            64,
-            "persisted preview must keep full source SHA-256"
+        assert!(
+            item.fingerprint.is_empty(),
+            "never-managed preview item should defer source SHA-256 hashing"
+        );
+        let plan = item.desired.plan.as_ref().expect("planned item");
+        assert!(plan.fingerprint.sha256.is_empty());
+        assert!(
+            plan.fingerprint.stat.is_some(),
+            "deferred preview item must pin exact FileStat"
         );
     }
 
@@ -2005,4 +2046,458 @@ async fn preview_activity_mode_progress_and_stateless_preflight() {
         Some(album_ids[0].as_str())
     );
     assert!(!receipt.album_has_cover);
+}
+
+#[tokio::test]
+async fn stale_rules_only_preview_plans_only_stale_albums() {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::service::PreviewRequest;
+    use droppedneedle_library::management::settings as lm;
+
+    let managed = ManagedLibrary::start("stale-rules-only-preview", |_| {}).await;
+    let (stale_1, _) = managed.add_album("Stale Rules One", 1).await;
+    let (stale_2, _) = managed.add_album("Stale Rules Two", 1).await;
+    let (waiting_album, _) = managed.add_album("Waiting Unorganized", 1).await;
+    let (excluded_stale, _) = managed.add_album("Excluded Stale", 1).await;
+
+    // Organize stale_1, stale_2, and excluded_stale under the current profile.
+    let (org_handle, _) = managed
+        .preview(
+            SelectionKind::Albums,
+            &[&stale_1, &stale_2, &excluded_stale],
+            "stale-seed-organize",
+        )
+        .await;
+    let applied = management_apply(&managed.library, &org_handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+
+    // Exclude excluded_stale so it must not count or be planned as stale.
+    managed
+        .db()
+        .execute(
+            "INSERT INTO library_management_exclusions (local_album_id, reason, excluded_at) \
+             VALUES (?1, 'manual', 1)",
+            [&excluded_stale],
+        )
+        .expect("exclude album");
+
+    // Edit the assigned profile so stale_1 and stale_2 follow older rules.
+    managed.edit_settings(|settings: &mut LibraryManagement| {
+        if let Some(profile) = settings
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == lm::PICARD_ORGANIZER_PROFILE_ID)
+        {
+            profile.metadata.scrub_unmanaged_tags = !profile.metadata.scrub_unmanaged_tags;
+        }
+    });
+
+    // Overview reports exactly 2 stale-rules albums globally and per root.
+    let overview = managed.management().overview().expect("overview");
+    assert_eq!(overview.stale_rules_albums, 2);
+    assert_eq!(overview.roots.len(), 1);
+    assert_eq!(overview.roots[0].stale_rules_albums, 2);
+
+    // Create a root-wide preview scoped strictly to stale_rules_only.
+    let management = managed.management();
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("get settings");
+    let policy_rev = managed
+        .library
+        .core
+        .policy_revision()
+        .expect("policy revision");
+    let handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                expected_settings_revision: current.settings_revision.clone(),
+                expected_policy_revision: policy_rev,
+                idempotency_key: Some("stale-rules-only-run".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: false,
+                stale_rules_only: true,
+            },
+            "admin",
+        )
+        .expect("create stale_rules_only preview");
+
+    assert!(management_step(&managed.library).await);
+    let detail = management.detail(&handle.job_id).expect("detail");
+    assert_eq!(detail.job.state.as_str(), "ready");
+    assert_eq!(detail.summary.bundle_count, 2);
+
+    let page = management
+        .items(&handle.job_id, -1, 50, &Default::default())
+        .expect("items");
+    let planned_albums: std::collections::BTreeSet<String> = page
+        .items
+        .iter()
+        .map(|item| item.album_id.clone())
+        .collect();
+    assert_eq!(
+        planned_albums,
+        std::collections::BTreeSet::from([stale_1, stale_2]),
+        "stale_rules_only must plan only the non-excluded, non-taken-over stale albums"
+    );
+    assert!(!planned_albums.contains(&waiting_album));
+    assert!(!planned_albums.contains(&excluded_stale));
+}
+
+#[tokio::test]
+async fn deferred_fingerprint_apply_safety_and_undo() {
+    use droppedneedle_library::management::models::{
+        Selection, SelectionKind, UndoMode, UndoOutcome, UndoRequest,
+    };
+    use droppedneedle_library::management::service::PreviewRequest;
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::management::takeover;
+
+    let managed = ManagedLibrary::start("deferred-fp-safety", |_| {}).await;
+    let (album_a, tracks_a) = managed.add_album("Deferred Clean Album", 1).await;
+    let (album_b, tracks_b) = managed.add_album("Deferred Mutated Album", 1).await;
+
+    // Record exact original SHA-256 of Album A before preview.
+    let rel_a: String = managed
+        .db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&tracks_a[0]],
+            |row| row.get(0),
+        )
+        .expect("rel_a");
+    let orig_sha_a =
+        droppedneedle_library::publish::paths::hash_regular_file(&managed.music.join(&rel_a))
+            .expect("hash orig a")
+            .sha256;
+
+    // 1. Preview both never-managed albums -> fingerprints are deferred + FileStat-pinned.
+    let management = managed.management();
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("settings");
+    let policy_rev = managed.library.core.policy_revision().expect("policy");
+    let handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![album_a.clone(), album_b.clone()],
+                    catalog_filter: None,
+                },
+                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                expected_settings_revision: current.settings_revision.clone(),
+                expected_policy_revision: policy_rev.clone(),
+                idempotency_key: Some("deferred-preview-both".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: false,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("create preview");
+    assert!(management_step(&managed.library).await);
+    let items = management
+        .items(&handle.job_id, -1, 50, &Default::default())
+        .expect("items")
+        .items;
+    assert_eq!(items.len(), 2);
+    for item in &items {
+        assert!(
+            item.fingerprint.is_empty(),
+            "never-managed hash is deferred"
+        );
+        let plan = item.desired.plan.as_ref().expect("plan");
+        assert!(plan.fingerprint.sha256.is_empty());
+        assert!(plan.fingerprint.stat.is_some(), "FileStat must be pinned");
+    }
+
+    // 2. Modify Album B on disk AFTER preview and BEFORE apply -> must be rejected!
+    let rel_b: String = managed
+        .db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&tracks_b[0]],
+            |row| row.get(0),
+        )
+        .expect("rel_b");
+    let path_b = managed.music.join(&rel_b);
+    droppedneedle_library::tags::save_tags(&path_b, &[title_edit("Tampered After Preview")])
+        .expect("tamper album b");
+    let tampered_sha_b = droppedneedle_library::publish::paths::hash_regular_file(&path_b)
+        .expect("hash tampered b")
+        .sha256;
+
+    // Apply preview: Album A succeeds with exact journal.source_sha256 & written_sha256;
+    // Album B fails closed and is NOT overwritten!
+    let applied = management_apply(&managed.library, &handle).await;
+    assert_eq!(applied.job.succeeded_count, 1);
+    assert_eq!(applied.job.failed_count, 1);
+
+    let after_sha_b = droppedneedle_library::publish::paths::hash_regular_file(&path_b)
+        .expect("hash after b")
+        .sha256;
+    assert_eq!(
+        after_sha_b, tampered_sha_b,
+        "modified file must not be overwritten when deferred apply fails closed"
+    );
+
+    let journal_source_sha: String = managed
+        .db()
+        .query_row(
+            "SELECT source_sha256 FROM library_publish_journal \
+             WHERE track_id = ?1 ORDER BY rowid DESC LIMIT 1",
+            [&tracks_a[0]],
+            |row| row.get(0),
+        )
+        .expect("journal source_sha256");
+    assert_eq!(
+        journal_source_sha, orig_sha_a,
+        "journal.source_sha256 must hold exact resolved original SHA-256"
+    );
+    let written_sha_a: String = managed
+        .db()
+        .query_row(
+            "SELECT written_sha256 FROM library_track_management_state WHERE local_track_id = ?1",
+            [&tracks_a[0]],
+            |row| row.get(0),
+        )
+        .expect("written_sha256");
+    assert_eq!(written_sha_a.len(), 64);
+
+    // 3. Undo Album A works cleanly.
+    let apply_detail = management.detail(&applied.job.id).expect("apply detail");
+    assert_eq!(apply_detail.undo_available_count, 1);
+    let undo_res = management
+        .undo(
+            &applied.job.id,
+            UndoRequest {
+                expected_row_revision: apply_detail.job.row_revision,
+                idempotency_key: "deferred-undo-a".to_owned(),
+                mode: UndoMode::Direct,
+                bundle_ordinals: None,
+            },
+            "admin",
+        )
+        .expect("undo");
+    assert!(matches!(undo_res, UndoOutcome::Queued { .. }));
+    while management_step(&managed.library).await {}
+    assert!(
+        managed.music.join(&rel_a).exists(),
+        "undo must restore Album A back to its original path"
+    );
+    let after_undo_detail = management
+        .detail(&applied.job.id)
+        .expect("after undo detail");
+    assert_eq!(after_undo_detail.undo_available_count, 0);
+
+    // 4. Re-apply Album A so it is managed, then externally edit it -> wide preview
+    // must hash the changed file and block with CHANGED_OUTSIDE (takeover protection).
+    let (re_handle, _) = managed
+        .preview(SelectionKind::Albums, &[&album_a], "deferred-reapply-a")
+        .await;
+    let re_applied = management_apply(&managed.library, &re_handle).await;
+    assert_eq!(re_applied.job.state.as_str(), "succeeded");
+    managed
+        .edit_outside(&tracks_a[0], title_edit("External Edit On Managed"))
+        .await;
+
+    let wide_handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                expected_settings_revision: current.settings_revision,
+                expected_policy_revision: policy_rev,
+                idempotency_key: Some("deferred-wide-takeover".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: true,
+                fetch_online: false,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("wide preview");
+    assert!(management_step(&managed.library).await);
+    let wide_items = management
+        .items(&wide_handle.job_id, -1, 50, &Default::default())
+        .expect("wide items")
+        .items;
+    let item_a = wide_items
+        .iter()
+        .find(|item| item.album_id == album_a)
+        .expect("album a in wide preview");
+    assert_eq!(
+        item_a.fingerprint.len(),
+        64,
+        "externally edited managed track must be hashed during preview"
+    );
+    assert_eq!(
+        item_a.reason().map(|r| r.code.as_str()),
+        Some(takeover::CHANGED_OUTSIDE),
+        "externally edited managed track must trigger CHANGED_OUTSIDE"
+    );
+}
+
+#[tokio::test]
+async fn mtime_preserving_edit_without_managed_path_revision_triggers_takeover() {
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::service::PreviewRequest;
+    use droppedneedle_library::management::settings as lm;
+    use droppedneedle_library::management::takeover;
+
+    let managed = ManagedLibrary::start("mtime-preserving-no-path-rev", |_| {}).await;
+    let (album_id, tracks) = managed.add_album("Preserved Stat Album", 1).await;
+
+    // Organize the album so it has written_sha256 and written_stat_revision.
+    let (org_handle, _) = managed
+        .preview(SelectionKind::Albums, &[&album_id], "preserved-stat-org")
+        .await;
+    let applied = management_apply(&managed.library, &org_handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+
+    let rel: String = managed
+        .db()
+        .query_row(
+            "SELECT relative_path FROM local_tracks WHERE id = ?1",
+            [&tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("track relative path");
+    let path = managed.music.join(&rel);
+    let orig_meta = std::fs::metadata(&path).expect("orig metadata");
+    let orig_mtime = orig_meta.modified().expect("orig mtime");
+    let (written_sha, written_stat_rev): (String, String) = managed
+        .db()
+        .query_row(
+            "SELECT written_sha256, written_stat_revision \
+             FROM library_track_management_state WHERE local_track_id = ?1",
+            [&tracks[0]],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("written state");
+
+    // Simulate a row that has written_sha256 + written_stat_revision without
+    // managed_path_revision (no ctime coverage).
+    managed
+        .db()
+        .execute(
+            "UPDATE library_track_management_state SET managed_path_revision = NULL \
+             WHERE local_track_id = ?1",
+            [&tracks[0]],
+        )
+        .expect("clear managed_path_revision");
+
+    // Perform an in-place same-length tag edit and restore the exact mtime so
+    // live (size, mtime_ns) still matches written_stat_revision identically.
+    let current_title: String = managed
+        .db()
+        .query_row(
+            "SELECT title FROM local_tracks WHERE id = ?1",
+            [&tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("track title");
+    let mut edited_title = current_title.clone();
+    let replacement = if edited_title.ends_with('X') {
+        'Y'
+    } else {
+        'X'
+    };
+    edited_title.pop();
+    edited_title.push(replacement);
+    assert_eq!(edited_title.len(), current_title.len());
+
+    droppedneedle_library::tags::save_tags(&path, &[title_edit(&edited_title)])
+        .expect("in-place same-length tag edit");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open for set_modified")
+        .set_modified(orig_mtime)
+        .expect("restore original mtime");
+
+    let after_hashed =
+        droppedneedle_library::publish::paths::hash_regular_file(&path).expect("hash after edit");
+    assert_ne!(
+        after_hashed.sha256, written_sha,
+        "file bytes must differ after external edit"
+    );
+    let live_stat_rev = droppedneedle_library::scan::exact_stat_revision(
+        after_hashed.stat.size,
+        after_hashed.stat.mtime_ns,
+    );
+    assert_eq!(
+        live_stat_rev, written_stat_rev,
+        "edited file must preserve exact (size, mtime_ns) matching written_stat_revision"
+    );
+
+    // Wide preview must NOT trust written_stat_revision alone: it must hash the
+    // live file and block with CHANGED_OUTSIDE.
+    let management = managed.management();
+    let current = managed
+        .library
+        .management_settings
+        .get_settings()
+        .expect("settings");
+    let policy_rev = managed.library.core.policy_revision().expect("policy");
+    let wide_handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                expected_settings_revision: current.settings_revision,
+                expected_policy_revision: policy_rev,
+                idempotency_key: Some("mtime-preserving-wide-preview".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: true,
+                fetch_online: false,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("create wide preview");
+    assert!(management_step(&managed.library).await);
+    let items = management
+        .items(&wide_handle.job_id, -1, 50, &Default::default())
+        .expect("items")
+        .items;
+    let item = items
+        .iter()
+        .find(|item| item.album_id == album_id)
+        .expect("album item in wide preview");
+    assert_eq!(
+        item.fingerprint, after_hashed.sha256,
+        "preview must hash live file when managed_path_revision is NULL"
+    );
+    assert_eq!(
+        item.reason().map(|r| r.code.as_str()),
+        Some(takeover::CHANGED_OUTSIDE),
+        "mtime-preserving external edit must trigger CHANGED_OUTSIDE"
+    );
 }

@@ -683,6 +683,21 @@ droppedneedle_kernel::sql! {
     pub(crate) fragment HAS_BYTES_RECORD = "(s.written_sha256 IS NOT NULL OR (" + V2_ROW_SQL + "))";
     pub(super) TRACK_WRITTEN_STATE = "SELECT s.written_sha256, CASE WHEN " + V2_ROW_SQL + " THEN s.managed_path_revision END AS v2_path_revision \
              FROM library_track_management_state s WHERE s.local_track_id = ?1";
+    /// Cached hash and stat hint for a track during preview planning, plus
+    /// whether a v2 record or missing-sibling stand-in requires full hashing.
+    pub(super) TRACK_HASH_HINT = "SELECT s.written_sha256, s.applied_projection_hash, \
+             s.managed_path_revision, s.written_stat_revision, \
+             CASE WHEN " + V2_ROW_SQL + " THEN 1 ELSE 0 END AS has_v2_record, \
+             EXISTS ( \
+                 SELECT 1 FROM local_tracks t \
+                 JOIN local_tracks o ON o.local_album_id = t.local_album_id AND o.id <> t.id \
+                 AND +o.availability = 'missing' \
+                 JOIN library_track_management_state s ON s.local_track_id = o.id \
+                 WHERE t.id = ?1 AND " + HAS_BYTES_RECORD + " \
+             ) AS stands_in \
+             FROM local_tracks lt \
+             LEFT JOIN library_track_management_state s ON s.local_track_id = lt.id \
+             WHERE lt.id = ?1";
     /// Forget the record of track `?1`'s file. `managed_path_revision` goes only where no job wrote it: such a value is v2's.
     pub(super) FORGET_RECORD = "UPDATE library_track_management_state AS s SET written_sha256 = NULL, \
              written_stat_revision = NULL, managed_path_revision = CASE WHEN s.last_operation_job_id IS NULL THEN NULL \
@@ -927,6 +942,14 @@ droppedneedle_kernel::sql! {
     pub(super) row WrittenState for [TRACK_WRITTEN_STATE] {
         written_sha256: Option<String>,
         v2_path_revision: Option<String>,
+    }
+    pub(super) row TrackHashHintRow for [TRACK_HASH_HINT] {
+        written_sha256: Option<String>,
+        applied_projection_hash: Option<String>,
+        managed_path_revision: Option<String>,
+        written_stat_revision: Option<String>,
+        has_v2_record: bool,
+        stands_in: bool,
     }
 }
 

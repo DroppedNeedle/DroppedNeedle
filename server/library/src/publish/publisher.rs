@@ -1873,8 +1873,37 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
         applied_by: Option<&str>,
         on_record: Option<OnRecord<'_>>,
     ) -> Result<PublishOutcome, PublishError> {
-        let bundle = &sealed.bundle;
         self.run_pregates(sealed, live)?;
+        // Resolve any stat-pinned deferred source hashes from the verified live
+        // fingerprints before recording the operation, journaling, staging, or
+        // capturing before-states. Fail closed if any deferred item lacks a
+        // verified non-empty live SHA-256.
+        let resolved_bundle: std::borrow::Cow<'_, PlanBundle> = if sealed
+            .bundle
+            .items
+            .iter()
+            .any(|item| item.fingerprint.sha256.is_empty())
+        {
+            let mut resolved = sealed.bundle.clone();
+            for item in &mut resolved.items {
+                if item.fingerprint.sha256.is_empty() {
+                    let Some(live_fp) = live
+                        .fingerprints
+                        .get(&item.track_id)
+                        .filter(|fp| item.fingerprint.matches_live(fp))
+                    else {
+                        return Err(PublishError::Validation(
+                            format!("track {} changed under the preview", item.track_id).into(),
+                        ));
+                    };
+                    item.fingerprint.sha256 = live_fp.sha256.clone();
+                }
+            }
+            std::borrow::Cow::Owned(resolved)
+        } else {
+            std::borrow::Cow::Borrowed(&sealed.bundle)
+        };
+        let bundle = resolved_bundle.as_ref();
         // Durable source operation for undo: recorded after the gates
         // pass, before the first byte stages. Rows for operations that
         // then fail linger harmlessly: undo of one compares the published
@@ -2051,6 +2080,15 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
         // them. They advance to `Staged` once every item finishes staging.
         let dir_renames = self.prepare_dir_renames_prepared(bundle)?;
         for (ordinal, item) in bundle.items.iter().enumerate() {
+            if item.fingerprint.sha256.is_empty() {
+                return Err(PublishError::Validation(
+                    format!(
+                        "source for track {} has no resolved fingerprint",
+                        item.track_id
+                    )
+                    .into(),
+                ));
+            }
             let source = self
                 .sandbox
                 .resolve_no_symlink(&item.source_root, &item.source_rel)?;

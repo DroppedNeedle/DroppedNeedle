@@ -1606,6 +1606,7 @@ impl Publishing {
         Ok(FileFingerprint {
             size: hashed.size,
             sha256: hashed.sha256,
+            stat: Some(hashed.stat),
         })
     }
 
@@ -1998,11 +1999,33 @@ impl Publishing {
                     format!("Track {} changed under the preview", item.track_id).into(),
                 )
             };
-            fingerprints.insert(
-                item.track_id.clone(),
+            let fp = if item.fingerprint.sha256.is_empty() {
+                let Some(expected_stat) = item.fingerprint.stat else {
+                    return Err(changed());
+                };
+                let path = sandbox
+                    .resolve_no_symlink(&item.source_root, &item.source_rel)
+                    .map_err(|_| changed())?;
+                let (_, live_stat) =
+                    crate::publish::paths::open_regular(&path).map_err(|_| changed())?;
+                if live_stat != expected_stat || live_stat.size != item.fingerprint.size {
+                    return Err(changed());
+                }
+                let hashed =
+                    crate::publish::paths::hash_regular_file(&path).map_err(|_| changed())?;
+                if hashed.stat != expected_stat || hashed.size != item.fingerprint.size {
+                    return Err(changed());
+                }
+                FileFingerprint {
+                    size: hashed.size,
+                    sha256: hashed.sha256,
+                    stat: Some(hashed.stat),
+                }
+            } else {
                 Self::live_fingerprint(sandbox, &item.source_root, &item.source_rel)
-                    .map_err(|_| changed())?,
-            );
+                    .map_err(|_| changed())?
+            };
+            fingerprints.insert(item.track_id.clone(), fp);
             let album_id = self.track_album(&item.track_id).map_err(|_| changed())?;
             let identity = if item
                 .identity
@@ -2888,6 +2911,7 @@ impl Publishing {
                 published: FileFingerprint {
                     size: staged_size,
                     sha256: journal.staged_sha256.clone(),
+                    stat: None,
                 },
                 published_root: journal.dest_root.clone(),
                 published_rel: journal.dest_rel.clone(),
@@ -3537,6 +3561,7 @@ impl Publishing {
                                 rewritten: Some(FileFingerprint {
                                     size: sidecar.original_size_bytes,
                                     sha256: blob_sha.clone(),
+                                    stat: None,
                                 }),
                             });
                         } else {
@@ -3556,6 +3581,7 @@ impl Publishing {
                                 fingerprint: FileFingerprint {
                                     size: sidecar.original_size_bytes,
                                     sha256: sidecar.original_sha256,
+                                    stat: None,
                                 },
                                 rewritten: None,
                             });

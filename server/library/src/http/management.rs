@@ -119,6 +119,10 @@ pub struct ManagementPreviewCreateBody {
     /// during preview planning. Defaults to false (fast local-cache-only preview).
     #[serde(default)]
     pub fetch_online: bool,
+    /// Plan only albums previously organized under older rules (excluding
+    /// excluded and taken-over albums).
+    #[serde(default)]
+    pub stale_rules_only: bool,
 }
 
 /// A new preview and the token that applies it. Keep the token: it is
@@ -855,6 +859,7 @@ pub async fn create_management_preview(
         overrides: body.overrides,
         include_organized: body.include_organized,
         fetch_online: body.fetch_online,
+        stale_rules_only: body.stale_rules_only,
     };
     let handle = blocking(move || management.create_preview(request, caller.user_id())).await?;
     Ok(Json(handle.into()))

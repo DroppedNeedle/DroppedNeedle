@@ -166,6 +166,15 @@
 		return overview.needs_call_albums;
 	});
 
+	const staleRulesCount = $derived.by(() => {
+		if (!overview) return 0;
+		if (selectedRootId) {
+			const root = overview.roots.find((item) => item.root_id === selectedRootId);
+			return root?.stale_rules_albums ?? 0;
+		}
+		return overview.stale_rules_albums;
+	});
+
 	const activeJob = $derived(overview?.active_job ?? null);
 	const activeJobRunning = $derived(
 		Boolean(
@@ -279,7 +288,8 @@
 		}
 	}
 
-	async function runReviewFirst(): Promise<void> {
+	async function runReviewFirst(options: { staleRulesOnly?: boolean } = {}): Promise<void> {
+		const staleRulesOnly = options.staleRulesOnly ?? false;
 		const settingsRevision = settingsQuery.data?.settings_revision;
 		const policyRevision = policyQuery.data?.policy_revision;
 		if (!settingsRevision || !policyRevision || !defaultProfileId || !hasScopeRoots) {
@@ -293,8 +303,9 @@
 				profile_id: defaultProfileId,
 				expected_settings_revision: settingsRevision,
 				expected_policy_revision: policyRevision,
-				include_organized: includeOrganized,
+				include_organized: staleRulesOnly ? false : includeOrganized,
 				fetch_online: false,
+				stale_rules_only: staleRulesOnly,
 				idempotency_key: createUuid()
 			});
 			rememberLibraryManagementPreviewToken(created.job_id, created.preview_token);
@@ -390,7 +401,7 @@
 			{#snippet loading()}
 				<div class="skeleton h-16 w-full rounded-box"></div>
 			{/snippet}
-			{#snippet children(loadedOverview)}
+			{#snippet children(_loadedOverview)}
 				<div class="flex flex-wrap items-center justify-between gap-4">
 					<div class="flex flex-wrap items-baseline gap-6">
 						<div>
@@ -442,25 +453,29 @@
 							disabled={!hasScopeRoots}
 							pending={createPreview.isPending}
 							pendingLabel="Building preview..."
-							onclick={runReviewFirst}
+							onclick={() => runReviewFirst()}
 						>
 							{activePreviewId ? 'Rebuild review' : 'Review changes first'}
 						</AsyncButton>
 					</div>
 				</div>
 
-				{#if loadedOverview.stale_rules_albums > 0}
+				{#if staleRulesCount > 0}
 					<div
 						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-base-content/15 bg-base-200/40 px-3.5 py-2.5 text-sm"
 					>
 						<div class="flex items-center gap-2">
 							<TriangleAlert class="size-4 shrink-0 text-muted" aria-hidden="true" />
 							<span>
-								<strong>{loadedOverview.stale_rules_albums.toLocaleString()}</strong>
-								{loadedOverview.stale_rules_albums === 1 ? 'album follows' : 'albums follow'} older rules.
+								<strong>{staleRulesCount.toLocaleString()}</strong>
+								{staleRulesCount === 1 ? 'album follows' : 'albums follow'} older rules.
 							</span>
 						</div>
-						<Button variant="ghost" size="xs" onclick={() => void runReviewFirst()}>
+						<Button
+							variant="ghost"
+							size="xs"
+							onclick={() => void runReviewFirst({ staleRulesOnly: true })}
+						>
 							Review updates
 						</Button>
 					</div>

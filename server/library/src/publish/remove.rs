@@ -188,6 +188,7 @@ fn probe_file(root: &Path, path: &Path) -> Result<Probe, PublishError> {
         fingerprint: FileFingerprint {
             size: hashed.size,
             sha256: hashed.sha256,
+            stat: Some(hashed.stat),
         },
         stat: before,
     })

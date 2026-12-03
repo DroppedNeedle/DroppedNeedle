@@ -40,6 +40,7 @@ pub struct OverviewRootSummary {
     pub activation_state: RootActivationState,
     pub waiting_clean_albums: i64,
     pub organized_albums: i64,
+    pub stale_rules_albums: i64,
     pub needs_call_albums: i64,
 }
 
@@ -320,6 +321,7 @@ impl Management {
                         activation_state,
                         waiting_clean_albums: counts.map_or(0, |c| c.waiting_clean_albums),
                         organized_albums: counts.map_or(0, |c| c.organized_albums),
+                        stale_rules_albums: counts.map_or(0, |c| c.stale_rules_albums),
                         needs_call_albums: counts.map_or(0, |c| c.needs_call_albums),
                     }
                 },

@@ -432,6 +432,7 @@ impl Management {
             enrichment_mode: super::enrich::PlanEnrichmentMode::LiveFetch,
             persist_side_effects: true,
             hash_source_files: true,
+            defer_unmanaged_hash: false,
             force_local_tags: false,
             persisted_blobs: std::sync::Mutex::default(),
         };

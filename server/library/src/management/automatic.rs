@@ -340,6 +340,24 @@ pub fn wake(conn: &Connection, code: Option<&str>, now: f64) -> rusqlite::Result
     Ok(changed)
 }
 
+/// A file's place and stat signature computed from an already-opened [`FileStat`].
+/// Matches [`path_revision`] identically for all non-negative unix timestamps.
+pub fn path_revision_from_stat(
+    root_id: &str,
+    relative_path: &str,
+    stat: crate::publish::paths::FileStat,
+) -> String {
+    let ctime_sec = stat.ctime_ns.div_euclid(1_000_000_000);
+    let ctime_nsec = stat.ctime_ns.rem_euclid(1_000_000_000);
+    sha256_hex(
+        format!(
+            "{root_id}\u{0}{relative_path}\u{0}{}\u{0}{}\u{0}{ctime_sec}.{ctime_nsec}",
+            stat.size, stat.mtime_ns
+        )
+        .as_bytes(),
+    )
+}
+
 /// A file's place and stat signature: changes when the file is moved,
 /// rewritten or touched, without hashing its bytes. The change time is
 /// in it so a rewrite that put the modified time back still counts.

@@ -181,3 +181,44 @@ pub fn tracks(conn: &Connection, scope: &AlbumScope) -> Result<Vec<CatalogTrack>
     }
     Ok(tracks)
 }
+
+/// Filter `scopes` to only albums following older rules relative to `pins`
+/// (excluding excluded and taken-over albums), preserving the input order.
+pub fn filter_stale_rules(
+    conn: &Connection,
+    scopes: Vec<AlbumScope>,
+    pins: &super::organized::OrganizedPins<'_>,
+) -> Result<Vec<AlbumScope>, ManagementError> {
+    if scopes.is_empty() {
+        return Ok(scopes);
+    }
+    let album_ids: Vec<String> = scopes.iter().map(|scope| scope.album_id.clone()).collect();
+    let albums_json = ids_json(&album_ids);
+    let mut accepted_revs = Vec::with_capacity(1 + pins.older_profile_revisions.len());
+    accepted_revs.push(pins.profile_revision.to_owned());
+    accepted_revs.extend(pins.older_profile_revisions.iter().cloned());
+    let revs_json = ids_json(&accepted_revs);
+    let tagging_scripts_key = pins
+        .tagging_scripts
+        .iter()
+        .map(|script| format!("{}:{}", script.id, script.revision))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut statement = conn.prepare_cached(crate::management::sql::STALE_RULES_ALBUMS.text())?;
+    let stale_ids: std::collections::HashSet<String> = statement
+        .query_map(
+            params![
+                albums_json,
+                pins.profile_id,
+                revs_json,
+                pins.naming_revision,
+                tagging_scripts_key,
+            ],
+            |row| row.get::<_, String>(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(scopes
+        .into_iter()
+        .filter(|scope| stale_ids.contains(&scope.album_id))
+        .collect())
+}

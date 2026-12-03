@@ -66,6 +66,9 @@ pub struct PreviewRequest {
     /// When `false`, plan from local DB and local caches only (no outbound
     /// HTTP or CPU audio decode). When `true`, fetch uncached enrichments live.
     pub fetch_online: bool,
+    /// When `true`, plan only albums previously organized under older rules
+    /// (excluding excluded and taken-over albums).
+    pub stale_rules_only: bool,
 }
 
 /// Everything a new job pins.
@@ -445,8 +448,9 @@ impl Management {
             target_root_id: request.target_root_id.as_deref(),
             linked_job_id: None,
             intent: JobIntent {
-                skip_organized: !request.include_organized,
+                skip_organized: !request.include_organized || request.stale_rules_only,
                 fetch_online: request.fetch_online,
+                stale_rules_only: request.stale_rules_only,
                 ..JobIntent::default()
             },
             proposed_settings_revision: None,
@@ -544,6 +548,7 @@ impl Management {
                 && existing_intent.edition == spec.intent.edition
                 && existing_intent.skip_organized == spec.intent.skip_organized
                 && existing_intent.fetch_online == spec.intent.fetch_online
+                && existing_intent.stale_rules_only == spec.intent.stale_rules_only
                 && existing_intent.direct_apply == spec.intent.direct_apply
                 && existing_intent.album_limit == spec.intent.album_limit
                 && snapshot.job.requested_by_user_id.as_deref() == spec.actor;
@@ -3011,11 +3016,24 @@ impl Management {
             ManagementError::Conflict(format!("No library folder can be written: {error}"))
         })?;
         let registry = self.parts.core.live_registry();
+        let organized_pins = OrganizedPins {
+            profile_id: &pinned.profile.id,
+            profile_revision: &snapshot.profile_revision,
+            older_profile_revisions: profile::pre_migration_revisions(&pinned.profile),
+            naming_revision: &snapshot.naming_revision,
+            tagging_scripts: organized::script_pins(&pinned.tagging_scripts),
+            expected_root: snapshot.target_root_id.as_deref(),
+        };
         let mut albums = self
             .parts
             .db
             .read_blocking("management.preview_albums", |conn| {
-                selection::albums(conn, &selection)
+                let scopes = selection::albums(conn, &selection)?;
+                if intent.stale_rules_only {
+                    selection::filter_stale_rules(conn, scopes, &organized_pins)
+                } else {
+                    Ok(scopes)
+                }
             })?;
         let total_albums = albums.len() as i64;
         self.parts
@@ -3067,6 +3085,7 @@ impl Management {
             enrichment_mode,
             persist_side_effects: true,
             hash_source_files: true,
+            defer_unmanaged_hash: true,
             force_local_tags: false,
             persisted_blobs: std::sync::Mutex::default(),
         };
@@ -3093,14 +3112,6 @@ impl Management {
         // A preview of one album always reads it, so previewing an album by
         // itself still writes over changes made outside the app.
         let skip_organized = intent.skip_organized && ctx.wide;
-        let organized_pins = OrganizedPins {
-            profile_id: &pinned.profile.id,
-            profile_revision: &snapshot.profile_revision,
-            older_profile_revisions: profile::pre_migration_revisions(&pinned.profile),
-            naming_revision: &snapshot.naming_revision,
-            tagging_scripts: organized::script_pins(&pinned.tagging_scripts),
-            expected_root: snapshot.target_root_id.as_deref(),
-        };
         let mut applied_scripts = AppliedScripts::default();
         let mut claimed = planner::ClaimedDestinations::default();
         let mut summary = Summary::default();

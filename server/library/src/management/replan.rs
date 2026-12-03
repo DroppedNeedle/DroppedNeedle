@@ -249,6 +249,7 @@ impl Management {
                     enrichment_mode,
                     persist_side_effects: true,
                     hash_source_files: true,
+                    defer_unmanaged_hash: false,
                     force_local_tags,
                     persisted_blobs: std::sync::Mutex::default(),
                 };

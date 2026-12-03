@@ -190,16 +190,45 @@ impl Management {
                         let track_id = item.track_id.clone()?;
                         let root = item.dest_root.clone().unwrap_or(item.source_root.clone());
                         let rel = item.dest_rel.clone().unwrap_or(item.source_rel.clone());
+                        let (path, found) =
+                            if item.desired.plan.is_none() && item.fingerprint.is_empty() {
+                                // Unchanged sibling whose source hash was deferred:
+                                // hash once and derive both path_revision and
+                                // written_sha256 from that same Hashed snapshot.
+                                match sandbox.as_ref().and_then(|sandbox| {
+                                    sandbox.resolve_no_symlink(&root, &rel).ok().and_then(
+                                        |file_path| {
+                                            crate::publish::paths::hash_regular_file(&file_path)
+                                                .ok()
+                                        },
+                                    )
+                                }) {
+                                    Some(hashed) => (
+                                        (hashed.stat.mtime_ns >= 0).then(|| {
+                                            super::automatic::path_revision_from_stat(
+                                                &root,
+                                                &rel,
+                                                hashed.stat,
+                                            )
+                                        }),
+                                        Some(hashed.sha256),
+                                    ),
+                                    None => (None, None),
+                                }
+                            } else {
+                                (
+                                    sandbox.as_ref().and_then(|sandbox| {
+                                        super::automatic::path_revision(sandbox, &root, &rel)
+                                    }),
+                                    (item.desired.plan.is_none() && !item.fingerprint.is_empty())
+                                        .then(|| item.fingerprint.clone()),
+                                )
+                            };
                         Some(Mark {
                             override_revision: self.override_revision(&item.album_id, &track_id),
                             album_id: item.album_id.clone(),
-                            path: sandbox.as_ref().and_then(|sandbox| {
-                                super::automatic::path_revision(sandbox, &root, &rel)
-                            }),
-                            // A file with no plan of its own was left as
-                            // the plan read it.
-                            found: (item.desired.plan.is_none() && !item.fingerprint.is_empty())
-                                .then(|| item.fingerprint.clone()),
+                            path,
+                            found,
                             sources_deferred: !item.diff.deferred_sources.is_empty(),
                             track_id,
                             root,

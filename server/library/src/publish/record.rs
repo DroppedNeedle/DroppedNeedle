@@ -69,6 +69,38 @@ pub fn v2_path_revision(root_id: &str, relative_path: &str, file_sha256: &str) -
     sha256_hex(format!("{root_id}\u{0}{relative_path}\u{0}{file_sha256}").as_bytes())
 }
 
+/// Stored hash and stat hint for one track, used during preview planning to
+/// reuse cached hashes for unchanged managed tracks and defer hashing for
+/// never-managed tracks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HashHint {
+    pub written_sha256: Option<String>,
+    pub applied_projection_hash: Option<String>,
+    pub managed_path_revision: Option<String>,
+    pub written_stat_revision: Option<String>,
+    pub has_v2_record: bool,
+    pub stands_in: bool,
+}
+
+/// Read the cached hash and stat hint for `track_id`.
+pub fn hash_hint(conn: &Connection, track_id: &str) -> rusqlite::Result<HashHint> {
+    let row = conn
+        .prepare_cached(crate::publish::sql::TRACK_HASH_HINT.text())?
+        .query_row(
+            params![track_id],
+            crate::publish::sql::TrackHashHintRow::read,
+        )
+        .optional()?;
+    Ok(row.map_or_else(HashHint::default, |row| HashHint {
+        written_sha256: row.written_sha256,
+        applied_projection_hash: row.applied_projection_hash,
+        managed_path_revision: row.managed_path_revision,
+        written_stat_revision: row.written_stat_revision,
+        has_v2_record: row.has_v2_record,
+        stands_in: row.stands_in,
+    }))
+}
+
 /// The app's record of one track's file.
 pub fn record(conn: &Connection, track_id: &str) -> rusqlite::Result<Record> {
     let row: Option<(Option<String>, Option<String>)> = conn

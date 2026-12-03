@@ -304,6 +304,7 @@ function baseHandlers(
 					activation_state: 'off',
 					assigned_profile_id: settings.default_profile_id,
 					organized_albums: 80,
+					stale_rules_albums: 0,
 					waiting_clean_albums: 15,
 					needs_call_albums: 5
 				}
