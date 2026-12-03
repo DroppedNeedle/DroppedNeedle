@@ -4,6 +4,7 @@ import { renderWithQuery } from '$lib/test/render';
 
 const h = vi.hoisted(() => ({
 	get: vi.fn(),
+	put: vi.fn(),
 	recoveryMutate: vi.fn(),
 	recoveryReset: vi.fn(),
 	toast: vi.fn()
@@ -14,7 +15,7 @@ vi.mock('$lib/api/client', () => ({
 		v3: {
 			GET: (...args: unknown[]) => h.get(...args),
 			POST: vi.fn(),
-			PUT: vi.fn(),
+			PUT: (...args: unknown[]) => h.put(...args),
 			DELETE: vi.fn()
 		}
 	}
@@ -94,6 +95,8 @@ beforeEach(() => {
 		],
 		total: 3
 	});
+	h.put.mockReset();
+	h.put.mockResolvedValue({});
 	h.recoveryMutate.mockReset();
 	h.recoveryMutate.mockResolvedValue({
 		recovery_code: 'AAAA-BBBB-CCCC-DDDD-EEEE',
@@ -101,6 +104,21 @@ beforeEach(() => {
 	});
 	h.recoveryReset.mockReset();
 	h.toast.mockClear();
+});
+
+describe('SettingsUsers renaming', () => {
+	it("saves another account's display name", async () => {
+		await renderWithQuery(SettingsUsers, {});
+		await page.getByLabelText('Rename SSO Listener').click();
+		const name = page.getByLabelText('Display name');
+		await expect.element(name).toHaveValue('SSO Listener');
+		await name.fill('Sam');
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+		await expect.poll(() => h.put.mock.calls.length).toBe(1);
+		expect(h.put.mock.calls[0]?.[1]).toEqual({ display_name: 'Sam' });
+		expect(String(h.put.mock.calls[0]?.[0])).toContain('/api/v3/admin/users/sso-1/display-name');
+	});
 });
 
 describe('SettingsUsers password recovery', () => {

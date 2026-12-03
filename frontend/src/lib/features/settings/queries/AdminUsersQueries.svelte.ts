@@ -40,6 +40,16 @@ export const createSetUserRoleMutation = () =>
 		effects: () => [...refreshUsers(), apiKeysChanged()]
 	}));
 
+/** Names another account; the name counts as one they chose. */
+export const createSetUserDisplayNameMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: ({ userId, displayName }: { userId: string; displayName: string }) =>
+			api.v3.PUT(v3('/api/v3/admin/users/{id}/display-name', { path: { id: userId } }), {
+				display_name: displayName
+			}),
+		effects: refreshUsers
+	}));
+
 /** Creates a local account; it always signs in with a username and password. */
 export const createAdminUserMutation = () =>
 	createAppMutation(() => ({

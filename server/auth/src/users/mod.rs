@@ -155,6 +155,7 @@ where
         .admin(routes!(admin_list_users, admin_create_user))
         .admin(routes!(admin_delete_user))
         .admin(routes!(admin_set_role))
+        .admin(routes!(admin_set_display_name))
         .admin(routes!(admin_revoke_sessions))
         .admin(routes!(admin_mint_recovery_code))
         .admin(routes!(admin_list_app_passwords))

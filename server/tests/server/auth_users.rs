@@ -328,6 +328,83 @@ async fn the_user_directory_names_people_and_nothing_else() {
     }
 }
 
+/// An admin names another account, as at creation: the name counts as
+/// chosen, so the share directory lists them. A plain user may not, and an
+/// empty name or an unknown account is refused.
+#[tokio::test]
+async fn an_admin_names_an_account_and_the_directory_lists_it() {
+    let (rig, admin, user) = rig_with_admin().await;
+    rig.deps
+        .users
+        .insert(models::UserRecord {
+            id: "user-first".to_owned(),
+            username: Some("first-last".to_owned()),
+            username_display: Some("first-last".to_owned()),
+            display_name: "First Last".to_owned(),
+            email: None,
+            avatar_url: None,
+            role: Role::User,
+            created_at: TEST_NOW,
+            last_login_at: None,
+        })
+        .await
+        .unwrap();
+    let as_admin = || test_app(&rig, Some(principal_for(&admin, "sess-admin")));
+    let directory = || async {
+        let (status, body) = call(
+            test_app(&rig, Some(principal_for(&user, "sess-molly"))),
+            "GET",
+            "/api/v3/users/directory",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["users"]
+            .as_array()
+            .expect("users")
+            .iter()
+            .map(|listed| listed["display_name"].as_str().unwrap_or("").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(!directory().await.contains(&"Fran".to_owned()));
+
+    let (status, _) = call(
+        test_app(&rig, Some(principal_for(&user, "sess-molly"))),
+        "PUT",
+        "/api/v3/admin/users/user-first/display-name",
+        Some(json!({"display_name": "Fran"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a plain user");
+    let (status, body) = call(
+        as_admin(),
+        "PUT",
+        "/api/v3/admin/users/user-first/display-name",
+        Some(json!({"display_name": "  Fran  "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["display_name"], "Fran", "{body}");
+    assert!(directory().await.contains(&"Fran".to_owned()), "listed now");
+
+    let (status, _) = call(
+        as_admin(),
+        "PUT",
+        "/api/v3/admin/users/user-first/display-name",
+        Some(json!({"display_name": "   "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "an empty name");
+    let (status, _) = call(
+        as_admin(),
+        "PUT",
+        "/api/v3/admin/users/nobody/display-name",
+        Some(json!({"display_name": "Who"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "an unknown account");
+}
+
 #[tokio::test]
 async fn recovery_failures_share_one_message() {
     let (rig, admin, user) = rig_with_admin().await;

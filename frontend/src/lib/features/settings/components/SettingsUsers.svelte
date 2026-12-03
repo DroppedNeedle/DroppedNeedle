@@ -3,6 +3,7 @@
 		createAdminUserMutation,
 		createDeleteUserMutation,
 		createRevokeUserSessionsMutation,
+		createSetUserDisplayNameMutation,
 		createSetUserRoleMutation,
 		getAdminUsersQuery,
 		type AdminUser
@@ -28,7 +29,8 @@
 		Copy,
 		Check,
 		Clock3,
-		LogOut
+		LogOut,
+		PencilLine
 	} from 'lucide-svelte';
 	import UserQuotaEditor from '$lib/features/settings/components/UserQuotaEditor.svelte';
 	import UserCustomCssRow from '$lib/features/settings/components/UserCustomCssRow.svelte';
@@ -69,6 +71,29 @@
 		offset: (page - 1) * PAGE_SIZE
 	}));
 	const setUserRole = createSetUserRoleMutation();
+	const setDisplayName = createSetUserDisplayNameMutation();
+	let renaming = $state<AdminUser | null>(null);
+	let newDisplayName = $state('');
+
+	function openRename(user: AdminUser) {
+		renaming = user;
+		newDisplayName = user.display_name;
+	}
+
+	async function saveRename() {
+		const user = renaming;
+		if (!user) return;
+		try {
+			await setDisplayName.mutateAsync({ userId: user.id, displayName: newDisplayName });
+			renaming = null;
+			toastStore.show({ message: 'Name saved', type: 'success' });
+		} catch (e) {
+			toastStore.show({
+				message: (e as { message?: string })?.message ?? "Couldn't save the name",
+				type: 'error'
+			});
+		}
+	}
 	const createUser = createAdminUserMutation();
 	const deleteUser = createDeleteUserMutation();
 	const revokeSessions = createRevokeUserSessionsMutation();
@@ -542,6 +567,12 @@
 								{/if}
 								<IconButton
 									size="sm"
+									icon={PencilLine}
+									label={`Rename ${user.display_name}`}
+									onclick={() => openRename(user)}
+								/>
+								<IconButton
+									size="sm"
 									icon={Gauge}
 									label="Quota and custom CSS"
 									active={quotaOpen.has(user.id)}
@@ -735,6 +766,33 @@
 		browser and device. Their app passwords keep working.
 	</p>
 </ConfirmDialog>
+
+<Modal
+	bind:open={() => renaming !== null, (open) => (open ? undefined : (renaming = null))}
+	title={`Rename ${renaming?.display_name ?? ''}`}
+	description="The name others see. It shows in the people you can share a playlist with, and they can still change it in their profile."
+	dismissible={!setDisplayName.isPending}
+>
+	<form
+		class="space-y-4"
+		onsubmit={(event) => {
+			event.preventDefault();
+			void saveRename();
+		}}
+	>
+		<TextField label="Display name" bind:value={newDisplayName} />
+		<div class="flex justify-end gap-2">
+			<Button variant="ghost" type="button" onclick={() => (renaming = null)}>Cancel</Button>
+			<Button
+				variant="primary"
+				type="submit"
+				disabled={setDisplayName.isPending || newDisplayName.trim() === ''}
+			>
+				Save
+			</Button>
+		</div>
+	</form>
+</Modal>
 
 <Modal
 	bind:open={recoveryOpen}
