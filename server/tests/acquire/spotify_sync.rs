@@ -1562,9 +1562,28 @@ async fn a_moved_song_can_be_kept_on_spotifys_album() {
     rig.app.stop().await;
 }
 
+/// Every entry's album and name, and its source row's pick, in playlist order.
+fn filings(app: &TestApp, playlist_id: &str) -> Vec<(Option<String>, String, Option<String>)> {
+    app.db()
+        .prepare(
+            "SELECT e.album_id, e.album_name, s.album_pick FROM catalog_playlist_tracks e \
+             JOIN catalog_playlist_source_songs s ON s.entry_id = e.id WHERE e.playlist_id = ?1 \
+             ORDER BY e.position",
+        )
+        .unwrap()
+        .query_map([playlist_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
 /// A compilation MusicBrainz does not list still sends its song to the
 /// artist's own album by the song's ISRC: nothing proves Spotify's album,
-/// but the rule for compilations does not need it.
+/// but the rule for compilations does not need it. Another artist's song
+/// on the same unlisted compilation is not placed on that album, and
+/// keeping Spotify's album survives the woken pass.
 #[tokio::test]
 async fn a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album() {
     let rig = rig("spotify-sync-unlisted-compilation").await;
@@ -1572,42 +1591,114 @@ async fn a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album() {
     let tess = rig.app.login_user("tess").await;
     set_role(&rig, &admin, &tess, "trusted").await;
     rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
-    let mut song = on_a_compilation();
-    song["album"]["id"] = json!("sp-road-hits");
-    song["album"]["name"] = json!("Road Trip Hits");
-    let playlist_id = synced(&rig, &tess, "sp-unlisted", vec![song]).await;
+    let mut bohemian = on_a_compilation();
+    bohemian["album"]["id"] = json!("sp-road-hits");
+    bohemian["album"]["name"] = json!("Road Trip Hits");
+    let mut other = bohemian.clone();
+    other["id"] = json!("sp-road-other");
+    other["name"] = json!("Midnight Drive");
+    other["artists"] = json!([{"name": "Boreal Static"}]);
+    other["external_ids"] = json!({"isrc": "QZSYN2600901"});
+    other["track_number"] = json!(2);
+    let playlist_id = synced(&rig, &tess, "sp-unlisted", vec![bohemian, other]).await;
     assert_eq!(
-        filing(&rig.app, &playlist_id),
-        (
-            Some(NIGHT_AT_THE_OPERA.to_owned()),
-            "A Night at the Opera".to_owned(),
-            Some("own_album".to_owned())
-        ),
-        "asked for on the artist's own album"
+        filings(&rig.app, &playlist_id),
+        vec![
+            (
+                Some(NIGHT_AT_THE_OPERA.to_owned()),
+                "A Night at the Opera".to_owned(),
+                Some("own_album".to_owned()),
+            ),
+            (None, "Road Trip Hits".to_owned(), None),
+        ],
+        "only the matching song moves; another artist's song on the same compilation stays unplaced"
     );
     assert_eq!(
         requests_of(&rig.app, &tess).0,
         [format!("track:{ON_THE_ALBUM}")]
     );
 
-    let (status, kept) = rig
-        .call(&tess, "POST", &keep_path(&rig.app, &playlist_id), None)
-        .await;
+    let entry: String = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT id FROM catalog_playlist_tracks \
+             WHERE playlist_id = ?1 AND track_name = 'Bohemian Rhapsody'",
+            [&playlist_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let keep = format!("/api/v3/playlists/{playlist_id}/tracks/{entry}/spotify-album");
+    let before = rig.checked_at(&playlist_id);
+    let (status, kept) = rig.call(&tess, "POST", &keep, None).await;
     assert_eq!(status, StatusCode::OK, "{kept}");
     assert_eq!(
         kept["album_id"],
         Value::Null,
         "nothing proves Spotify's album"
     );
+    rig.app
+        .until("the pass the choice queues", || async {
+            (rig.checked_at(&playlist_id) != before).then_some(())
+        })
+        .await;
     assert_eq!(
-        filing(&rig.app, &playlist_id),
-        (
-            None,
-            "Road Trip Hits".to_owned(),
-            Some("kept_spotify".to_owned())
-        ),
-        "kept on Spotify's album"
+        filings(&rig.app, &playlist_id),
+        vec![
+            (
+                None,
+                "Road Trip Hits".to_owned(),
+                Some("kept_spotify".to_owned()),
+            ),
+            (None, "Road Trip Hits".to_owned(), None),
+        ],
+        "kept on Spotify's album after the woken pass"
     );
+    rig.app.stop().await;
+}
+
+/// An unproven regular studio album (`album_type = "album"`, not Various
+/// Artists) never triggers extra MusicBrainz ISRC reads from the unlisted
+/// compilation check.
+#[tokio::test]
+async fn unproven_non_compilation_songs_make_no_extra_isrc_calls() {
+    let rig = rig("spotify-sync-unproven-studio").await;
+    let admin = admin(&rig).await;
+    let tess = rig.app.login_user("tess").await;
+    set_role(&rig, &admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let studio_album = json!({
+        "id": "sp-unlisted-studio", "name": "Unlisted Studio", "images": [],
+        "artists": [{"name": "Aurora Current"}], "album_type": "album", "total_tracks": 10,
+    });
+    let tracks: Vec<Value> = (901..=904)
+        .map(|n| {
+            let mut track = song(n);
+            track["album"] = studio_album.clone();
+            track
+        })
+        .collect();
+    rig.spotify.set_playlist("sp-unproven-studio", "v1", tracks);
+    let playlist_id = rig.import(&tess, "sp-unproven-studio", 4).await;
+
+    let before_sync = rig.musicbrainz.calls().len();
+    let (status, body) = rig.switch(&tess, &playlist_id, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&playlist_id).map(|_| ())
+        })
+        .await;
+    let extra = &rig.musicbrainz.calls()[before_sync..];
+    assert!(
+        extra.is_empty(),
+        "unproven non-compilation songs must not query MusicBrainz from own_album_unproven: {extra:?}"
+    );
+    assert_eq!(
+        filings(&rig.app, &playlist_id),
+        vec![(None, "Unlisted Studio".to_owned(), None); 4]
+    );
+    assert!(requests_of(&rig.app, &tess).0.is_empty());
     rig.app.stop().await;
 }
 

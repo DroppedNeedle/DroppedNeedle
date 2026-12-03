@@ -18,8 +18,8 @@
 //! most [`PASS_LOOKS`] albums up and reads MusicBrainz to file at most
 //! [`PASS_CHECKS`] songs; a song whose album was asked for before is
 //! followed up from the database alone. Albums are looked for whether or
-//! not the owner holds the grant; without it nothing is filed and no song
-//! moves. A full quota or storage ends the walk and is kept as the sync's
+//! not the owner holds the grant; without it nothing is filed and no
+//! proven album moves. A full quota or storage ends the walk and is kept as the sync's
 //! hold; the song waits for the next pass. A request refused for a reason
 //! that would hold next time has the song looked at again on the look
 //! schedule.
@@ -211,8 +211,8 @@ impl SpotifySync {
                     }
                     continue;
                 }
-                let group = match group_of(song) {
-                    Some(group) => group,
+                let (group, moved_to_own) = match group_of(song) {
+                    Some(group) => (group, false),
                     None => {
                         let reused = song
                             .album
@@ -247,12 +247,12 @@ impl SpotifySync {
                                         vec![(song.entry_id.clone(), None)],
                                     )
                                     .await?;
-                                group
+                                (group, false)
                             }
                             // Kept out of `placed`: the compilation's other
                             // songs are other artists'.
                             None => match self.own_album_unproven(playlist_id, song).await? {
-                                Look::Found(group) => group,
+                                Look::Found(group) => (group, true),
                                 Look::Down => {
                                     musicbrainz_down = true;
                                     continue;
@@ -277,7 +277,7 @@ impl SpotifySync {
                 // Asked for before under a key MusicBrainz cannot change:
                 // followed up with nothing asked of it.
                 if self
-                    .covered_before(song, &group, whole_albums)
+                    .covered_before(song, &group, whole_albums, moved_to_own)
                     .await
                     .map_err(stop_of)?
                 {
@@ -286,22 +286,33 @@ impl SpotifySync {
                     continue;
                 }
                 if checks >= PASS_CHECKS
-                    || (musicbrainz_down && song.isrc.is_some() && song.pick.is_none())
+                    || (musicbrainz_down
+                        && !moved_to_own
+                        && song.isrc.is_some()
+                        && song.pick.is_none())
                 {
                     continue;
                 }
                 checks += 1;
-                let group = match self.own_album(playlist_id, song, group).await? {
-                    Owned::Group(group) => group,
-                    Owned::Down => {
-                        musicbrainz_down = true;
-                        continue;
-                    }
-                    Owned::Unreadable => {
-                        self.playlists
-                            .look_again(playlist_id, &song.song_id, next_look(now, song.looks + 1))
-                            .await?;
-                        continue;
+                let group = if moved_to_own {
+                    group
+                } else {
+                    match self.own_album(playlist_id, song, group).await? {
+                        Owned::Group(group) => group,
+                        Owned::Down => {
+                            musicbrainz_down = true;
+                            continue;
+                        }
+                        Owned::Unreadable => {
+                            self.playlists
+                                .look_again(
+                                    playlist_id,
+                                    &song.song_id,
+                                    next_look(now, song.looks + 1),
+                                )
+                                .await?;
+                            continue;
+                        }
                     }
                 };
                 let filed = if whole_albums {
@@ -395,11 +406,13 @@ impl SpotifySync {
         song: &OpenSourceSong,
         group: &str,
         whole_albums: bool,
+        moved_to_own: bool,
     ) -> Result<bool, RequestsError> {
         if self.asked_before(RequestKind::Album, group, song).await? {
             return Ok(true);
         }
-        let fixed = song.pick.is_some()
+        let fixed = moved_to_own
+            || song.pick.is_some()
             || song.isrc.is_none()
             || !filed_as_compilation(&spotify_filing(song));
         if !(whole_albums && fixed) {
@@ -477,7 +490,11 @@ impl SpotifySync {
         let Some(isrc) = song.isrc.as_deref().filter(|_| song.pick.is_none()) else {
             return Ok(Look::Nothing);
         };
-        let own = match self.resolver.own_group(&spotify_filing(song), isrc).await {
+        let filing = spotify_filing(song);
+        if !filed_as_compilation(&filing) {
+            return Ok(Look::Nothing);
+        }
+        let own = match self.resolver.own_group(&filing, isrc).await {
             Ok(Some(own)) => own,
             Ok(None) => return Ok(Look::Nothing),
             Err(error)
