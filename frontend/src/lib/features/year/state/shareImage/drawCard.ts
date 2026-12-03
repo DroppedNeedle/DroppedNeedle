@@ -407,6 +407,48 @@ function drawMonthsGrid(
 	return totalH;
 }
 
+/** The year's playlist cover: four covers, a dark fade, the year on tape and the name. */
+function drawMosaic(
+	ctx: Ctx,
+	arts: StoryArt[],
+	images: Map<StoryArt, ImageBitmap | null>,
+	year: number,
+	top: number,
+	size: number
+) {
+	const left = (W - size) / 2;
+	const half = size / 2;
+	ctx.save();
+	ctx.shadowColor = 'rgb(0 0 0 / 0.55)';
+	ctx.shadowBlur = 60;
+	ctx.shadowOffsetY = 24;
+	roundRect(ctx, left, top, size, size, 8, INK.vinyl);
+	ctx.restore();
+	ctx.save();
+	ctx.beginPath();
+	ctx.roundRect(left, top, size, size, 8);
+	ctx.clip();
+	arts.slice(0, 4).forEach((art, i) => {
+		const x = left + (i % 2) * half;
+		const y = top + Math.floor(i / 2) * half;
+		drawCover(ctx, images.get(art) ?? null, art.seed, x, y, half, half);
+	});
+	const fade = ctx.createLinearGradient(0, top + size * 0.35, 0, top + size);
+	fade.addColorStop(0, 'rgb(0 0 0 / 0)');
+	fade.addColorStop(1, 'rgb(0 0 0 / 0.85)');
+	ctx.fillStyle = fade;
+	ctx.fillRect(left, top, size, size);
+	ctx.restore();
+	const nameTop = top + size - 40 - capHeight(ctx, HEADLINE_SMALL);
+	drawText(ctx, STORY_NAME.toUpperCase(), HEADLINE_SMALL, left + 40, nameTop, {
+		color: COVER_INK.pale,
+		maxWidth: size - 80
+	});
+	const tapeH = capHeight(ctx, TAPE) + 40;
+	const tapeW = textWidth(ctx, String(year), TAPE) + 68;
+	drawTape(ctx, String(year), left + 40 + tapeW / 2, nameTop - tapeH - 24, 'acid');
+}
+
 /** The summary's ticket, `width` wide from `left`, its top at `top`; answers its height. */
 function drawTicket(
 	ctx: Ctx,
@@ -640,6 +682,7 @@ export async function drawCard(
 		card.art,
 		...list.map((row) => row.art),
 		...months.map((month) => month.art),
+		...(card.mosaic ?? []),
 		...(ticket ? [...ticket.covers, ticket.photo] : [])
 	].filter((art): art is StoryArt => !!art);
 	const images = new Map<StoryArt, ImageBitmap | null>();
@@ -701,7 +744,8 @@ export async function drawCard(
 
 	drawText(ctx, brand, BRAND, MARGIN, 110, { color: ink });
 
-	const face = card.art || list.length > 0 || months.length > 0 ? HEADLINE_SMALL : HEADLINE;
+	const face =
+		card.art || card.mosaic || list.length > 0 || months.length > 0 ? HEADLINE_SMALL : HEADLINE;
 	const headLines = ticket ? [] : wrap(ctx, headline, face, INNER, 3);
 	const lineLines = card.line && !ticket ? wrap(ctx, card.line, LINE, INNER, 4) : [];
 	const artSize = card.key === 'intro' ? 640 : 620;
@@ -715,6 +759,9 @@ export async function drawCard(
 		y += tapeH + (months.length > 0 ? 44 : 64);
 		if (card.key === 'intro') {
 			if (draw) drawRecord(ctx, W / 2, y + artSize / 2, artSize / 2);
+			y += artSize + 88;
+		} else if (card.mosaic) {
+			if (draw) drawMosaic(ctx, card.mosaic, images, year, y, artSize);
 			y += artSize + 88;
 		} else if (card.art && !isTopArtist) {
 			if (draw) {

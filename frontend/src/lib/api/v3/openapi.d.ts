@@ -26251,7 +26251,7 @@ export interface components {
          *     `catalog_rotation_lists.idea`.
          * @enum {string}
          */
-        RotationIdea: "added_recently" | "on_repeat" | "forgotten_favourites" | "deep_cuts" | "five_stars" | "never_played" | "followed_artists" | "lossless" | "a_year_ago" | "decade" | "long_ones";
+        RotationIdea: "added_recently" | "on_repeat" | "forgotten_favourites" | "deep_cuts" | "five_stars" | "never_played" | "followed_artists" | "lossless" | "a_year_ago" | "decade" | "long_ones" | "needle_drop";
         /** @description A list on rotation, as its owner reads it. */
         RotationInfo: {
             /** @description True for the ideas that stay on whenever they have songs. */

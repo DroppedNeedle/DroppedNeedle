@@ -2,8 +2,9 @@
 //! time makes up to five playlists from the person's own library, the two
 //! always-on ones first; nobody edits them, on the web or in an app; a
 //! Monday picks the rotating ones again and keeps a pinned one; a re-run
-//! in the week writes nothing; turning them off deletes them; and a saved
-//! copy is an ordinary playlist.
+//! in the week writes nothing; turning them off deletes them; a saved
+//! copy is an ordinary playlist; and Needle Drop keeps the year's most
+//! played songs beside the five, last year's staying with its owner.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -133,12 +134,18 @@ async fn a_person_gets_five_lists_nobody_can_edit() {
     let auth = ada.authorization.as_str();
 
     let written = refresh(&app, &ada.user_id, WEDNESDAY).await;
-    assert_eq!(written.created, 5, "{written:?}");
+    assert_eq!(written.created, 6, "{written:?}");
     let lists = rotation_lists(&app, auth).await;
-    assert_eq!(lists.len(), 5, "{lists:?}");
+    assert_eq!(
+        lists.len(),
+        6,
+        "five and Needle Drop beside them: {lists:?}"
+    );
     let names = names(&lists);
     assert!(
-        names.contains(&"Added recently".to_owned()) && names.contains(&"On repeat".to_owned()),
+        names.contains(&"Added recently".to_owned())
+            && names.contains(&"On repeat".to_owned())
+            && names.contains(&"Needle Drop 2030".to_owned()),
         "{names:?}"
     );
     let rotating = rotating(&lists);
@@ -439,5 +446,126 @@ async fn off_deletes_the_lists_and_a_copy_is_ones_own() {
     let quiet = refresh(&app, &ada.user_id, WEDNESDAY + DAY_MS).await;
     assert_eq!(quiet, rotation::Written::default(), "off makes nothing");
     assert!(rotation_lists(&app, auth).await.is_empty());
+    app.stop().await;
+}
+
+/// One play of `track` by `user` at `at`, as `id`.
+fn play(id: &str, user: &str, track: &str, at: i64) -> String {
+    format!(
+        "INSERT INTO library_play_history (id, user_id, local_track_id, local_album_id, \
+         local_artist_id, track_name, artist_name, duration_ms, played_at) VALUES \
+         ('{id}', '{user}', '{track}', 'alb-0', 'art-1', 'Song', 'Someone', 480000, {at});"
+    )
+}
+
+/// The song names of the caller's playlist `id`, in order.
+async fn song_names(app: &TestApp, auth: &str, id: &Value) -> Vec<String> {
+    let id = id.as_str().expect("id");
+    let (status, detail) = call(app, auth, "GET", &format!("/api/v3/playlists/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    detail["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .map(|track| track["track_name"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Needle Drop holds the songs played most this year, most played first,
+/// and leaves out last year's plays. It is on beside the five, always on,
+/// and read-only. In a new year last year's list becomes an ordinary
+/// playlist its owner may change, and the new year's starts once it has
+/// ten songs.
+#[tokio::test]
+async fn needle_drop_keeps_the_years_most_played_and_hands_last_years_on() {
+    let app = TestApp::start("rotation-needle-drop").await;
+    let ada = app.login_user("ada").await;
+    let auth = ada.authorization.as_str();
+    let mut seed = library(&ada.user_id);
+    for n in 0..5 {
+        seed += &play(
+            &format!("top-{n}"),
+            &ada.user_id,
+            "trk-12",
+            WEDNESDAY - DAY_MS + n,
+        );
+    }
+    // 2029-12-31: last year, so it counts for nothing this year.
+    for n in 0..9 {
+        seed += &play(
+            &format!("old-{n}"),
+            &ada.user_id,
+            "trk-13",
+            WEDNESDAY - 9 * DAY_MS + n,
+        );
+    }
+    app.seed(seed).await;
+
+    refresh(&app, &ada.user_id, WEDNESDAY).await;
+    let lists = rotation_lists(&app, auth).await;
+    let needle = lists
+        .iter()
+        .find(|list| list["name"] == "Needle Drop 2030")
+        .expect("needle drop");
+    assert_eq!(needle["rotation"]["idea"], "needle_drop", "{needle}");
+    assert_eq!(needle["rotation"]["always_on"], true, "{needle}");
+    assert_eq!(needle["can_edit"], false, "{needle}");
+    assert_eq!(
+        rotating(&lists).len(),
+        3,
+        "it takes none of the five: {lists:?}"
+    );
+    let songs = song_names(&app, auth, &needle["id"]).await;
+    assert_eq!(songs.len(), 13, "{songs:?}");
+    assert_eq!(songs[0], "Song 12", "most played first: {songs:?}");
+    assert!(
+        !songs.contains(&"Song 13".to_owned()),
+        "last year's plays: {songs:?}"
+    );
+    let last_year = needle["id"].clone();
+
+    // A Wednesday in 2031, with ten songs played that year.
+    let next_year = WEDNESDAY + 364 * DAY_MS;
+    let mut plays = String::new();
+    for n in 0..10 {
+        plays += &play(
+            &format!("new-{n}"),
+            &ada.user_id,
+            &format!("trk-{:02}", 20 + n),
+            next_year - DAY_MS,
+        );
+    }
+    app.seed(plays).await;
+    refresh(&app, &ada.user_id, next_year).await;
+
+    let lists = rotation_lists(&app, auth).await;
+    let names = names(&lists);
+    assert!(names.contains(&"Needle Drop 2031".to_owned()), "{names:?}");
+    assert!(!names.contains(&"Needle Drop 2030".to_owned()), "{names:?}");
+    let (status, kept) = call(
+        &app,
+        auth,
+        "GET",
+        &format!("/api/v3/playlists/{}", last_year.as_str().expect("id")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "last year's list stays: {kept}");
+    assert_eq!(kept["name"], "Needle Drop 2030", "{kept}");
+    let (status, mine) = call(&app, auth, "GET", "/api/v3/playlists", None).await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    let summary = mine["playlists"]
+        .as_array()
+        .expect("playlists")
+        .iter()
+        .find(|list| list["id"] == last_year)
+        .cloned()
+        .expect("listed");
+    assert_eq!(
+        (summary["kind"].clone(), summary["can_edit"].clone()),
+        (json!("own"), json!(true)),
+        "an ordinary playlist of hers now: {summary}"
+    );
+    assert_eq!(song_names(&app, auth, &last_year).await.len(), 13);
     app.stop().await;
 }
