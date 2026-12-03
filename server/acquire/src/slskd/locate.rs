@@ -5,9 +5,12 @@
 //! skipped. Exact spelling is always tried before a normalized alias, and a
 //! fuzzy track-number/title fallback runs last. Alias lookup is bounded and
 //! fail-closed on purpose: confined to the resolved mount, regular files
-//! only, and a hit only when exactly one matching file exists.
+//! only, and a hit only when exactly one matching file exists, or when every
+//! matching file holds the same bytes (slskd files a repeated download of a
+//! track under a numbered name).
 
 use std::collections::HashSet;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
@@ -17,6 +20,16 @@ use crate::landing::confine::{self, FolderFault, Place};
 
 /// Shared cap for all normalized fallback directory entries.
 const MAX_WALK_ENTRIES: usize = 10_000;
+
+/// Most candidates compared byte by byte to see whether they are copies of one
+/// file; more stay ambiguous.
+const MAX_IDENTICAL_CANDIDATES: usize = 8;
+
+/// Largest file read for that comparison; a bigger one stays ambiguous.
+const MAX_COMPARE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Read size for that comparison.
+const COMPARE_CHUNK: usize = 64 * 1024;
 
 /// Locator bound to the configured mounts. Sync filesystem I/O only; the
 /// repository offloads every call off the async runtime.
@@ -47,6 +60,11 @@ impl Locator {
     /// final size rejection for that case belongs to the verifier
     /// (`SIZE_MISMATCH`), not the locator. Unknown size keeps the old
     /// name-only behavior everywhere.
+    ///
+    /// Several candidates left by the alias and fuzzy lookups resolve only when
+    /// every one holds the same bytes (slskd keeps a repeated download as a
+    /// numbered copy): the first path in sorted order is taken. Copies that
+    /// differ, cannot be read, or are too many stay ambiguous (issue #897).
     #[must_use]
     pub fn locate_file(
         &self,
@@ -286,8 +304,9 @@ impl Locator {
         // as "NN. Title" inside an album folder (issue #229).
         // Fail-closed like the NFC phases: confined to the mount, regular
         // files only, sharing the same budget, a hit only when exactly one
-        // candidate matches. The peer scope runs first; the mount-wide sweep
-        // stays behind a mandatory exact byte-size gate.
+        // candidate matches or every candidate holds the same bytes. The peer
+        // scope runs first; the mount-wide sweep stays behind a mandatory exact
+        // byte-size gate.
         let expected_key = fuzzy_file_key(basename);
         if let Some(root) = &user_root
             && root.is_dir()
@@ -1095,52 +1114,105 @@ fn find_normalised_in_directory(
             continue;
         }
         matches.insert(resolved);
-        if matches.len() > 1 {
+        if matches.len() > MAX_IDENTICAL_CANDIDATES {
             return AliasOutcome::FailClosed(FailKind::Ambiguous, matches.len());
         }
     }
-    match matches.into_iter().next() {
-        Some(hit) => AliasOutcome::Hit(hit),
-        None => AliasOutcome::NotFound,
-    }
+    pick_identical(matches)
 }
 
 /// One normalized alias under `root`, confined and loop-safe. When the
 /// size-gated set is empty but the expected size is known, the
 /// already-collected in-memory alias set is retried without the size gate:
 /// exactly one alias resolves (size rejection is then the verifier's job), zero
-/// stays not-found, several fail closed as ambiguous. The ungated retry keeps
+/// stays not-found, several fail closed as ambiguous unless they hold the same
+/// bytes. The ungated retry keeps
 /// non-exact aliases only: an exact-named file whose bytes mismatch is a stale
 /// file from another peer's folder (issue #397), never a Unicode-drift alias.
 fn pick_unique_preferring_parents(matches: HashSet<PathBuf>, parts: &[&str]) -> AliasOutcome {
-    if matches.is_empty() {
-        return AliasOutcome::NotFound;
-    }
-    if matches.len() == 1 {
-        return match matches.into_iter().next() {
-            Some(hit) => AliasOutcome::Hit(hit),
-            None => AliasOutcome::NotFound,
-        };
-    }
     let best_rank = matches
         .iter()
         .map(|path| parent_suffix_rank(path, parts))
         .max()
         .unwrap_or(0);
     if best_rank > 0 {
-        let preferred: Vec<PathBuf> = matches
+        let preferred: HashSet<PathBuf> = matches
             .into_iter()
             .filter(|path| parent_suffix_rank(path, parts) == best_rank)
             .collect();
-        if preferred.len() == 1 {
-            return match preferred.into_iter().next() {
-                Some(hit) => AliasOutcome::Hit(hit),
-                None => AliasOutcome::NotFound,
-            };
-        }
-        return AliasOutcome::FailClosed(FailKind::Ambiguous, preferred.len());
+        return pick_identical(preferred);
     }
-    AliasOutcome::FailClosed(FailKind::Ambiguous, matches.len())
+    pick_identical(matches)
+}
+
+/// The outcome for candidates that all passed the same name and size tests.
+/// One is a hit. Several are a hit only when every one holds exactly the same
+/// bytes, as when slskd files a repeated download under a numbered name: the
+/// first path in sorted order is then taken. Different bytes, an unreadable
+/// file or too many candidates stay ambiguous.
+fn pick_identical(matches: HashSet<PathBuf>) -> AliasOutcome {
+    let mut paths: Vec<PathBuf> = matches.into_iter().collect();
+    paths.sort();
+    let count = paths.len();
+    if count > 1 && (count > MAX_IDENTICAL_CANDIDATES || !all_byte_identical(&paths)) {
+        return AliasOutcome::FailClosed(FailKind::Ambiguous, count);
+    }
+    match paths.into_iter().next() {
+        Some(hit) => AliasOutcome::Hit(hit),
+        None => AliasOutcome::NotFound,
+    }
+}
+
+/// Whether every path holds the same bytes as the first. Lengths are compared
+/// before any read, and any I/O error answers `false`.
+fn all_byte_identical(paths: &[PathBuf]) -> bool {
+    let Some((first, rest)) = paths.split_first() else {
+        return false;
+    };
+    let len = match first.metadata() {
+        Ok(meta) if meta.len() <= MAX_COMPARE_BYTES => meta.len(),
+        _ => return false,
+    };
+    rest.iter().all(|other| {
+        other.metadata().is_ok_and(|meta| meta.len() == len)
+            && same_bytes(first, other).unwrap_or(false)
+    })
+}
+
+fn same_bytes(left: &Path, right: &Path) -> std::io::Result<bool> {
+    let mut left = std::fs::File::open(left)?;
+    let mut right = std::fs::File::open(right)?;
+    let mut left_chunk = vec![0_u8; COMPARE_CHUNK];
+    let mut right_chunk = vec![0_u8; COMPARE_CHUNK];
+    let mut read_total = 0_u64;
+    loop {
+        let left_len = fill_chunk(&mut left, &mut left_chunk)?;
+        let right_len = fill_chunk(&mut right, &mut right_chunk)?;
+        if left_len != right_len || left_chunk[..left_len] != right_chunk[..right_len] {
+            return Ok(false);
+        }
+        if left_len == 0 {
+            return Ok(true);
+        }
+        read_total += left_len as u64;
+        if read_total > MAX_COMPARE_BYTES {
+            return Ok(false);
+        }
+    }
+}
+
+/// Fill `chunk` from `file`, stopping early only at the end of the file.
+fn fill_chunk(file: &mut std::fs::File, chunk: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < chunk.len() {
+        match file.read(&mut chunk[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(filled)
 }
 
 fn walk_find_normalised(
@@ -1417,15 +1489,12 @@ fn walk_find_fuzzy(
                 continue;
             }
             matches.insert(resolved);
-            if matches.len() > 1 {
+            if matches.len() > MAX_IDENTICAL_CANDIDATES {
                 return AliasOutcome::FailClosed(FailKind::Ambiguous, matches.len());
             }
         }
     }
-    match matches.into_iter().next() {
-        Some(hit) => AliasOutcome::Hit(hit),
-        None => AliasOutcome::NotFound,
-    }
+    pick_identical(matches)
 }
 
 #[cfg(test)]
@@ -1829,6 +1898,201 @@ mod tests {
             ),
             Some(nfc_disc2),
             "NFC walk must disambiguate Disc 2 by parent suffix"
+        );
+    }
+
+    /// Scratch downloads mount holding the given files (relative path, bytes).
+    fn mount_with(
+        label: &str,
+        files: &[(&str, &[u8])],
+    ) -> (droppedneedle_kernel::test_support::ScratchDir, PathBuf) {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new(label).expect("scratch");
+        let mount = scratch
+            .path()
+            .canonicalize()
+            .expect("canon")
+            .join("downloads");
+        for (relative, bytes) in files {
+            let path = mount.join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&path, bytes).expect("write");
+        }
+        (scratch, mount)
+    }
+
+    // slskd files a repeated download as `{name}_{ticks}{ext}`; the plain name
+    // is gone (imported earlier), so only the numbered copies are left.
+    const FIRST_COPY: &str = "Album/Artist - Album - 02 - Track_639000000000000001.flac";
+    const SECOND_COPY: &str = "Album/Artist - Album - 02 - Track_639000000000000002.flac";
+    const WANTED_TRACK: &str = r"@@music\Album\Artist - Album - 02 - Track.flac";
+    const WANTED_CAFE: &str = "@@share\\Cafe\\01 Caf\u{00e9}.flac";
+
+    #[test]
+    fn locate_file_takes_the_first_of_byte_identical_copies() {
+        // Longer than one comparison chunk.
+        let audio = vec![7_u8; 200_000];
+        let (_scratch, mount) = mount_with(
+            "locate-identical-fuzzy",
+            &[(FIRST_COPY, &audio), (SECOND_COPY, &audio)],
+        );
+        assert_eq!(
+            Locator::new(mount.clone(), None).locate_file("alice", WANTED_TRACK, Some(200_000)),
+            Some(mount.join(FIRST_COPY)),
+        );
+    }
+
+    #[test]
+    fn locate_file_takes_the_first_identical_copy_in_the_peers_folder() {
+        let audio = vec![7_u8; 200_000];
+        let (_scratch, mount) = mount_with(
+            "locate-identical-peer",
+            &[
+                (&format!("alice/{FIRST_COPY}"), &audio),
+                (&format!("alice/{SECOND_COPY}"), &audio),
+            ],
+        );
+        assert_eq!(
+            Locator::new(mount.clone(), None).locate_file("alice", WANTED_TRACK, None),
+            Some(mount.join(format!("alice/{FIRST_COPY}"))),
+            "size unknown"
+        );
+    }
+
+    #[test]
+    fn locate_file_takes_the_first_identical_unicode_alias() {
+        // The same name in two folders, neither matching the remote folder.
+        let audio = vec![7_u8; 200_000];
+        let (_scratch, mount) = mount_with(
+            "locate-identical-nfc",
+            &[
+                ("A/01 Cafe\u{0301}.flac", &audio),
+                ("B/01 Cafe\u{0301}.flac", &audio),
+            ],
+        );
+        assert_eq!(
+            Locator::new(mount.clone(), None).locate_file("bob", WANTED_CAFE, Some(200_000)),
+            Some(mount.join("A/01 Cafe\u{0301}.flac")),
+        );
+    }
+
+    #[test]
+    fn locate_file_refuses_copies_that_differ_or_cannot_be_compared() {
+        let audio = vec![7_u8; 200_000];
+        let mut other_tail = audio.clone();
+        other_tail[199_999] = 8;
+        let shorter = &audio[..199_999];
+
+        // Same size, bytes differ only in the last chunk.
+        let (_scratch, mount) = mount_with(
+            "locate-differ-bytes",
+            &[(FIRST_COPY, &audio), (SECOND_COPY, &other_tail)],
+        );
+        assert_eq!(
+            Locator::new(mount, None).locate_file("alice", WANTED_TRACK, Some(200_000)),
+            None,
+            "same size, different bytes"
+        );
+
+        // Different sizes (no expected size to filter them first).
+        let (_scratch, mount) = mount_with(
+            "locate-differ-size",
+            &[
+                (&format!("alice/{FIRST_COPY}"), &audio),
+                (&format!("alice/{SECOND_COPY}"), shorter),
+            ],
+        );
+        assert_eq!(
+            Locator::new(mount, None).locate_file("alice", WANTED_TRACK, None),
+            None,
+            "different sizes"
+        );
+
+        // Unicode alias phase with different bytes.
+        let (_scratch, mount) = mount_with(
+            "locate-differ-nfc",
+            &[
+                ("A/01 Cafe\u{0301}.flac", &audio),
+                ("B/01 Cafe\u{0301}.flac", &other_tail),
+            ],
+        );
+        assert_eq!(
+            Locator::new(mount, None).locate_file("bob", WANTED_CAFE, Some(200_000)),
+            None,
+            "alias with different bytes"
+        );
+
+        // Nine identical copies are one more than are compared.
+        let names: Vec<String> = (1..=9)
+            .map(|n| format!("Album/Artist - Album - 02 - Track_63900000000000000{n}.flac"))
+            .collect();
+        let files: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), audio.as_slice()))
+            .collect();
+        let (_scratch, mount) = mount_with("locate-too-many", &files);
+        assert_eq!(
+            Locator::new(mount, None).locate_file("alice", WANTED_TRACK, Some(200_000)),
+            None,
+            "too many copies"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_file_refuses_identical_looking_copies_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct RestoreMode(PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+            }
+        }
+
+        let audio = vec![7_u8; 200_000];
+        let (_scratch, mount) = mount_with(
+            "locate-unreadable",
+            &[(FIRST_COPY, &audio), (SECOND_COPY, &audio)],
+        );
+        let locked = mount.join(SECOND_COPY);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let _guard = RestoreMode(locked.clone());
+        if std::fs::File::open(&locked).is_ok() {
+            // Running as root: the mode does not stop the read.
+            return;
+        }
+        assert_eq!(
+            Locator::new(mount, None).locate_file("alice", WANTED_TRACK, Some(200_000)),
+            None,
+        );
+    }
+
+    #[test]
+    fn locate_for_removal_still_refuses_identical_copies() {
+        let audio = vec![7_u8; 200_000];
+        let (_scratch, mount) = mount_with(
+            "locate-removal-identical",
+            &[
+                (FIRST_COPY, &audio),
+                (SECOND_COPY, &audio),
+                ("Album_ Sanitised_/01.flac", &audio),
+                ("Album Sanitised/01.flac", &audio),
+            ],
+        );
+        let locator = Locator::new(mount, None);
+        // Numbered copies are not the file that was enqueued.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", WANTED_TRACK, Some(200_000))
+                .expect("locates"),
+            None
+        );
+        // Two sanitised folders match the same remote folder.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Album: Sanitised?\01.flac", Some(200_000))
+                .expect("locates"),
+            None
         );
     }
 }
