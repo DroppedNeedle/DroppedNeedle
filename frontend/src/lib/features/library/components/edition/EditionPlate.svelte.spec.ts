@@ -144,6 +144,9 @@ vi.mock('$lib/features/library-management/queries/RemovalQueries.svelte', () => 
 	createPutBackRemovalMutation: () => mutation(),
 	invalidateAlbumRemovals: () => Promise.resolve()
 }));
+vi.mock('$lib/features/library/queries/LibraryCatalogMutations.svelte', () => ({
+	createSetAlbumGroupingLockMutation: () => mutation()
+}));
 vi.mock('$lib/features/library/queries/LibraryEditionQueries.svelte', () => ({
 	getReleaseEditionSearchQuery: () => ({ data: undefined, isError: false, isFetching: false })
 }));

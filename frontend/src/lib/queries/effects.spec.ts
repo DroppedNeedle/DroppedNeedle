@@ -224,7 +224,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'library', 'album'),
 		key(U, 'library', 'catalog', 'unconfirmed'),
 		key(U, 'library', 'catalog', 'stats'),
-		key('admin', 'library', 'reviews')
+		key('admin', 'library', 'reviews'),
+		every('library-management')
 	],
 	albumGroupChanged: [
 		key(U, 'albums', 'basic', 'job'),
