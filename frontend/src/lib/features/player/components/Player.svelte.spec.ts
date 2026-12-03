@@ -1,3 +1,4 @@
+import '../../../../app.css';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
@@ -221,5 +222,52 @@ describe('a station in the player bar', () => {
 			.element(page.getByRole('button', { name: 'More like this' }))
 			.not.toBeInTheDocument();
 		await expect.element(page.getByRole('button', { name: 'Not this' })).not.toBeInTheDocument();
+	});
+
+	it('perches the station tab on the top-left edge without changing the 88px bar height or clipping track marks', async () => {
+		const prevWidth = window.innerWidth;
+		const prevHeight = window.innerHeight;
+		await page.viewport(1280, 800);
+		try {
+			await renderWithQuery(Player, {});
+			await expect.element(page.getByText('Found by sound')).toBeVisible();
+			const heart = page.getByRole('button', { name: 'Add to favourites' }).first();
+			const stars = page.getByRole('group', { name: /Song 1/i });
+			await expect.element(heart).toBeVisible();
+			await expect.element(stars).toBeVisible();
+
+			const barEl = document.querySelector<HTMLElement>('.dn-player');
+			const stationEl = document.querySelector<HTMLElement>('.dn-player__station');
+			const tabsEl = document.querySelector<HTMLElement>('.dn-player__tabs');
+			expect(barEl).not.toBeNull();
+			expect(stationEl).not.toBeNull();
+			expect(tabsEl).not.toBeNull();
+
+			for (const width of [1280, 768]) {
+				await page.viewport(width, 800);
+				await expect
+					.poll(() => {
+						const bar = barEl!.getBoundingClientRect();
+						const station = stationEl!.getBoundingClientRect();
+						const tabs = tabsEl!.getBoundingClientRect();
+						const heartRect = heart.element().getBoundingClientRect();
+						const starsOk =
+							width < 1024 ||
+							(stars.element().getBoundingClientRect().top >= bar.top &&
+								stars.element().getBoundingClientRect().bottom <= bar.bottom);
+						return (
+							Math.round(bar.height) === 88 &&
+							station.bottom <= bar.top + 1 &&
+							station.right < tabs.left &&
+							heartRect.top >= bar.top &&
+							heartRect.bottom <= bar.bottom &&
+							starsOk
+						);
+					})
+					.toBe(true);
+			}
+		} finally {
+			await page.viewport(prevWidth, prevHeight);
+		}
 	});
 });

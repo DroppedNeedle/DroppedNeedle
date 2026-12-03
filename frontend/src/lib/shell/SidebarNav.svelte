@@ -209,6 +209,6 @@
 		background-color: var(--color-base-300);
 	}
 	.dn-rail__footer--player {
-		padding-bottom: calc(var(--ms-player-height) + 0.5rem);
+		padding-bottom: var(--ms-player-clearance);
 	}
 </style>
