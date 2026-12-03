@@ -118,6 +118,15 @@ pub struct EditionFacts {
     pub barcode: Option<String>,
 }
 
+pub(super) fn video_discs(release: &Release) -> Vec<u32> {
+    release
+        .media
+        .iter()
+        .filter(|medium| medium.format.as_deref().is_some_and(is_video_format))
+        .map(|medium| medium.position)
+        .collect()
+}
+
 impl EditionFacts {
     fn of(release: &Release) -> Self {
         let discs = release
@@ -140,12 +149,7 @@ impl EditionFacts {
             disc_count: u32::try_from(release.media.len())
                 .unwrap_or(u32::MAX)
                 .max(discs),
-            video_discs: release
-                .media
-                .iter()
-                .filter(|medium| medium.format.as_deref().is_some_and(is_video_format))
-                .map(|medium| medium.position)
-                .collect(),
+            video_discs: video_discs(release),
             track_count: u32::try_from(release.tracks.len()).unwrap_or(u32::MAX),
             label: release.labels.first().cloned(),
             catalog_number: release.catalog_numbers.first().cloned(),

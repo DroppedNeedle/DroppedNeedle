@@ -304,7 +304,9 @@ droppedneedle_kernel::sql! {
     ));
     /// Owned copies with a known edition and no contradictory group guess.
     pub(crate) ALBUMS_WITH_EDITIONS = (concat!(
-        "SELECT a.id, ae.release_mbid FROM local_album_external_identities ae \
+        "SELECT a.id, ae.release_mbid, (SELECT COUNT(*) FROM local_tracks t WHERE ",
+        album_track!("t", "a.id"),
+        ") FROM local_album_external_identities ae \
          JOIN local_albums a ON a.id = ae.local_album_id WHERE ",
         musicbrainz!("ae"), " AND ae.release_mbid IS NOT NULL AND ",
         owned_album!("a"), " AND NOT ", named_group_guess!("a.id"),

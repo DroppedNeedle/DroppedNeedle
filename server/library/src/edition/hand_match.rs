@@ -102,7 +102,7 @@ pub(super) fn stored_placements(
     conn: &Connection,
     album_id: &str,
 ) -> rusqlite::Result<Vec<StoredPlacement>> {
-    conn.prepare(crate::edition::sql::STORED_PLACEMENTS.text())?
+    conn.prepare_cached(crate::edition::sql::STORED_PLACEMENTS.text())?
         .query_map(params![album_id, PROVIDER], StoredPlacementRow::read)?
         .map(|row| {
             row.map(|row| StoredPlacement {
