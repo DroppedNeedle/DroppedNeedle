@@ -15,11 +15,12 @@
 //! announced to the owner as `search_job_updated` on the event stream.
 //!
 //! The automatic downloader uses the same jobs when it looks before it
-//! grabs ([`review`]): a download parked on a job waits for its owner's
-//! pick, which resumes that download instead of starting another.
+//! grabs ([`review`]): a download parked on a job waits for a pick, which
+//! resumes that download instead of starting another.
 //!
-//! A job belongs to the person who started it.
-//! Only they may view, pick or cancel it; an admin may also dismiss it.
+//! A job belongs to the person who started it. They and any admin may view,
+//! pick, dismiss or cancel it; a pick keeps the download owned by its
+//! requester and checks their storage quota.
 
 pub mod candidates;
 pub mod review;
@@ -547,7 +548,16 @@ impl SearchJobs {
     /// waiting for a pick is cancelled with it.
     pub async fn cancel(&self, principal: &Principal, job_id: &str) -> Result<(), SearchJobError> {
         let row = self.owned(principal, job_id).await?;
-        self.close(&row).await
+        self.close(&row).await?;
+        if row.user_id != principal.user_id() {
+            tracing::info!(
+                job_id,
+                admin = principal.user_id(),
+                requester = %row.user_id,
+                "an admin cancelled another user's search"
+            );
+        }
+        Ok(())
     }
 
     async fn close(&self, row: &JobRow) -> Result<(), SearchJobError> {
@@ -655,7 +665,21 @@ impl SearchJobs {
             .map_or(WatchState::Watching, |watch| watch.state)
             .as_str()
             .to_owned();
-        tracing::info!(job_id, release_group_mbid = %group, "manual search dismissed; album watched");
+        if row.user_id != principal.user_id() {
+            tracing::info!(
+                job_id,
+                release_group_mbid = %group,
+                admin = principal.user_id(),
+                requester = %row.user_id,
+                "an admin dismissed another user's search; album watched"
+            );
+        } else {
+            tracing::info!(
+                job_id,
+                release_group_mbid = %group,
+                "manual search dismissed; album watched"
+            );
+        }
         Ok(state)
     }
 }
