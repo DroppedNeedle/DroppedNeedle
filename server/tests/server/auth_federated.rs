@@ -992,6 +992,16 @@ async fn jellyfin_sign_in_links_the_media_account_and_feeds_the_import() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["total_imported"], 1);
 
+    // Login needs only its own switch: with Use Jellyfin off, it still
+    // signs in.
+    settings.enabled = false;
+    e2e.store
+        .save_secret_blocking(settings.clone())
+        .expect("settings save");
+    assert_eq!(providers(e2e.router()).await["jellyfin"], true);
+    let (status, body, _) = login("right-password").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
     // Switching Jellyfin login off closes the route, not just the tab.
     settings.login_enabled = false;
     e2e.store
