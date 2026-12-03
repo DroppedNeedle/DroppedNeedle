@@ -631,6 +631,7 @@ async fn artist_record(deps: &LibraryDeps, id: &str) -> Result<ArtistRecord, Lib
 /// The album list's filter, checked.
 fn album_filter(query: &AlbumQuery, user_id: &str) -> Result<AlbumFilter, LibraryFailure> {
     Ok(AlbumFilter {
+        missing_album_ids: None,
         q: clean_q(query.q.as_deref()),
         artist_id: query.artist_id.clone(),
         decade: check_decade(query.decade)?,
@@ -651,11 +652,23 @@ pub async fn list_albums(
     query: &AlbumQuery,
 ) -> Result<AlbumPage, LibraryFailure> {
     let (limit, _) = page(paging.limit, None, 50, 200)?;
-    let filter = album_filter(query, user_id)?;
+    let mut filter = album_filter(query, user_id)?;
+    let missing = if query.missing_tracks == Some(true) {
+        let missing = deps.catalog.missing_albums().await?;
+        filter.missing_album_ids = Some(missing.ids_json.clone());
+        Some(missing)
+    } else {
+        None
+    };
     let favorites = filter.favorites_of.is_some();
     let sort = album_sort(query.sort, favorites);
     let descending = descending(query.order, sort == AlbumSort::Favorited);
-    let order = list_order(format!("albums/{sort:?}/{descending}"), favorites);
+    let mode = if missing.is_some() {
+        "/missing-tracks"
+    } else {
+        ""
+    };
+    let order = list_order(format!("albums/{sort:?}/{descending}{mode}"), favorites);
     let after = start(
         paging,
         &order,
@@ -666,7 +679,13 @@ pub async fn list_albums(
         .catalog
         .list_albums(&filter, sort, descending, limit, &after)
         .await?;
-    album_page(deps, user_id, order, &after, page).await
+    let mut page = album_page(deps, user_id, order, &after, page).await?;
+    if let Some(missing) = missing {
+        for album in &mut page.items {
+            album.unowned_count = missing.counts.get(&album.id).copied();
+        }
+    }
+    Ok(page)
 }
 
 /// The album list's letter index for its filters and sort: by title or by
@@ -676,10 +695,13 @@ pub async fn album_letters(
     user_id: &str,
     query: &AlbumQuery,
 ) -> Result<LetterIndex, LibraryFailure> {
-    let filter = album_filter(query, user_id)?;
+    let mut filter = album_filter(query, user_id)?;
     let sort = album_sort(query.sort, filter.favorites_of.is_some());
     if !matches!(sort, AlbumSort::Name | AlbumSort::Artist) {
         return Ok(letter_index(Vec::new(), false));
+    }
+    if query.missing_tracks == Some(true) {
+        filter.missing_album_ids = Some(deps.catalog.missing_albums().await?.ids_json.clone());
     }
     let counts = deps.catalog.album_letters(&filter, sort).await?;
     Ok(letter_index(counts, descending(query.order, false)))

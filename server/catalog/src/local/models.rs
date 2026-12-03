@@ -47,6 +47,9 @@ pub struct AlbumView {
     /// tags give; a guess the files' tags contradict counts by its tags.
     /// `None` when neither tells.
     pub expected_track_count: Option<u64>,
+    /// Tracks missing from this copy's edition, when filtering by missing tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unowned_count: Option<usize>,
     /// Summed streamable-track duration, seconds.
     pub total_duration_seconds: f64,
     /// Summed streamable-track size, bytes.
@@ -102,6 +105,7 @@ impl From<(AlbumRecord, bool, bool)> for AlbumView {
             guess_contradicted: album.guess_contradicted,
             track_count: album.track_count,
             expected_track_count: None,
+            unowned_count: None,
             total_duration_seconds: album.total_duration_seconds,
             total_size_bytes: album.total_size_bytes,
             format: album.format,
@@ -399,6 +403,8 @@ pub struct LetterIndex {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AlbumQuery {
+    /// Only copies with unowned tracks on a locally known edition.
+    pub missing_tracks: Option<bool>,
     /// Default `name`.
     pub sort: Option<AlbumListSort>,
     /// Default `asc`.

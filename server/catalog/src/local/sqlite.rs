@@ -183,6 +183,8 @@ fn album_filter_values(filter: &AlbumFilter) -> Vec<Value> {
         Value::Integer(i64::from(!filter.tracks_below)),
     ]);
     values.extend(rating_values(filter.rating.as_ref()));
+    let missing = text(filter.missing_album_ids.as_deref());
+    values.extend([missing.clone(), missing]);
     values
 }
 
@@ -404,7 +406,7 @@ impl LocalCatalog {
         values.push(Value::Integer(-1));
         self.letters(
             format!("album letters {sort:?} {filter:?}"),
-            favorites || filter.rating.is_some(),
+            favorites || filter.rating.is_some() || filter.missing_album_ids.is_some(),
             "library.albums.letters",
             sql::album_letters(sort, favorites),
             values,
@@ -468,7 +470,9 @@ impl LocalCatalog {
         let total = self
             .list_totals(
                 format!("albums {filter:?}"),
-                favorites_of.is_some() || filter.rating.is_some(),
+                favorites_of.is_some()
+                    || filter.rating.is_some()
+                    || filter.missing_album_ids.is_some(),
                 "library.albums.count",
                 move |conn| {
                     let total: i64 = match favorites_of {

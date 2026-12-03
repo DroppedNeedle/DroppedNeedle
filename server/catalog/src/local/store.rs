@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use droppedneedle_kernel::db::{CancelFlag, Db, DbError};
 use rusqlite::types::Value;
@@ -26,6 +27,15 @@ use super::stores::{AlbumRecord, ArtistRecord, GenreRecord, StoreError, TrackRec
 pub struct LocalCatalog {
     db: Db,
     totals: Arc<Mutex<Totals>>,
+    missing: Arc<tokio::sync::Mutex<Option<MissingAlbums>>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MissingAlbums {
+    pub(crate) counts: Arc<HashMap<String, usize>>,
+    pub(crate) ids_json: String,
+    revision: i64,
+    read_at: Instant,
 }
 
 /// List totals counted at one catalog revision, by list and filter. Every
@@ -49,7 +59,45 @@ impl LocalCatalog {
         Self {
             db,
             totals: Arc::default(),
+            missing: Arc::default(),
         }
+    }
+
+    /// Edition gaps are shared across all callers and offset pages. Refresh
+    /// on catalog writes and periodically for newly cached release documents.
+    pub(crate) async fn missing_albums(&self) -> Result<MissingAlbums, StoreError> {
+        let mut memo = self.missing.lock().await;
+        let revision = self
+            .read("library.catalog.revision", |conn| {
+                scalar(conn, sql::CATALOG_REVISION.text(), &[])
+            })
+            .await?;
+        if let Some(missing) = memo.as_ref()
+            && missing.revision == revision
+            && missing.read_at.elapsed() < Duration::from_secs(30)
+        {
+            return Ok(missing.clone());
+        }
+        let counts = self
+            .read_long("library.albums.missing_tracks", |conn| {
+                let copies = rows(conn, sql::ALBUMS_WITH_EDITIONS.text(), &[], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+                droppedneedle_library::edition::coverage::unowned_by_copy(conn, copies)
+            })
+            .await?;
+        let mut ids: Vec<_> = counts.keys().collect();
+        ids.sort_unstable();
+        let ids_json =
+            serde_json::to_string(&ids).map_err(|error| StoreError::Internal(error.to_string()))?;
+        let result = MissingAlbums {
+            counts: Arc::new(counts),
+            ids_json,
+            revision,
+            read_at: Instant::now(),
+        };
+        *memo = Some(result.clone());
+        Ok(result)
     }
 
     /// The database, for a person's Discover answers the catalog pages

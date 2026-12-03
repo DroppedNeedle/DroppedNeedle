@@ -77,6 +77,7 @@
 				.filter(Boolean),
 			formatMode: (sp.get('format_mode') === 'without' ? 'without' : 'with') as FormatMode,
 			minTracks: Math.max(1, Number(sp.get('min_tracks')) || 1),
+			missingTracks: sp.get('missing_tracks') === '1',
 			tracksMode: (sp.get('tracks_mode') === 'below' ? 'below' : 'atLeast') as TracksMode,
 			rating: Math.min(5, Math.max(0, Number(sp.get('rating')) || 0)),
 			ratingMode: (sp.get('rating_mode') === 'at_most' ? 'atMost' : 'atLeast') as RatingMode,
@@ -109,7 +110,8 @@
 					ratingMode: params.ratingMode === 'atMost' ? ('at_most' as const) : ('at_least' as const)
 				}
 			: {}),
-		...(params.favorites ? { favorites: true } : {})
+		...(params.favorites ? { favorites: true } : {}),
+		...(params.missingTracks ? { missingTracks: true } : {})
 	});
 	const named = $derived(params.sort === 'title' || params.sort === 'artist');
 
@@ -139,10 +141,13 @@
 		'format_mode',
 		'min_tracks',
 		'tracks_mode',
+		'missing_tracks',
 		'rating',
 		'rating_mode'
 	]);
-	const filtered = $derived(params.formats.length > 0 || params.minTracks > 1 || params.rating > 0);
+	const filtered = $derived(
+		params.formats.length > 0 || params.minTracks > 1 || params.rating > 0 || params.missingTracks
+	);
 	const total = $derived(firstBlock?.data?.total ?? 0);
 
 	function albumAt(index: number): AlbumView | undefined {
@@ -215,6 +220,7 @@
 			format: null,
 			formats: null,
 			format_mode: null,
+			missing_tracks: null,
 			...(mode === 'all' ? { favorites: null } : {}),
 			...(mode === 'all' && params.favorites ? { sort: null } : {})
 		});
@@ -293,6 +299,8 @@
 			onFavoritesOnly={mode === 'all'
 				? (value) => setParams({ favorites: value ? '1' : null, sort: null })
 				: undefined}
+			missingTracks={params.missingTracks}
+			onMissingTracks={(value) => setParams({ missing_tracks: value ? '1' : null })}
 			onReset={resetFilters}
 		/>
 	</div>

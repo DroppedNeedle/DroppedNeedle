@@ -300,7 +300,15 @@ droppedneedle_kernel::sql! {
         album_min_tracks!("a"),
         " AND (? IS NULL OR ",
         rated_within!("album", "a.id"),
-        ")"
+        ") AND (? IS NULL OR a.id IN (SELECT value FROM json_each(?)))"
+    ));
+    /// Owned copies with a known edition and no contradictory group guess.
+    pub(crate) ALBUMS_WITH_EDITIONS = (concat!(
+        "SELECT a.id, ae.release_mbid FROM local_album_external_identities ae \
+         JOIN local_albums a ON a.id = ae.local_album_id WHERE ",
+        musicbrainz!("ae"), " AND ae.release_mbid IS NOT NULL AND ",
+        owned_album!("a"), " AND NOT ", named_group_guess!("a.id"),
+        " ORDER BY ae.release_mbid"
     ));
     /// How many albums with files each primary format has, most first,
     /// from the kept `primary_format` (`album_primary_format!`'s rule).

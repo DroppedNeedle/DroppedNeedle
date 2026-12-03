@@ -120,6 +120,8 @@ droppedneedle_kernel::sql_choice! {
 /// Album list filter, shared by the catalog and browse surfaces.
 #[derive(Debug, Clone, Default)]
 pub struct AlbumFilter {
+    /// JSON array of the copies whose edition is missing tracks, when requested.
+    pub missing_album_ids: Option<String>,
     /// Title/artist substring, case folded.
     pub q: Option<String>,
     /// Restrict to one album artist.

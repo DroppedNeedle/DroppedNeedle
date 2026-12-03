@@ -311,6 +311,114 @@ async fn sqlite_fixture() -> SqliteFixture {
     }
 }
 
+#[tokio::test]
+async fn missing_albums_use_each_copys_edition_before_paging() {
+    use droppedneedle_kernel::{clock::SystemClock, db::Lane};
+    use droppedneedle_library::{
+        identify::sqlite::SqliteIdentifyStore,
+        matching::model::{CreditedArtist, Release, ReleaseTrack},
+    };
+
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "UPDATE local_album_external_identities SET release_mbid='edition-long' WHERE local_album_id='al1';
+         INSERT INTO local_album_external_identities
+         (local_album_id,provider,release_group_mbid,release_mbid,decision_source,selected_at)
+         VALUES ('al2','musicbrainz','rg1','edition-short','manual',1000),
+                ('al3','musicbrainz','rg2','edition-peak','manual',1000);
+         UPDATE local_tracks SET title='Renamed opener',title_folded='renamed opener' WHERE id='t1';
+         INSERT INTO local_track_external_identities
+         (local_track_id,provider,release_mbid,release_track_mbid,recording_mbid,decision_source,selected_at)
+         VALUES ('t1','musicbrainz','edition-long','edition-long-1','rec-opener','manual',1000);",
+    )
+    .await;
+    let store = SqliteIdentifyStore::new(fixture.runtime.db().clone(), Arc::new(SystemClock));
+    for (id, group, title, artist, tracks) in [
+        (
+            "edition-long",
+            "rg1",
+            "First Light",
+            "Aurora",
+            &["Opener", "Closer", "Gone"][..],
+        ),
+        (
+            "edition-short",
+            "rg1",
+            "Second Dawn",
+            "Aurora",
+            &["Single"][..],
+        ),
+        (
+            "edition-peak",
+            "rg2",
+            "Lone Peak",
+            "Boreal",
+            &["Peak", "Encore"][..],
+        ),
+    ] {
+        store
+            .save_release(
+                &Release {
+                    id: id.into(),
+                    release_group_id: group.into(),
+                    title: title.into(),
+                    artists: vec![CreditedArtist {
+                        name: artist.into(),
+                        ..Default::default()
+                    }],
+                    tracks: tracks
+                        .iter()
+                        .enumerate()
+                        .map(|(index, name)| {
+                            let position = u32::try_from(index + 1).unwrap();
+                            ReleaseTrack {
+                                id: format!("{id}-{position}"),
+                                recording_id: format!("{id}-rec-{position}"),
+                                title: (*name).into(),
+                                disc: 1,
+                                position,
+                                absolute_position: position,
+                                ..Default::default()
+                            }
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                Lane::Foreground,
+            )
+            .expect("release is cached");
+    }
+
+    let auth = AuthRig::new("missing-album-copies").await;
+    let router = || app(deps(&auth, fixture.runtime.db(), None), Some(ADA));
+    let url = "/api/v3/library/albums?missing_tracks=true&limit=1";
+    let (status, first) = get(router(), url).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["total"], 2, "{first}");
+    assert_eq!(first["items"][0]["id"], "al1", "{first}");
+    assert_eq!(first["items"][0]["unowned_count"], 1, "{first}");
+    let cursor = first["next"].as_str().expect("next copy");
+    let (status, second) = get(router(), &format!("{url}&after={cursor}")).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["items"][0]["id"], "al3", "{second}");
+    assert_eq!(second["items"][0]["unowned_count"], 1, "{second}");
+    let (_, by_offset) = get(router(), &format!("{url}&offset=1")).await;
+    assert_eq!(by_offset["items"], second["items"], "{by_offset}");
+    let (_, filtered) = get(router(), &format!("{url}&formats=mp3")).await;
+    assert_eq!(filtered["total"], 0, "{filtered}");
+    let (_, letters) = get(
+        router(),
+        "/api/v3/library/albums/letters?missing_tracks=true",
+    )
+    .await;
+    assert_eq!(
+        sorted_ids(&letters["letters"], "key"),
+        ["F", "L"],
+        "{letters}"
+    );
+}
+
 /// The store reads the seeded catalog back: album lists with their counts,
 /// identity and filters, sorts and the release group lookup, an album's
 /// tracks and copies, artist scopes and credits, track filters and stats,

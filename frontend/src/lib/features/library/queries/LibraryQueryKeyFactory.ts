@@ -7,6 +7,7 @@ type Schemas = components['schemas'];
 
 // A long list's params, without its cursor: a list's pages share one key.
 export interface LibraryV3AlbumsParams {
+	missingTracks?: boolean;
 	limit: number;
 	sort?: Schemas['AlbumListSort'];
 	order?: Schemas['ListOrder'];

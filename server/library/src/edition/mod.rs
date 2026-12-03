@@ -3,6 +3,7 @@
 //! "Looks wrong" marks, and the edition finder.
 
 pub mod choice;
+pub mod coverage;
 pub mod decisions;
 mod hand_match;
 pub(crate) mod looks_wrong;
