@@ -97,7 +97,8 @@
 		size?: ButtonSize;
 		/** Fully rounded ends, for a text button that sits among chips. */
 		pill?: boolean;
-		/** The pressed or current state of a toggle-like button. */
+		/** The pressed or current state of a toggle-like button. A ghost button
+		 * shows it as a soft disc in the primary colour. */
 		active?: boolean;
 		/** A lamp before the label, lit or not; none when unset. For a `key`. */
 		lamp?: boolean;

@@ -180,6 +180,7 @@ describe('the next track on the second deck', () => {
 
 	afterEach(() => {
 		playerStore.stop();
+		for (let i = 0; i < 3 && playerStore.repeatMode !== 'off'; i++) playerStore.cycleRepeat();
 		crossfade.setSeconds(0);
 		localStorage.removeItem('droppedneedle_player_crossfade:deck-user');
 		queryClient.clear();
@@ -320,6 +321,41 @@ describe('the next track on the second deck', () => {
 		a.at(194);
 
 		await expect.poll(() => b.plays).toEqual([stream('two')]);
+	});
+
+	it('joins the last track to the first under Repeat: queue', async () => {
+		playerStore.cycleRepeat();
+		playerStore.playQueue([track('one', 'album', 1), track('two', 'album', 2)], 1);
+		await expect.poll(() => playerStore.playbackState).toBe('playing');
+		a.at(180);
+		await expect.poll(() => b.element.readyState).toBe(4);
+		expect(b.element.src).toBe(stream('one'));
+
+		a.at(199.99);
+
+		await expect.poll(() => b.plays).toEqual([stream('one')]);
+		expect(playerStore.nowPlaying?.trackName).toBe('one');
+		expect(playerStore.queue).toHaveLength(2);
+	});
+
+	it('joins a track to itself on the other deck under Repeat: this track', async () => {
+		playerStore.cycleRepeat();
+		playerStore.cycleRepeat();
+		playerStore.playQueue([track('one', 'album', 1), track('two', 'album', 2)]);
+		await expect.poll(() => playerStore.playbackState).toBe('playing');
+		a.at(180);
+		await expect.poll(() => b.element.readyState).toBe(4);
+		expect(b.element.src).toBe(stream('one'));
+		const play = playerStore.playId;
+
+		a.at(199.99);
+
+		await expect.poll(() => b.plays).toEqual([stream('one')]);
+		await expect.poll(() => playingDecks([a, b])).toEqual([stream('one')]);
+		expect(playerStore.playId).toBe(play + 1);
+		expect(playerStore.currentIndex).toBe(0);
+		await expect.poll(() => server.calls('POST /api/v3/playback/start')).toHaveLength(2);
+		expect(server.calls('POST /api/v3/playback/stop')).toHaveLength(1);
 	});
 
 	it('drops the preload when the queue changes what plays next', async () => {
