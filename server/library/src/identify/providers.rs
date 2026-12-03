@@ -161,6 +161,7 @@ pub const TAGGED_RELEASE_UNREADABLE: &str = "TAGGED_RELEASE_UNREADABLE";
 pub const MATCHING_FAILED: &str = "matching_failed";
 
 /// Why a recall stopped before it could answer.
+#[derive(Debug)]
 enum Stopped {
     /// A provider could not answer.
     Provider(SourceError),
@@ -314,7 +315,7 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
         }
 
         let hits = self.search(facts, local.tracks.len()).await?;
-        for hit in pick_hits(&hits, local.tracks.len(), &releases) {
+        for hit in pick_hits(&hits, local.tracks.len(), &releases, true) {
             if let Some(release) = self.release(&hit.id, Some(&hit.release_group_id)).await? {
                 push_new(&mut releases, release);
             }
@@ -331,8 +332,17 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
                 .await?;
             listed = Some(group);
         }
-        let recording_aliases = self.resolve_aliases(&local, &releases).await?;
-        if !recording_aliases.is_empty() {
+        let mut recording_aliases = HashMap::new();
+        let mut checked_aliases = HashSet::new();
+        if self
+            .resolve_more_aliases(
+                &local,
+                &releases,
+                &mut recording_aliases,
+                &mut checked_aliases,
+            )
+            .await?
+        {
             scored.clear();
         }
         self.score_new(&local, &releases, &mut scored, &recording_aliases)
@@ -354,7 +364,7 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
                     .search_by_identifiers(raw_barcode.as_deref(), raw_catno.as_deref())
                     .await?;
                 let before = releases.len();
-                for hit in pick_hits(&id_hits, local.tracks.len(), &releases) {
+                for hit in pick_hits(&id_hits, local.tracks.len(), &releases, false) {
                     if let Some(release) =
                         self.release(&hit.id, Some(&hit.release_group_id)).await?
                     {
@@ -362,6 +372,17 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
                     }
                 }
                 if releases.len() > before {
+                    if self
+                        .resolve_more_aliases(
+                            &local,
+                            &releases,
+                            &mut recording_aliases,
+                            &mut checked_aliases,
+                        )
+                        .await?
+                    {
+                        scored.clear();
+                    }
                     self.score_new(&local, &releases, &mut scored, &recording_aliases)
                         .await?;
                     if let Some(group) = best_group(&releases, &scored)
@@ -370,8 +391,21 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
                         let hints = group_edition_hints(&local, facts);
                         let editions =
                             group_editions_with_hints(self.releases, &group, &hints).await?;
+                        let before_editions = releases.len();
                         self.fetch_editions(&local, &mut releases, &group, &editions)
                             .await?;
+                        if releases.len() > before_editions
+                            && self
+                                .resolve_more_aliases(
+                                    &local,
+                                    &releases,
+                                    &mut recording_aliases,
+                                    &mut checked_aliases,
+                                )
+                                .await?
+                        {
+                            scored.clear();
+                        }
                         self.score_new(&local, &releases, &mut scored, &recording_aliases)
                             .await?;
                     }
@@ -613,9 +647,9 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
         if artist.is_empty() && !per_track {
             return Ok(Vec::new());
         }
-        // Tier 4: probe up to two most distinctive tracks (skipping generic
-        // titles like Intro/Outro/Track 01). Probe the second track only if
-        // the first returns 0 hits or more than 20 noisy hits.
+        // Tier 4: probe up to two non-generic tracks (first track in disc/track
+        // order, then the longest distinct remaining track). Probe the second
+        // track only if the first returns 0 hits or more than 20 noisy hits.
         let candidates = pick_distinctive_tracks(&facts.tracks, per_track);
         let mut first_hits: Option<Vec<ReleaseHit>> = None;
         for (recording, track) in candidates {
@@ -858,14 +892,35 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
         releases: &[Release],
     ) -> Result<HashMap<String, String>, SourceError> {
         let mut aliases = HashMap::new();
+        let mut checked = HashSet::new();
+        self.resolve_more_aliases(local, releases, &mut aliases, &mut checked)
+            .await?;
+        Ok(aliases)
+    }
+
+    /// Resolve any still-unknown file recording MBIDs against `releases`,
+    /// skipping ids already checked in `checked`. Returns `true` when at least
+    /// one new alias was inserted into `aliases`.
+    async fn resolve_more_aliases(
+        &self,
+        local: &LocalAlbum,
+        releases: &[Release],
+        aliases: &mut HashMap<String, String>,
+        checked: &mut HashSet<String>,
+    ) -> Result<bool, SourceError> {
+        let mut added = false;
         for mbid in unknown_recordings(local, releases) {
+            if !checked.insert(mbid.clone()) {
+                continue;
+            }
             if let Some(canonical) = self.releases.canonical_recording(&mbid).await?
                 && canonical != mbid
             {
                 aliases.insert(mbid, canonical);
+                added = true;
             }
         }
-        Ok(aliases)
+        Ok(added)
     }
 }
 
@@ -1175,10 +1230,10 @@ pub(crate) fn is_generic_track_title(title: &str) -> bool {
     false
 }
 
-/// Pick up to two most distinctive tracks for Tier 4 recording recall:
-/// skip generic titles, prefer longest clean titles (without brackets),
-/// deduplicate identical cleaned titles, and when searching per-track skip
-/// placeholder or Various Artists track credits before truncating to two.
+/// Pick up to two tracks for Tier 4 recording recall: skip generic titles
+/// (and, in per-track mode, placeholder or Various Artists track credits),
+/// take the first non-generic track in `(disc_number, track_number)` order,
+/// then the longest distinct remaining non-generic track (without brackets).
 pub(crate) fn pick_distinctive_tracks(
     tracks: &[LocalTrackFacts],
     per_track: bool,
@@ -1260,11 +1315,15 @@ fn without_trailing_bracket(title: &str) -> &str {
 }
 
 /// The hits worth a tracklist fetch: big enough to hold the files, best
-/// search score first, then the closest track count.
+/// search score first, then the closest track count. When `count_known_groups`
+/// is `false` (used for exact barcode/catno fallback), `PER_GROUP` caps only
+/// the new hits so earlier text-search releases in the same group do not drop
+/// an exact identifier hit.
 fn pick_hits<'a>(
     hits: &'a [ReleaseHit],
     local_tracks: usize,
     known: &[Release],
+    count_known_groups: bool,
 ) -> Vec<&'a ReleaseHit> {
     let mut ranked: Vec<&ReleaseHit> = hits
         .iter()
@@ -1284,10 +1343,12 @@ fn pick_hits<'a>(
         })
     });
     let mut per_group: HashMap<&str, usize> = HashMap::new();
-    for release in known {
-        *per_group
-            .entry(release.release_group_id.as_str())
-            .or_default() += 1;
+    if count_known_groups {
+        for release in known {
+            *per_group
+                .entry(release.release_group_id.as_str())
+                .or_default() += 1;
+        }
     }
     let mut picked = Vec::new();
     for hit in ranked {
@@ -1360,7 +1421,7 @@ mod tests {
     }
 
     #[test]
-    fn distinctive_tracks_skip_generic_titles_and_prefer_longest() {
+    fn distinctive_tracks_pick_first_non_generic_then_longest() {
         let track = |n: u32, title: &str| LocalTrackFacts {
             local_track_id: format!("t{n}"),
             title: title.to_owned(),
@@ -1517,20 +1578,7 @@ mod tests {
             ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
             {
                 self.id_calls.fetch_add(1, Ordering::SeqCst);
-                let mode = self.mode;
-                Box::pin(async move {
-                    if mode == "tier0" {
-                        Ok(vec![ReleaseHit {
-                            id: "rel-tier0".to_owned(),
-                            release_group_id: "rg-tier0".to_owned(),
-                            score: 100,
-                            track_count: Some(1),
-                            title: "Target Album".to_owned(),
-                        }])
-                    } else {
-                        Ok(Vec::new())
-                    }
-                })
+                Box::pin(async { Ok(Vec::new()) })
             }
 
             fn search_album<'a>(
@@ -1798,5 +1846,383 @@ mod tests {
         let t4_hits = recall_t4.search(&facts, 3).await.expect("tier4 search");
         assert_eq!(tier4_src.recording_calls.load(Ordering::SeqCst), 2);
         assert_eq!(t4_hits[0].id, "shared-rel", "intersection ranks first");
+    }
+
+    #[tokio::test]
+    async fn identifier_fallback_skips_strong_match_resolves_aliases_and_ignores_text_per_group_cap()
+     {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::matching::{CreditedArtist, ReleaseMedium, ReleaseTrack};
+
+        const OLD_REC: &str = "11111111-1111-4111-8111-111111111111";
+        const NEW_REC: &str = "22222222-2222-4222-8222-222222222222";
+
+        fn make_release(
+            id: &str,
+            group: &str,
+            album_title: &str,
+            track_title: &str,
+            recording_id: &str,
+            length_ms: u64,
+        ) -> Release {
+            Release {
+                id: id.to_owned(),
+                release_group_id: group.to_owned(),
+                title: album_title.to_owned(),
+                artists: vec![CreditedArtist {
+                    id: "art-1".to_owned(),
+                    name: "Exact Artist".to_owned(),
+                    ..CreditedArtist::default()
+                }],
+                status: Some("Official".to_owned()),
+                media: vec![ReleaseMedium {
+                    position: 1,
+                    format: Some("CD".to_owned()),
+                    title: None,
+                    track_count: 1,
+                }],
+                tracks: vec![ReleaseTrack {
+                    id: format!("trk-{id}"),
+                    recording_id: recording_id.to_owned(),
+                    title: track_title.to_owned(),
+                    artists: vec![CreditedArtist {
+                        id: "art-1".to_owned(),
+                        name: "Exact Artist".to_owned(),
+                        ..CreditedArtist::default()
+                    }],
+                    disc: 1,
+                    position: 1,
+                    absolute_position: 1,
+                    length_ms: Some(length_ms),
+                    ..ReleaseTrack::default()
+                }],
+                ..Release::default()
+            }
+        }
+
+        struct FallbackSource {
+            text_hits: Vec<ReleaseHit>,
+            id_hits: Vec<ReleaseHit>,
+            releases: HashMap<String, Release>,
+            aliases: HashMap<String, String>,
+            id_calls: AtomicUsize,
+            canonical_calls: AtomicUsize,
+        }
+
+        impl ReleaseSource for FallbackSource {
+            fn search<'a>(
+                &'a self,
+                _title: &'a str,
+                _artist: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                let hits = self.text_hits.clone();
+                Box::pin(async move { Ok(hits) })
+            }
+
+            fn search_by_identifiers<'a>(
+                &'a self,
+                _barcode: Option<&'a str>,
+                _catno: Option<&'a str>,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                self.id_calls.fetch_add(1, Ordering::SeqCst);
+                let hits = self.id_hits.clone();
+                Box::pin(async move { Ok(hits) })
+            }
+
+            fn search_album<'a>(
+                &'a self,
+                _query: AlbumQuery<'a>,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                let hits = self.text_hits.clone();
+                Box::pin(async move { Ok(hits) })
+            }
+
+            fn search_recording<'a>(
+                &'a self,
+                _title: &'a str,
+                _artist: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn search_editions<'a>(
+                &'a self,
+                _query: &'a EditionQuery,
+            ) -> futures_util::future::BoxFuture<'a, Result<EditionPage, SourceError>> {
+                Box::pin(async {
+                    Ok(EditionPage {
+                        total: 0,
+                        offset: 0,
+                        items: Vec::new(),
+                    })
+                })
+            }
+
+            fn release<'a>(
+                &'a self,
+                mbid: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Option<Release>, SourceError>>
+            {
+                let found = self.releases.get(mbid).cloned();
+                Box::pin(async move { Ok(found) })
+            }
+
+            fn canonical_recording<'a>(
+                &'a self,
+                mbid: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Option<String>, SourceError>>
+            {
+                self.canonical_calls.fetch_add(1, Ordering::SeqCst);
+                let found = self.aliases.get(mbid).cloned();
+                Box::pin(async move { Ok(found) })
+            }
+        }
+
+        struct NoAudio;
+        impl FingerprintSource for NoAudio {
+            fn identify<'a>(
+                &'a self,
+                _tracks: &'a [LocalTrackFacts],
+                _priority: RequestPriority,
+            ) -> futures_util::future::BoxFuture<
+                'a,
+                Result<
+                    super::super::sources::AudioMatches,
+                    super::super::sources::AcoustIdUnavailable,
+                >,
+            > {
+                Box::pin(async { Ok(super::super::sources::AudioMatches::default()) })
+            }
+        }
+
+        let db = droppedneedle_kernel::db::Db::scratch("recall-id-fallback").expect("db");
+        let store = Arc::new(SqliteIdentifyStore::new(
+            db,
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
+        ));
+        let cpu = BlockingPool::new(1);
+
+        let facts_with_barcode = |recording_mbid: Option<&str>| LocalAlbumFacts {
+            local_album_id: "alb-1".to_owned(),
+            title: "Exact Album".to_owned(),
+            album_artist_name: "Exact Artist".to_owned(),
+            tracks: vec![LocalTrackFacts {
+                local_track_id: "t1".to_owned(),
+                title: "Exact Song".to_owned(),
+                artist_name: "Exact Artist".to_owned(),
+                track_number: 1,
+                disc_number: 1,
+                duration_secs: Some(240),
+                duration_exact: Some(240.0),
+                duration_measured: true,
+                recording_mbid: recording_mbid.map(str::to_owned),
+                barcode: Some("012345678905".to_owned()),
+                ..LocalTrackFacts::default()
+            }],
+            ..LocalAlbumFacts::default()
+        };
+
+        // 1. A strong title/artist match skips search_by_identifiers completely.
+        let strong_rel = make_release(
+            "rel-strong",
+            "rg-strong",
+            "Exact Album",
+            "Exact Song",
+            NEW_REC,
+            240_000,
+        );
+        let strong_src = FallbackSource {
+            text_hits: vec![ReleaseHit {
+                id: "rel-strong".to_owned(),
+                release_group_id: "rg-strong".to_owned(),
+                score: 100,
+                track_count: Some(1),
+                title: "Exact Album".to_owned(),
+            }],
+            id_hits: Vec::new(),
+            releases: HashMap::from([("rel-strong".to_owned(), strong_rel)]),
+            aliases: HashMap::new(),
+            id_calls: AtomicUsize::new(0),
+            canonical_calls: AtomicUsize::new(0),
+        };
+        let recall_strong = Recall {
+            album: "alb-strong",
+            releases: &strong_src,
+            store: &store,
+            audio: &NoAudio,
+            cpu: &cpu,
+            priority: RequestPriority::BackgroundSync,
+            refused: Mutex::new(HashSet::new()),
+        };
+        let strong_out = recall_strong
+            .recall(&facts_with_barcode(None), None)
+            .await
+            .expect("strong recall");
+        assert_eq!(
+            strong_src.id_calls.load(Ordering::SeqCst),
+            0,
+            "strong text match must skip barcode/catno lookup"
+        );
+        assert_eq!(strong_out.result.releases.len(), 1);
+
+        // 2. When text search finds nothing, identifier fallback runs, resolves
+        //    merged recording aliases against the newly fetched release, and
+        //    re-scores it without a Recording conflict.
+        let fallback_rel = make_release(
+            "rel-id-only",
+            "rg-id-only",
+            "Exact Album",
+            "Exact Song",
+            NEW_REC,
+            240_000,
+        );
+        let empty_text_src = FallbackSource {
+            text_hits: Vec::new(),
+            id_hits: vec![ReleaseHit {
+                id: "rel-id-only".to_owned(),
+                release_group_id: "rg-id-only".to_owned(),
+                score: 100,
+                track_count: Some(1),
+                title: "Exact Album".to_owned(),
+            }],
+            releases: HashMap::from([("rel-id-only".to_owned(), fallback_rel.clone())]),
+            aliases: HashMap::from([(OLD_REC.to_owned(), NEW_REC.to_owned())]),
+            id_calls: AtomicUsize::new(0),
+            canonical_calls: AtomicUsize::new(0),
+        };
+        let recall_empty = Recall {
+            album: "alb-empty-text",
+            releases: &empty_text_src,
+            store: &store,
+            audio: &NoAudio,
+            cpu: &cpu,
+            priority: RequestPriority::BackgroundSync,
+            refused: Mutex::new(HashSet::new()),
+        };
+        let mut empty_out = recall_empty
+            .recall(&facts_with_barcode(Some(OLD_REC)), None)
+            .await
+            .expect("fallback recall");
+        assert_eq!(empty_text_src.id_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(empty_text_src.canonical_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            empty_out
+                .result
+                .recording_aliases
+                .get(OLD_REC)
+                .map(String::as_str),
+            Some(NEW_REC),
+            "merged recording alias must be resolved for identifier-fallback release"
+        );
+        let fallback_match = empty_out
+            .scored
+            .take(
+                &fallback_rel,
+                &empty_out.result.fingerprint_support,
+                &empty_out.result.recording_aliases,
+            )
+            .expect("identifier-fallback release scored with resolved aliases");
+        assert!(
+            fallback_match.conflicts.is_empty(),
+            "resolved alias must clear Recording conflict on identifier-fallback release: {:?}",
+            fallback_match.conflicts
+        );
+
+        // 3. When earlier text search already loaded >= PER_GROUP (3) weak
+        //    releases in group `rg-same`, an exact barcode/catno hit in
+        //    `rg-same` is still fetched and scored (not dropped by PER_GROUP),
+        //    and already-checked aliases are not re-queried.
+        let mut group_releases = HashMap::new();
+        let mut weak_hits = Vec::new();
+        for idx in 1..=PER_GROUP {
+            let id = format!("rel-weak-{idx}");
+            weak_hits.push(ReleaseHit {
+                id: id.clone(),
+                release_group_id: "rg-same".to_owned(),
+                score: 90,
+                track_count: Some(1),
+                title: "Exact Album".to_owned(),
+            });
+            // Different track title & duration so text candidates fail STRONG.
+            group_releases.insert(
+                id.clone(),
+                make_release(
+                    &id,
+                    "rg-same",
+                    "Exact Album",
+                    "Completely Different Track",
+                    "33333333-3333-4333-8333-333333333333",
+                    480_000,
+                ),
+            );
+        }
+        let exact_id_rel = make_release(
+            "rel-exact-barcode",
+            "rg-same",
+            "Exact Album",
+            "Exact Song",
+            NEW_REC,
+            240_000,
+        );
+        group_releases.insert("rel-exact-barcode".to_owned(), exact_id_rel.clone());
+        let saturated_src = FallbackSource {
+            text_hits: weak_hits,
+            id_hits: vec![ReleaseHit {
+                id: "rel-exact-barcode".to_owned(),
+                release_group_id: "rg-same".to_owned(),
+                score: 100,
+                track_count: Some(1),
+                title: "Exact Album".to_owned(),
+            }],
+            releases: group_releases,
+            aliases: HashMap::from([(OLD_REC.to_owned(), NEW_REC.to_owned())]),
+            id_calls: AtomicUsize::new(0),
+            canonical_calls: AtomicUsize::new(0),
+        };
+        let recall_sat = Recall {
+            album: "alb-saturated",
+            releases: &saturated_src,
+            store: &store,
+            audio: &NoAudio,
+            cpu: &cpu,
+            priority: RequestPriority::BackgroundSync,
+            refused: Mutex::new(HashSet::new()),
+        };
+        let mut sat_out = recall_sat
+            .recall(&facts_with_barcode(Some(OLD_REC)), None)
+            .await
+            .expect("saturated group recall");
+        assert_eq!(saturated_src.id_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            saturated_src.canonical_calls.load(Ordering::SeqCst),
+            1,
+            "already-resolved alias must not be queried twice"
+        );
+        assert!(
+            sat_out
+                .result
+                .releases
+                .iter()
+                .any(|release| release.id == "rel-exact-barcode"),
+            "exact barcode hit in already-saturated group must not be dropped by PER_GROUP"
+        );
+        let exact_match = sat_out
+            .scored
+            .take(
+                &exact_id_rel,
+                &sat_out.result.fingerprint_support,
+                &sat_out.result.recording_aliases,
+            )
+            .expect("barcode hit scored");
+        assert!(
+            exact_match.conflicts.is_empty(),
+            "barcode hit scored cleanly with resolved alias: {:?}",
+            exact_match.conflicts
+        );
     }
 }

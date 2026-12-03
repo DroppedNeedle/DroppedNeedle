@@ -16,7 +16,7 @@ src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../library/src" && pwd)"
 allowed=(
   # The tag save wrapper's own save: a hidden copy beside the file, saved
   # and renamed over it. Only tests and fixtures call it; the publisher
-  # saves tags in its journal temp through save_in_place.
+  # saves tags in its journal temp through save_in_place_with_bytes.
   "tags/save/mod.rs|fs::rename(&temp, path).map_err(|source| TagsError::Io {"
   "tags/save/mod.rs|let _ = fs::remove_file(&temp);"
   "tags/save/mod.rs|return match fs::copy(original, &temp) {"
