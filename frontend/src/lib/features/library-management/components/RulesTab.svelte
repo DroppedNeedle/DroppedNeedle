@@ -1489,7 +1489,7 @@
 															/>
 															<ToggleRow
 																leading
-																label="Normalize / heal tags"
+																label="Repair tags"
 																bind:checked={activeProfile.metadata.normalize_tags}
 															/>
 														</div>
@@ -1681,7 +1681,7 @@
 								<div class="px-4 py-3">
 									<ToggleRow
 										label="Also organize best-guess matches"
-										description="Every rule set, when you ask and automatically. Off holds them in Organize to check first."
+										description="Every rule set, when you ask and automatically. Off holds them in Organize for your call."
 										disabled={settings.editionPrefsQuery.isPending}
 										bind:checked={settings.manageUnconfirmed}
 									/>
@@ -1738,7 +1738,7 @@
 					{#if activeProfile}
 						<div class="rounded-field border border-line px-3 py-2">
 							<ToggleRow
-								label={`Refresh when using ${activeProfile.name} (this rule set)`}
+								label={`Refresh for rule set "${activeProfile.name}"`}
 								bind:checked={activeProfile.notification.refresh_external_servers}
 							/>
 						</div>

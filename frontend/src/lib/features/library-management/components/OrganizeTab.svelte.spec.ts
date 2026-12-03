@@ -2,6 +2,17 @@ import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 
+// A rule set's switches as the confirms read them: moves, renames and covers on, tags off.
+const standardProfile = {
+	id: 'prof-1',
+	name: 'Standard',
+	organization: { move_enabled: true, rename_enabled: true },
+	metadata: { enabled: false },
+	genres: { enabled: false },
+	enrichment: { lyrics: { enabled: false }, replaygain: { enabled: false } },
+	artwork: { embedded_enabled: false, external_enabled: true }
+};
+
 const h = vi.hoisted(() => ({
 	overview: {
 		data: {
@@ -41,7 +52,8 @@ const h = vi.hoisted(() => ({
 		data: {
 			settings_revision: 'set-1',
 			retention_days: 30,
-			profiles: [{ id: 'prof-1', name: 'Standard' }],
+			undo_retention_days: 90,
+			profiles: [] as Record<string, unknown>[],
 			root_assignments: [{ root_id: 'root-1', profile_id: 'prof-1' }]
 		}
 	},
@@ -64,7 +76,11 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 	LAST_USER_ID_KEY: 'msr:last_user_id'
 }));
 vi.mock('./NeedsCallQueue.svelte', () => ({ default: () => null }));
-vi.mock('./PreviewReviewWorkspace.svelte', () => ({ default: () => null }));
+vi.mock('./PreviewReviewWorkspace.svelte', () => ({
+	default: (_anchor: unknown, props: { ondiscard?: () => void }) => ({
+		close: async () => props.ondiscard?.()
+	})
+}));
 vi.mock('$lib/utils/uuid', () => ({ createUuid: () => 'uuid-1' }));
 vi.mock('$lib/features/library-management/queries/LibraryManagementPreviewTokens', () => ({
 	rememberLibraryManagementPreviewToken: (...args: unknown[]) => h.rememberToken(...args)
@@ -117,6 +133,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	sessionStorage.clear();
 	h.shownPreview.data = undefined;
+	h.settings.data.profiles = [standardProfile];
 	h.overview.data = {
 		organized_albums: 48,
 		waiting_clean_albums: 12,
@@ -282,6 +299,24 @@ describe('OrganizeTab', () => {
 		});
 	});
 
+	it('lists only the kinds of change the rule set has switched on in the Organize confirm', async () => {
+		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
+
+		await page.getByRole('button', { name: 'Organize 12 albums' }).click();
+		const dialog = page.getByRole('dialog');
+		await expect
+			.element(
+				dialog.getByText(
+					/^Uses Standard\. Moves, renames, and cover art\. Albums that need your call stay untouched\./
+				)
+			)
+			.toBeVisible();
+		await expect.element(dialog.getByText(/tags/)).not.toBeInTheDocument();
+		await expect
+			.element(dialog.getByText(/You can undo this from Activity until \S+\u00a0\S+\./))
+			.toBeVisible();
+	});
+
 	it('builds a review preview when Review changes first is clicked', async () => {
 		await render(OrganizeTab, { onpreviewchange: h.onPreviewChange });
 
@@ -325,7 +360,7 @@ describe('OrganizeTab', () => {
 
 		await page.getByRole('button', { name: 'Review updates' }).click();
 		await expect.element(page.getByText('Review updates · 2 albums')).toBeVisible();
-		await expect.element(page.getByText('1 needs your call · 1 already match')).toBeVisible();
+		await expect.element(page.getByText('1 needs a check · 1 already match')).toBeVisible();
 		await expect.element(page.getByText('2 albums follow older rules.')).not.toBeInTheDocument();
 
 		await page.getByRole('button', { name: 'Close review updates' }).click();

@@ -451,7 +451,7 @@
 	size="sheet"
 	title="Customize rules"
 	description={draftProfile
-		? `Fine-tune naming templates, tag rules, and artwork options for ${draftProfile.name}.`
+		? `Fine-tune naming templates, tag rules, and artwork options for "${draftProfile.name}".`
 		: 'Fine-tune naming templates, tag rules, and artwork options.'}
 	icon={SlidersHorizontal}
 	iconTone="action"
@@ -471,7 +471,7 @@
 				{#if activeTab === 'naming'}
 					<div class="space-y-5 pt-4">
 						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold text-title">Default naming scripts</h3>
+							<h3 class="text-sm font-semibold">Default naming scripts</h3>
 							<p class="mt-0.5 text-xs text-muted">
 								Used when no conditional path rule matches. Multi-disc albums use the multi-disc
 								script when set.
@@ -498,11 +498,12 @@
 								/>
 							</div>
 
-							<div class="mt-4 space-y-3 border-t border-base-content/10 pt-4">
+							<div class="mt-4 space-y-3 border-t border-line pt-4">
 								<div class="flex flex-col gap-2 sm:flex-row sm:items-end">
 									<div class="min-w-0 flex-1">
 										<SelectField
 											label="Edit naming script"
+											size="sm"
 											options={namingScriptOptions}
 											bind:value={editingNamingScriptId}
 										/>
@@ -551,7 +552,7 @@
 						<Card as="section" variant="bordered" padding="md">
 							<div class="flex flex-wrap items-start justify-between gap-3">
 								<div>
-									<h3 class="text-sm font-semibold text-title">Conditional path rules</h3>
+									<h3 class="text-sm font-semibold">Conditional path rules</h3>
 									<p class="mt-0.5 text-xs text-muted">
 										Checked from top to bottom before the default naming scripts. The first matching
 										rule decides the path.
@@ -647,7 +648,7 @@
 						</Card>
 
 						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold text-title">Sidecars and path compatibility</h3>
+							<h3 class="text-sm font-semibold">Sidecars and path compatibility</h3>
 							<div class="mt-3 space-y-4">
 								<ToggleRow
 									label="Move sidecar files with albums"
@@ -663,7 +664,7 @@
 										if (draftProfile) draftProfile.organization.sidecar_patterns = lines(text);
 									}}
 								/>
-								<div class="grid gap-3 border-t border-base-content/10 pt-4 sm:grid-cols-2">
+								<div class="grid gap-3 border-t border-line pt-4 sm:grid-cols-2">
 									<ToggleRow
 										label="Windows-compatible names"
 										description="Apply reserved-character and device-name rules on every host."
@@ -752,9 +753,7 @@
 				{:else if activeTab === 'tags'}
 					<div class="space-y-5 pt-4">
 						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold text-title">
-								Unmatched albums, healing, and scrubbing
-							</h3>
+							<h3 class="text-sm font-semibold">Unmatched albums, tag repair, and scrubbing</h3>
 							<div class="mt-3 space-y-4">
 								<SelectField
 									label="Unmatched albums"
@@ -766,7 +765,7 @@
 									bind:value={draftProfile.identity.unmatched_albums}
 								/>
 								<ToggleRow
-									label="Normalize / heal damaged tags"
+									label="Repair tags"
 									description="Repairs leading ID3 tags on FLAC, mixed ID3 headers, and duplicate comment blocks after verifying raw audio frames are untouched."
 									bind:checked={draftProfile.metadata.normalize_tags}
 								/>
@@ -796,7 +795,7 @@
 						</Card>
 
 						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold text-title">Automation and notifications</h3>
+							<h3 class="text-sm font-semibold">Automation and notifications</h3>
 							<div class="mt-3 space-y-4">
 								<ToggleRow
 									label="Automatic exact-edition acceptance"
@@ -812,9 +811,7 @@
 						</Card>
 
 						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold text-title">
-								Artist names and relationship credits
-							</h3>
+							<h3 class="text-sm font-semibold">Artist names and relationship credits</h3>
 							<div class="mt-3 grid gap-3 sm:grid-cols-2">
 								<SelectField
 									label="Artist credit style"
@@ -885,7 +882,7 @@
 						<Card as="section" variant="bordered" padding="md">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<div>
-									<h3 class="text-sm font-semibold text-title">Per-field write modes</h3>
+									<h3 class="text-sm font-semibold">Per-field write modes</h3>
 									<p class="mt-0.5 text-xs text-muted">
 										Fine-tune how each individual tag field is handled.
 									</p>
@@ -945,7 +942,7 @@
 						</Card>
 
 						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold text-title">Tagging scripts</h3>
+							<h3 class="text-sm font-semibold">Tagging scripts</h3>
 							<p class="mt-0.5 text-xs text-muted">
 								Run in order after this rule set's fields are computed. Changes metadata, never
 								paths.
@@ -955,6 +952,7 @@
 									<div class="min-w-0 flex-1">
 										<SelectField
 											label="Edit tagging script"
+											size="sm"
 											options={draftTaggingScripts.map((script) => ({
 												value: script.id,
 												label: script.name
@@ -1043,7 +1041,7 @@
 						</Card>
 
 						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold text-title">Genres</h3>
+							<h3 class="text-sm font-semibold">Genres</h3>
 							<div class="mt-3 grid gap-3 sm:grid-cols-2">
 								<div class="grid gap-2 sm:col-span-2 sm:grid-cols-3">
 									{#each genreSources as source (source.value)}
@@ -1184,7 +1182,7 @@
 						</Card>
 
 						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold text-title">Lyrics and ReplayGain</h3>
+							<h3 class="text-sm font-semibold">Lyrics and ReplayGain</h3>
 							<div class="mt-3 grid gap-4 sm:grid-cols-2">
 								<div class="space-y-3">
 									<ToggleRow
@@ -1232,7 +1230,7 @@
 				{:else}
 					<div class="space-y-5 pt-4">
 						<Card as="section" variant="bordered" padding="md">
-							<h3 class="text-sm font-semibold text-title">Artwork format and sizing</h3>
+							<h3 class="text-sm font-semibold">Artwork format and sizing</h3>
 							<p class="mt-0.5 text-xs text-muted">
 								Set maximum size to 0 to keep the original image dimensions.
 							</p>
@@ -1260,7 +1258,7 @@
 									bind:value={draftProfile.artwork.external_maximum_size}
 								/>
 							</div>
-							<div class="mt-4 space-y-3 border-t border-base-content/10 pt-4">
+							<div class="mt-4 space-y-3 border-t border-line pt-4">
 								<ToggleRow
 									label="Never replace with smaller artwork"
 									description="Keep existing artwork when the candidate has lower resolution."
@@ -1314,9 +1312,10 @@
 					disabled={Boolean(validationError)}
 					onclick={handleApply}
 				>
-					Apply changes
+					Done
 				</Button>
 			</div>
+			<p class="text-right text-xs text-muted">Save rules to keep them.</p>
 		</div>
 	{/snippet}
 </Modal>

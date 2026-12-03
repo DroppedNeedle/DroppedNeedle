@@ -43,6 +43,13 @@
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
 	import { createUuid } from '$lib/utils/uuid';
+	import {
+		albumWarnings,
+		changeKindsSentence,
+		profileChangeKinds,
+		sharedWarnings,
+		undoUntilDate
+	} from './LibraryManagementDisplay';
 	import PreviewAlbumRow from './PreviewAlbumRow.svelte';
 	import PreviewTrackDrawer from './PreviewTrackDrawer.svelte';
 
@@ -54,6 +61,8 @@
 		onrefresh?: () => Promise<void> | void;
 		/** A plan over part of the library, counted against its own albums. */
 		scoped?: boolean;
+		/** The page draws the one close control in its own bar and calls `close()`. */
+		headerClose?: boolean;
 	}
 
 	let {
@@ -62,7 +71,8 @@
 		ondiscard,
 		onapplied,
 		onrefresh,
-		scoped = false
+		scoped = false,
+		headerClose = false
 	}: Props = $props();
 
 	let bucket = $derived<AlbumBucket>(initialBucket);
@@ -182,7 +192,7 @@
 
 	const bucketTabs = $derived<TabItem<AlbumBucket>[]>([
 		{ id: 'ready', label: 'Ready', count: readyTotalCount },
-		{ id: 'needs_call', label: 'Needs your call', count: needsCallCount },
+		{ id: 'needs_call', label: 'Needs a check', count: needsCallCount },
 		{ id: 'organized', label: 'No changes', count: organizedCount }
 	]);
 
@@ -190,7 +200,7 @@
 		const parts: string[] = [];
 		if (needsCallCount > 0) {
 			parts.push(
-				`${needsCallCount} ${needsCallCount === 1 ? 'needs' : 'need'} your call after checking files`
+				`${needsCallCount} ${needsCallCount === 1 ? 'needs' : 'need'} a check after checking files`
 			);
 		}
 		if (organizedCount > 0) {
@@ -198,6 +208,20 @@
 		}
 		return parts.join(' · ');
 	});
+
+	// A finished plan opens on its first tab that holds albums.
+	let openedOn = $state<string | null>(null);
+	$effect(() => {
+		if (!preview?.ready_for_confirmation || openedOn === jobId) return;
+		openedOn = jobId;
+		if (initialBucket !== 'ready' || readyTotalCount > 0) return;
+		if (needsCallCount > 0) bucket = 'needs_call';
+		else if (organizedCount > 0) bucket = 'organized';
+	});
+
+	// A warning every listed album carries is said once above the list.
+	const warningsByAlbum = $derived(albums.map((album) => albumWarnings(album.items)));
+	const listWarnings = $derived(sharedWarnings(warningsByAlbum));
 
 	const activeFilterCount = $derived(
 		Number(Boolean(rootFilter)) + Number(Boolean(changeKindFilter))
@@ -255,11 +279,17 @@
 		return null;
 	});
 
-	const undoUntilLabel = $derived.by(() => {
-		const days = settingsQuery.data?.undo_retention_days ?? 90;
-		const until = new Date(Date.now() + days * 86_400_000);
-		return until.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-	});
+	const undoUntilLabel = $derived(undoUntilDate(settingsQuery.data?.undo_retention_days ?? 90));
+
+	// Only the kinds of change the plan holds and its rule set has switched on.
+	const changeKindsLine = $derived(
+		changeKindsSentence(
+			profileChangeKinds(
+				settingsQuery.data?.profiles.find((profile) => profile.id === preview?.profile_id),
+				preview?.summary
+			)
+		)
+	);
 
 	const albumWord = $derived(selectedAlbumCount === 1 ? 'album' : 'albums');
 
@@ -289,11 +319,15 @@
 				statusMessage: `${selectionSummary}. Files will return to their previous state.`
 			};
 		}
+		const confirmCounts =
+			selectedFileCount !== null
+				? `${selectedAlbumCount.toLocaleString()} ${albumWord}, ${selectedFileCount.toLocaleString()} ${selectedFileCount === 1 ? 'file' : 'files'}.`
+				: `${selectedAlbumCount.toLocaleString()} ${albumWord}.`;
 		return {
 			readyNoun: 'ready to organize',
 			saveLabel: `Organize ${selectedAlbumCount} ${albumWord}`,
 			confirmTitle: `Organize ${selectedAlbumCount} ${albumWord}?`,
-			confirmMessage: `Updates tags, artwork, and paths for the selected albums. You can undo this run from Activity until ${undoUntilLabel}.`,
+			confirmMessage: `${confirmCounts}${changeKindsLine ? ` ${changeKindsLine}` : ''} You can undo this from Activity until ${undoUntilLabel}.`,
 			statusMessage: `${selectionSummary}. You can undo this until ${undoUntilLabel}.`
 		};
 	});
@@ -339,6 +373,11 @@
 			}
 			throw error;
 		}
+	}
+
+	/** Closes the review, discarding a finished plan. */
+	export function close(): Promise<void> {
+		return handleDiscard();
 	}
 
 	async function handleDiscard(): Promise<void> {
@@ -574,7 +613,7 @@
 							<Button variant="outline" size="xs" onclick={() => void handleRefresh()}>
 								Refresh
 							</Button>
-						{:else}
+						{:else if !headerClose}
 							<Button variant="outline" size="xs" onclick={() => void handleDiscard()}>
 								Close preview
 							</Button>
@@ -661,7 +700,7 @@
 					<Card variant="bordered" padding="none">
 						{#if bucket === 'ready'}
 							<div
-								class="flex flex-wrap items-center justify-between gap-3 border-b border-base-content/10 px-4 py-3 text-sm"
+								class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3 text-sm"
 							>
 								<div class="min-w-0">
 									<p class="text-muted">
@@ -706,6 +745,23 @@
 									<div class="skeleton h-16 w-full rounded-box"></div>
 								</div>
 							{/snippet}
+							{#if listWarnings.length > 0}
+								<div
+									class="flex items-start gap-2 border-b border-line px-4 py-2.5 text-xs"
+									role="note"
+									aria-label="Warnings on every album"
+								>
+									<TriangleAlert class="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
+									<div class="min-w-0 space-y-0.5">
+										{#each listWarnings as warning (warning)}
+											<p class="break-words">
+												<span class="font-medium">Every album here:</span>
+												<span class="text-muted">{warning}</span>
+											</p>
+										{/each}
+									</div>
+								</div>
+							{/if}
 							{#if albums.length === 0}
 								<div class="p-8 text-center text-sm text-muted">
 									<Search class="mx-auto mb-2 size-5 opacity-60" aria-hidden="true" />
@@ -714,7 +770,7 @@
 									{:else if bucket === 'ready' && needsCallCount > 0}
 										<p>
 											Nothing is ready yet. {needsCallCount}
-											{needsCallCount === 1 ? 'album needs' : 'albums need'} your call.
+											{needsCallCount === 1 ? 'album needs' : 'albums need'} a check.
 										</p>
 										<Button
 											variant="outline"
@@ -725,12 +781,12 @@
 												expandedBundle = null;
 											}}
 										>
-											Needs your call ({needsCallCount})
+											Needs a check ({needsCallCount})
 										</Button>
 									{:else if bucket === 'ready'}
 										No albums are waiting to be organized in this preview.
 									{:else if bucket === 'needs_call'}
-										Nothing needs your call in this preview.
+										Nothing needs a check in this preview.
 									{:else}
 										No unchanged albums are listed in this preview.
 									{/if}
@@ -739,7 +795,7 @@
 								{#if worthAlbums.length > 0}
 									<button
 										type="button"
-										class="flex w-full items-center justify-between gap-3 border-b border-base-content/10 bg-base-200/40 px-4 py-2.5 text-left"
+										class="flex w-full items-center justify-between gap-3 border-b border-line bg-base-200/40 px-4 py-2.5 text-left"
 										aria-expanded={worthOpen}
 										onclick={() => (worthOpen = !worthOpen)}
 									>
@@ -764,6 +820,7 @@
 												{album}
 												{bucket}
 												checked={isAlbumSelected(album.bundle_ordinal)}
+												hiddenWarnings={listWarnings}
 												expanded={expandedBundle === album.bundle_ordinal}
 												ontogglecheck={() => toggleAlbumSelection(album.bundle_ordinal)}
 												ontoggleexpand={() =>
@@ -778,7 +835,7 @@
 								{#if routineAlbums.length > 0}
 									<button
 										type="button"
-										class="flex w-full items-center justify-between gap-3 border-b border-base-content/10 bg-base-200/40 px-4 py-2.5 text-left"
+										class="flex w-full items-center justify-between gap-3 border-b border-line bg-base-200/40 px-4 py-2.5 text-left"
 										aria-expanded={routineOpen}
 										onclick={() => (routineOpen = !routineOpen)}
 									>
@@ -803,6 +860,7 @@
 												{album}
 												{bucket}
 												checked={isAlbumSelected(album.bundle_ordinal)}
+												hiddenWarnings={listWarnings}
 												expanded={expandedBundle === album.bundle_ordinal}
 												ontogglecheck={() => toggleAlbumSelection(album.bundle_ordinal)}
 												ontoggleexpand={() =>
@@ -818,6 +876,7 @@
 									<PreviewAlbumRow
 										{album}
 										{bucket}
+										hiddenWarnings={listWarnings}
 										expanded={expandedBundle === album.bundle_ordinal}
 										replanning={Boolean(
 											album.local_album_id && replanningAlbumId === album.local_album_id
@@ -849,11 +908,13 @@
 				</Tabs>
 
 				{#if loadedPreview.ready_for_confirmation && !loadedPreview.stale && !loadedPreview.expired && readyTotalCount === 0}
-					<div class="flex justify-end">
-						<Button variant="outline" size="sm" onclick={() => void handleDiscard()}>
-							Close preview
-						</Button>
-					</div>
+					{#if !headerClose}
+						<div class="flex justify-end">
+							<Button variant="outline" size="sm" onclick={() => void handleDiscard()}>
+								Close preview
+							</Button>
+						</div>
+					{/if}
 				{:else if loadedPreview.ready_for_confirmation && !loadedPreview.stale && !loadedPreview.expired}
 					<SaveBar
 						tone="warning"
@@ -863,7 +924,7 @@
 						saving={applyMutation.isPending}
 						saveLabel={modeCopy.saveLabel}
 						discardLabel="Close preview"
-						ondiscard={() => void handleDiscard()}
+						ondiscard={headerClose ? undefined : () => void handleDiscard()}
 						onsave={() => (applyConfirmOpen = true)}
 						status={{
 							tone: 'info',

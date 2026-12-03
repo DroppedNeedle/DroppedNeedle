@@ -124,7 +124,15 @@ const h = vi.hoisted(() => ({
 	discard: vi.fn(),
 	replan: vi.fn(),
 	onApplied: vi.fn(),
-	onDiscard: vi.fn()
+	onDiscard: vi.fn(),
+	settings: {
+		data: {
+			undo_retention_days: 90,
+			settings_revision: 's1',
+			profiles: [] as Record<string, unknown>[],
+			root_assignments: []
+		}
+	}
 }));
 
 vi.mock('$lib/stores/authStore.svelte', () => ({
@@ -139,9 +147,7 @@ vi.mock('$lib/features/library-management/queries/LibraryManagementPreviewTokens
 vi.mock('$lib/features/library-management/queries/LibraryManagementQueries.svelte', () => ({
 	getLibraryManagementPreviewQuery: () => h.preview,
 	getLibraryManagementPreviewAlbumsQuery: () => h.albumsPages,
-	getLibraryManagementSettingsQuery: () => ({
-		data: { undo_retention_days: 90, settings_revision: 's1', profiles: [], root_assignments: [] }
-	})
+	getLibraryManagementSettingsQuery: () => h.settings
 }));
 vi.mock('$lib/features/library-management/queries/LibraryPolicyQueries.svelte', () => ({
 	getTargetLibrarySettingsQuery: () => ({
@@ -200,6 +206,7 @@ beforeEach(() => {
 		pages: [{ items: [worthAlbum, routineAlbum], total: 2, next_cursor: null }]
 	};
 	h.activity.data = { work_items: [] };
+	h.settings.data.profiles = [];
 	h.apply.mockResolvedValue({ id: 'op-applied-1' });
 	h.discard.mockResolvedValue({});
 	h.replan.mockResolvedValue({});
@@ -228,7 +235,7 @@ describe('PreviewReviewWorkspace', () => {
 		expect(h.control).toHaveBeenCalledWith('stop', { jobId: 'prev-1', expectedRevision: 7 });
 	});
 
-	it('points an empty Ready list to Needs your call instead of a dead Organize button', async () => {
+	it('opens on Needs a check when nothing is ready, and points the empty Ready list there', async () => {
 		h.preview.data = {
 			...h.preview.data,
 			summary: { ...h.preview.data.summary, ready_bundle_count: 0, needs_call_bundle_count: 1 }
@@ -236,14 +243,111 @@ describe('PreviewReviewWorkspace', () => {
 		h.albumsPages.data = { pages: [{ items: [], total: 0, next_cursor: null }] };
 		await render(PreviewReviewWorkspace, { jobId: 'prev-1', ondiscard: h.onDiscard });
 
-		await expect.element(page.getByText('1 album needs your call.')).toBeVisible();
+		const needsCheck = page.getByRole('tab', { name: /Needs a check/ });
+		await expect.element(needsCheck).toHaveAttribute('aria-selected', 'true');
+
+		await page.getByRole('tab', { name: /Ready/ }).click();
+		await expect.element(page.getByText('1 album needs a check.')).toBeVisible();
 		await expect.element(page.getByRole('button', { name: /Organize 0/ })).not.toBeInTheDocument();
-		await page.getByRole('button', { name: 'Needs your call (1)' }).click();
-		await expect
-			.element(page.getByRole('tab', { name: /Needs your call/ }))
-			.toHaveAttribute('aria-selected', 'true');
+		await page.getByRole('button', { name: 'Needs a check (1)' }).click();
+		await expect.element(needsCheck).toHaveAttribute('aria-selected', 'true');
 		await page.getByRole('button', { name: 'Close preview' }).click();
 		expect(h.onDiscard).toHaveBeenCalled();
+	});
+
+	it('leaves its close control to the page that draws one in its own bar', async () => {
+		h.preview.data = {
+			...h.preview.data,
+			summary: { ...h.preview.data.summary, ready_bundle_count: 0, needs_call_bundle_count: 1 }
+		};
+		h.albumsPages.data = { pages: [{ items: [], total: 0, next_cursor: null }] };
+		const view = await render(PreviewReviewWorkspace, {
+			jobId: 'prev-1',
+			ondiscard: h.onDiscard,
+			headerClose: true
+		});
+
+		await expect
+			.element(page.getByRole('tab', { name: /Needs a check/ }))
+			.toHaveAttribute('aria-selected', 'true');
+		await expect
+			.element(page.getByRole('button', { name: 'Close preview' }))
+			.not.toBeInTheDocument();
+		await view.component.close();
+		expect(h.discard).toHaveBeenCalled();
+		expect(h.onDiscard).toHaveBeenCalled();
+	});
+
+	it('counts each warning once per album and says a warning every album shares above the list', async () => {
+		const warned = (ordinal: number, title: string, warnings: string[][]) => ({
+			...worthAlbum,
+			bundle_ordinal: ordinal,
+			local_album_id: `album-${ordinal}`,
+			title,
+			items: warnings.map((list, index) => ({
+				...worthAlbum.items[0],
+				item_id: `item-${ordinal}-${index}`,
+				capability: { warnings: list }
+			}))
+		});
+		const shared = 'Embedded art is larger than the size limit';
+		h.albumsPages.data = {
+			pages: [
+				{
+					items: [
+						warned(1, 'Kid A', [
+							[shared, 'Lyrics tag is too long'],
+							[shared, 'Lyrics tag is too long'],
+							[shared]
+						]),
+						warned(2, 'Amnesiac', [[shared], [shared]])
+					],
+					total: 2,
+					next_cursor: null
+				}
+			]
+		};
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+
+		await expect.element(page.getByRole('note', { name: 'Warnings on every album' })).toBeVisible();
+		await expect.element(page.getByText(shared)).toBeVisible();
+		await expect.element(page.getByText('1 warning', { exact: true })).toBeVisible();
+		await expect.element(page.getByText(/\d+ warnings/)).not.toBeInTheDocument();
+	});
+
+	it('says in the apply confirm only what the plan holds and its rule set switches on', async () => {
+		h.settings.data.profiles = [
+			{
+				id: 'prof-1',
+				organization: { move_enabled: true, rename_enabled: false },
+				metadata: { enabled: true },
+				genres: { enabled: false },
+				enrichment: { lyrics: { enabled: false }, replaygain: { enabled: false } },
+				artwork: { embedded_enabled: false, external_enabled: false }
+			}
+		];
+		h.preview.data = {
+			...h.preview.data,
+			profile_id: 'prof-1',
+			summary: {
+				...h.preview.data.summary,
+				path_change_count: 1,
+				tag_change_count: 2,
+				artwork_change_count: 0
+			}
+		} as typeof h.preview.data;
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+
+		await page.getByRole('button', { name: 'Organize 2 albums' }).click();
+		await expect
+			.element(
+				page
+					.getByRole('dialog')
+					.getByText(
+						/^2 albums, 2 files\. Moves and tags\. You can undo this from Activity until \S+\u00a0\S+\.$/
+					)
+			)
+			.toBeVisible();
 	});
 
 	it('splits Ready albums into Worth a look (open) and Routine (collapsed) and applies selection exclusions', async () => {

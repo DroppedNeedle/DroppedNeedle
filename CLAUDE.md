@@ -1220,7 +1220,9 @@ Run from the repo root. `make help` lists every target.
 - UI: Tailwind v4 with the daisyUI themes and the named colours (muted,
   title, action, paper, focus, edge, line) in `src/theme.css`, no new hex
   colors elsewhere. Build on `src/lib/ui` (`Button`, `IconButton`, `Card`,
-  `Input`, `Modal`, `CardTitle`, `CardActions`, `ConfirmDialog` (`phrase` for
+  `Input`, `Modal` (a `text-xs`, `text-sm` or `text-base` heading inside
+  it reads as a plain Inter label, not an Anton title), `CardTitle`,
+  `CardActions`, `ConfirmDialog` (`phrase` for
   typed confirmation, `paper` stock for file-write confirms), `Field`,
   `TextField`, `NumberField`, `SecretField`, `PasswordField`, `SelectField`,
   `TextAreaField`, `CodeField` (a CSS editor, CodeMirror loaded on first
@@ -1232,8 +1234,9 @@ Run from the repo root. `make help` lists every target.
   linking a disabled reason to where it is put right; one or two use
   `ToggleRow`'s `control`, and never a setup-first connection card or a
   preset-linked group), `RadioCards`, `SegmentedChoice`
-  (two or three short options side by side, one radio group; `look="caps"`
-  in mono capitals, for a page header), `StatusChip`, `SectionHead` (a
+  (two or three short options side by side, one radio group, 44px tall on
+  a phone or touch screen; `look="caps"` in mono capitals, for a page
+  header), `StatusChip`, `SectionHead` (a
   shelf's title row), `ListPageHeader` (a browse page's title, count, lede
   or a hub's tagline, ticket and record, with an optional brush stroke
   after the title; `backStyle="link"` puts a mono caps back link over the
@@ -1259,8 +1262,7 @@ Run from the repo root. `make help` lists every target.
   sheet takes it too, for a decision that ends in one),
   `Button`'s condensed caps sizes (`display`, `display-sm`), `paper` outline
   (a button on a paper card, filled while `active`, a pressed toggle),
-  `danger-outline` (a red outline beside outline buttons), `outline`'s
-  selected fill under `aria-current` (a row's current step), `AuthFrame` and
+  `danger-outline` (a red outline beside outline buttons), `AuthFrame` and
   `AuthCard` (a signed-out page's frame and its torn paper card with folder
   tabs), the `dn-toolbar` and `dn-list-grid` classes for a list's controls
   and grid, and the decoration `FritFrame` (the page's dot frame, mounted

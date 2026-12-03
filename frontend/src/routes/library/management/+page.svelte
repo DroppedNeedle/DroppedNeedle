@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { FolderCog, Settings2 } from 'lucide-svelte';
+	import { FolderCog } from 'lucide-svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { SvelteURL } from 'svelte/reactivity';
@@ -12,6 +12,7 @@
 	import RulesTab from '$lib/features/library-management/components/RulesTab.svelte';
 	import { getTargetLibrarySettingsQuery } from '$lib/features/library-management/queries/LibraryPolicyQueries.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 
 	const settingsQuery = getTargetLibrarySettingsQuery(() => authStore.isAdmin);
@@ -22,7 +23,7 @@
 	let activePreviewId = $state<string | null>(null);
 	// Only an Organize tab on show reports the plan's build, so only then
 	// does the header leave its progress strip to it.
-	const organizeShown = $derived(!settingsQuery.isLoading && libraryEnabled);
+	const organizeShown = $derived(settingsQuery.data?.enabled === true);
 
 	function mapTab(raw: string | null, hasRunner: boolean): ManagementTabId {
 		if (raw === 'organize' || raw === 'rules' || raw === 'activity') return raw;
@@ -59,57 +60,48 @@
 		{policyRevision}
 		{libraryEnabled}
 		hasRoots={roots.length > 0}
-		onselecttab={selectTab}
 		onopenpreview={openPreview}
 		previewJobId={organizeShown ? activePreviewId : null}
 	/>
 
 	<main class="px-4 sm:px-6 lg:px-8">
-		{#if activeTab === 'organize'}
-			{#if settingsQuery.isLoading}
-				<div class="skeleton h-64 rounded-box"></div>
-			{:else if !libraryEnabled}
-				<div class="alert alert-warning">
-					<FolderCog class="h-5 w-5" />
-					<div class="min-w-0 flex-1">
-						<strong>The local library is disabled</strong>
-						<p class="text-sm">
-							No files are changed while it is off. Turn it on in
-							<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
-								Settings
-							</a> to organize files again.
-						</p>
-					</div>
-				</div>
-			{:else}
-				<OrganizeTab bind:activePreviewId />
-			{/if}
-		{:else if activeTab === 'rules'}
-			{#if settingsQuery.isLoading}
-				<div class="space-y-3">
-					<div class="skeleton h-32 rounded-box"></div>
-					<div class="skeleton h-64 rounded-box"></div>
-				</div>
-			{:else if settingsQuery.isError}
-				<div class="alert alert-error">Could not load organization settings.</div>
-			{:else if !libraryEnabled}
-				<div class="alert alert-warning">
-					<Settings2 class="h-5 w-5" />
-					<div class="min-w-0 flex-1">
-						<strong>The local library is disabled</strong>
-						<p class="text-sm">
-							Automatic organization is paused. Enable the library in
-							<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
-								Settings
-							</a> to manage profiles and rules again.
-						</p>
-					</div>
-				</div>
-			{:else}
-				<RulesTab {roots} {policyRevision} />
-			{/if}
-		{:else}
+		{#if activeTab === 'activity'}
 			<ActivityTab onopenpreview={openPreview} />
+		{:else}
+			<QueryBoundary query={settingsQuery} what="organization settings">
+				{#snippet loading()}
+					<div class="space-y-3">
+						<div class="skeleton h-32 rounded-box"></div>
+						<div class="skeleton h-64 rounded-box"></div>
+					</div>
+				{/snippet}
+				{#snippet children(settings)}
+					{#if !settings.enabled}
+						<div
+							class="flex items-start gap-3 rounded-box border border-warning/45 bg-warning/10 px-4 py-3 text-sm"
+							role="status"
+						>
+							<FolderCog class="mt-0.5 size-5 shrink-0 text-warning" aria-hidden="true" />
+							<div class="min-w-0 flex-1">
+								<p class="font-medium">The local library is off</p>
+								<p class="text-muted">
+									{activeTab === 'organize'
+										? 'No files change while it is off. Turn it on in'
+										: 'Automatic organizing is paused. Turn it on in'}
+									<a class="link link-primary" href={withBasePath('/settings?tab=library')}>
+										Settings
+									</a>
+									{activeTab === 'organize' ? 'to organize files again.' : 'to manage rule sets.'}
+								</p>
+							</div>
+						</div>
+					{:else if activeTab === 'organize'}
+						<OrganizeTab bind:activePreviewId />
+					{:else}
+						<RulesTab {roots} {policyRevision} />
+					{/if}
+				{/snippet}
+			</QueryBoundary>
 		{/if}
 	</main>
 </div>

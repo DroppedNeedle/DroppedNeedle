@@ -33,6 +33,7 @@
 	import Receipt, { type ReceiptSection } from '$lib/ui/Receipt.svelte';
 	import SideDrawer from '$lib/ui/SideDrawer.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { albumHref } from '$lib/utils/entityRoutes';
 	import { managementPlanAlbum } from './LibraryManagementDisplay';
 
 	interface Props {
@@ -72,6 +73,7 @@
 
 	interface AlbumDiffSummary {
 		key: string;
+		albumId: string | null;
 		title: string;
 		sourceFolder: string;
 		destFolder: string;
@@ -94,6 +96,7 @@
 			} else {
 				groups[key] = {
 					key,
+					albumId: item.plan.local_album_id ?? null,
 					title: managementPlanAlbum(item.plan) || 'Album',
 					sourceFolder,
 					destFolder,
@@ -128,6 +131,24 @@
 		return Math.max(reported, albumDiffs.length);
 	});
 
+	function formatStarted(epochSeconds: number): string {
+		return new Date(epochSeconds * 1000).toLocaleString(undefined, {
+			day: 'numeric',
+			month: 'short',
+			hour: '2-digit',
+			minute: '2-digit'
+		});
+	}
+
+	function formatDuration(seconds: number): string {
+		const total = Math.round(seconds);
+		if (total === 0) return '<1s';
+		if (total < 60) return `${total}s`;
+		const minutes = Math.floor(total / 60);
+		if (minutes < 60) return `${minutes}m ${total % 60}s`;
+		return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+	}
+
 	const receiptSections = $derived.by((): ReceiptSection[] => {
 		if (!target) return [];
 		if (target.kind === 'operation') {
@@ -142,13 +163,24 @@
 						{ label: 'Updated', values: [String(succeeded)] },
 						{ label: 'Skipped', values: [String(skipped)] },
 						{ label: 'Failed', values: [String(failed)] },
-						{ label: 'Profile', values: [target.item.profile_name] }
+						{ label: 'Rule set', values: [target.item.profile_name] }
 					]
 				}
 			];
 		}
 		const run = scanQuery.data?.run ?? target.run;
+		const timeRows: ReceiptSection['rows'] = [];
+		if (run.started_at) {
+			timeRows.push({ label: 'Started', values: [formatStarted(run.started_at)] });
+			if (run.terminal_at && run.terminal_at >= run.started_at) {
+				timeRows.push({
+					label: 'Took',
+					values: [formatDuration(run.terminal_at - run.started_at)]
+				});
+			}
+		}
 		return [
+			...(timeRows.length > 0 ? [{ head: 'TIME', rows: timeRows }] : []),
 			{
 				head: 'FILES',
 				rows: [
@@ -170,7 +202,7 @@
 	{onclose}
 >
 	<div class="flex h-full flex-col">
-		<header class="flex items-start justify-between gap-3 border-b border-base-content/10 p-4">
+		<header class="flex items-start justify-between gap-3 border-b border-line p-4">
 			<div class="min-w-0">
 				<h2 class="truncate font-display text-lg uppercase text-title">
 					{target?.title ?? 'Run details'}
@@ -218,11 +250,20 @@
 							<p class="text-xs text-muted">No file changes recorded for this run.</p>
 						{:else}
 							<Card variant="bordered" padding="none">
-								<ul class="divide-y divide-base-content/10">
+								<ul class="divide-y divide-line">
 									{#each albumDiffs as diff (diff.key)}
 										<li class="space-y-1 px-3 py-2.5">
 											<div class="flex items-center justify-between gap-2">
-												<span class="truncate font-medium text-title">{diff.title}</span>
+												{#if diff.albumId}
+													<a
+														class="truncate font-medium text-title hover:underline"
+														href={albumHref(diff.albumId)}
+													>
+														{diff.title}
+													</a>
+												{:else}
+													<span class="truncate font-medium text-base-content">{diff.title}</span>
+												{/if}
 												<div class="flex shrink-0 items-center gap-1">
 													{#if diff.failedCount > 0}
 														<StatusChip size="xs" tone="error">
@@ -261,7 +302,7 @@
 							Issues ({scanFailures.length})
 						</h3>
 						<Card variant="bordered" padding="none">
-							<ul class="divide-y divide-base-content/10">
+							<ul class="divide-y divide-line">
 								{#each scanFailures as failure, index (`${failure.root_id}:${failure.relative_path}:${index}`)}
 									<li class="space-y-0.5 px-3 py-2 text-xs">
 										<p class="break-all font-mono text-title">{failure.relative_path}</p>
@@ -273,7 +314,7 @@
 					</section>
 				{/if}
 
-				<details class="group rounded-box border border-base-content/10">
+				<details class="group rounded-box border border-line">
 					<summary
 						class="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-xs font-medium text-muted"
 					>
@@ -283,9 +324,7 @@
 							aria-hidden="true"
 						/>
 					</summary>
-					<div
-						class="space-y-1 border-t border-base-content/10 px-3 py-2 font-mono text-xs text-muted"
-					>
+					<div class="space-y-1 border-t border-line px-3 py-2 font-mono text-xs text-muted">
 						{#if target.kind === 'operation'}
 							<p>Run ID: {target.item.operation.id}</p>
 							<p>Mode: {target.item.mode}</p>

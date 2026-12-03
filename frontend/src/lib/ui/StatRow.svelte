@@ -3,9 +3,9 @@
 	thin rules, one of them in the title colour where it is the count the row
 	is about. Real counts only; a caller leaves out a count it does not
 	have rather than show a zero it guessed. On a narrow screen the row keeps
-	its columns and the numbers step down; with `phoneRows` a row of more
-	than three counts goes into rows of three on a phone instead, so every
-	label reads whole.
+	its columns, the numbers step down and a long label wraps under its
+	number; with `phoneRows` a row of more than three counts goes into rows
+	of three on a phone instead, so every label reads whole.
 -->
 <script lang="ts" module>
 	export interface Stat {
@@ -87,6 +87,10 @@
 	}
 
 	@media (max-width: 639px) {
+		/* a long label wraps under its number rather than run into the next count */
+		.dn-stats__label {
+			white-space: normal;
+		}
 		.dn-stats[data-phone-rows] {
 			grid-auto-flow: row;
 			grid-template-columns: repeat(3, minmax(0, 1fr));

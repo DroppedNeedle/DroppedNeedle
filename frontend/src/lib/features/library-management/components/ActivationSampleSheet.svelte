@@ -1,13 +1,14 @@
 <!--
 	5-album Sample Check sheet for widening automatic management rules.
 	Runs stateless preflight checks across every widened library folder,
-	shows up to 5 stratified real albums per folder (with an optional
-	"Preview entire folder instead" preview), asks whether to organize
-	waiting albums now or only new music, and confirms without typed CONFIRM.
+	asks first whether to organize waiting albums now or only new music
+	(only new music unless the person picks otherwise), shows up to 5
+	stratified real albums per folder (with an optional "Preview entire
+	folder instead" preview), and confirms without typed CONFIRM.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { ChevronRight, RefreshCw, TriangleAlert } from 'lucide-svelte';
+	import { ChevronRight, Info, RefreshCw, TriangleAlert } from 'lucide-svelte';
 
 	import {
 		createConfirmLibraryManagementActivationMutation,
@@ -37,6 +38,7 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { createUuid } from '$lib/utils/uuid';
+	import { sharedWarnings } from './LibraryManagementDisplay';
 
 	interface Props {
 		open: boolean;
@@ -74,7 +76,6 @@
 	let activeRootId = $state('');
 	let preflightStateByRoot = $state<Record<string, RootPreflightState>>({});
 	let organizeExisting = $state<'now' | 'new_only'>('new_only');
-	let userPickedExistingScope = $state(false);
 
 	// Optional exhaustive full-folder preview per root.
 	let fullPreviewJobByRoot = $state<Record<string, { jobId: string; token: string }>>({});
@@ -163,6 +164,7 @@
 	$effect(() => {
 		if (open && !wasOpen) {
 			wasOpen = true;
+			organizeExisting = 'new_only';
 			void runPreflights();
 		} else if (!open && wasOpen) {
 			wasOpen = false;
@@ -205,7 +207,6 @@
 		const seq = ++runSequence;
 		if (!proposedSettings || widenedRootIds.length === 0) return;
 		confirmError = '';
-		userPickedExistingScope = false;
 		fullPreviewJobByRoot = {};
 		fullPreviewReadyByRoot = {};
 		fullPreviewTerminalErrorByRoot = {};
@@ -221,24 +222,12 @@
 			await runSingleRootPreflight(rootId, seq);
 			if (seq !== runSequence) return;
 		}
-
-		const waiting = widenedRootIds.reduce((sum, rootId) => {
-			const entry = preflightStateByRoot[rootId];
-			return sum + (entry?.status === 'ready' ? entry.data.waiting_unorganized_albums : 0);
-		}, 0);
-		if (!userPickedExistingScope) {
-			organizeExisting = waiting > 0 ? 'now' : 'new_only';
-		}
 	}
 
 	async function retryRootPreflight(rootId: string): Promise<void> {
 		const seq = runSequence;
 		confirmError = '';
 		await runSingleRootPreflight(rootId, seq);
-		if (seq !== runSequence) return;
-		if (!userPickedExistingScope && totalWaitingAlbums > 0) {
-			organizeExisting = 'now';
-		}
 	}
 
 	const canStartFullPreview = $derived(
@@ -284,6 +273,13 @@
 		activeRootState?.status === 'ready' ? activeRootState.data : null
 	);
 
+	// A warning every sampled album carries is said once above the list.
+	const sampleSharedWarnings = $derived(
+		sharedWarnings(
+			(activePreflight?.sampled_albums ?? []).map((album) => [...new Set(album.warnings)])
+		)
+	);
+
 	const anyLoading = $derived(
 		widenedRootIds.some((rootId) => preflightStateByRoot[rootId]?.status === 'loading')
 	);
@@ -314,12 +310,16 @@
 		})
 	);
 
+	// The choice stays on show until every folder is checked and none has
+	// albums waiting, so samples landing below it never move under the pointer.
+	const showWaitingChoice = $derived(totalWaitingAlbums > 0 || !allRootsReady);
+
 	const waitingHeading = $derived.by(() => {
+		const count = allRootsReady ? ` (${totalWaitingAlbums.toLocaleString()})` : '';
 		if (widenedRootIds.length === 1) {
-			const label = rootLabel(widenedRootIds[0]);
-			return `Albums already in ${label} (${totalWaitingAlbums.toLocaleString()})`;
+			return `Albums already in ${rootLabel(widenedRootIds[0])}${count}`;
 		}
-		return `Albums already in these folders (${totalWaitingAlbums.toLocaleString()})`;
+		return `Albums already in these folders${count}`;
 	});
 
 	const existingAlbumsOptions = $derived<
@@ -328,9 +328,11 @@
 		{
 			value: 'now',
 			label: 'Organize them now',
-			description: `Queues the ${totalWaitingAlbums.toLocaleString()} waiting ${
-				totalWaitingAlbums === 1 ? 'album' : 'albums'
-			} once right after turning this on.`
+			description: allRootsReady
+				? `Queues the ${totalWaitingAlbums.toLocaleString()} waiting ${
+						totalWaitingAlbums === 1 ? 'album' : 'albums'
+					} once right after turning this on.`
+				: 'Queues the waiting albums once right after turning this on.'
 		},
 		{
 			value: 'new_only',
@@ -493,6 +495,18 @@
 	dismissible={!confirmMutation.isPending}
 >
 	<div class="h-full space-y-4 overflow-y-auto p-4 sm:p-6">
+		{#if showWaitingChoice && widenedRootIds.length > 0}
+			<div class="space-y-2">
+				<p class="text-xs font-semibold text-base-content">{waitingHeading}</p>
+				<RadioCards
+					label={waitingHeading}
+					options={existingAlbumsOptions}
+					bind:value={organizeExisting}
+					class="sm:grid-cols-2"
+				/>
+			</div>
+		{/if}
+
 		{#if widenedRootIds.length > 1}
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				{#if widenedRootIds.length > 3}
@@ -642,6 +656,23 @@
 					</p>
 				</Card>
 			{:else}
+				{#if sampleSharedWarnings.length > 0}
+					<div
+						class="flex items-start gap-2 rounded-box border border-line px-3 py-2 text-xs"
+						role="note"
+						aria-label="Warnings on every sampled album"
+					>
+						<TriangleAlert class="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
+						<div class="min-w-0 space-y-0.5">
+							{#each sampleSharedWarnings as warning (warning)}
+								<p class="break-words">
+									<span class="font-medium">Every album:</span>
+									<span class="text-muted">{warning}</span>
+								</p>
+							{/each}
+						</div>
+					</div>
+				{/if}
 				<Card variant="bordered" padding="none">
 					<ul class="divide-y divide-line" aria-label="Sampled albums">
 						{#each activePreflight.sampled_albums as album (album.local_album_id)}
@@ -650,24 +681,22 @@
 							{@const firstTag = album.sample_tag_changes[0]}
 							{@const metaParts = [
 								album.artist_name ?? 'Unknown artist',
-								album.year ? String(album.year) : null
+								album.year ? String(album.year) : null,
+								`${album.track_count} ${album.track_count === 1 ? 'track' : 'tracks'}`
 							].filter(Boolean)}
+							{@const albumWarning = album.warnings.find(
+								(warning) => !sampleSharedWarnings.includes(warning)
+							)}
 							<li class="space-y-1.5 px-4 py-3 text-sm">
 								<div class="flex flex-wrap items-start justify-between gap-2">
 									<div class="min-w-0 flex-1">
-										<div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-											<span class="font-medium text-base-content">{album.album_title}</span>
-											<span class="inline-flex flex-wrap items-baseline gap-x-1 text-xs text-muted">
-												<span>{metaParts.join(' · ')} ·</span>
-												<span class="whitespace-nowrap">
-													{album.track_count}
-													{album.track_count === 1 ? 'track' : 'tracks'}
-												</span>
-											</span>
-										</div>
+										<p class="break-words font-medium text-base-content">{album.album_title}</p>
+										<p class="break-words text-xs text-muted">{metaParts.join(' · ')}</p>
 									</div>
 									<div class="flex shrink-0 items-center gap-1.5">
-										<StatusChip size="xs">{STRATUM_LABELS[album.stratum]}</StatusChip>
+										{#if album.stratum !== 'standard'}
+											<StatusChip size="xs">{STRATUM_LABELS[album.stratum]}</StatusChip>
+										{/if}
 										{#if album.blocked_count > 0}
 											<StatusChip size="xs" tone="warning">Skipped</StatusChip>
 										{/if}
@@ -678,8 +707,8 @@
 
 								{#if firstPath && firstPath.changed}
 									<div class="space-y-0.5 font-mono text-xs text-muted">
-										<p class="truncate">was {firstPath.before_relative_path}</p>
-										<p class="truncate text-base-content">now {firstPath.after_relative_path}</p>
+										<p class="break-all">was {firstPath.before_relative_path}</p>
+										<p class="break-all text-base-content">now {firstPath.after_relative_path}</p>
 									</div>
 								{/if}
 
@@ -694,10 +723,10 @@
 										</p>
 									{:else}
 										<div class="space-y-0.5 font-mono text-xs text-muted">
-											<p class="truncate">
+											<p class="break-words">
 												{fieldLabel} was {firstTag.before.join('; ') || '(empty)'}
 											</p>
-											<p class="truncate text-base-content">
+											<p class="break-words text-base-content">
 												{fieldLabel} now {firstTag.after.join('; ') || '(empty)'}
 											</p>
 										</div>
@@ -705,28 +734,18 @@
 								{/if}
 
 								{#if album.blockers.length > 0}
-									<p class="text-xs text-error">{album.blockers[0]}</p>
-								{:else if album.warnings.length > 0}
-									<p class="text-xs text-muted">{album.warnings[0]}</p>
+									<p class="flex items-start gap-1.5 text-xs text-muted">
+										<Info class="mt-px size-3.5 shrink-0" aria-hidden="true" />
+										<span class="min-w-0 break-words">{album.blockers[0]}</span>
+									</p>
+								{:else if albumWarning}
+									<p class="break-words text-xs text-muted">{albumWarning}</p>
 								{/if}
 							</li>
 						{/each}
 					</ul>
 				</Card>
 			{/if}
-		{/if}
-
-		{#if totalWaitingAlbums > 0 && allRootsReady}
-			<div class="space-y-2">
-				<p class="text-xs font-semibold text-base-content">{waitingHeading}</p>
-				<RadioCards
-					label={waitingHeading}
-					options={existingAlbumsOptions}
-					bind:value={organizeExisting}
-					onchange={() => (userPickedExistingScope = true)}
-					class="sm:grid-cols-2"
-				/>
-			</div>
 		{/if}
 
 		{#if confirmError}

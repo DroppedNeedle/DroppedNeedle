@@ -264,6 +264,7 @@ describe('ActivationSampleSheet', () => {
 		expect(fullPreviewCalled).toBe(true);
 
 		// Confirm hands off full-folder preview in `proofs` and omits duplicate from `preflight_proofs`.
+		await page.getByRole('radio', { name: /Organize them now/ }).click();
 		await page.getByRole('button', { name: 'Turn on and organize 18 albums' }).click();
 
 		expect(onconfirmed).toHaveBeenCalledTimes(1);
@@ -275,7 +276,7 @@ describe('ActivationSampleSheet', () => {
 		expect(confirmBody!.preflight_proofs).toEqual([]);
 	});
 
-	it('isolates per-root preflight errors with retry and offers Run sample check again on confirm failure', async () => {
+	it('isolates per-root preflight errors with retry, keeps the waiting-albums choice in place and offers Run sample check again on confirm failure', async () => {
 		let flacAttempts = 0;
 		let confirmCalls = 0;
 
@@ -297,7 +298,7 @@ describe('ActivationSampleSheet', () => {
 					root_policy_revision: 'rpol-1',
 					expires_at: Date.now() / 1000 + 600,
 					total_root_albums: 10,
-					waiting_unorganized_albums: 0,
+					waiting_unorganized_albums: body.root_id === 'root-flac' ? 3 : 0,
 					sampled_albums: []
 				};
 			},
@@ -333,9 +334,20 @@ describe('ActivationSampleSheet', () => {
 			.element(page.getByRole('button', { name: 'Turn on automatic management' }))
 			.toBeDisabled();
 
+		// The waiting-albums choice is already on show while a folder is unchecked,
+		// and a pick made then survives the retry.
+		await expect
+			.element(page.getByText('Albums already in these folders', { exact: true }).first())
+			.toBeVisible();
+		await page.getByRole('radio', { name: /Organize them now/ }).click();
+
 		// Retry failed folder succeeds without losing Music.
 		await page.getByRole('button', { name: 'Retry failed' }).click();
-		const confirmBtn = page.getByRole('button', { name: 'Turn on automatic management' });
+		await expect
+			.element(page.getByText('Albums already in these folders (3)').first())
+			.toBeVisible();
+		await expect.element(page.getByRole('radio', { name: /Organize them now/ })).toBeChecked();
+		const confirmBtn = page.getByRole('button', { name: 'Turn on and organize 3 albums' });
 		await expect.element(confirmBtn).toBeEnabled();
 
 		// First confirm fails -> inline alert exposes "Run sample check again".
@@ -344,5 +356,89 @@ describe('ActivationSampleSheet', () => {
 		await expect
 			.element(page.getByRole('button', { name: 'Run sample check again' }))
 			.toBeVisible();
+	});
+
+	it('asks about waiting albums before the samples, leaves them alone by default and hoists a shared warning', async () => {
+		let confirmBody: LibraryManagementActivationConfirmRequest | null = null;
+		const shared = 'Some files are read-only';
+		const sample = (id: string, title: string, stratum: 'standard' | 'with_artwork') => ({
+			local_album_id: id,
+			album_title: title,
+			artist_name: 'Slowdive',
+			year: 1993,
+			track_count: 10,
+			stratum,
+			bucket: 'ready' as const,
+			risk: 'routine' as const,
+			path_change_count: 10,
+			tag_change_count: 0,
+			artwork_change_count: 0,
+			sidecar_change_count: 0,
+			warning_count: 1,
+			blocked_count: 0,
+			sample_paths: [],
+			sample_tag_changes: [],
+			warnings: [shared],
+			blockers: [],
+			will_fetch_on_apply: []
+		});
+		fakeApi({
+			'POST /api/v3/settings/library-management/activation/preflight': {
+				root_id: 'root-music',
+				preflight_token: 'pf-token-1',
+				proposed_settings_revision: 'prop-rev-1',
+				profile_revision: 'prof-rev-1',
+				naming_revision: 'nam-rev-1',
+				root_policy_revision: 'rpol-1',
+				expires_at: Date.now() / 1000 + 600,
+				total_root_albums: 40,
+				waiting_unorganized_albums: 7,
+				sampled_albums: [
+					sample('alb-a', 'Souvlaki', 'standard'),
+					sample('alb-b', 'Pygmalion', 'with_artwork')
+				]
+			},
+			'POST /api/v3/settings/library-management/activation-confirmations': (req) => {
+				confirmBody = req.body as LibraryManagementActivationConfirmRequest;
+				return {
+					...proposedSettings,
+					settings_revision: 'set-rev-2',
+					managed_fields: [],
+					recycle_bin_warning: null,
+					settings_unreadable: false,
+					organize_job_id: null
+				} satisfies LibraryManagementSettingsResponse;
+			}
+		});
+
+		await renderWithQuery(ActivationSampleSheet, {
+			open: true,
+			proposedSettings,
+			widenedRootIds: ['root-music'],
+			roots: testRoots,
+			expectedSettingsRevision: 'set-rev-1',
+			expectedPolicyRevision: 'pol-1',
+			onconfirmed: vi.fn()
+		});
+
+		await expect.element(page.getByText('Souvlaki', { exact: true })).toBeVisible();
+		const onlyNew = page.getByRole('radio', { name: /Only new music/ });
+		await expect.element(onlyNew).toBeChecked();
+		const choice = onlyNew.element();
+		const firstSample = page.getByText('Souvlaki', { exact: true }).element();
+		expect(
+			choice.compareDocumentPosition(firstSample) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+
+		await expect
+			.element(page.getByRole('note', { name: 'Warnings on every sampled album' }))
+			.toBeVisible();
+		expect(page.getByText(shared).all()).toHaveLength(1);
+		await expect.element(page.getByText('Standard', { exact: true })).not.toBeInTheDocument();
+		await expect.element(page.getByText('With artwork')).toBeVisible();
+
+		await page.getByRole('button', { name: 'Turn on automatic management' }).click();
+		expect(confirmBody).not.toBeNull();
+		expect(confirmBody!.organize_existing).toBe(false);
 	});
 });

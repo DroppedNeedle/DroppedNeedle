@@ -5,7 +5,8 @@
 		RefreshCw,
 		RotateCcw,
 		SlidersHorizontal,
-		TriangleAlert
+		TriangleAlert,
+		X
 	} from 'lucide-svelte';
 
 	import {
@@ -37,9 +38,15 @@
 	import Popover from '$lib/ui/Popover.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
+	import StatRow from '$lib/ui/StatRow.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { createUuid } from '$lib/utils/uuid';
+	import {
+		changeKindsSentence,
+		profileChangeKinds,
+		undoUntilDate
+	} from './LibraryManagementDisplay';
 	import MixedUndoSheet from './MixedUndoSheet.svelte';
 	import NeedsCallQueue from './NeedsCallQueue.svelte';
 	import PreviewReviewWorkspace from './PreviewReviewWorkspace.svelte';
@@ -133,9 +140,12 @@
 			profiles[0]?.id ||
 			''
 	);
-	const activeProfileName = $derived(
-		profiles.find((profile) => profile.id === defaultProfileId)?.name ?? 'Default rules'
-	);
+	const activeProfile = $derived(profiles.find((profile) => profile.id === defaultProfileId));
+	const activeProfileName = $derived(activeProfile?.name ?? 'Default rules');
+	// What the confirms promise: only the kinds of change this rule set has switched on.
+	const changeKindsLine = $derived(changeKindsSentence(profileChangeKinds(activeProfile)));
+	const undoUntil = $derived(undoUntilDate(settingsQuery.data?.undo_retention_days ?? 90));
+	let workspace = $state<ReturnType<typeof PreviewReviewWorkspace> | null>(null);
 
 	// The plan on show, read from the cache the review workspace fills.
 	const shownPreviewQuery = getLibraryManagementPreviewQuery(
@@ -165,7 +175,7 @@
 			const needsCall = shown.summary.needs_call_bundle_count;
 			const unchanged = shown.summary.organized_bundle_count;
 			if (ready > 0) parts.push(`${ready} ready`);
-			if (needsCall > 0) parts.push(`${needsCall} ${needsCall === 1 ? 'needs' : 'need'} your call`);
+			if (needsCall > 0) parts.push(`${needsCall} ${needsCall === 1 ? 'needs' : 'need'} a check`);
 			if (unchanged > 0) parts.push(`${unchanged} already match`);
 			return {
 				kind: 'done',
@@ -472,33 +482,22 @@
 				<div class="skeleton h-16 w-full rounded-box"></div>
 			{/snippet}
 			{#snippet children(_loadedOverview)}
-				<div class="flex flex-wrap items-center justify-between gap-4">
-					<div class="flex flex-wrap items-baseline gap-6">
-						<div>
-							<span class="font-display text-2xl tabular-nums text-success">
-								{organizedCount.toLocaleString()}
-							</span>
-							<span class="ml-1.5 text-sm text-muted">up to date</span>
-						</div>
-						<div>
-							<span class="font-display text-2xl tabular-nums text-title">
-								{waitingCount.toLocaleString()}
-							</span>
-							<span class="ml-1.5 text-sm text-muted">to organize</span>
-						</div>
-						<div>
-							<span class="font-display text-2xl tabular-nums text-title">
-								{needsCallCount.toLocaleString()}
-							</span>
-							<span class="ml-1.5 text-sm text-muted">need your call</span>
-						</div>
-					</div>
+				<div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+					<StatRow
+						label="Library organization"
+						stats={[
+							{ label: 'Up to date', value: organizedCount.toLocaleString() },
+							{ label: 'To organize', value: waitingCount.toLocaleString(), accent: true },
+							{ label: 'Need your call', value: needsCallCount.toLocaleString() }
+						]}
+					/>
 
-					<div class="flex flex-wrap items-center gap-2">
+					<div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
 						{#if waitingCount > 5 && !activeTryFive}
 							<Button
 								variant="outline"
 								size="sm"
+								class="w-full sm:w-auto"
 								disabled={activeJobRunning || !hasScopeRoots}
 								title={busyReason}
 								loading={directOrganize.isPending && pendingDirectAction === 'try5'}
@@ -507,10 +506,22 @@
 								Try it on 5 albums
 							</Button>
 						{/if}
+						<AsyncButton
+							variant="outline"
+							size="sm"
+							class="w-full sm:w-auto"
+							disabled={!hasScopeRoots}
+							pending={createPreview.isPending}
+							pendingLabel="Building preview..."
+							onclick={() => runReviewFirst()}
+						>
+							{activePreviewId ? 'Rebuild review' : 'Review changes first'}
+						</AsyncButton>
 						<Button
 							variant="warning"
 							size="sm"
 							icon={FolderCog}
+							class="order-first w-full sm:order-none sm:w-auto"
 							disabled={waitingCount === 0 || activeJobRunning || !hasScopeRoots}
 							title={busyReason}
 							loading={directOrganize.isPending && pendingDirectAction === 'all'}
@@ -519,16 +530,6 @@
 							Organize {waitingCount.toLocaleString()}
 							{waitingCount === 1 ? 'album' : 'albums'}
 						</Button>
-						<AsyncButton
-							variant="outline"
-							size="sm"
-							disabled={!hasScopeRoots}
-							pending={createPreview.isPending}
-							pendingLabel="Building preview..."
-							onclick={() => runReviewFirst()}
-						>
-							{activePreviewId ? 'Rebuild review' : 'Review changes first'}
-						</AsyncButton>
 					</div>
 				</div>
 
@@ -553,15 +554,12 @@
 						role="status"
 					>
 						<div class="flex items-center gap-2">
-							{#if staleReviewOutcome.kind === 'done' && staleReviewOutcome.needsCall === 0}
+							{#if staleReviewOutcome.kind === 'failed'}
+								<TriangleAlert class="size-4 shrink-0 text-error" aria-hidden="true" />
+							{:else if staleReviewOutcome.kind === 'done' && staleReviewOutcome.needsCall === 0}
 								<Check class="size-4 shrink-0 text-muted" aria-hidden="true" />
 							{:else}
-								<TriangleAlert
-									class="size-4 shrink-0 {staleReviewOutcome.kind === 'failed'
-										? 'text-error'
-										: 'text-muted'}"
-									aria-hidden="true"
-								/>
+								<RefreshCw class="size-4 shrink-0 text-muted" aria-hidden="true" />
 							{/if}
 							<span>
 								{#if staleReviewOutcome.kind === 'done'}
@@ -593,7 +591,7 @@
 						class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-box border border-line bg-base-200 px-3.5 py-2.5 text-sm"
 					>
 						<div class="flex items-center gap-2">
-							<TriangleAlert class="size-4 shrink-0 text-muted" aria-hidden="true" />
+							<RefreshCw class="size-4 shrink-0 text-muted" aria-hidden="true" />
 							<span>
 								<strong>{staleRulesCount.toLocaleString()}</strong>
 								{staleRulesCount === 1 ? 'album follows' : 'albums follow'} older rules.
@@ -615,7 +613,7 @@
 						tryFiveError
 							? 'border-error/40 bg-error/5'
 							: tryFiveRunning
-								? 'border-base-content/15 bg-base-200/40'
+								? 'border-line bg-base-200/40'
 								: 'border-success/35 bg-success/5'}"
 						role="status"
 					>
@@ -698,12 +696,7 @@
 
 	<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
 		<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-			<strong class="font-medium text-title">{scopeLabel}</strong>
-			{#if staleReviewShown}
-				<Button variant="caps-link" size="xs" onclick={() => setPreview(null)}>
-					Close review updates
-				</Button>
-			{/if}
+			<strong class="font-medium text-base-content">{scopeLabel}</strong>
 			<span>·</span>
 			<span>{activeProfileName}</span>
 			{#if includeOrganized}
@@ -712,6 +705,11 @@
 			{/if}
 		</div>
 		<div class="flex items-center gap-2">
+			{#if activePreviewId}
+				<Button variant="outline" size="xs" icon={X} onclick={() => void workspace?.close()}>
+					{staleReviewShown ? 'Close review updates' : 'Close review'}
+				</Button>
+			{/if}
 			<Popover
 				label="Change"
 				title="Choose scope"
@@ -732,7 +730,7 @@
 						/>
 						{#if profiles.length > 1}
 							<SelectField
-								label="Rules profile"
+								label="Rule set"
 								options={[
 									{ value: '', label: 'Folder default' },
 									...profiles.map((profile) => ({ value: profile.id, label: profile.name }))
@@ -781,6 +779,8 @@
 
 	{#if activePreviewId}
 		<PreviewReviewWorkspace
+			bind:this={workspace}
+			headerClose
 			jobId={activePreviewId}
 			ondiscard={() => setPreview(null)}
 			onapplied={() => {
@@ -798,7 +798,9 @@
 <ConfirmDialog
 	bind:open={tryFiveConfirmOpen}
 	title="Try organizing 5 albums?"
-	message="Organizes 5 ready albums using {activeProfileName} so you can check the results in your player before running the rest. You can undo the run right here or from Activity."
+	message="Organizes 5 ready albums with {activeProfileName} so you can check them in your player first.{changeKindsLine
+		? ` ${changeKindsLine}`
+		: ''} You can undo the run here or from Activity."
 	confirmLabel="Organize 5 albums"
 	tone="warning"
 	paper
@@ -822,7 +824,9 @@
 <ConfirmDialog
 	bind:open={organizeConfirmOpen}
 	title="Organize {waitingCount.toLocaleString()} {waitingCount === 1 ? 'album' : 'albums'}?"
-	message="Updates tags, artwork, and paths for ready albums using {activeProfileName}. Albums needing your call are left untouched, and you can undo the run from Activity."
+	message="Uses {activeProfileName}.{changeKindsLine
+		? ` ${changeKindsLine}`
+		: ''} Albums that need your call stay untouched. You can undo this from Activity until {undoUntil}."
 	confirmLabel="Organize {waitingCount.toLocaleString()} {waitingCount === 1 ? 'album' : 'albums'}"
 	tone="warning"
 	paper

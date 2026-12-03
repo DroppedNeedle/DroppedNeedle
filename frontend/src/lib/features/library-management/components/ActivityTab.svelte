@@ -3,10 +3,10 @@
 	import {
 		Check,
 		ChevronDown,
-		Folder,
+		ChevronUp,
+		History,
 		RotateCcw,
 		ScanSearch,
-		Sparkles,
 		Trash2,
 		TriangleAlert,
 		Undo2,
@@ -30,6 +30,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -96,6 +97,18 @@
 			day: 'numeric',
 			month: 'short'
 		});
+	}
+
+	/** A grouped row's day: "Today", "Yesterday", then "2 Dec". */
+	function dayLabel(epochSeconds: number): string {
+		const day = new Date(epochSeconds * 1000);
+		const now = new Date();
+		const startOf = (date: Date) =>
+			new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+		const daysAgo = Math.round((startOf(now) - startOf(day)) / 86_400_000);
+		if (daysAgo === 0) return 'Today';
+		if (daysAgo === 1) return 'Yesterday';
+		return formatShortDate(epochSeconds);
 	}
 
 	function calendarDayKey(epochSeconds: number): string {
@@ -178,6 +191,17 @@
 		return 'Scanned library';
 	}
 
+	/** A finished scan that found nothing new, changed or missing. */
+	function isQuietScan(run: ScanRun): boolean {
+		return (
+			run.state === 'completed' &&
+			run.counters.new_count === 0 &&
+			run.counters.changed_count === 0 &&
+			run.counters.missing_count === 0 &&
+			run.counters.errored_count === 0
+		);
+	}
+
 	function scanSubtitle(run: ScanRun): string {
 		const parts = [
 			`Added ${run.counters.new_count}`,
@@ -209,6 +233,13 @@
 				kind: 'scans';
 				timestamp: number;
 				run: ScanRun;
+		  }
+		| {
+				id: string;
+				kind: 'quiet_scans';
+				timestamp: number;
+				dayLabel: string;
+				runs: ScanRun[];
 		  };
 
 	const feedRows = $derived.by((): FeedRow[] => {
@@ -254,7 +285,7 @@
 						kind: 'organized',
 						timestamp: latestTs,
 						grouped: true,
-						dayLabel: formatRelativeTime(latestTs),
+						dayLabel: dayLabel(latestTs),
 						items: sorted
 					});
 				}
@@ -262,9 +293,37 @@
 		}
 
 		if (filter === 'all' || filter === 'scans') {
+			// Scans that changed nothing fold into one row a day.
+			const quietByDay: Record<string, ScanRun[]> = Object.create(null);
 			for (const run of scans) {
 				const ts = run.terminal_at ?? run.started_at ?? run.queued_at;
-				rows.push({ id: `scan-${run.id}`, kind: 'scans', timestamp: ts, run });
+				if (isQuietScan(run)) {
+					const key = calendarDayKey(ts);
+					quietByDay[key] = [...(quietByDay[key] ?? []), run];
+				} else {
+					rows.push({ id: `scan-${run.id}`, kind: 'scans', timestamp: ts, run });
+				}
+			}
+			for (const [dayKey, runs] of Object.entries(quietByDay)) {
+				const sorted = runs
+					.map((run) => ({ run, ts: run.terminal_at ?? run.started_at ?? run.queued_at }))
+					.sort((a, b) => b.ts - a.ts);
+				if (sorted.length === 1) {
+					rows.push({
+						id: `scan-${sorted[0].run.id}`,
+						kind: 'scans',
+						timestamp: sorted[0].ts,
+						run: sorted[0].run
+					});
+				} else {
+					rows.push({
+						id: `quiet-${dayKey}`,
+						kind: 'quiet_scans',
+						timestamp: sorted[0].ts,
+						dayLabel: dayLabel(sorted[0].ts),
+						runs: sorted.map((entry) => entry.run)
+					});
+				}
 			}
 		}
 
@@ -401,6 +460,45 @@
 	});
 </script>
 
+{#snippet rowIcon(tone: 'success' | 'warning' | 'error' | 'muted')}
+	<span
+		class="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border {tone === 'error'
+			? 'border-error/40 bg-error/10 text-error'
+			: tone === 'warning'
+				? 'border-warning/40 bg-warning/10 text-warning'
+				: tone === 'muted'
+					? 'border-line bg-base-200 text-muted'
+					: 'border-success/40 bg-success/10 text-success'}"
+		aria-hidden="true"
+	>
+		{#if tone === 'error'}
+			<X class="size-3.5" />
+		{:else if tone === 'warning'}
+			<TriangleAlert class="size-3.5" />
+		{:else if tone === 'muted'}
+			<Undo2 class="size-3.5" />
+		{:else}
+			<Check class="size-3.5" />
+		{/if}
+	</span>
+{/snippet}
+
+{#snippet groupToggle(id: string, isExpanded: boolean, what: string)}
+	<Button
+		variant="caps-link"
+		size="xs"
+		icon={isExpanded ? ChevronUp : ChevronDown}
+		iconPosition="end"
+		class="max-sm:min-h-11"
+		aria-expanded={isExpanded}
+		aria-controls="{id}-list"
+		aria-label="{isExpanded ? 'Hide' : 'Show'} {what}"
+		onclick={() => (expandedGroups = { ...expandedGroups, [id]: !isExpanded })}
+	>
+		{isExpanded ? 'Hide' : 'Show'}
+	</Button>
+{/snippet}
+
 <div class="space-y-4">
 	<div
 		class="dn-toolbar flex flex-wrap items-center justify-between gap-3"
@@ -426,240 +524,251 @@
 		</div>
 	</div>
 
-	<Card variant="bordered" padding="none">
-		<QueryBoundary query={feedQuery} what="library activity">
-			{#snippet loading()}
+	<QueryBoundary query={feedQuery} what="library activity" isEmpty={(rows) => rows.length === 0}>
+		{#snippet loading()}
+			<Card variant="bordered" padding="none">
 				<div class="space-y-2 p-4">
 					<div class="skeleton h-14 w-full rounded-box"></div>
 					<div class="skeleton h-14 w-full rounded-box"></div>
 					<div class="skeleton h-14 w-full rounded-box"></div>
 				</div>
-			{/snippet}
-			{#snippet children(rows)}
-				{#if rows.length === 0}
-					<div class="p-8 text-center text-sm text-muted">
-						No activity recorded yet. Scans and organize runs will appear here.
-					</div>
-				{:else}
-					<ul class="divide-y divide-base-content/10" aria-label="Activity history">
-						{#each rows as row (row.id)}
-							{#if row.kind === 'scans'}
-								{@const scanFailed =
-									row.run.state === 'failed' || row.run.counters.errored_count > 0}
-								<li class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-									<div class="flex min-w-0 flex-1 items-start gap-3">
-										<div class="mt-0.5 flex shrink-0 items-center gap-1.5">
-											<span
-												class="grid size-6 place-items-center rounded-full border {scanFailed
-													? 'border-warning/40 bg-warning/10 text-warning'
-													: 'border-success/40 bg-success/10 text-success'}"
-												aria-hidden="true"
-											>
-												{#if scanFailed}
-													<TriangleAlert class="size-3.5" />
-												{:else}
-													<Check class="size-3.5" />
-												{/if}
+			</Card>
+		{/snippet}
+		{#snippet empty()}
+			{#if filter === 'organized'}
+				<EmptyState
+					icon={History}
+					title="Nothing organized yet"
+					description="Organize runs, automatic ones included, show up here with their Undo."
+				/>
+			{:else if filter === 'scans'}
+				<EmptyState
+					icon={ScanSearch}
+					title="No scans yet"
+					description="Scan library reads your folders. Each scan shows up here."
+				/>
+			{:else}
+				<EmptyState
+					icon={History}
+					title="No activity yet"
+					description="Scans and organize runs show up here."
+				/>
+			{/if}
+		{/snippet}
+		{#snippet children(rows)}
+			<Card variant="bordered" padding="none">
+				<ul class="divide-y divide-line" aria-label="Activity history">
+					{#each rows as row (row.id)}
+						{#if row.kind === 'scans'}
+							{@const scanFailed = row.run.state === 'failed' || row.run.counters.errored_count > 0}
+							<li class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+								<div class="flex min-w-0 flex-1 items-start gap-3">
+									{@render rowIcon(scanFailed ? 'warning' : 'success')}
+									<div class="min-w-0 flex-1">
+										<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+											<span class="font-medium text-base-content">{scanTitle(row.run)}</span>
+											<span class="text-xs text-muted">
+												{formatRelativeTime(row.timestamp)}
 											</span>
-											<ScanSearch class="size-4 text-muted" aria-hidden="true" />
 										</div>
-										<div class="min-w-0 flex-1">
-											<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-												<span class="font-medium text-title">{scanTitle(row.run)}</span>
-												<span class="text-xs text-muted">
-													{formatRelativeTime(row.timestamp)}
-												</span>
-											</div>
-											<p class="mt-0.5 text-xs text-muted">{scanSubtitle(row.run)}</p>
-										</div>
+										<p class="mt-0.5 text-xs text-muted">{scanSubtitle(row.run)}</p>
 									</div>
-									<div class="flex shrink-0 items-center gap-1.5">
-										<Button variant="ghost" size="sm" onclick={() => openScanDetails(row.run)}>
-											Details
-										</Button>
-									</div>
-								</li>
-							{:else if row.grouped}
-								{@const isExpanded = Boolean(expandedGroups[row.id])}
-								{@const totalAlbums = row.items.reduce((sum, entry) => sum + entry.bundle_count, 0)}
-								{@const totalFiles = row.items.reduce(
-									(sum, entry) => sum + entry.operation.succeeded_count,
-									0
-								)}
-								<li class="px-4 py-3">
-									<div class="flex flex-wrap items-center justify-between gap-3">
-										<div class="flex min-w-0 flex-1 items-start gap-3">
-											<div class="mt-0.5 flex shrink-0 items-center gap-1.5">
-												<span
-													class="grid size-6 place-items-center rounded-full border border-success/40 bg-success/10 text-success"
-													aria-hidden="true"
-												>
-													<Check class="size-3.5" />
-												</span>
-												<Sparkles class="size-4 text-muted" aria-hidden="true" />
-											</div>
-											<div class="min-w-0 flex-1">
-												<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-													<span class="font-medium text-title">
-														{#if totalAlbums > 0}
-															Auto-organized {totalAlbums}
-															{totalAlbums === 1 ? 'album' : 'albums'}
-														{:else}
-															Auto-organized {row.items.length} runs
-														{/if}
-													</span>
-													<span class="text-xs text-muted">{row.dayLabel}</span>
-													<button
-														type="button"
-														class="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-														aria-expanded={isExpanded}
-														onclick={() =>
-															(expandedGroups = { ...expandedGroups, [row.id]: !isExpanded })}
-													>
-														{isExpanded ? 'Hide runs' : 'Show runs'}
-														<ChevronDown
-															class="size-3.5 transition-transform {isExpanded ? 'rotate-180' : ''}"
-															aria-hidden="true"
-														/>
-													</button>
-												</div>
-												<p class="mt-0.5 text-xs text-muted">
-													{row.items.length} runs · {totalFiles}
-													{totalFiles === 1 ? 'file' : 'files'} updated automatically
-												</p>
-											</div>
-										</div>
-										<div class="flex shrink-0 items-center gap-1.5">
-											<Button
-												variant="ghost"
-												size="sm"
-												onclick={() => openOperationDetails(row.items[0])}
-											>
-												Latest run
-											</Button>
-										</div>
-									</div>
-									{#if isExpanded}
-										<ul
-											class="mt-2.5 ml-10 divide-y divide-base-content/10 rounded-box border border-base-content/10 bg-base-200/35"
-										>
-											{#each row.items as entry (entry.operation.id)}
-												<li
-													class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-												>
-													<span>
-														<strong>{entry.profile_name}</strong> ·
-														{#if entry.bundle_count > 0}
-															{entry.bundle_count}
-															{entry.bundle_count === 1 ? 'album' : 'albums'}
-														{:else}
-															{entry.operation.succeeded_count}
-															{entry.operation.succeeded_count === 1 ? 'file' : 'files'}
-														{/if}
-													</span>
-													<div class="flex items-center gap-2">
-														<span class="text-muted">
-															{formatRelativeTime(
-																entry.operation.updated_at || entry.operation.created_at
-															)}
-														</span>
-														<Button
-															variant="ghost"
-															size="xs"
-															onclick={() => openOperationDetails(entry)}
-														>
-															Details
-														</Button>
-														{#if isUndoable(entry)}
-															<Button
-																variant="outline"
-																size="xs"
-																onclick={() => requestUndo(entry)}
-															>
-																Undo...
-															</Button>
-														{/if}
-													</div>
-												</li>
-											{/each}
-										</ul>
-									{/if}
-								</li>
-							{:else}
-								{@const tone = outcomeTone(row.item)}
-								<li class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-									<div class="flex min-w-0 flex-1 items-start gap-3">
-										<div class="mt-0.5 flex shrink-0 items-center gap-1.5">
-											<span
-												class="grid size-6 place-items-center rounded-full border {tone === 'error'
-													? 'border-error/40 bg-error/10 text-error'
-													: tone === 'warning'
-														? 'border-warning/40 bg-warning/10 text-warning'
-														: tone === 'muted'
-															? 'border-base-content/15 bg-base-200 text-muted'
-															: 'border-success/40 bg-success/10 text-success'}"
-												aria-hidden="true"
-											>
-												{#if tone === 'error'}
-													<X class="size-3.5" />
-												{:else if tone === 'warning'}
-													<TriangleAlert class="size-3.5" />
-												{:else if tone === 'muted'}
-													<Undo2 class="size-3.5" />
-												{:else}
-													<Check class="size-3.5" />
-												{/if}
+								</div>
+								<div class="flex shrink-0 items-center gap-1.5">
+									<Button variant="ghost" size="sm" onclick={() => openScanDetails(row.run)}>
+										Details
+									</Button>
+								</div>
+							</li>
+						{:else if row.kind === 'quiet_scans'}
+							{@const isExpanded = Boolean(expandedGroups[row.id])}
+							<li class="px-4 py-3">
+								<div class="flex min-w-0 items-start gap-3">
+									{@render rowIcon('success')}
+									<div class="min-w-0 flex-1">
+										<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+											<span class="font-medium text-base-content">
+												{row.runs.length} scans, no changes
 											</span>
-											<Folder class="size-4 text-muted" aria-hidden="true" />
+											<span class="text-xs text-muted">{row.dayLabel}</span>
+											{@render groupToggle(
+												row.id,
+												isExpanded,
+												`${row.runs.length} scans from ${row.dayLabel}`
+											)}
 										</div>
+									</div>
+								</div>
+								{#if isExpanded}
+									<ul
+										id="{row.id}-list"
+										class="mt-2.5 ml-9 divide-y divide-line rounded-box border border-line bg-base-200/35"
+										aria-label="{row.runs.length} scans from {row.dayLabel}"
+									>
+										{#each row.runs as run (run.id)}
+											<li
+												class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+											>
+												<span>
+													{scanTitle(run)} ·
+													<span class="text-muted">
+														{formatRelativeTime(run.terminal_at ?? run.started_at ?? run.queued_at)}
+													</span>
+												</span>
+												<Button
+													variant="ghost"
+													size="xs"
+													class="max-sm:min-h-11"
+													onclick={() => openScanDetails(run)}
+												>
+													Details
+												</Button>
+											</li>
+										{/each}
+									</ul>
+								{/if}
+							</li>
+						{:else if row.grouped}
+							{@const isExpanded = Boolean(expandedGroups[row.id])}
+							{@const totalAlbums = row.items.reduce((sum, entry) => sum + entry.bundle_count, 0)}
+							{@const totalFiles = row.items.reduce(
+								(sum, entry) => sum + entry.operation.succeeded_count,
+								0
+							)}
+							<li class="px-4 py-3">
+								<div class="flex flex-wrap items-center justify-between gap-3">
+									<div class="flex min-w-0 flex-1 items-start gap-3">
+										{@render rowIcon('success')}
 										<div class="min-w-0 flex-1">
 											<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-												<span class="font-medium text-title">{operationTitle(row.item)}</span>
-												{#if row.item.mode === 'undo'}
-													<StatusChip size="xs">Undone</StatusChip>
-												{/if}
-												<span class="text-xs text-muted">
-													{isAutomatic(row.item) ? 'Automatic' : 'Manual'} · {formatRelativeTime(
-														row.timestamp
-													)}
+												<span class="font-medium text-base-content">
+													{#if totalAlbums > 0}
+														Auto-organized {totalAlbums}
+														{totalAlbums === 1 ? 'album' : 'albums'}
+													{:else}
+														Auto-organized {row.items.length} runs
+													{/if}
 												</span>
+												<span class="text-xs text-muted">{row.dayLabel}</span>
+												{@render groupToggle(
+													row.id,
+													isExpanded,
+													`${row.items.length} runs from ${row.dayLabel}`
+												)}
 											</div>
-											<p class="mt-0.5 text-xs text-muted">{operationSubtitle(row.item)}</p>
+											<p class="mt-0.5 text-xs text-muted">
+												{row.items.length} runs · {totalFiles}
+												{totalFiles === 1 ? 'file' : 'files'} updated automatically
+											</p>
 										</div>
 									</div>
 									<div class="flex shrink-0 items-center gap-1.5">
 										<Button
 											variant="ghost"
 											size="sm"
-											onclick={() => openOperationDetails(row.item)}
+											onclick={() => openOperationDetails(row.items[0])}
 										>
-											Details
+											Latest run
 										</Button>
-										{#if row.item.operation.failed_count > 0}
-											<Button
-												variant="outline"
-												size="sm"
-												icon={RotateCcw}
-												loading={replanFailed.isPending}
-												onclick={() => void retryFailedJob(row.item.operation.id)}
-											>
-												Retry
-											</Button>
-										{/if}
-										{#if isUndoable(row.item)}
-											<Button variant="outline" size="sm" onclick={() => requestUndo(row.item)}>
-												Undo...
-											</Button>
-										{/if}
 									</div>
-								</li>
-							{/if}
-						{/each}
-					</ul>
-				{/if}
-			{/snippet}
-		</QueryBoundary>
-	</Card>
+								</div>
+								{#if isExpanded}
+									<ul
+										id="{row.id}-list"
+										class="mt-2.5 ml-9 divide-y divide-line rounded-box border border-line bg-base-200/35"
+										aria-label="{row.items.length} runs from {row.dayLabel}"
+									>
+										{#each row.items as entry (entry.operation.id)}
+											<li
+												class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+											>
+												<span>
+													<strong>{entry.profile_name}</strong> ·
+													{#if entry.bundle_count > 0}
+														{entry.bundle_count}
+														{entry.bundle_count === 1 ? 'album' : 'albums'}
+													{:else}
+														{entry.operation.succeeded_count}
+														{entry.operation.succeeded_count === 1 ? 'file' : 'files'}
+													{/if}
+												</span>
+												<div class="flex items-center gap-2">
+													<span class="text-muted">
+														{formatRelativeTime(
+															entry.operation.updated_at || entry.operation.created_at
+														)}
+													</span>
+													<Button
+														variant="ghost"
+														size="xs"
+														class="max-sm:min-h-11"
+														onclick={() => openOperationDetails(entry)}
+													>
+														Details
+													</Button>
+													{#if isUndoable(entry)}
+														<Button
+															variant="outline"
+															size="xs"
+															class="max-sm:min-h-11"
+															onclick={() => requestUndo(entry)}
+														>
+															Undo...
+														</Button>
+													{/if}
+												</div>
+											</li>
+										{/each}
+									</ul>
+								{/if}
+							</li>
+						{:else}
+							<li class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+								<div class="flex min-w-0 flex-1 items-start gap-3">
+									{@render rowIcon(outcomeTone(row.item))}
+									<div class="min-w-0 flex-1">
+										<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+											<span class="font-medium text-base-content">{operationTitle(row.item)}</span>
+											{#if row.item.mode === 'undo'}
+												<StatusChip size="xs">Undone</StatusChip>
+											{/if}
+											<span class="text-xs text-muted">
+												{isAutomatic(row.item) ? 'Automatic' : 'Manual'} · {formatRelativeTime(
+													row.timestamp
+												)}
+											</span>
+										</div>
+										<p class="mt-0.5 text-xs text-muted">{operationSubtitle(row.item)}</p>
+									</div>
+								</div>
+								<div class="flex shrink-0 items-center gap-1.5">
+									<Button variant="ghost" size="sm" onclick={() => openOperationDetails(row.item)}>
+										Details
+									</Button>
+									{#if row.item.operation.failed_count > 0}
+										<Button
+											variant="outline"
+											size="sm"
+											icon={RotateCcw}
+											loading={replanFailed.isPending}
+											onclick={() => void retryFailedJob(row.item.operation.id)}
+										>
+											Retry
+										</Button>
+									{/if}
+									{#if isUndoable(row.item)}
+										<Button variant="outline" size="sm" onclick={() => requestUndo(row.item)}>
+											Undo...
+										</Button>
+									{/if}
+								</div>
+							</li>
+						{/if}
+					{/each}
+				</ul>
+			</Card>
+		{/snippet}
+	</QueryBoundary>
 
 	{#if (filter !== 'scans' && opsQuery.hasNextPage) || (filter !== 'organized' && scansQuery.hasNextPage)}
 		<div class="flex justify-center gap-2">
