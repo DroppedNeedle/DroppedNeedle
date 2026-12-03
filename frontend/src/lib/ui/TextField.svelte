@@ -20,6 +20,7 @@
 		disabled?: boolean;
 		required?: boolean;
 		autocomplete?: FullAutoFill;
+		maxlength?: number;
 	}
 
 	let {
@@ -32,7 +33,8 @@
 		mono = false,
 		disabled = false,
 		required = false,
-		autocomplete = 'off'
+		autocomplete = 'off',
+		maxlength
 	}: Props = $props();
 </script>
 
@@ -49,6 +51,7 @@
 			{disabled}
 			{required}
 			{autocomplete}
+			{maxlength}
 			bind:value
 		/>
 	{/snippet}

@@ -4,6 +4,8 @@ import { renderWithQuery } from '$lib/test/render';
 
 const h = vi.hoisted(() => ({
 	get: vi.fn(),
+	put: vi.fn(),
+	setUser: vi.fn(),
 	recoveryMutate: vi.fn(),
 	recoveryReset: vi.fn(),
 	toast: vi.fn()
@@ -14,7 +16,7 @@ vi.mock('$lib/api/client', () => ({
 		v3: {
 			GET: (...args: unknown[]) => h.get(...args),
 			POST: vi.fn(),
-			PUT: vi.fn(),
+			PUT: (...args: unknown[]) => h.put(...args),
 			DELETE: vi.fn()
 		}
 	}
@@ -48,13 +50,17 @@ vi.mock('$lib/features/downloads/queries/DownloadClientsQueries.svelte', () => (
 }));
 
 vi.mock('$lib/stores/authStore.svelte', () => ({
-	authStore: { user: { id: 'admin-1' } }
+	authStore: {
+		user: { id: 'admin-1' },
+		setUser: (...args: unknown[]) => h.setUser(...args)
+	}
 }));
 
 vi.mock('$lib/stores/toast', () => ({
 	toastStore: { show: (...args: unknown[]) => h.toast(...args) }
 }));
 
+import { queryClient } from '$lib/queries/QueryClient';
 import SettingsUsers from './SettingsUsers.svelte';
 
 beforeEach(() => {
@@ -94,6 +100,9 @@ beforeEach(() => {
 		],
 		total: 3
 	});
+	h.put.mockReset();
+	h.put.mockResolvedValue({});
+	h.setUser.mockReset();
 	h.recoveryMutate.mockReset();
 	h.recoveryMutate.mockResolvedValue({
 		recovery_code: 'AAAA-BBBB-CCCC-DDDD-EEEE',
@@ -101,6 +110,80 @@ beforeEach(() => {
 	});
 	h.recoveryReset.mockReset();
 	h.toast.mockClear();
+});
+
+describe('SettingsUsers renaming', () => {
+	it("saves another account's display name", async () => {
+		await renderWithQuery(SettingsUsers, {});
+		await page.getByLabelText('Rename SSO Listener').click();
+		const name = page.getByLabelText('Display name');
+		const save = page.getByRole('button', { name: 'Save', exact: true });
+		await expect.element(name).toHaveValue('SSO Listener');
+		await expect.element(save).toBeDisabled();
+		await name.fill('   SSO Listener   ');
+		await expect.element(save).toBeDisabled();
+		await name.fill('Sam');
+		await expect.element(save).toBeEnabled();
+		await save.click();
+
+		await expect.poll(() => h.put.mock.calls.length).toBe(1);
+		expect(h.put.mock.calls[0]?.[1]).toEqual({ display_name: 'Sam' });
+		expect(String(h.put.mock.calls[0]?.[0])).toContain('/api/v3/admin/users/sso-1/display-name');
+	});
+
+	it('shows a save error inline on the field and clears it when edited', async () => {
+		h.put.mockRejectedValueOnce(new Error('Display name is invalid'));
+		await renderWithQuery(SettingsUsers, {});
+		await page.getByLabelText('Rename SSO Listener').click();
+		const name = page.getByLabelText('Display name');
+		await name.fill('Bad Name');
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+		const alert = page.getByRole('alert');
+		await expect.element(alert).toHaveTextContent('Display name is invalid');
+		expect(h.toast).not.toHaveBeenCalled();
+
+		await name.fill('Sam');
+		await expect.element(alert).not.toBeInTheDocument();
+	});
+
+	it('refreshes the share list, which lists people by their chosen names', async () => {
+		const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+		await renderWithQuery(SettingsUsers, {}, { client: queryClient });
+		await page.getByLabelText('Rename SSO Listener').click();
+		await page.getByLabelText('Display name').fill('Sam');
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+		await expect
+			.poll(() =>
+				invalidate.mock.calls.some(([filters]) => filters?.queryKey?.includes('playlists'))
+			)
+			.toBe(true);
+		expect(h.setUser).not.toHaveBeenCalled();
+		invalidate.mockRestore();
+	});
+
+	it('updates the signed-in name when an admin renames themselves', async () => {
+		const self = {
+			id: 'admin-1',
+			display_name: 'Admin',
+			role: 'admin',
+			email: null,
+			username: 'admin',
+			username_display: 'Admin',
+			avatar_url: null,
+			providers: ['local']
+		};
+		h.get.mockResolvedValue({ users: [self], total: 1 });
+		h.put.mockResolvedValue({ ...self, display_name: 'Boss' });
+		await renderWithQuery(SettingsUsers, {});
+		await page.getByLabelText('Rename Admin').click();
+		await page.getByLabelText('Display name').fill('Boss');
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+		await expect.poll(() => h.setUser.mock.calls.length).toBe(1);
+		expect(h.setUser.mock.calls[0]?.[0]).toMatchObject({ id: 'admin-1', display_name: 'Boss' });
+	});
 });
 
 describe('SettingsUsers password recovery', () => {
