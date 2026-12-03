@@ -32,8 +32,16 @@
 	import { saveBlob } from '$lib/utils/blobDownload';
 	import type { YearReview } from '../queries/year.svelte';
 	import type { LoadImage } from '../state/shareImage';
-	import { STORY_NAME, albumArt, songArt, storyCards, type StoryArt } from '../state/storyCards';
-	import { DEFAULT_TONES, storyTones, type WeightedPixels } from '../state/storyPalette';
+	import {
+		STORY_NAME,
+		albumArt,
+		artistArt,
+		songArt,
+		storyCards,
+		type StoryArt
+	} from '../state/storyCards';
+	import { DEFAULT_TONES, mainTone, storyTones, type WeightedPixels } from '../state/storyPalette';
+	import { count } from './yearFormat';
 
 	interface Props {
 		review: YearReview;
@@ -51,7 +59,8 @@
 	const MAX_FRAME_MS = 100;
 
 	let tones = $state<number[]>(DEFAULT_TONES);
-	const cards = $derived(storyCards(review, tones));
+	let monthTones = $state<(number | null)[]>([]);
+	const cards = $derived(storyCards(review, tones, monthTones));
 	let index = $state(0);
 	let progress = $state(0);
 	let held = $state(false);
@@ -231,8 +240,9 @@
 	});
 
 	// The year's colours, from its top albums' covers weighed by rank and its
-	// top songs' at half that. A cover that cannot be read is left out; with
-	// none, the palette's own order stays.
+	// top songs' at half that, and each month's from its artist's photo. A
+	// picture that cannot be read is left out; with none, the palette's own
+	// order stays.
 	$effect(() => {
 		if (!open) return;
 		const year = review;
@@ -259,6 +269,15 @@
 					})
 				);
 				if (current) tones = storyTones(read.filter((cover) => cover !== null));
+				const photos = await Promise.all(
+					year.month_artists.map(async (artist) => {
+						const path = artist ? artistArt(artist).path : null;
+						const image = path ? await load(path) : null;
+						const data = image ? pixels(image) : null;
+						return data ? mainTone(data) : null;
+					})
+				);
+				if (current) monthTones = photos;
 			} catch {
 				// The palette's own order stays.
 			}
@@ -463,7 +482,11 @@
 				<div class="yr-story__stage" onpointerdown={down} onpointerup={up} onpointercancel={cancel}>
 					{#key activeIndex}
 						<div
-							class={['yr-story__body', isTopArtist && 'yr-story__body--artist']}
+							class={[
+								'yr-story__body',
+								isTopArtist && 'yr-story__body--artist',
+								card.months && 'yr-story__body--tight'
+							]}
 							in:fly={{ y: 24, duration: 360 }}
 						>
 							<Tape look={card.dark ? 'acid' : 'ink'}>{card.kicker}</Tape>
@@ -527,13 +550,33 @@
 								<h2
 									class={[
 										'yr-story__headline',
-										(card.art || card.list) && 'yr-story__headline--small'
+										(card.art || card.list || card.months) && 'yr-story__headline--small'
 									]}
 								>
 									{card.headline}
 								</h2>
 								{#if card.line}
 									<p class="yr-story__line">{card.line}</p>
+								{/if}
+								{#if card.months}
+									<ol class="yr-story__months">
+										{#each card.months as month (month.label)}
+											<li
+												class={['yr-story__month', month.top && 'yr-story__month--top']}
+												style:--mc="var(--color-cover-{month.tone})"
+											>
+												<span class="yr-story__month-bar" style:width="{month.share * 100}%"></span>
+												<span class="yr-story__month-name">{month.label}</span>
+												<span class="yr-story__thumb yr-story__thumb--month rounded-full">
+													{@render picture(month.art)}
+												</span>
+												<span class="truncate font-bold">{month.name}</span>
+												<span class="font-mono text-xs font-semibold">
+													{count(month.minutes)} min
+												</span>
+											</li>
+										{/each}
+									</ol>
 								{/if}
 								{#if card.list}
 									<ol class="yr-story__list">
@@ -812,6 +855,50 @@
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
 	}
+	.yr-story__body--tight {
+		gap: 0.6rem;
+	}
+	/* Month by month: one row a month, its colour on the month's tab, the
+	   artist's photo, and its minutes as a faint bar behind the row. */
+	.yr-story__months {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		width: 100%;
+		text-align: left;
+	}
+	.yr-story__month {
+		position: relative;
+		display: grid;
+		grid-template-columns: 2.75rem 2rem minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0.6rem;
+		padding: 0.15rem 0.6rem 0.15rem 0.2rem;
+		overflow: hidden;
+		border-radius: 0.4rem;
+		background: rgb(0 0 0 / 0.45);
+	}
+	.yr-story__month > * {
+		position: relative;
+	}
+	.yr-story__month-bar {
+		position: absolute !important;
+		inset: 0 auto 0 0;
+		background: rgb(255 255 255 / 0.1);
+	}
+	.yr-story__month-name {
+		padding: 0.1rem 0;
+		border-radius: 0.3rem;
+		background: var(--mc);
+		color: var(--ink);
+		font-family: var(--font-display);
+		font-size: 1.05rem;
+		letter-spacing: 0.04em;
+		text-align: center;
+	}
+	.yr-story__month--top .truncate {
+		color: var(--dn-action);
+	}
 	.yr-story__list {
 		display: flex;
 		flex-direction: column;
@@ -832,6 +919,10 @@
 		overflow: hidden;
 		border-radius: 3px;
 		box-shadow: 0 0.3rem 0.8rem color-mix(in oklab, var(--dn-vinyl) 40%, transparent);
+	}
+	.yr-story__thumb--month {
+		width: 2rem;
+		box-shadow: none;
 	}
 	.yr-story__list li:first-child .yr-story__thumb {
 		width: 4rem;

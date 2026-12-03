@@ -27,6 +27,7 @@ const artists = Array.from({ length: 10 }, (_, i) => ({
 	mbid: null,
 	name: `Artist ${i + 1}`,
 	plays: 300 - i * 10,
+	listened_ms: 0,
 	art_missing: true
 }));
 const songs = Array.from({ length: 10 }, (_, i) => ({
@@ -53,6 +54,10 @@ function fullYear(): Review {
 		days_played: 291,
 		listened_ms: 118 * 3_600_000 + 1_000,
 		plays_without_length: 0,
+		songs: 0,
+		month_artists: [],
+		top_genres: [],
+		genres: 0,
 		top_albums: albums,
 		top_artists: artists,
 		top_songs: songs,

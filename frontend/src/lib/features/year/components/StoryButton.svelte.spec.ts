@@ -13,6 +13,7 @@ function review(state: YearReview['state'] = 'complete'): YearReview {
 		mbid: null,
 		name: `Artist ${n}`,
 		plays: 60 - n,
+		listened_ms: 0,
 		art_missing: true
 	});
 	const song = (n: number) => ({
@@ -38,6 +39,10 @@ function review(state: YearReview['state'] = 'complete'): YearReview {
 		artists: 40,
 		days_played: 120,
 		months: [],
+		songs: 0,
+		month_artists: [],
+		top_genres: [],
+		genres: 0,
 		top_albums: [],
 		top_artists: [artist(1), artist(2), artist(3)],
 		top_songs: [song(1), song(2), song(3)],

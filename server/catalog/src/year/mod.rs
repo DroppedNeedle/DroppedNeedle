@@ -49,8 +49,8 @@ use crate::local::services::{LibraryFailure, albums_without_art, artists_missing
 use crate::local::stores::{ArtistRecord, StoreError};
 use models::{
     YearReview, YearReviewAlbum, YearReviewArtist, YearReviewDay, YearReviewFirstArtist,
-    YearReviewFirstPlay, YearReviewMonth, YearReviewNewArtists, YearReviewSong, YearReviewState,
-    YearReviewStreak, YearReviewYear, YearReviewYears, ZoneName,
+    YearReviewFirstPlay, YearReviewGenre, YearReviewMonth, YearReviewNewArtists, YearReviewSong,
+    YearReviewState, YearReviewStreak, YearReviewYear, YearReviewYears, ZoneName,
 };
 use review::{PlayedArtist, local_date};
 use store::Span;
@@ -259,6 +259,10 @@ impl YearReviews {
             busiest_day: None,
             longest_streak: None,
             new_artists: None,
+            songs: 0,
+            month_artists: Vec::new(),
+            top_genres: Vec::new(),
+            genres: 0,
         };
         let Some(lists) = &read.worked.lists else {
             return Ok(review);
@@ -280,6 +284,7 @@ impl YearReviews {
             shown.extend(&new.top);
             shown.extend(new.first.iter().map(|(artist, _)| artist));
         }
+        shown.extend(lists.month_artists.iter().flatten());
         let records: Vec<ArtistRecord> = shown
             .iter()
             .filter_map(|artist| match &artist.tally.key {
@@ -324,6 +329,7 @@ impl YearReviews {
                 mbid: played.mbid.clone(),
                 name: played.tally.name.clone(),
                 plays: played.tally.plays,
+                listened_ms: played.listened_ms,
             }
         };
         review.top_albums = lists.albums.iter().map(album).collect();
@@ -368,6 +374,22 @@ impl YearReviews {
             first_day: iso(streak_first),
             last_day: iso(streak_last),
         });
+        review.songs = lists.songs_played;
+        review.month_artists = lists
+            .month_artists
+            .iter()
+            .map(|month| month.as_ref().map(artist))
+            .collect();
+        review.genres = read.genres.len() as u64;
+        review.top_genres = read
+            .genres
+            .iter()
+            .take(review::GENRES_TOP)
+            .map(|genre| YearReviewGenre {
+                name: genre.genre.clone(),
+                plays: u64::try_from(genre.plays).unwrap_or(0),
+            })
+            .collect();
         review.new_artists = read.new_artists.as_ref().map(|new| YearReviewNewArtists {
             count: new.count,
             artists: new.top.iter().map(artist).collect(),

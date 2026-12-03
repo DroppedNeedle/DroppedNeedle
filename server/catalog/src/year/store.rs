@@ -7,7 +7,7 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::review::{self, ArtistKey, Lists, NEW_TOP, PlayedArtist, Worked, order};
-use super::sql::{self, AlbumDetail, FirstPlay, PlayArtist, YearPlay};
+use super::sql::{self, AlbumDetail, FirstPlay, PlayArtist, YearGenre, YearPlay};
 
 /// A span of time, unix milliseconds: from `start` up to `end`.
 #[derive(Debug, Clone, Copy)]
@@ -38,6 +38,8 @@ pub struct YearRead {
     pub new_artists: Option<NewArtists>,
     /// The albums its lists show, by id.
     pub albums: HashMap<String, AlbumDetail>,
+    /// Every genre it played, most played first; empty under too few plays.
+    pub genres: Vec<YearGenre>,
 }
 
 /// One year in the list: the year, its plays and its distinct artists.
@@ -62,14 +64,23 @@ pub fn read_year(
             worked,
             new_artists: None,
             albums: HashMap::new(),
+            genres: Vec::new(),
         });
     };
     let new_artists = new_artists(conn, user_id, span, lists)?;
     let albums = album_details(conn, lists)?;
+    let genres = conn
+        .prepare(sql::YEAR_GENRES.text())?
+        .query_map(
+            params![user_id, Millis(span.start), Millis(span.end)],
+            YearGenre::read,
+        )?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(YearRead {
         worked,
         new_artists,
         albums,
+        genres,
     })
 }
 
