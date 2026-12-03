@@ -117,6 +117,9 @@ pub struct PlayerAlbum {
     /// Release date, `YYYY[-MM[-DD]]`: the one every indexed track's tags
     /// give, else none.
     pub release_date: Option<String>,
+    /// The release type most of the album's indexed tracks carry, trimmed
+    /// and lowercased; none when no track carries one.
+    pub release_type: Option<String>,
 }
 
 /// Track filters; every set field narrows.
@@ -1002,6 +1005,7 @@ fn player_album_row(row: &Row<'_>) -> rusqlite::Result<PlayerAlbum> {
         sort_name: row.get("album_sort_name")?,
         original_release_date: row.get("original_release_date")?,
         release_date: row.get("release_date")?,
+        release_type: row.get("release_type")?,
     })
 }
 
