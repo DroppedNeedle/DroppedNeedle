@@ -554,6 +554,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0195_needle_drop_list.sql",
         "7234db8815b3c036a10c665d20e900b81574445e11c66685a1029f563383851d",
     ),
+    (
+        "0196_year_review_include_listens.sql",
+        "72f4f70d88b621b2f021d43d58c7522098aa4341fd158cfee815ba10b4bd9055",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -9011,4 +9015,63 @@ fn needle_drop_list_upgrade_keeps_the_rows() {
     ] {
         assert!(connection.execute_batch(refused).is_err(), "{refused}");
     }
+}
+
+/// 0196 adds `year_review_include_listens` to `user_listening_prefs`,
+/// defaulting existing rows to off (0) and rejecting values outside 0/1.
+#[test]
+fn year_review_include_listens_upgrade_keeps_the_rows() {
+    let dir = ScratchDir::new("year-review-include-listens-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 196)
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);
+             INSERT INTO user_listening_prefs (user_id, scrobble_to_lastfm, updated_at)
+                 VALUES ('u1', 1, 42);",
+        )
+        .unwrap();
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 196);
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT year_review_include_listens FROM user_listening_prefs WHERE user_id = 'u1'"
+        ),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT scrobble_to_lastfm FROM user_listening_prefs WHERE user_id = 'u1'"
+        ),
+        1
+    );
+    connection
+        .execute(
+            "UPDATE user_listening_prefs SET year_review_include_listens = 1 WHERE user_id = 'u1'",
+            [],
+        )
+        .expect("1 is accepted");
+    assert!(
+        connection
+            .execute(
+                "UPDATE user_listening_prefs SET year_review_include_listens = 2 \
+                 WHERE user_id = 'u1'",
+                [],
+            )
+            .is_err(),
+        "values outside 0/1 are refused"
+    );
 }

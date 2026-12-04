@@ -46,6 +46,8 @@ function review(state: YearReview['state'] = 'complete'): YearReview {
 		month_artists: [],
 		top_genres: [],
 		genres: 0,
+		has_imported_listens: false,
+		listens_enabled: false,
 		includes_listens: false,
 		top_albums: [],
 		top_artists: [artist(1), artist(2), artist(3)],
@@ -331,7 +333,7 @@ describe('Play your year', () => {
 		await story.getByRole('button', { name: 'Pause' }).click();
 		for (let i = 0; i < 6; i++) await userEvent.keyboard('{ArrowRight}');
 		// Step 6 lands straight on the summary ticket, not the 2026 playlist card.
-		await expect.element(story.getByRole('heading', { name: 'Needle Drop 2025' })).toBeVisible();
+		await expect.element(story.getByText('No. 2025')).toBeVisible();
 		await expect.element(story.getByText('Needle Drop 2026')).not.toBeInTheDocument();
 	});
 });

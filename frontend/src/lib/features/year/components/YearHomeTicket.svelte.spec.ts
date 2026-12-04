@@ -29,7 +29,12 @@ function setClock(year: number, month: number, day: number, hour = 12, minute = 
 }
 
 function yearsPayload(entries: Years['years']): Years {
-	return { zone: 'Europe/London', years: entries };
+	return {
+		zone: 'Europe/London',
+		years: entries,
+		has_imported_listens: false,
+		listens_enabled: false
+	};
 }
 
 beforeEach(() => {

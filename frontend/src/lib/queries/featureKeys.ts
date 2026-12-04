@@ -209,6 +209,6 @@ export const YearReviewQueryKeyFactory = {
 	feature: 'year',
 	all: (userId: UserId) => key(userScope(userId), 'year'),
 	years: (userId: UserId, zone: string) => key(userScope(userId), 'year', 'list', zone),
-	year: (userId: UserId, year: number, zone: string, listens: boolean) =>
-		key(userScope(userId), 'year', 'review', year, zone, listens)
+	year: (userId: UserId, year: number, zone: string) =>
+		key(userScope(userId), 'year', 'review', year, zone)
 };

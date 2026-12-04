@@ -117,12 +117,12 @@ describe('the Made for you shelf', () => {
 		await renderWithQuery(MadeForYouShelf, { lists: [...LISTS, needleDrop, MIX] });
 
 		const links = page.getByRole('link').elements();
-		expect(links.map((el) => el.textContent?.trim())).toEqual([
-			'Your Weekly Mix',
-			'Needle Drop 2026',
-			'Added recently',
-			'The 1990s',
-			'Deep cuts'
+		expect(links.map((el) => el.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+			'Your Weekly Mix Each week',
+			'Needle Drop 2026 This year',
+			'Added recently Changes Mon',
+			'The 1990s Changes Mon',
+			'Deep cuts Changes Mon'
 		]);
 		await expect.element(page.getByText('This year')).toBeVisible();
 		expect(page.getByText('Changes Mon').elements()).toHaveLength(3);

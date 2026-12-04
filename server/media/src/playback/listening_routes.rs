@@ -169,6 +169,7 @@ async fn prefs_response(deps: &ListeningDeps, user_id: &str, role: Role) -> Scro
             .mix
             .state(user_id, role, prefs.auto_request_personal_mix)
             .await,
+        year_review_include_listens: prefs.year_review_include_listens,
     }
 }
 
@@ -222,6 +223,7 @@ pub async fn update_scrobble_preferences(
         navidrome_handles_external_scrobbles: body.navidrome_handles_external_scrobbles,
         now_playing_visibility: body.now_playing_visibility,
         auto_request_personal_mix: body.auto_request_personal_mix,
+        year_review_include_listens: body.year_review_include_listens,
     };
     match update_prefs(&deps, user.user_id(), user.role(), &patch).await {
         Ok(_) => Ok(Json(

@@ -26750,6 +26750,8 @@ export interface components {
             scrobble_to_lastfm?: boolean;
             /** @description Forward plays to ListenBrainz. */
             scrobble_to_listenbrainz?: boolean;
+            /** @description Opt-in to count imported ListenBrainz listens in Your year. */
+            year_review_include_listens?: boolean;
         };
         /** @description Partial prefs update: absent fields keep their stored values. */
         ScrobblePreferencesUpdate: {
@@ -26778,6 +26780,11 @@ export interface components {
              * @default null
              */
             scrobble_to_listenbrainz: boolean | null;
+            /**
+             * @description New Your year ListenBrainz opt-in switch.
+             * @default null
+             */
+            year_review_include_listens: boolean | null;
         };
         /** @description Answer to a scrobble or now-playing forward. */
         ScrobbleResponse: {
@@ -30196,9 +30203,11 @@ export interface components {
              * @description Distinct genres played; 0 under too few plays.
              */
             genres: number;
+            /** @description True when the caller has any imported ListenBrainz listens stored. */
+            has_imported_listens: boolean;
             /**
-             * @description True when the review counts imported ListenBrainz listens beside the
-             *     plays made here.
+             * @description True when at least one deduplicated imported ListenBrainz listen counted
+             *     in this year.
              */
             includes_listens: boolean;
             /** @description 31 December, or today while the year is in progress, as an ISO date. */
@@ -30208,6 +30217,8 @@ export interface components {
              * @description The lengths of the songs played, in milliseconds.
              */
             listened_ms: number;
+            /** @description True when the caller's stored preference includes ListenBrainz listens. */
+            listens_enabled: boolean;
             /** @description The most days in a row with a play; null under too few plays. */
             longest_streak?: null | components["schemas"]["YearReviewStreak"];
             /**
@@ -30442,6 +30453,10 @@ export interface components {
         };
         /** @description The years a person can look back on, newest first. */
         YearReviewYears: {
+            /** @description True when the caller has any imported ListenBrainz listens stored. */
+            has_imported_listens: boolean;
+            /** @description True when the caller's stored preference includes ListenBrainz listens. */
+            listens_enabled: boolean;
             /** @description The current year, then each earlier year with a play. */
             years: components["schemas"]["YearReviewYear"][];
             /** @description The IANA name of the time zone the years were counted in. */
@@ -49691,6 +49706,8 @@ export interface operations {
             query?: {
                 /** @description IANA time zone to count in; the server's when missing or unknown */
                 zone?: string;
+                /** @description Count the caller's imported ListenBrainz listens beside their plays here; defaults to their stored preference */
+                listens?: boolean;
             };
             header?: never;
             path?: never;
@@ -49741,7 +49758,7 @@ export interface operations {
             query?: {
                 /** @description IANA time zone to count in; the server's when missing or unknown */
                 zone?: string;
-                /** @description Count the caller's imported ListenBrainz listens beside their plays here */
+                /** @description Count the caller's imported ListenBrainz listens beside their plays here; defaults to their stored preference */
                 listens?: boolean;
             };
             header?: never;

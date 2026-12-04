@@ -36,6 +36,7 @@ impl From<YearError> for ApiError {
     operation_id = "me_list_year_reviews",
     params(
         ("zone" = Option<String>, Query, description = "IANA time zone to count in; the server's when missing or unknown"),
+        ("listens" = Option<bool>, Query, description = "Count the caller's imported ListenBrainz listens beside their plays here; defaults to their stored preference"),
     ),
     responses(
         (status = 200, description = "The caller's years", body = YearReviewYears),
@@ -50,7 +51,7 @@ pub async fn list_year_reviews(
     ValidQuery(query): ValidQuery<YearReviewQuery>,
 ) -> Result<Json<YearReviewYears>, ApiError> {
     reviews
-        .years(user.user_id(), query.zone.as_ref())
+        .years(user.user_id(), query.zone.as_ref(), query.listens)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -65,7 +66,7 @@ pub async fn list_year_reviews(
     params(
         ("year" = String, Path, description = "Calendar year, 1 to 9999; anything else answers 404"),
         ("zone" = Option<String>, Query, description = "IANA time zone to count in; the server's when missing or unknown"),
-        ("listens" = Option<bool>, Query, description = "Count the caller's imported ListenBrainz listens beside their plays here"),
+        ("listens" = Option<bool>, Query, description = "Count the caller's imported ListenBrainz listens beside their plays here; defaults to their stored preference"),
     ),
     responses(
         (status = 200, description = "The caller's year", body = YearReview),
@@ -82,12 +83,7 @@ pub async fn get_year_review(
     ValidQuery(query): ValidQuery<YearReviewQuery>,
 ) -> Result<Json<YearReview>, ApiError> {
     reviews
-        .review(
-            user.user_id(),
-            &year,
-            query.zone.as_ref(),
-            query.listens.unwrap_or(false),
-        )
+        .review(user.user_id(), &year, query.zone.as_ref(), query.listens)
         .await
         .map(Json)
         .map_err(ApiError::from)

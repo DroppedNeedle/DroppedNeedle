@@ -39,6 +39,8 @@ function review(state: YearReview['state'] = 'in_progress'): YearReview {
 		month_artists: [],
 		top_genres: [],
 		genres: 0,
+		has_imported_listens: false,
+		listens_enabled: false,
 		includes_listens: false,
 		new_artists: null
 	};

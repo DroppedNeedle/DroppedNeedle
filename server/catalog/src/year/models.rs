@@ -26,6 +26,10 @@ pub struct YearReviewYears {
     pub zone: String,
     /// The current year, then each earlier year with a play.
     pub years: Vec<YearReviewYear>,
+    /// True when the caller has any imported ListenBrainz listens stored.
+    pub has_imported_listens: bool,
+    /// True when the caller's stored preference includes ListenBrainz listens.
+    pub listens_enabled: bool,
 }
 
 /// One year in the list.
@@ -92,8 +96,12 @@ pub struct YearReview {
     pub top_genres: Vec<YearReviewGenre>,
     /// Distinct genres played; 0 under too few plays.
     pub genres: u64,
-    /// True when the review counts imported ListenBrainz listens beside the
-    /// plays made here.
+    /// True when the caller has any imported ListenBrainz listens stored.
+    pub has_imported_listens: bool,
+    /// True when the caller's stored preference includes ListenBrainz listens.
+    pub listens_enabled: bool,
+    /// True when at least one deduplicated imported ListenBrainz listen counted
+    /// in this year.
     pub includes_listens: bool,
 }
 

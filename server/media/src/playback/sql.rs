@@ -49,21 +49,24 @@ droppedneedle_kernel::sql! {
     /// One user's listening preferences.
     pub(super) PREFS = "SELECT scrobble_to_lastfm, scrobble_to_listenbrainz, \
          navidrome_handles_external_scrobbles, \
-         now_playing_visibility, auto_request_personal_mix \
+         now_playing_visibility, auto_request_personal_mix, \
+         year_review_include_listens \
          FROM user_listening_prefs WHERE user_id = ?1";
     /// Store one user's whole preferences row.
     pub(super) SAVE_PREFS = "INSERT INTO user_listening_prefs \
          (user_id, scrobble_to_lastfm, scrobble_to_listenbrainz, \
           navidrome_handles_external_scrobbles, \
-          now_playing_visibility, updated_at, auto_request_personal_mix) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+          now_playing_visibility, updated_at, auto_request_personal_mix, \
+          year_review_include_listens) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
          ON CONFLICT (user_id) DO UPDATE SET \
           scrobble_to_lastfm = excluded.scrobble_to_lastfm, \
           scrobble_to_listenbrainz = excluded.scrobble_to_listenbrainz, \
           navidrome_handles_external_scrobbles = excluded.navidrome_handles_external_scrobbles, \
           now_playing_visibility = excluded.now_playing_visibility, \
           updated_at = excluded.updated_at, \
-          auto_request_personal_mix = excluded.auto_request_personal_mix";
+          auto_request_personal_mix = excluded.auto_request_personal_mix, \
+          year_review_include_listens = excluded.year_review_include_listens";
     /// The stored document of one user's link to one service, and whether
     /// the link is enabled.
     pub(super) CONNECTION = "SELECT connection_data, enabled FROM user_connections \

@@ -13,6 +13,7 @@ use jiff::tz::TimeZone;
 
 use super::models::YearReviewState;
 use super::sql::{YearGenre, YearPlay};
+use crate::discover::engine::history::SAME_PLAY_MS;
 
 /// Under this many plays a year has too few to review.
 pub const MIN_PLAYS: u64 = 30;
@@ -88,14 +89,146 @@ pub fn fold_genres(rows: &[YearGenre]) -> Vec<(String, u64)> {
     let mut out: Vec<(String, u64)> = merged
         .into_values()
         .filter_map(|(total, spellings)| {
-            let (name, _) = spellings.into_iter().min_by(|(a_name, a_plays), (b_name, b_plays)| {
-                b_plays.cmp(a_plays).then_with(|| a_name.cmp(b_name))
-            })?;
+            let (name, _) =
+                spellings
+                    .into_iter()
+                    .min_by(|(a_name, a_plays), (b_name, b_plays)| {
+                        b_plays.cmp(a_plays).then_with(|| a_name.cmp(b_name))
+                    })?;
             Some((name, total))
         })
         .collect();
     out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     out
+}
+
+/// Pre-computed normalized keys used to match an imported ListenBrainz listen
+/// against a local play within [`SAME_PLAY_MS`].
+struct PlayFingerprint<'a> {
+    played_at: i64,
+    artist_id: Option<&'a str>,
+    artist_mbid: Option<String>,
+    artist_name: String,
+    artist_display: Option<String>,
+    recording: Option<String>,
+    track_name: String,
+    track_title: Option<String>,
+}
+
+impl<'a> PlayFingerprint<'a> {
+    fn from_play(play: &'a YearPlay) -> Self {
+        let norm_id = |value: Option<&str>| {
+            value
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+        };
+        let norm_text = |value: &str| fold_text(value);
+        Self {
+            played_at: play.played_at.0,
+            artist_id: play.artist_id.as_deref(),
+            artist_mbid: norm_id(play.artist_mbid.as_deref()),
+            artist_name: artist_name_key(&play.artist_name),
+            artist_display: play
+                .artist_display
+                .as_deref()
+                .map(artist_name_key)
+                .filter(|s| !s.is_empty()),
+            recording: norm_id(play.recording.as_deref()),
+            track_name: norm_text(&play.track_name),
+            track_title: play
+                .track_title
+                .as_deref()
+                .map(norm_text)
+                .filter(|s| !s.is_empty()),
+        }
+    }
+
+    fn same_artist(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (self.artist_id, other.artist_id)
+            && a == b
+        {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (self.artist_mbid.as_deref(), other.artist_mbid.as_deref())
+            && a == b
+        {
+            return true;
+        }
+        let left = [
+            Some(self.artist_name.as_str()),
+            self.artist_display.as_deref(),
+        ];
+        let right = [
+            Some(other.artist_name.as_str()),
+            other.artist_display.as_deref(),
+        ];
+        left.into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .any(|a| right.into_iter().flatten().any(|b| !b.is_empty() && a == b))
+    }
+
+    fn same_song(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (self.recording.as_deref(), other.recording.as_deref())
+            && a == b
+        {
+            return true;
+        }
+        let left = [Some(self.track_name.as_str()), self.track_title.as_deref()];
+        let right = [
+            Some(other.track_name.as_str()),
+            other.track_title.as_deref(),
+        ];
+        left.into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .any(|a| right.into_iter().flatten().any(|b| !b.is_empty() && a == b))
+    }
+}
+
+/// Drop imported listens that duplicate a local play of the same artist and
+/// recording/title within [`SAME_PLAY_MS`] (30 minutes). Each local play
+/// consumes at most one matching listen so a genuine replay within the window
+/// is preserved. Both inputs must be sorted ascending by `played_at`.
+pub fn dedupe_listens(plays: &[YearPlay], listens: Vec<YearPlay>) -> Vec<YearPlay> {
+    if plays.is_empty() || listens.is_empty() {
+        return listens;
+    }
+    let play_fps: Vec<PlayFingerprint<'_>> = plays.iter().map(PlayFingerprint::from_play).collect();
+    let mut used = vec![false; play_fps.len()];
+    let mut kept = Vec::with_capacity(listens.len());
+    let mut lo = 0usize;
+    let mut hi = 0usize;
+    for listen in listens {
+        let at = listen.played_at.0;
+        let min_at = at.saturating_sub(SAME_PLAY_MS);
+        let max_at = at.saturating_add(SAME_PLAY_MS);
+        while lo < play_fps.len() && play_fps[lo].played_at < min_at {
+            lo += 1;
+        }
+        if hi < lo {
+            hi = lo;
+        }
+        while hi < play_fps.len() && play_fps[hi].played_at <= max_at {
+            hi += 1;
+        }
+        let listen_fp = PlayFingerprint::from_play(&listen);
+        let matched = play_fps[lo..hi]
+            .iter()
+            .enumerate()
+            .find_map(|(offset, play_fp)| {
+                (!used[lo + offset]
+                    && play_fp.same_artist(&listen_fp)
+                    && play_fp.same_song(&listen_fp))
+                .then_some(lo + offset)
+            });
+        if let Some(idx) = matched {
+            used[idx] = true;
+        } else {
+            kept.push(listen);
+        }
+    }
+    kept
 }
 
 /// A year's state from its plays and distinct artists.

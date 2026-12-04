@@ -56,6 +56,8 @@ pub struct ScrobblePrefs {
     pub now_playing_visibility: Visibility,
     /// Standing intent to auto-request the personal mix.
     pub auto_request_personal_mix: bool,
+    /// Opt-in to count imported ListenBrainz listens in Your year.
+    pub year_review_include_listens: bool,
 }
 
 /// The column defaults: what a user who saved nothing reads.
@@ -67,6 +69,7 @@ impl Default for ScrobblePrefs {
             navidrome_handles_external_scrobbles: true,
             now_playing_visibility: Visibility::Full,
             auto_request_personal_mix: false,
+            year_review_include_listens: false,
         }
     }
 }
@@ -84,6 +87,8 @@ pub struct PrefsPatch {
     pub now_playing_visibility: Option<Visibility>,
     /// New personal-mix auto-request intent.
     pub auto_request_personal_mix: Option<bool>,
+    /// New Your year ListenBrainz opt-in switch.
+    pub year_review_include_listens: Option<bool>,
 }
 
 impl PrefsPatch {
@@ -102,6 +107,9 @@ impl PrefsPatch {
         }
         if let Some(value) = self.auto_request_personal_mix {
             prefs.auto_request_personal_mix = value;
+        }
+        if let Some(value) = self.year_review_include_listens {
+            prefs.year_review_include_listens = value;
         }
     }
 }
@@ -228,6 +236,7 @@ impl ListeningStore {
                         prefs.now_playing_visibility,
                         now,
                         prefs.auto_request_personal_mix,
+                        prefs.year_review_include_listens,
                     ],
                 )?;
                 Ok::<_, DbError>(())
@@ -538,6 +547,7 @@ fn read_prefs(conn: &Connection, user_id: &str) -> Result<ScrobblePrefs, DbError
                 navidrome_handles_external_scrobbles: row.get::<_, i64>(2)? != 0,
                 now_playing_visibility: row.get(3)?,
                 auto_request_personal_mix: row.get::<_, i64>(4)? != 0,
+                year_review_include_listens: row.get::<_, i64>(5)? != 0,
             })
         })
         .optional()?;

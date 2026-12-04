@@ -7,9 +7,10 @@
 //!   person's year, and nothing in it compares them with anyone else.
 //! - **What counts.** Their plays here (`library_play_history`), the web
 //!   player's and every connected app's, in the year: one list of plays,
-//!   [`store`]'s `year_plays`, over one rule, `COUNTED` in [`sql`]. An
-//!   imported ListenBrainz listen, how a playback ended and a play mark
-//!   never add a play, an hour or a place in a list.
+//!   [`store`]'s `year_plays`, over one rule, `COUNTED` in [`sql`]. How a
+//!   playback ended and play marks never count. When the person opts in via
+//!   "Include my ListenBrainz listens", imported listens deduplicated against
+//!   plays within 30 minutes count beside plays here for Your year only.
 //! - **The calendar.** The year runs from the start of 1 January to the
 //!   start of the next in the time zone the request names, else the
 //!   server's `TZ`, else UTC. The bounds, months, days and streak are
@@ -155,21 +156,23 @@ impl YearReviews {
         &self,
         user_id: &str,
         asked: Option<&ZoneName>,
+        listens: Option<bool>,
     ) -> Result<YearReviewYears, YearError> {
         let (zone, name) = self.zone(asked);
         let current = i32::from(local_date(&zone, self.clock.now_ms()).year());
         let end = year_start(&zone, current + 1).unwrap_or(i64::MAX);
         let (user, counting) = (user_id.to_owned(), zone.clone());
-        let counted = self
+        let read = self
             .library
             .catalog
             .read_long("year.list", move |conn| {
-                store::read_years(conn, &user, end, current, |year| {
+                store::read_years(conn, &user, end, current, listens, |year| {
                     year_start(&counting, year)
                 })
             })
             .await?;
-        let mut years: Vec<YearReviewYear> = counted
+        let mut years: Vec<YearReviewYear> = read
+            .years
             .into_iter()
             .map(|(year, plays, artists)| YearReviewYear {
                 year,
@@ -187,12 +190,17 @@ impl YearReviews {
                 },
             );
         }
-        Ok(YearReviewYears { zone: name, years })
+        Ok(YearReviewYears {
+            zone: name,
+            years,
+            has_imported_listens: read.has_imported_listens,
+            listens_enabled: read.listens_enabled,
+        })
     }
 
     /// `user_id`'s review of `year` (as the path names it) in the zone
     /// `asked`, counting their imported ListenBrainz listens beside their
-    /// plays when `listens` (their opt-in).
+    /// plays when `listens` (or their stored preference when omitted) is on.
     ///
     /// # Errors
     ///
@@ -204,7 +212,7 @@ impl YearReviews {
         user_id: &str,
         year: &str,
         asked: Option<&ZoneName>,
-        listens: bool,
+        listens: Option<bool>,
     ) -> Result<YearReview, YearError> {
         let year: i32 = year.parse().map_err(|_| YearError::NotFound)?;
         if !YEARS.contains(&year) {
@@ -272,7 +280,9 @@ impl YearReviews {
             month_artists: Vec::new(),
             top_genres: Vec::new(),
             genres: 0,
-            includes_listens: listens,
+            has_imported_listens: read.has_imported_listens,
+            listens_enabled: read.listens_enabled,
+            includes_listens: read.includes_listens,
         };
         let Some(lists) = &read.worked.lists else {
             return Ok(review);

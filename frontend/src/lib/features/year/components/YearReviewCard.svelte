@@ -8,7 +8,7 @@
 	import { getYearReviewQuery } from '$lib/features/year/queries/year.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { count, hours } from './yearFormat';
+	import { count, wholeHours } from './yearFormat';
 
 	const year = new Date().getFullYear();
 	const reviewQuery = getYearReviewQuery(() => year);
@@ -28,12 +28,20 @@
 				{review?.state === 'complete' ? 'Your year' : 'Your year so far'}
 			</span>
 			{#if review}
+				{@const hrs = wholeHours(review.listened_ms)}
 				<span class="yr-card__counts">
 					{count(review.plays)}
 					{review.plays === 1 ? 'play' : 'plays'}
-					{#if review.state !== 'too_few_plays'}
-						· {count(hours(review.listened_ms))}
-						{hours(review.listened_ms) === 1 ? 'hour' : 'hours'}
+					{#if review.state !== 'too_few_plays' && hrs !== null}
+						· {count(hrs)}
+						{#if review.includes_listens}
+							{hrs === 1 ? 'library hour' : 'library hours'}
+						{:else}
+							{hrs === 1 ? 'hour' : 'hours'}
+						{/if}
+					{/if}
+					{#if review.includes_listens}
+						· with ListenBrainz
 					{/if}
 				</span>
 			{/if}
