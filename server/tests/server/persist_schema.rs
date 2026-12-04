@@ -582,6 +582,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0202_download_tasks_cleared_at.sql",
         "28817c9f4f981afa6e2a386d34eadf485f8f4edf788609dcd3aa3b2b6ae0ed84",
     ),
+    (
+        "0203_scan_inventory_scope_index.sql",
+        "8c9bcbcd053e733d840fae7a9ef5f097829d0db0001305885f4c1fc34cf68bdc",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -7296,6 +7300,9 @@ fn registered_statements_reach_tracks_by_key() {
 /// every move of the run for each track. Either walk grows with the rows
 /// already there: the first made a 100,000-file first scan five times
 /// slower by its end, the second makes a large retag's run end quadratic.
+/// The end of discovery and a resumed run's recount count the run's files
+/// from an index alone: reading each inventory row for its scope ran past
+/// the write's budget on a 500,000-file library (#900).
 #[test]
 fn scan_lookups_reach_albums_and_moves_by_key() {
     let dir = crate::common::ScratchDir::new("scan-plans");
@@ -7310,6 +7317,14 @@ fn scan_lookups_reach_albums_and_moves_by_key() {
         (
             "droppedneedle_library::scan::sql::DEPARTED_FROM",
             Regex::new(r"^SEARCH m USING (?:COVERING )?INDEX \w+ \(run_id=\?\)$").unwrap(),
+        ),
+        (
+            "droppedneedle_library::scan::sql::FINALIZE_DISCOVERY",
+            Regex::new(r"^(?:SCAN i\b|SEARCH i USING INDEX )").unwrap(),
+        ),
+        (
+            "droppedneedle_library::scan::sql::RECOUNT_DISCOVERED",
+            Regex::new(r"^(?:SCAN i\b|SEARCH i USING INDEX )").unwrap(),
         ),
     ];
     let texts: BTreeMap<&str, String> = droppedneedle_library::test_support::statement_files()
@@ -9511,4 +9526,49 @@ fn download_tasks_cleared_at_upgrade_keeps_tasks_shown() {
         )
         .unwrap();
     assert_eq!(revisions(&connection), (before.0 + 2, before.1 + 2));
+}
+
+/// 0203 adds only an index over a scan's inventory by scope, on the
+/// columns the discovery count joins.
+#[test]
+fn scan_inventory_scope_upgrade_adds_one_index() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 203)
+        .expect("migration 0203 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    let before = schema_rows(&connection);
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 203);
+    let mut after = schema_rows(&connection);
+    after.retain(|row| !before.contains(row));
+    assert_eq!(
+        after
+            .iter()
+            .map(|(kind, name, table, _)| (kind.as_str(), name.as_str(), table.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            "index",
+            "idx_scan_inventory_scope",
+            "library_scan_inventory"
+        )]
+    );
+    let columns = texts(
+        &connection,
+        "SELECT name FROM pragma_index_info(?1) ORDER BY seqno",
+        ["idx_scan_inventory_scope"],
+    );
+    assert_eq!(
+        columns,
+        [
+            "run_id",
+            "root_id",
+            "scope_relative_path",
+            "discovery_generation"
+        ]
+    );
 }
