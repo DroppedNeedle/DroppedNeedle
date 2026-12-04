@@ -147,4 +147,23 @@ describe('storyCards', () => {
 		const stats = withZeroNew.at(-1)?.ticket?.stats ?? [];
 		expect(stats.some((s) => s.label === 'New to you')).toBe(false);
 	});
+
+	it('builds the playlist card with real playlist covers and omits in-app copy on the share line', () => {
+		const cards = storyCards(base, [6, 4], [], {
+			id: 'pl-2026',
+			name: 'Needle Drop 2026',
+			songs: 64,
+			coverUrls: ['/covers/a', '/covers/b'],
+			customCoverUrl: null
+		});
+		const playlist = cards.find((card) => card.key === 'playlist');
+		expect(playlist).toMatchObject({
+			kicker: 'Your playlist · 2026',
+			headline: 'Needle Drop 2026',
+			dark: true,
+			line: 'Your 64 most played songs this year. In Playlists and your apps.',
+			shareLine: 'Your 64 most played songs this year.'
+		});
+		expect(playlist?.playlist?.coverUrls).toEqual(['/covers/a', '/covers/b']);
+	});
 });

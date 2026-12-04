@@ -132,6 +132,8 @@ pub struct RotationInfo {
     pub idea: RotationIdea,
     /// The decade it shows, for the decade idea: 1990 for the 1990s.
     pub decade: Option<i32>,
+    /// The calendar year it counts, for Needle Drop: 2026 for Needle Drop 2026.
+    pub year: Option<i32>,
     /// True when the owner keeps it on rotation past Monday.
     pub pinned: bool,
     /// True for the ideas that stay on whenever they have songs.

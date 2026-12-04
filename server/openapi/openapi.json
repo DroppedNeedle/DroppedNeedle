@@ -74634,6 +74634,14 @@
           "pinned": {
             "type": "boolean",
             "description": "True when the owner keeps it on rotation past Monday."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The calendar year it counts, for Needle Drop: 2026 for Needle Drop 2026."
           }
         }
       },

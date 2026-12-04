@@ -3,6 +3,7 @@ import {
 	type StoryArt,
 	type StoryCard,
 	type StoryMonth,
+	type StoryPlaylist,
 	type StoryTicket
 } from '../storyCards';
 import type { LoadImage } from './loadImage';
@@ -407,46 +408,61 @@ function drawMonthsGrid(
 	return totalH;
 }
 
-/** The year's playlist cover: four covers, a dark fade, the year on tape and the name. */
-function drawMosaic(
+/** The year's playlist cover: mirrors kit PlaylistMosaic without darkening the art. */
+function drawPlaylistCover(
 	ctx: Ctx,
-	arts: StoryArt[],
-	images: Map<StoryArt, ImageBitmap | null>,
-	year: number,
+	playlist: StoryPlaylist,
+	urls: string[],
+	images: Map<string, ImageBitmap | null>,
 	top: number,
 	size: number
 ) {
 	const left = (W - size) / 2;
-	const half = size / 2;
+	const radius = 24;
 	ctx.save();
-	ctx.shadowColor = 'rgb(0 0 0 / 0.55)';
-	ctx.shadowBlur = 60;
-	ctx.shadowOffsetY = 24;
-	roundRect(ctx, left, top, size, size, 8, INK.vinyl);
+	ctx.shadowColor = alpha(INK.vinyl, 0.55);
+	ctx.shadowBlur = 48;
+	ctx.shadowOffsetY = 20;
+	roundRect(ctx, left, top, size, size, radius, INK.vinyl);
 	ctx.restore();
 	ctx.save();
 	ctx.beginPath();
-	ctx.roundRect(left, top, size, size, 8);
+	ctx.roundRect(left, top, size, size, radius);
 	ctx.clip();
-	arts.slice(0, 4).forEach((art, i) => {
-		const x = left + (i % 2) * half;
-		const y = top + Math.floor(i / 2) * half;
-		drawCover(ctx, images.get(art) ?? null, art.seed, x, y, half, half);
-	});
-	const fade = ctx.createLinearGradient(0, top + size * 0.35, 0, top + size);
-	fade.addColorStop(0, 'rgb(0 0 0 / 0)');
-	fade.addColorStop(1, 'rgb(0 0 0 / 0.85)');
-	ctx.fillStyle = fade;
-	ctx.fillRect(left, top, size, size);
+	if (playlist.customCoverUrl) {
+		drawCover(ctx, images.get(playlist.customCoverUrl) ?? null, playlist.id, left, top, size, size);
+	} else if (urls.length >= 2) {
+		const cols = 2;
+		const rows = urls.length >= 3 ? 2 : 1;
+		const cellW = size / cols;
+		const cellH = size / rows;
+		const total = cols * rows;
+		for (let i = 0; i < total; i++) {
+			const x = left + (i % cols) * cellW;
+			const y = top + Math.floor(i / cols) * cellH;
+			const url = urls[i];
+			drawCover(
+				ctx,
+				url ? (images.get(url) ?? null) : null,
+				url ?? playlist.id,
+				x,
+				y,
+				cellW,
+				cellH
+			);
+		}
+	} else if (urls.length === 1) {
+		const url = urls[0]!;
+		drawCover(ctx, images.get(url) ?? null, url, left, top, size, size);
+	} else {
+		drawCover(ctx, null, playlist.id, left, top, size, size);
+	}
 	ctx.restore();
-	const nameTop = top + size - 40 - capHeight(ctx, HEADLINE_SMALL);
-	drawText(ctx, STORY_NAME.toUpperCase(), HEADLINE_SMALL, left + 40, nameTop, {
-		color: COVER_INK.pale,
-		maxWidth: size - 80
-	});
-	const tapeH = capHeight(ctx, TAPE) + 40;
-	const tapeW = textWidth(ctx, String(year), TAPE) + 68;
-	drawTape(ctx, String(year), left + 40 + tapeW / 2, nameTop - tapeH - 24, 'acid');
+	ctx.strokeStyle = alpha(INK.text, 0.16);
+	ctx.lineWidth = 2;
+	ctx.beginPath();
+	ctx.roundRect(left, top, size, size, radius);
+	ctx.stroke();
 }
 
 /** The summary's ticket, `width` wide from `left`, its top at `top`; answers its height. */
@@ -678,22 +694,30 @@ export async function drawCard(
 	const list = card.list ?? [];
 	const months = card.months ?? [];
 	const ticket = card.ticket;
+	const playlist = card.playlist;
+	const playlistUrls = playlist
+		? playlist.customCoverUrl
+			? [playlist.customCoverUrl]
+			: playlist.coverUrls.slice(0, 4)
+		: [];
 	const arts = [
 		card.art,
 		...list.map((row) => row.art),
 		...months.map((month) => month.art),
-		...(card.mosaic ?? []),
 		...(ticket ? [...ticket.covers, ticket.photo] : [])
 	].filter((art): art is StoryArt => !!art);
 	const images = new Map<StoryArt, ImageBitmap | null>();
-	await Promise.all(
-		arts.map(async (art) => images.set(art, art.path ? await load(art.path) : null))
-	);
+	const playlistImages = new Map<string, ImageBitmap | null>();
+	await Promise.all([
+		...arts.map(async (art) => images.set(art, art.path ? await load(art.path) : null)),
+		...playlistUrls.map(async (url) => playlistImages.set(url, await load(url)))
+	]);
+	const cardLine = card.shareLine ?? card.line;
 	const headline = card.headline.toUpperCase();
 	const brand = `${STORY_NAME} · ${year}`.toUpperCase();
 	const allText = [
 		headline,
-		card.line ?? '',
+		cardLine ?? '',
 		...list.map((row) => `${row.name} ${row.sub.toUpperCase()}`),
 		...months.map((month) => `${month.label} ${month.name} ${month.minutes ?? ''} MIN`),
 		...(ticket
@@ -708,7 +732,7 @@ export async function drawCard(
 		[TAPE, card.kicker.toUpperCase()],
 		[HEADLINE, headline],
 		[HEADLINE_SMALL, headline],
-		[LINE, card.line ?? 'H'],
+		[LINE, cardLine ?? 'H'],
 		[RANK, '12345'],
 		[NAME, allText || 'H'],
 		[SUB, allText.toUpperCase() || 'H'],
@@ -745,9 +769,9 @@ export async function drawCard(
 	drawText(ctx, brand, BRAND, MARGIN, 110, { color: ink });
 
 	const face =
-		card.art || card.mosaic || list.length > 0 || months.length > 0 ? HEADLINE_SMALL : HEADLINE;
+		card.art || playlist || list.length > 0 || months.length > 0 ? HEADLINE_SMALL : HEADLINE;
 	const headLines = ticket ? [] : wrap(ctx, headline, face, INNER, 3);
-	const lineLines = card.line && !ticket ? wrap(ctx, card.line, LINE, INNER, 4) : [];
+	const lineLines = cardLine && !ticket ? wrap(ctx, cardLine, LINE, INNER, 4) : [];
 	const artSize = card.key === 'intro' ? 640 : 620;
 
 	// Lays the card out from `top`, drawing only when asked, and answers where it ends,
@@ -760,8 +784,8 @@ export async function drawCard(
 		if (card.key === 'intro') {
 			if (draw) drawRecord(ctx, W / 2, y + artSize / 2, artSize / 2);
 			y += artSize + 88;
-		} else if (card.mosaic) {
-			if (draw) drawMosaic(ctx, card.mosaic, images, year, y, artSize);
+		} else if (playlist) {
+			if (draw) drawPlaylistCover(ctx, playlist, playlistUrls, playlistImages, y, artSize);
 			y += artSize + 88;
 		} else if (card.art && !isTopArtist) {
 			if (draw) {

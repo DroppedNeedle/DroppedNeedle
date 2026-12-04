@@ -6,7 +6,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
 use super::sql::{self, ListRow};
-use super::{DAY_MS, RotationIdea, week_hash, week_start, year_start};
+use super::{DAY_MS, RotationIdea, next_year_start, week_hash, week_start, year_start};
 use crate::collections::db::{CollectionsDb, StoreError};
 use crate::collections::sql as playlist_sql;
 use crate::collections::store::playlists::{NewEntry, insert_entries, insert_playlist};
@@ -96,7 +96,7 @@ fn binds(idea: RotationIdea, user_id: &str, now_ms: i64, decade: i64) -> Vec<Val
         RotationIdea::NeedleDrop => values.extend([
             user(),
             Value::Integer(year_start(now_ms)),
-            Value::Integer(i64::MAX),
+            Value::Integer(next_year_start(now_ms)),
             size,
         ]),
     }
@@ -261,6 +261,8 @@ pub(crate) enum Change {
     Hand {
         /// The idea.
         idea: RotationIdea,
+        /// Its playlist, guarded against a concurrent handoff.
+        playlist_id: String,
     },
 }
 
@@ -343,7 +345,10 @@ pub(crate) async fn write(
                     tx.execute(sql::GO_OUT.text(), params![user_id, idea])?;
                     written.dropped += 1;
                 }
-                Change::Hand { idea } => {
+                Change::Hand { idea, playlist_id } => {
+                    if live_playlist(tx, &user_id, idea)?.as_deref() != Some(&playlist_id) {
+                        continue;
+                    }
                     tx.execute(sql::GO_OUT.text(), params![user_id, idea])?;
                 }
             }

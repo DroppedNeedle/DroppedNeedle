@@ -569,3 +569,120 @@ async fn needle_drop_keeps_the_years_most_played_and_hands_last_years_on() {
     assert_eq!(song_names(&app, auth, &last_year).await.len(), 13);
     app.stop().await;
 }
+
+/// When a new year starts mid-week (Tuesday 2030-12-31 -> Wednesday
+/// 2031-01-01 -> Thursday 2031-01-02), handing off last year's Needle Drop
+/// on Jan 1 must not look like a mid-week deletion and block the new year's
+/// Needle Drop when the person reaches 10 plays on Jan 2. Turning rotation
+/// off deletes the live year's Needle Drop while keeping the handed-off
+/// past year's list. `rotation.year` names the year only for Needle Drop.
+#[tokio::test]
+async fn mid_week_new_year_handoff_starts_new_needle_drop_and_off_keeps_handed_off() {
+    let app = TestApp::start("rotation-needle-drop-midweek").await;
+    let ada = app.login_user("ada").await;
+    let auth = ada.authorization.as_str();
+    // 2030-12-31 12:00 UTC (Tuesday), 2031-01-01 12:00 UTC (Wednesday),
+    // 2031-01-02 12:00 UTC (Thursday): all inside the same Mon-Sun week.
+    let dec_31 = WEDNESDAY + 356 * DAY_MS;
+    let jan_01 = WEDNESDAY + 357 * DAY_MS;
+    let jan_02 = WEDNESDAY + 358 * DAY_MS;
+
+    let mut seed = library(&ada.user_id);
+    for n in 0..10 {
+        seed += &play(
+            &format!("y2030-{n}"),
+            &ada.user_id,
+            &format!("trk-{n:02}"),
+            dec_31 - DAY_MS + n,
+        );
+    }
+    app.seed(seed).await;
+
+    refresh(&app, &ada.user_id, dec_31).await;
+    let lists = rotation_lists(&app, auth).await;
+    let needle_2030 = lists
+        .iter()
+        .find(|list| list["name"] == "Needle Drop 2030")
+        .expect("needle drop 2030 live");
+    assert_eq!(
+        needle_2030["rotation"]["year"],
+        json!(2030),
+        "{needle_2030}"
+    );
+    let added = lists
+        .iter()
+        .find(|list| list["name"] == "Added recently")
+        .expect("added recently live");
+    assert_eq!(added["rotation"]["year"], Value::Null, "{added}");
+    let id_2030 = needle_2030["id"].as_str().expect("id").to_owned();
+
+    // Jan 1 with no 2031 plays yet hands off 2030 as an ordinary playlist.
+    refresh(&app, &ada.user_id, jan_01).await;
+    let lists_jan1 = rotation_lists(&app, auth).await;
+    assert!(
+        !lists_jan1
+            .iter()
+            .any(|list| list["rotation"]["idea"] == "needle_drop"),
+        "no live needle drop before 10 plays in 2031: {lists_jan1:?}"
+    );
+
+    // Reaching 10 plays on Jan 2 (same week) brings Needle Drop 2031 live at once.
+    let mut jan2_plays = String::new();
+    for n in 0..10 {
+        jan2_plays += &play(
+            &format!("y2031-{n}"),
+            &ada.user_id,
+            &format!("trk-{:02}", 10 + n),
+            jan_02 - 6 * 3_600_000 + n,
+        );
+    }
+    app.seed(jan2_plays).await;
+    refresh(&app, &ada.user_id, jan_02).await;
+
+    let lists_jan2 = rotation_lists(&app, auth).await;
+    let needle_2031 = lists_jan2
+        .iter()
+        .find(|list| list["name"] == "Needle Drop 2031")
+        .expect("needle drop 2031 goes live in the same partial week");
+    assert_eq!(
+        needle_2031["rotation"]["year"],
+        json!(2031),
+        "{needle_2031}"
+    );
+    let id_2031 = needle_2031["id"].as_str().expect("id").to_owned();
+
+    // Turning rotation off deletes live Needle Drop 2031 but keeps handed-off 2030.
+    let (status, off) = call(
+        &app,
+        auth,
+        "PUT",
+        "/api/v3/me/rotation",
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{off}");
+    let (status_2031, _) = call(
+        &app,
+        auth,
+        "GET",
+        &format!("/api/v3/playlists/{id_2031}"),
+        None,
+    )
+    .await;
+    assert_eq!(status_2031, StatusCode::NOT_FOUND, "live 2031 deleted");
+    let (status_2030, kept_2030) = call(
+        &app,
+        auth,
+        "GET",
+        &format!("/api/v3/playlists/{id_2030}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status_2030,
+        StatusCode::OK,
+        "handed-off 2030 kept: {kept_2030}"
+    );
+    assert_eq!(kept_2030["kind"], "own", "{kept_2030}");
+    app.stop().await;
+}
