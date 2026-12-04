@@ -18,7 +18,7 @@ use super::mapping;
 use super::models::{
     AlbumAboutResponse, AlbumBasicInfo, AlbumEditionItem, AlbumEditionsResponse, AlbumImages,
     AlbumInfo, AlbumTrack, AlbumTracksInfo, CatalogSource, PluginDetails, PurchaseKind,
-    PurchaseLink, PurchaseOptionsResponse,
+    PurchaseLink, PurchaseOptionsResponse, audio_track_count, track_formats, video_discs,
 };
 use super::ports::PurchaseQuery;
 use super::{
@@ -427,17 +427,22 @@ impl Catalog {
             .flatten()
     }
 
-    /// The track count of each of `release_mbids` whose detail is held,
-    /// fresh or stale, over all its media; never dials out. A release not
-    /// held, or held with no tracks, is absent. Only the tracklist's
-    /// length is decoded, so a page of player albums stays cheap.
+    /// The audio track count ([`audio_track_count`]) of each of
+    /// `release_mbids` whose detail is held, fresh or stale; never dials
+    /// out. A release not held, or held with no audio tracks, is absent.
+    /// Only each track's medium format is decoded, so a page of player
+    /// albums stays cheap.
     pub async fn held_release_track_counts(
         &self,
         release_mbids: &[String],
     ) -> HashMap<String, u32> {
         #[derive(Deserialize)]
         struct Tracklist {
-            tracks: Vec<serde::de::IgnoredAny>,
+            tracks: Vec<TrackFormat>,
+        }
+        #[derive(Deserialize)]
+        struct TrackFormat {
+            media_format: Option<String>,
         }
         let keys: Vec<CacheKey> = release_mbids
             .iter()
@@ -448,7 +453,9 @@ impl Catalog {
             .iter()
             .zip(held)
             .filter_map(|(mbid, held)| {
-                let count = u32::try_from(held.flatten()?.tracks.len()).ok()?;
+                let tracks = held.flatten()?.tracks;
+                let count =
+                    audio_track_count(tracks.iter().map(|track| track.media_format.as_deref()));
                 (count > 0).then(|| (mbid.clone(), count))
             })
             .collect()
@@ -718,7 +725,8 @@ impl Catalog {
                 Some("ranked")
             };
             return Ok(AlbumTracksInfo {
-                total_tracks: u32::try_from(release.tracks.len()).unwrap_or(u32::MAX),
+                total_tracks: audio_track_count(track_formats(&release.tracks)),
+                video_discs: video_discs(&release.tracks),
                 total_length: (release.total_length > 0).then_some(release.total_length),
                 tracks: release.tracks,
                 label: release.label,
@@ -998,7 +1006,8 @@ impl Catalog {
             .await?
             .ok_or(CatalogError::NotFound)?;
         Ok(AlbumTracksInfo {
-            total_tracks: u32::try_from(release.tracks.len()).unwrap_or(u32::MAX),
+            total_tracks: audio_track_count(track_formats(&release.tracks)),
+            video_discs: video_discs(&release.tracks),
             total_length: (release.total_length > 0).then_some(release.total_length),
             tracks: release.tracks,
             label: release.label,

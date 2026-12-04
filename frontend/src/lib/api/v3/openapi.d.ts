@@ -12160,11 +12160,24 @@ export interface components {
             total_length?: number | null;
             /**
              * Format: int32
-             * @description Track count.
+             * @description How many of the tracks are audio: a video disc's tracks are listed
+             *     but not counted.
              */
             total_tracks: number;
             /** @description Tracks in disc and position order. */
             tracks: components["schemas"]["AlbumTrack"][];
+            /**
+             * @description The media that carry video, whose tracks are listed but never
+             *     counted or fetched.
+             */
+            video_discs?: components["schemas"]["AlbumVideoDisc"][];
+        };
+        /** @description A medium of an edition that carries video, not downloadable audio. */
+        AlbumVideoDisc: {
+            /** Format: int32 */
+            disc_number: number;
+            /** @description Its format as MusicBrainz names it, such as `DVD-Video`. */
+            format: string;
         };
         /** @description One catalog album. */
         AlbumView: {
@@ -12260,7 +12273,10 @@ export interface components {
              * @description Streamable tracks on this album.
              */
             track_count: number;
-            /** @description Tracks missing from this copy's edition, when filtering by missing tracks. */
+            /**
+             * @description How many tracks of its edition the copy is missing, as its album
+             *     page's plan counts them; only on the missing-tracks list.
+             */
             unowned_count?: number | null;
             /**
              * Format: int64
@@ -16468,8 +16484,16 @@ export interface components {
             label?: string | null;
             status?: string | null;
             title: string;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The edition's audio tracks: a video disc's tracks are not counted.
+             */
             track_count: number;
+            /**
+             * @description The media that carry video: their tracks are listed but never
+             *     counted or fetched.
+             */
+            video_discs: components["schemas"]["VideoDiscView"][];
         };
         /** @description The album's current or last edition fetch. */
         EditionFetchResponse: {
@@ -16627,8 +16651,8 @@ export interface components {
             is_current: boolean;
             kept_count: number;
             /**
-             * @description Edition tracks no file holds, including those a file is another
-             *     version of.
+             * @description Audio tracks of the edition no file holds, including those a file
+             *     is another version of. A video disc's tracks are not counted.
              */
             missing_count: number;
             other_version_count: number;
@@ -16641,8 +16665,11 @@ export interface components {
             same_album: boolean;
             title: string;
             tracks: components["schemas"]["EditionPlanTrackView"][];
-            /** @description Edition tracks the library does not hold in any identified version. */
-            unowned_count?: number;
+            /**
+             * @description Missing tracks no file is another version of: what "Get missing
+             *     tracks" asks for.
+             */
+            unowned_count: number;
         };
         /**
          * @description How DroppedNeedle picks between editions of one album when the files
@@ -30022,6 +30049,13 @@ export interface components {
             /** @description Release tag, or `dev` on a checkout build. */
             version: string;
         };
+        /** @description A medium of an edition that carries video, not downloadable audio. */
+        VideoDiscView: {
+            /** Format: int32 */
+            disc_number: number;
+            /** @description Its format as MusicBrainz names it, such as `DVD-Video`. */
+            format: string;
+        };
         /** @description Visibility-toggle body. */
         VisibilityBody: {
             /** @description True makes the playlist public; false makes it private. */
@@ -38278,7 +38312,10 @@ export interface operations {
                  *     `offset` to read one shuffle by position. Not with `after`.
                  */
                 seed?: number;
-                /** @description Only copies with unowned tracks on a locally known edition. */
+                /**
+                 * @description Only copies whose accepted edition has tracks no file holds, read
+                 *     from the release documents on file.
+                 */
                 missing_tracks?: boolean;
                 /** @description Default `name`. */
                 sort?: components["schemas"]["AlbumListSort"];
@@ -38390,7 +38427,10 @@ export interface operations {
     album_letters: {
         parameters: {
             query?: {
-                /** @description Only copies with unowned tracks on a locally known edition. */
+                /**
+                 * @description Only copies whose accepted edition has tracks no file holds, read
+                 *     from the release documents on file.
+                 */
                 missing_tracks?: boolean;
                 /** @description Default `name`. */
                 sort?: components["schemas"]["AlbumListSort"];

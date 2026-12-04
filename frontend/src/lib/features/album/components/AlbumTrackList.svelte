@@ -77,6 +77,8 @@
 		trackDownloadTasks?: Map<string, DownloadTask>;
 		/** The current edition's plan by disc and position; it decides which file holds a track. */
 		editionRows?: Map<string, FetchedEditionRow> | null;
+		/** The edition's video discs: listed dimmed, never counted, fetched or played. */
+		videoDiscs?: { disc_number: number; format: string }[];
 		releaseGroupMbid?: string;
 		releaseMbid?: string | null;
 		/** The caller's rating of each local track they rated, by track id. */
@@ -132,6 +134,7 @@
 		heldByPosition = new Map(),
 		trackDownloadTasks = new Map(),
 		editionRows = null,
+		videoDiscs = [],
 		releaseGroupMbid = '',
 		releaseMbid = null,
 		trackRatings = {},
@@ -142,6 +145,13 @@
 		onQuotaUpdate,
 		getTrackContextMenuItems
 	}: Props = $props();
+
+	const videoFormat = $derived(new Map(videoDiscs.map((disc) => [disc.disc_number, disc.format])));
+	// A video disc says so, and that its tracks are not counted.
+	function discHeading(disc: number): string {
+		const format = videoFormat.get(disc);
+		return format ? `Disc ${disc} · ${format} · not counted` : `Disc ${disc}`;
+	}
 
 	// Rows line their titles up behind a format column once any track has a file.
 	const reserveFormat = $derived(
@@ -203,12 +213,13 @@
 			<li
 				class="bg-base-300/60 px-3 pt-3 pb-1.5 font-mono text-xs font-bold tracking-[0.18em] text-muted uppercase sm:px-4"
 			>
-				Disc {section.discNumber}
+				{discHeading(section.discNumber)}
 			</li>
 		{/if}
 		{#each section.items as row (row.globalIndex)}
 			{@const track = row.track}
 			{@const trackDiscNumber = normalizeDiscNumber(track.disc_number)}
+			{@const video = videoFormat.has(trackDiscNumber)}
 			{@const tl = trackLinkMap.get(getDiscTrackKey(track)) ?? null}
 			{@const jellyfinTrack = resolveSourceTrack(
 				trackDiscNumber,
@@ -243,17 +254,17 @@
 				(playerStore.currentQueueItem?.discNumber ?? 1) === trackDiscNumber &&
 				playerStore.currentQueueItem?.trackNumber === track.position &&
 				playerStore.isPlaying}
-			{@const showJellyfinBtn = jellyfinEnabled && jellyfinMatch?.found}
-			{@const showLocalBtn = localfilesEnabled && localMatch?.found}
-			{@const showNavidromeBtn = navidromeEnabled && navidromeMatch?.found}
-			{@const showPlexBtn = plexEnabled && plexMatch?.found}
+			{@const showJellyfinBtn = !video && jellyfinEnabled && jellyfinMatch?.found}
+			{@const showLocalBtn = !video && localfilesEnabled && localMatch?.found}
+			{@const showNavidromeBtn = !video && navidromeEnabled && navidromeMatch?.found}
+			{@const showPlexBtn = !video && plexEnabled && plexMatch?.found}
 			{@const hasAnySource =
 				tl !== null ||
 				jellyfinTrack !== null ||
 				localTrack !== null ||
 				navidromeTrack !== null ||
 				plexTrack !== null}
-			{@const showPreview = !hasAnySource}
+			{@const showPreview = !video && !hasAnySource}
 			{@const editionRow =
 				editionRows?.get(
 					getDiscTrackKey({ disc_number: trackDiscNumber, track_number: track.position })
@@ -273,10 +284,11 @@
 			{@const trackTask = track.recording_id
 				? (trackDownloadTasks.get(track.recording_id) ?? null)
 				: null}
-			{@const showTrackDownload = !libMeta && !!trackTask}
-			{@const showRequest = !libMeta && !trackTask && !heldMeta && !!track.recording_id}
+			{@const showTrackDownload = !video && !libMeta && !!trackTask}
+			{@const showRequest = !video && !libMeta && !trackTask && !heldMeta && !!track.recording_id}
 			{@const upgradeRecordingId = track.recording_id ?? libMeta?.recording_mbid ?? null}
 			{@const showUpgrade =
+				!video &&
 				!!libMeta?.below_cutoff &&
 				authStore.isTrusted &&
 				!!upgradeRecordingId &&
@@ -286,7 +298,7 @@
 			<li
 				class="px-2 py-0.5 transition-colors hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] sm:px-4 {isCurrentlyPlaying
 					? 'bg-selected'
-					: 'hover:bg-base-content/4'}"
+					: 'hover:bg-base-content/4'} {video ? 'text-muted' : ''}"
 			>
 				<!-- One line from 640 up. Narrower, the format, length and status
 				     drop to a line under the title so the title keeps its room. -->
@@ -338,7 +350,7 @@
 								{/if}
 							</div>
 						{/if}
-						{#if editionRow?.missing}
+						{#if editionRow?.missing && !video}
 							<span class="shrink-0 sm:order-3">
 								{#if editionRow.fetchState === 'waiting' || editionRow.fetchState === 'fetching'}
 									<span class="badge badge-sm badge-info badge-outline">Fetching</span>
@@ -378,7 +390,7 @@
 						{localTrack && localTrack.size_bytes > 0 ? formatBytes(localTrack.size_bytes) : '—'}
 					</div>
 
-					{#if youtubeEnabled || showPreview || showJellyfinBtn || showLocalBtn || showNavidromeBtn || showPlexBtn || showRequest || showTrackDownload || heldMeta || showUpgrade}
+					{#if !video && (youtubeEnabled || showPreview || showJellyfinBtn || showLocalBtn || showNavidromeBtn || showPlexBtn || showRequest || showTrackDownload || heldMeta || showUpgrade)}
 						<div class="order-7 ml-auto flex shrink-0 items-center gap-1">
 							{#if showTrackDownload && trackTask}
 								<TrackDownloadStatus task={trackTask} />

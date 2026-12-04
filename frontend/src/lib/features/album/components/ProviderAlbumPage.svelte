@@ -623,6 +623,7 @@
 							heldByPosition={albumState.heldByPosition}
 							trackDownloadTasks={albumState.trackDownloadTasks}
 							editionRows={albumState.editionRows}
+							videoDiscs={tracksInfo.video_discs ?? []}
 							releaseGroupMbid={album.musicbrainz_id}
 							releaseMbid={tracksInfo.selected_release_mbid}
 							trackRatings={ratingsQuery.data?.tracks}

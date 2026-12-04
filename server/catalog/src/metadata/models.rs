@@ -13,6 +13,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::collections::state::AutoDownloadState;
 use droppedneedle_kernel::runtime_config::sections::ListenSource;
+use droppedneedle_library::matching::model::is_video_format;
 
 /// The recordings on one displayed album tracklist.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -599,14 +600,71 @@ pub struct AlbumTrack {
     pub media_format: Option<String>,
 }
 
+/// How many tracks, given each one's medium format, are audio: a track
+/// on a video medium (DVD, Blu-ray and the like, [`is_video_format`]) is
+/// never downloaded, so an edition's count leaves it out.
+#[must_use]
+pub fn audio_track_count<'a>(formats: impl IntoIterator<Item = Option<&'a str>>) -> u32 {
+    let audio = formats
+        .into_iter()
+        .filter(|format| !format.is_some_and(is_video_format))
+        .count();
+    u32::try_from(audio).unwrap_or(u32::MAX)
+}
+
+/// A medium of an edition that carries video, not downloadable audio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AlbumVideoDisc {
+    pub disc_number: u32,
+    /// Its format as MusicBrainz names it, such as `DVD-Video`.
+    pub format: String,
+}
+
+/// The media of `tracks` that carry video ([`is_video_format`]), in disc
+/// order.
+#[must_use]
+pub fn video_discs(tracks: &[AlbumTrack]) -> Vec<AlbumVideoDisc> {
+    let mut discs: Vec<AlbumVideoDisc> = Vec::new();
+    for track in tracks {
+        let Some(format) = track
+            .media_format
+            .as_deref()
+            .filter(|format| is_video_format(format))
+        else {
+            continue;
+        };
+        if !discs
+            .iter()
+            .any(|disc| disc.disc_number == track.disc_number)
+        {
+            discs.push(AlbumVideoDisc {
+                disc_number: track.disc_number,
+                format: format.to_owned(),
+            });
+        }
+    }
+    discs.sort_by_key(|disc| disc.disc_number);
+    discs
+}
+
+/// The medium formats of `tracks`, one per track, for [`audio_track_count`].
+pub fn track_formats(tracks: &[AlbumTrack]) -> impl Iterator<Item = Option<&str>> {
+    tracks.iter().map(|track| track.media_format.as_deref())
+}
+
 /// `GET /albums/{album_id}/tracks`: the tracklist of the edition the page
 /// shows (pinned, owned, or MusicBrainz's best).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AlbumTracksInfo {
     /// Tracks in disc and position order.
     pub tracks: Vec<AlbumTrack>,
-    /// Track count.
+    /// How many of the tracks are audio: a video disc's tracks are listed
+    /// but not counted.
     pub total_tracks: u32,
+    /// The media that carry video, whose tracks are listed but never
+    /// counted or fetched.
+    #[serde(default)]
+    pub video_discs: Vec<AlbumVideoDisc>,
     /// Total length in milliseconds, when any track has one.
     pub total_length: Option<u64>,
     /// First label.

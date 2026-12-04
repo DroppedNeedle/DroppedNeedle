@@ -1,7 +1,9 @@
 <!--
 	The edition's tracks beside the person's files, in the edition's order.
 	A track a file is another version of is one row with both lengths; files
-	the edition has no place for follow. Rows stack on a phone.
+	the edition has no place for follow. Rows stack on a phone. A video
+	disc's tracks are listed dimmed under a heading that says they are not
+	counted, and are never missing.
 	On the album's own edition a curator can match a file the edition did
 	not place to a track no file holds, and undo a match made that way until
 	DroppedNeedle writes the file. A track the server suggests for a file is
@@ -73,7 +75,7 @@
 
 	const lineId = $props.id();
 
-	type RowState = 'fits' | 'missing' | 'version' | 'extra' | 'second';
+	type RowState = 'fits' | 'missing' | 'video' | 'version' | 'extra' | 'second';
 	interface Side {
 		title: string;
 		length: number | null | undefined;
@@ -81,6 +83,8 @@
 	interface CompareRow {
 		key: string;
 		at: string;
+		/** The edition disc the row's track is on; none for a file the edition has no place for. */
+		disc: number | null;
 		edition: Side | null;
 		file: Side | null;
 		state: RowState;
@@ -95,7 +99,7 @@
 		suggested: string | null;
 	}
 
-	const CHIPS: Record<Exclude<RowState, 'fits' | 'missing'>, string> = {
+	const CHIPS: Record<Exclude<RowState, 'fits' | 'missing' | 'video'>, string> = {
 		version: 'Another version',
 		extra: 'Not on this edition',
 		second: 'Second copy'
@@ -103,6 +107,10 @@
 
 	const spot = (disc: number | null | undefined, position: number | null | undefined) =>
 		`${disc}.${position}`;
+
+	const videoFormat = $derived(
+		new Map(plan.edition.video_discs.map((disc) => [disc.disc_number, disc.format]))
+	);
 
 	const rows = $derived.by((): CompareRow[] => {
 		const files = new Map(plan.files.map((file) => [file.local_track_id, file]));
@@ -117,6 +125,7 @@
 			const row = {
 				key: track.release_track_mbid,
 				at,
+				disc: track.disc_number,
 				edition,
 				releaseTrack: track.release_track_mbid
 			};
@@ -149,7 +158,7 @@
 			return {
 				...row,
 				file: null,
-				state: 'missing',
+				state: videoFormat.has(track.disc_number) ? 'video' : 'missing',
 				fileId: null,
 				byHand: false,
 				written: false,
@@ -161,6 +170,7 @@
 			out.push({
 				key: file.local_track_id,
 				at: '',
+				disc: null,
 				edition: null,
 				file: { title: file.title, length: file.length_ms },
 				state: file.fate === 'extra' ? 'extra' : 'second',
@@ -257,8 +267,11 @@
 	const minorDiffCount = $derived(
 		rows.filter((row) => row.state === 'fits' && !isCleanMatch(row)).length
 	);
-	const unmatchedDiffCount = $derived(rows.filter((row) => row.state !== 'fits').length);
-	const diffRowCount = $derived(rows.length - cleanMatchCount);
+	// A video disc's tracks are never counted, so never unmatched.
+	const unmatchedDiffCount = $derived(
+		rows.filter((row) => row.state !== 'fits' && row.state !== 'video').length
+	);
+	const diffRowCount = $derived(minorDiffCount + unmatchedDiffCount);
 	const canCollapseClean = $derived(cleanMatchCount > 0 && diffRowCount > 0);
 	const visibleRows = $derived(
 		canCollapseClean && !showAllTracks ? rows.filter((row) => !isCleanMatch(row)) : rows
@@ -440,23 +453,36 @@
 		<span role="columnheader">Your file</span>
 		<span role="columnheader"><span class="sr-only">How it fits</span></span>
 	</div>
-	{#each visibleRows as row (row.key)}
+	{#each visibleRows as row, index (row.key)}
 		{@const title = row.file?.title ?? ''}
 		{@const differs = !isCleanMatch(row)}
+		{@const video = row.disc === null ? undefined : videoFormat.get(row.disc)}
+		{#if video && visibleRows[index - 1]?.disc !== row.disc}
+			<div class="border-b border-base-content/5 px-3 pt-3 pb-1.5" role="row">
+				<span
+					class="font-mono text-xs font-bold tracking-[0.18em] text-muted uppercase"
+					role="cell"
+				>
+					Disc {row.disc} · {video} · not counted
+				</span>
+			</div>
+		{/if}
 		<div
 			bind:this={rowEls[row.key]}
 			tabindex="-1"
 			class="grid scroll-mb-20 grid-cols-[2.5rem_minmax(0,1fr)] gap-x-3 gap-y-0.5 border-b border-base-content/5 px-3 py-2 text-sm last:border-b-0 md:grid-cols-[3rem_minmax(0,1fr)_minmax(0,1fr)_8.5rem] md:items-center {row.state ===
 			'missing'
 				? 'bg-warning/10'
-				: ''}"
+				: ''} {row.state === 'video' ? 'text-muted' : ''}"
 			role="row"
 		>
 			<span class="text-muted tabular-nums" role="cell">{row.at}</span>
 			<span class="min-w-0" role="cell">
 				{#if row.edition}
 					<span class="break-words">{row.edition.title}</span>
-					<span class="ml-1 text-muted tabular-nums">{formatDuration(row.edition.length)}</span>
+					<span class="ml-1 whitespace-nowrap text-muted tabular-nums">
+						{formatDuration(row.edition.length)}
+					</span>
 				{/if}
 			</span>
 			<span class="col-start-2 min-w-0 md:col-start-auto" role="cell">
@@ -465,7 +491,9 @@
 					<span class="break-words {differs ? 'font-mono text-xs text-base-content/80' : ''}">
 						{row.file.title}
 					</span>
-					<span class="ml-1 text-muted tabular-nums">{formatDuration(row.file.length)}</span>
+					<span class="ml-1 whitespace-nowrap text-muted tabular-nums">
+						{formatDuration(row.file.length)}
+					</span>
 					{#if canMatch}
 						{@const suggestion = freeTrack(row.suggested)}
 						{#if suggestion}
@@ -474,7 +502,7 @@
 							</span>
 						{/if}
 					{/if}
-				{:else}
+				{:else if row.state === 'missing'}
 					<span class="font-medium">Missing</span>
 				{/if}
 			</span>
@@ -486,7 +514,7 @@
 							{MATCHED_BY_HAND}
 						</span>
 					{/if}
-				{:else if row.state !== 'missing'}
+				{:else if row.state !== 'missing' && row.state !== 'video'}
 					<span class="badge badge-sm {row.state === 'version' ? 'badge-warning' : 'badge-ghost'}">
 						{CHIPS[row.state]}
 					</span>

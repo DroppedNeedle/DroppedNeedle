@@ -12,11 +12,12 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use droppedneedle_kernel::db::{CancelFlag, Db, DbError};
+use droppedneedle_library::edition::coverage;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension as _, Row};
+use tokio::sync::watch;
 
 use super::sql;
 use super::stores::{AlbumRecord, ArtistRecord, GenreRecord, StoreError, TrackRecord};
@@ -27,16 +28,138 @@ use super::stores::{AlbumRecord, ArtistRecord, GenreRecord, StoreError, TrackRec
 pub struct LocalCatalog {
     db: Db,
     totals: Arc<Mutex<Totals>>,
-    missing: Arc<tokio::sync::Mutex<Option<MissingAlbums>>>,
+    missing: Arc<watch::Sender<MissingState>>,
 }
 
+/// The copies the missing-tracks filter keeps, by album id, with how many
+/// tracks each is missing, and the key they were worked out at.
 #[derive(Clone, Debug)]
 pub(crate) struct MissingAlbums {
     pub(crate) counts: Arc<HashMap<String, usize>>,
+    /// The album ids as a JSON array, the list filter's bind.
     pub(crate) ids_json: String,
-    revision: i64,
-    read_at: Instant,
+    key: MissingKey,
 }
+
+impl MissingAlbums {
+    fn of(key: MissingKey, counts: HashMap<String, usize>) -> Result<Self, StoreError> {
+        let mut ids: Vec<_> = counts.keys().collect();
+        ids.sort_unstable();
+        let ids_json =
+            serde_json::to_string(&ids).map_err(|error| StoreError::Internal(error.to_string()))?;
+        Ok(Self {
+            counts: Arc::new(counts),
+            ids_json,
+            key,
+        })
+    }
+}
+
+/// The missing-tracks list as the store keeps it: the last one worked out,
+/// whether a pass is working out a newer one, how many passes have started
+/// and how the last one failed, if it did.
+#[derive(Debug, Default)]
+pub(crate) struct MissingState {
+    pub(crate) last: Option<MissingAlbums>,
+    pub(crate) running: bool,
+    pub(crate) passes: u64,
+    failed: Option<StoreError>,
+}
+
+/// The read the missing-tracks pass is logged under.
+const MISSING_PASS: &str = "library.albums.missing_tracks";
+
+/// The end of one missing-tracks pass. Dropped when the pass's thread is
+/// done, whether it worked the list out, failed, or never ran, so the
+/// store never waits on a pass that is gone.
+struct PassEnd {
+    missing: Arc<watch::Sender<MissingState>>,
+    result: Option<Result<MissingAlbums, StoreError>>,
+}
+
+impl Drop for PassEnd {
+    fn drop(&mut self) {
+        let result = self.result.take().unwrap_or_else(|| {
+            Err(StoreError::Internal(
+                "the missing-tracks pass stopped".to_owned(),
+            ))
+        });
+        if let Err(error) = &result {
+            tracing::warn!(%error, "the albums missing tracks could not be worked out");
+        }
+        self.missing.send_modify(|state| {
+            state.running = false;
+            match result {
+                Ok(found) => {
+                    state.last = Some(found);
+                    state.failed = None;
+                }
+                Err(error) => state.failed = Some(error),
+            }
+        });
+    }
+}
+
+/// The albums missing tracks at the key read in the same snapshot.
+fn work_out_missing(conn: &Connection) -> rusqlite::Result<(MissingKey, HashMap<String, usize>)> {
+    // One snapshot: the key kept with the counts must be the one they were
+    // worked out at, or a write between the two reads would be missed
+    // until the next one.
+    let key = conn
+        .prepare_cached(sql::MISSING_TRACKS_INPUTS.text())?
+        .query_row([], sql::MissingTracksInputs::read)
+        .map(MissingKey::of)?;
+    let copies = rows(conn, sql::ALBUMS_WITH_EDITIONS.text(), &[], |row| {
+        let row = sql::AlbumWithEdition::read(row)?;
+        Ok(coverage::CopyOnEdition {
+            album_id: row.album_id,
+            release_mbid: row.release_mbid,
+            indexed_count: usize::try_from(row.indexed_count).unwrap_or_default(),
+        })
+    })?;
+    Ok((key, coverage::unowned_by_copy(conn, copies)?))
+}
+
+/// Run `work` on a blocking thread. It runs to its end whether or not
+/// anyone awaits the handle.
+fn on_blocking_thread<T, F>(work: F) -> tokio::task::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+}
+
+/// What the missing-tracks counts read: the catalog revision moves with
+/// every catalog write, and the newest release document's row and fetch
+/// time move when a document lands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MissingKey {
+    catalog_revision: i64,
+    snapshot: Option<(i64, i64)>,
+}
+
+impl MissingKey {
+    fn of(row: sql::MissingTracksInputs) -> Self {
+        Self {
+            catalog_revision: row.catalog_revision,
+            snapshot: row
+                .snapshot_row
+                .zip(row.snapshot_fetched_at.map(|fetched| fetched.0)),
+        }
+    }
+
+    /// A list worked out at this key answers for `other`: no catalog write
+    /// and no release document landed between them. A document written
+    /// again keeps its row with a later fetch time, so the pair orders.
+    fn covers(&self, other: &Self) -> bool {
+        self.catalog_revision >= other.catalog_revision && self.snapshot >= other.snapshot
+    }
+}
+
+/// How long a request whose key is newer than the kept list waits for the
+/// pass that catches up, before it answers the kept list.
+const WAIT_FOR_NEWER: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// List totals counted at one catalog revision, by list and filter. Every
 /// catalog write moves the revision, which drops them all.
@@ -59,45 +182,130 @@ impl LocalCatalog {
         Self {
             db,
             totals: Arc::default(),
-            missing: Arc::default(),
+            missing: Arc::new(watch::channel(MissingState::default()).0),
         }
     }
 
-    /// Edition gaps are shared across all callers and offset pages. Refresh
-    /// on catalog writes and periodically for newly cached release documents.
+    /// The copies whose accepted edition has audio tracks no file holds in
+    /// any version, with how many, worked out from the release documents on
+    /// file without asking MusicBrainz. A pass works the list out again
+    /// once the catalog revision moves or another release document lands,
+    /// one pass at a time; it runs to its end and keeps its own result, so
+    /// a caller that stops waiting neither throws it away nor starts
+    /// another. A caller that reads a newer key than the kept list waits
+    /// up to [`WAIT_FOR_NEWER`] for a list at that key, so the refetch a
+    /// change sets off sees it; past that, or when the pass fails, it gets
+    /// the kept list. Only the first caller after a start waits as long as
+    /// the pass takes.
     pub(crate) async fn missing_albums(&self) -> Result<MissingAlbums, StoreError> {
-        let mut memo = self.missing.lock().await;
-        let revision = self
-            .read("library.catalog.revision", |conn| {
-                scalar(conn, sql::CATALOG_REVISION.text(), &[])
+        let key = self
+            .read("library.albums.missing_tracks.inputs", |conn| {
+                conn.prepare_cached(sql::MISSING_TRACKS_INPUTS.text())?
+                    .query_row([], sql::MissingTracksInputs::read)
+                    .map(MissingKey::of)
             })
             .await?;
-        if let Some(missing) = memo.as_ref()
-            && missing.revision == revision
-            && missing.read_at.elapsed() < Duration::from_secs(30)
-        {
-            return Ok(missing.clone());
-        }
-        let counts = self
-            .read_long("library.albums.missing_tracks", |conn| {
-                let copies = rows(conn, sql::ALBUMS_WITH_EDITIONS.text(), &[], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })?;
-                droppedneedle_library::edition::coverage::unowned_by_copy(conn, copies)
-            })
-            .await?;
-        let mut ids: Vec<_> = counts.keys().collect();
-        ids.sort_unstable();
-        let ids_json =
-            serde_json::to_string(&ids).map_err(|error| StoreError::Internal(error.to_string()))?;
-        let result = MissingAlbums {
-            counts: Arc::new(counts),
-            ids_json,
-            revision,
-            read_at: Instant::now(),
+        let current = |state: &MissingState| {
+            state
+                .last
+                .as_ref()
+                .is_some_and(|last| last.key.covers(&key))
         };
-        *memo = Some(result.clone());
-        Ok(result)
+        let gone = |error: watch::error::RecvError| {
+            StoreError::Internal(format!("{MISSING_PASS}: {error}"))
+        };
+        let deadline = tokio::time::Instant::now() + WAIT_FOR_NEWER;
+        let mut seen = self.missing.subscribe();
+        loop {
+            let mut start = false;
+            self.missing.send_if_modified(|state| {
+                if state.running || current(state) {
+                    return false;
+                }
+                state.running = true;
+                state.passes += 1;
+                start = true;
+                true
+            });
+            if start {
+                self.start_missing_pass();
+            }
+            let kept = seen.borrow().last.is_some();
+            let (last, failed, running) = if kept {
+                let waited = match tokio::time::timeout_at(
+                    deadline,
+                    seen.wait_for(|state| current(state) || !state.running),
+                )
+                .await
+                {
+                    Ok(Ok(state)) => {
+                        Some((state.last.clone(), state.failed.clone(), state.running))
+                    }
+                    Ok(Err(error)) => return Err(gone(error)),
+                    Err(_) => None,
+                };
+                // A pass that takes longer leaves its list to the next
+                // caller; this one gets the kept list.
+                let Some(waited) = waited else {
+                    return seen.borrow().last.clone().ok_or_else(|| {
+                        StoreError::Internal(format!("{MISSING_PASS} dropped its list"))
+                    });
+                };
+                waited
+            } else {
+                let state = seen
+                    .wait_for(|state| state.last.is_some() || !state.running)
+                    .await
+                    .map_err(gone)?;
+                (state.last.clone(), state.failed.clone(), state.running)
+            };
+            match (last, failed) {
+                // A list at this key, a pass that failed, or no time left:
+                // the kept list answers.
+                (Some(last), failed)
+                    if last.key.covers(&key)
+                        || running
+                        || failed.is_some()
+                        || tokio::time::Instant::now() >= deadline =>
+                {
+                    return Ok(last);
+                }
+                // An older pass ended: start the one for this key.
+                (Some(_), _) => {}
+                (None, Some(error)) => return Err(error),
+                (None, None) => {
+                    return Err(StoreError::Internal(format!(
+                        "{MISSING_PASS} ended with no list"
+                    )));
+                }
+            }
+        }
+    }
+
+    /// Start a missing-tracks pass on the long pool, detached: the thread
+    /// keeps its result, or logs why there is none, through [`PassEnd`].
+    fn start_missing_pass(&self) {
+        let db = self.db.clone();
+        let end = PassEnd {
+            missing: Arc::clone(&self.missing),
+            result: None,
+        };
+        drop(on_blocking_thread(move || {
+            // The whole guard moves to the thread, so it ends with the pass.
+            let mut end = end;
+            let worked_out = db
+                .read_long(MISSING_PASS, &CancelFlag::never(), |conn| {
+                    work_out_missing(conn).map_err(DbError::from)
+                })
+                .map_err(|error| StoreError::db(MISSING_PASS, error));
+            end.result = Some(worked_out.and_then(|(key, counts)| MissingAlbums::of(key, counts)));
+        }));
+    }
+
+    /// The missing-tracks list as the store keeps it, to watch a pass.
+    #[cfg(test)]
+    pub(crate) fn watch_missing(&self) -> watch::Receiver<MissingState> {
+        self.missing.subscribe()
     }
 
     /// The database, for a person's Discover answers the catalog pages
@@ -158,6 +366,13 @@ impl LocalCatalog {
             .totals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Totals::default();
+    }
+
+    /// Drop the missing-tracks counts, as a catalog write does: the timings
+    /// work them out cold this way.
+    #[cfg(test)]
+    pub(crate) fn forget_missing(&self) {
+        self.missing.send_modify(|state| state.last = None);
     }
 
     /// The album counts per primary format at the catalog revision now:
@@ -261,7 +476,7 @@ impl LocalCatalog {
         R: Send + 'static,
     {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || {
+        on_blocking_thread(move || {
             db.read_long(name, &CancelFlag::never(), move |conn| {
                 op(conn).map_err(DbError::from)
             })

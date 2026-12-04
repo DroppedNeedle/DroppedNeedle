@@ -8,9 +8,10 @@
 
 <script lang="ts">
 	// The library lists' filter button: a track count bound, the formats to
-	// keep (With) or hide (Without), each with its count, and the caller's
-	// star rating. Each category has its own direction. The menu changes the
-	// filters as it goes; the list follows. A category is shown only when
+	// keep (With) or hide (Without), each with its count, the caller's star
+	// rating, and switches for favourites and for albums missing tracks of
+	// their edition. Each category has its own direction. The menu changes
+	// the filters as it goes; the list follows. A category is shown only when
 	// the page passes its handler. On the album list the button reads as
 	// the format select it leads with.
 	import { Check, Layers, ListFilter, X } from 'lucide-svelte';
@@ -43,6 +44,7 @@
 		/** Narrow a main library list to favourited items only. */
 		favoritesOnly?: boolean;
 		onFavoritesOnly?: (value: boolean) => void;
+		/** Narrow the album list to copies missing tracks of their edition. */
 		missingTracks?: boolean;
 		onMissingTracks?: (enabled: boolean) => void;
 		/** Reset all filters together when the list stores them in the URL. */
@@ -136,6 +138,17 @@
 	class={formatCounts && onFormats ? 'sm:w-58' : ''}
 >
 	{#snippet children(close)}
+		<!-- First, so a phone reaches it without scrolling the tall panel. -->
+		{#if onMissingTracks}
+			<ToggleRow
+				label="Missing tracks"
+				bind:checked={() => missingTracks, (value) => onMissingTracks(value)}
+			/>
+			{#if onMinTracks || (formatCounts && onFormats) || onRating || onFavoritesOnly}
+				<div class="divider my-0"></div>
+			{/if}
+		{/if}
+
 		{#if onMinTracks}
 			<div class="space-y-2">
 				<div class="flex items-center justify-between">
@@ -271,16 +284,6 @@
 			<ToggleRow
 				label="Favourites only"
 				bind:checked={() => favoritesOnly, (value) => onFavoritesOnly(value)}
-			/>
-		{/if}
-
-		{#if onMissingTracks}
-			{#if onMinTracks || (formatCounts && onFormats) || onRating || onFavoritesOnly}
-				<div class="divider my-0"></div>
-			{/if}
-			<ToggleRow
-				label="Missing Tracks"
-				bind:checked={() => missingTracks, (value) => onMissingTracks(value)}
 			/>
 		{/if}
 

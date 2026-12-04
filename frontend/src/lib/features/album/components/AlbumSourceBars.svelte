@@ -135,7 +135,7 @@
 			sourceLabel="Jellyfin"
 			sourceColor="rgb(var(--brand-jellyfin))"
 			trackCount={jellyfinMatch.tracks.length}
-			totalTracks={tracksInfo.tracks.length}
+			totalTracks={tracksInfo.total_tracks}
 			onPlayAll={jellyfinCallbacks.onPlayAll}
 			onShuffle={jellyfinCallbacks.onShuffle}
 			onAddAllToQueue={jellyfinCallbacks.onAddAllToQueue}
@@ -157,7 +157,7 @@
 			sourceLabel="Local Files"
 			sourceColor="var(--color-accent)"
 			trackCount={localHeldCount}
-			totalTracks={tracksInfo.tracks.length}
+			totalTracks={tracksInfo.total_tracks}
 			extraBadge={localMatch.primary_format?.toUpperCase() ?? null}
 			onPlayAll={localCallbacks.onPlayAll}
 			onShuffle={localCallbacks.onShuffle}
@@ -181,7 +181,7 @@
 			sourceLabel="Navidrome"
 			sourceColor="rgb(var(--brand-navidrome))"
 			trackCount={navidromeMatch.tracks.length}
-			totalTracks={tracksInfo.tracks.length}
+			totalTracks={tracksInfo.total_tracks}
 			onPlayAll={navidromeCallbacks.onPlayAll}
 			onShuffle={navidromeCallbacks.onShuffle}
 			onAddAllToQueue={navidromeCallbacks.onAddAllToQueue}
@@ -203,7 +203,7 @@
 			sourceLabel="Plex"
 			sourceColor="rgb(var(--brand-plex))"
 			trackCount={plexMatch.tracks.length}
-			totalTracks={tracksInfo.tracks.length}
+			totalTracks={tracksInfo.total_tracks}
 			onPlayAll={plexCallbacks.onPlayAll}
 			onShuffle={plexCallbacks.onShuffle}
 			onAddAllToQueue={plexCallbacks.onAddAllToQueue}

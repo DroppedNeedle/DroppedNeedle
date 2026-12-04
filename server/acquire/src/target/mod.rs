@@ -24,6 +24,8 @@ pub mod soulseek;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use droppedneedle_library::matching::model::is_video_format;
+
 use self::lookup::{AlbumLookup, AlbumRelease};
 use self::reasons::TrackReason;
 use super::downloads::journal::Journal;
@@ -204,12 +206,7 @@ impl Targets {
         Ok(Some(
             tracks
                 .into_iter()
-                .filter(|track| {
-                    !track
-                        .media_format
-                        .as_deref()
-                        .is_some_and(lookup::is_video_format)
-                })
+                .filter(|track| !track.media_format.as_deref().is_some_and(is_video_format))
                 .map(|track| ExpectedTrack {
                     track_number: i64::from(track.position),
                     disc_number: i64::from(track.disc_number),

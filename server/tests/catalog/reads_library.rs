@@ -311,13 +311,75 @@ async fn sqlite_fixture() -> SqliteFixture {
     }
 }
 
+/// A release document for the missing-tracks tests: one disc of `tracks`
+/// by `artist`, 200 s each, then a medium for each `(position, format)` in
+/// `extra` holding one bonus track.
+fn release_document(
+    id: &str,
+    group: &str,
+    title: &str,
+    artist: &str,
+    tracks: &[&str],
+    extra: &[(u32, &str)],
+) -> droppedneedle_library::matching::model::Release {
+    use droppedneedle_library::matching::model::{
+        CreditedArtist, Release, ReleaseMedium, ReleaseTrack,
+    };
+    let mut release = Release {
+        id: id.into(),
+        release_group_id: group.into(),
+        title: title.into(),
+        artists: vec![CreditedArtist {
+            name: artist.into(),
+            ..Default::default()
+        }],
+        tracks: tracks
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let position = u32::try_from(index + 1).unwrap();
+                ReleaseTrack {
+                    id: format!("{id}-{position}"),
+                    recording_id: format!("{id}-rec-{position}"),
+                    title: (*name).into(),
+                    disc: 1,
+                    position,
+                    absolute_position: position,
+                    length_ms: Some(200_000),
+                    ..Default::default()
+                }
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let count = u32::try_from(tracks.len()).unwrap();
+    for (position, format) in extra {
+        release.media.push(ReleaseMedium {
+            position: *position,
+            format: Some((*format).into()),
+            track_count: 1,
+            ..Default::default()
+        });
+        release.tracks.push(ReleaseTrack {
+            id: format!("{id}-medium-{position}"),
+            title: format!("Bonus {format}"),
+            disc: *position,
+            position: 1,
+            absolute_position: count + position,
+            ..Default::default()
+        });
+    }
+    release
+}
+
+/// The missing-tracks filter lists, before paging, each copy whose
+/// accepted edition has audio tracks no file holds, with how many: each
+/// copy against its own edition, a video disc left out. A release
+/// document that lands without a catalog write is picked up.
 #[tokio::test]
 async fn missing_albums_use_each_copys_edition_before_paging() {
-    use droppedneedle_kernel::{clock::SystemClock, db::Lane};
-    use droppedneedle_library::{
-        identify::sqlite::SqliteIdentifyStore,
-        matching::model::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack},
-    };
+    use droppedneedle_kernel::{db::Lane, test_support::ManualClock};
+    use droppedneedle_library::identify::sqlite::SqliteIdentifyStore;
 
     let fixture = sqlite_fixture().await;
     seed(
@@ -334,85 +396,55 @@ async fn missing_albums_use_each_copys_edition_before_paging() {
                 ('t2','musicbrainz','edition-long','edition-long-2','rec-closer','manual',1000);",
     )
     .await;
-    let store = SqliteIdentifyStore::new(fixture.runtime.db().clone(), Arc::new(SystemClock));
-    for (id, group, title, artist, tracks) in [
-        (
-            "edition-long",
-            "rg1",
-            "First Light",
-            "Aurora",
-            &["Opener", "Closer", "Gone"][..],
-        ),
-        (
-            "edition-short",
-            "rg1",
-            "Second Dawn",
-            "Aurora",
-            &["Single"][..],
-        ),
-        (
-            "edition-peak",
-            "rg2",
-            "Lone Peak",
-            "Boreal",
-            &["Peak", "Encore"][..],
-        ),
-    ] {
-        let mut release = Release {
-            id: id.into(),
-            release_group_id: group.into(),
-            title: title.into(),
-            artists: vec![CreditedArtist {
-                name: artist.into(),
-                ..Default::default()
-            }],
-            tracks: tracks
-                .iter()
-                .enumerate()
-                .map(|(index, name)| {
-                    let position = u32::try_from(index + 1).unwrap();
-                    ReleaseTrack {
-                        id: format!("{id}-{position}"),
-                        recording_id: format!("{id}-rec-{position}"),
-                        title: (*name).into(),
-                        disc: 1,
-                        position,
-                        absolute_position: position,
-                        ..Default::default()
-                    }
-                })
-                .collect(),
-            ..Default::default()
-        };
-        if id == "edition-peak" {
-            for (position, format) in [(2, " DVD-Video "), (3, "DVD-Audio")] {
-                release.media.push(ReleaseMedium {
-                    position,
-                    format: Some(format.into()),
-                    track_count: 1,
-                    ..Default::default()
-                });
-                release.tracks.push(ReleaseTrack {
-                    id: format!("{id}-medium-{position}"),
-                    title: format!("Bonus {format}"),
-                    disc: position,
-                    position: 1,
-                    absolute_position: position + 1,
-                    ..Default::default()
-                });
-            }
-        }
+    let store = SqliteIdentifyStore::new(
+        fixture.runtime.db().clone(),
+        Arc::new(ManualClock::at(1_790_000_000_000)),
+    );
+    let keep = |release| {
         store
             .save_release(&release, Lane::Foreground)
-            .expect("release is cached");
-    }
+            .expect("release is kept");
+    };
+    keep(release_document(
+        "edition-long",
+        "rg1",
+        "First Light",
+        "Aurora",
+        &["Opener", "Closer", "Gone"],
+        &[],
+    ));
+    keep(release_document(
+        "edition-short",
+        "rg1",
+        "Second Dawn",
+        "Aurora",
+        &["Single"],
+        &[],
+    ));
 
     let auth = AuthRig::new("missing-album-copies").await;
-    let router = || app(deps(&auth, fixture.runtime.db(), None), Some(ADA));
+    let shared = deps(&auth, fixture.runtime.db(), None);
+    let router = || app(shared.clone(), Some(ADA));
     let url = "/api/v3/library/albums?missing_tracks=true&limit=1";
+    let (status, before) = get(router(), url).await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(
+        before["total"], 1,
+        "only al1's edition is on file: {before}"
+    );
+    keep(release_document(
+        "edition-peak",
+        "rg2",
+        "Lone Peak",
+        "Boreal",
+        &["Peak", "Encore"],
+        &[(2, " DVD-Video "), (3, "DVD-Audio")],
+    ));
+
+    // The request that meets the new document waits for the pass it starts.
     let (status, first) = get(router(), url).await;
     assert_eq!(status, StatusCode::OK, "{first}");
-    assert_eq!(first["total"], 2, "{first}");
+    assert_eq!(first["total"], 2, "the new document counts: {first}");
     assert_eq!(first["items"][0]["id"], "al1", "{first}");
     assert_eq!(first["items"][0]["unowned_count"], 1, "{first}");
     let cursor = first["next"].as_str().expect("next copy");
@@ -434,6 +466,172 @@ async fn missing_albums_use_each_copys_edition_before_paging() {
         ["F", "L"],
         "{letters}"
     );
+}
+
+/// An unconfirmed guess names a release the files may not be: the
+/// missing-tracks filter never lists it, whatever that release lacks.
+#[tokio::test]
+async fn missing_albums_leave_out_a_guessed_edition() {
+    use droppedneedle_kernel::{db::Lane, test_support::ManualClock};
+    use droppedneedle_library::identify::sqlite::SqliteIdentifyStore;
+
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "UPDATE local_album_external_identities SET release_mbid='edition-long' WHERE local_album_id='al1';
+         INSERT INTO local_album_external_identities
+         (local_album_id,provider,release_group_mbid,release_mbid,decision_source,selected_at)
+         VALUES ('al3','musicbrainz','rg2','edition-peak','automatic',1000);
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, updated_at)
+         VALUES ('al3', 'unconfirmed', 'UNCONFIRMED_MATCH', 1000);",
+    )
+    .await;
+    let store = SqliteIdentifyStore::new(
+        fixture.runtime.db().clone(),
+        Arc::new(ManualClock::at(1_790_000_000_000)),
+    );
+    for release in [
+        release_document(
+            "edition-long",
+            "rg1",
+            "First Light",
+            "Aurora",
+            &["Opener", "Closer", "Gone"],
+            &[],
+        ),
+        release_document(
+            "edition-peak",
+            "rg2",
+            "Lone Peak",
+            "Boreal",
+            &["Peak", "Encore"],
+            &[],
+        ),
+    ] {
+        store
+            .save_release(&release, Lane::Foreground)
+            .expect("release is kept");
+    }
+    let auth = AuthRig::new("missing-album-guess").await;
+    let (status, listed) = get(
+        app(deps(&auth, fixture.runtime.db(), None), Some(ADA)),
+        "/api/v3/library/albums?missing_tracks=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(sorted_ids(&listed["items"], "id"), ["al1"], "{listed}");
+}
+
+/// A copy's count on the missing-tracks list is its album page's: the
+/// edition plan's `unowned_count`, for a copy whose files all sit on
+/// tracks and for one whose files the plan scores, with a file that is
+/// another version of a track and a video disc.
+#[tokio::test]
+async fn missing_tracks_count_is_the_album_pages() {
+    use droppedneedle_kernel::db::Lane;
+
+    let app = TestApp::start("missing-tracks-pin").await;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    app.seed(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES \
+         ('mp-a1', 'Aurora', 'aurora', 'group', 1000, 1000), \
+         ('mp-a2', 'Boreal', 'boreal', 'person', 1000, 1000);
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_name, album_artist_name_folded, album_artist_id, year, grouping_source, \
+         created_at, updated_at) VALUES \
+         ('mp-scored', 'r1', 'mp1', 'First Light', 'first light', 'Aurora', 'aurora', 'mp-a1', 1994, 'automatic', 1000, 1000), \
+         ('mp-placed', 'r1', 'mp2', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 'mp-a2', 1995, 'automatic', 1000, 1000);
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \
+         file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name, artist_name_folded, \
+         album_title, album_title_folded, album_artist_name, album_artist_name_folded, \
+         disc_number, track_number, year, duration_seconds, file_format, availability, \
+         ingest_source, imported_at, membership_source) VALUES \
+         ('mp-s1', 'mp-scored', 'r1', '/m/s1.flac', 's1.flac', 'hs1', 4000000, 1, 'ss1', 'Opener', 'opener', \
+          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 1, 1994, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+         ('mp-s2', 'mp-scored', 'r1', '/m/s2.flac', 's2.flac', 'hs2', 4000000, 1, 'ss2', 'Closer', 'closer', \
+          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 2, 1994, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+         ('mp-s4', 'mp-scored', 'r1', '/m/s4.flac', 's4.flac', 'hs4', 4000000, 1, 'ss4', 'Gone', 'gone', \
+          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 9, 1994, 290.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+         ('mp-p1', 'mp-placed', 'r1', '/m/p1.flac', 'p1.flac', 'hp1', 4000000, 1, 'sp1', 'Peak', 'peak', \
+          'Boreal', 'boreal', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 1, 1, 1995, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+         ('mp-p2', 'mp-placed', 'r1', '/m/p2.flac', 'p2.flac', 'hp2', 4000000, 1, 'sp2', 'Encore', 'encore', \
+          'Boreal', 'boreal', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 1, 2, 1995, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic');
+         INSERT INTO local_album_external_identities \
+         (local_album_id, provider, release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('mp-scored', 'musicbrainz', 'mp-rg1', 'mp-long', 'manual', 1000), \
+         ('mp-placed', 'musicbrainz', 'mp-rg2', 'mp-peak', 'manual', 1000);
+         INSERT INTO local_track_external_identities \
+         (local_track_id, provider, release_mbid, release_track_mbid, recording_mbid, decision_source, selected_at) VALUES \
+         ('mp-s1', 'musicbrainz', 'mp-long', 'mp-long-1', 'mp-long-rec-1', 'manual', 1000), \
+         ('mp-p1', 'musicbrainz', 'mp-peak', 'mp-peak-1', 'mp-peak-rec-1', 'manual', 1000), \
+         ('mp-p2', 'musicbrainz', 'mp-peak', 'mp-peak-2', 'mp-peak-rec-2', 'manual', 1000);",
+    )
+    .await;
+    let store = &app.state().library.identify_store;
+    for release in [
+        release_document(
+            "mp-long",
+            "mp-rg1",
+            "First Light",
+            "Aurora",
+            &["Opener", "Closer", "Middle", "Gone"],
+            &[(2, "DVD-Video")],
+        ),
+        release_document(
+            "mp-peak",
+            "mp-rg2",
+            "Lone Peak",
+            "Boreal",
+            &["Peak", "Encore", "Summit"],
+            &[],
+        ),
+    ] {
+        store
+            .save_release(&release, Lane::Foreground)
+            .expect("release is kept");
+    }
+
+    let (status, list) = app
+        .call(
+            "GET",
+            "/api/v3/library/albums?missing_tracks=true",
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let listed: HashMap<&str, &Value> = list["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|album| (album["id"].as_str().expect("id"), &album["unowned_count"]))
+        .collect();
+    for album in ["mp-scored", "mp-placed"] {
+        let (status, plan) = app
+            .call(
+                "GET",
+                &format!("/api/v3/library/albums/{album}/edition/plan"),
+                &headers,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        assert_eq!(plan["unowned_count"], 1, "{album}: {plan}");
+        assert_eq!(
+            listed.get(album),
+            Some(&&plan["unowned_count"]),
+            "{album}: {list}"
+        );
+        if album == "mp-scored" {
+            assert_eq!(
+                (&plan["missing_count"], &plan["other_version_count"]),
+                (&serde_json::json!(2), &serde_json::json!(1)),
+                "the video disc is not missing, Gone is another version: {plan}"
+            );
+        }
+    }
+    app.stop().await;
 }
 
 /// The store reads the seeded catalog back: album lists with their counts,

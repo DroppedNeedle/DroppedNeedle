@@ -64,6 +64,8 @@ struct Gap {
     versions: Vec<((u32, u32), ReplaceVersion)>,
     /// Tracks a file of the copy is another version of, asked for or not.
     other_versions: usize,
+    /// The edition has video discs, whose tracks are never asked for.
+    has_video: bool,
     /// The copy's files are left as they are (see [`copy_is_held`]).
     held: bool,
     estimate_bytes: u64,
@@ -112,6 +114,7 @@ fn gap_of(plan: &EditionPlan, below: &[String], replace: bool, held: bool) -> Ga
         artist_name: plan.artist_name.clone(),
         title: plan.title.clone(),
         total_tracks: count(plan.audio_tracks().count()),
+        has_video: plan.audio_tracks().count() < plan.tracks.len(),
         estimate_bytes: missing
             .iter()
             .chain(&upgrades)
@@ -386,14 +389,19 @@ impl RequestsService {
         if let Some(gap) = &gap {
             if gap.missing.is_empty() && gap.upgrades.is_empty() && gap.versions.is_empty() {
                 response.status = EditionAcquireStatus::AlreadyComplete;
+                let every = if gap.has_video {
+                    "Every audio track"
+                } else {
+                    "Every track"
+                };
                 response.message = if gap.other_versions > 0 {
                     format!(
-                        "Every track of this edition is in your library, {} of them in another \
+                        "{every} of this edition is in your library, {} of them in another \
                          version.{kept_note}",
                         gap.other_versions
                     )
                 } else {
-                    "Every track of this edition is already in your library.".to_owned()
+                    format!("{every} of this edition is already in your library.")
                 };
                 return Ok(response);
             }
@@ -716,7 +724,7 @@ mod tests {
                 track(3, Some("f3")),
                 track(4, None),
             ],
-            files: ["f1", "f3", "alt4", "alt4b"]
+            files: ["f1", "f3", "alt4"]
                 .iter()
                 .map(|id| PlanFile {
                     local_track_id: (*id).into(),
@@ -742,5 +750,34 @@ mod tests {
         assert_eq!(gap.upgrades, vec![(1, 3)]);
         assert_eq!(gap.total_tracks, 4);
         assert!(gap.estimate_bytes >= 2 * TRACK_FLOOR_BYTES);
+    }
+
+    // A video disc's tracks are never asked for and do not count toward
+    // the edition's tracks; held or missing, the audio is what counts.
+    #[test]
+    fn leaves_a_video_disc_out() {
+        let video = |position: u32| PlanTrack {
+            disc: 2,
+            ..track(position, None)
+        };
+        let plan = EditionPlan {
+            local_album_id: "al".into(),
+            release_group_mbid: "rg".into(),
+            release_mbid: "rel".into(),
+            title: "Album".into(),
+            artist_name: "Artist".into(),
+            is_current: true,
+            same_album: true,
+            edition: EditionFacts {
+                video_discs: vec![2],
+                ..EditionFacts::default()
+            },
+            tracks: vec![track(1, Some("f1")), track(2, None), video(1), video(2)],
+            files: Vec::new(),
+        };
+        let gap = gap_of(&plan, &[], false, false);
+        assert_eq!(gap.missing, vec![(1, 2)]);
+        assert_eq!(gap.total_tracks, 2);
+        assert!(gap.has_video);
     }
 }

@@ -45,19 +45,23 @@
 			<span class="mr-1" aria-hidden="true">·</span>{album.artist_name}
 		{/if}
 	{/snippet}
+	<!-- A copy missing tracks says how many on a line of its own, under the
+	     count: a tile is too narrow for both on one. -->
 	{#snippet footer()}
 		<p class="flex flex-wrap items-center gap-x-1 font-mono text-xs leading-tight text-muted">
 			<Music class="size-3 shrink-0" aria-hidden="true" />
 			<span class="whitespace-nowrap">
 				{trackCountLabel(album.track_count, album.expected_track_count)}
 			</span>
-			{#if album.unowned_count}
-				<span class="whitespace-nowrap">· {album.unowned_count} missing</span>
-			{/if}
 			{#if kind}
 				<span class="whitespace-nowrap"><span aria-hidden="true" class="mr-1">·</span>{kind}</span>
 			{/if}
 		</p>
+		{#if album.unowned_count}
+			<p class="mt-0.5 pl-4 font-mono text-xs leading-tight text-muted">
+				{album.unowned_count} missing
+			</p>
+		{/if}
 	{/snippet}
 	{#snippet overlay()}
 		<div class="absolute top-2 right-2 z-10">

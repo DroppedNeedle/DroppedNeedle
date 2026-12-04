@@ -838,6 +838,7 @@ const WORKER_CHILD: &str = "a landing or review the download worker waits for";
 const REQUEST: &str = "blocking file or store work, awaited by the request that runs it";
 const CATALOG_WARM: &str =
     "a background catalog warm a read starts, once per key; it logs its own end";
+const CATALOG_LONG_READ: &str = "the catalog's long-pool reads, each awaited by its request, and the missing-tracks pass a read starts, one at a time, which keeps its own result and logs its own failure";
 const DISCOVER_BUILD: &str = "a discover or home build a visit starts; it logs its own end";
 const SESSION_TOUCH: &str = "a session's last-seen touch, queued off the request path, one per session; it logs its own failure";
 const WARM_ENQUEUE: &str =
@@ -918,8 +919,8 @@ const SPAWN_SITES: &[(&str, usize, &str)] = &[
     // The collections store's long background read: `Db::read_long` blocks.
     ("catalog/src/collections/db.rs", 1, AWAITED),
     ("catalog/src/local/file_lyrics.rs", 1, REQUEST),
-    ("catalog/src/local/store.rs", 1, REQUEST),
-    ("catalog/src/local/perf_tests.rs", 1, BENCHMARKS),
+    ("catalog/src/local/store.rs", 1, CATALOG_LONG_READ),
+    ("catalog/src/local/perf_tests.rs", 2, BENCHMARKS),
     ("catalog/src/artwork/cache.rs", 1, IMAGE_WORK),
     ("catalog/src/artwork/cache.rs", 1, COVER_INDEX_LOAD),
     ("catalog/src/artwork/local.rs", 2, IMAGE_WORK),

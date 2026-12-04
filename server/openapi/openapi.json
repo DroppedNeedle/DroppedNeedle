@@ -10366,7 +10366,7 @@
           {
             "name": "missing_tracks",
             "in": "query",
-            "description": "Only copies with unowned tracks on a locally known edition.",
+            "description": "Only copies whose accepted edition has tracks no file holds, read\nfrom the release documents on file.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -10586,7 +10586,7 @@
           {
             "name": "missing_tracks",
             "in": "query",
-            "description": "Only copies with unowned tracks on a locally known edition.",
+            "description": "Only copies whose accepted edition has tracks no file holds, read\nfrom the release documents on file.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -44122,7 +44122,7 @@
           "total_tracks": {
             "type": "integer",
             "format": "int32",
-            "description": "Track count.",
+            "description": "How many of the tracks are audio: a video disc's tracks are listed\nbut not counted.",
             "minimum": 0
           },
           "tracks": {
@@ -44131,6 +44131,32 @@
               "$ref": "#/components/schemas/AlbumTrack"
             },
             "description": "Tracks in disc and position order."
+          },
+          "video_discs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumVideoDisc"
+            },
+            "description": "The media that carry video, whose tracks are listed but never\ncounted or fetched."
+          }
+        }
+      },
+      "AlbumVideoDisc": {
+        "type": "object",
+        "description": "A medium of an edition that carries video, not downloadable audio.",
+        "required": [
+          "disc_number",
+          "format"
+        ],
+        "properties": {
+          "disc_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string",
+            "description": "Its format as MusicBrainz names it, such as `DVD-Video`."
           }
         }
       },
@@ -44295,7 +44321,7 @@
               "integer",
               "null"
             ],
-            "description": "Tracks missing from this copy's edition, when filtering by missing tracks.",
+            "description": "How many tracks of its edition the copy is missing, as its album\npage's plan counts them; only on the missing-tracks list.",
             "minimum": 0
           },
           "year": {
@@ -53463,7 +53489,8 @@
           "title",
           "formats",
           "disc_count",
-          "track_count"
+          "track_count",
+          "video_discs"
         ],
         "properties": {
           "barcode": {
@@ -53529,7 +53556,15 @@
           "track_count": {
             "type": "integer",
             "format": "int32",
+            "description": "The edition's audio tracks: a video disc's tracks are not counted.",
             "minimum": 0
+          },
+          "video_discs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VideoDiscView"
+            },
+            "description": "The media that carry video: their tracks are listed but never\ncounted or fetched."
           }
         }
       },
@@ -53831,6 +53866,7 @@
           "edition",
           "kept_count",
           "missing_count",
+          "unowned_count",
           "duplicate_count",
           "other_version_count",
           "extra_count",
@@ -53876,7 +53912,7 @@
           },
           "missing_count": {
             "type": "integer",
-            "description": "Edition tracks no file holds, including those a file is another\nversion of.",
+            "description": "Audio tracks of the edition no file holds, including those a file\nis another version of. A video disc's tracks are not counted.",
             "minimum": 0
           },
           "other_version_count": {
@@ -53904,7 +53940,7 @@
           },
           "unowned_count": {
             "type": "integer",
-            "description": "Edition tracks the library does not hold in any identified version.",
+            "description": "Missing tracks no file is another version of: what \"Get missing\ntracks\" asks for.",
             "minimum": 0
           }
         }
@@ -83892,6 +83928,25 @@
           "version": {
             "type": "string",
             "description": "Release tag, or `dev` on a checkout build."
+          }
+        }
+      },
+      "VideoDiscView": {
+        "type": "object",
+        "description": "A medium of an edition that carries video, not downloadable audio.",
+        "required": [
+          "disc_number",
+          "format"
+        ],
+        "properties": {
+          "disc_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string",
+            "description": "Its format as MusicBrainz names it, such as `DVD-Video`."
           }
         }
       },

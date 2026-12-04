@@ -21,7 +21,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Every way a store call can fail. The string goes to the log only,
 /// never the wire: handlers render the fixed 5xx body.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum StoreError {
     /// The database was too busy to answer in time. The string names the
     /// operation for the log; handlers answer 503 with `Retry-After`.

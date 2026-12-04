@@ -110,21 +110,28 @@ pub struct EditionFacts {
     /// One format per medium that names one, in medium order.
     pub formats: Vec<String>,
     pub disc_count: u32,
-    /// Edition media that contain video rather than downloadable audio.
+    /// The positions of the media that carry video, not downloadable audio.
     pub video_discs: Vec<u32>,
+    /// The format of each of `video_discs`, in the same order.
+    pub video_formats: Vec<String>,
+    /// The edition's audio tracks: a video disc's tracks are not counted.
     pub track_count: u32,
     pub label: Option<String>,
     pub catalog_number: Option<String>,
     pub barcode: Option<String>,
 }
 
+/// The positions of `release`'s media that carry video.
 pub(super) fn video_discs(release: &Release) -> Vec<u32> {
-    release
-        .media
-        .iter()
-        .filter(|medium| medium.format.as_deref().is_some_and(is_video_format))
-        .map(|medium| medium.position)
-        .collect()
+    video_media(release).map(|(position, _)| position).collect()
+}
+
+/// `release`'s media that carry video: each one's position and format.
+fn video_media(release: &Release) -> impl Iterator<Item = (u32, &str)> {
+    release.media.iter().filter_map(|medium| {
+        let format = medium.format.as_deref()?;
+        is_video_format(format).then_some((medium.position, format))
+    })
 }
 
 impl EditionFacts {
@@ -135,6 +142,7 @@ impl EditionFacts {
             .map(|track| track.disc)
             .max()
             .unwrap_or(0);
+        let videos = video_discs(release);
         Self {
             title: release.title.clone(),
             disambiguation: release.disambiguation.clone(),
@@ -149,8 +157,18 @@ impl EditionFacts {
             disc_count: u32::try_from(release.media.len())
                 .unwrap_or(u32::MAX)
                 .max(discs),
-            video_discs: video_discs(release),
-            track_count: u32::try_from(release.tracks.len()).unwrap_or(u32::MAX),
+            track_count: u32::try_from(
+                release
+                    .tracks
+                    .iter()
+                    .filter(|track| !videos.contains(&track.disc))
+                    .count(),
+            )
+            .unwrap_or(u32::MAX),
+            video_discs: videos,
+            video_formats: video_media(release)
+                .map(|(_, format)| format.to_owned())
+                .collect(),
             label: release.labels.first().cloned(),
             catalog_number: release.catalog_numbers.first().cloned(),
             barcode: release.barcode.clone(),
@@ -279,21 +297,22 @@ pub struct EditionPlan {
 }
 
 impl EditionPlan {
-    /// Edition tracks no file holds.
-    pub fn missing(&self) -> impl Iterator<Item = &PlanTrack> {
-        self.tracks
-            .iter()
-            .filter(|track| track.local_track_id.is_none())
-    }
-
-    /// Audio tracks of the edition, including those already held.
+    /// Audio tracks of the edition, held or not: a video disc's tracks
+    /// are never downloaded.
     pub fn audio_tracks(&self) -> impl Iterator<Item = &PlanTrack> {
         self.tracks
             .iter()
             .filter(|track| !self.edition.video_discs.contains(&track.disc))
     }
 
-    /// Missing audio tracks the library does not hold in any identified version.
+    /// Audio tracks of the edition no file holds.
+    pub fn missing(&self) -> impl Iterator<Item = &PlanTrack> {
+        self.audio_tracks()
+            .filter(|track| track.local_track_id.is_none())
+    }
+
+    /// Missing tracks no file is another version of: what "Get missing
+    /// tracks" asks for and the Albums list's missing-tracks filter counts.
     pub fn unowned(&self) -> impl Iterator<Item = &PlanTrack> {
         let other_versions: HashSet<_> = self
             .files
@@ -301,10 +320,8 @@ impl EditionPlan {
             .filter(|file| file.fate == FileFate::OtherVersion)
             .filter_map(|file| file.edition_track)
             .collect();
-        self.audio_tracks().filter(move |track| {
-            track.local_track_id.is_none()
-                && !other_versions.contains(&(track.disc, track.position))
-        })
+        self.missing()
+            .filter(move |track| !other_versions.contains(&(track.disc, track.position)))
     }
 
     /// Files that keep a place on the edition.
