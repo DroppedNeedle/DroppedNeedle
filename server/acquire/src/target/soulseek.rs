@@ -57,13 +57,15 @@ fn miss(
     }
 }
 
-/// Search and pick. `keep` drops hits that may not be tried again
-/// (quarantined files, peers this task already tried).
+/// Search and rank. `keep` drops hits that may not be tried again
+/// (quarantined files, peers this task already tried). The folders come
+/// best first, never empty: the rest are for when a peer turns out to be
+/// offline, so the next is tried without searching again.
 pub async fn choose<H: SlskdHttp>(
     repo: &SlskdRepository<H>,
     target: &SearchTarget,
     keep: impl Fn(&SearchResult) -> bool,
-) -> Result<SoulseekChoice, SoulseekMiss> {
+) -> Result<Vec<SoulseekChoice>, SoulseekMiss> {
     let request = RankRequest {
         tracklist: &target.tracklist,
         wanted: &target.wanted,
@@ -71,6 +73,15 @@ pub async fn choose<H: SlskdHttp>(
         release_preferred: target.release_preferred,
     };
     let policy = repo.policy();
+    let whole = |picks: Vec<FolderPick>| {
+        picks
+            .into_iter()
+            .map(|pick| SoulseekChoice {
+                pick,
+                lone_reason: None,
+            })
+            .collect::<Vec<_>>()
+    };
     let mut hits: Vec<SearchResult> = Vec::new();
     if target.has_album() {
         hits = repo
@@ -80,22 +91,16 @@ pub async fn choose<H: SlskdHttp>(
             .into_iter()
             .filter(|hit| keep(hit))
             .collect();
-        let best = rank_folders(&hits, request, policy).into_iter().next();
-        match (&target.track, best) {
-            (None, Some(pick)) => {
-                return Ok(SoulseekChoice {
-                    pick,
-                    lone_reason: None,
-                });
-            }
+        let ranked = rank_folders(&hits, request, policy);
+        match (&target.track, ranked.first()) {
+            (None, Some(_)) => return Ok(whole(ranked)),
             (None, None) => {
                 return Err(miss(&hits, request, policy, Reason::NoSource, NO_FOLDER));
             }
-            (Some(_), Some(pick)) if !pick.lone_track => {
-                return Ok(SoulseekChoice {
-                    pick,
-                    lone_reason: None,
-                });
+            (Some(_), Some(best)) if !best.lone_track => {
+                return Ok(whole(
+                    ranked.into_iter().filter(|pick| !pick.lone_track).collect(),
+                ));
             }
             (Some(_), _) => {}
         }
@@ -118,7 +123,8 @@ pub async fn choose<H: SlskdHttp>(
             hits.push(hit);
         }
     }
-    let Some(pick) = rank_folders(&hits, request, policy).into_iter().next() else {
+    let ranked = rank_folders(&hits, request, policy);
+    if ranked.is_empty() {
         return Err(miss(
             &hits,
             request,
@@ -126,13 +132,15 @@ pub async fn choose<H: SlskdHttp>(
             TrackReason::TrackNotFound.into(),
             &TrackReason::TrackNotFound.to_string(),
         ));
-    };
-    let lone_reason = if pick.lone_track || !target.has_album() {
-        Some(track.no_album.unwrap_or(TrackReason::NoAlbumFolder))
-    } else {
-        None
-    };
-    Ok(SoulseekChoice { pick, lone_reason })
+    }
+    Ok(ranked
+        .into_iter()
+        .map(|pick| {
+            let lone_reason = (pick.lone_track || !target.has_album())
+                .then(|| track.no_album.unwrap_or(TrackReason::NoAlbumFolder));
+            SoulseekChoice { pick, lone_reason }
+        })
+        .collect())
 }
 
 #[cfg(test)]

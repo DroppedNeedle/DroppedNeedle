@@ -188,7 +188,7 @@ fn lidarr_message(error: &ClientError) -> String {
         ClientError::Decode { .. } => {
             "That address didn't answer as Lidarr does. Check the URL and any URL Base.".to_owned()
         }
-        ClientError::Unavailable { .. } => {
+        ClientError::Unavailable { .. } | ClientError::PeerOffline { .. } => {
             "Couldn't reach Lidarr. Check the URL and that Lidarr is running.".to_owned()
         }
     }

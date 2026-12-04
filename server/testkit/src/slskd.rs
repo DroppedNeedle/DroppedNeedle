@@ -119,6 +119,8 @@ struct MockState {
     /// The server connection's state while slskd refuses searches and
     /// enqueues with its 409, or `None` to take them.
     refusing: Option<String>,
+    /// Peers an enqueue finds offline, answered with slskd's 500.
+    offline_peers: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -465,6 +467,14 @@ async fn enqueue(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(state) = &guard.refusing {
             return refused(&format!("download files (currently: {state})"));
+        }
+        if guard.offline_peers.contains(&username) {
+            // slskd's own answer: 500 with the exception's text (#882).
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("User {username} appears to be offline"),
+            )
+                .into_response();
         }
         if guard.fail_next_enqueue {
             guard.fail_next_enqueue = false;
@@ -893,6 +903,15 @@ impl MockSlskd {
     }
 
     /// Clear in-memory state between tests (v2 `reset_state`).
+    /// Answer enqueues for these peers as slskd does for an offline one.
+    pub fn set_offline_peers(&self, peers: &[&str]) {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .offline_peers = peers.iter().map(|peer| (*peer).to_owned()).collect();
+    }
+
     pub fn reset(&self) {
         let mut guard = self
             .state
@@ -914,6 +933,7 @@ impl MockSlskd {
         guard.fail_removals = false;
         guard.logged_out = false;
         guard.refusing = None;
+        guard.offline_peers.clear();
         self.statuses.reset();
     }
 }

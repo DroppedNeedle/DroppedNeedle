@@ -161,6 +161,16 @@ impl<T: SlskdHttp> SlskdClient<T> {
         let reply = self
             .with_rate_limit_retry(|| self.http.post(&path, body.clone()))
             .await?;
+        // slskd answers any enqueue failure with 500 and the exception's
+        // text; an offline peer reads "User <name> appears to be offline"
+        // (`TransfersController.EnqueueAsync`, slskd 0.26.2, and #882's log).
+        if reply.status == 500
+            && String::from_utf8_lossy(&reply.body).contains("appears to be offline")
+        {
+            return Err(ClientError::PeerOffline {
+                service: Service::Slskd,
+            });
+        }
         Self::check_logged_in(&reply)?;
         Self::decode(&reply)
     }

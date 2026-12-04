@@ -82,6 +82,10 @@ pub enum ClientError {
     /// HTTP 5xx, or no answer at all.
     #[error("{service} is unavailable{}", detail_suffix(detail))]
     Unavailable { service: Service, detail: String },
+    /// The Soulseek peer an enqueue named is offline. slskd itself is
+    /// answering, so another peer can be tried straight away.
+    #[error("{service} could not reach the peer: it appears to be offline")]
+    PeerOffline { service: Service },
     /// An answer that is not the documented shape.
     #[error("{service} answered an unexpected body: {detail}")]
     Decode { service: Service, detail: String },
@@ -160,6 +164,7 @@ impl ClientError {
             | Self::BadRequest { service, .. }
             | Self::RateLimited { service, .. }
             | Self::Unavailable { service, .. }
+            | Self::PeerOffline { service }
             | Self::Decode { service, .. } => *service,
         }
     }

@@ -994,6 +994,73 @@ async fn failover_walks_every_peer() {
     );
 }
 
+/// slskd answers an enqueue for an offline peer with 500 and "User <name>
+/// appears to be offline" while it is itself fine (#882). That peer is
+/// passed over for the next folder of the same search, with no new
+/// search. Only when every peer is offline does the task wait as for an
+/// outage, and never fail as having no source.
+#[tokio::test]
+async fn an_offline_peer_passes_to_the_next_folder() {
+    use droppedneedle_acquire::downloads::sources::SourceError;
+    use droppedneedle_acquire::sources::SlskdSource;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let repo = std::sync::Arc::new(repository(&mock));
+    mock.set_offline_peers(&["alice"]);
+    let err = repo
+        .enqueue(&[EnqueueFile {
+            username: "alice".to_owned(),
+            filename: "a.flac".to_owned(),
+            size: 10,
+        }])
+        .await
+        .expect_err("alice is offline");
+    assert!(matches!(err, ClientError::PeerOffline { .. }), "{err:?}");
+    mock.set_offline_peers(&[]);
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    let journal = std::sync::Arc::new(Journal::new(db, quiet_ticks()));
+    journal
+        .run("test.seed", |store| {
+            store.insert_task(
+                &NewTask {
+                    id: "t1".to_owned(),
+                    user_id: "u1".to_owned(),
+                    artist_name: "Massive Attack".to_owned(),
+                    album_title: "Blue Lines".to_owned(),
+                    release_group_mbid: "rg-1".to_owned(),
+                    origin: "user".to_owned(),
+                    retry_count: 0,
+                },
+                1.0,
+            )
+        })
+        .await
+        .expect("task seeds");
+    let source = SlskdSource::new(repo, journal.clone(), no_targets(&journal).await);
+    let best = source.enqueue("t1", 0).await.expect("enqueues").username;
+
+    mock.set_offline_peers(&[best.as_str()]);
+    let searches = mock.search_texts().len();
+    let next = source.enqueue("t1", 0).await.expect("takes the next peer");
+    assert_ne!(next.username, best, "the offline peer is passed over");
+    assert_eq!(
+        mock.search_texts().len(),
+        searches + 1,
+        "one search serves both peers"
+    );
+
+    // Charlie's 128 kbps MP3 is below the default band, so alice and bob
+    // are the only peers offered.
+    mock.set_offline_peers(&["alice", "bob"]);
+    let err = source
+        .enqueue("t1", 0)
+        .await
+        .expect_err("every peer is offline");
+    assert!(matches!(err, SourceError::Unavailable(_)), "{err:?}");
+}
+
 // Quality policy at the pick, through the production client builder.
 
 /// A complete two-track album folder: FLAC or APE at 16-bit, or MP3 at 320 kbps.
@@ -1056,7 +1123,7 @@ async fn album_search_finds_the_same_title_with_different_punctuation() {
     let result = choose(&repository(&mock), &target, |_| true).await;
     let queries = mock.search_texts();
     let choice = result.unwrap_or_else(|reason| panic!("{reason:?}; queries: {queries:?}"));
-    assert_eq!(choice.pick.coverage, 2);
+    assert_eq!(choice[0].pick.coverage, 2);
     assert_eq!(
         queries,
         [
