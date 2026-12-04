@@ -494,6 +494,11 @@
 		--input-color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
 		background-color: transparent;
 	}
+	/* daisyUI's open list takes the select's background, so a toolbar
+	   select's would be see-through over the page (Chromium's base-select) */
+	.dn-toolbar :where(.select)::picker(select) {
+		background-color: var(--color-base-200);
+	}
 	.dn-toolbar :where(.input, .select):is(:focus, :focus-within) {
 		--input-color: var(--dn-focus);
 	}
