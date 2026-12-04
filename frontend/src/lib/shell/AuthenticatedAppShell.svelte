@@ -303,7 +303,7 @@
 		return () => unregisterPlaylistModal(ref);
 	});
 
-	// auth-gated work must track the session reactively: an in-app login/logout is a
+	// auth-gated work must track the session reactively: an in-app login is a
 	// goto() that never remounts this layout, so mount-time checks left integrations
 	// disabled until hard refresh (#155). bodies run untracked so only the auth flag
 	// re-triggers them - nowPlayingReporter.start() reads player $state and would

@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$lib/utils/fullPageLoad', () => ({ loadPage: vi.fn() }));
 
-import { goto } from '$app/navigation';
+import { loadPage } from '$lib/utils/fullPageLoad';
 import { authStore, LAST_USER_ID_KEY } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import SessionsManager from './SessionsManager.svelte';
@@ -51,7 +51,7 @@ beforeEach(() => {
 afterEach(() => {
 	authStore.clear();
 	localStorage.clear();
-	vi.mocked(goto).mockClear();
+	vi.mocked(loadPage).mockClear();
 });
 
 describe('SessionsManager', () => {
@@ -116,8 +116,8 @@ describe('SessionsManager', () => {
 		await expect.element(page.getByText(/app passwords keep working/i)).toBeVisible();
 		await page.getByRole('dialog').getByRole('button', { name: 'Sign out everywhere' }).click();
 
-		await expect.poll(() => vi.mocked(goto).mock.calls.length).toBe(1);
-		expect(vi.mocked(goto).mock.calls[0]?.[0]).toMatch(/\/login\?local$/);
+		await expect.poll(() => vi.mocked(loadPage).mock.calls.length).toBe(1);
+		expect(vi.mocked(loadPage).mock.calls[0]?.[0]).toBe('/login?local');
 		expect(api.calls('POST /api/v3/auth/logout-all')).toHaveLength(1);
 		expect(authStore.user).toBeNull();
 		expect(localStorage.getItem(LAST_USER_ID_KEY)).toBeNull();

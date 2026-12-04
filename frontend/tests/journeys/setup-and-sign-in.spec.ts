@@ -2,7 +2,7 @@ import { test, expect, admin } from './fixtures';
 
 // A fresh server sends the first visitor to set-up. The admin created there
 // is signed in straight away, and can sign out and back in with the same
-// username and password.
+// username and password, finding the sidebar there again.
 test('a fresh server is set up and its admin signs in again', async ({ page }) => {
 	await page.goto('/');
 	await expect(page).toHaveURL(/\/setup$/);
@@ -17,6 +17,9 @@ test('a fresh server is set up and its admin signs in again', async ({ page }) =
 	await expect(page).toHaveURL(/\/settings\/setup$/);
 	await expect(logOut).toBeVisible();
 
+	// Load the app fresh, so its stylesheet comes first and the sign-in page's
+	// loads after it, as for anyone who opens the app and then signs out.
+	await page.reload();
 	await logOut.click();
 	await expect(page).toHaveURL(/\/login\?local$/);
 

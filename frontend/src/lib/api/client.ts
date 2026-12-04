@@ -1,10 +1,11 @@
 import { getApiUrl } from '$lib/api/api-utils';
 import { UPGRADE_PATH } from '$lib/constants';
-import { withBasePath, withoutBasePath } from '$lib/utils/basePath';
+import { withoutBasePath } from '$lib/utils/basePath';
 import { browser } from '$app/environment';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { providerUnavailableMessage } from '$lib/utils/serviceError';
 import { clearUserSessionState } from '$lib/utils/userSessionCleanup';
+import { loadPage } from '$lib/utils/fullPageLoad';
 import { createV3Client, type V3Client } from './v3/client';
 import {
 	ApiError,
@@ -52,7 +53,7 @@ async function handleResponse<T = void>(res: Response): Promise<T> {
 		// as one a plugin route relays, is an ordinary error.
 		if (res.status === 401 && code === 'UNAUTHORIZED' && browser && authStore.isAuthenticated) {
 			await clearUserSessionState().catch(() => undefined);
-			window.location.href = withBasePath('/login');
+			loadPage('/login');
 			throw new SessionExpiredError();
 		}
 		// The server restarted on v2 data: only the upgrade page answers now.
@@ -61,7 +62,7 @@ async function handleResponse<T = void>(res: Response): Promise<T> {
 			browser &&
 			!withoutBasePath(window.location.pathname).startsWith(UPGRADE_PATH)
 		) {
-			window.location.href = withBasePath(UPGRADE_PATH);
+			loadPage(UPGRADE_PATH);
 		}
 		const error = new ApiError(res.status, message, code, details);
 		// Every toast that shows an error's message names the service that is down,
