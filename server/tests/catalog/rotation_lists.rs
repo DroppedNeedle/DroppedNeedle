@@ -283,6 +283,49 @@ async fn a_person_gets_five_lists_nobody_can_edit() {
 /// comes on, a pinned one stays as it was, and an unpinned one goes. A
 /// second run in the same week writes nothing, and no list's time moves.
 /// The always-on lists cannot be pinned.
+/// A song whose album has no art of its own takes its release group's
+/// cover, the one the album's page shows; an album with neither has none
+/// (#871).
+#[tokio::test]
+async fn a_song_takes_its_release_groups_cover_when_its_album_has_no_art() {
+    let app = TestApp::start("rotation-lists-group-cover").await;
+    let ada = app.login_user("ada").await;
+    app.seed(library(&ada.user_id)).await;
+    app.seed(
+        "INSERT INTO local_album_external_identities (local_album_id, release_group_mbid, \
+         decision_source, selected_at) VALUES ('alb-1', 'AAAAAAAA-1111-4111-8111-111111111111', \
+         'manual', 1);"
+            .to_owned(),
+    )
+    .await;
+    let auth = ada.authorization.as_str();
+    refresh(&app, &ada.user_id, WEDNESDAY).await;
+    let lists = rotation_lists(&app, auth).await;
+    let id = lists
+        .iter()
+        .find(|list| list["name"] == "On repeat")
+        .and_then(|list| list["id"].as_str())
+        .expect("on repeat")
+        .to_owned();
+    let (status, detail) = call(&app, auth, "GET", &format!("/api/v3/playlists/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let tracks = detail["tracks"].as_array().expect("tracks");
+    assert_eq!(tracks.len(), 12, "{detail}");
+    assert!(
+        tracks.iter().any(|track| track["album_id"] == "alb-1"),
+        "{detail}"
+    );
+    for track in tracks {
+        let expected = match track["album_id"].as_str() {
+            Some("alb-1") => {
+                json!("/api/v3/covers/release-group/aaaaaaaa-1111-4111-8111-111111111111?size=250")
+            }
+            _ => Value::Null,
+        };
+        assert_eq!(track["cover_url"], expected, "{track}");
+    }
+}
+
 #[tokio::test]
 async fn a_monday_rotates_the_lists_and_keeps_a_pinned_one() {
     let app = TestApp::start("rotation-lists-monday").await;
