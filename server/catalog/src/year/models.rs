@@ -90,7 +90,7 @@ pub struct YearReview {
     /// Up to five genres, most played first. A play counts for each genre
     /// its track carries, else for the genres learned for its artist.
     pub top_genres: Vec<YearReviewGenre>,
-    /// Distinct genres played.
+    /// Distinct genres played; 0 under too few plays.
     pub genres: u64,
 }
 

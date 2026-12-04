@@ -116,22 +116,23 @@ droppedneedle_kernel::sql! {
          INDEXED BY idx_media_imported_listens_user_artist \
          WHERE user_id = ?1 AND artist_mbid = ?2 AND listened_at < ?3)";
 
-    /// The genres of the counted plays, most played first: each play counts
-    /// once for every genre its track carries, and a play whose track
-    /// carries none counts for the genres learned for its artist. Grouped
-    /// by the folded name, shown by one spelling of it.
-    pub(super) YEAR_GENRES = "SELECT MIN(name) AS genre, COUNT(*) AS plays FROM ( \
-         SELECT g.folded_name AS folded, g.name AS name FROM library_play_history h \
+    /// The genres of the counted plays, grouped by spelling so Rust can fold
+    /// case, accents and punctuation while picking the most played display
+    /// form: each play counts once for every genre its track carries, and a
+    /// play whose track carries none counts for the genres learned for its
+    /// artist.
+    pub(super) YEAR_GENRES = "SELECT name AS genre, COUNT(*) AS plays FROM ( \
+         SELECT g.name AS name FROM library_play_history h \
          JOIN local_track_genres g ON g.local_track_id = h.local_track_id \
          WHERE " + COUNTED + " \
          UNION ALL \
-         SELECT cg.genre_folded, cg.genre FROM library_play_history h \
+         SELECT cg.genre AS name FROM library_play_history h \
          JOIN local_artist_external_identities ai \
            ON ai.local_artist_id = h.local_artist_id AND " + (musicbrainz!("ai")) + " \
-         JOIN catalog_artist_genres cg ON cg.artist_mbid = ai.provider_artist_id \
+         JOIN catalog_artist_genres cg ON cg.artist_mbid = lower(ai.provider_artist_id) \
          WHERE " + COUNTED + " AND NOT EXISTS (SELECT 1 FROM local_track_genres t \
            WHERE t.local_track_id = h.local_track_id)) \
-         GROUP BY folded ORDER BY plays DESC, genre";
+         GROUP BY name ORDER BY plays DESC, genre";
     pub(crate) row YearGenre for [YEAR_GENRES] {
         genre: String,
         plays: i64,

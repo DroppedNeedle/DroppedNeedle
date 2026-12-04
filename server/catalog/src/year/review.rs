@@ -5,13 +5,14 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
+use droppedneedle_kernel::db::fold::fold_text;
 use droppedneedle_library::scan::naming::{UNKNOWN_ARTIST, VARIOUS_ARTISTS, artist_name_key};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 use super::models::YearReviewState;
-use super::sql::YearPlay;
+use super::sql::{YearGenre, YearPlay};
 
 /// Under this many plays a year has too few to review.
 pub const MIN_PLAYS: u64 = 30;
@@ -53,6 +54,48 @@ pub fn artist_key(id: Option<&str>, placeholder: bool, name: &str) -> Option<Art
             (!key.is_empty() && !named_nobody).then_some(ArtistKey::Name(key))
         }
     }
+}
+
+/// Normalized key for merging genre spellings across case, accents and
+/// punctuation/separators (e.g. "hip hop" and "Hip-Hop" fold together).
+/// Falls back to [`fold_text`] when a tag has no alphanumeric characters.
+pub fn genre_key(name: &str) -> String {
+    let folded = fold_text(name);
+    let alnum: String = folded.chars().filter(|c| c.is_alphanumeric()).collect();
+    if alnum.is_empty() { folded } else { alnum }
+}
+
+/// Merge genre rows that share a [`genre_key`], accumulating plays per exact
+/// trimmed spelling across split inputs before picking the highest-play
+/// display form (tie-breaking lexicographically, which favours capitalized
+/// forms such as "Hip-Hop" over "hip hop").
+pub fn fold_genres(rows: &[YearGenre]) -> Vec<(String, u64)> {
+    let mut merged: HashMap<String, (u64, HashMap<String, u64>)> = HashMap::new();
+    for row in rows {
+        let plays = u64::try_from(row.plays).unwrap_or(0);
+        if plays == 0 {
+            continue;
+        }
+        let trimmed = row.genre.trim();
+        let key = genre_key(trimmed);
+        if key.is_empty() {
+            continue;
+        }
+        let entry = merged.entry(key).or_default();
+        entry.0 += plays;
+        *entry.1.entry(trimmed.to_owned()).or_default() += plays;
+    }
+    let mut out: Vec<(String, u64)> = merged
+        .into_values()
+        .filter_map(|(total, spellings)| {
+            let (name, _) = spellings.into_iter().min_by(|(a_name, a_plays), (b_name, b_plays)| {
+                b_plays.cmp(a_plays).then_with(|| a_name.cmp(b_name))
+            })?;
+            Some((name, total))
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
 }
 
 /// A year's state from its plays and distinct artists.

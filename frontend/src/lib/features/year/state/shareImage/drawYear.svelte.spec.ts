@@ -169,19 +169,38 @@ describe('the year share image', () => {
 		expect(near(pixel(canvas, 540, 100), [255, 0, 0], 2)).toBe(true);
 	});
 
-	it('draws story cards as untainted 1080x1920 PNGs', async () => {
+	it('draws story cards including 12-month grid as untainted 1080x1920 PNGs', async () => {
 		const red = await solidPng('#ff0000');
 		fakeApi({
 			[albumArt]: () => binaryReply(red),
 			[artistArt]: () => binaryReply(red)
 		});
-		const cards = storyCards(review([album('album-1', 'Dummy')]));
+		const data = review([album('album-1', 'Dummy')]);
+		data.month_artists = Array.from({ length: 12 }, (_, i) => ({
+			id: i % 3 === 0 ? 'artist-1' : `artist-${i + 2}`,
+			mbid: null,
+			name: i % 3 === 0 ? 'Portishead' : `Monthly Artist ${i + 1}`,
+			plays: 30 - i,
+			listened_ms: i === 11 ? 0 : (30 - i) * 180_000,
+			art_missing: i % 3 !== 0
+		}));
+		data.top_genres = [
+			{ name: 'Trip-Hop', plays: 90 },
+			{ name: 'Downtempo', plays: 60 },
+			{ name: 'Dream Pop / Shoegaze Revival', plays: 40 }
+		];
+		data.genres = 3;
+		const cards = storyCards(data);
 		const topArtist = cards.find((c) => c.key === 'top-artist');
+		const topGenres = cards.find((c) => c.key === 'top-genres');
+		const byMonth = cards.find((c) => c.key === 'by-month');
 		const summary = cards.find((c) => c.key === 'summary');
 		expect(topArtist).toBeDefined();
+		expect(topGenres).toBeDefined();
+		expect(byMonth).toBeDefined();
 		expect(summary).toBeDefined();
 
-		for (const card of [topArtist!, summary!]) {
+		for (const card of [topArtist!, topGenres!, byMonth!, summary!]) {
 			const canvas = await drawCard(card, 2026, loadImageFromApi);
 			expect([canvas.width, canvas.height]).toEqual([1080, 1920]);
 			expect(() => canvas.getContext('2d')?.getImageData(0, 0, 1080, 1920)).not.toThrow();

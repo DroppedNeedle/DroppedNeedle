@@ -380,15 +380,12 @@ impl YearReviews {
             .iter()
             .map(|month| month.as_ref().map(artist))
             .collect();
-        review.genres = read.genres.len() as u64;
-        review.top_genres = read
-            .genres
-            .iter()
+        let folded_genres = review::fold_genres(&read.genres);
+        review.genres = folded_genres.len() as u64;
+        review.top_genres = folded_genres
+            .into_iter()
             .take(review::GENRES_TOP)
-            .map(|genre| YearReviewGenre {
-                name: genre.genre.clone(),
-                plays: u64::try_from(genre.plays).unwrap_or(0),
-            })
+            .map(|(name, plays)| YearReviewGenre { name, plays })
             .collect();
         review.new_artists = read.new_artists.as_ref().map(|new| YearReviewNewArtists {
             count: new.count,

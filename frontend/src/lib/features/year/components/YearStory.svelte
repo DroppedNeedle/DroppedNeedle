@@ -78,6 +78,7 @@
 	const ticketCells = $derived<ReceiptCell[]>(
 		card?.ticket?.stats.map((stat) => ({ figure: stat.value, label: stat.label })) ?? []
 	);
+	const plainList = $derived(Boolean(card?.list && !card.list.some((row) => row.art)));
 
 	function initials(name: string): string {
 		return (
@@ -233,16 +234,17 @@
 		return ctx.getImageData(0, 0, 32, 32).data;
 	}
 
-	// Reset tones whenever the year changes so another year's palette never lingers.
+	// Reset palettes whenever the review changes so another year's colours never linger.
 	$effect(() => {
-		void review.year;
+		void review;
 		tones = DEFAULT_TONES;
+		monthTones = [];
 	});
 
 	// The year's colours, from its top albums' covers weighed by rank and its
-	// top songs' at half that, and each month's from its artist's photo. A
-	// picture that cannot be read is left out; with none, the palette's own
-	// order stays.
+	// top songs' at half that, and each month's photo ring colour (deduped by
+	// path). A picture that cannot be read is left out; with none, the palette's
+	// own order stays.
 	$effect(() => {
 		if (!open) return;
 		const year = review;
@@ -269,12 +271,22 @@
 					})
 				);
 				if (current) tones = storyTones(read.filter((cover) => cover !== null));
+				const seen: Record<string, Promise<number | null>> = Object.create(null);
+				const toneFor = (path: string) => {
+					let pending = seen[path];
+					if (!pending) {
+						pending = load(path).then((image) => {
+							const data = image ? pixels(image) : null;
+							return data ? mainTone(data) : null;
+						});
+						seen[path] = pending;
+					}
+					return pending;
+				};
 				const photos = await Promise.all(
-					year.month_artists.map(async (artist) => {
+					year.month_artists.map((artist) => {
 						const path = artist ? artistArt(artist).path : null;
-						const image = path ? await load(path) : null;
-						const data = image ? pixels(image) : null;
-						return data ? mainTone(data) : null;
+						return path ? toneFor(path) : Promise.resolve(null);
 					})
 				);
 				if (current) monthTones = photos;
@@ -559,30 +571,42 @@
 									<p class="yr-story__line">{card.line}</p>
 								{/if}
 								{#if card.months}
-									<ol class="yr-story__months">
+									{@const monthRows = Math.min(6, Math.ceil(card.months.length / 2))}
+									<ol class="yr-story__months" style:--month-rows={monthRows}>
 										{#each card.months as month (month.label)}
 											<li
 												class={['yr-story__month', month.top && 'yr-story__month--top']}
 												style:--mc="var(--color-cover-{month.tone})"
 											>
-												<span class="yr-story__month-bar" style:width="{month.share * 100}%"></span>
-												<span class="yr-story__month-name">{month.label}</span>
-												<span class="yr-story__thumb yr-story__thumb--month rounded-full">
+												<span class="yr-story__month-avatar">
 													{@render picture(month.art)}
 												</span>
-												<span class="truncate font-bold">{month.name}</span>
-												<span class="font-mono text-xs font-semibold">
-													{count(month.minutes)} min
+												<span class="yr-story__month-info">
+													<span class="yr-story__month-meta">
+														<span class="yr-story__month-head">
+															<span>{month.label}</span>
+															{#if month.top}
+																<span class="yr-story__top-tag" aria-hidden="true">#1</span>
+																<span class="sr-only">Your No. 1 artist this year</span>
+															{/if}
+														</span>
+														{#if month.minutes !== null}
+															<span class="yr-story__month-min">{count(month.minutes)} min</span>
+														{/if}
+													</span>
+													<span class="yr-story__month-artist">{month.name}</span>
 												</span>
 											</li>
 										{/each}
 									</ol>
 								{/if}
 								{#if card.list}
-									<ol class="yr-story__list">
+									<ol class={['yr-story__list', plainList && 'yr-story__list--plain']}>
 										{#each card.list as row (row.rank)}
 											<li>
-												<span class="font-display text-3xl">{row.rank}</span>
+												<span class={['font-display text-3xl', plainList && 'yr-story__rank-acid']}>
+													{row.rank}
+												</span>
 												{#if row.art}
 													<span
 														class={['yr-story__thumb', row.art.round && 'yr-story__thumb--round']}
@@ -592,7 +616,9 @@
 												{/if}
 												<span class="min-w-0">
 													<span class="block truncate font-bold">{row.name}</span>
-													<span class="block truncate font-mono text-xs tracking-wider uppercase">
+													<span
+														class="block truncate font-mono text-xs tracking-wider uppercase tabular-nums"
+													>
 														{row.sub}
 													</span>
 												</span>
@@ -791,9 +817,15 @@
 		flex: 1;
 		min-height: 0;
 		display: flex;
-		overflow-y: auto;
-		touch-action: pan-y;
+		overflow: hidden;
+		touch-action: none;
 		cursor: pointer;
+	}
+	@media (max-height: 700px) {
+		.yr-story__stage {
+			overflow-y: auto;
+			touch-action: pan-y;
+		}
 	}
 	.yr-story__body {
 		display: flex;
@@ -811,6 +843,9 @@
 		margin-top: auto;
 		margin-bottom: 0;
 		padding-bottom: 1rem;
+	}
+	.yr-story__body--tight {
+		gap: 0.65rem;
 	}
 	/* Every picture is a square its placeholder fills. */
 	.yr-story__pic {
@@ -855,50 +890,97 @@
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
 	}
-	.yr-story__body--tight {
-		gap: 0.6rem;
-	}
-	/* Month by month: one row a month, its colour on the month's tab, the
-	   artist's photo, and its minutes as a faint bar behind the row. */
+
+	/* Month by month: 2x6 stacked cells in DOM order Jan..Dec via column flow,
+	   plain dark stock with 1px photo-colour rings around circular artist avatars. */
 	.yr-story__months {
-		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
+		display: grid;
+		grid-auto-flow: column;
+		grid-template-rows: repeat(var(--month-rows, 6), auto);
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 0.35rem;
 		width: 100%;
 		text-align: left;
 	}
 	.yr-story__month {
-		position: relative;
-		display: grid;
-		grid-template-columns: 2.75rem 2rem minmax(0, 1fr) auto;
+		display: flex;
 		align-items: center;
-		gap: 0.6rem;
-		padding: 0.15rem 0.6rem 0.15rem 0.2rem;
+		gap: 0.45rem;
+		min-width: 0;
+		padding: 0.35rem 0.45rem;
+		border-radius: 0.375rem;
+		background: color-mix(in oklab, var(--pale) 5%, transparent);
+		border: 1px solid color-mix(in oklab, var(--pale) 12%, transparent);
+	}
+	.yr-story__month-avatar {
+		flex: none;
+		width: 1.75rem;
+		height: 1.75rem;
+		border-radius: 999px;
 		overflow: hidden;
-		border-radius: 0.4rem;
-		background: rgb(0 0 0 / 0.45);
+		border: 1px solid var(--mc);
 	}
-	.yr-story__month > * {
-		position: relative;
+	.yr-story__month-avatar :global(*) {
+		border-radius: 999px;
 	}
-	.yr-story__month-bar {
-		position: absolute !important;
-		inset: 0 auto 0 0;
-		background: rgb(255 255 255 / 0.1);
+	.yr-story__month-info {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.08rem;
 	}
-	.yr-story__month-name {
-		padding: 0.1rem 0;
-		border-radius: 0.3rem;
-		background: var(--mc);
-		color: var(--ink);
-		font-family: var(--font-display);
-		font-size: 1.05rem;
-		letter-spacing: 0.04em;
-		text-align: center;
+	.yr-story__month-meta {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.25rem;
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+		color: var(--dn-muted);
 	}
-	.yr-story__month--top .truncate {
+	.yr-story__month-head {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		min-width: 0;
+	}
+	.yr-story__top-tag {
+		flex: none;
+		display: inline-block;
+		padding: 0 0.25rem;
+		border-radius: 0.1875rem;
+		background: var(--dn-action);
+		color: var(--dn-action-content);
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-weight: 700;
+		line-height: 1.2;
+		letter-spacing: 0.02em;
+		text-transform: uppercase;
+		white-space: nowrap;
+	}
+	.yr-story__month-min {
+		flex: none;
+		white-space: nowrap;
+	}
+	.yr-story__month-artist {
+		display: block;
+		width: 100%;
+		min-width: 0;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		line-height: 1.25;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.yr-story__month--top .yr-story__month-artist {
 		color: var(--dn-action);
 	}
+
 	.yr-story__list {
 		display: flex;
 		flex-direction: column;
@@ -912,6 +994,16 @@
 		align-items: center;
 		gap: 0.75rem;
 	}
+	.yr-story__list--plain li {
+		grid-template-columns: 2rem minmax(0, 1fr);
+		padding: 0.45rem 0.65rem;
+		border-radius: 0.375rem;
+		background: color-mix(in oklab, var(--pale) 5%, transparent);
+		border: 1px solid color-mix(in oklab, var(--pale) 10%, transparent);
+	}
+	.yr-story__rank-acid {
+		color: var(--dn-action);
+	}
 	.yr-story__thumb {
 		display: block;
 		width: 3rem;
@@ -919,10 +1011,6 @@
 		overflow: hidden;
 		border-radius: 3px;
 		box-shadow: 0 0.3rem 0.8rem color-mix(in oklab, var(--dn-vinyl) 40%, transparent);
-	}
-	.yr-story__thumb--month {
-		width: 2rem;
-		box-shadow: none;
 	}
 	.yr-story__list li:first-child .yr-story__thumb {
 		width: 4rem;

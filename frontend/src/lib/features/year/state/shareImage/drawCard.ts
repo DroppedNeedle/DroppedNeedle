@@ -1,4 +1,10 @@
-import { STORY_NAME, type StoryArt, type StoryCard, type StoryTicket } from '../storyCards';
+import {
+	STORY_NAME,
+	type StoryArt,
+	type StoryCard,
+	type StoryMonth,
+	type StoryTicket
+} from '../storyCards';
 import type { LoadImage } from './loadImage';
 import { COVER, COVER_INK, INK } from './palette';
 import { capHeight, drawCover, drawText, loadFaces, textWidth, type Face } from './paint';
@@ -10,6 +16,8 @@ const H = 1920;
 const MARGIN = 96;
 const INNER = W - MARGIN * 2;
 const DEG = Math.PI / 180;
+/** Footer baseline starts at H - 120; keep all card content clear above this y. */
+const FOOT_GUARD = H - 170;
 
 const BRAND: Face = { family: 'mono', weight: 600, size: 28, spacing: 6 };
 const TAPE: Face = { family: 'mono', weight: 700, size: 32, spacing: 5 };
@@ -26,8 +34,9 @@ const TICKET_FIRST: Face = { family: 'sans', weight: 700, size: 36 };
 const TICKET_RANK: Face = { family: 'mono', weight: 700, size: 28 };
 const STAT: Face = { family: 'display', weight: 400, size: 60 };
 const INITIALS: Face = { family: 'display', weight: 400, size: 360, spacing: 8 };
-const MONTH: Face = { family: 'display', weight: 400, size: 44, spacing: 2 };
-const MONTH_NAME: Face = { family: 'sans', weight: 700, size: 38 };
+const MONTH_META: Face = { family: 'mono', weight: 600, size: 24, spacing: 2 };
+const MONTH_TAG: Face = { family: 'mono', weight: 700, size: 19, spacing: 1 };
+const MONTH_NAME: Face = { family: 'sans', weight: 700, size: 32 };
 
 const tone = (n: number) => COVER[String(n)] ?? COVER['1'];
 
@@ -271,13 +280,16 @@ function drawPicture(
 	x: number,
 	y: number,
 	size: number,
-	edge: number
+	edge: number,
+	ringColour?: string
 ) {
 	ctx.save();
-	ctx.shadowColor = 'rgb(0 0 0 / 0.45)';
-	ctx.shadowBlur = size * 0.08;
-	ctx.shadowOffsetY = size * 0.03;
-	if (art.round) circle(ctx, x + size / 2, y + size / 2, size / 2, COVER_INK.pale);
+	if (!ringColour) {
+		ctx.shadowColor = 'rgb(0 0 0 / 0.45)';
+		ctx.shadowBlur = size * 0.08;
+		ctx.shadowOffsetY = size * 0.03;
+	}
+	if (art.round) circle(ctx, x + size / 2, y + size / 2, size / 2, ringColour ?? COVER_INK.pale);
 	else if (edge > 0) roundRect(ctx, x, y, size, size, 6, COVER_INK.pale);
 	ctx.restore();
 	ctx.save();
@@ -301,6 +313,98 @@ function drawSleeve(ctx: Ctx, image: ImageBitmap | null, art: StoryArt, top: num
 	ctx.rotate(-1.5 * DEG);
 	drawPicture(ctx, image, art, -size / 2, -size / 2, size, size * 0.025);
 	ctx.restore();
+}
+
+/**
+ * 2x6 stacked-cell grid for the Month-by-Month card: column-first order
+ * (Jan-Jun left, Jul-Dec right), plain dark stock cells, 1px photo-colour
+ * ring around circular avatars, acid artist name + "#1" tag, and an
+ * explicit height cap so 12 months + 2-line subtitle never collide with the
+ * footer at H - 120.
+ */
+function drawMonthsGrid(
+	ctx: Ctx,
+	months: StoryMonth[],
+	images: Map<StoryArt, ImageBitmap | null>,
+	top: number,
+	maxBottom: number,
+	draw: boolean
+): number {
+	const rows = Math.min(6, Math.ceil(months.length / 2));
+	const gapX = 20;
+	const gapY = 18;
+	const left = MARGIN - 24;
+	const gridW = W - left * 2;
+	const colW = (gridW - gapX) / 2;
+	const maxCellH = Math.floor((Math.max(240, maxBottom - top) - (rows - 1) * gapY) / rows);
+	const cellH = Math.min(138, Math.max(92, maxCellH));
+	const totalH = rows * cellH + (rows - 1) * gapY;
+	if (!draw) return totalH;
+
+	months.forEach((month, idx) => {
+		const col = Math.floor(idx / rows);
+		const row = idx % rows;
+		const x = left + col * (colW + gapX);
+		const y = top + row * (cellH + gapY);
+
+		// Uniform 1px border on plain dark stock; no acid border even on month.top.
+		roundRect(ctx, x, y, colW, cellH, 14, alpha(INK.text, 0.05));
+		ctx.strokeStyle = alpha(INK.text, 0.14);
+		ctx.lineWidth = 2;
+		ctx.beginPath();
+		ctx.roundRect(x, y, colW, cellH, 14);
+		ctx.stroke();
+
+		const pad = 16;
+		const avatar = Math.min(72, cellH - 28);
+		const ay = y + (cellH - avatar) / 2;
+		drawPicture(
+			ctx,
+			images.get(month.art) ?? null,
+			month.art,
+			x + pad,
+			ay,
+			avatar,
+			3,
+			tone(month.tone)
+		);
+
+		const textX = x + pad + avatar + 16;
+		const rightEdge = x + colW - pad;
+		const availW = rightEdge - textX;
+		const metaH = capHeight(ctx, MONTH_META);
+		const nameH = capHeight(ctx, MONTH_NAME);
+		const blockH = metaH + 16 + nameH;
+		const metaY = y + (cellH - blockH) / 2;
+
+		let minW = 0;
+		if (month.minutes !== null) {
+			const minText = `${month.minutes.toLocaleString()} MIN`;
+			minW = drawText(ctx, minText, MONTH_META, rightEdge, metaY, {
+				color: INK.muted,
+				align: 'right'
+			});
+		}
+		const labelW = drawText(ctx, month.label, MONTH_META, textX, metaY, { color: INK.muted });
+		if (month.top) {
+			const tag = '#1';
+			const tagW = textWidth(ctx, tag, MONTH_TAG) + 14;
+			const tagH = capHeight(ctx, MONTH_TAG) + 10;
+			const tagX = textX + labelW + 10;
+			const tagMaxX = rightEdge - (minW > 0 ? minW + 10 : 0);
+			if (tagX + tagW <= tagMaxX) {
+				const tagY = metaY + (metaH - tagH) / 2;
+				roundRect(ctx, tagX, tagY, tagW, tagH, 5, INK.acid);
+				drawText(ctx, tag, MONTH_TAG, tagX + 7, tagY + 5, { color: INK.acidInk });
+			}
+		}
+
+		drawText(ctx, month.name, MONTH_NAME, textX, metaY + metaH + 16, {
+			color: month.top ? INK.acid : INK.text,
+			maxWidth: availW
+		});
+	});
+	return totalH;
 }
 
 /** The summary's ticket, `width` wide from `left`, its top at `top`; answers its height. */
@@ -520,9 +624,9 @@ function drawTicket(
 /**
  * One story card as a 1080 by 1920 image, in the card's own look: plain dark
  * stock or the year's cover palette tone, with corner halftone dots, halftone
- * portrait for the No. 1 artist, sleeve, record, list or paper ticket. It
- * never shows a name or the server's address. Art that cannot be had is drawn
- * as its placeholder.
+ * portrait for the No. 1 artist, sleeve, record, 2x6 months, list or paper
+ * ticket. It never shows a name or the server's address. Art that cannot be
+ * had is drawn as its placeholder.
  */
 export async function drawCard(
 	card: StoryCard,
@@ -548,7 +652,7 @@ export async function drawCard(
 		headline,
 		card.line ?? '',
 		...list.map((row) => `${row.name} ${row.sub.toUpperCase()}`),
-		...months.map((month) => `${month.label} ${month.name} ${month.minutes} MIN`),
+		...months.map((month) => `${month.label} ${month.name} ${month.minutes ?? ''} MIN`),
 		...(ticket
 			? [
 					...ticket.lists.flatMap((l) => [l.label, ...l.items]),
@@ -572,7 +676,8 @@ export async function drawCard(
 		[TICKET_RANK, '12345'],
 		[STAT, allText || 'H'],
 		[INITIALS, initialsOf(card.headline)],
-		[MONTH, 'JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC'],
+		[MONTH_META, 'JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC0123456789 MIN'],
+		[MONTH_TAG, '#1'],
 		[MONTH_NAME, allText || 'H']
 	]);
 
@@ -584,6 +689,7 @@ export async function drawCard(
 
 	const dark = Boolean(card.dark);
 	const isTopArtist = card.key === 'top-artist' && Boolean(card.art);
+	const plainList = list.length > 0 && !list.some((row) => row.art);
 	ctx.fillStyle = dark ? INK.page : tone(card.tone);
 	ctx.fillRect(0, 0, W, H);
 	if (isTopArtist && card.art) {
@@ -606,7 +712,7 @@ export async function drawCard(
 		let y = top;
 		const tapeH = capHeight(ctx, TAPE) + 40;
 		if (draw) drawTape(ctx, card.kicker, W / 2, y, dark ? 'acid' : 'ink');
-		y += tapeH + 64;
+		y += tapeH + (months.length > 0 ? 44 : 64);
 		if (card.key === 'intro') {
 			if (draw) drawRecord(ctx, W / 2, y + artSize / 2, artSize / 2);
 			y += artSize + 88;
@@ -633,72 +739,51 @@ export async function drawCard(
 		};
 		lines(headLines, face, 28);
 		if (lineLines.length > 0) {
-			y += 64;
+			y += months.length > 0 ? 40 : 64;
 			lines(lineLines, LINE, 22);
 		}
-		if (months.length > 0) y += 56;
-		const rowH = 92;
-		months.forEach((month) => {
-			if (draw) {
-				const x = MARGIN - 30;
-				const w = W - x * 2;
-				ctx.save();
-				ctx.beginPath();
-				ctx.roundRect(x, y, w, rowH - 10, 14);
-				ctx.clip();
-				ctx.fillStyle = 'rgb(0 0 0 / 0.45)';
-				ctx.fillRect(x, y, w, rowH - 10);
-				ctx.fillStyle = 'rgb(255 255 255 / 0.1)';
-				ctx.fillRect(x, y, w * month.share, rowH - 10);
-				ctx.restore();
-				const mid = y + (rowH - 10) / 2;
-				roundRect(ctx, x + 8, y + 8, 110, rowH - 26, 10, tone(month.tone));
-				drawText(ctx, month.label, MONTH, x + 63, mid - capHeight(ctx, MONTH) / 2, {
-					color: COVER_INK.saturated,
-					align: 'center'
-				});
-				drawPicture(ctx, images.get(month.art) ?? null, month.art, x + 136, y + 9, rowH - 28, 0);
-				const minutes = `${month.minutes.toLocaleString()} MIN`;
-				const minutesW = drawText(ctx, minutes, SUB, x + w - 22, mid - capHeight(ctx, SUB) / 2, {
-					color: ink,
-					align: 'right'
-				});
-				drawText(
-					ctx,
-					month.name,
-					MONTH_NAME,
-					x + 136 + rowH - 28 + 24,
-					mid - capHeight(ctx, MONTH_NAME) / 2,
-					{
-						color: month.top ? INK.acid : ink,
-						maxWidth: w - (136 + rowH - 28 + 24) - minutesW - 50
-					}
-				);
-			}
-			y += rowH;
-		});
+		if (months.length > 0) {
+			y += 44;
+			y += drawMonthsGrid(ctx, months, images, y, FOOT_GUARD, draw);
+		}
 		if (list.length > 0) y += 80;
 		list.forEach((row, i) => {
-			const thumb = i === 0 ? 170 : 124;
+			const rowH = plainList ? 116 : i === 0 ? 170 : 124;
 			if (draw) {
-				const mid = y + thumb / 2;
-				drawText(ctx, String(row.rank), RANK, MARGIN + 30, mid - capHeight(ctx, RANK) / 2, {
-					color: ink,
-					align: 'center'
-				});
-				let textX = MARGIN + 90;
+				if (plainList) {
+					roundRect(ctx, MARGIN, y, INNER, rowH, 14, alpha(INK.text, 0.05));
+					ctx.strokeStyle = alpha(INK.text, 0.12);
+					ctx.lineWidth = 2;
+					ctx.beginPath();
+					ctx.roundRect(MARGIN, y, INNER, rowH, 14);
+					ctx.stroke();
+				}
+				const mid = y + rowH / 2;
+				drawText(
+					ctx,
+					String(row.rank),
+					RANK,
+					MARGIN + (plainList ? 44 : 30),
+					mid - capHeight(ctx, RANK) / 2,
+					{
+						color: plainList ? INK.acid : ink,
+						align: 'center'
+					}
+				);
+				let textX = MARGIN + (plainList ? 96 : 90);
 				if (row.art) {
-					drawPicture(ctx, images.get(row.art) ?? null, row.art, textX, y, thumb, 0);
-					textX += thumb + 36;
+					drawPicture(ctx, images.get(row.art) ?? null, row.art, textX, y, rowH, 0);
+					textX += rowH + 36;
 				}
 				const nameTop = mid - (capHeight(ctx, NAME) + 22 + capHeight(ctx, SUB)) / 2;
-				drawText(ctx, row.name, NAME, textX, nameTop, { color: ink, maxWidth: W - MARGIN - textX });
+				const maxW = W - MARGIN - textX - (plainList ? 24 : 0);
+				drawText(ctx, row.name, NAME, textX, nameTop, { color: ink, maxWidth: maxW });
 				drawText(ctx, row.sub.toUpperCase(), SUB, textX, nameTop + capHeight(ctx, NAME) + 22, {
-					color: ink,
-					maxWidth: W - MARGIN - textX
+					color: plainList ? INK.muted : ink,
+					maxWidth: maxW
 				});
 			}
-			y += thumb + (i < list.length - 1 ? 40 : 0);
+			y += rowH + (i < list.length - 1 ? (plainList ? 24 : 40) : 0);
 		});
 		return y;
 	};
@@ -706,6 +791,11 @@ export async function drawCard(
 	if (isTopArtist) {
 		const start = Math.max(Math.round(H * 0.56), Math.round((H * 0.56 + (H - 180 - height)) / 2));
 		layout(Math.min(start, H - 180 - height), true);
+	} else if (months.length > 0) {
+		// Keep 12-month cards safely above the footer even with a 2-line subtitle.
+		const ideal = Math.round((H - 60 - height) / 2);
+		const top = Math.max(196, Math.min(ideal, FOOT_GUARD - height));
+		layout(top, true);
 	} else {
 		layout(Math.max(200, (H - 60 - height) / 2), true);
 	}

@@ -30188,7 +30188,7 @@ export interface components {
             first_play?: null | components["schemas"]["YearReviewFirstPlay"];
             /**
              * Format: int64
-             * @description Distinct genres played.
+             * @description Distinct genres played; 0 under too few plays.
              */
             genres: number;
             /** @description 31 December, or today while the year is in progress, as an ISO date. */
