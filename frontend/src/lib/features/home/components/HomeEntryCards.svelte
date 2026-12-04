@@ -38,9 +38,12 @@
 	const localEnabled = $derived(integrations.current.localfiles);
 	const canImport = $derived(showImport && authStore.isTrusted);
 
-	const localStatsQuery = getLocalStatsV3Query(() => localEnabled);
-	const libraryStatsQuery = getLibraryStatsQuery();
-	const libraryActivityQuery = getLibraryActivityQuery(() => authStore.user?.id);
+	// a hidden Your Music card reads nothing
+	const localStatsQuery = getLocalStatsV3Query(() => showMusic && localEnabled);
+	const libraryStatsQuery = getLibraryStatsQuery(() => showMusic);
+	const libraryActivityQuery = getLibraryActivityQuery(() =>
+		showMusic ? authStore.user?.id : undefined
+	);
 
 	const localStats = $derived(localStatsQuery.data);
 	const libraryStats = $derived(libraryStatsQuery.data);

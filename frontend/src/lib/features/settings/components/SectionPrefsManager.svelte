@@ -9,7 +9,8 @@
 	} from '$lib/features/settings/queries/section-prefs.svelte';
 	import {
 		getSectionPrefsQuery,
-		saveSectionPrefs
+		saveSectionPrefs,
+		switchesFor
 	} from '$lib/features/settings/queries/section-prefs.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -40,7 +41,7 @@
 		const serverSections = prefsQuery.data?.pages?.[page];
 		// adopt server state on first load / page switch, but never mid-edit
 		if (serverSections && loadedFor !== page && !saveTimer && !saving) {
-			sections = serverSections.map((s) => ({ ...s }));
+			sections = switchesFor(serverSections, authStore.isTrusted).map((s) => ({ ...s }));
 			loadedFor = page;
 		}
 	});
@@ -62,8 +63,10 @@
 		return grouped;
 	});
 
-	const enabledCount = $derived(sections.filter((s) => s.enabled).length);
-	const allOn = $derived(sections.length > 0 && enabledCount === sections.length);
+	// a switch that cannot be used here counts in neither number, as on Home
+	const usable = $derived(sections.filter((s) => s.available));
+	const enabledCount = $derived(usable.filter((s) => s.enabled).length);
+	const allOn = $derived(usable.length > 0 && enabledCount === usable.length);
 	const allOff = $derived(enabledCount === 0);
 
 	function scheduleSave() {
@@ -155,7 +158,7 @@
 				<span class="min-w-0">
 					<span class="block text-sm font-semibold">All sections</span>
 					<span class="mt-0.5 block text-xs text-muted">
-						{enabledCount} of {sections.length} sections shown
+						{enabledCount} of {usable.length} sections shown
 					</span>
 				</span>
 				<input

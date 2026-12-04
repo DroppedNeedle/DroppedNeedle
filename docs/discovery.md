@@ -33,7 +33,7 @@ Trending artists and popular albums (from ListenBrainz), loved tracks, your own 
 
 Between the charts and your own shelves is the way into Discover: the first pick of your weekly set you have not answered, with its cover, its reason and its place in the week ("Discover - 3 of 8 this week"). Once every pick is answered it says so, with the week's covers and the day the next set is out. While a new set is due but not out yet, it shows last week's next open pick, as Discover shows last week's set. With no set it is not shown. It reads only what the server already keeps, so it never holds Home up. The whole strip opens Discover.
 
-In Settings > Home, you can also show or hide the Your Music card, import area, Now Playing, Discover preview, seasonal Year in Review, and setup tips. Turning off all sections leaves the page heading and the Customise link so you can turn any section back on.
+Settings > Home lists Home's cards first: Your Music, Import music (for trusted users and admins, who see that card), Now Playing, the Discover preview and Year in Review, each with its own switch, then the shelves. Turn everything off and Home keeps only the greeting and the Customise link, to turn things back on. Setup tips have no switch: each one has its own dismiss, and the card saying requests wait until a download source is set up stays until one is.
 
 ## Discover
 

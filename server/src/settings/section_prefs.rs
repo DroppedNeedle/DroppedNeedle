@@ -1,14 +1,15 @@
 //! Per-user section visibility prefs (`/me/section-prefs`).
 //!
-//! The home and discover entries come from the catalog's section list,
-//! with Home's page cards and the sidebar's entries listed here. Only per-user disabled sets
-//! persist, in
-//! `app_section_prefs`. Reads overlay the disabled set on the catalog and
-//! compute `available` from service requirements plus per-user link state
-//! (ListenBrainz row, Last.fm session behind the master switch; the
-//! native library is always present). Writes replace one page's disabled
-//! set per call and reject unknown keys, so a stale client learns its
-//! catalog drifted instead of silently dropping toggles.
+//! The home and discover entries come from the catalog's section list.
+//! Home's cards and the sidebar's entries are page chrome, not built
+//! sections: they are listed here and no page build reads them. Only
+//! per-user disabled sets persist, in `app_section_prefs`. Reads overlay
+//! the disabled set on the catalog and compute `available` from service
+//! requirements plus per-user link state (ListenBrainz row, Last.fm
+//! session behind the master switch; the native library is always
+//! present). Writes replace one page's disabled set per call and reject
+//! unknown keys, so a stale client learns its catalog drifted instead of
+//! silently dropping toggles.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -56,7 +57,7 @@ const SIDEBAR: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Cards in Home's page shell, outside the catalog's generated shelves.
+/// Home's cards outside its built sections: key, title and description.
 const HOME_CARDS: &[(&str, &str, &str)] = &[
     (
         "your_music_card",
@@ -83,11 +84,6 @@ const HOME_CARDS: &[(&str, &str, &str)] = &[
         "Year in Review",
         "The seasonal link to your listening recap.",
     ),
-    (
-        "setup_cards",
-        "Setup and connection tips",
-        "Cards that help you set up the library and integrations.",
-    ),
 ];
 
 /// The entries of one page, in page order.
@@ -104,21 +100,17 @@ pub fn catalog(page: SectionPage) -> Vec<CatalogEntry> {
             .collect()
     };
     match page {
-        SectionPage::Home => {
-            let mut entries = sections_of(Page::Home);
-            entries.extend(
-                HOME_CARDS
-                    .iter()
-                    .map(|(key, title, description)| CatalogEntry {
-                        key: (*key).to_owned(),
-                        title,
-                        description,
-                        zone: "Home cards",
-                        requires: None,
-                    }),
-            );
-            entries
-        }
+        SectionPage::Home => HOME_CARDS
+            .iter()
+            .map(|(key, title, description)| CatalogEntry {
+                key: (*key).to_owned(),
+                title,
+                description,
+                zone: "Home cards",
+                requires: None,
+            })
+            .chain(sections_of(Page::Home))
+            .collect(),
         SectionPage::Discover => sections_of(Page::Discover),
         SectionPage::Sidebar => SIDEBAR
             .iter()

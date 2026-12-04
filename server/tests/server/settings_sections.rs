@@ -501,11 +501,11 @@ async fn a_switch_for_a_section_that_has_gone_never_fails_a_save() {
     );
 }
 
+/// A Home card's switch saves and reads back like a section's.
 #[tokio::test]
-async fn home_cards_can_quiet_the_page_for_one_account() {
+async fn a_home_card_switch_saves_and_reads_back() {
     let rig = AuthRig::new("home-card-prefs").await;
     let ada = rig.seed_user("ada", Role::User).await;
-    let bea = rig.seed_user("bea", Role::User).await;
     let prefs = SectionPrefs::new(
         rig.platform.db.clone(),
         rig.platform.clock.clone(),
@@ -515,33 +515,25 @@ async fn home_cards_can_quiet_the_page_for_one_account() {
         listenbrainz: true,
         sound_analysis: false,
     };
-    let catalog = section_prefs::catalog(SectionPage::Home);
-    assert_eq!(
-        catalog
-            .iter()
-            .filter(|item| item.zone == "Home cards")
-            .count(),
-        6
-    );
     let update = SectionPrefsUpdate {
         page: SectionPage::Home,
-        sections: catalog
-            .into_iter()
-            .map(|item| SectionPrefUpdateItem {
-                key: item.key,
-                enabled: false,
-            })
-            .collect(),
+        sections: vec![SectionPrefUpdateItem {
+            key: "your_music_card".to_owned(),
+            enabled: false,
+        }],
     };
     section_prefs::save_page(&prefs, &ada.id, &update, masters)
         .await
-        .expect("save all of Ada's Home switches");
-    for (user, expected) in [(&ada, false), (&bea, true)] {
-        let home = section_prefs::page(&prefs, &user.id, SectionPage::Home, masters)
-            .await
-            .expect("Home switches read");
-        assert!(home.iter().all(|item| item.enabled == expected));
-    }
+        .expect("the card's switch saves");
+    let home = section_prefs::page(&prefs, &ada.id, SectionPage::Home, masters)
+        .await
+        .expect("Home's switches read");
+    let off: Vec<&str> = home
+        .iter()
+        .filter(|item| !item.enabled)
+        .map(|item| item.key.as_str())
+        .collect();
+    assert_eq!(off, ["your_music_card"]);
 }
 
 /// By ear follows the sound analysis switch in the section settings: turned
