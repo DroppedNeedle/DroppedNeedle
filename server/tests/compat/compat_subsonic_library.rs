@@ -1307,16 +1307,27 @@ async fn response_shapes() {
     assert_eq!(index_letter("Los Lobos"), 'L');
     assert_eq!(index_letter("ユキ"), 'ユ');
 
-    // lastModified is a change counter: only its echo means unchanged.
+    // lastModified is when the library last changed, in milliseconds, as
+    // apps read it (#696). Only its echo means unchanged, and a change to the
+    // library moves it on.
     let indexes = client.ok("getIndexes", &[]).await;
-    let revision = indexes["indexes"]["lastModified"].to_string();
-    let earlier = (revision.parse::<i64>().expect("revision") - 1).to_string();
+    let changed_at = indexes["indexes"]["lastModified"]
+        .as_i64()
+        .expect("lastModified");
+    assert!(changed_at > 1_700_000_000_000, "a time: {changed_at}");
+    assert_eq!(
+        client.ok("getArtists", &[]).await["artists"]["lastModified"],
+        changed_at,
+        "both answers say the same"
+    );
+    let earlier = (changed_at - 1).to_string();
+    let echoed = changed_at.to_string();
     let unchanged = client
-        .get("getIndexes", &[("ifModifiedSince", &revision)])
+        .get("getIndexes", &[("ifModifiedSince", &echoed)])
         .await
         .text();
     assert!(
-        unchanged.contains(&format!("lastModified=\"{revision}\""))
+        unchanged.contains(&format!("lastModified=\"{changed_at}\""))
             && !unchanged.contains("<index "),
         "{unchanged}"
     );
@@ -1325,6 +1336,13 @@ async fn response_shapes() {
         .await
         .text();
     assert!(changed.contains("<index "), "{changed}");
+    rig.app
+        .seed("UPDATE library_catalog_revision SET value = value + 1".to_owned())
+        .await;
+    let moved = client.ok("getIndexes", &[]).await["indexes"]["lastModified"]
+        .as_i64()
+        .expect("lastModified");
+    assert!(moved > changed_at, "{moved} after {changed_at}");
 
     // What the calls below read: a playlist with two songs and an entry
     // with no library file, a star, a song playing, a queue and a bookmark.

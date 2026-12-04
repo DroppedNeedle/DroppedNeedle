@@ -571,6 +571,9 @@ impl<'a> Trace<'a> {
                 for (key, value) in map.iter_mut() {
                     if key == "minutesAgo" {
                         *value = json!("__MINUTES_AGO__");
+                    } else if key == "lastModified" && value.is_number() {
+                        // A Subsonic index's change time, milliseconds.
+                        *value = json!("__CHANGED_AT__");
                     } else {
                         self.settle(value);
                     }

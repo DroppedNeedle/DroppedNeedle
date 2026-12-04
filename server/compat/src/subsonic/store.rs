@@ -242,6 +242,9 @@ pub struct SubsonicStore {
     share_links: ShareSigner,
     settings: LiveSettings,
     caller: Option<String>,
+    /// The library's change counter and when this server first saw it,
+    /// milliseconds: what apps read as `lastModified`.
+    revision_seen: Arc<std::sync::Mutex<(i64, i64)>>,
 }
 
 impl SubsonicStore {
@@ -267,6 +270,7 @@ impl SubsonicStore {
             crypto,
             settings,
             caller: None,
+            revision_seen: Arc::new(std::sync::Mutex::new((-1, 0))),
         }
     }
 
@@ -450,9 +454,21 @@ impl SubsonicStore {
         self.tracks_for_caller(tracks).await
     }
 
-    /// Library revision for getIndexes freshness.
-    pub async fn get_library_revision(&self) -> Result<i64, CompatError> {
-        self.library.revision().await
+    /// When the library last changed, for `lastModified`: the time, in
+    /// milliseconds, this server first saw the library's current change
+    /// counter. Apps read it as a date (#696). It lives in memory, so after
+    /// a restart it starts again at the first read and apps sync once.
+    pub async fn get_library_changed_at(&self) -> Result<i64, CompatError> {
+        let revision = self.library.revision().await?;
+        let mut seen = self
+            .revision_seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seen.0 != revision {
+            // Always later than the last one, so an echo never hides a change.
+            *seen = (revision, self.users.clock.now_ms().max(seen.1 + 1));
+        }
+        Ok(seen.1)
     }
 
     /// Artist plus its albums, or None.
