@@ -4530,9 +4530,9 @@ fn id3_frame_flags(path: &Path, id: &str) -> Option<[u8; 2]> {
 }
 
 /// What the writer would merge is refused by the pictures plan. Two frames
-/// it keeps only once (identical pictures, two play counters, two `UFID`s
-/// of one owner) are refused at preview in words, and a save leaves the
-/// file as it was. Two APICs differing only in text encoding, which the
+/// it keeps only once (two play counters, two `UFID`s of one owner) are
+/// refused at preview in words, and a save leaves the file as it was. Two
+/// byte-identical pictures lose nothing as one, so they save as one (#692). Two APICs differing only in text encoding, which the
 /// writer's single encoding would merge so an undo could never put both
 /// back, and two FLAC file icons, of which lofty's picture writer keeps
 /// one, are refused only when a save writes pictures; a save that leaves
@@ -4540,11 +4540,6 @@ fn id3_frame_flags(path: &Path, id: &str) -> Option<[u8; 2]> {
 #[test]
 fn kept_frame_refusals_by_pictures_plan() {
     let cases: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
-        (
-            "APIC",
-            b"\0image/png\0\x03\0abc".to_vec(),
-            b"\0image/png\0\x03\0abc".to_vec(),
-        ),
         ("PCNT", vec![0, 0, 0, 1], vec![0, 0, 0, 2]),
         ("UFID", b"owner\0one".to_vec(), b"owner\0two".to_vec()),
     ];
@@ -4572,6 +4567,33 @@ fn kept_frame_refusals_by_pictures_plan() {
             .unwrap()
             .refusal
     };
+
+    // Two byte-identical pictures save as one, the picture unchanged.
+    let picture = b"\0image/png\0\x03\0abc".to_vec();
+    let frames = vec![
+        ("TIT2", latin1(&["Probe"])),
+        ("APIC", picture.clone()),
+        ("APIC", picture),
+    ];
+    let (_dir, path) = raw_id3_mp3("identical-apic", 3, &frames);
+    assert_eq!(
+        refusal(&path, PicturesPlan::Untouched),
+        None,
+        "identical apic"
+    );
+    let before = tags::save::read_document(track_file(&path))
+        .unwrap()
+        .pictures;
+    tags::save_tags(&path, &[TagEdit::set_title("New")]).unwrap();
+    let after = tags::save::read_document(track_file(&path)).unwrap();
+    assert_eq!(after.values[&TagField::Title], vec!["New".to_owned()]);
+    assert_eq!(after.pictures, before, "identical apic");
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(
+        bytes.windows(4).filter(|window| window == b"APIC").count(),
+        1,
+        "one picture frame kept"
+    );
 
     // APICs differing only in text encoding read as two equal pictures.
     let frames = vec![
