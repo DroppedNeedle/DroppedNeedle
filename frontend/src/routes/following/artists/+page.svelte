@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Heart, X } from 'lucide-svelte';
+	import { Bell, X } from 'lucide-svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
 	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
@@ -49,7 +49,7 @@
 		{:else if artists.length === 0}
 			<div class="fa-empty">
 				<FollowEmpty
-					icon={Heart}
+					icon={Bell}
 					titleAs="h2"
 					title="You are not following anyone yet"
 					description="Follow an artist from their page to keep up with their new releases here."

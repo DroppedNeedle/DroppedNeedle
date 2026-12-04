@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { CalendarDays, Check, Disc3, ExternalLink, Heart, MapPin, Users } from 'lucide-svelte';
+	import { Bell, CalendarDays, Check, Disc3, ExternalLink, MapPin, Users } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
@@ -254,7 +254,7 @@
 					{:else}
 						<FollowEmpty
 							look="band"
-							icon={Heart}
+							icon={Bell}
 							title="You're not following anyone yet"
 							description="Follow artists you love and this page fills with their new releases and gigs near you."
 							ctaLabel="Discover artists"

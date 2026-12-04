@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Heart, Clock } from 'lucide-svelte';
+	import { Bell, Clock } from 'lucide-svelte';
 	import { getFollowStatusQuery } from '$lib/features/following/queries/FollowQueries.svelte';
 	import {
 		createSetAutoDownloadMutation,
@@ -50,7 +50,7 @@
 		aria-pressed={status.followed}
 		aria-label={status.followed ? 'Following this artist, click to unfollow' : 'Follow this artist'}
 	>
-		<Heart class="h-4 w-4" fill={status.followed ? 'currentColor' : 'none'} aria-hidden="true" />
+		<Bell class="h-4 w-4" fill={status.followed ? 'currentColor' : 'none'} aria-hidden="true" />
 		{status.followed ? 'Following' : 'Follow'}
 	</Button>
 
