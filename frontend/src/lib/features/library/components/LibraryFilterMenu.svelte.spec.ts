@@ -11,7 +11,7 @@ describe('LibraryFilterMenu.svelte', () => {
 		await expect.element(page.getByText('Your rating')).toBeVisible();
 		expect(page.getByText('Formats').elements()).toHaveLength(0);
 		expect(page.getByRole('radiogroup', { name: 'Track filter mode' }).elements()).toHaveLength(0);
-		expect(page.getByRole('checkbox', { name: 'Missing Tracks' }).elements()).toHaveLength(0);
+		expect(page.getByRole('checkbox', { name: 'Missing tracks' }).elements()).toHaveLength(0);
 	});
 
 	it('turns each category around with its own direction', async () => {
@@ -104,7 +104,7 @@ describe('LibraryFilterMenu.svelte', () => {
 		expect(onRating).not.toHaveBeenCalled();
 	});
 
-	it('counts Missing Tracks with the other filters and lets albums reset in one action', async () => {
+	it('counts Missing tracks with the other filters and lets albums reset in one action', async () => {
 		const onMissingTracks = vi.fn();
 		const onFormats = vi.fn();
 		const onReset = vi.fn();
@@ -120,7 +120,7 @@ describe('LibraryFilterMenu.svelte', () => {
 		await expect.element(button).toHaveTextContent('2');
 		await button.click();
 
-		const missing = page.getByRole('checkbox', { name: 'Missing Tracks' });
+		const missing = page.getByRole('checkbox', { name: 'Missing tracks' });
 		await expect.element(missing).toBeChecked();
 		await missing.click();
 		expect(onMissingTracks).toHaveBeenLastCalledWith(false);

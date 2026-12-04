@@ -7,6 +7,7 @@
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
+use droppedneedle_library::matching::model::is_video_format;
 use droppedneedle_providers::musicbrainz::{
     Criticality, LiveSource, MbRelease, MusicBrainzView, is_valid_mbid, parse_year,
 };
@@ -21,8 +22,6 @@ pub const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 /// its recordings' ISRCs, the credits and the group. The barcode comes
 /// with every release lookup.
 const RELEASE_INCLUDES: [&str; 4] = ["artist-credits", "isrcs", "recordings", "release-groups"];
-
-pub use droppedneedle_library::matching::model::is_video_format;
 
 /// One release carrying a recording, with the fields release choice ranks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

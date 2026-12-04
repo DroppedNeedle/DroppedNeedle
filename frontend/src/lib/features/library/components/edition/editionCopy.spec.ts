@@ -9,8 +9,7 @@ import {
 	formatsLabel,
 	freeTrackLabel,
 	plateCopy,
-	summarySentence,
-	trulyMissing
+	summarySentence
 } from './editionCopy';
 
 type EditionStatus = components['schemas']['EditionStatusView'];
@@ -57,6 +56,7 @@ function plan(counts: {
 			country: 'XW',
 			formats: ['Digital Media'],
 			disc_count: 1,
+			video_discs: [] as EditionPlan['edition']['video_discs'],
 			track_count: tracks
 		},
 		extra_count: counts.extra ?? 0,
@@ -71,6 +71,7 @@ function plan(counts: {
 		kept_count: counts.kept,
 		missing_count: counts.missing ?? 0,
 		other_version_count: counts.versions ?? 0,
+		unowned_count: Math.max(0, (counts.missing ?? 0) - (counts.versions ?? 0)),
 		release_group_mbid: 'group-1',
 		release_mbid: 'release-1',
 		same_album: true,
@@ -84,12 +85,6 @@ function plan(counts: {
 		}))
 	} as EditionPlan;
 }
-
-it('uses the server’s count when two alternate files cover the same track', () => {
-	const edition = plan({ files: 4, kept: 2, tracks: 4, missing: 2, versions: 2 });
-	expect(trulyMissing({ ...edition, unowned_count: 1 })).toBe(1);
-	expect(trulyMissing(edition)).toBe(0);
-});
 
 describe('the edition plate', () => {
 	it('words the plate for every edition state', () => {
@@ -108,6 +103,19 @@ describe('the edition plate', () => {
 				'Edition: 5th anniversary remaster. Released 2024 · Worldwide · Digital Media · 3 of 4 tracks · 1 in another version. Change edition'
 			);
 			expect(copy.disc.tone).toBe('warning');
+		}
+
+		{
+			// Counts the edition's audio tracks as the server does: a CD and a
+			// DVD of 15 tracks each read "of 15".
+			const both = plan({ files: 1, kept: 1, tracks: 30, missing: 14 });
+			const copy = plateCopy(
+				status(),
+				{ ...both, edition: { ...both.edition, track_count: 15 } },
+				1
+			);
+			expect(copy.line2).toBe('Released 2024 · Worldwide · Digital Media · 1 of 15 tracks');
+			expect(copy.warnings).toEqual(['14 missing']);
 		}
 
 		{

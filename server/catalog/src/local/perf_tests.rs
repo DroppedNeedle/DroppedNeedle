@@ -389,6 +389,7 @@ async fn album_pages_match_the_fixture() {
     let fixture = seed_small().await;
     let filter =
         |q: Option<&str>, artist: Option<&str>, decade, format: Option<&str>| AlbumFilter {
+            missing_album_ids: None,
             q: q.map(str::to_owned),
             artist_id: artist.map(str::to_owned),
             decade,
@@ -449,6 +450,38 @@ async fn album_pages_match_the_fixture() {
         .map(|album| format!("{album:?}"))
         .collect();
     assert_eq!(records, ALBUM_RECORDS);
+}
+
+/// A request that stops waiting leaves the missing-tracks pass it started
+/// to finish and keep its list: the next request reads that list and
+/// starts no other pass.
+#[tokio::test]
+async fn a_dropped_request_leaves_its_missing_tracks_pass_to_finish() {
+    let fixture = seed_small().await;
+    let mut seen = fixture.catalog.watch_missing();
+    let catalog = fixture.catalog.clone();
+    let first = tokio::spawn(async move { catalog.missing_albums().await });
+    within(&mut seen, |state| state.passes == 1).await;
+    first.abort();
+    within(&mut seen, |state| state.last.is_some()).await;
+    fixture
+        .catalog
+        .missing_albums()
+        .await
+        .expect("the kept list");
+    assert_eq!(seen.borrow().passes, 1, "no second pass");
+}
+
+/// Wait, at most ten seconds of wall time, until the kept missing-tracks
+/// list passes `check`.
+async fn within(
+    seen: &mut tokio::sync::watch::Receiver<local::store::MissingState>,
+    check: impl FnMut(&local::store::MissingState) -> bool,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), seen.wait_for(check))
+        .await
+        .expect("the pass moves on in time")
+        .expect("the store stays");
 }
 
 /// An album's primary bitrate is the rounded average of indexed tracks in
@@ -4147,6 +4180,68 @@ async fn seed_100k_marks(fixture: &Fixture) {
     write_batch(fixture, "perf marks", sql).await;
 }
 
+/// How many copies the 100k seed's editions leave missing tracks: every
+/// matched album, each two tracks short.
+const PERF_SHORT_COPIES: usize = 5000;
+
+/// Give every matched 100k album an accepted edition on file: its ten
+/// files' titles, then two bonus tracks no file holds. No file sits on a
+/// track, so the missing-tracks pass scores every copy, its slowest path.
+async fn seed_100k_editions(fixture: &Fixture) {
+    use droppedneedle_library::identify::sqlite::SqliteIdentifyStore;
+    use droppedneedle_library::matching::model::{CreditedArtist, Release, ReleaseTrack};
+
+    write_batch(
+        fixture,
+        "perf editions",
+        "UPDATE local_album_external_identities SET release_mbid = \
+         'p-rel' || substr(local_album_id, 5) WHERE local_album_id LIKE 'p-al%';"
+            .to_owned(),
+    )
+    .await;
+    let store = SqliteIdentifyStore::new(
+        fixture.db().clone(),
+        std::sync::Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+            1_790_000_000_000,
+        )),
+    );
+    for album in (0..10000).step_by(2) {
+        let id = format!("p-rel{album:05}");
+        let titles = (0..10)
+            .map(|track| format!("Perf Track {:06}", album * 10 + track))
+            .chain(["Perf Bonus One".to_owned(), "Perf Bonus Two".to_owned()]);
+        let release = Release {
+            id: id.clone(),
+            release_group_id: perf_group(album),
+            title: format!("Perf Album {album:05}"),
+            artists: vec![CreditedArtist {
+                name: format!("Perf Artist {:04}", album / 20),
+                ..Default::default()
+            }],
+            tracks: titles
+                .enumerate()
+                .map(|(index, title)| {
+                    let position = u32::try_from(index + 1).expect("a small position");
+                    ReleaseTrack {
+                        id: format!("{id}-{position}"),
+                        recording_id: format!("{id}-rec-{position}"),
+                        title,
+                        disc: 1,
+                        position,
+                        absolute_position: position,
+                        length_ms: Some(200_000),
+                        ..Default::default()
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        };
+        store
+            .save_release(&release, Lane::Foreground)
+            .expect("release is kept");
+    }
+}
+
 /// Guests over the 100k catalog: 1,000 artists who lead nothing, the n-th
 /// credited second on one track of each of `n % 10 + 1` albums led by
 /// others (5,500 credits), so the contributors view has artists to count.
@@ -4196,6 +4291,7 @@ fn percentile(sorted: &mut [f64], pct: f64) -> f64 {
 async fn perf_100k_endpoints_hold_p95() {
     let fixture = seed_small().await;
     seed_100k(&fixture).await;
+    seed_100k_editions(&fixture).await;
     seed_100k_guests(&fixture).await;
     seed_100k_plays(&fixture).await;
     // Settle the store like production: the seed leaves megabytes of WAL
@@ -4296,6 +4392,7 @@ async fn perf_100k_endpoints_hold_p95() {
         "library_albums_in_a_format",
         "library_albums_without_a_format",
         "library_albums_min_tracks",
+        "library_albums_missing_tracks",
         "library_artists_min_tracks",
         "library_album_artists_min_tracks_by_album_count",
         "library_contributors_min_tracks",
@@ -4359,6 +4456,22 @@ async fn perf_100k_endpoints_hold_p95() {
             samples.push(tick.elapsed().as_secs_f64() * 1000.0);
         }
     }
+    // The missing-tracks pass over every copy on an accepted edition, paid
+    // once per catalog write or release document that lands: timed and
+    // reported, not budgeted. The list it keeps is budgeted above.
+    let mut passes = Vec::new();
+    for _ in 0..5 {
+        let tick = std::time::Instant::now();
+        read_timed(
+            &fixture.catalog,
+            &search,
+            "library_albums_missing_tracks_cold",
+            &deep,
+        )
+        .await;
+        passes.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+    reported.push(("library_albums_missing_tracks_cold", passes));
     let mut report = Vec::new();
     for (name, samples) in reported.iter_mut().chain(&mut endpoints).chain(&mut cold) {
         let p95 = percentile(samples, 95.0);
@@ -4423,6 +4536,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
     let name = match name.strip_suffix("_cold") {
         Some(warm) => {
             catalog.forget_totals();
+            catalog.forget_missing();
             warm
         }
         None => name,
@@ -4656,6 +4770,20 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                 .list_albums(&filter, AlbumSort::Name, false, 50, &first)
                 .await
                 .expect("lists");
+        }
+        "library_albums_missing_tracks" => {
+            let missing = catalog.missing_albums().await.expect("missing tracks");
+            assert_eq!(missing.counts.len(), PERF_SHORT_COPIES, "{name}");
+            assert!(missing.counts.values().all(|count| *count == 2), "{name}");
+            let filter = AlbumFilter {
+                missing_album_ids: Some(missing.ids_json.clone()),
+                ..Default::default()
+            };
+            let page = catalog
+                .list_albums(&filter, AlbumSort::Name, false, 50, &first)
+                .await
+                .expect("lists");
+            assert_eq!(page.items.len(), 50, "{name}");
         }
         "library_artists_min_tracks" | "library_artists_min_tracks_none_reach" => {
             // A 100k artist holds 200 tracks.

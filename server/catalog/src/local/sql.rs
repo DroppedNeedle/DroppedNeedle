@@ -48,6 +48,7 @@
 #![allow(unused_parens, clippy::double_parens)]
 
 use droppedneedle_kernel::db::statement::ListLen;
+use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::corrections::continuation::CURRENT_TRACK;
 use rusqlite::types::Value;
 
@@ -302,16 +303,40 @@ droppedneedle_kernel::sql! {
         rated_within!("album", "a.id"),
         ") AND (? IS NULL OR a.id IN (SELECT value FROM json_each(?)))"
     ));
-    /// Owned copies with a known edition and no contradictory group guess.
+    /// Owned copies whose edition is accepted (a release, no match flag,
+    /// no custom edition), so a guess never counts tracks of a release the
+    /// files may not be: each copy's release and indexed file count, in
+    /// release order so copies of one edition read its document once.
     pub(crate) ALBUMS_WITH_EDITIONS = (concat!(
-        "SELECT a.id, ae.release_mbid, (SELECT COUNT(*) FROM local_tracks t WHERE ",
+        "SELECT a.id AS album_id, ae.release_mbid AS release_mbid, \
+         (SELECT COUNT(*) FROM local_tracks t WHERE ",
         album_track!("t", "a.id"),
-        ") FROM local_album_external_identities ae \
+        ") AS indexed_count FROM local_album_external_identities ae \
          JOIN local_albums a ON a.id = ae.local_album_id WHERE ",
-        musicbrainz!("ae"), " AND ae.release_mbid IS NOT NULL AND ",
-        owned_album!("a"), " AND NOT ", named_group_guess!("a.id"),
+        musicbrainz!("ae"), " AND ", droppedneedle_library::accepted!("ae"), " AND ",
+        owned_album!("a"),
         " ORDER BY ae.release_mbid"
     ));
+    pub(crate) row AlbumWithEdition for [ALBUMS_WITH_EDITIONS] {
+        album_id: String,
+        release_mbid: String,
+        indexed_count: i64,
+    }
+    /// What the missing-tracks list is worked out from: the catalog
+    /// revision and the newest release document on file, by its row and
+    /// fetch time (a document written again may take the row of the one it
+    /// replaced). Rows of `library_management_metadata_snapshots` are only
+    /// ever inserted or deleted.
+    pub(crate) MISSING_TRACKS_INPUTS = "SELECT COALESCE((SELECT value \
+        FROM library_catalog_revision WHERE singleton = 1), 0) AS catalog_revision, \
+        s.rowid AS snapshot_row, s.fetched_at AS snapshot_fetched_at \
+        FROM (SELECT 1) LEFT JOIN (SELECT rowid, fetched_at \
+        FROM library_management_metadata_snapshots ORDER BY rowid DESC LIMIT 1) s ON 1";
+    pub(crate) row MissingTracksInputs for [MISSING_TRACKS_INPUTS] {
+        catalog_revision: i64,
+        snapshot_row: Option<i64>,
+        snapshot_fetched_at: Option<Millis>,
+    }
     /// How many albums with files each primary format has, most first,
     /// from the kept `primary_format` (`album_primary_format!`'s rule).
     pub(crate) ALBUM_FORMAT_COUNTS = (concat!(

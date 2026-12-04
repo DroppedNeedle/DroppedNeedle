@@ -195,11 +195,28 @@ async fn musicbrainz_stand_in() -> (
 ) {
     let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = asked.clone();
-    let release = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/catalog/mb_release_cd.json"
-    ))
-    .expect("release fixture reads");
+    let mut release: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/catalog/mb_release_cd.json"
+        ))
+        .expect("release fixture reads"),
+    )
+    .expect("release fixture parses");
+    // The CD's bonus DVD: three videos no download ever fetches.
+    release["media"].as_array_mut().expect("media").push(json!({
+        "position": 2,
+        "format": "DVD-Video",
+        "track-count": 3,
+        "track-offset": 0,
+        "tracks": (1..=3).map(|position| json!({
+            "id": format!("d1b2c3d4-000{position}-4e5f-8a9b-0c1d2e3f4a5b"),
+            "position": position,
+            "number": position.to_string(),
+            "title": format!("Video {position}"),
+        })).collect::<Vec<_>>(),
+    }));
+    let release = release.to_string();
     let answer = axum::routing::get(move || {
         counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let release = release.clone();
@@ -258,7 +275,9 @@ fn release_song_counts(list: &Value) -> Vec<(String, Option<i64>)> {
 
 /// Player apps learn how many songs an album should have, so they can
 /// show "1 of 2" for an incomplete one. The count is the matched
-/// MusicBrainz release's while the server holds its tracklist, else what
+/// MusicBrainz release's audio tracks (a bonus DVD's videos never count,
+/// on the album card or in the edition's tracks either) while the server
+/// holds its tracklist, else what
 /// the files' tags say summed over every disc, and left out when neither
 /// tells. Every album answer carries it, in JSON and XML, and reading it
 /// never asks MusicBrainz.
@@ -303,6 +322,29 @@ async fn albums_tell_how_many_songs_their_release_has() {
         .await;
     assert_eq!(status, StatusCode::OK, "{tracks}");
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        (
+            tracks["tracks"].as_array().map(Vec::len),
+            &tracks["total_tracks"]
+        ),
+        (Some(5), &json!(2)),
+        "the DVD's videos are listed, not counted: {tracks}"
+    );
+    let (status, cards) = rig
+        .app
+        .call_through_busy(
+            "GET",
+            "/api/v3/library/albums?limit=50",
+            &[("authorization", admin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cards}");
+    let card = cards["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|album| album["id"] == "alb-1"))
+        .expect("the matched album's card");
+    assert_eq!(card["expected_track_count"], json!(2), "{card}");
     assert_eq!(
         list().await,
         [

@@ -438,6 +438,14 @@ pub struct EditionSuggestionView {
     pub release_track_mbid: String,
 }
 
+/// A medium of an edition that carries video, not downloadable audio.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VideoDiscView {
+    pub disc_number: u32,
+    /// Its format as MusicBrainz names it, such as `DVD-Video`.
+    pub format: String,
+}
+
 /// What MusicBrainz says about the planned edition.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct EditionFactsView {
@@ -451,7 +459,11 @@ pub struct EditionFactsView {
     /// One format per medium that names one, in medium order.
     pub formats: Vec<String>,
     pub disc_count: u32,
+    /// The edition's audio tracks: a video disc's tracks are not counted.
     pub track_count: u32,
+    /// The media that carry video: their tracks are listed but never
+    /// counted or fetched.
+    pub video_discs: Vec<VideoDiscView>,
     /// The first label.
     pub label: Option<String>,
     /// The first catalog number.
@@ -477,11 +489,11 @@ pub struct EditionPlanView {
     pub identity_revision: i64,
     pub edition: EditionFactsView,
     pub kept_count: usize,
-    /// Edition tracks no file holds, including those a file is another
-    /// version of.
+    /// Audio tracks of the edition no file holds, including those a file
+    /// is another version of. A video disc's tracks are not counted.
     pub missing_count: usize,
-    /// Edition tracks the library does not hold in any identified version.
-    #[schema(required = false)]
+    /// Missing tracks no file is another version of: what "Get missing
+    /// tracks" asks for.
     pub unowned_count: usize,
     pub duplicate_count: usize,
     pub other_version_count: usize,
@@ -526,6 +538,15 @@ impl From<PlanReading> for EditionPlanView {
                 formats: edition.formats,
                 disc_count: edition.disc_count,
                 track_count: edition.track_count,
+                video_discs: edition
+                    .video_discs
+                    .into_iter()
+                    .zip(edition.video_formats)
+                    .map(|(disc_number, format)| VideoDiscView {
+                        disc_number,
+                        format,
+                    })
+                    .collect(),
                 label: edition.label,
                 catalog_number: edition.catalog_number,
                 barcode: edition.barcode,

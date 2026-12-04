@@ -348,8 +348,12 @@
 			{/if}
 		</span>
 		<span class="block text-xs text-muted">
-			{copyLines.line2}{#each copyLines.warnings as warning (warning)}<span class="text-warning">
-					{` · ${warning}`}
+			<!-- A warning ("· 15 missing") wraps whole, its dot with it, so no
+			     line ends with a dot. -->
+			{copyLines.line2}{#each copyLines.warnings as warning (warning)}<wbr /><span
+					class="whitespace-nowrap text-warning"
+				>
+					<span aria-hidden="true">&nbsp;·&nbsp;</span>{warning}
 				</span>{/each}
 		</span>
 		{#if status?.keeps_own_tags}

@@ -64,6 +64,29 @@ describe('LibraryAlbumCard.svelte', () => {
 		}
 	});
 
+	it('says how many tracks a copy is missing and then opens that copy, not its release group', async () => {
+		const releaseGroup = 'b1392450-e666-3926-a536-22c65f834433';
+		const linked: AlbumView = {
+			...album,
+			release_group_mbid: releaseGroup,
+			identity_state: 'linked'
+		};
+		const cases: [AlbumView, string, boolean][] = [
+			[linked, `/album/${releaseGroup}`, false],
+			[{ ...linked, unowned_count: 2 }, `/album/${LOCAL_ALBUM_ID}`, true]
+		];
+		for (const [shown, href, missing] of cases) {
+			const view = await render(LibraryAlbumCard, { props: { album: shown } });
+			await expect
+				.element(page.getByRole('link', { name: 'Open OK Computer' }))
+				.toHaveAttribute('href', href);
+			const line = page.getByText('2 missing', { exact: true });
+			if (missing) await expect.element(line).toBeVisible();
+			else await expect.element(line).not.toBeInTheDocument();
+			view.unmount();
+		}
+	});
+
 	it('shows lossy bitrate on the format badge without overlapping Local-only on narrow cards', async () => {
 		const lossyLocal: AlbumView = {
 			...album,

@@ -454,14 +454,12 @@
 				bestGuess: false
 			});
 		} else if (currentRelease) {
-			const facts =
-				factsOf(currentRelease) ??
-				(currentPlan
-					? {
-							...currentPlan.edition,
-							track_count: currentPlan.edition.track_count
-						}
-					: { title: copy?.title });
+			// The plan counts the edition's audio tracks; the edition list
+			// counts every track, a video disc's too.
+			const listed = factsOf(currentRelease);
+			const facts = currentPlan
+				? { ...(listed ?? currentPlan.edition), track_count: currentPlan.edition.track_count }
+				: (listed ?? { title: copy?.title });
 			const currentCandidate = candidateByRelease.get(currentRelease);
 			current.push({
 				key: currentRelease,

@@ -191,10 +191,17 @@ describe('a local album with no files left', () => {
 				identity_revision: 0,
 				is_current: true,
 				same_album: true,
-				edition: { title: album.title, disc_count: 1, track_count: 0, formats: ['CD'] },
+				edition: {
+					title: album.title,
+					disc_count: 1,
+					track_count: 0,
+					video_discs: [],
+					formats: ['CD']
+				},
 				kept_count: 0,
 				missing_count: 0,
 				other_version_count: 0,
+				unowned_count: 0,
 				duplicate_count: 0,
 				extra_count: 0,
 				files: [],

@@ -47,7 +47,8 @@ pub struct AlbumView {
     /// tags give; a guess the files' tags contradict counts by its tags.
     /// `None` when neither tells.
     pub expected_track_count: Option<u64>,
-    /// Tracks missing from this copy's edition, when filtering by missing tracks.
+    /// How many tracks of its edition the copy is missing, as its album
+    /// page's plan counts them; only on the missing-tracks list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unowned_count: Option<usize>,
     /// Summed streamable-track duration, seconds.
@@ -403,7 +404,8 @@ pub struct LetterIndex {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AlbumQuery {
-    /// Only copies with unowned tracks on a locally known edition.
+    /// Only copies whose accepted edition has tracks no file holds, read
+    /// from the release documents on file.
     pub missing_tracks: Option<bool>,
     /// Default `name`.
     pub sort: Option<AlbumListSort>,

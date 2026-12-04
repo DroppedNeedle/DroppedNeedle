@@ -73,6 +73,7 @@ import type {
 	LocalTrackInfo
 } from '$lib/features/album/queries/types';
 import type { RemoteTrack } from '$lib/features/remote-library/queries/types';
+import type { FetchedEditionRow } from '../state/albumPageState.svelte';
 
 const TRACKS: AlbumTracksInfo['tracks'] = [
 	{ position: 1, disc_number: 1, title: 'Matched By MBID', length: 100000, recording_id: 'rec-1' },
@@ -141,6 +142,8 @@ async function renderList(
 		tracks?: AlbumTracksInfo['tracks'];
 		localTracks?: LocalTrackInfo[];
 		useRealMenuItems?: boolean;
+		editionRows?: Map<string, FetchedEditionRow>;
+		videoDiscs?: { disc_number: number; format: string }[];
 	} = {}
 ) {
 	const localTracks = over.localTracks ?? [];
@@ -188,6 +191,8 @@ async function renderList(
 		libraryTracksByPosition: over.byPosition ?? byPosition,
 		heldByRecording: over.heldByRecording ?? new Map(),
 		heldByPosition: over.heldByPosition ?? new Map(),
+		editionRows: over.editionRows ?? null,
+		videoDiscs: over.videoDiscs ?? [],
 		releaseGroupMbid: 'rg-1',
 		releaseMbid: over.releaseMbid ?? null,
 		onPlaySourceTrack: vi.fn(),
@@ -236,5 +241,41 @@ describe('AlbumTrackList exact-track request release propagation', () => {
 			release_group_mbid: 'rg-1',
 			release_id: 'release-20'
 		});
+	});
+});
+
+describe('AlbumTrackList video discs', () => {
+	it("lists a CD + DVD edition's DVD dimmed and not counted, with no Missing badge or action", async () => {
+		const tracks: AlbumTracksInfo['tracks'] = [
+			{ position: 1, disc_number: 1, title: 'Opener', length: 200000, recording_id: 'rec-cd' },
+			{ position: 1, disc_number: 2, title: 'Video One', length: null, recording_id: 'rec-v1' },
+			{ position: 2, disc_number: 2, title: 'Video Two', length: null, recording_id: 'rec-v2' }
+		];
+		const missing = (lengthMs: number | null): FetchedEditionRow => ({
+			missing: true,
+			file: null,
+			lengthMs,
+			yourVersionMs: null,
+			trackIdCorrected: false,
+			isrcCorrected: false,
+			note: null,
+			fetchState: null
+		});
+		await renderList({
+			tracks,
+			byRecording: new Map(),
+			byPosition: new Map(),
+			editionRows: new Map([
+				['1:1', missing(200000)],
+				['2:1', missing(null)],
+				['2:2', missing(null)]
+			]),
+			videoDiscs: [{ disc_number: 2, format: 'DVD-Video' }]
+		});
+
+		await expect.element(page.getByText('Disc 2 · DVD-Video · not counted')).toBeVisible();
+		await expect.element(page.getByText('Video Two')).toBeVisible();
+		expect(page.getByText('Missing', { exact: true }).elements()).toHaveLength(1);
+		expect(page.getByRole('button', { name: 'Request this track' }).elements()).toHaveLength(1);
 	});
 });

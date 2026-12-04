@@ -2,8 +2,9 @@
 //! holds: the one rule the album cards, the discography rows and the
 //! player apps' `releaseSongCount` read.
 //!
-//! The edition's count is the matched MusicBrainz release's tracklist while
-//! the metadata cache holds it, else the track totals the files' tags give
+//! The edition's count is the matched MusicBrainz release's audio tracks
+//! (a video disc's tracks never count) while the metadata cache holds its
+//! tracklist, else the track totals the files' tags give
 //! (see [`tagged_song_count`](super::player::tagged_song_count)). A guess
 //! the files' tags contradict (`NAMED_GROUP_DIFFERS`) never lends its
 //! release: its tags count. Nothing here asks MusicBrainz.

@@ -98,12 +98,17 @@ export interface SourceCallbacks {
  * extra MusicBrainz request.
  */
 function tracksInfoFromEditionPlan(plan: EditionPlan): AlbumTracksInfo {
+	const video = new Map(plan.edition.video_discs.map((disc) => [disc.disc_number, disc.format]));
 	const tracks = plan.tracks.map((track) => ({
 		disc_number: track.disc_number,
 		position: track.position,
 		title: track.title,
 		length: track.length_ms ?? null,
-		media_format: plan.edition.formats[track.disc_number - 1] ?? plan.edition.formats[0] ?? null,
+		media_format:
+			video.get(track.disc_number) ??
+			plan.edition.formats[track.disc_number - 1] ??
+			plan.edition.formats[0] ??
+			null,
 		recording_id: track.recording_mbid,
 		release_track_id: track.release_track_mbid
 	}));
@@ -112,7 +117,8 @@ function tracksInfoFromEditionPlan(plan: EditionPlan): AlbumTracksInfo {
 		.filter((length): length is number => typeof length === 'number' && length > 0);
 	return {
 		tracks,
-		total_tracks: tracks.length,
+		total_tracks: plan.edition.track_count,
+		video_discs: plan.edition.video_discs,
 		total_length: lengths.length > 0 ? lengths.reduce((sum, len) => sum + len, 0) : null,
 		selected_release_mbid: plan.release_mbid,
 		label: plan.edition.label ?? null,
@@ -461,7 +467,7 @@ export function createAlbumPageState(
 	const localTracks = $derived([...localOnEdition].sort(compareDiscTrack));
 	const localTrackMap = $derived(buildSortedTrackMap(localOnEdition));
 	const editionCounts = $derived(
-		editionPlan ? { kept: editionPlan.kept_count, total: editionPlan.tracks.length } : null
+		editionPlan ? { kept: editionPlan.kept_count, total: editionPlan.edition.track_count } : null
 	);
 	const libraryUnmatchedFiles = $derived(
 		editionPlan ? unmatchedFiles(editionPlan, libraryTracksById) : []

@@ -220,6 +220,7 @@ function cdPlan(): EditionPlan {
 			country: 'GB',
 			formats: ['CD'],
 			disc_count: 1,
+			video_discs: [] as EditionPlan['edition']['video_discs'],
 			track_count: 4
 		},
 		extra_count: 0,
@@ -237,6 +238,7 @@ function cdPlan(): EditionPlan {
 		kept_count: 4,
 		missing_count: 0,
 		other_version_count: 0,
+		unowned_count: 0,
 		release_group_mbid: 'group-1',
 		release_mbid: 'release-cd',
 		same_album: true,
@@ -274,6 +276,7 @@ function remasterPlan(): EditionPlan {
 		kept_count: 3,
 		missing_count: 1,
 		other_version_count: 1,
+		unowned_count: 0,
 		release_mbid: 'release-remaster',
 		tracks: plan.tracks.map((track) => ({
 			...track,
@@ -288,7 +291,9 @@ function gapPlan(): EditionPlan {
 	const plan = remasterPlan();
 	return {
 		...plan,
+		edition: { ...plan.edition, track_count: 5 },
 		missing_count: 2,
+		unowned_count: 1,
 		tracks: [
 			...plan.tracks,
 			{
@@ -410,6 +415,21 @@ describe('the edition plate', () => {
 		if (chip) await expect.element(plate().getByText(chip, { exact: true })).toBeVisible();
 	});
 
+	it('sets a warning apart by a spaced dot: "1 of 16 tracks · 15 missing"', async () => {
+		h.status = status({ state: 'chosen' });
+		const cd = cdPlan();
+		h.plans.current = {
+			...cd,
+			kept_count: 1,
+			missing_count: 15,
+			unowned_count: 15,
+			edition: { ...cd.edition, track_count: 16 }
+		} as EditionPlan;
+		await render(EditionPlate, { copies: [copy], groupMbid: 'group-1' });
+
+		await expect.element(plate().getByText('1 of 16 tracks · 15 missing')).toBeVisible();
+	});
+
 	it('opens the sheet on the copy it shows', async () => {
 		await openSheet();
 
@@ -428,6 +448,7 @@ describe('the edition sheet', () => {
 			kept_count: 0,
 			missing_count: 4,
 			other_version_count: 0,
+			unowned_count: 4,
 			extra_count: 4,
 			files: remaster.files.map((file) => ({ ...file, fate: 'extra' })),
 			tracks: remaster.tracks.map((track) => ({ ...track, local_track_id: null }))

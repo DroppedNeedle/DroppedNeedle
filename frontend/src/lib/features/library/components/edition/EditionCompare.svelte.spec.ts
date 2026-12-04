@@ -60,12 +60,14 @@ const plan = {
 		country: 'XW',
 		formats: ['CD'],
 		disc_count: 1,
+		video_discs: [],
 		track_count: 4
 	},
 	kept_count: 2,
 	missing_count: 2,
 	duplicate_count: 1,
 	other_version_count: 1,
+	unowned_count: 1,
 	extra_count: 1,
 	tracks: [
 		track(1, 'Lamplight', 181_000, 'file-1'),
@@ -237,6 +239,7 @@ const junk = {
 	missing_count: 3,
 	duplicate_count: 0,
 	other_version_count: 0,
+	unowned_count: 3,
 	extra_count: 3,
 	tracks: [
 		track(1, 'Glass Harbour', 200_000, null),
@@ -371,5 +374,29 @@ describe('who may match', () => {
 		await expect
 			.element(row('Untitled Take').getByRole('button', { name: 'Match to a track' }))
 			.toBeVisible();
+	});
+});
+
+describe('a video disc', () => {
+	it('lists its tracks under a "not counted" heading, never missing', async () => {
+		const dvd = (position: number, title: string) => ({
+			...track(position, title, 0, null),
+			disc_number: 2,
+			length_ms: null,
+			release_track_mbid: `dvd-${position}`
+		});
+		await compare(false, {
+			...plan,
+			edition: {
+				...plan.edition,
+				video_discs: [{ disc_number: 2, format: 'DVD-Video' }]
+			},
+			tracks: [...plan.tracks, dvd(1, 'Video One'), dvd(2, 'Video Two')]
+		} as EditionPlan);
+
+		await expect.element(page.getByText('Disc 2 · DVD-Video · not counted')).toBeVisible();
+		await expect.element(row('Video One')).toBeVisible();
+		expect(row('Video One').getByText('Missing').elements()).toHaveLength(0);
+		expect(page.getByText('Missing', { exact: true }).elements()).toHaveLength(1);
 	});
 });
