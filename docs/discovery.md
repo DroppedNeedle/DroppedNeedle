@@ -30,6 +30,8 @@ Trending artists and popular albums (from ListenBrainz), loved tracks, your own 
 
 Between the charts and your own shelves is the way into Discover: the first pick of your weekly set you have not answered, with its cover, its reason and its place in the week ("Discover - 3 of 8 this week"). Once every pick is answered it says so, with the week's covers and the day the next set is out. While a new set is due but not out yet, it shows last week's next open pick, as Discover shows last week's set. With no set it is not shown. It reads only what the server already keeps, so it never holds Home up. The whole strip opens Discover.
 
+In Settings > Home, you can also show or hide the Your Music card, import area, Now Playing, Discover preview, seasonal Year in Review, and setup tips. Turning off all sections leaves the page heading and the Customise link so you can turn any section back on.
+
 ## Discover
 
 Under the DISCOVER title, on Discover and on each of its pages, is one strip of tabs for its pages: This week (`/discover`), Past weeks (`/discover/weeks`), Later (`/discover/later`, with how many albums are on the pile), New from your artists (`/discover/new-releases`), Your taste (`/discover/taste`) and What you told Discover (`/discover/told`). The page you are on is filled. On a phone the strip scrolls sideways.
