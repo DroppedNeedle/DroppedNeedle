@@ -345,19 +345,33 @@ fn kept_entry(entry: &import::ParsedEntry) -> NewEntry {
 }
 
 /// The playlist entry for one matched library track: the file's names, its
-/// album's artwork when the album has some, its local id and its recording
-/// id, as a local track the web UI adds.
+/// album's artwork when the album has some, else its release group's cover,
+/// its local id and its recording id, as a local track the web UI adds.
+/// A playlist read fills the same cover for an entry stored without one
+/// (`library_entry_cover!` in `collections/sql.rs`).
 pub(in crate::collections) fn import_entry(track: &PlayerTrack) -> NewEntry {
-    let cover_url = track.cover_available.then(|| {
+    let group = track
+        .release_group_mbid
+        .as_deref()
+        .map(str::trim)
+        .filter(|group| !group.is_empty());
+    let cover_url = if track.cover_available {
         let version = track
             .art_version
             .map(|version| format!("&v={version}"))
             .unwrap_or_default();
-        format!(
+        Some(format!(
             "/api/v3/library/albums/{}/artwork?size=250{version}",
             track.album_id
-        )
-    });
+        ))
+    } else {
+        group.map(|group| {
+            format!(
+                "/api/v3/covers/release-group/{}?size=250",
+                group.to_ascii_lowercase()
+            )
+        })
+    };
     NewEntry {
         track_name: track.title.clone(),
         artist_name: track.artist_name.clone(),
