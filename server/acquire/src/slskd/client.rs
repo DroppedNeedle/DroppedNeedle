@@ -45,6 +45,17 @@ fn segment(value: &str) -> Result<&str, ClientError> {
     Ok(value)
 }
 
+/// How much a search may gather before slskd calls it complete
+/// (`responseLimit`, `fileLimit`). slskd 0.26.2 (Soulseek.NET 10.0.2)
+/// defaults to 250 responses and 25,000 files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchLimits {
+    /// Peer responses.
+    pub responses: u32,
+    /// Files across them.
+    pub files: u32,
+}
+
 /// Thin slskd REST client over an injected [`SlskdHttp`] transport.
 #[derive(Debug, Clone)]
 pub struct SlskdClient<T: SlskdHttp> {
@@ -246,11 +257,16 @@ impl<T: SlskdHttp> SlskdClient<T> {
         &self,
         search_text: &str,
         timeout: Duration,
+        limits: Option<SearchLimits>,
     ) -> Result<SlskdSearchResponse, ClientError> {
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "searchText": search_text,
             "searchTimeout": timeout.as_millis().min(i64::MAX as u128) as i64,
         });
+        if let Some(limits) = limits {
+            body["responseLimit"] = limits.responses.into();
+            body["fileLimit"] = limits.files.into();
+        }
         let bytes = serde_json::to_vec(&body).map_err(|error| ClientError::BadRequest {
             service: Service::Slskd,
             detail: format!("search payload encode: {error}"),
@@ -260,6 +276,19 @@ impl<T: SlskdHttp> SlskdClient<T> {
             .await?;
         Self::check_logged_in(&reply)?;
         Self::decode(&reply)
+    }
+
+    /// DELETE /api/v0/searches/{id}: slskd drops the search and its
+    /// responses. slskd keeps searches in its search database and by
+    /// default never prunes them. One already gone (404) is not an error;
+    /// slskd 0.25.1 and 0.26.2 answer 204, or 404 once gone.
+    pub async fn delete_search(&self, search_id: &str) -> Result<(), ClientError> {
+        let path = ["searches", segment(search_id)?];
+        let reply = self.http.delete(&path, &[]).await.map_err(transport)?;
+        if reply.status == 404 {
+            return Ok(());
+        }
+        Self::check(&reply)
     }
 
     /// GET /api/v0/searches/{id}.

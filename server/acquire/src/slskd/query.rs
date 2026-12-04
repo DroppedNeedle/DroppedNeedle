@@ -199,8 +199,17 @@ pub fn album_query_ladder(artist: &str, album: &str, year: Option<i32>) -> Vec<S
             build_album_query(&wildcard, &stripped, None),
         ]);
     }
-    queries.extend([sanitize_query(primary), wildcard]);
+    queries.extend(artist_only_queries(artist));
     dedupe_queries(queries)
+}
+
+/// The album ladder's last rungs: the artist alone, then its wildcard.
+/// They only need to find one folder, so they ask slskd for less (#735).
+#[must_use]
+pub fn artist_only_queries(artist: &str) -> [String; 2] {
+    let primary = sanitize_query(primary_artist(artist));
+    let wildcard = wildcard_artist(&primary);
+    [primary, wildcard]
 }
 
 /// Most-specific-first track queries:

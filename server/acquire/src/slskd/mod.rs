@@ -25,7 +25,10 @@ pub use models::{
     SlskdUserSearchResponse,
 };
 pub use policy::DownloadPolicy;
-pub use query::{album_query_ladder, sanitize_query, stripped_album_title, track_query_ladder};
+pub use query::{
+    album_query_ladder, artist_only_queries, sanitize_query, stripped_album_title,
+    track_query_ladder,
+};
 pub use repository::{
     EnqueueFile, MountDiagnosis, SearchResult, ServiceStatus, SlskdRepository, TaskHandle,
     TaskStatus, aggregate_status, extension_from_filename, match_transfers, state_flags,
