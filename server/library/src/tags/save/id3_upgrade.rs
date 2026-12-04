@@ -130,14 +130,17 @@ pub(super) fn unmovable_frames(tag: &DeepId3) -> Option<String> {
 /// Why a save cannot keep this tag (as saved) whole, in plain words, or
 /// `None` when it can. The writer keeps one of two identical frames,
 /// one `PCNT` and the like, and one `UFID` per owner, so a tag holding
-/// more would lose a frame, and undo could put back only one. Pictures
+/// more would lose a frame, and undo could put back only one. An exact
+/// byte- and status-identical copy loses nothing: prepare drops it, the
+/// pictures' included. Pictures
 /// a save writes are exempt: identical ones read as one, so the list it
 /// writes and the one undo restores hold what they all held. Two that
 /// differ only in text encoding read as two, and `pictures_refusal`
 /// refuses those.
 pub(super) fn frames_kept_once(tag: &DeepId3, pictures: PicturesPlan) -> Option<String> {
     let replaced = pictures == PicturesPlan::Written;
-    let mut seen_apic: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
+    let mut seen_apic: std::collections::HashMap<&[u8], FrameStatus> =
+        std::collections::HashMap::new();
     let mut seen_one_per_tag: std::collections::HashMap<&str, (&[u8], FrameStatus)> =
         std::collections::HashMap::new();
     let mut seen_ufid: std::collections::HashMap<&[u8], (&[u8], FrameStatus)> =
@@ -149,7 +152,12 @@ pub(super) fn frames_kept_once(tag: &DeepId3, pictures: PicturesPlan) -> Option<
         .filter(|frame| !(replaced && frame.id == "APIC"))
     {
         if frame.id == "APIC" {
-            if !seen_apic.insert(frame.payload.as_slice()) {
+            // An exact byte- and status-identical copy is deduplicated
+            // losslessly in prepare, as other raw frames are.
+            if seen_apic
+                .insert(frame.payload.as_slice(), frame.status)
+                .is_some_and(|status| status != frame.status)
+            {
                 return Some(
                     "The file's ID3 tag holds two APIC frames where the tag writer keeps only one, so saving its tags would lose one."
                         .to_owned(),
