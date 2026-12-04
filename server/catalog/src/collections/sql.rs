@@ -52,6 +52,7 @@ droppedneedle_kernel::sql! {
     pub(super) row SmartPlaylistRow for [LIST_SMART, GET_SMART] {
         id: String, name: String, min_rating: u8,
     }
+    pub(super) COUNT_SMART = "SELECT COUNT(*) FROM catalog_smart_playlists WHERE user_id = ?1";
     pub(super) INSERT_SMART = "INSERT INTO catalog_smart_playlists (user_id, id, name, min_rating) VALUES (?1, ?2, ?3, ?4)";
     pub(super) UPDATE_SMART = "UPDATE catalog_smart_playlists SET name = ?3, min_rating = ?4 WHERE user_id = ?1 AND id = ?2";
     pub(super) DELETE_SMART = "DELETE FROM catalog_smart_playlists WHERE user_id = ?1 AND id = ?2";

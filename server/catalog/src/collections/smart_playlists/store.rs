@@ -2,8 +2,19 @@
 use droppedneedle_kernel::db::{Db, Lane};
 use rusqlite::{OptionalExtension, params};
 
-use super::{SmartPlaylist, SmartPlaylistInput};
-use crate::collections::{db::StoreError, error::CollectionsError, sql};
+use super::SmartPlaylist;
+use crate::collections::{db::StoreError, sql};
+
+/// Maximum saved smart playlists per user, keeping list reads bounded.
+pub(super) const MAX_SMART_PLAYLISTS: i64 = 100;
+
+/// Result of attempting to insert a new smart playlist.
+pub(super) enum CreateOutcome {
+    /// Stored and returned.
+    Created(SmartPlaylist),
+    /// The user already has [`MAX_SMART_PLAYLISTS`] saved rules.
+    LimitReached,
+}
 
 impl From<sql::SmartPlaylistRow> for SmartPlaylist {
     fn from(row: sql::SmartPlaylistRow) -> Self {
@@ -33,46 +44,63 @@ impl Owned<'_> {
             .await
     }
 
-    pub async fn get(self, id: String) -> Result<SmartPlaylist, CollectionsError> {
+    pub async fn get(self, id: String) -> Result<Option<SmartPlaylist>, StoreError> {
         self.db
-            .read::<_, StoreError, _>("get smart playlist", move |conn| {
+            .read("get smart playlist", move |conn| {
                 Ok(conn
                     .query_row(
                         sql::GET_SMART.text(),
                         params![self.user_id, id],
                         sql::SmartPlaylistRow::read,
                     )
-                    .optional()?)
+                    .optional()?
+                    .map(SmartPlaylist::from))
             })
-            .await?
-            .map(SmartPlaylist::from)
-            .ok_or(CollectionsError::NotFound)
+            .await
     }
 
-    pub async fn save(
-        self,
-        existing: Option<String>,
-        input: SmartPlaylistInput,
-    ) -> Result<SmartPlaylist, CollectionsError> {
-        let name = crate::collections::service::clean_name(&input.name)?;
-        if !(1..=5).contains(&input.min_rating) {
-            return Err(CollectionsError::invalid(
-                "Minimum rating must be between 1 and 5",
-            ));
-        }
-        let (statement, id) = match existing {
-            Some(id) => (sql::UPDATE_SMART, id),
-            None => (sql::INSERT_SMART, uuid::Uuid::new_v4().to_string()),
+    pub async fn create(self, name: String, min_rating: u8) -> Result<CreateOutcome, StoreError> {
+        let playlist = SmartPlaylist {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            min_rating,
         };
+        self.db
+            .write(Lane::Foreground, "create smart playlist", move |tx| {
+                let count: i64 =
+                    tx.query_row(sql::COUNT_SMART.text(), [&self.user_id], |row| row.get(0))?;
+                if count >= MAX_SMART_PLAYLISTS {
+                    return Ok(CreateOutcome::LimitReached);
+                }
+                tx.execute(
+                    sql::INSERT_SMART.text(),
+                    params![
+                        self.user_id,
+                        playlist.id,
+                        playlist.name,
+                        playlist.min_rating
+                    ],
+                )?;
+                Ok(CreateOutcome::Created(playlist))
+            })
+            .await
+    }
+
+    pub async fn update(
+        self,
+        id: String,
+        name: String,
+        min_rating: u8,
+    ) -> Result<Option<SmartPlaylist>, StoreError> {
         let playlist = SmartPlaylist {
             id,
             name,
-            min_rating: input.min_rating,
+            min_rating,
         };
         self.db
-            .write::<_, StoreError, _>(Lane::Foreground, "save smart playlist", move |tx| {
+            .write(Lane::Foreground, "update smart playlist", move |tx| {
                 let changed = tx.execute(
-                    statement.text(),
+                    sql::UPDATE_SMART.text(),
                     params![
                         self.user_id,
                         playlist.id,
@@ -82,20 +110,16 @@ impl Owned<'_> {
                 )?;
                 Ok((changed > 0).then_some(playlist))
             })
-            .await?
-            .ok_or(CollectionsError::NotFound)
+            .await
     }
 
-    pub async fn delete(self, id: String) -> Result<(), CollectionsError> {
+    pub async fn delete(self, id: String) -> Result<bool, StoreError> {
         let changed = self
             .db
             .write::<_, StoreError, _>(Lane::Foreground, "delete smart playlist", move |tx| {
                 Ok(tx.execute(sql::DELETE_SMART.text(), params![self.user_id, id])?)
             })
             .await?;
-        if changed == 0 {
-            return Err(CollectionsError::NotFound);
-        }
-        Ok(())
+        Ok(changed > 0)
     }
 }

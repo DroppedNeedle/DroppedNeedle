@@ -40303,6 +40303,378 @@
         ]
       }
     },
+    "/api/v3/smart-playlists": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "List the caller's private rules, ordered by name.",
+        "operationId": "list_smart_playlists",
+        "responses": {
+          "200": {
+            "description": "Owned smart playlists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SmartPlaylist"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Save a new private rule.",
+        "operationId": "create_smart_playlist",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SmartPlaylistInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SmartPlaylist"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid definition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/smart-playlists/{playlist_id}": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Get one saved rule.",
+        "operationId": "get_smart_playlist",
+        "parameters": [
+          {
+            "name": "playlist_id",
+            "in": "path",
+            "description": "Playlist id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owned smart playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SmartPlaylist"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such owned playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Replace a saved rule without changing its id.",
+        "operationId": "update_smart_playlist",
+        "parameters": [
+          {
+            "name": "playlist_id",
+            "in": "path",
+            "description": "Playlist id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SmartPlaylistInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated smart playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SmartPlaylist"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid definition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such owned playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Delete a saved rule.",
+        "operationId": "delete_smart_playlist",
+        "parameters": [
+          {
+            "name": "playlist_id",
+            "in": "path",
+            "description": "Playlist id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such owned playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/smart-playlists/{playlist_id}/tracks": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Page through the current matching library tracks in title order.",
+        "operationId": "smart_playlist_tracks",
+        "parameters": [
+          {
+            "name": "playlist_id",
+            "in": "path",
+            "description": "Playlist id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Tracks per page, default 50, clamped to 1-500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's opaque `next_cursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching tracks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_TrackView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such owned playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/stream/{source}/{*key}": {
       "get": {
         "tags": [
@@ -67208,6 +67580,223 @@
           }
         }
       },
+      "Page_TrackView": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items",
+          "next_cursor",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One catalog track. Only streamable tracks are listed; missing or\nexcluded files read as absent (404 on the detail route).",
+              "required": [
+                "id",
+                "title",
+                "album_id",
+                "album_title",
+                "artist_name",
+                "album_artist_name",
+                "disc_number",
+                "track_number",
+                "format",
+                "file_size_bytes",
+                "cover_available",
+                "art_missing",
+                "favorite",
+                "row_revision"
+              ],
+              "properties": {
+                "album_artist_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Local album-artist id of the owning album."
+                },
+                "album_artist_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Linked MusicBrainz id of the album artist, when identified."
+                },
+                "album_artist_name": {
+                  "type": "string",
+                  "description": "Album artist display name."
+                },
+                "album_id": {
+                  "type": "string",
+                  "description": "Owning local album id."
+                },
+                "album_title": {
+                  "type": "string",
+                  "description": "Album title."
+                },
+                "art_missing": {
+                  "type": "boolean",
+                  "description": "The owning album's `art_missing`: true when the server knows its\ncover routes answer 404. False means ask."
+                },
+                "artist_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Local track-artist id, when credited."
+                },
+                "artist_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Linked MusicBrainz id of the track artist (the album artist when\nthe track carries no credit), when identified."
+                },
+                "artist_name": {
+                  "type": "string",
+                  "description": "Track artist display name."
+                },
+                "bit_depth": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "Bit depth, when probed (lossless and PCM files)."
+                },
+                "bit_rate": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "Bit rate in kbit/s, when probed."
+                },
+                "channels": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "Channel count, when probed."
+                },
+                "cover_available": {
+                  "type": "boolean",
+                  "description": "True when the owning album has art of its own: a folder image or an\nembedded picture."
+                },
+                "date_added": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double",
+                  "description": "Import time, unix seconds."
+                },
+                "disc_number": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "Disc number."
+                },
+                "duration_seconds": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double",
+                  "description": "Duration, seconds."
+                },
+                "favorite": {
+                  "type": "boolean",
+                  "description": "True when the caller favorited this track."
+                },
+                "file_size_bytes": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "File size, bytes."
+                },
+                "format": {
+                  "type": "string",
+                  "description": "Container or codec label, e.g. `flac`."
+                },
+                "genre": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "First genre tag, when tagged."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "Local track id."
+                },
+                "recording_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Linked MusicBrainz recording, when identified."
+                },
+                "release_group_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Linked release group of the owning album, when identified."
+                },
+                "row_revision": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "The track row's revision, which its removal echoes."
+                },
+                "sample_rate": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "Sample rate, when probed."
+                },
+                "title": {
+                  "type": "string",
+                  "description": "Track title."
+                },
+                "track_number": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "Track number within the disc."
+                },
+                "year": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "Release year, when known."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` for the next page; null on the last."
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Rows in the whole list, for lists that count them.",
+            "minimum": 0
+          }
+        }
+      },
       "Page_WaitingAlbumView": {
         "type": "object",
         "description": "One page of a list.",
@@ -78784,6 +79373,54 @@
             "description": "slskd version, when the probe reached it."
           }
         }
+      },
+      "SmartPlaylist": {
+        "type": "object",
+        "description": "A saved rule. Track membership is evaluated when a client requests a page.",
+        "required": [
+          "id",
+          "name",
+          "min_rating"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable playlist id."
+          },
+          "min_rating": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Include tracks this listener rated at least this many stars.",
+            "maximum": 5,
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "description": "Listener-chosen display name."
+          }
+        }
+      },
+      "SmartPlaylistInput": {
+        "type": "object",
+        "description": "Create or replace a private rule.",
+        "required": [
+          "name",
+          "min_rating"
+        ],
+        "properties": {
+          "min_rating": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minimum rating, inclusive. Unrated tracks are excluded.",
+            "maximum": 5,
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, up to 200 UTF-8 bytes after trimming."
+          }
+        },
+        "additionalProperties": false
       },
       "SoundAnalysisSettings": {
         "type": "object",
