@@ -326,6 +326,68 @@ async fn a_song_takes_its_release_groups_cover_when_its_album_has_no_art() {
     }
 }
 
+/// Entries an import wrote before songs took their release group's cover
+/// have none stored. Read back, one that plays from the library shows its
+/// album's own art, else its release group's cover; one with neither, or
+/// not from the library, has none, and a stored cover stays (#871).
+#[tokio::test]
+async fn an_old_library_entry_with_no_cover_shows_its_albums() {
+    let app = TestApp::start("playlist-old-entry-cover").await;
+    let ada = app.login_user("ada").await;
+    app.seed(library(&ada.user_id)).await;
+    app.seed(format!(
+        "INSERT INTO local_album_artwork (local_album_id, source, source_locator, version, \
+         updated_at) VALUES ('alb-0', 'folder', '/music/cover.jpg', 3, 1); \
+         INSERT INTO local_album_external_identities (local_album_id, release_group_mbid, \
+         decision_source, selected_at) VALUES ('alb-1', 'AAAAAAAA-1111-4111-8111-111111111111', \
+         'manual', 1); \
+         INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id) \
+         VALUES ('pl-old', 'Old import', 1, 1, '{user}'); \
+         INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+         artist_name, album_name, album_id, track_source_id, library_file_id, cover_url, \
+         source_type, created_at) VALUES \
+         ('e-own', 'pl-old', 0, 'Song 0', 'Someone', 'Album 0', 'alb-0', 'trk-00', 'trk-00', \
+         NULL, 'local', 1), \
+         ('e-group', 'pl-old', 1, 'Song 10', 'Someone', 'Album 1', 'alb-1', 'trk-10', \
+         'trk-10', '', 'local', 1), \
+         ('e-none', 'pl-old', 2, 'Song 20', 'Someone', 'Album 2', 'alb-2', 'trk-20', \
+         'trk-20', NULL, 'local', 1), \
+         ('e-kept', 'pl-old', 3, 'Song 21', 'Someone', 'Album 2', 'alb-2', 'trk-21', \
+         'trk-21', '/api/v3/covers/release-group/bbbbbbbb-2222-4222-8222-222222222222?size=250', \
+         'local', 1), \
+         ('e-away', 'pl-old', 4, 'Elsewhere', 'Someone', 'Album 1', NULL, NULL, NULL, NULL, \
+         '', 1);",
+        user = ada.user_id
+    ))
+    .await;
+    let (status, detail) = call(
+        &app,
+        ada.authorization.as_str(),
+        "GET",
+        "/api/v3/playlists/pl-old",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let covers: Vec<Value> = detail["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .map(|track| track["cover_url"].clone())
+        .collect();
+    assert_eq!(
+        covers,
+        [
+            json!("/api/v3/library/albums/alb-0/artwork?size=250&v=3"),
+            json!("/api/v3/covers/release-group/aaaaaaaa-1111-4111-8111-111111111111?size=250"),
+            Value::Null,
+            json!("/api/v3/covers/release-group/bbbbbbbb-2222-4222-8222-222222222222?size=250"),
+            Value::Null,
+        ],
+        "{detail}"
+    );
+}
+
 #[tokio::test]
 async fn a_monday_rotates_the_lists_and_keeps_a_pinned_one() {
     let app = TestApp::start("rotation-lists-monday").await;
