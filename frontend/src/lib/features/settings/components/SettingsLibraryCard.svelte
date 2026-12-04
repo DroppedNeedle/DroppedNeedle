@@ -167,22 +167,24 @@
 
 					<div class="divider my-0"></div>
 
-					<SecretField
-						label="AcoustID application key"
-						mask={SECRET_MASK}
-						placeholder="Enter AcoustID application key"
-						help="From acoustid.org/new-application. Identifies untagged music by its audio and checks downloads."
-						bind:value={draft.acoustid_api_key}
-						error={section.fieldError('acoustid_api_key', 'AcoustID application key')}
-					/>
-					<SecretField
-						label="AcoustID user key"
-						mask={SECRET_MASK}
-						placeholder="Enter your AcoustID user key"
-						help="Your own key, from acoustid.org/api-key. AcoustID needs it beside the application key from 1 January 2027."
-						bind:value={draft.acoustid_user_key}
-						error={section.fieldError('acoustid_user_key', 'AcoustID user key')}
-					/>
+					<div class="space-y-4">
+						<SecretField
+							label="AcoustID application key"
+							mask={SECRET_MASK}
+							placeholder="Enter AcoustID application key"
+							help="From acoustid.org/new-application. Identifies untagged music by its audio and checks downloads."
+							bind:value={draft.acoustid_api_key}
+							error={section.fieldError('acoustid_api_key', 'AcoustID application key')}
+						/>
+						<SecretField
+							label="AcoustID user key"
+							mask={SECRET_MASK}
+							placeholder="Enter your AcoustID user key"
+							help="Your own key, from acoustid.org/api-key. AcoustID needs it beside the application key from 1 January 2027."
+							bind:value={draft.acoustid_user_key}
+							error={section.fieldError('acoustid_user_key', 'AcoustID user key')}
+						/>
+					</div>
 
 					<div class="space-y-2 border-t border-base-content/10 pt-5">
 						{#if impactErrorMessage}

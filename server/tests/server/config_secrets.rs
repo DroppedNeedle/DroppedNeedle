@@ -118,6 +118,7 @@ fn every_secret_section_masks_and_keeps() {
     check!(WrappedSettings, api_key, SECRET_MASK, true, "");
     check!(OidcConnection, client_secret, SECRET_MASK, false, "");
     check!(TypedLibrary, acoustid_api_key, SECRET_MASK, false, "");
+    check!(TypedLibrary, acoustid_user_key, SECRET_MASK, false, "");
     check!(
         AdvancedSettings,
         audiodb_api_key,
@@ -158,6 +159,21 @@ fn multi_secret_sections_resolve_each_mask_by_its_own_key() {
     let masked: EventsSettings = store.get_masked::<EventsSettings>().unwrap().into_inner();
     assert_eq!(masked.ticketmaster_api_key.expose(), SECRET_MASK, "events");
     assert_eq!(masked.skiddle_api_key.expose(), SECRET_MASK, "events");
+
+    let mut incoming = TypedLibrary::default();
+    *incoming.acoustid_api_key.expose_mut() = "app-live".to_owned();
+    *incoming.acoustid_user_key.expose_mut() = "user-live".to_owned();
+    store.save_secret_blocking(incoming).unwrap();
+    let mut incoming = TypedLibrary::default();
+    *incoming.acoustid_api_key.expose_mut() = SECRET_MASK.to_owned();
+    *incoming.acoustid_user_key.expose_mut() = "user-next".to_owned();
+    store.save_secret_blocking(incoming).unwrap();
+    let raw = store.get_raw::<TypedLibrary>().unwrap();
+    assert_eq!(raw.acoustid_api_key.expose(), "app-live", "library");
+    assert_eq!(raw.acoustid_user_key.expose(), "user-next", "library");
+    let masked: TypedLibrary = store.get_masked::<TypedLibrary>().unwrap().into_inner();
+    assert_eq!(masked.acoustid_api_key.expose(), SECRET_MASK, "library");
+    assert_eq!(masked.acoustid_user_key.expose(), SECRET_MASK, "library");
 
     // Plugin settings: secret keys are sealed and masked, the rest plain.
     let secrets: HashSet<String> = HashSet::from(["token".to_owned()]);
@@ -333,6 +349,7 @@ fn secrets_never_appear_in_debug_output() {
     assert_redacted(oidc, "redact-me");
     let mut library = TypedLibrary::default();
     *library.acoustid_api_key.expose_mut() = "redact-me".to_owned();
+    *library.acoustid_user_key.expose_mut() = "redact-me".to_owned();
     assert_redacted(library, "redact-me");
     let mut advanced = AdvancedSettings::default();
     *advanced.audiodb_api_key.expose_mut() = "redact-me".to_owned();

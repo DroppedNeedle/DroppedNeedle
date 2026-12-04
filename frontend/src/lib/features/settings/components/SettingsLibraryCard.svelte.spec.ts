@@ -88,4 +88,19 @@ describe('the library folders card', () => {
 			.element(page.getByRole('checkbox', { name: 'Move sidecar files on import' }))
 			.toBeChecked();
 	});
+
+	it('renders both AcoustID key fields and accepts values', async () => {
+		fakeApi(routes([]));
+		await renderWithQuery(SettingsLibraryCard, {});
+
+		const appKey = page.getByLabelText('AcoustID application key', { exact: true });
+		const userKey = page.getByLabelText('AcoustID user key', { exact: true });
+		await expect.element(appKey).toBeVisible();
+		await expect.element(userKey).toBeVisible();
+
+		await appKey.fill('app-key-123');
+		await userKey.fill('user-key-456');
+		await expect.element(appKey).toHaveValue('app-key-123');
+		await expect.element(userKey).toHaveValue('user-key-456');
+	});
 });
