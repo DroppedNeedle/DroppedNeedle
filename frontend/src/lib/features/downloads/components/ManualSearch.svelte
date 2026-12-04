@@ -16,7 +16,16 @@
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 
-	let { jobId, onClose }: { jobId: string; onClose?: () => void } = $props();
+	let {
+		jobId,
+		onClose,
+		closable = true
+	}: {
+		jobId: string;
+		onClose?: () => void;
+		/** False drops Close, for a host that hides the panel itself and leaves the search waiting. */
+		closable?: boolean;
+	} = $props();
 
 	const jobQuery = getSearchJobQuery(() => jobId);
 	const pick = createPickSearchCandidateMutation();
@@ -199,9 +208,17 @@
 						None of these - keep watching
 					</Button>
 				{/if}
-				<Button variant="ghost" size="xs" icon={X} onclick={handleClose} disabled={busy && !picked}>
-					{job.status === 'searching' ? 'Stop search' : 'Close'}
-				</Button>
+				{#if closable}
+					<Button
+						variant="ghost"
+						size="xs"
+						icon={X}
+						onclick={handleClose}
+						disabled={busy && !picked}
+					>
+						{job.status === 'searching' ? 'Stop search' : 'Close'}
+					</Button>
+				{/if}
 			</div>
 		</div>
 	{:else}
