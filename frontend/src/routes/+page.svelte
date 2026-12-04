@@ -33,11 +33,24 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import CardTitle from '$lib/ui/CardTitle.svelte';
+	import { getSectionPrefsQuery } from '$lib/features/settings/queries/section-prefs.svelte';
 
 	useDiscoverActivity(() => ({ feature: 'home' }));
 
 	const homeQuery = getHomeQuery();
-	const homeData = $derived(homeQuery.data);
+	const homePrefs = getSectionPrefsQuery();
+	const preferences = $derived(homePrefs.data?.pages.home);
+	const hidden = $derived(
+		new Set(preferences?.filter((entry) => !entry.enabled).map((entry) => entry.key))
+	);
+	const allHidden = $derived(!!preferences?.length && preferences.every((entry) => !entry.enabled));
+	const show = (key: string) => !homePrefs.isPending && !hidden.has(key);
+	const homeData = $derived.by(() => {
+		const data = homeQuery.data;
+		return data && hidden.size
+			? { ...data, sections: data.sections.filter((section) => !hidden.has(section.key)) }
+			: data;
+	});
 	const loading = $derived(homeQuery.isLoading);
 	const isUpdating = $derived(homeQuery.isRefetching);
 	const lastUpdated = $derived(homeQuery.dataUpdatedAt ? new Date(homeQuery.dataUpdatedAt) : null);
@@ -92,7 +105,9 @@
 	let genreList = $derived(shelfOf(homeData?.sections, 'genre_list'));
 	let postGenreSections = $derived(blocks('your_library'));
 	let hasContent = $derived((homeData?.sections.length ?? 0) > 0);
-	let servicePrompts = $derived(promptsFor(homeData?.service_prompts || [], authStore.isAdmin));
+	let servicePrompts = $derived(
+		show('setup_cards') ? promptsFor(homeData?.service_prompts ?? [], authStore.isAdmin) : []
+	);
 	let downloadClientConfigured = $derived(homeData?.integration_status?.download_client ?? true);
 	let downloadClientPrompt = $derived(servicePrompts.find((p) => p.service === 'download-client'));
 	// the welcome card stands in for the other cards until a download source is set
@@ -131,17 +146,19 @@
 				<Music class="greeting-note" aria-hidden="true" />
 				{getGreeting()}
 			</h1>
-			<p class="mt-3 max-w-xl text-base text-muted">
-				Discover music, explore your library, and find new favorites.
-			</p>
+			{#if !allHidden}
+				<p class="mt-3 max-w-xl text-base text-muted">
+					Discover music, explore your library, and find new favorites.
+				</p>
+			{/if}
 		</div>
 		<div class="flex flex-col gap-4 md:shrink-0 md:flex-row md:items-center md:gap-5 lg:gap-6">
 			<div
 				class="order-1 flex shrink-0 items-center justify-between gap-4 md:order-2 md:flex-col md:items-end md:pt-2"
 			>
-				{#if isUpdating || homeData?.refreshing}
+				{#if !allHidden && (isUpdating || homeData?.refreshing)}
 					<LiveUpdatingBadge label="Refreshing" />
-				{:else if lastUpdated && !loading}
+				{:else if !allHidden && lastUpdated && !loading}
 					<span class="header-meta text-muted">Updated {formatLastUpdated(lastUpdated)}</span>
 				{/if}
 				<a
@@ -153,17 +170,21 @@
 					Customise
 				</a>
 			</div>
-			<YearHomeTicket class="order-2 md:order-1" />
+			{#if show('year_in_review_card')}
+				<YearHomeTicket class="order-2 md:order-1" />
+			{/if}
 		</div>
 	</header>
 
-	<div class="mb-8 px-4 sm:mb-10 sm:px-6 lg:px-8">
-		<HomeEntryCards />
-	</div>
+	{#if show('your_music_card') || (authStore.isTrusted && show('import_card'))}
+		<div class="mb-8 px-4 sm:mb-10 sm:px-6 lg:px-8">
+			<HomeEntryCards showMusic={show('your_music_card')} showImport={show('import_card')} />
+		</div>
+	{/if}
 
-	{#if homeQuery.error && !homeData}
+	{#if !allHidden && homeQuery.error && !homeData}
 		<ServiceErrorState error={homeQuery.error} what="Home" onretry={() => homeQuery.refetch()} />
-	{:else}
+	{:else if !allHidden}
 		<!-- a render error in any section degrades to the failed card below instead
 		     of crashing the whole SPA (the #147 freeze) -->
 		<svelte:boundary>
@@ -208,7 +229,7 @@
 					</div>
 				{/if}
 
-				<HomeSectionNowPlaying />
+				{#if show('now_playing_card')}<HomeSectionNowPlaying />{/if}
 
 				{#if loading && !homeData}
 					<section>
@@ -236,7 +257,7 @@
 						</div>
 					{/if}
 
-					{#if homeData?.discover_preview}
+					{#if show('discover_preview_card') && homeData?.discover_preview}
 						<div class="discover-section-enter">
 							<DiscoverTeaserBand preview={homeData.discover_preview} />
 						</div>
@@ -301,7 +322,7 @@
 					</div>
 				{/if}
 
-				{#if !loading && !hasContent && servicePrompts.length === 0}
+				{#if show('setup_cards') && !loading && !hasContent && servicePrompts.length === 0}
 					<HomeEmptyLibrary />
 				{/if}
 			</div>
