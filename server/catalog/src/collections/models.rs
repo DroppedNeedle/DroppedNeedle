@@ -471,17 +471,25 @@ pub struct CreateFolderBody {
 }
 
 /// Folder change body: each field given changes, at least one.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct UpdateFolderBody {
     /// New name.
     #[serde(default)]
     pub name: Option<String>,
-    /// The folder to move it into; an empty string moves it to the top.
-    #[serde(default)]
-    pub parent_id: Option<String>,
-    /// New place among its parent's items.
-    #[serde(default)]
-    pub sort_order: Option<i64>,
+    /// The folder to move it into; `null` moves it to the top. Leaving it
+    /// out keeps it where it is.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>)]
+    pub parent_id: Option<Option<String>>,
+}
+
+/// Tell "sent as null" (`Some(None)`) apart from "left out" (`None`).
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// File a playlist in one folder, out of any others.

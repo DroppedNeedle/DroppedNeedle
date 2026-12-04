@@ -18,6 +18,7 @@
 	import PlaylistDiscoveryModal from '$lib/features/discover/components/PlaylistDiscoveryModal.svelte';
 	import PlaylistExportModal from '$lib/features/playlists/components/PlaylistExportModal.svelte';
 	import MoveToFolderModal from '$lib/features/playlists/components/MoveToFolderModal.svelte';
+	import { canFile } from '$lib/features/playlists/components/madeForYou';
 	import { toastStore } from '$lib/stores/toast';
 	import { formatTotalDurationSec, formatRelativeTime } from '$lib/utils/formatting';
 	import { getSourceColor, getSourceLabel, playlistSourceType } from '$lib/utils/sources';
@@ -269,11 +270,13 @@
 		if (!playlist.is_owner && !playlist.is_public) {
 			items.push({ label: 'Leave playlist', icon: LogOut, onclick: () => onleave?.() });
 		}
-		items.push({
-			label: 'Move to folder',
-			icon: FolderInput,
-			onclick: () => folderModal?.show()
-		});
+		if (canFile(playlist)) {
+			items.push({
+				label: 'Move to folder',
+				icon: FolderInput,
+				onclick: () => folderModal?.show()
+			});
+		}
 		items.push({
 			label: 'Export as M3U',
 			icon: FileMusic,
@@ -494,7 +497,9 @@
 </section>
 
 <PlaylistExportModal bind:this={exportModal} playlistId={playlist.id} />
-<MoveToFolderModal bind:this={folderModal} playlistId={playlist.id} />
+{#if canFile(playlist)}
+	<MoveToFolderModal bind:this={folderModal} playlistId={playlist.id} />
+{/if}
 
 <ShareLinkModal link={shareLink} />
 

@@ -1,11 +1,11 @@
 -- Each person's own folders for playlists, and where they placed each
 -- playlist. A folder sits at the top or in another of that person's
 -- folders. A placement files one playlist in one folder, or at the top
--- when `folder_id` is NULL; a playlist sits in one place only, and one
--- placed nowhere shows at the top. `sort_order` is the
--- person's order among a parent's items, as given. Folders and
--- placements go with the person, placements with the playlist and the
--- folder.
+-- when `folder_id` is NULL: one per person, playlist and folder, as
+-- OpenSubsonic's draft has it; the web UI keeps one. A playlist placed
+-- nowhere shows at the top. `sort_order` is the person's order among a
+-- parent's items, as given. Folders and placements go with the person,
+-- placements with the playlist and the folder.
 
 CREATE TABLE catalog_playlist_folders (
     id         TEXT    NOT NULL PRIMARY KEY,
@@ -27,8 +27,8 @@ CREATE TABLE catalog_playlist_placements (
     placed_at   INTEGER NOT NULL
 ) STRICT;
 
-CREATE UNIQUE INDEX idx_catalog_playlist_placements_one
-    ON catalog_playlist_placements(user_id, playlist_id);
+CREATE UNIQUE INDEX idx_catalog_playlist_placements_unique
+    ON catalog_playlist_placements(user_id, playlist_id, COALESCE(folder_id, ''));
 CREATE INDEX idx_catalog_playlist_placements_playlist
     ON catalog_playlist_placements(playlist_id);
 CREATE INDEX idx_catalog_playlist_placements_folder

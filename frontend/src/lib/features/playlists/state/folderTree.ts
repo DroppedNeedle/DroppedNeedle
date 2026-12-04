@@ -64,6 +64,11 @@ export function trail<F extends FolderLike>(folders: F[], id: string | null): F[
 	return path;
 }
 
+/** Whether folder `id` is `ancestor` or sits somewhere inside it. */
+export function holds<F extends FolderLike>(folders: F[], ancestor: string, id: string): boolean {
+	return trail(folders, id).some((folder) => folder.id === ancestor);
+}
+
 /** Every folder with its full path ("Trips / Summer"), in tree order. */
 export function folderPaths<F extends FolderLike>(folders: F[]): { id: string; path: string }[] {
 	const out: { id: string; path: string }[] = [];

@@ -28,11 +28,12 @@
 	import PlaylistImport from '$lib/features/playlists/components/PlaylistImport.svelte';
 	import PlaylistRow from '$lib/features/playlists/components/PlaylistRow.svelte';
 	import FolderRow from '$lib/features/playlists/components/FolderRow.svelte';
+	import FolderNameModal from '$lib/features/playlists/components/FolderNameModal.svelte';
+	import MoveFolderModal from '$lib/features/playlists/components/MoveFolderModal.svelte';
 	import {
 		createDeletePlaylistFolderMutation,
-		createPlaylistFolderMutation,
-		createUpdatePlaylistFolderMutation,
-		getPlaylistFoldersQuery
+		getPlaylistFoldersQuery,
+		type PlaylistFolderV3
 	} from '$lib/features/playlists/queries/folders.svelte';
 	import {
 		childFolders,
@@ -43,7 +44,7 @@
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import PlaylistRowSkeleton from '$lib/features/playlists/components/PlaylistRowSkeleton.svelte';
 	import RedactedPlaylistRow from '$lib/features/playlists/components/RedactedPlaylistRow.svelte';
-	import { isMadeForYou } from '$lib/features/playlists/components/madeForYou';
+	import { canFile, isMadeForYou } from '$lib/features/playlists/components/madeForYou';
 	import Button from '$lib/ui/Button.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -72,63 +73,52 @@
 
 	// The person's own folders. `?folder=` names the one open; none is the top.
 	const foldersQuery = getPlaylistFoldersQuery(() => authStore.isAuthenticated);
-	const createFolder = createPlaylistFolderMutation();
-	const updateFolder = createUpdatePlaylistFolderMutation();
 	const deleteFolder = createDeletePlaylistFolderMutation();
 	let folders = $derived(foldersQuery.data?.folders ?? []);
-	let placements = $derived(foldersQuery.data?.placements ?? []);
+	// Lists the app keeps never go in a folder, so none shows twice.
+	let fileable = $derived(new Map(summaries.filter(canFile).map((p) => [p.id, p])));
+	let placements = $derived(
+		(foldersQuery.data?.placements ?? []).filter((p) => fileable.has(p.playlist_id))
+	);
 	let openId = $derived(page.url.searchParams.get('folder'));
 	let path = $derived(trail(folders, openId));
 	let openFolder = $derived(path.at(-1) ?? null);
 	let away = $derived(filedAway(placements));
-	let byId = $derived(new Map(summaries.map((p) => [p.id, p])));
 	let shownFolders = $derived(childFolders(folders, openFolder?.id ?? null));
 	let filedHere = $derived(
-		openFolder ? filedIn(placements, openFolder.id).flatMap((id) => byId.get(id) ?? []) : []
+		openFolder ? filedIn(placements, openFolder.id).flatMap((id) => fileable.get(id) ?? []) : []
 	);
-	const itemCount = (id: string) =>
-		childFolders(folders, id).length + filedIn(placements, id).filter((p) => byId.has(p)).length;
+	const folderHref = (id: string | null) =>
+		withBasePath(id ? `/playlists?folder=${encodeURIComponent(id)}` : '/playlists');
 
-	function openAt(id: string | null) {
-		void goto(withBasePath(id ? `/playlists?folder=${encodeURIComponent(id)}` : '/playlists'));
+	let naming = $state<{ id: string; name: string } | null>(null);
+	let nameOpen = $state(false);
+	function newFolder() {
+		naming = null;
+		nameOpen = true;
 	}
 
-	// One name field for a new folder and for a rename.
-	let folderEdit = $state<{ id: string | null; name: string } | null>(null);
-	let folderBusy = $derived(createFolder.isPending || updateFolder.isPending);
-
-	async function saveFolder() {
-		const edit = folderEdit;
-		const name = edit?.name.trim();
-		if (!edit || !name || folderBusy) return;
-		try {
-			if (edit.id) await updateFolder.mutateAsync({ id: edit.id, name });
-			else await createFolder.mutateAsync({ name, parentId: openFolder?.id ?? null });
-			folderEdit = null;
-		} catch (_e) {
-			toastStore.show({ message: "Couldn't save the folder", type: 'error' });
-		}
-	}
+	let moving = $state<PlaylistFolderV3 | null>(null);
+	let moveOpen = $state(false);
 
 	let deleting = $state<{ id: string; name: string } | null>(null);
 	let deleteOpen = $state(false);
 
-	async function confirmDelete() {
-		if (!deleting) return;
-		try {
-			await deleteFolder.mutateAsync(deleting.id);
-			deleteOpen = false;
-		} catch (_e) {
-			toastStore.show({ message: "Couldn't delete the folder", type: 'error' });
-		}
-	}
+	// An open folder needs the folders read too, or the page would show the top.
+	let loading = $derived(query.isLoading || (openId !== null && foldersQuery.isPending));
 	let errorMessage = $derived(
 		query.isError
 			? query.error instanceof Error
 				? query.error.message
 				: "Couldn't load playlists"
-			: null
+			: openId !== null && foldersQuery.isError
+				? "Couldn't load your folders"
+				: null
 	);
+	function retry() {
+		if (query.isError) void query.refetch();
+		if (foldersQuery.isError) void foldersQuery.refetch();
+	}
 
 	let search = $state('');
 	let searchOpen = $state(false);
@@ -138,16 +128,22 @@
 		{ value: 'name', label: 'A-Z' }
 	];
 
+	let searching = $derived(search.trim() !== '');
 	let shownPlaylists = $derived.by(() => {
 		const needle = search.trim().toLocaleLowerCase();
-		// A search looks through every playlist; otherwise the top leaves filed ones out.
+		// A search looks through your playlists and the shared ones you filed,
+		// wherever they are; otherwise the top leaves filed ones out.
 		const found = needle
-			? myPlaylists.filter((p) => p.name.toLocaleLowerCase().includes(needle))
+			? [...myPlaylists, ...sharedPlaylists.filter((p) => away.has(p.id))].filter((p) =>
+					p.name.toLocaleLowerCase().includes(needle)
+				)
 			: myPlaylists.filter((p) => !away.has(p.id));
 		return sort === 'name'
 			? found.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
 			: found.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 	});
+	let topFolders = $derived(searching ? [] : shownFolders);
+	let hasOwn = $derived(myPlaylists.length > 0 || folders.length > 0 || away.size > 0);
 
 	let importOpen = $state(false);
 	let importItems = $derived<MenuItem[]>([
@@ -212,14 +208,6 @@
 				<Button variant="primary" size="display" icon={Plus} onclick={() => (showNewInput = true)}>
 					New playlist
 				</Button>
-				<Button
-					variant="outline"
-					size="display"
-					icon={FolderPlus}
-					onclick={() => (folderEdit = { id: null, name: '' })}
-				>
-					New folder
-				</Button>
 				<ContextMenu items={importItems} trigger="text" label="Import" textIcon={Upload} />
 			</div>
 		{/snippet}
@@ -252,38 +240,8 @@
 			</div>
 		{/if}
 
-		{#if folderEdit}
-			<div class="pl-new">
-				<Input
-					label={folderEdit.id ? 'Folder name' : 'New folder name'}
-					placeholder="Folder name..."
-					class="min-w-0 flex-1"
-					maxlength={200}
-					bind:value={folderEdit.name}
-					onkeydown={(e) => {
-						if (e.key === 'Enter') void saveFolder();
-						if (e.key === 'Escape') folderEdit = null;
-					}}
-				/>
-				<div class="flex gap-2">
-					<Button
-						variant="primary"
-						size="display-sm"
-						loading={folderBusy}
-						disabled={!folderEdit.name.trim()}
-						onclick={() => void saveFolder()}
-					>
-						{folderEdit.id ? 'Rename' : 'Create'}
-					</Button>
-					<Button variant="ghost" size="display-sm" onclick={() => (folderEdit = null)}>
-						Cancel
-					</Button>
-				</div>
-			</div>
-		{/if}
-
-		{#if query.isLoading}
-			<div class="pl-rows" aria-busy="true">
+		{#if loading}
+			<div class="pl-rows" role="status" aria-label="Loading playlists" aria-busy="true">
 				{#each Array(8) as _, i (`skeleton-${i}`)}
 					<PlaylistRowSkeleton />
 				{/each}
@@ -295,53 +253,38 @@
 			>
 				<TriangleAlert class="size-5 shrink-0 text-error" aria-hidden="true" />
 				<p class="min-w-0 flex-1 basis-56 text-sm">{errorMessage}</p>
-				<Button
-					variant="outline"
-					size="display-sm"
-					icon={RefreshCw}
-					onclick={() => void query.refetch()}
-				>
-					Retry
-				</Button>
+				<Button variant="outline" size="display-sm" icon={RefreshCw} onclick={retry}>Retry</Button>
 			</div>
 		{:else if openFolder}
 			<nav aria-label="Folder" class="pl-trail">
-				<button type="button" onclick={() => openAt(null)}>Playlists</button>
+				<a href={folderHref(null)}>Your playlists</a>
 				{#each path as step (step.id)}
 					<ChevronRight class="size-3.5 shrink-0" aria-hidden="true" />
 					{#if step.id === openFolder.id}
 						<span aria-current="page">{step.name}</span>
 					{:else}
-						<button type="button" onclick={() => openAt(step.id)}>{step.name}</button>
+						<a href={folderHref(step.id)}>{step.name}</a>
 					{/if}
 				{/each}
 			</nav>
 			<section aria-label={openFolder.name}>
-				<SectionHead title={openFolder.name}>
+				<SectionHead title={openFolder.name} wrap>
 					{#snippet chips()}
 						<span class="pl-count">{shownFolders.length + filedHere.length}</span>
+					{/snippet}
+					{#snippet actions()}
+						{@render newFolderButton()}
 					{/snippet}
 				</SectionHead>
 				<div class="pl-rows">
 					{#each shownFolders as folder (folder.id)}
-						<FolderRow
-							name={folder.name}
-							count={itemCount(folder.id)}
-							onopen={() => openAt(folder.id)}
-							onrename={() => (folderEdit = { id: folder.id, name: folder.name })}
-							ondelete={() => {
-								deleting = { id: folder.id, name: folder.name };
-								deleteOpen = true;
-							}}
-						/>
+						{@render folderRow(folder)}
 					{/each}
 					{#each filedHere as playlist (playlist.id)}
 						<PlaylistRow {playlist} />
 					{/each}
 					{#if shownFolders.length === 0 && filedHere.length === 0}
-						<p class="pl-none">
-							This folder is empty. Use Move to folder in a playlist's menu to file one here.
-						</p>
+						<p class="pl-none">Nothing here yet. File a playlist from its menu.</p>
 					{/if}
 				</div>
 			</section>
@@ -351,11 +294,12 @@
 			<section aria-label="Your playlists">
 				<SectionHead title="Your playlists" wrap>
 					{#snippet chips()}
-						<span class="pl-count">{myPlaylists.length}</span>
+						<span class="pl-count">{topFolders.length + shownPlaylists.length}</span>
 					{/snippet}
 					{#snippet actions()}
-						{#if myPlaylists.length > 0}
-							<div class="pl-tools">
+						<div class="pl-tools">
+							{@render newFolderButton()}
+							{#if hasOwn}
 								<IconButton
 									variant={searchOpen ? 'neutral' : 'ghost'}
 									size="sm"
@@ -375,12 +319,18 @@
 										bind:value={search}
 									/>
 								</div>
-								<SegmentedChoice label="Sort" look="caps" options={SORTS} bind:value={sort} />
-							</div>
-						{/if}
+								<SegmentedChoice
+									label="Sort"
+									look="caps"
+									size="sm"
+									options={SORTS}
+									bind:value={sort}
+								/>
+							{/if}
+						</div>
 					{/snippet}
 				</SectionHead>
-				{#if searchOpen}
+				{#if searchOpen && hasOwn}
 					<div class="mb-3 sm:hidden">
 						<Input
 							type="search"
@@ -393,7 +343,7 @@
 						/>
 					</div>
 				{/if}
-				{#if myPlaylists.length === 0}
+				{#if !hasOwn}
 					<button type="button" class="pl-create" onclick={() => (showNewInput = true)}>
 						<span class="pl-create__plus" aria-hidden="true"><Plus class="size-5" /></span>
 						<span class="min-w-0">
@@ -403,24 +353,13 @@
 					</button>
 				{:else}
 					<div class="pl-rows">
-						{#if !search.trim()}
-							{#each shownFolders as folder (folder.id)}
-								<FolderRow
-									name={folder.name}
-									count={itemCount(folder.id)}
-									onopen={() => openAt(folder.id)}
-									onrename={() => (folderEdit = { id: folder.id, name: folder.name })}
-									ondelete={() => {
-										deleting = { id: folder.id, name: folder.name };
-										deleteOpen = true;
-									}}
-								/>
-							{/each}
-						{/if}
+						{#each topFolders as folder (folder.id)}
+							{@render folderRow(folder)}
+						{/each}
 						{#each shownPlaylists as playlist (playlist.id)}
 							<PlaylistRow {playlist} />
 						{:else}
-							{#if search.trim()}
+							{#if searching}
 								<p class="pl-none">No playlist matches "{search.trim()}"</p>
 							{/if}
 						{/each}
@@ -449,16 +388,54 @@
 	</div>
 </div>
 
+{#snippet newFolderButton()}
+	<Button variant="outline" size="sm" icon={FolderPlus} class="max-sm:hidden" onclick={newFolder}>
+		New folder
+	</Button>
+	<IconButton
+		variant="outline"
+		size="sm"
+		icon={FolderPlus}
+		label="New folder"
+		class="sm:hidden"
+		onclick={newFolder}
+	/>
+{/snippet}
+
+{#snippet folderRow(folder: PlaylistFolderV3)}
+	<FolderRow
+		name={folder.name}
+		href={folderHref(folder.id)}
+		folders={childFolders(folders, folder.id).length}
+		playlists={filedIn(placements, folder.id).length}
+		onrename={() => {
+			naming = { id: folder.id, name: folder.name };
+			nameOpen = true;
+		}}
+		onmove={() => {
+			moving = folder;
+			moveOpen = true;
+		}}
+		ondelete={() => {
+			deleting = { id: folder.id, name: folder.name };
+			deleteOpen = true;
+		}}
+	/>
+{/snippet}
+
+<FolderNameModal bind:open={nameOpen} folder={naming} parentId={openFolder?.id ?? null} />
+<MoveFolderModal bind:open={moveOpen} folder={moving} {folders} />
+
 <ConfirmDialog
 	bind:open={deleteOpen}
 	title="Delete folder"
 	message={deleting
-		? `Delete "${deleting.name}"? Its folders move up a level, and its playlists stay as they are.`
+		? `Delete "${deleting.name}"? Its folders move up a level and its playlists go back to the top.`
 		: ''}
 	confirmLabel="Delete"
 	tone="danger"
 	pending={deleteFolder.isPending}
-	onconfirm={() => void confirmDelete()}
+	onconfirm={() => (deleting ? deleteFolder.mutateAsync(deleting.id) : undefined)}
 />
 
 <style>
@@ -488,9 +465,13 @@
 		text-transform: uppercase;
 		color: var(--dn-muted);
 	}
-	.pl-trail button:hover {
+	.pl-trail a {
 		color: var(--dn-title);
 		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+	.pl-trail a:hover {
+		text-decoration-thickness: 2px;
 	}
 	.pl-trail [aria-current] {
 		color: var(--color-base-content);

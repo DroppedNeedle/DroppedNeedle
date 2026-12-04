@@ -25,8 +25,10 @@
 	const TOP = '';
 	let open = $state(false);
 	let chosen = $state(TOP);
+	let current = TOP;
 
-	const folders = getPlaylistFoldersQuery(() => authStore.isAuthenticated);
+	// Read only once the dialog opens, not on every playlist page.
+	const folders = getPlaylistFoldersQuery(() => authStore.isAuthenticated && open);
 	const move = createMovePlaylistToFolderMutation();
 
 	let options = $derived([
@@ -37,16 +39,30 @@
 		}))
 	]);
 
+	// Start from the folder it is filed in, once the folders have loaded.
+	let seeded = false;
 	export function show() {
-		const filed = folders.data?.placements.find(
-			(placement) => placement.playlist_id === playlistId && placement.folder_id
-		);
-		chosen = filed?.folder_id ?? TOP;
+		seeded = false;
 		open = true;
 	}
 
+	$effect(() => {
+		const data = folders.data;
+		if (!open || seeded || !data) return;
+		seeded = true;
+		const filed = data.placements.find(
+			(placement) => placement.playlist_id === playlistId && placement.folder_id
+		);
+		current = filed?.folder_id ?? TOP;
+		chosen = current;
+	});
+
 	async function save() {
-		if (move.isPending) return;
+		if (move.isPending || !folders.data) return;
+		if (chosen === current) {
+			open = false;
+			return;
+		}
 		try {
 			await move.mutateAsync({ playlistId, folderId: chosen === TOP ? null : chosen });
 			open = false;
@@ -68,12 +84,26 @@
 	size="sm"
 	dismissible={!move.isPending}
 >
-	<SelectField label="Folder" {options} bind:value={chosen} disabled={move.isPending} />
-	{#if (folders.data?.folders.length ?? 0) === 0 && !folders.isLoading}
+	<SelectField
+		label="Folder"
+		{options}
+		bind:value={chosen}
+		disabled={move.isPending || !folders.data}
+	/>
+	{#if folders.isError}
+		<p class="mt-2 text-xs text-error" role="alert">Couldn't load your folders.</p>
+	{:else if folders.data && folders.data.folders.length === 0}
 		<p class="mt-2 text-xs text-muted">Make a folder on the Playlists page first.</p>
 	{/if}
 	{#snippet actions()}
 		<Button variant="ghost" disabled={move.isPending} onclick={() => (open = false)}>Cancel</Button>
-		<Button variant="accent" loading={move.isPending} onclick={() => void save()}>Move</Button>
+		<Button
+			variant="accent"
+			loading={move.isPending}
+			disabled={!folders.data}
+			onclick={() => void save()}
+		>
+			Move
+		</Button>
 	{/snippet}
 </Modal>
