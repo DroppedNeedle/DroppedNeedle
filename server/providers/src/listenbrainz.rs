@@ -1007,20 +1007,76 @@ impl ListenBrainzClient {
             }
         }
         unique.sort_unstable();
-        let body = serde_json::json!({"recording_mbids": unique});
-        // A read sent as POST: sending it twice is safe.
-        let request = self
-            .post(&["1", "popularity", "recording"], &body, creds)?
-            .idempotent(true);
         let rows = self
+            .fetch_recording_popularity(&unique, creds, priority)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| Some((row.recording_mbid, row.total_listen_count?)))
+            .collect())
+    }
+
+    /// Public listen and listener counts, cached by recording across albums.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider failure when missing rows cannot be fetched.
+    pub async fn cached_recording_popularity(
+        &self,
+        cache: &ProviderCacheStore,
+        recording_mbids: &[String],
+        priority: RequestPriority,
+    ) -> Result<HashMap<String, (u64, u64)>, ProviderError> {
+        cache
+            .fetch_each(
+                recording_mbids,
+                |id| CacheKey::new(Source::ListenBrainz, &["recording_popularity", id]),
+                Policy::LISTENBRAINZ_RECORDING,
+                |missing| async move {
+                    let ids: Vec<&str> = missing.iter().map(String::as_str).collect();
+                    let rows = self
+                        .fetch_recording_popularity(
+                            &ids,
+                            &ListenBrainzCredentials::default(),
+                            priority,
+                        )
+                        .await?;
+                    Ok(rows
+                        .into_iter()
+                        .filter_map(|row| {
+                            Some((
+                                row.recording_mbid,
+                                (
+                                    u64::try_from(row.total_listen_count?).ok()?,
+                                    u64::try_from(row.total_user_count?).ok()?,
+                                ),
+                            ))
+                        })
+                        .collect())
+                },
+            )
+            .await
+    }
+
+    async fn fetch_recording_popularity(
+        &self,
+        ids: &[&str],
+        creds: &ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> Result<RecordingPopularityAnswer, ProviderError> {
+        let request = self
+            .post(
+                &["1", "popularity", "recording"],
+                &serde_json::json!({ "recording_mbids": ids }),
+                creds,
+            )?
+            .idempotent(true);
+        let mut rows = self
             .read_unconfirmed::<RecordingPopularityAnswer>(request, priority)
             .await?
             .unwrap_or_default();
-        Ok(rows
-            .into_iter()
-            .filter(|row| !row.recording_mbid.trim().is_empty())
-            .filter_map(|row| Some((row.recording_mbid, row.total_listen_count?)))
-            .collect())
+        rows.retain(|row| !row.recording_mbid.trim().is_empty());
+        Ok(rows)
     }
 
     /// Top release groups behind one artist's popularity sum (`GET

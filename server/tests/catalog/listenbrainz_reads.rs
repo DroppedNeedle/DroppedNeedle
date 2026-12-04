@@ -8,8 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::http::{StatusCode, Uri};
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, Uri};
+use axum::middleware;
 use axum::response::IntoResponse;
+use droppedneedle_auth::session::middleware::require_session;
 use droppedneedle_auth::users::roles::Role;
 use droppedneedle_catalog::discover::facts::KeptFacts;
 use droppedneedle_catalog::discover::listening::{Ask, ListeningData};
@@ -17,9 +20,9 @@ use droppedneedle_catalog::discover::models::PromptService;
 use droppedneedle_catalog::discover::wiring::live_network;
 use droppedneedle_catalog::enrichment::library::LiveEnrichment;
 use droppedneedle_catalog::lyrics::OnlineLyrics;
-use droppedneedle_catalog::metadata::Catalog;
 use droppedneedle_catalog::metadata::library::LocalCatalog;
 use droppedneedle_catalog::metadata::upstream::{LiveCatalogSettings, Upstream};
+use droppedneedle_catalog::metadata::{self, Catalog, CatalogDeps};
 use droppedneedle_catalog::search::enrichment::SearchCounts;
 use droppedneedle_catalog::search::models::{ArtistEnrichmentRequest, EnrichmentBatchRequest};
 use droppedneedle_kernel::http_client::HttpClientFactory;
@@ -30,6 +33,8 @@ use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
 use droppedneedle_providers::{
     ProviderEndpoints, Providers, RequestPriority, ReqwestWire, listenbrainz,
 };
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
 
 use crate::common::auth::AuthRig;
 use crate::common::{PATIENCE, ScratchDir};
@@ -596,6 +601,88 @@ async fn genre_answers_are_kept() {
     assert!(matches!(&first, Ok(GenreAnswer::Genres(tags)) if !tags.is_empty()));
     assert_eq!(first, second);
     assert_eq!(reads.sent(), 1, "the second plan read the kept answer");
+}
+
+#[tokio::test]
+async fn album_popularity_caps_standouts_and_reuses_listener_counts() {
+    let rig = AuthRig::new("album-popularity").await;
+    rig.seed_user("ada", Role::User).await;
+    let token = "dn-album-popularity-test-token-00001";
+    rig.sign_in(USER, token).await;
+    let reads = Reads::new(&rig);
+    let popularity = lb("popularity/recording");
+    let answer = json!([
+        { "recording_mbid": seed(1), "total_listen_count": 400, "total_user_count": 80 },
+        { "recording_mbid": seed(2), "total_listen_count": 800, "total_user_count": 21 },
+        { "recording_mbid": seed(3), "total_listen_count": null, "total_user_count": null },
+        { "recording_mbid": seed(4), "total_listen_count": 900, "total_user_count": 1 },
+        { "recording_mbid": seed(5), "total_listen_count": 200, "total_user_count": 14 },
+        { "recording_mbid": seed(6), "total_listen_count": 1000, "total_user_count": 999 },
+        { "recording_mbid": seed(7), "total_listen_count": 1200, "total_user_count": 1000 },
+        { "recording_mbid": seed(8), "total_listen_count": 8400, "total_user_count": 2100 },
+        { "recording_mbid": seed(9), "total_listen_count": 1500, "total_user_count": 1200 },
+        { "recording_mbid": seed(10), "total_listen_count": 3300, "total_user_count": 1900 }
+    ]);
+    reads.wire.on(
+        Method::Post,
+        &popularity,
+        Scripted::Answer {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&answer).unwrap(),
+        },
+    );
+    let app = metadata::routes()
+        .with_state(CatalogDeps {
+            catalog: reads.catalog.clone(),
+        })
+        .into_router()
+        .layer(middleware::from_fn_with_state(
+            rig.session_gate(),
+            require_session,
+        ));
+
+    let rank = async |ids: Vec<String>| {
+        let reply = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v3/albums/track-popularity")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "recording_mbids": ids }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let body = to_bytes(reply.into_body(), 4096).await.unwrap();
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+
+    let ranked = rank((1..=16).rev().map(seed).collect()).await;
+    assert_eq!(
+        ranked["album_standouts"],
+        json!([seed(8), seed(10), seed(9)])
+    );
+    assert_eq!(
+        ranked["listener_counts"],
+        json!({ (seed(1)): 80, (seed(2)): 21, (seed(4)): 1, (seed(5)): 14,
+                (seed(6)): 999, (seed(7)): 1000, (seed(8)): 2100,
+                (seed(9)): 1200, (seed(10)): 1900 })
+    );
+    assert_eq!(
+        rank((1..=6).chain(11..=16).map(seed).collect()).await["album_standouts"],
+        json!([seed(6), seed(2), seed(1)])
+    );
+    assert_eq!(
+        rank(vec![seed(7)]).await,
+        json!({ "album_standouts": [], "listener_counts": { (seed(7)): 1000 } })
+    );
+    assert_eq!(
+        reads.sent(),
+        1,
+        "editions and singles reuse cached recording counts"
+    );
 }
 
 /// While ListenBrainz reads are off a Discover build sends nothing to

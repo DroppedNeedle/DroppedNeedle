@@ -20,6 +20,7 @@ function token(name: string): string {
 function appearance(own: string, site: string, allowUserCss = true): MyAppearance {
 	return {
 		theme: null,
+		track_popularity: { red_flames_enabled: true, red_flame_min_listeners: 10_000 },
 		custom_css: { text: own, enabled: true, saved_at: 1 },
 		sidebar_expanded: false,
 		site: { css: site, allow_user_css: allowUserCss },

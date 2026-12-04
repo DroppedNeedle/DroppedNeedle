@@ -5,6 +5,7 @@ use std::sync::Arc;
 use rusqlite::{OptionalExtension as _, params};
 
 use super::ThemeChoice;
+use super::models::TrackPopularityAppearance;
 use super::sql::{self, AppearanceRow, CssSaveRow};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::time::Millis;
@@ -26,6 +27,8 @@ pub struct Stored {
     pub css_saved_at: Option<i64>,
     /// Whether the desktop sidebar stays expanded.
     pub sidebar_expanded: bool,
+    /// The person's album track popularity appearance.
+    pub track_popularity: TrackPopularityAppearance,
 }
 
 impl Default for Stored {
@@ -36,6 +39,7 @@ impl Default for Stored {
             enabled: true,
             css_saved_at: None,
             sidebar_expanded: false,
+            track_popularity: TrackPopularityAppearance::default(),
         }
     }
 }
@@ -48,6 +52,10 @@ impl From<AppearanceRow> for Stored {
             enabled: row.custom_css_enabled,
             css_saved_at: row.css_saved_at.map(|at| at.0),
             sidebar_expanded: row.sidebar_expanded,
+            track_popularity: TrackPopularityAppearance {
+                red_flames_enabled: row.red_flames_enabled,
+                red_flame_min_listeners: row.red_flame_min_listeners,
+            },
         }
     }
 }
@@ -63,6 +71,8 @@ pub struct Change {
     pub enabled: Option<bool>,
     /// Whether the desktop sidebar stays expanded.
     pub sidebar_expanded: Option<bool>,
+    /// The red flame switch and cutoff.
+    pub track_popularity: Option<TrackPopularityAppearance>,
 }
 
 /// What a write found.
@@ -147,6 +157,9 @@ impl AppearanceStore {
                 if let Some(sidebar_expanded) = change.sidebar_expanded {
                     next.sidebar_expanded = sidebar_expanded;
                 }
+                if let Some(track_popularity) = change.track_popularity {
+                    next.track_popularity = track_popularity;
+                }
                 if let Some(css) = change.css
                     && css != next.css
                 {
@@ -166,7 +179,9 @@ impl AppearanceStore {
                         next.enabled,
                         next.css_saved_at.map(Millis),
                         next.sidebar_expanded,
-                        Millis(now)
+                        Millis(now),
+                        next.track_popularity.red_flames_enabled,
+                        next.track_popularity.red_flame_min_listeners
                     ],
                 )?;
                 Ok(Written::Saved(next))

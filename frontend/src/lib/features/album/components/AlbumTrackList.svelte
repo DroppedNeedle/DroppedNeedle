@@ -26,6 +26,8 @@
 	import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import LibraryTrackRow from '$lib/features/library/components/LibraryTrackRow.svelte';
+	import TrackPopularityBadge from '$lib/media/TrackPopularityBadge.svelte';
+	import type { TrackPopularityTiers } from '$lib/media/trackPopularity';
 	import { ChevronDown, ChevronUp, TriangleAlert, TrendingUp, Check } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -46,6 +48,7 @@
 	interface Props {
 		album: AlbumBasicInfo;
 		renderedTrackSections: RenderedTrackSection[];
+		popularRecordings?: TrackPopularityTiers;
 		trackLinkMap: Map<string, YouTubeTrackLink>;
 		jellyfinMatch: RemoteMatch | null;
 		localMatch: LocalAlbumMatch | null;
@@ -101,6 +104,7 @@
 	let {
 		album,
 		renderedTrackSections,
+		popularRecordings,
 		trackLinkMap,
 		jellyfinMatch,
 		localMatch,
@@ -301,6 +305,11 @@
 					<div class="order-2 min-w-0 flex-1 py-1">
 						<div class="text-[0.9375rem] leading-snug font-semibold break-words">
 							{track.title}
+							{#if track.recording_id}
+								<TrackPopularityBadge
+									tier={popularRecordings?.[track.recording_id.toLowerCase()]}
+								/>
+							{/if}
 						</div>
 						{#if libMeta?.artist_name && libMeta.artist_name !== album.artist_name}
 							<div class="text-xs text-muted">{libMeta.artist_name}</div>

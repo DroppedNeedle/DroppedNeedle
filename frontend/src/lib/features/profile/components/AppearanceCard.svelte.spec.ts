@@ -41,6 +41,7 @@ beforeEach(async () => {
 	localStorage.clear();
 	stored = {
 		theme: 'dark',
+		track_popularity: { red_flames_enabled: true, red_flame_min_listeners: 10_000 },
 		custom_css: { text: '', enabled: true, saved_at: null },
 		sidebar_expanded: false,
 		site: { css: '', allow_user_css: true },
@@ -53,6 +54,7 @@ beforeEach(async () => {
 			const update = body as AppearanceUpdate;
 			stored = {
 				...stored,
+				track_popularity: update.track_popularity ?? stored.track_popularity,
 				custom_css: {
 					...stored.custom_css,
 					text: update.custom_css?.text ?? stored.custom_css.text,
@@ -121,4 +123,22 @@ describe('custom CSS editor', () => {
 		await expect.poll(() => token('--dn-spec-old')).toBe('3px');
 		expect(api.calls('PUT /api/v3/me/appearance')).toEqual([]);
 	});
+});
+
+it('keeps the saved listener cutoff when red flames are turned off', async () => {
+	const threshold = page.getByRole('spinbutton', { name: 'Red flame listener threshold' });
+	const red = page.getByRole('checkbox', { name: 'Red flames' });
+	const save = page.getByRole('button', { name: 'Save track popularity' });
+	await expect.element(threshold).toHaveValue(10_000);
+	await threshold.fill('25000');
+	await red.click();
+	await expect.element(threshold).toBeDisabled();
+	await save.click();
+	await expect
+		.poll(() => api.calls('PUT /api/v3/me/appearance').at(-1)?.body)
+		.toEqual({ track_popularity: { red_flames_enabled: false, red_flame_min_listeners: 25_000 } });
+	await expect.element(save).toBeDisabled();
+	await red.click();
+	await expect.element(threshold).toBeEnabled();
+	await expect.element(threshold).toHaveValue(25_000);
 });

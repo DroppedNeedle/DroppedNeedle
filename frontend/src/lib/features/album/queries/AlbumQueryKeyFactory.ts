@@ -10,6 +10,8 @@ export const AlbumQueryKeyFactory = {
 	feature: 'albums',
 	basic: (userId: UserId, albumId: string) => key(userScope(userId), 'albums', 'basic', albumId),
 	tracks: (userId: UserId, albumId: string) => key(userScope(userId), 'albums', 'tracks', albumId),
+	trackPopularity: (recordingMbids: string[]) =>
+		key(SHARED, 'albums', 'track-popularity', recordingMbids),
 	moreByArtist: (userId: UserId, albumId: string, artistId: string) =>
 		key(userScope(userId), 'albums', 'more-by-artist', albumId, artistId),
 	similar: (userId: UserId, albumId: string, artistId: string) =>
