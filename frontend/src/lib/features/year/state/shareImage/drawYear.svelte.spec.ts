@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { binaryReply, fakeApi, textReply } from '$lib/test/api';
 import type { YearReview } from '../../queries/year.svelte';
+import { drawCard } from './drawCard';
 import { drawYear, toPng, type ImageShape } from './drawYear';
 import { loadImageFromApi } from './loadImage';
 import { placeholderColours } from './paint';
+import { storyCards } from '../storyCards';
 
 const albumArt = 'GET /api/v3/library/albums/{id}/artwork' as const;
 const artistArt = 'GET /api/v3/library/artists/{id}/artwork' as const;
@@ -154,5 +156,27 @@ describe('the year share image', () => {
 
 		expect(api.calls(groupArt).map((call) => call.params.release_group_id)).toEqual([group]);
 		expect(near(pixel(canvas, 540, 100), [255, 0, 0], 2)).toBe(true);
+	});
+
+	it('draws story cards as untainted 1080x1920 PNGs', async () => {
+		const red = await solidPng('#ff0000');
+		fakeApi({
+			[albumArt]: () => binaryReply(red),
+			[artistArt]: () => binaryReply(red)
+		});
+		const cards = storyCards(review([album('album-1', 'Dummy')]));
+		const topArtist = cards.find((c) => c.key === 'top-artist');
+		const summary = cards.find((c) => c.key === 'summary');
+		expect(topArtist).toBeDefined();
+		expect(summary).toBeDefined();
+
+		for (const card of [topArtist!, summary!]) {
+			const canvas = await drawCard(card, 2026, loadImageFromApi);
+			expect([canvas.width, canvas.height]).toEqual([1080, 1920]);
+			expect(() => canvas.getContext('2d')?.getImageData(0, 0, 1080, 1920)).not.toThrow();
+			const png = await pngSize(await toPng(canvas));
+			expect(png.signature).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+			expect([png.width, png.height]).toEqual([1080, 1920]);
+		}
 	});
 });

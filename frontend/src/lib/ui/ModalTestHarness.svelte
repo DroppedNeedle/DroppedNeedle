@@ -3,7 +3,7 @@
 
 	interface Props {
 		dismissible?: boolean;
-		size?: 'md' | 'sheet';
+		size?: 'md' | 'sheet' | 'story';
 		description?: string;
 		onclose?: () => void;
 		onrequestclose?: () => void;

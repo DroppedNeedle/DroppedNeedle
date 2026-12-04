@@ -1226,7 +1226,8 @@ Run from the repo root. `make help` lists every target.
   title, action, paper, focus, edge, line) in `src/theme.css`, no new hex
   colors elsewhere. Build on `src/lib/ui` (`Button`, `IconButton`, `Card`,
   `Input`, `Modal` (a `text-xs`, `text-sm` or `text-base` heading inside
-  it reads as a plain Inter label, not an Anton title), `CardTitle`,
+  it reads as a plain Inter label, not an Anton title; `size="story"` fills
+  the viewport borderless with no chrome or `data-part`), `CardTitle`,
   `CardActions`, `ConfirmDialog` (`phrase` for
   typed confirmation, `paper` stock for file-write confirms), `Field`,
   `TextField`, `NumberField`, `SecretField`, `PasswordField`, `SelectField`,
@@ -1260,7 +1261,8 @@ Run from the repo root. `make help` lists every target.
   column with icons, `onjump` opens a folded section first),
   `PageTabs` (a strip of links between sibling pages, the current one
   filled, scrolling sideways on a narrow screen), `HalftonePhoto` (a photo
-  printed as a fading halftone), `FillText` (text that fills its flex
+  printed as a fading halftone; `fade="vertical"` fades both top and bottom
+  into stock when placed below a top bar), `FillText` (text that fills its flex
   parent's height and fades where it is cut), `Knob` (a rotary slider: a
   dial over a dotted scale), `SideDrawer` (a panel from the right over a
   dimmed page, with `Tabs`' `caps` look for its tabs), `PageShell`,
@@ -1277,14 +1279,16 @@ Run from the repo root. `make help` lists every target.
   tabs), the `dn-toolbar` and `dn-list-grid` classes for a list's controls
   and grid, and the decoration `FritFrame` (the page's dot frame, mounted
   once by the shell and once by `AuthFrame`), `FritEdge`, `VinylSleeve`,
-  `VinylRecord`, `BarcodeOrnament`, `BarcodeTicket`, `Illustration`
+  `VinylRecord`, `BarcodeOrnament` (`keepOnPhone` keeps it under 480px on a
+  ticket), `BarcodeTicket`, `Illustration`
   (turntable, dripping heart, folder sticker, and the halftone prints record
   crate, tag boxes and fingerprint),
   `HalftoneArt` (a record, crowd or map printed in dots, for an empty card's
   corner), the Counter's pieces `Tape` (a torn tape label: `acid`, `ink`,
   `warn` with its warning sign, `embossed` for a pick found by sound),
   `Panel` (hardware with an edge: `metal` plate with screws, `mat` counter,
-  `tray` inset tray), `ReceiptStrip` and `Receipt` (a till strip of figures;
+  `tray` inset tray), `ReceiptStrip` (`flat` sits flush inside a paper card
+  or ticket) and `Receipt` (a till strip of figures;
   the full till sheet as a table), `Bin` with `DividerTab` (a record bin
   filed under name-only tabs, the current row a paper slip pulled forward),
   `Sticker` (a pick's state on a sleeve's corner, in `StatusChip`'s words),

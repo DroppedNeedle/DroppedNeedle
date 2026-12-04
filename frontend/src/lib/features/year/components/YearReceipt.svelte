@@ -1,5 +1,5 @@
 <!--
-	The year's till receipt: plays and minutes, the first play, new artists,
+	The year's till receipt: plays and hours, the first play, new artists,
 	the longest streak, the busiest day, days with music and the time zone
 	it was counted in. Beside it, the index card on how it is counted.
 -->
@@ -7,7 +7,7 @@
 	import type { YearReview } from '$lib/features/year/queries/year.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import Receipt, { type ReceiptSection } from '$lib/ui/Receipt.svelte';
-	import { count, minutes, moment, weekday } from './yearFormat';
+	import { count, hours, moment, weekday } from './yearFormat';
 
 	interface Props {
 		review: YearReview;
@@ -46,7 +46,7 @@
 				head: 'Made from',
 				rows: [
 					{ label: 'Plays here', values: [count(review.plays)] },
-					{ label: 'Minutes', values: [count(minutes(review.listened_ms))] }
+					{ label: 'Hours', values: [count(hours(review.listened_ms))] }
 				]
 			},
 			...(firsts.length > 0 ? [{ head: 'Firsts', rows: firsts }] : []),

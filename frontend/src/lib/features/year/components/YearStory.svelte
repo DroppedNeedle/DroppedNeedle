@@ -1,23 +1,30 @@
 <!--
 	The year as a full-screen story: one card per fact, tapped through like a
 	phone's stories. On a phone it fills the screen: tap the right side or
-	swipe left for the next card, the left side or swipe right for the last,
-	hold to pause, swipe down to close. On a wider screen it is a phone-shaped
-	card in the middle with buttons beside it, and the arrow keys and Space
-	work. Each card moves on by itself after a few seconds, except for someone
-	who asked for less motion. Its colours come from the year's own covers.
-	Share draws the card shown as an image on this device, in the card's
-	own look.
+	swipe left for the next card, the left side or swipe right for the previous
+	one, hold to pause, swipe down to close, or use the labelled Previous/Next
+	buttons. On a wider screen it is a phone-shaped card in the middle with
+	buttons beside it, and the arrow keys and Space work. Each card moves on by
+	itself after a few seconds, except when reduced motion is active or the tab
+	is hidden. Cards print on plain dark stock or the year's cover palette tones
+	with corner-only halftone dots, HalftonePhoto for the No. 1 artist, and
+	honest covers in VinylSleeve. Share draws the card shown as an image on this
+	device, in the card's own look.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { prefersReducedMotion } from 'svelte/motion';
 	import { ChevronLeft, ChevronRight, Pause, Play, Share2, X } from 'lucide-svelte';
-	import { getApiUrl } from '$lib/api/api-utils';
+	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import ArtistImage from '$lib/media/ArtistImage.svelte';
+	import BarcodeOrnament from '$lib/ui/BarcodeOrnament.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import CoverPlaceholder from '$lib/ui/CoverPlaceholder.svelte';
+	import Card from '$lib/ui/Card.svelte';
+	import HalftonePhoto from '$lib/ui/HalftonePhoto.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import { fly } from '$lib/ui/motion';
+	import ReceiptStrip, { type ReceiptCell } from '$lib/ui/ReceiptStrip.svelte';
 	import Tape from '$lib/ui/Tape.svelte';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import VinylSleeve from '$lib/ui/VinylSleeve.svelte';
@@ -40,6 +47,8 @@
 	/** A press held this long pauses instead of moving on. */
 	const HOLD_MS = 220;
 	const SWIPE_PX = 48;
+	/** Cap per-frame delta so returning from a suspended tab never skips cards. */
+	const MAX_FRAME_MS = 100;
 
 	let tones = $state<number[]>(DEFAULT_TONES);
 	const cards = $derived(storyCards(review, tones));
@@ -47,20 +56,57 @@
 	let progress = $state(0);
 	let held = $state(false);
 	let stopped = $state(false);
-	const card = $derived(cards[index]);
-	const last = $derived(index === cards.length - 1);
+	let hidden = $state(typeof document !== 'undefined' && document.hidden);
+	let announcement = $state('');
+	let halftoneLoadedKey = $state<string | null>(null);
+	const activeIndex = $derived(cards.length > 0 ? Math.min(index, cards.length - 1) : 0);
+	const card = $derived(cards[activeIndex]);
+	const last = $derived(cards.length === 0 || activeIndex === cards.length - 1);
 
-	const reduced =
-		typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-	const paused = $derived(held || stopped || reduced);
+	const reduced = $derived(prefersReducedMotion.current);
+	const paused = $derived(held || stopped || reduced || hidden);
 
-	function go(to: number) {
+	const ticketCells = $derived<ReceiptCell[]>(
+		card?.ticket?.stats.map((stat) => ({ figure: stat.value, label: stat.label })) ?? []
+	);
+
+	function initials(name: string): string {
+		return (
+			name
+				.split(/\s+/)
+				.filter((word) => /\p{L}|\p{N}/u.test(word))
+				.slice(0, 2)
+				.map((word) => Array.from(word)[0])
+				.join('') || '?'
+		);
+	}
+
+	function go(to: number, announce = true) {
 		if (to < 0 || to >= cards.length) return;
 		index = to;
 		progress = 0;
+		if (announce) {
+			const nextCard = cards[to];
+			if (nextCard) {
+				announcement = `Card ${to + 1} of ${cards.length}: ${nextCard.kicker}, ${nextCard.headline}`;
+			}
+		}
 	}
-	const next = () => go(index + 1);
-	const back = () => go(index - 1);
+	const next = () => go(activeIndex + 1);
+	const back = () => go(activeIndex - 1);
+
+	// Clamp stored index if a background refetch shrinks the card deck.
+	$effect(() => {
+		if (cards.length > 0 && index >= cards.length) {
+			index = cards.length - 1;
+			progress = 0;
+		}
+	});
+
+	function toggleStopped() {
+		stopped = !stopped;
+		announcement = stopped ? 'Story paused' : 'Story playing';
+	}
 
 	// Open at the first card.
 	$effect(() => {
@@ -69,8 +115,19 @@
 				index = 0;
 				progress = 0;
 				stopped = false;
+				announcement = '';
 			});
 		}
+	});
+
+	// Pause auto-advance while the tab is hidden.
+	$effect(() => {
+		if (typeof document === 'undefined') return;
+		const onVisibility = () => {
+			hidden = document.hidden;
+		};
+		document.addEventListener('visibilitychange', onVisibility);
+		return () => document.removeEventListener('visibilitychange', onVisibility);
 	});
 
 	// The clock that fills the bar and moves on.
@@ -79,15 +136,15 @@
 		let frame = 0;
 		let then = performance.now();
 		const tick = (now: number) => {
-			const step = (now - then) / CARD_MS;
+			const dt = Math.min(Math.max(0, now - then), MAX_FRAME_MS);
 			then = now;
-			const filled = untrack(() => progress) + step;
+			const filled = untrack(() => progress) + dt / CARD_MS;
 			if (filled >= 1) {
 				if (untrack(() => last)) {
 					progress = 1;
 					return;
 				}
-				untrack(next);
+				untrack(() => go(activeIndex + 1, false));
 			} else {
 				progress = filled;
 			}
@@ -137,12 +194,23 @@
 		held = false;
 	}
 
+	function isInteractive(target: EventTarget | null): boolean {
+		return (
+			target instanceof Element &&
+			target.closest('button, a, input, select, textarea, [role="button"]') !== null
+		);
+	}
+
 	function key(event: KeyboardEvent) {
 		if (!open) return;
 		if (event.key === 'ArrowRight') next();
 		else if (event.key === 'ArrowLeft') back();
-		else if (event.key === ' ') stopped = !stopped;
-		else return;
+		else if (event.key === ' ') {
+			if (reduced || isInteractive(event.target)) return;
+			toggleStopped();
+		} else if (event.key === 'Enter') {
+			return;
+		} else return;
 		event.preventDefault();
 	}
 
@@ -155,6 +223,12 @@
 		ctx.drawImage(image, 0, 0, 32, 32);
 		return ctx.getImageData(0, 0, 32, 32).data;
 	}
+
+	// Reset tones whenever the year changes so another year's palette never lingers.
+	$effect(() => {
+		void review.year;
+		tones = DEFAULT_TONES;
+	});
 
 	// The year's colours, from its top albums' covers weighed by rank and its
 	// top songs' at half that. A cover that cannot be read is left out; with
@@ -199,6 +273,16 @@
 	let made = $state<{ index: number; file: File } | null>(null);
 	let covers: { load: LoadImage; close: () => void } | null = null;
 
+	// Release decoded bitmaps and any pending hold timer on unmount.
+	$effect(() => {
+		return () => {
+			if (press) window.clearTimeout(press.timer);
+			press = null;
+			covers?.close();
+			covers = null;
+		};
+	});
+
 	$effect(() => {
 		if (!open) {
 			untrack(() => {
@@ -208,7 +292,7 @@
 			});
 			return;
 		}
-		const at = index;
+		const at = activeIndex;
 		const shown = card;
 		const year = review;
 		let current = true;
@@ -253,53 +337,99 @@
 			toastStore.notify('The image could not be shared.', 'error');
 		});
 	}
-
-	const artUrl = (path: string | null) => (path ? getApiUrl(path) : null);
 </script>
 
 <svelte:window onkeydown={key} />
 
 {#snippet picture(art: StoryArt)}
-	<span class="yr-story__pic">
-		{#if artUrl(art.path)}
-			<img src={artUrl(art.path)} alt="" class="h-full w-full object-cover" />
+	<span class="yr-story__pic" aria-hidden="true">
+		{#if art.round}
+			<ArtistImage
+				mbid={art.mbid ?? ''}
+				localId={art.localId ?? null}
+				artMissing={!art.path}
+				alt={art.seed}
+				size="full"
+				requestSize={500}
+				rounded="full"
+				lazy={false}
+				className="h-full w-full"
+			/>
 		{:else}
-			<CoverPlaceholder id={art.seed} name={art.seed} kind={art.round ? 'artist' : 'album'} />
+			<AlbumImage
+				mbid={art.mbid ?? ''}
+				albumId={art.albumId ?? undefined}
+				available={art.coverAvailable ?? false}
+				artMissing={!art.path}
+				alt={art.seed}
+				size="full"
+				requestSize={500}
+				rounded="none"
+				lazy={false}
+				className="h-full w-full"
+			/>
 		{/if}
 	</span>
 {/snippet}
 
 <Modal bind:open title="{STORY_NAME} {review.year}" size="story">
-	<div class="yr-story">
+	<div class="yr-story" data-theme="dark">
+		<p class="sr-only" aria-live="polite" aria-atomic="true">{announcement}</p>
+
 		<IconButton
-			label="Last card"
+			label="Previous card"
 			icon={ChevronLeft}
 			variant="neutral"
 			size="lg"
 			class="yr-story__side"
-			disabled={index === 0}
+			disabled={activeIndex === 0}
 			onclick={back}
 		/>
 
 		{#if card}
-			{@const lit = card.backdrop ? artUrl(card.backdrop.path) : null}
+			{@const isTopArtist = card.key === 'top-artist' && !!card.art}
+			{@const halftoneKey = isTopArtist
+				? `${review.year}|${card.art?.mbid}|${card.art?.localId}|${card.headline}`
+				: ''}
 			<section
-				class={['yr-story__card', (card.dark || card.backdrop) && 'yr-story__card--dark']}
+				class={['yr-story__card', card.dark && 'yr-story__card--dark']}
 				style:--tone="var(--color-cover-{card.tone})"
 				aria-roledescription="slide"
-				aria-label="{index + 1} of {cards.length}"
+				aria-label="{activeIndex + 1} of {cards.length}"
 			>
-				{#if lit}
-					<img src={lit} alt="" class="yr-story__backdrop" />
-					<div class="yr-story__shade" aria-hidden="true"></div>
+				{#if isTopArtist && card.art}
+					<HalftonePhoto
+						class="yr-story__halftone"
+						loaded={halftoneLoadedKey === halftoneKey}
+						fallback={initials(card.headline)}
+						fade="vertical"
+					>
+						{#key halftoneKey}
+							<ArtistImage
+								mbid={card.art.mbid ?? ''}
+								localId={card.art.localId ?? null}
+								artMissing={!card.art.path}
+								alt=""
+								size="full"
+								requestSize={500}
+								rounded="none"
+								showPlaceholder={false}
+								lazy={false}
+								className="h-full w-full bg-transparent!"
+								onload={() => (halftoneLoadedKey = halftoneKey)}
+							/>
+						{/key}
+					</HalftonePhoto>
+				{:else}
+					<div class="dn-decor yr-story__dots" aria-hidden="true"></div>
 				{/if}
-				<div class="yr-story__dots" aria-hidden="true"></div>
+
 				<div class="yr-story__bars" aria-hidden="true">
 					{#each cards as each, i (each.key)}
 						<span class="yr-story__bar">
 							<span
 								class="yr-story__fill"
-								style:width="{i < index ? 100 : i === index ? progress * 100 : 0}%"
+								style:width="{i < activeIndex ? 100 : i === activeIndex ? progress * 100 : 0}%"
 							></span>
 						</span>
 					{/each}
@@ -313,32 +443,40 @@
 							<IconButton
 								label={stopped ? 'Play' : 'Pause'}
 								icon={stopped ? Play : Pause}
-								size="sm"
-								onclick={() => (stopped = !stopped)}
+								size="md"
+								class="yr-story__ctrl"
+								onclick={toggleStopped}
 							/>
 						{/if}
-						<IconButton label="Close" icon={X} size="sm" onclick={() => (open = false)} />
+						<IconButton
+							label="Close"
+							icon={X}
+							size="md"
+							class="yr-story__ctrl"
+							onclick={() => (open = false)}
+						/>
 					</div>
 				</div>
 
 				<!-- Taps, holds and swipes; the buttons and keys do the same for everyone else. -->
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div class="yr-story__stage" onpointerdown={down} onpointerup={up} onpointercancel={cancel}>
-					{#key index}
-						<div class="yr-story__body" in:fly={{ y: 24, duration: 360 }}>
-							<Tape look={card.dark || card.backdrop ? 'acid' : 'ink'}>{card.kicker}</Tape>
+					{#key activeIndex}
+						<div
+							class={['yr-story__body', isTopArtist && 'yr-story__body--artist']}
+							in:fly={{ y: 24, duration: 360 }}
+						>
+							<Tape look={card.dark ? 'acid' : 'ink'}>{card.kicker}</Tape>
 							{#if card.key === 'intro'}
 								<VinylRecord sheen="acid" label class="yr-story__record" />
-							{:else if card.art?.round}
-								<div class="yr-story__portrait">{@render picture(card.art)}</div>
-							{:else if card.art}
+							{:else if card.art && !isTopArtist}
 								<VinylSleeve playing class="yr-story__sleeve">
 									{@render picture(card.art)}
 								</VinylSleeve>
 							{/if}
 							{#if card.ticket}
 								{@const ticket = card.ticket}
-								<div class="yr-story__ticket">
+								<Card variant="paper" padding="none" class="yr-story__ticket">
 									<div class="yr-story__ticket-head">
 										{#if ticket.covers.length > 0}
 											<div class="yr-story__mosaic">
@@ -347,44 +485,44 @@
 												{/each}
 											</div>
 										{/if}
-										<div class="min-w-0">
+										<div class="yr-story__ticket-meta">
 											<h2 class="yr-story__ticket-title">{STORY_NAME} {review.year}</h2>
-											<p class="yr-story__label">
-												DroppedNeedle{ticket.soFar ? ' · so far' : ''}
-											</p>
+											<p class="yr-story__label">DroppedNeedle</p>
+											{#if ticket.soFar}
+												<p class="yr-story__label">So far</p>
+											{/if}
 										</div>
 										{#if ticket.photo}
 											<div class="yr-story__ticket-photo">{@render picture(ticket.photo)}</div>
 										{/if}
 									</div>
-									<div class="yr-story__ticket-lists">
-										{#each ticket.lists as list (list.label)}
-											<div
-												class="yr-story__ticket-list"
-												style:--sc="var(--color-cover-{list.tone})"
-											>
-												<p class="yr-story__chip">{list.label}</p>
-												<ol>
-													{#each list.items as item, n (n)}
-														<li><span class="mr-1.5 font-display">{n + 1}</span>{item}</li>
-													{/each}
-												</ol>
-											</div>
-										{/each}
-									</div>
+									{#if ticket.lists.length > 0}
+										<div class="yr-story__ticket-lists">
+											{#each ticket.lists as list (list.label)}
+												<div
+													class="yr-story__ticket-list"
+													style:--sc="var(--color-cover-{list.tone})"
+												>
+													<p class="yr-story__chip">{list.label}</p>
+													<ol>
+														{#each list.items as item, n (n)}
+															<li>
+																<span class="yr-story__ticket-rank">{n + 1}</span>{item}
+															</li>
+														{/each}
+													</ol>
+												</div>
+											{/each}
+										</div>
+									{/if}
 									<div class="yr-story__ticket-stats">
-										{#each ticket.stats as stat (stat.label)}
-											<div style:--sc="var(--color-cover-{stat.tone})">
-												<strong>{stat.value}</strong>
-												<span>{stat.label}</span>
-											</div>
-										{/each}
+										<ReceiptStrip flat cells={ticketCells} label="Your year in numbers" />
 									</div>
 									<div class="yr-story__ticket-foot" aria-hidden="true">
-										<span class="yr-story__barcode"></span>
+										<BarcodeOrnament keepOnPhone class="yr-story__barcode" />
 										<span class="yr-story__label">No. {review.year}</span>
 									</div>
-								</div>
+								</Card>
 							{:else}
 								<h2
 									class={[
@@ -403,7 +541,9 @@
 											<li>
 												<span class="font-display text-3xl">{row.rank}</span>
 												{#if row.art}
-													<span class={['yr-story__thumb', row.art.round && 'rounded-full']}>
+													<span
+														class={['yr-story__thumb', row.art.round && 'yr-story__thumb--round']}
+													>
 														{@render picture(row.art)}
 													</span>
 												{/if}
@@ -423,15 +563,34 @@
 				</div>
 
 				<div class="yr-story__foot">
+					<IconButton
+						label="Previous card"
+						icon={ChevronLeft}
+						variant="neutral"
+						size="md"
+						class="yr-story__nav"
+						disabled={activeIndex === 0}
+						onclick={back}
+					/>
 					<Button
 						variant="neutral"
-						size="sm"
+						size="md"
 						icon={Share2}
-						disabled={made?.index !== index}
+						class="yr-story__share"
+						disabled={made?.index !== activeIndex}
 						onclick={share}
 					>
 						Share this card
 					</Button>
+					<IconButton
+						label="Next card"
+						icon={ChevronRight}
+						variant="neutral"
+						size="md"
+						class="yr-story__nav"
+						disabled={last}
+						onclick={next}
+					/>
 				</div>
 			</section>
 		{/if}
@@ -449,15 +608,19 @@
 </Modal>
 
 <style>
-	/* The story looks the same in every theme: the cover palette's colours,
-	   its dark ink and pale paper, and the app's black stock and acid. */
+	/* The story looks the same in every theme: pinned dark root, plain dark stock
+	   or the year's cover palette tones, dark ink and cream paper. */
 	.yr-story {
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		gap: 1.5rem;
 		height: 100dvh;
-		background: rgb(0 0 0 / 0.85);
+		pointer-events: none;
+		background: color-mix(in oklab, var(--dn-vinyl) 85%, transparent);
+	}
+	.yr-story > :global(*) {
+		pointer-events: auto;
 	}
 	.yr-story :global(.yr-story__side) {
 		display: none;
@@ -478,13 +641,20 @@
 		padding: calc(env(safe-area-inset-top) + 0.75rem) 1.25rem
 			calc(env(safe-area-inset-bottom) + 1rem);
 	}
-	.yr-story__card--dark {
-		color: var(--pale);
-		background: var(--dn-vinyl);
+	/* Focus ring flips to dark ink on bright cover-tone cards for >= 3:1 contrast. */
+	.yr-story__card:not(.yr-story__card--dark) {
+		--dn-focus: var(--color-cover-ink);
 	}
-	@media (min-width: 768px) {
+	.yr-story__card--dark {
+		color: var(--color-base-content);
+		background: var(--color-base-100);
+	}
+	@media (min-width: 768px) and (min-height: 540px) {
 		.yr-story :global(.yr-story__side) {
 			display: inline-flex;
+		}
+		.yr-story :global(.yr-story__nav) {
+			display: none;
 		}
 		.yr-story__card {
 			width: auto;
@@ -494,44 +664,53 @@
 			padding: 1rem 1.5rem 1.25rem;
 		}
 	}
-	/* The card's own art, blurred behind it and darkened toward the foot. */
-	.yr-story__backdrop {
+
+	/* Halftone portrait for No. 1 artist: starts below the top bar, fades top and bottom into dark stock. */
+	.yr-story__card :global(.yr-story__halftone) {
 		position: absolute;
-		inset: -12%;
-		z-index: -2;
-		width: 124%;
-		height: 124%;
-		max-width: none;
-		object-fit: cover;
-		filter: blur(2.5rem) saturate(1.7);
+		inset: calc(env(safe-area-inset-top) + 4.5rem) 0 38% 0;
+		z-index: 0;
 	}
-	.yr-story__shade {
-		position: absolute;
-		inset: 0;
-		z-index: -1;
-		background: linear-gradient(rgb(0 0 0 / 0.25), rgb(0 0 0 / 0.55) 55%, rgb(0 0 0 / 0.85));
-	}
-	/* Halftone dots fading from the top corner: ink on colour, acid on black. */
+
+	/* Corner-only halftone dots: sit below the top control bar, never behind buttons or text. */
 	.yr-story__dots {
 		position: absolute;
-		inset: 0;
-		z-index: -1;
+		top: calc(env(safe-area-inset-top) + 4.5rem);
+		right: 0;
+		width: 8rem;
+		height: 8rem;
+		z-index: 0;
 		pointer-events: none;
 		background-image: radial-gradient(
 			circle,
-			color-mix(in oklab, var(--ink) 16%, transparent) 0 1.4px,
-			transparent 1.8px
+			color-mix(in oklab, var(--ink) 22%, transparent) 0 1.3px,
+			transparent 1.7px
 		);
-		background-size: 10px 10px;
-		mask-image: linear-gradient(160deg, #000, transparent 55%);
+		background-size: 9px 9px;
+		-webkit-mask-image: radial-gradient(circle at 100% 0%, var(--dn-vinyl) 0%, transparent 72%);
+		mask-image: radial-gradient(circle at 100% 0%, var(--dn-vinyl) 0%, transparent 72%);
 	}
 	.yr-story__card--dark .yr-story__dots {
 		background-image: radial-gradient(
 			circle,
-			color-mix(in oklab, var(--dn-action) 22%, transparent) 0 1.3px,
+			color-mix(in oklab, var(--dn-action) 38%, transparent) 0 1.2px,
 			transparent 1.6px
 		);
 	}
+	@media (max-height: 760px) {
+		.yr-story__dots {
+			display: none;
+		}
+	}
+
+	.yr-story__bars,
+	.yr-story__top,
+	.yr-story__stage,
+	.yr-story__foot {
+		position: relative;
+		z-index: 1;
+	}
+
 	.yr-story__bars {
 		display: flex;
 		gap: 0.25rem;
@@ -557,22 +736,38 @@
 		justify-content: space-between;
 		margin-top: 0.5rem;
 	}
+	.yr-story :global(.yr-story__ctrl),
+	.yr-story :global(.yr-story__nav) {
+		min-width: 2.75rem;
+		min-height: 2.75rem;
+	}
+	.yr-story :global(.yr-story__share) {
+		min-height: 2.75rem;
+	}
 	.yr-story__stage {
 		flex: 1;
 		min-height: 0;
 		display: flex;
-		touch-action: none;
+		overflow-y: auto;
+		touch-action: pan-y;
 		cursor: pointer;
 	}
 	.yr-story__body {
 		display: flex;
 		flex-direction: column;
-		justify-content: center;
+		justify-content: safe center;
 		align-items: center;
-		gap: 1.1rem;
+		gap: 1rem;
 		width: 100%;
 		min-width: 0;
+		margin-block: auto;
+		padding-block: 0.5rem;
 		text-align: center;
+	}
+	.yr-story__body--artist {
+		margin-top: auto;
+		margin-bottom: 0;
+		padding-bottom: 1rem;
 	}
 	/* Every picture is a square its placeholder fills. */
 	.yr-story__pic {
@@ -583,52 +778,44 @@
 		overflow: hidden;
 	}
 	.yr-story__body :global(.yr-story__record) {
-		width: min(72%, 20rem);
+		width: min(72%, 18rem);
 	}
 	.yr-story__body :global(.yr-story__sleeve) {
-		width: min(80%, 22rem);
-	}
-	.yr-story__portrait {
-		width: min(62%, 18rem);
-		aspect-ratio: 1;
-		padding: 0.35rem;
-		border-radius: 999px;
-		overflow: hidden;
-		background: var(--pale);
-		box-shadow: 0 1rem 2.5rem rgb(0 0 0 / 0.5);
-	}
-	.yr-story__portrait :global(img),
-	.yr-story__portrait :global(*) {
-		border-radius: 999px;
+		width: min(80%, 20rem);
 	}
 	.yr-story__headline {
 		color: inherit;
 		font-family: var(--font-display);
-		font-size: clamp(3rem, 14vw, 5.5rem);
+		font-size: clamp(2.75rem, 13vw, 5rem);
 		line-height: 0.95;
 		text-transform: uppercase;
 		overflow-wrap: anywhere;
 		text-wrap: balance;
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 3;
+		line-clamp: 3;
+		overflow: hidden;
 	}
 	.yr-story__headline--small {
-		font-size: clamp(2.25rem, 10vw, 3.25rem);
+		font-size: clamp(2rem, 9vw, 3rem);
 	}
 	.yr-story__line {
-		font-size: 1.125rem;
+		font-size: 1.0625rem;
 		font-weight: 700;
 		text-wrap: balance;
 	}
 	.yr-story__label {
 		font-family: var(--font-mono);
-		font-size: 0.7rem;
+		font-size: 0.75rem;
 		font-weight: 700;
-		letter-spacing: 0.16em;
+		letter-spacing: 0.14em;
 		text-transform: uppercase;
 	}
 	.yr-story__list {
 		display: flex;
 		flex-direction: column;
-		gap: 0.6rem;
+		gap: 0.55rem;
 		width: 100%;
 		text-align: left;
 	}
@@ -640,71 +827,76 @@
 	}
 	.yr-story__thumb {
 		display: block;
-		width: 3.25rem;
+		width: 3rem;
 		aspect-ratio: 1;
 		overflow: hidden;
 		border-radius: 3px;
-		box-shadow: 0 0.3rem 0.8rem rgb(0 0 0 / 0.4);
+		box-shadow: 0 0.3rem 0.8rem color-mix(in oklab, var(--dn-vinyl) 40%, transparent);
 	}
 	.yr-story__list li:first-child .yr-story__thumb {
-		width: 4.5rem;
+		width: 4rem;
 	}
-	.yr-story__thumb.rounded-full :global(*) {
+	.yr-story__thumb--round {
 		border-radius: 999px;
 	}
 
-	/* The summary: a paper ticket with an acid head, the year's lists in its
-	   colours, the counts on coloured stubs and a tear-off foot. */
-	.yr-story__ticket {
+	/* The summary: a kit paper card with an acid head, the year's lists in its
+	   colours, a flat ReceiptStrip for counts, and a kit BarcodeOrnament foot. */
+	.yr-story__body :global(.yr-story__ticket) {
 		width: 100%;
-		display: flex;
-		flex-direction: column;
 		overflow: hidden;
-		border-radius: 0.5rem;
-		background: var(--pale);
-		color: var(--ink);
 		text-align: left;
-		rotate: -0.8deg;
-		box-shadow: 0 1rem 2.5rem rgb(0 0 0 / 0.55);
+		rotate: -0.6deg;
+		box-shadow: 0 1rem 2.5rem color-mix(in oklab, var(--dn-vinyl) 55%, transparent);
 	}
 	.yr-story__ticket-head {
 		display: flex;
 		align-items: center;
-		gap: 0.75rem;
-		padding: 0.75rem;
+		gap: 0.65rem;
+		padding: 0.65rem 0.75rem;
 		background: var(--dn-action);
+		color: var(--dn-action-content);
 	}
 	.yr-story__mosaic {
 		flex: none;
 		display: grid;
 		grid-template-columns: 1fr 1fr;
-		width: 5.25rem;
+		width: 4.5rem;
 		overflow: hidden;
-		border: 3px solid var(--pale);
+		border: 1px solid var(--dn-paper);
 		border-radius: 3px;
 		rotate: -3deg;
-		box-shadow: 0 0.3rem 0.8rem rgb(0 0 0 / 0.3);
+		box-shadow: 0 0.3rem 0.8rem color-mix(in oklab, var(--dn-vinyl) 30%, transparent);
 	}
 	.yr-story__mosaic span {
 		display: block;
 		aspect-ratio: 1;
 	}
+	.yr-story__ticket-meta {
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.1rem;
+	}
+	.yr-story__ticket-meta .yr-story__label {
+		line-height: 1.15;
+	}
 	.yr-story__ticket-title {
 		color: inherit;
 		font-family: var(--font-display);
-		font-size: 2.1rem;
-		line-height: 0.9;
+		font-size: 1.85rem;
+		line-height: 0.92;
 		text-transform: uppercase;
 	}
 	.yr-story__ticket-photo {
 		flex: none;
-		width: 3.25rem;
+		width: 3rem;
 		aspect-ratio: 1;
 		margin-left: auto;
 		padding: 2px;
 		border-radius: 999px;
 		overflow: hidden;
-		background: var(--pale);
+		background: var(--dn-paper);
 	}
 	.yr-story__ticket-photo :global(*) {
 		border-radius: 999px;
@@ -712,25 +904,26 @@
 	.yr-story__ticket-lists {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 0.5rem;
-		padding: 0.65rem 0.75rem 0;
+		gap: 0.45rem;
+		padding: 0.6rem 0.75rem 0;
 	}
 	.yr-story__ticket-list {
 		min-width: 0;
-		padding: 0.45rem 0.55rem;
-		border-radius: 0.4rem;
-		background: color-mix(in oklab, var(--sc) 30%, var(--pale));
+		padding: 0.45rem 0.5rem;
+		border-radius: 0.375rem;
+		background: color-mix(in oklab, var(--sc) 28%, var(--dn-paper));
 	}
 	.yr-story__chip {
 		display: inline-block;
-		margin-bottom: 0.35rem;
-		padding: 0.15rem 0.5rem;
+		margin-bottom: 0.3rem;
+		padding: 0.125rem 0.45rem;
 		border-radius: 0.25rem;
 		background: var(--sc);
+		color: var(--color-cover-ink);
 		font-family: var(--font-mono);
-		font-size: 0.6rem;
+		font-size: 0.75rem;
 		font-weight: 700;
-		letter-spacing: 0.16em;
+		letter-spacing: 0.1em;
 		text-transform: uppercase;
 		rotate: -1.5deg;
 	}
@@ -738,66 +931,51 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: 0.8rem;
+		font-size: 0.8125rem;
 		font-weight: 700;
-		line-height: 1.45;
+		line-height: 1.4;
 	}
 	.yr-story__ticket-list li:first-child {
-		font-size: 0.95rem;
+		font-size: 0.9375rem;
 		font-weight: 800;
 	}
-	.yr-story__ticket-stats {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 0.35rem;
-		padding: 0.5rem 0.75rem 0.6rem;
-	}
-	.yr-story__ticket-stats div {
-		min-width: 0;
-		padding: 0.35rem 0.45rem;
-		border-radius: 0.35rem;
-		background: var(--sc);
-	}
-	.yr-story__ticket-stats strong {
-		display: block;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-family: var(--font-display);
-		font-size: 1.4rem;
-		font-weight: 400;
-		line-height: 1;
-	}
-	.yr-story__ticket-stats span {
+	.yr-story__ticket-rank {
+		margin-right: 0.35rem;
 		font-family: var(--font-mono);
-		font-size: 0.55rem;
+		font-size: 0.75rem;
 		font-weight: 700;
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
+		font-variant-numeric: tabular-nums;
+	}
+	.yr-story__ticket-stats {
+		margin-top: 0.5rem;
+		border-top: 1px dashed var(--dn-paper-border);
 	}
 	.yr-story__ticket-foot {
 		display: flex;
 		align-items: center;
+		justify-content: space-between;
 		gap: 0.6rem;
 		padding: 0.45rem 0.75rem 0.6rem;
-		border-top: 2px dashed color-mix(in oklab, var(--ink) 30%, transparent);
+		border-top: 1px dashed var(--dn-paper-border);
 	}
-	.yr-story__barcode {
-		flex: 1;
-		height: 1.6rem;
-		background: repeating-linear-gradient(
-			90deg,
-			var(--ink) 0 2px,
-			transparent 2px 4px,
-			var(--ink) 4px 5px,
-			transparent 5px 8px,
-			var(--ink) 8px 11px,
-			transparent 11px 13px
-		);
+	.yr-story__ticket-foot :global(.yr-story__barcode) {
+		height: 1.5rem;
+		max-width: 65%;
+		color: var(--dn-paper-content);
 	}
 	.yr-story__foot {
 		display: flex;
+		align-items: center;
 		justify-content: center;
-		padding-top: 0.75rem;
+		gap: 0.75rem;
+		margin-top: 0.5rem;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.yr-story__body :global(.yr-story__ticket),
+		.yr-story__mosaic,
+		.yr-story__chip {
+			rotate: none;
+		}
 	}
 </style>

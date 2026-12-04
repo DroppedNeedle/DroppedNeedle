@@ -30,7 +30,7 @@ describe('storyCards', () => {
 		expect(keys).toEqual(['intro', 'minutes', 'summary']);
 	});
 
-	it("follows each No. 1 with its top five, and prints plain cards in the year's colours", () => {
+	it("follows each No. 1 with its top five, prints coloured cards in the year's palette, and respects ticket floors", () => {
 		const artist = (n: number) => ({
 			id: `r${n}`,
 			mbid: null,
@@ -50,8 +50,23 @@ describe('storyCards', () => {
 		const review = {
 			...base,
 			top_artists: [artist(1), artist(2), artist(3)],
+			top_songs: [1, 2, 3].map((n) => ({
+				id: `s${n}`,
+				name: `Song ${n}`,
+				artist_name: 'A1',
+				album_id: null,
+				album_name: null,
+				plays: 9,
+				release_group_mbid: null,
+				cover_available: false,
+				art_missing: true
+			})),
 			top_albums: [album(1), album(2), album(3)],
-			new_artists: { count: 2, artists: [artist(2), artist(3)], first: null }
+			new_artists: {
+				count: 2,
+				artists: [artist(2), artist(3)],
+				first: { artist: artist(2), date: '2026-01-01' }
+			}
 		};
 		const cards = storyCards(review, [6, 4, 2, 5]);
 		expect(cards.map((card) => card.key)).toEqual([
@@ -59,12 +74,36 @@ describe('storyCards', () => {
 			'minutes',
 			'top-artist',
 			'top-artists',
+			'top-song',
+			'top-songs',
 			'top-album',
 			'top-albums',
 			'new-artists',
 			'summary'
 		]);
-		expect(cards.find((card) => card.key === 'minutes')?.headline).toBe('180 minutes');
-		expect(cards.map((card) => card.tone)).toEqual([6, 6, 6, 6, 6, 6, 4, 6]);
+		expect(cards.find((card) => card.key === 'top-artists')?.kicker).toBe('Most played');
+		expect(cards.find((card) => card.key === 'top-songs')?.kicker).toBe('On repeat');
+		expect(cards.find((card) => card.key === 'top-albums')?.kicker).toBe('Most spun');
+		expect(cards.find((card) => card.key === 'new-artists')?.line).toBe(
+			'The first was A2, on 1 Jan.'
+		);
+		expect(cards.find((card) => card.key === 'summary')?.kicker).toBe('Your year');
+		const mins = cards.find((card) => card.key === 'minutes');
+		expect(mins?.headline).toBe('180 minutes');
+		expect(mins?.line).toContain('About 3 hours.');
+		expect(cards.find((card) => card.key === 'top-artist')?.dark).toBe(true);
+		expect(cards.map((card) => card.tone)).toEqual([6, 6, 6, 4, 2, 5, 6, 4, 2, 6]);
+		// New to you has only 2 artists (under MIN_LIST 3), so the ticket omits that list.
+		const ticket = cards.find((card) => card.key === 'summary')?.ticket;
+		expect(ticket?.lists.map((l) => l.label)).toEqual(['Top artists', 'Top songs', 'Top albums']);
+	});
+
+	it('omits 0 New to you from the summary ticket stats', () => {
+		const cards = storyCards({
+			...base,
+			new_artists: { count: 0, artists: [], first: null }
+		});
+		const stats = cards.find((card) => card.key === 'summary')?.ticket?.stats ?? [];
+		expect(stats.some((s) => s.label === 'New to you')).toBe(false);
 	});
 });

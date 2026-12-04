@@ -19,26 +19,58 @@ const LINE: Face = { family: 'sans', weight: 700, size: 44 };
 const RANK: Face = { family: 'display', weight: 400, size: 76 };
 const NAME: Face = { family: 'sans', weight: 700, size: 46 };
 const SUB: Face = { family: 'mono', weight: 600, size: 28, spacing: 3 };
-const TICKET_TITLE: Face = { family: 'display', weight: 400, size: 92, spacing: 1 };
-const TICKET_SMALL: Face = { family: 'mono', weight: 700, size: 22, spacing: 4 };
+const TICKET_TITLE: Face = { family: 'display', weight: 400, size: 88, spacing: 1 };
+const TICKET_SMALL: Face = { family: 'mono', weight: 700, size: 24, spacing: 3 };
 const TICKET_ITEM: Face = { family: 'sans', weight: 700, size: 32 };
-const TICKET_FIRST: Face = { family: 'sans', weight: 700, size: 38 };
-const TICKET_RANK: Face = { family: 'display', weight: 400, size: 32 };
-const STAT: Face = { family: 'display', weight: 400, size: 64 };
+const TICKET_FIRST: Face = { family: 'sans', weight: 700, size: 36 };
+const TICKET_RANK: Face = { family: 'mono', weight: 700, size: 28 };
+const STAT: Face = { family: 'display', weight: 400, size: 60 };
+const INITIALS: Face = { family: 'display', weight: 400, size: 360, spacing: 8 };
 
 const tone = (n: number) => COVER[String(n)] ?? COVER['1'];
 
-/** The words of `text` broken into at most `max` lines of `width`; the last is cut by drawText. */
+/** Break one long spaceless token (e.g. CJK) across lines that fit `width`. */
+function breakToken(ctx: Ctx, word: string, face: Face, width: number): string[] {
+	const parts: string[] = [];
+	let current = '';
+	for (const char of [...word]) {
+		const candidate = current + char;
+		if (current && textWidth(ctx, candidate, face) > width) {
+			parts.push(current);
+			current = char;
+		} else {
+			current = candidate;
+		}
+	}
+	if (current) parts.push(current);
+	return parts;
+}
+
+/**
+ * The text broken into at most `max` lines of `width`; spaceless CJK or very
+ * long words break safely across characters, and any overflow on the final
+ * line is cut with an ellipsis by `drawText`.
+ */
 function wrap(ctx: Ctx, text: string, face: Face, width: number, max: number): string[] {
 	const lines: string[] = [];
 	let line = '';
 	for (const word of text.split(/\s+/).filter(Boolean)) {
 		const next = line ? `${line} ${word}` : word;
-		if (line && textWidth(ctx, next, face) > width) {
+		if (textWidth(ctx, next, face) <= width) {
+			line = next;
+			continue;
+		}
+		if (line) {
 			lines.push(line);
+		}
+		if (textWidth(ctx, word, face) <= width) {
 			line = word;
 		} else {
-			line = next;
+			const broken = breakToken(ctx, word, face, width);
+			for (let i = 0; i < broken.length - 1; i++) {
+				lines.push(broken[i] ?? '');
+			}
+			line = broken[broken.length - 1] ?? '';
 		}
 	}
 	if (line) lines.push(line);
@@ -66,52 +98,107 @@ function alpha(hex: string, a: number): string {
 	return `rgb(${(n >> 16) & 255} ${(n >> 8) & 255} ${n & 255} / ${a})`;
 }
 
-/** The card's own art, blurred behind the card, then darkened toward the foot. */
-function drawBackdrop(ctx: Ctx, image: ImageBitmap) {
-	const scale = Math.max(W / image.width, H / image.height) * 1.15;
-	const w = image.width * scale;
-	const h = image.height * scale;
-	ctx.save();
-	if (typeof ctx.filter === 'string') {
-		ctx.filter = 'blur(90px) saturate(1.7)';
-		ctx.drawImage(image, (W - w) / 2, (H - h) / 2, w, h);
-	} else {
-		// Without canvas filters, drawing it tiny and stretching it twice blurs it.
-		const tiny = document.createElement('canvas');
-		tiny.width = 10;
-		tiny.height = 18;
-		const step = document.createElement('canvas');
-		step.width = 60;
-		step.height = 107;
-		tiny.getContext('2d')?.drawImage(image, 0, 0, tiny.width, tiny.height);
-		step.getContext('2d')?.drawImage(tiny, 0, 0, step.width, step.height);
-		ctx.imageSmoothingQuality = 'high';
-		ctx.drawImage(step, 0, 0, W, H);
-	}
-	ctx.restore();
-	const shade = ctx.createLinearGradient(0, 0, 0, H);
-	shade.addColorStop(0, 'rgb(0 0 0 / 0.25)');
-	shade.addColorStop(0.55, 'rgb(0 0 0 / 0.55)');
-	shade.addColorStop(1, 'rgb(0 0 0 / 0.85)');
-	ctx.fillStyle = shade;
-	ctx.fillRect(0, 0, W, H);
-}
-
-/** Halftone dots fading from the top left corner. */
+/** Corner-only halftone dots in the top-right corner, never behind text or controls. */
 function drawDots(ctx: Ctx, colour: string) {
-	const cell = 26;
+	const cell = 24;
+	const span = 340;
+	const startX = W - span;
 	ctx.fillStyle = colour;
-	for (let y = cell / 2; y < H * 0.6; y += cell) {
-		for (let x = cell / 2; x < W; x += cell) {
-			const fade = 1 - (x / W) * 0.45 - (y / (H * 0.6)) * 0.75;
+	for (let y = cell / 2; y < span; y += cell) {
+		for (let x = startX + cell / 2; x < W; x += cell) {
+			const dist = Math.hypot(W - x, y) / span;
+			const fade = Math.max(0, 1 - dist / 0.78);
 			if (fade <= 0.05) continue;
 			ctx.globalAlpha = fade;
 			ctx.beginPath();
-			ctx.arc(x, y, 3.6, 0, Math.PI * 2);
+			ctx.arc(x, y, 3.4, 0, Math.PI * 2);
 			ctx.fill();
 		}
 	}
 	ctx.globalAlpha = 1;
+}
+
+function initialsOf(name: string): string {
+	return (
+		name
+			.split(/\s+/)
+			.filter((word) => /\p{L}|\p{N}/u.test(word))
+			.slice(0, 2)
+			.map((word) => Array.from(word)[0])
+			.join('')
+			.toUpperCase() || '?'
+	);
+}
+
+/**
+ * Large grayscale halftone portrait starting below the top brand line of the
+ * No. 1 artist card, fading smoothly into solid dark stock at both top and
+ * bottom. Matches HalftonePhoto fade="vertical" in the live story.
+ */
+function drawHalftoneTop(ctx: Ctx, photo: ImageBitmap | null, name: string) {
+	const top = 170;
+	const height = Math.round(H * 0.62) - top;
+	const cell = 6;
+	const cols = Math.ceil(W / cell);
+	const rows = Math.ceil(height / cell);
+	let light: Uint8ClampedArray | null = null;
+	if (photo) {
+		const sample = document.createElement('canvas');
+		sample.width = cols;
+		sample.height = rows;
+		const sctx = sample.getContext('2d', { willReadFrequently: true });
+		if (sctx) {
+			sctx.imageSmoothingQuality = 'high';
+			const scale = Math.max(cols / photo.width, rows / photo.height);
+			const sw = cols / scale;
+			const sh = rows / scale;
+			// Focus slightly toward the top (22%) as HalftonePhoto does for portraits.
+			const sy = (photo.height - sh) * 0.22;
+			sctx.drawImage(photo, (photo.width - sw) / 2, sy, sw, sh, 0, 0, cols, rows);
+			light = sctx.getImageData(0, 0, cols, rows).data;
+		}
+	}
+	ctx.save();
+	ctx.fillStyle = light ? INK.text : INK.acid;
+	for (let row = 0; row < rows; row++) {
+		const relY = row * cell + cell / 2;
+		const y = top + relY;
+		const ratio = relY / height;
+		// Fade the top 12% in and the bottom 45% out into solid dark stock.
+		const topFade = ratio < 0.12 ? ratio / 0.12 : 1;
+		const bottomFade = ratio <= 0.55 ? 1 : Math.max(0, 1 - (ratio - 0.55) / 0.45);
+		const vFade = Math.min(topFade, bottomFade);
+		if (vFade <= 0.02) continue;
+		for (let col = 0; col < cols; col++) {
+			const x = col * cell + cell / 2;
+			let level: number;
+			if (light) {
+				const i = (row * cols + col) * 4;
+				const lum = (0.2126 * light[i] + 0.7152 * light[i + 1] + 0.0722 * light[i + 2]) / 255;
+				// High-contrast monochrome dot print matching HalftonePhoto's contrast boost.
+				level = Math.min(1, Math.max(0, (lum - 0.14) * 1.45));
+			} else {
+				const dx = (x - W * 0.55) / (W * 0.55);
+				const dy = (relY - height * 0.42) / (height * 0.55);
+				const radial = Math.max(0, 1 - Math.hypot(dx, dy));
+				level = radial * 0.4;
+			}
+			const r = (cell / 2) * Math.sqrt(level) * vFade;
+			if (r < 0.4) continue;
+			ctx.globalAlpha = (light ? 0.85 : 0.42) * vFade;
+			ctx.beginPath();
+			ctx.arc(x, y, r, 0, Math.PI * 2);
+			ctx.fill();
+		}
+	}
+	ctx.restore();
+	if (!light) {
+		const text = initialsOf(name);
+		drawText(ctx, text, INITIALS, W / 2, top + height * 0.48 - capHeight(ctx, INITIALS) / 2, {
+			color: alpha(INK.text, 0.14),
+			align: 'center'
+		});
+	}
 }
 
 /** A torn tape label centred on `cx`, its top at `top`; answers its height. */
@@ -227,10 +314,10 @@ function drawTicket(
 	const width = W - left * 2;
 	const pad = 28;
 	const ink = COVER_INK.saturated;
-	const paper = COVER_INK.pale;
+	const paper = INK.paper;
 
 	// The head: the covers, the name and the No. 1 artist's photo on acid.
-	const headH = 270;
+	const headH = 264;
 	const lists = ticket.lists;
 	const columnW = (width - pad * 3) / 2;
 	const itemH = (face: Face) => capHeight(ctx, face) + 18;
@@ -244,16 +331,16 @@ function drawTicket(
 	const rows: (typeof lists)[] = [];
 	for (let i = 0; i < lists.length; i += 2) rows.push(lists.slice(i, i + 2));
 	const rowH = rows.map((row) => Math.max(...row.map((list) => listH(list.items))));
-	const statH = capHeight(ctx, STAT) + capHeight(ctx, TICKET_SMALL) + 54;
+	const statH = capHeight(ctx, STAT) + capHeight(ctx, TICKET_SMALL) + 46;
 	const statRows = Math.ceil(ticket.stats.length / 3);
-	const footH = 110;
-	const height =
-		headH + pad + rowH.reduce((sum, h) => sum + h + 18, 0) + statRows * (statH + 12) + pad + footH;
+	const footH = 108;
+	const listsTotal = rowH.length > 0 ? pad + rowH.reduce((sum, h) => sum + h + 18, 0) : pad;
+	const height = headH + listsTotal + statRows * (statH + 12) + pad + footH;
 	if (!draw) return height;
 
 	ctx.save();
 	ctx.translate(W / 2, top + height / 2);
-	ctx.rotate(-0.8 * DEG);
+	ctx.rotate(-0.6 * DEG);
 	ctx.translate(-W / 2, -(top + height / 2));
 	ctx.save();
 	ctx.shadowColor = 'rgb(0 0 0 / 0.55)';
@@ -271,7 +358,7 @@ function drawTicket(
 
 	let x = left + pad;
 	if (ticket.covers.length > 0) {
-		const m = 200;
+		const m = 192;
 		const my = top + (headH - m) / 2;
 		ctx.save();
 		ctx.translate(x + m / 2, my + m / 2);
@@ -288,19 +375,27 @@ function drawTicket(
 		ctx.restore();
 		x += m + pad + 10;
 	}
-	const photo = 150;
-	const titleW = left + width - pad - photo - pad - x;
+	const photo = ticket.photo ? 148 : 0;
+	const titleW = left + width - pad - (photo ? photo + pad : 0) - x;
 	const titleLines = wrap(ctx, `${STORY_NAME} ${year}`.toUpperCase(), TICKET_TITLE, titleW, 2);
-	const titleLineH = capHeight(ctx, TICKET_TITLE) + 14;
-	const block = titleLines.length * titleLineH + 16 + capHeight(ctx, TICKET_SMALL);
+	const titleLineH = capHeight(ctx, TICKET_TITLE) + 12;
+	const subLines = ['DROPPEDNEEDLE', ...(ticket.soFar ? ['SO FAR'] : [])];
+	const subLineH = capHeight(ctx, TICKET_SMALL);
+	const subGap = 8;
+	const block =
+		titleLines.length * titleLineH +
+		subLines.length * subLineH +
+		Math.max(0, subLines.length - 1) * subGap;
 	let ty = top + (headH - block) / 2;
 	for (const line of titleLines) {
 		drawText(ctx, line, TICKET_TITLE, x, ty, { color: ink, maxWidth: titleW });
 		ty += titleLineH;
 	}
-	drawText(ctx, `DROPPEDNEEDLE${ticket.soFar ? ' · SO FAR' : ''}`, TICKET_SMALL, x, ty + 2, {
-		color: ink
-	});
+	let sy = ty;
+	for (const sub of subLines) {
+		drawText(ctx, sub, TICKET_SMALL, x, sy, { color: ink, maxWidth: titleW });
+		sy += subLineH + subGap;
+	}
 	if (ticket.photo) {
 		const px = left + width - pad - photo;
 		drawPicture(
@@ -320,7 +415,7 @@ function drawTicket(
 		row.forEach((list, c) => {
 			const lx = left + pad + c * (columnW + pad);
 			const h = rowH[r] ?? 0;
-			roundRect(ctx, lx, y, columnW, h, 14, alpha(tone(list.tone), 0.3));
+			roundRect(ctx, lx, y, columnW, h, 14, alpha(tone(list.tone), 0.28));
 			const chip = list.label.toUpperCase();
 			const chipW = textWidth(ctx, chip, TICKET_SMALL) + 28;
 			const chipH = capHeight(ctx, TICKET_SMALL) + 18;
@@ -340,9 +435,7 @@ function drawTicket(
 					TICKET_RANK,
 					lx + 18,
 					iy + capHeight(ctx, face) - capHeight(ctx, TICKET_RANK),
-					{
-						color: ink
-					}
+					{ color: ink }
 				);
 				drawText(ctx, item, face, lx + 18 + rw + 12, iy, {
 					color: ink,
@@ -354,24 +447,44 @@ function drawTicket(
 		y += (rowH[r] ?? 0) + 18;
 	});
 
-	// The counts, three to a row, on their colours.
-	const statW = (width - pad * 2 - 24) / 3;
+	// The counts strip, matching the flat ReceiptStrip with dashed dividers.
+	ctx.strokeStyle = alpha(ink, 0.28);
+	ctx.lineWidth = 3;
+	ctx.setLineDash([12, 8]);
+	ctx.beginPath();
+	ctx.moveTo(left, y);
+	ctx.lineTo(left + width, y);
+	ctx.stroke();
+	ctx.setLineDash([]);
+	y += 12;
+
+	const statW = (width - pad * 2) / 3;
 	ticket.stats.forEach((stat, i) => {
-		const sx = left + pad + (i % 3) * (statW + 12);
+		const col = i % 3;
+		const sx = left + pad + col * statW;
 		const sy = y + Math.floor(i / 3) * (statH + 12);
-		roundRect(ctx, sx, sy, statW, statH, 12, tone(stat.tone));
-		drawText(ctx, stat.value, STAT, sx + 18, sy + 20, { color: ink, maxWidth: statW - 36 });
-		drawText(ctx, stat.label.toUpperCase(), TICKET_SMALL, sx + 18, sy + 34 + capHeight(ctx, STAT), {
+		if (col > 0) {
+			ctx.strokeStyle = alpha(ink, 0.28);
+			ctx.lineWidth = 3;
+			ctx.setLineDash([8, 6]);
+			ctx.beginPath();
+			ctx.moveTo(sx, sy + 12);
+			ctx.lineTo(sx, sy + statH - 12);
+			ctx.stroke();
+			ctx.setLineDash([]);
+		}
+		drawText(ctx, stat.value, STAT, sx + 18, sy + 16, { color: ink, maxWidth: statW - 28 });
+		drawText(ctx, stat.label.toUpperCase(), TICKET_SMALL, sx + 18, sy + 28 + capHeight(ctx, STAT), {
 			color: ink,
-			maxWidth: statW - 36
+			maxWidth: statW - 28
 		});
 	});
 	y += statRows * (statH + 12) + pad - 12;
 
 	// The tear-off foot: a dashed line, the barcode and the number.
 	ctx.strokeStyle = alpha(ink, 0.3);
-	ctx.lineWidth = 4;
-	ctx.setLineDash([14, 10]);
+	ctx.lineWidth = 3;
+	ctx.setLineDash([12, 8]);
 	ctx.beginPath();
 	ctx.moveTo(left, y);
 	ctx.lineTo(left + width, y);
@@ -384,7 +497,7 @@ function drawTicket(
 	ctx.fillStyle = ink;
 	for (let i = 0; bx < left + width - pad - numberW - 30; i++) {
 		const w = bars[i % bars.length] ?? 4;
-		if (i % 2 === 0) ctx.fillRect(bx, y + 26, w, footH - 52);
+		if (i % 2 === 0) ctx.fillRect(bx, y + 24, w, footH - 48);
 		bx += w + 4;
 	}
 	drawText(
@@ -403,10 +516,11 @@ function drawTicket(
 }
 
 /**
- * One story card as a 1080 by 1920 image, in the card's own look: lit by its
- * art, on the black stock or in its colour, with its tape, sleeve, record,
- * list or ticket. It never shows a name or the server's address. Art that
- * cannot be had is drawn as its placeholder.
+ * One story card as a 1080 by 1920 image, in the card's own look: plain dark
+ * stock or the year's cover palette tone, with corner halftone dots, halftone
+ * portrait for the No. 1 artist, sleeve, record, list or paper ticket. It
+ * never shows a name or the server's address. Art that cannot be had is drawn
+ * as its placeholder.
  */
 export async function drawCard(
 	card: StoryCard,
@@ -416,7 +530,6 @@ export async function drawCard(
 	const list = card.list ?? [];
 	const ticket = card.ticket;
 	const arts = [
-		card.backdrop,
 		card.art,
 		...list.map((row) => row.art),
 		...(ticket ? [...ticket.covers, ticket.photo] : [])
@@ -451,7 +564,9 @@ export async function drawCard(
 		[TICKET_SMALL, allText.toUpperCase() || 'H'],
 		[TICKET_ITEM, allText || 'H'],
 		[TICKET_FIRST, allText || 'H'],
-		[STAT, allText || 'H']
+		[TICKET_RANK, '12345'],
+		[STAT, allText || 'H'],
+		[INITIALS, initialsOf(card.headline)]
 	]);
 
 	const canvas = document.createElement('canvas');
@@ -460,20 +575,23 @@ export async function drawCard(
 	const ctx = canvas.getContext('2d');
 	if (!ctx) throw new Error('This browser cannot draw on a canvas.');
 
-	const backdrop = card.backdrop ? (images.get(card.backdrop) ?? null) : null;
-	const dark = !!(card.dark || card.backdrop);
-	ctx.fillStyle = dark ? INK.vinyl : tone(card.tone);
+	const dark = Boolean(card.dark);
+	const isTopArtist = card.key === 'top-artist' && Boolean(card.art);
+	ctx.fillStyle = dark ? INK.page : tone(card.tone);
 	ctx.fillRect(0, 0, W, H);
-	if (backdrop) drawBackdrop(ctx, backdrop);
-	drawDots(ctx, dark ? alpha(INK.acid, 0.22) : alpha(COVER_INK.saturated, 0.16));
-	const ink = dark ? COVER_INK.pale : COVER_INK.saturated;
+	if (isTopArtist && card.art) {
+		drawHalftoneTop(ctx, images.get(card.art) ?? null, card.headline);
+	} else {
+		drawDots(ctx, dark ? alpha(INK.acid, 0.36) : alpha(COVER_INK.saturated, 0.22));
+	}
+	const ink = dark ? INK.text : COVER_INK.saturated;
 
 	drawText(ctx, brand, BRAND, MARGIN, 110, { color: ink });
 
 	const face = card.art || list.length > 0 ? HEADLINE_SMALL : HEADLINE;
 	const headLines = ticket ? [] : wrap(ctx, headline, face, INNER, 3);
 	const lineLines = card.line && !ticket ? wrap(ctx, card.line, LINE, INNER, 4) : [];
-	const artSize = card.key === 'intro' ? 640 : card.art?.round ? 600 : 620;
+	const artSize = card.key === 'intro' ? 640 : 620;
 
 	// Lays the card out from `top`, drawing only when asked, and answers where it ends,
 	// so a first pass can measure the block and a second draw it centred.
@@ -485,11 +603,10 @@ export async function drawCard(
 		if (card.key === 'intro') {
 			if (draw) drawRecord(ctx, W / 2, y + artSize / 2, artSize / 2);
 			y += artSize + 88;
-		} else if (card.art) {
+		} else if (card.art && !isTopArtist) {
 			if (draw) {
 				const image = images.get(card.art) ?? null;
-				if (card.art.round) drawPicture(ctx, image, card.art, (W - artSize) / 2, y, artSize, 16);
-				else drawSleeve(ctx, image, card.art, y, artSize);
+				drawSleeve(ctx, image, card.art, y, artSize);
 			}
 			y += artSize + 88;
 		}
@@ -538,7 +655,12 @@ export async function drawCard(
 		return y;
 	};
 	const height = layout(0, false);
-	layout(Math.max(200, (H - 60 - height) / 2), true);
+	if (isTopArtist) {
+		const start = Math.max(Math.round(H * 0.56), Math.round((H * 0.56 + (H - 180 - height)) / 2));
+		layout(Math.min(start, H - 180 - height), true);
+	} else {
+		layout(Math.max(200, (H - 60 - height) / 2), true);
+	}
 
 	drawText(ctx, 'DROPPEDNEEDLE', BRAND, W / 2, H - 120, { color: ink, align: 'center' });
 	return canvas;

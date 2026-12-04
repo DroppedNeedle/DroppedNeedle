@@ -1,7 +1,7 @@
-import { page, userEvent } from 'vitest/browser';
+import { cdp, page, userEvent } from 'vitest/browser';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
-import { fakeApi } from '$lib/test/api';
+import { fakeApi, textReply } from '$lib/test/api';
 import type { YearReview } from '../queries/year.svelte';
 import StoryButton from './StoryButton.svelte';
 
@@ -92,6 +92,99 @@ describe('Play your year', () => {
 		expect(shared?.name).toBe('droppedneedle-2026-minutes.png');
 
 		await story.getByRole('button', { name: 'Close' }).first().click();
+		await expect.element(story).not.toBeInTheDocument();
+	});
+
+	it('lets Space activate a focused button instead of toggling pause twice', async () => {
+		fakeApi({});
+		render(StoryButton, { review: review() });
+
+		await page.getByRole('button', { name: 'Play your year' }).click();
+		const story = page.getByRole('dialog', { name: 'Needle Drop 2026' });
+		const pause = story.getByRole('button', { name: 'Pause' });
+		await expect.element(pause).toBeVisible();
+
+		(pause.element() as HTMLElement).focus();
+		await userEvent.keyboard(' ');
+
+		// Single toggle: Pause becomes Play instead of toggling back to Pause.
+		await expect.element(story.getByRole('button', { name: 'Play' })).toBeVisible();
+	});
+
+	it('ignores Space under reduced motion when auto-advance is inactive', async () => {
+		const setReducedMotion = (on: boolean) =>
+			cdp().send('Emulation.setEmulatedMedia', {
+				features: [{ name: 'prefers-reduced-motion', value: on ? 'reduce' : 'no-preference' }]
+			});
+		await setReducedMotion(true);
+		onTestFinished(async () => {
+			await setReducedMotion(false);
+		});
+
+		fakeApi({});
+		await renderWithQuery(StoryButton, { review: review() });
+
+		await page.getByRole('button', { name: 'Play your year' }).click();
+		const story = page.getByRole('dialog', { name: 'Needle Drop 2026' });
+		await expect.element(story.getByRole('button', { name: 'Pause' })).not.toBeInTheDocument();
+		await userEvent.keyboard(' ');
+		// Live region must not announce "Story paused" / "Story playing" under reduced motion.
+		await expect.element(story.getByText(/Story (paused|playing)/)).not.toBeInTheDocument();
+	});
+
+	it('keeps dark-stock halftone blending and vertical fade on Card 3 in light theme', async () => {
+		const prevTheme = document.documentElement.getAttribute('data-theme');
+		document.documentElement.setAttribute('data-theme', 'light');
+		onTestFinished(() => {
+			if (prevTheme === null) document.documentElement.removeAttribute('data-theme');
+			else document.documentElement.setAttribute('data-theme', prevTheme);
+		});
+
+		fakeApi({});
+		await renderWithQuery(StoryButton, { review: review() });
+
+		await page.getByRole('button', { name: 'Play your year' }).click();
+		const story = page.getByRole('dialog', { name: 'Needle Drop 2026' });
+		await story.getByRole('button', { name: 'Pause' }).click();
+		await userEvent.keyboard('{ArrowRight}');
+		await userEvent.keyboard('{ArrowRight}');
+		await expect.element(story.getByRole('heading', { name: 'Artist 1' })).toBeVisible();
+
+		const halftone = story.element().querySelector('.dn-halftone');
+		expect(halftone).not.toBeNull();
+		expect(halftone?.getAttribute('data-fade')).toBe('vertical');
+		expect(getComputedStyle(halftone!).mixBlendMode).toBe('lighten');
+	});
+
+	it('falls back to CoverPlaceholder when an album cover answers 404 and cleans up on unmount', async () => {
+		fakeApi({
+			'GET /api/v3/library/albums/{id}/artwork': () => textReply(404, '')
+		});
+		const data = review();
+		data.top_albums = [
+			{
+				id: 'album-missing',
+				name: 'Ghost Record',
+				artist_name: 'Artist 1',
+				plays: 30,
+				art_missing: false,
+				cover_available: true,
+				release_group_mbid: null
+			}
+		];
+		const { unmount } = render(StoryButton, { review: data });
+
+		await page.getByRole('button', { name: 'Play your year' }).click();
+		const story = page.getByRole('dialog', { name: 'Needle Drop 2026' });
+		await story.getByRole('button', { name: 'Pause' }).click();
+
+		// Step to the No. 1 album card (intro -> minutes -> top-artist -> top-artists -> top-song -> top-songs -> top-album).
+		for (let i = 0; i < 6; i++) await userEvent.keyboard('{ArrowRight}');
+		await expect.element(story.getByRole('heading', { name: 'Ghost Record' })).toBeVisible();
+		await expect.element(story.getByTestId('cover-placeholder').first()).toBeVisible();
+
+		// Unmounting while open releases timers and bitmaps without throwing.
+		unmount();
 		await expect.element(story).not.toBeInTheDocument();
 	});
 });

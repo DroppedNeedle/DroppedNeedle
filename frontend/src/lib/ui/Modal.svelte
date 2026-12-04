@@ -177,9 +177,12 @@
 	oncancel={handleCancel}
 >
 	{#if size === 'story'}
+		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 		<div
-			class="modal-box h-dvh max-h-dvh w-full max-w-none overflow-hidden rounded-none bg-transparent p-0 shadow-none"
-			data-part={part('modal')}
+			class="modal-box h-dvh max-h-dvh w-full max-w-none overflow-hidden rounded-none border-0 bg-transparent p-0 shadow-none"
+			onclick={(event) => {
+				if (dismissible && event.target === event.currentTarget) requestClose();
+			}}
 		>
 			{@render heading('sr-only')}
 			{@render children()}

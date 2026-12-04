@@ -17,7 +17,7 @@
 		/** A word or initials printed when there is no picture. */
 		fallback: string;
 		/** The sides that fade into the page. */
-		fade?: 'left-bottom' | 'bottom';
+		fade?: 'left-bottom' | 'bottom' | 'vertical';
 		/** Layout only: position and size. */
 		class?: string;
 		children: Snippet;
@@ -55,6 +55,11 @@
 	:global([data-theme='light']) .dn-halftone {
 		mix-blend-mode: multiply;
 	}
+	/* A dark-pinned surface inside a light page keeps dark-stock halftone blending. */
+	:global([data-theme='light'] :where([data-theme='dark'], [data-theme='midnight'])) .dn-halftone {
+		--ink: var(--dn-vinyl);
+		mix-blend-mode: lighten;
+	}
 	.dn-halftone__print {
 		position: absolute;
 		inset: 0;
@@ -70,6 +75,16 @@
 	.dn-halftone[data-fade='bottom'] .dn-halftone__print {
 		mask-image: linear-gradient(to top, transparent 0, #000 55%);
 		-webkit-mask-image: linear-gradient(to top, transparent 0, #000 55%);
+	}
+	.dn-halftone[data-fade='vertical'] .dn-halftone__print {
+		mask-image: linear-gradient(to bottom, transparent 0, #000 15%, #000 45%, transparent 100%);
+		-webkit-mask-image: linear-gradient(
+			to bottom,
+			transparent 0,
+			#000 15%,
+			#000 45%,
+			transparent 100%
+		);
 	}
 
 	.dn-halftone__photo {
@@ -91,6 +106,11 @@
 	:global([data-theme='light']) .dn-halftone__photo :global(img) {
 		filter: grayscale(1) contrast(1.7) brightness(0.98);
 	}
+	:global([data-theme='light'] :where([data-theme='dark'], [data-theme='midnight']))
+		.dn-halftone__photo
+		:global(img) {
+		filter: grayscale(1) brightness(1.55) contrast(1.6);
+	}
 
 	/* the dot screen: the page's own colour between round windows, so the
 	   picture reads as dots of ink */
@@ -109,6 +129,14 @@
 			circle at center,
 			transparent 0 1.05px,
 			color-mix(in oklab, var(--ink) 24%, transparent) 1.8px
+		);
+	}
+	:global([data-theme='light'] :where([data-theme='dark'], [data-theme='midnight']))
+		.dn-halftone__screen {
+		background-image: radial-gradient(
+			circle at center,
+			transparent 0 1.15px,
+			color-mix(in oklab, var(--ink) 42%, transparent) 1.9px
 		);
 	}
 
