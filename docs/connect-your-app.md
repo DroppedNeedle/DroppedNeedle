@@ -69,12 +69,12 @@ Similar songs (Subsonic `getSimilarSongs`) and instant mixes (Jellyfin's Instant
 
 ## Share links
 
-A share link is a link to songs that anyone can open, with no account: it opens a page with each song's cover and a player. Make one with **Share link** in the menu of a song, an album or a playlist in the web app, which opens your device's share sheet or copies the link, or with a Subsonic app's Share button (Arpeggi has one). Links keep working with the OpenSubsonic API off; making them from an app needs it on. The page offers no download button, but it plays the original files, so whoever has the link can save them.
+A share link is a link to songs that anyone can open, with no account: it opens a page with each song's cover and a player. Make one with **Share link** in the menu of a song, an album or a playlist in the web app, which shows the link with buttons to share or copy it, or with a Subsonic app's Share button (Arpeggi has one). The web app makes links, and links open, with the OpenSubsonic API off; a Subsonic app needs it on to make them. The page offers no download button, but it plays the original files, so whoever has the link can save them.
 
 - **Off until an admin turns it on,** under Settings > Connect Apps > Share links. Only admins and trusted users can make links, and only those the download setting under Settings > Security lets download. A link stops working when its owner loses either.
 - **Every link expires.** The app can ask for a date; with none, or one later than the admin allows ("Longest a link lasts", 365 days unless changed), the link lasts that longest time. Lowering it closes links already older than the new limit. The app can change a link's description and expiry later.
 - **A link plays only what was shared:** the songs it was made with, from a song, an album or a playlist, and nothing else on the server. A song later removed from the library leaves the page.
-- **Your links** are listed in Profile > Connect Apps > Share links, with how many songs each holds, when it stops working and how often it was opened, to send again or delete.
+- **Your links** are listed in Profile > Connect Apps > Share links, each named for the song, album or playlist it shares, with how many songs it holds, when it stops working and how often it was opened, to send again or delete. Admin API keys can't make, list or delete share links.
 - **Stopping a link:** delete it there or from the app. Links also stop when they expire, while share links are off, and if the server's data key is replaced.
 - **The address:** links use the first `https` address under Settings > Security > [Public address](reverse-proxy-and-security.md#public-address), else the address the app or browser used. For links that work outside your network, your reverse proxy only has to publish addresses that start with `/share/` (after any `BASE_PATH`); the rest of the server can stay private.
 

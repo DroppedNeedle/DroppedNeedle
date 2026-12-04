@@ -123,8 +123,8 @@ Each key is created with one of three scopes:
 | Scope | What it can reach |
 |-|-|
 | **Stats & health** | Read-only allowlist of summary and status endpoints: library stats, system health, version, library activity, download activity summary, active request and approval counts, queue/cache/provider stats, active problems, current scan run, and cache sync status. |
-| **Read-only** | `GET` and `HEAD` requests across the API, excluding settings, plugins, backups, setup, diagnostics, Spotify/Lidarr import, and user/auth/connection routes. |
-| **Full access** | Full admin API access for automation scripts, except managing API keys, accounts, sessions, passwords, personal connections, auth/security/federated-login settings, plugins, and the live event stream. |
+| **Read-only** | `GET` and `HEAD` requests across the API, excluding settings, plugins, backups, setup, diagnostics, Spotify/Lidarr import, share links, and user/auth/connection routes. |
+| **Full access** | Full admin API access for automation scripts, except managing API keys, accounts, sessions, passwords, personal connections, share links, auth/security/federated-login settings, plugins, and the live event stream. |
 
 Note that `/api/v3/library/stats` includes the creating admin account's favorite counts.
 

@@ -79,9 +79,14 @@ vi.mock('$lib/queries/QueryClient', async () => {
 	};
 });
 
-// The header's Share link reads the caller's shares; nobody shares here.
+// The header's Share link reads the caller's shares, which needs a query
+// provider this page renders without; nobody shares here.
 vi.mock('$lib/features/profile/queries/shares.svelte', () => ({
-	createShareLink: () => ({ can: false, share: vi.fn() })
+	createShareLink: () => ({ can: false, ready: null, dismiss: vi.fn(), share: vi.fn() }),
+	formatShareDate: () => '1 Mar 2027',
+	hasShareSheet: () => false,
+	copyLink: vi.fn(),
+	sendLink: vi.fn()
 }));
 
 // The discovery modal (inside the header) reads V3 suggestions.

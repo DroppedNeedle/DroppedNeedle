@@ -156,6 +156,7 @@
 	"profile": [
 		"components/CssSnippetsMenu.svelte",
 		"components/CssVariablesPanel.svelte",
+		"components/ShareLinkModal.svelte",
 		"components/cssVocabulary.ts",
 		"queries/ConnectionsMutations.svelte.ts",
 		"queries/ConnectionsQuery.svelte.ts",

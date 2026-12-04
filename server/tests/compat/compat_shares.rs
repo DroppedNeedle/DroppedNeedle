@@ -295,8 +295,9 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
 
 /// The web app's share links: off and refused until an admin turns shares
 /// on, refused for a plain user, then a trusted user shares a song and an
-/// album, lists them with their links, which open, and deletes one, which
-/// stops opening. Nobody else deletes theirs.
+/// album with the OpenSubsonic API off, lists them with their links, which
+/// open, and deletes one, which stops opening. Nobody else deletes theirs,
+/// and turning shares off refuses new ones.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_web_app_makes_lists_and_deletes_share_links() {
     use droppedneedle_compat::subsonic::ids::decode;
@@ -340,7 +341,8 @@ async fn the_web_app_makes_lists_and_deletes_share_links() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    rig.set_connect_apps(json!({"shares_enabled": true})).await;
+    rig.set_connect_apps(json!({"shares_enabled": true, "subsonic_enabled": false}))
+        .await;
     let (status, _) = rig
         .app
         .call_through_busy("POST", "/api/v3/me/shares", &bob, Some(song_share.clone()))
@@ -369,6 +371,7 @@ async fn the_web_app_makes_lists_and_deletes_share_links() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{album}");
     assert!(album["song_count"].as_u64().unwrap_or(0) >= 1, "{album}");
+    assert_eq!(album["title"], song["album"], "named for its album");
     let (status, _) = rig
         .app
         .call_through_busy(
@@ -405,5 +408,17 @@ async fn the_web_app_makes_lists_and_deletes_share_links() {
         StatusCode::NOT_FOUND,
         "a deleted link stops opening"
     );
+
+    rig.set_connect_apps(json!({"shares_enabled": false})).await;
+    let (status, _) = rig
+        .app
+        .call_through_busy(
+            "POST",
+            "/api/v3/me/shares",
+            &tina,
+            Some(json!({"kind": "track", "id": song_id})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "shares off");
     rig.stop().await;
 }

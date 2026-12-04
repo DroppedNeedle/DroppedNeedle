@@ -97,7 +97,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	appPasswordRosterChanged: [key('admin', 'connect-apps', 'app-passwords')],
 	connectAppsSettingsChanged: [
 		key('shared', 'connect-apps', 'settings'),
-		key('shared', 'connect-apps', 'conversion')
+		key('shared', 'connect-apps', 'conversion'),
+		every('connect-apps', 'shares')
 	],
 	appConnectSettingsChanged: [key('admin', 'connect-apps', 'app-connect')],
 	myConnectAppsChanged: [key(U, 'connect-apps', 'mine')],

@@ -21213,7 +21213,10 @@ export interface components {
             path: string;
             /** @description Its songs still in the library. */
             song_count: number;
-            /** @description What it shows first: its first song's title. */
+            /**
+             * @description What it shows first: the name of the song, album or playlist it was
+             *     made from, else its first song's title.
+             */
             title: string;
             /**
              * @description The full link on the server's stated `https` public address; null
@@ -21229,8 +21232,8 @@ export interface components {
         /** @description The caller's shares, and whether they may make one. */
         MyShares: {
             /**
-             * @description True when the caller may make a share now: shares and the Subsonic
-             *     API are on, and they are an admin or trusted user who may download.
+             * @description True when the caller may make a share now: shares are on, and they
+             *     are an admin or trusted user who may download.
              */
             can_share: boolean;
             /**
@@ -49554,7 +49557,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Sharing is off, or the caller may not share (FORBIDDEN) */
+            /** @description Sharing is off, or the caller is not an admin or trusted user who may download (FORBIDDEN) */
             403: {
                 headers: {
                     [name: string]: unknown;

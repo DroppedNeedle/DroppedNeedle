@@ -6,6 +6,8 @@
 //! made, so it serves only those songs, whatever happens to the album or
 //! playlist they came from.
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension as _, params};
 
 use crate::sql;
@@ -108,6 +110,40 @@ impl CompatShares {
                     .map(|row| row.map(ShareRow::from))
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(rows)
+            })
+            .await
+    }
+
+    /// A user's shares, newest first, each with its song ids in order. One
+    /// snapshot, so every share listed comes with the songs it holds.
+    pub async fn list_with_tracks(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<(ShareRow, Vec<String>)>, StoreError> {
+        let user_id = user_id.to_owned();
+        self.db
+            .read("compat.shares.with_tracks", move |conn| {
+                let rows = conn
+                    .prepare(sql::SHARES_OF.text())?
+                    .query_map([&user_id], sql::ShareColumns::read)?
+                    .map(|row| row.map(ShareRow::from))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut tracks: HashMap<i64, Vec<String>> = HashMap::new();
+                let mut statement = conn.prepare(sql::SHARE_TRACKS_OF.text())?;
+                for track in statement.query_map([&user_id], sql::ShareTrackColumns::read)? {
+                    let track = track?;
+                    tracks
+                        .entry(track.share_id)
+                        .or_default()
+                        .push(track.file_id);
+                }
+                Ok(rows
+                    .into_iter()
+                    .map(|row| {
+                        let songs = tracks.remove(&row.id).unwrap_or_default();
+                        (row, songs)
+                    })
+                    .collect())
             })
             .await
     }

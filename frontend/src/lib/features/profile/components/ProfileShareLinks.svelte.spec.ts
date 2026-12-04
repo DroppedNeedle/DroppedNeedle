@@ -6,6 +6,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
 
+import { formatShareDate } from '$lib/features/profile/queries/shares.svelte';
 import ProfileShareLinks from './ProfileShareLinks.svelte';
 
 type Shares = RouteData<'GET /api/v3/me/shares'>;
@@ -47,17 +48,34 @@ describe('ProfileShareLinks', () => {
 		});
 		await renderWithQuery(ProfileShareLinks, {}, { client: queryClient });
 
+		// The list folds away once it holds a link.
+		await page.getByRole('button', { name: /Share links/ }).click();
 		await expect.element(page.getByText('Glass Weather')).toBeVisible();
-		await expect.element(page.getByText(/1 song · until .* · opened 2\s+times/)).toBeVisible();
+		await expect.element(page.getByText(formatShareDate(SHARE.created_at))).toBeVisible();
+		await expect.element(page.getByText(formatShareDate(SHARE.expires_at))).toBeVisible();
 		await page.getByRole('button', { name: 'Delete the link to Glass Weather' }).click();
 		await page.getByRole('button', { name: 'Delete', exact: true }).click();
-		await expect.element(page.getByText('No share links yet.')).toBeVisible();
+		await expect.element(page.getByText(/No share links yet/)).toBeVisible();
 		expect(api.calls('DELETE /api/v3/me/shares/{share_id}')[0]?.params.share_id).toBe('7');
 	});
 
-	it('shows nothing to someone who may not share and has no links', async () => {
-		fakeApi({ 'GET /api/v3/me/shares': { can_share: false, max_days: 365, shares: [] } });
+	it('names a link with no title "Shared songs"', async () => {
+		fakeApi({
+			'GET /api/v3/me/shares': { can_share: true, max_days: 365, shares: [{ ...SHARE, title: '' }] }
+		});
 		await renderWithQuery(ProfileShareLinks, {});
+		await page.getByRole('button', { name: /Share links/ }).click();
+		await expect
+			.element(page.getByRole('button', { name: 'Copy the link to Shared songs' }))
+			.toBeVisible();
+	});
+
+	it('shows nothing to someone who may not share and has no links', async () => {
+		const api = fakeApi({
+			'GET /api/v3/me/shares': { can_share: false, max_days: 365, shares: [] }
+		});
+		await renderWithQuery(ProfileShareLinks, {});
+		await expect.poll(() => api.calls('GET /api/v3/me/shares').length).toBe(1);
 		await expect.element(page.getByText('Share links')).not.toBeInTheDocument();
 	});
 });

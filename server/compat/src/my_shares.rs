@@ -3,12 +3,14 @@
 //! the Subsonic share calls, under the same rules
 //! ([`crate::subsonic::share`]): off until an admin turns them on, made
 //! only by admins and trusted users the download setting admits, and every
-//! one expiring.
+//! one expiring. Unlike the Subsonic calls they work while the OpenSubsonic
+//! API is off. Anyone signed in may list and delete their own, so a person
+//! who lost the right to share can still take their links down.
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use droppedneedle_auth::User;
+use droppedneedle_auth::{Curator, User};
 use droppedneedle_catalog::collections::db::StoreError;
 use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::ValidJson;
@@ -58,7 +60,8 @@ pub struct MyShare {
     pub url: Option<String>,
     /// The link below the server's address: `/share/<id>?sig=<signature>`.
     pub path: String,
-    /// What it shows first: its first song's title.
+    /// What it shows first: the name of the song, album or playlist it was
+    /// made from, else its first song's title.
     pub title: String,
     /// Its songs still in the library.
     pub song_count: usize,
@@ -75,8 +78,8 @@ pub struct MyShare {
 /// The caller's shares, and whether they may make one.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct MyShares {
-    /// True when the caller may make a share now: shares and the Subsonic
-    /// API are on, and they are an admin or trusted user who may download.
+    /// True when the caller may make a share now: shares are on, and they
+    /// are an admin or trusted user who may download.
     pub can_share: bool,
     /// The longest a share lasts, in days.
     pub max_days: i64,
@@ -102,35 +105,52 @@ impl ShareLinks {
         }
     }
 
+    /// Whether someone with `role` may make a share now. The OpenSubsonic
+    /// API's switch plays no part: web shares stand on their own.
     fn may_share(&self, role: &str) -> bool {
         let settings = self.settings.subsonic();
-        settings.enabled && settings.shares_enabled && role_may_share(&settings, role)
+        settings.shares_enabled && role_may_share(&settings, role)
     }
 
-    async fn view(&self, row: &ShareRow) -> Result<MyShare, ApiError> {
-        let songs = self.store.shares().tracks(row.id).await.map_err(store)?;
+    /// Each share as the web app shows it, with the library's tracks read
+    /// once for all of them.
+    async fn views(&self, shares: Vec<(ShareRow, Vec<String>)>) -> Result<Vec<MyShare>, ApiError> {
+        let every: Vec<String> = shares
+            .iter()
+            .flat_map(|(_, songs)| songs.iter().cloned())
+            .collect();
         let found = self
             .store
-            .get_tracks_by_file_ids(&songs)
+            .get_tracks_by_file_ids(&every)
             .await
             .map_err(compat)?;
-        let shown: Vec<_> = songs.iter().filter_map(|id| found.get(id)).collect();
-        let path = self.store.share_links().link("", row.id);
-        Ok(MyShare {
-            id: row.id,
-            url: share_address(&self.settings, &self.listener, None)
-                .map(|base| format!("{base}{path}")),
-            path,
-            title: shown
-                .first()
-                .map(|track| track.title.clone())
-                .unwrap_or_default(),
-            song_count: shown.len(),
-            created_at: row.created_at,
-            expires_at: row.expires_at,
-            last_visited_at: row.last_visited_at,
-            visit_count: row.visit_count,
-        })
+        let base = share_address(&self.settings, &self.listener, None);
+        Ok(shares
+            .into_iter()
+            .map(|(row, songs)| {
+                let shown: Vec<_> = songs.iter().filter_map(|id| found.get(id)).collect();
+                let title = if row.description.is_empty() {
+                    shown
+                        .first()
+                        .map(|track| track.title.clone())
+                        .unwrap_or_default()
+                } else {
+                    row.description.clone()
+                };
+                let path = self.store.share_links().link("", row.id);
+                MyShare {
+                    id: row.id,
+                    url: base.as_ref().map(|base| format!("{base}{path}")),
+                    path,
+                    title,
+                    song_count: shown.len(),
+                    created_at: row.created_at,
+                    expires_at: row.expires_at,
+                    last_visited_at: row.last_visited_at,
+                    visit_count: row.visit_count,
+                }
+            })
+            .collect())
     }
 }
 
@@ -166,13 +186,10 @@ pub async fn list_my_shares(
     let rows = links
         .store
         .shares()
-        .list(caller.user_id())
+        .list_with_tracks(caller.user_id())
         .await
         .map_err(store)?;
-    let mut shares = Vec::with_capacity(rows.len());
-    for row in &rows {
-        shares.push(links.view(row).await?);
-    }
+    let shares = links.views(rows).await?;
     Ok(Json(MyShares {
         can_share: links.may_share(caller.role().as_str()),
         max_days: links.settings.subsonic().share_max_days,
@@ -190,15 +207,16 @@ pub async fn list_my_shares(
         (status = 201, description = "The new share", body = MyShare),
         (status = 400, description = "The expiry is past, or more than 500 songs (INVALID_INPUT)"),
         (status = 401, description = "Not authenticated"),
-        (status = 403, description = "Sharing is off, or the caller may not share (FORBIDDEN)"),
+        (status = 403, description = "Sharing is off, or the caller is not an admin or trusted user who may download (FORBIDDEN)"),
         (status = 404, description = "Nothing to share (NOT_FOUND)"),
     )
 )]
 pub async fn create_my_share(
     State(links): State<ShareLinks>,
-    User(caller): User,
+    caller: Curator,
     ValidJson(body): ValidJson<NewShare>,
 ) -> Result<(StatusCode, Json<MyShare>), ApiError> {
+    let caller = caller.into_principal();
     if !links.may_share(caller.role().as_str()) {
         return Err(ApiError::forbidden(
             "Share links are off, or only admins and trusted users who may download can share",
@@ -209,7 +227,7 @@ pub async fn create_my_share(
         ShareKind::Album => IdKind::Album,
         ShareKind::Playlist => IdKind::Playlist,
     };
-    let songs = songs_for(&links.store, caller.user_id(), vec![(kind, body.id)])
+    let shared = songs_for(&links.store, caller.user_id(), vec![(kind, body.id)])
         .await
         .map_err(|why| match why {
             Unshareable::NotFound(_) => ApiError::not_found(),
@@ -222,8 +240,9 @@ pub async fn create_my_share(
     let expires = clamp_expiry(&links.settings.subsonic(), now, body.expires_at)
         .ok_or_else(|| ApiError::invalid_input("The expiry must be in the future"))?;
     let shares = links.store.shares();
+    let name = shared.name.unwrap_or_default();
     let id = shares
-        .create(caller.user_id(), "", &songs, now, expires)
+        .create(caller.user_id(), &name, &shared.songs, now, expires)
         .await
         .map_err(store)?;
     let row = shares
@@ -231,7 +250,12 @@ pub async fn create_my_share(
         .await
         .map_err(store)?
         .ok_or_else(ApiError::not_found)?;
-    Ok((StatusCode::CREATED, Json(links.view(&row).await?)))
+    let made = links
+        .views(vec![(row, shared.songs)])
+        .await?
+        .pop()
+        .ok_or_else(ApiError::not_found)?;
+    Ok((StatusCode::CREATED, Json(made)))
 }
 
 /// Delete one of your share links: it stops opening at once.
@@ -264,9 +288,11 @@ pub async fn delete_my_share(
     }
 }
 
-/// The caller's own share links, for any signed-in user.
+/// The caller's own share links: anyone signed in lists and deletes their
+/// own, and only a curator makes one.
 pub fn routes() -> Routes<ShareLinks> {
     Routes::new()
-        .user(routes!(list_my_shares, create_my_share))
+        .user(routes!(list_my_shares))
+        .curator(routes!(create_my_share))
         .user(routes!(delete_my_share))
 }
