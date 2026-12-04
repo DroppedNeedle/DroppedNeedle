@@ -3254,7 +3254,8 @@ async fn artist_counts_follow_every_write() {
 /// tracks. This holds whether the planner has statistics or not (a fresh
 /// install has none until the daily ANALYZE after the first plays).
 /// Subsonic's album lists and play counts read the plays alone, through
-/// the same two indexes.
+/// the same two indexes. The artist list's play figures and its order by
+/// plays read the index of plays filed under an artist.
 async fn assert_history_plans(db: &Db, state: &str) {
     use local::player::{
         AlbumSequence, AlbumShape, HistoryKey, ItemKind, PlayedFilter, TrackKey, TrackShape,
@@ -3568,6 +3569,42 @@ async fn assert_history_plans(db: &Db, state: &str) {
         )),
         "album counts read the plays with no track from their own index, {state}: {plan:?}"
     );
+
+    // The artist list's play figures and its order by plays read the plays
+    // filed under an artist from their own index alone, the order counting
+    // them in the index's order with no sort to group them.
+    let sql = sql::player_play_stats(ItemKind::Artist, ListLen::new(1));
+    let binds = [ExplainBind::Text(Some("u1")), ExplainBind::Text(Some("a1"))];
+    let plan = explain(db, &sql, &binds).await;
+    assert!(
+        plan.len() == 1 && plan[0].contains("COVERING INDEX idx_play_history_user_artist"),
+        "artist counts come from the index alone, {state}: {plan:?}"
+    );
+    for after in [false, true] {
+        let sql = sql::artist_page(
+            ArtistScope::AlbumArtists,
+            ArtistSort::MyPlays,
+            true,
+            after,
+            false,
+            false,
+        );
+        let plan = explain_unbound(db, &sql).await;
+        let history: Vec<&String> = plan
+            .iter()
+            .filter(|line| line.contains("library_play_history"))
+            .collect();
+        assert!(
+            matches!(history.as_slice(), [only] if only.starts_with(
+                "SEARCH library_play_history USING COVERING INDEX idx_play_history_user_artist \
+                 (user_id=?"
+            )) && !plan
+                .iter()
+                .any(|line| line.contains("TEMP B-TREE FOR GROUP BY")),
+            "the order by plays counts the listener's plays by artist from their index, \
+             {state}: {plan:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3586,20 +3623,24 @@ async fn history_plans_read_the_listeners_plays_first() {
         }
         plays.push_str(&format!("('u{user}', 'U', 'user', 0)"));
     }
+    // Each play is filed under its track's artist too, as a play is written.
     plays.push_str(
         "; INSERT INTO library_play_history (id, user_id, local_track_id, local_album_id, \
-         track_name, artist_name, played_at) VALUES ",
+         local_artist_id, track_name, artist_name, played_at) VALUES ",
     );
+    let tracks = [
+        ("t1", "al1", "a1"),
+        ("t4", "al2", "a1"),
+        ("t6", "al3", "a2"),
+        ("t8", "al5", "a2"),
+    ];
     for user in 0..200 {
-        for (index, (track, album)) in [("t1", "al1"), ("t4", "al2"), ("t6", "al3"), ("t8", "al5")]
-            .iter()
-            .enumerate()
-        {
+        for (index, (track, album, artist)) in tracks.iter().enumerate() {
             if user + index > 0 {
                 plays.push_str(", ");
             }
             plays.push_str(&format!(
-                "('plan-{user}-{index}', 'u{user}', '{track}', '{album}', 'x', 'x', \
+                "('plan-{user}-{index}', 'u{user}', '{track}', '{album}', '{artist}', 'x', 'x', \
                  {})",
                 play_at(&format!("2026-01-01T00:00:{index:02}+00:00"))
             ));
@@ -4239,6 +4280,7 @@ async fn perf_100k_endpoints_hold_p95() {
         "library_tracks_by_artist_deep_99500",
         "library_albums_at_6000",
         "library_artists_at_300",
+        "library_artists_by_my_plays_at_300",
         "library_tracks_at_60000",
         "library_tracks_by_artist_at_60000",
         "library_albums_letters",
@@ -4513,6 +4555,27 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                     &at,
                     &unbounded,
                     "u-load",
+                )
+                .await
+                .expect("lists");
+            assert_eq!(page.items.len(), 48, "{name}");
+        }
+        "library_artists_by_my_plays_at_300" => {
+            let at = After {
+                offset: 300,
+                ..After::default()
+            };
+            let (page, ..) = catalog
+                .artist_list(
+                    ArtistScope::AlbumArtists,
+                    None,
+                    None,
+                    ArtistSort::MyPlays,
+                    true,
+                    48,
+                    &at,
+                    &unbounded,
+                    "p-u1",
                 )
                 .await
                 .expect("lists");

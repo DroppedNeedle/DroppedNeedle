@@ -3017,9 +3017,11 @@ pub(crate) fn player_history_albums(frequent: bool) -> String {
 pub(crate) fn player_play_stats(kind: ItemKind, ids: ListLen) -> String {
     let ids = marks(ids);
     let plays = match kind {
+        // The term on null lets the planner take the index of plays filed
+        // under an artist, which holds only those.
         ItemKind::Artist => format!(
             "SELECT local_artist_id AS id, played_at FROM library_play_history \
-             WHERE user_id = ? AND local_artist_id IN ({ids})"
+             WHERE user_id = ? AND local_artist_id IS NOT NULL AND local_artist_id IN ({ids})"
         ),
         ItemKind::Track => format!(
             "SELECT local_track_id AS id, played_at FROM library_play_history \

@@ -570,6 +570,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0199_track_popularity_appearance.sql",
         "c0d08cce536ca0c6b431f5f32888d2b0b89e7b9b7a98a92892688c16abd06b28",
     ),
+    (
+        "0200_play_history_user_artist.sql",
+        "14f4cfe6ef6ff5c0d2fc3c03a524b3504bed471a8eda1fcabe887da37f4d329a",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -9226,4 +9230,52 @@ fn track_popularity_upgrade_defaults_existing_appearance() {
         );
         assert_eq!(stored.is_ok(), kept, "{value}");
     }
+}
+
+/// 0200 indexes each listener's plays filed under an artist, by listener,
+/// artist and time, holding only the plays with an artist; the plays
+/// already kept stay as they were.
+#[test]
+fn play_history_user_artist_upgrade_indexes_artist_plays() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 200)
+        .expect("migration 0200 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'Ada', 1);
+             INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('a1', 'Aurora', 'aurora', 'person', 1, 1);
+             INSERT INTO library_play_history
+                 (id, user_id, local_artist_id, track_name, artist_name, played_at)
+             VALUES ('p1', 'u1', 'a1', 'Song', 'Aurora', 10),
+                    ('p2', 'u1', NULL, 'Song', 'Someone', 20);",
+        )
+        .unwrap();
+    let kept = "rowid, id, user_id, local_artist_id, played_at";
+    let rows = table_rows(&connection, "library_play_history", kept);
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 200);
+    assert_eq!(table_rows(&connection, "library_play_history", kept), rows);
+    let index = "idx_play_history_user_artist";
+    let partial = texts(
+        &connection,
+        "SELECT tbl_name || ' ' || partial FROM sqlite_master
+         JOIN pragma_index_list(tbl_name) ON pragma_index_list.name = sqlite_master.name
+         WHERE sqlite_master.name = ?1",
+        [index],
+    );
+    let columns = texts(
+        &connection,
+        "SELECT name FROM pragma_index_info(?1) ORDER BY seqno",
+        [index],
+    );
+    assert_eq!(partial, ["library_play_history 1"]);
+    assert_eq!(columns, ["user_id", "local_artist_id", "played_at"]);
 }
