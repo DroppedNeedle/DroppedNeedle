@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { SvelteSet } from 'svelte/reactivity';
 	import { fade, fly } from '$lib/ui/motion';
-	import { CircleCheck, CircleX } from 'lucide-svelte';
+	import { CircleCheck, CircleX, ListFilter } from 'lucide-svelte';
 	import RequestCard from '$lib/features/requests/components/RequestCard.svelte';
 	import type { RequestKind } from '$lib/features/requests/queries/types';
 	import { getActiveRequestsQuery } from '$lib/features/requests/queries/RequestQueries.svelte';
@@ -10,6 +10,7 @@
 		createCancelRequestMutation
 	} from '$lib/features/requests/queries/RequestMutations.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import RequestsAlert from './RequestsAlert.svelte';
 	import RequestsEmpty from './RequestsEmpty.svelte';
 	import RequestSkeleton from './RequestSkeleton.svelte';
@@ -22,7 +23,13 @@
 	let { active }: Props = $props();
 
 	const activeListQuery = getActiveRequestsQuery(() => active);
-	const activeItems = $derived(activeListQuery.data?.items ?? []);
+	let requester = $state<'all' | 'mine' | 'others'>('all');
+	const allItems = $derived(activeListQuery.data?.items ?? []);
+	const activeItems = $derived.by(() => {
+		if (!authStore.isAdmin || requester === 'all') return allItems;
+		const me = authStore.user?.id;
+		return allItems.filter((item) => (item.user_id === me) === (requester === 'mine'));
+	});
 	const activeLoading = $derived(activeListQuery.isPending);
 	const activeError = $derived(activeListQuery.isError ? "Couldn't load active requests" : null);
 
@@ -91,8 +98,26 @@
 			<RequestsAlert message={activeError} onretry={() => void activeListQuery.refetch()} />
 		{/if}
 
+		{#if authStore.isAdmin && allItems.length}
+			<div class="dn-toolbar">
+				<select
+					class="select dn-toolbar__select"
+					aria-label="Filter by requester"
+					bind:value={requester}
+				>
+					<option value="all">All requests</option>
+					<option value="mine">My requests</option>
+					<option value="others">Other users' requests</option>
+				</select>
+			</div>
+		{/if}
+
 		{#if activeLoading && activeItems.length === 0}
 			<RequestSkeleton count={3} />
+		{:else if activeItems.length === 0 && allItems.length > 0}
+			<RequestsEmpty icon={ListFilter} tone="muted" title="None here">
+				{requester === 'mine' ? 'No requests from you.' : 'No requests from other users.'}
+			</RequestsEmpty>
 		{:else if activeItems.length === 0}
 			<RequestsEmpty icon={CircleCheck} tone="success" title="All clear">
 				No active downloads. Search for albums and request them to see progress here.

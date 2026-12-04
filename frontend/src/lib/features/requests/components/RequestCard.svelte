@@ -6,11 +6,15 @@
 	import type { RequestItem, RequestKind } from '$lib/features/requests/queries/types';
 	import { liveRequestStatus } from '$lib/features/requests/queries/liveStatus';
 	import { createReimportDownloadMutation } from '$lib/features/downloads/queries/DownloadMutations.svelte';
+	import { getAlbumDownloadsQuery } from '$lib/features/downloads/queries/DownloadQueries.svelte';
+	import ManualSearch from '$lib/features/downloads/components/ManualSearch.svelte';
 	import { createFromAlbumMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RequestRow from './RequestRow.svelte';
+	import RequestsAlert from './RequestsAlert.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import {
 		ChevronDown,
@@ -240,6 +244,33 @@
 	}
 
 	const isActive = $derived(mode === 'active');
+	const canReview = $derived(
+		isActive &&
+			authStore.isAdmin &&
+			!isTrackRequest &&
+			status === 'awaiting_review' &&
+			!!item.task_id
+	);
+	let reviewOpen = $state(false);
+	// A row that moves on closes its review, so a later wait opens closed.
+	$effect(() => {
+		if (!canReview) reviewOpen = false;
+	});
+	const reviewDownloads = getAlbumDownloadsQuery(
+		() => item.musicbrainz_id,
+		() => canReview && reviewOpen
+	);
+	// Awaiting review is either a search parked for a pick, reviewed here, or
+	// files held for a decision, which only Downloads can act on.
+	const reviewTask = $derived(reviewDownloads.data?.items.find((task) => task.id === item.task_id));
+	const reviewJobId = $derived(
+		reviewTask?.status === 'queued' &&
+			reviewTask.candidate_index == null &&
+			!reviewTask.held_for_review
+			? reviewTask.search_job_id
+			: null
+	);
+
 	const hasProgress = $derived(
 		isActive && !waiting && (status === 'downloading' || status === 'importing')
 	);
@@ -320,6 +351,42 @@
 	</Card>
 {/snippet}
 
+{#snippet review()}
+	<QueryBoundary query={reviewDownloads} what="this download">
+		{#snippet loading()}
+			<div class="skeleton mt-3 h-20 w-full rounded-box"></div>
+		{/snippet}
+		{#snippet failed(_error: unknown, retry: () => void)}
+			<div class="rq-review-alert">
+				<RequestsAlert message="Couldn't load this download" onretry={retry} />
+			</div>
+		{/snippet}
+		{#if reviewJobId}
+			{#key reviewJobId}
+				<ManualSearch jobId={reviewJobId} closable={false} onClose={() => (reviewOpen = false)} />
+			{/key}
+		{:else}
+			<p class="rq-review-note">
+				{#if reviewTask?.held_for_review}
+					Its files are held for a decision.
+					<a class="link" href={withBasePath('/downloads')}>Open it in Downloads</a>
+				{:else}
+					No release choices are waiting for review.
+				{/if}
+			</p>
+		{/if}
+	</QueryBoundary>
+{/snippet}
+
+{#snippet below()}
+	{#if showStatusDetails && hasStatusMessages}
+		{@render details()}
+	{/if}
+	{#if canReview && reviewOpen}
+		{@render review()}
+	{/if}
+{/snippet}
+
 {#snippet aside()}
 	{#if !isActive && watchState}
 		<a
@@ -377,6 +444,21 @@
 				}}
 			>
 				{showStatusDetails ? 'Hide details' : 'Show details'}
+			</Button>
+		{/if}
+		{#if canReview}
+			<Button
+				variant="outline"
+				size="display-sm"
+				icon={Eye}
+				aria-expanded={reviewOpen}
+				onclick={() => (reviewOpen = !reviewOpen)}
+			>
+				<!-- both labels take the same cell, so the button keeps its width when it flips -->
+				<span class="rq-flip">
+					<span class:rq-flip--off={reviewOpen}>Review</span>
+					<span class:rq-flip--off={!reviewOpen}>Hide review</span>
+				</span>
 			</Button>
 		{/if}
 		{#if isActive}
@@ -468,7 +550,7 @@
 	lead={selectable ? lead : undefined}
 	{cover}
 	{aside}
-	below={showStatusDetails && hasStatusMessages ? details : undefined}
+	below={(showStatusDetails && hasStatusMessages) || (canReview && reviewOpen) ? below : undefined}
 >
 	<div class="rq-head">
 		<p class="rq-title">{trackTitle}</p>
@@ -505,6 +587,9 @@
 		{/if}
 		{#if isActive && item.protocol}
 			<span>Protocol {item.protocol}</span>
+		{/if}
+		{#if authStore.isAdmin && item.requested_by_name && item.user_id !== authStore.user?.id}
+			<span>Requested by {item.requested_by_name}</span>
 		{/if}
 		{#if item.requester_count > 0}
 			<span>+{item.requester_count} other{item.requester_count === 1 ? '' : 's'}</span>
@@ -563,6 +648,30 @@
 	.rq-square :global(.btn) {
 		width: var(--size);
 		padding: 0;
+	}
+	.rq-flip {
+		display: inline-grid;
+	}
+	.rq-flip > * {
+		grid-area: 1 / 1;
+		text-align: start;
+	}
+	.rq-flip--off {
+		visibility: hidden;
+	}
+	/* inside the card the alert spaces like the panel's other states */
+	.rq-review-alert {
+		margin-top: 0.75rem;
+	}
+	.rq-review-alert :global(.rq-alert) {
+		margin-bottom: 0;
+	}
+	.rq-review-note {
+		margin-top: 0.75rem;
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--dn-line);
+		font-size: 0.875rem;
+		color: var(--dn-muted);
 	}
 	.rq-confirm {
 		font-family: var(--font-mono);

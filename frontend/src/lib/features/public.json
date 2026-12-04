@@ -39,6 +39,7 @@
 		"components/AlbumDownloadStatus.svelte",
 		"components/DropImportZone.svelte",
 		"components/HeldFileRow.svelte",
+		"components/ManualSearch.svelte",
 		"components/TrackDownloadStatus.svelte",
 		"components/TrackRequestButton.svelte",
 		"queries/DownloadClientQueries.svelte.ts",

@@ -1,10 +1,12 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { fakeApi } from '$lib/test/api';
+import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
+import type { DownloadTask } from '$lib/features/downloads/queries/types';
 import type { RequestItem } from '$lib/features/requests/queries/types';
+import { withBasePath } from '$lib/utils/basePath';
 
 import RequestCard from './RequestCard.svelte';
 
@@ -96,5 +98,195 @@ describe('an active request card that waits to start', () => {
 		await renderWithQuery(RequestCard, { item: waiting, mode: 'active' });
 		await expect.element(page.getByLabelText('Status: Queued')).toBeVisible();
 		await expect.element(page.getByText(/^Waiting/)).not.toBeInTheDocument();
+	});
+});
+
+describe("an admin reviewing another user's download from Requests", () => {
+	const ALBUM = '6d0b7a1e-0000-4000-8000-000000000030';
+	const parked: RequestItem = {
+		musicbrainz_id: ALBUM,
+		artist_name: 'Portishead',
+		album_title: 'Dummy',
+		requested_at: 1_700_000_000,
+		status: 'downloading',
+		task_state: 'awaiting_review',
+		task_id: 'task-9',
+		request_kind: 'album',
+		origin: 'user',
+		user_id: 'user-2',
+		requested_by_name: 'Bea',
+		requester_count: 0
+	};
+
+	function task(over: Partial<DownloadTask> = {}): DownloadTask {
+		return {
+			id: 'task-9',
+			user_id: 'user-2',
+			download_type: 'album',
+			origin: 'user',
+			source: 'soulseek',
+			release_group_mbid: ALBUM,
+			release_mbid: null,
+			release_track_mbid: null,
+			recording_mbid: null,
+			artist_name: 'Portishead',
+			album_title: 'Dummy',
+			track_title: null,
+			year: 1994,
+			status: 'queued',
+			progress_percent: 0,
+			total_size_bytes: null,
+			downloaded_bytes: 0,
+			files_total: 0,
+			files_completed: 0,
+			files_failed: 0,
+			source_username: null,
+			search_job_id: 'job-9',
+			candidate_index: null,
+			final_path: null,
+			retry_count: 0,
+			created_at: 1,
+			updated_at: 1,
+			completed_at: null,
+			next_retry_at: null,
+			retry_max: 0,
+			retry_ladder_minutes: [],
+			acquisition_cleanup_state: 'not_tracked',
+			quality_format: null,
+			quality_bit_depth: null,
+			quality_sample_rate: null,
+			advertised_queue_depth: null,
+			queue_position_start: null,
+			queue_position_end: null,
+			remote_queued: false,
+			attempt_number: 0,
+			attempt_total: 0,
+			has_next_source: false,
+			held_for_review: false,
+			...over
+		};
+	}
+
+	const job: RouteData<'GET /api/v3/downloads/search/{job_id}'> = {
+		job_id: 'job-9',
+		status: 'completed',
+		artist_name: 'Portishead',
+		album_title: 'Dummy',
+		year: 1994,
+		release_group_mbid: ALBUM,
+		release_mbid: null,
+		tracks_total: 11,
+		candidate_count: 1,
+		candidates: [
+			{
+				candidate_index: 0,
+				source: 'soulseek',
+				title: 'Dummy (1994)',
+				tier: 'recommended',
+				note: { code: 'complete', text: 'Holds all 11 tracks of this edition.' },
+				refusal: [],
+				username: 'collector',
+				files: [],
+				file_count: 11,
+				size_bytes: 320_000_000,
+				tracks_matched: 11,
+				length_misses: 0,
+				tracks_total: 11,
+				format: 'FLAC 16-bit',
+				has_free_slot: true,
+				queue_length: 0,
+				upload_speed: 1_000_000,
+				indexer: null,
+				posted_at: null,
+				grabs: null,
+				score: null
+			}
+		],
+		reason: null,
+		task_id: 'task-9'
+	};
+
+	const cancelSearch = 'POST /api/v3/downloads/search/{job_id}/cancel' as const;
+
+	beforeEach(() => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'admin-1',
+				display_name: 'Root',
+				role: 'admin',
+				email: null,
+				avatar_url: null,
+				username: 'root',
+				username_display: 'Root'
+			})
+		);
+	});
+
+	it('opens the parked search inside the card and hides it without closing the search', async () => {
+		const api = fakeApi({
+			'GET /api/v3/downloads/tasks': { items: [task()], page: 1, page_size: 100 },
+			'GET /api/v3/downloads/search/{job_id}': job,
+			'GET /api/v3/plugins/sources': { sources: [] },
+			[cancelSearch]: { success: true }
+		});
+		await renderWithQuery(RequestCard, { item: parked, mode: 'active' });
+
+		await expect.element(page.getByText('Requested by Bea')).toBeVisible();
+		await page.getByRole('button', { name: 'Review', exact: true }).click();
+
+		const panel = page.getByRole('region', { name: 'Manual search results' });
+		await expect.element(panel.getByRole('button', { name: /^Pick Dummy \(1994\)/ })).toBeVisible();
+		await expect
+			.element(panel.getByRole('button', { name: /close|stop search/i }))
+			.not.toBeInTheDocument();
+		const [lookup] = api.calls('GET /api/v3/downloads/tasks');
+		expect(lookup?.query.get('release_group_mbid')).toBe(ALBUM);
+
+		await page.getByRole('button', { name: 'Hide review' }).click();
+		await expect.element(panel).not.toBeInTheDocument();
+		expect(api.calls(cancelSearch)).toHaveLength(0);
+	});
+
+	it('closes the review once the row moves on, so it never reopens by itself', async () => {
+		const api = fakeApi({
+			'GET /api/v3/downloads/tasks': { items: [task()], page: 1, page_size: 100 },
+			'GET /api/v3/downloads/search/{job_id}': job,
+			'GET /api/v3/plugins/sources': { sources: [] }
+		});
+		const view = await renderWithQuery(RequestCard, { item: parked, mode: 'active' });
+		await page.getByRole('button', { name: 'Review', exact: true }).click();
+		const panel = page.getByRole('region', { name: 'Manual search results' });
+		await expect.element(panel).toBeVisible();
+
+		await view.rerender({ item: { ...parked, task_state: 'downloading' } });
+		await expect.element(panel).not.toBeInTheDocument();
+		await view.rerender({ item: parked });
+
+		await expect
+			.element(page.getByRole('button', { name: 'Review', exact: true }))
+			.toHaveAttribute('aria-expanded', 'false');
+		await expect.element(panel).not.toBeInTheDocument();
+		expect(api.calls('GET /api/v3/downloads/tasks')).toHaveLength(1);
+	});
+
+	it('points a held download to Downloads instead of an empty review', async () => {
+		fakeApi({
+			'GET /api/v3/downloads/tasks': {
+				items: [task({ status: 'completed', search_job_id: null, held_for_review: true })],
+				page: 1,
+				page_size: 100
+			}
+		});
+		// the admin's own request, which names no requester
+		const own = { ...parked, user_id: 'admin-1', requested_by_name: 'Root' };
+		await renderWithQuery(RequestCard, { item: own, mode: 'active' });
+
+		await page.getByRole('button', { name: 'Review', exact: true }).click();
+
+		await expect.element(page.getByText(/Requested by/)).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'Open it in Downloads' }))
+			.toHaveAttribute('href', withBasePath('/downloads'));
+		await expect.element(page.getByText(/no release choices/)).not.toBeInTheDocument();
 	});
 });
