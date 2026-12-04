@@ -14,7 +14,7 @@ const base: YearReview = {
 	artists: 6,
 	days_played: 9,
 	months: [],
-	songs: 0,
+	songs: 24,
 	month_artists: [],
 	top_genres: [],
 	genres: 0,
@@ -35,12 +35,12 @@ describe('storyCards', () => {
 	});
 
 	it("follows each No. 1 with its top five, shows genres and months, in the year's colours", () => {
-		const artist = (n: number) => ({
+		const artist = (n: number, listened_ms = 60_000) => ({
 			id: `r${n}`,
 			mbid: null,
 			name: `A${n}`,
-			plays: 9,
-			listened_ms: 60_000,
+			plays: 10 - n,
+			listened_ms,
 			art_missing: true
 		});
 		const album = (n: number) => ({
@@ -54,7 +54,7 @@ describe('storyCards', () => {
 		});
 		const review = {
 			...base,
-			top_artists: [artist(1), artist(2), artist(3)],
+			top_artists: [artist(1), artist(2), artist(3, 0)],
 			top_songs: [1, 2, 3].map((n) => ({
 				id: `s${n}`,
 				name: `Song ${n}`,
@@ -74,7 +74,7 @@ describe('storyCards', () => {
 			},
 			top_genres: ['Shoegaze', 'Dream pop', 'Ambient'].map((name) => ({ name, plays: 9 })),
 			genres: 3,
-			month_artists: [artist(1), null, artist(2), ...Array(9).fill(null)]
+			month_artists: [artist(1), null, artist(2, 0), ...Array(9).fill(null)]
 		};
 		const cards = storyCards(review, [6, 4, 2, 5]);
 		expect(cards.map((card) => card.key)).toEqual([
@@ -102,11 +102,15 @@ describe('storyCards', () => {
 		expect(mins?.headline).toBe('180 minutes');
 		expect(mins?.line).toContain('About 3 hours.');
 		expect(cards.find((card) => card.key === 'top-artist')?.dark).toBe(true);
-		expect(cards.map((card) => card.tone)).toEqual([6, 6, 6, 4, 2, 5, 6, 4, 2, 5, 6, 6]);
+		expect(cards.find((card) => card.key === 'top-artist')?.line).toBe('1 min · 9 plays');
+		// Artist 3 has 0 listened_ms, so "0 min" is omitted cleanly.
+		expect(cards.find((card) => card.key === 'top-artists')?.list?.[2]?.sub).toBe('7 plays');
+		expect(cards.find((card) => card.key === 'top-genres')?.dark).toBe(true);
+		expect(cards.map((card) => card.tone)).toEqual([6, 6, 6, 4, 2, 5, 6, 4, 6, 2, 6, 6]);
 		const months = cards.find((card) => card.key === 'by-month')?.months ?? [];
-		expect(months.map((m) => [m.label, m.top, m.tone])).toEqual([
-			['JAN', true, 6],
-			['MAR', false, 2]
+		expect(months.map((m) => [m.label, m.top, m.tone, m.minutes])).toEqual([
+			['JAN', true, 6, 1],
+			['MAR', false, 2, null]
 		]);
 		const ticket = cards.at(-1)?.ticket;
 		expect(ticket?.lists.map((list) => list.label)).toEqual([
@@ -115,14 +119,32 @@ describe('storyCards', () => {
 			'Top albums',
 			'Top genres'
 		]);
+		expect(ticket?.stats.some((s) => s.label === 'Songs')).toBe(true);
+		expect(ticket?.stats.some((s) => s.label === 'Days')).toBe(false);
 	});
 
-	it('omits 0 New to you from the summary ticket stats', () => {
-		const cards = storyCards({
+	it('keeps New to you on the ticket when genres are under MIN_LIST and omits 0 New to you', () => {
+		const artist = (n: number) => ({
+			id: `r${n}`,
+			mbid: null,
+			name: `A${n}`,
+			plays: 5,
+			listened_ms: 60_000,
+			art_missing: true
+		});
+		const withFewGenres = storyCards({
+			...base,
+			top_genres: [{ name: 'Shoegaze', plays: 10 }],
+			genres: 1,
+			new_artists: { count: 3, artists: [artist(1), artist(2), artist(3)], first: null }
+		});
+		expect(withFewGenres.at(-1)?.ticket?.lists.map((l) => l.label)).toEqual(['New to you']);
+
+		const withZeroNew = storyCards({
 			...base,
 			new_artists: { count: 0, artists: [], first: null }
 		});
-		const stats = cards.find((card) => card.key === 'summary')?.ticket?.stats ?? [];
+		const stats = withZeroNew.at(-1)?.ticket?.stats ?? [];
 		expect(stats.some((s) => s.label === 'New to you')).toBe(false);
 	});
 });

@@ -83,11 +83,11 @@ describe('Play your year', () => {
 		// Hold the story still while the test reads it.
 		await story.getByRole('button', { name: 'Pause' }).click();
 		await userEvent.keyboard('{ArrowRight}');
-		await expect.element(story.getByText('7,080 minutes')).toBeVisible();
+		await expect.element(story.getByRole('heading', { name: '7,080 minutes' })).toBeVisible();
 		await userEvent.keyboard('{ArrowRight}');
 		await expect.element(story.getByRole('heading', { name: 'Artist 1' })).toBeVisible();
 		await userEvent.keyboard('{ArrowLeft}');
-		await expect.element(story.getByText('7,080 minutes')).toBeVisible();
+		await expect.element(story.getByRole('heading', { name: '7,080 minutes' })).toBeVisible();
 
 		const shareButton = story.getByRole('button', { name: 'Share this card' });
 		await expect.element(shareButton).toBeEnabled();
@@ -177,7 +177,7 @@ describe('Play your year', () => {
 				release_group_mbid: null
 			}
 		];
-		const { unmount } = render(StoryButton, { review: data });
+		const { unmount } = await render(StoryButton, { review: data });
 
 		await page.getByRole('button', { name: 'Play your year' }).click();
 		const story = page.getByRole('dialog', { name: 'Needle Drop 2026' });
@@ -189,7 +189,7 @@ describe('Play your year', () => {
 		await expect.element(story.getByTestId('cover-placeholder').first()).toBeVisible();
 
 		// Unmounting while open releases timers and bitmaps without throwing.
-		unmount();
+		await unmount();
 		await expect.element(story).not.toBeInTheDocument();
 	});
 });

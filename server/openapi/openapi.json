@@ -83832,7 +83832,7 @@
           "genres": {
             "type": "integer",
             "format": "int64",
-            "description": "Distinct genres played.",
+            "description": "Distinct genres played; 0 under too few plays.",
             "minimum": 0
           },
           "last_day": {

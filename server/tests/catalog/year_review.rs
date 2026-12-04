@@ -330,10 +330,128 @@ async fn a_year_counts_the_callers_own_plays_here() {
     .await;
     assert_eq!(year["state"], "too_few_plays", "{year}");
     assert_eq!(year["plays"], 29, "{year}");
-    for list in ["top_albums", "top_artists", "top_songs"] {
+    for list in [
+        "top_albums",
+        "top_artists",
+        "top_songs",
+        "month_artists",
+        "top_genres",
+    ] {
         assert_eq!(year[list], json!([]), "{list}: {year}");
     }
+    assert_eq!(year["songs"], 0, "{year}");
+    assert_eq!(year["genres"], 0, "{year}");
     assert_eq!(year["new_artists"], Value::Null, "{year}");
+    app.stop().await;
+}
+
+/// Learned artist genres match an artist whose MusicBrainz id is stored in
+/// uppercase, and genre spellings that differ only by case or punctuation
+/// ("hip hop" vs "Hip-Hop") fold into one genre keeping the highest-play form.
+#[tokio::test]
+async fn genres_match_uppercase_mbids_and_fold_punctuation() {
+    const UPPER_ARTIST: &str = "AA4C3B2A-1F0E-4D9C-8B7A-6F5E4D3C2B1A";
+    const LOWER_ARTIST: &str = "aa4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+    let app = TestApp::start("year-review-genres").await;
+    let ada = app.login_user("ada").await;
+    let mut seed = [
+        artist("art-1", "Upper Case Artist"),
+        artist("art-2", "Second"),
+        artist("art-3", "Third"),
+        artist("art-4", "Fourth"),
+        artist("art-5", "Fifth"),
+        artist_mbid("art-1", UPPER_ARTIST),
+        album("alb-1", "Tagged Album", "art-1"),
+        track("trk-hh-1", "alb-1", "Beat One", 180.0, "indexed"),
+        track("trk-hh-2", "alb-1", "Beat Two", 180.0, "indexed"),
+        track("trk-untagged", "alb-1", "No Tag", 180.0, "indexed"),
+        format!(
+            "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+             VALUES ('trk-hh-1', 0, 'Hip-Hop', 'hip-hop', 'local'), \
+             ('trk-hh-2', 0, 'hip hop', 'hip hop', 'local'); \
+             INSERT INTO catalog_artist_genres (artist_mbid, genre_folded, genre, learned_at) \
+             VALUES ('{LOWER_ARTIST}', 'trip-hop', 'Trip-Hop', 0);"
+        ),
+    ]
+    .concat();
+    let base = at(2025, 6, 1, 12, 0);
+    // 10 plays of "Hip-Hop", 6 plays of "hip hop" -> fold into 16 plays of "Hip-Hop".
+    for n in 0..10 {
+        seed += &play(
+            &format!("hh1-{n}"),
+            &ada.user_id,
+            Some("trk-hh-1"),
+            Some("alb-1"),
+            Some("art-1"),
+            ("Beat One", "Upper Case Artist"),
+            Some(180_000),
+            base + n * 60_000,
+        );
+    }
+    for n in 0..6 {
+        seed += &play(
+            &format!("hh2-{n}"),
+            &ada.user_id,
+            Some("trk-hh-2"),
+            Some("alb-1"),
+            Some("art-1"),
+            ("Beat Two", "Upper Case Artist"),
+            Some(180_000),
+            base + (20 + n) * 60_000,
+        );
+    }
+    // 10 plays of untagged track by art-1 (uppercase MBID) -> matches lowercase catalog_artist_genres.
+    for n in 0..10 {
+        seed += &play(
+            &format!("ut-{n}"),
+            &ada.user_id,
+            Some("trk-untagged"),
+            Some("alb-1"),
+            Some("art-1"),
+            ("No Tag", "Upper Case Artist"),
+            Some(180_000),
+            base + (40 + n) * 60_000,
+        );
+    }
+    // 4 more distinct artists to meet MIN_PLAYS (30) and MIN_ARTISTS (5).
+    for (n, (id, name)) in [
+        ("art-2", "Second"),
+        ("art-3", "Third"),
+        ("art-4", "Fourth"),
+        ("art-5", "Fifth"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        seed += &play(
+            &format!("other-{n}"),
+            &ada.user_id,
+            None,
+            None,
+            Some(id),
+            ("Other", name),
+            Some(120_000),
+            base + (60 + n as i64) * 60_000,
+        );
+    }
+    app.seed(seed).await;
+
+    let year = review(
+        &app,
+        &ada.authorization,
+        "/api/v3/me/year-in-review/2025?zone=UTC",
+    )
+    .await;
+    assert_eq!(year["state"], "complete", "{year}");
+    assert_eq!(
+        year["top_genres"],
+        json!([
+            {"name": "Hip-Hop", "plays": 16},
+            {"name": "Trip-Hop", "plays": 10}
+        ]),
+        "uppercase artist MBIDs join learned genres and punctuation variants fold: {year}"
+    );
+    assert_eq!(year["genres"], 2, "{year}");
     app.stop().await;
 }
 
