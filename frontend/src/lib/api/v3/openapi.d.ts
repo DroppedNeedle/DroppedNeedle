@@ -3070,8 +3070,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Import or discard whole entries (at most 25 a call), each as its own
-         *     button would. `POST /api/v3/held/bulk`.
+         * Import or discard many entries (at most 25 a call). Import takes only
+         *     the files offering Import, Retry or "Use this file".
+         *     `POST /api/v3/held/bulk`.
          */
         post: operations["bulk_handler"];
         delete?: never;
@@ -17619,10 +17620,13 @@ export interface components {
         HeldBulkAction: "import" | "discard";
         /** @description One entry of a bulk action: what it did, or why it did nothing. */
         HeldBulkItem: {
+            /** @description What the action did, when it ran. */
             done?: null | components["schemas"]["HeldActionResponse"];
             /** Format: int64 */
             entry_id: number;
-            error?: string | null;
+            /** @description Why it failed. */
+            message?: string | null;
+            status: components["schemas"]["HeldBulkStatus"];
         };
         /** @description Bulk import or discard: these entries, at most 25. */
         HeldBulkRequest: {
@@ -17633,6 +17637,11 @@ export interface components {
         HeldBulkResponse: {
             results: components["schemas"]["HeldBulkItem"][];
         };
+        /**
+         * @description How one entry of a bulk action went.
+         * @enum {string}
+         */
+        HeldBulkStatus: "done" | "failed";
         /** @description One entry of the held list: one download or upload, with its files. */
         HeldEntryResponse: {
             album_title?: string | null;

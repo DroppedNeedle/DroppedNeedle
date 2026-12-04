@@ -8,9 +8,10 @@
 	with an action-coloured edge and a faint action tint (a hint beside a
 	page's main actions), `index` a typed index card: a head line, a rule, then
 	the body (a pick's reason at `size="sm"`, its evidence in a paper Modal at
-	`size="lg"`); `lifted` raises it 4px, for a hover its parent reports. With
-	`href` the whole card is one link named by its title, so it holds no other
-	controls.
+	`size="lg"`); `lifted` raises it 4px, for a hover its parent reports;
+	`selected` highlights the card with the `--dn-selected` fill while keeping
+	its 1px border. With `href` the whole card is one link named by its title,
+	so it holds no other controls.
 	A caller's `aria-*` attributes pass through, so a `section` card can be
 	named by its own heading with `aria-labelledby`. `ref` binds the card's
 	own element.
@@ -33,6 +34,8 @@
 		size?: 'sm' | 'lg';
 		/** Raises the index card, while its parent's link is hovered. */
 		lifted?: boolean;
+		/** Marks the card as selected with the `--dn-selected` fill, keeping its 1px border. */
+		selected?: boolean;
 		/** Rendered as an `h2`; use `header` for another heading or more than text. */
 		title?: string;
 		header?: Snippet;
@@ -49,6 +52,7 @@
 		padding = 'lg',
 		size = 'sm',
 		lifted = false,
+		selected = false,
 		title,
 		header,
 		actions,
@@ -63,9 +67,9 @@
 	const titleId = $props.id();
 
 	const variants = {
-		flat: 'card border border-base-300 bg-base-200',
-		bordered: 'card border border-line bg-base-200',
-		raised: 'card border border-line bg-base-200',
+		flat: 'card border border-base-300',
+		bordered: 'card border border-line',
+		raised: 'card border border-line',
 		paper: 'card dn-card-paper border border-paper-border bg-paper text-paper-content',
 		torn: 'card dn-card-paper dn-card-torn bg-paper text-paper-content',
 		acid: 'card dn-card-torn bg-action text-action-content',
@@ -95,9 +99,20 @@
 	};
 	const body = $derived(variant === 'index' ? indexPaddings[size] : paddings[padding]);
 
+	const surface = $derived(
+		variant === 'flat' || variant === 'bordered' || variant === 'raised'
+			? selected
+				? 'bg-selected'
+				: 'bg-base-200'
+			: selected
+				? 'bg-selected'
+				: ''
+	);
+
 	const classes = $derived(
 		[
 			variants[variant],
+			surface,
 			href !== undefined ? linkHover[variant] : '',
 			href !== undefined ? 'focus-visible:outline-2 focus-visible:outline-focus' : '',
 			className

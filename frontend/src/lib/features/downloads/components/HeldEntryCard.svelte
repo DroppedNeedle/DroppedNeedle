@@ -163,16 +163,27 @@
 	</Button>
 {/snippet}
 
-<Card as="article" variant="bordered" padding="md" class="border-warning/60! sm:p-5">
+<Card
+	as="article"
+	variant="bordered"
+	padding="md"
+	selected={selected === true}
+	class="border-warning/60! sm:p-5"
+>
 	<div class="flex items-start gap-3 sm:gap-4">
 		{#if selected !== undefined}
-			<input
-				type="checkbox"
-				class="checkbox checkbox-sm mt-1 shrink-0"
-				checked={selected}
-				aria-label={`Select ${title}`}
-				onchange={(event) => onselect?.(event.currentTarget.checked)}
-			/>
+			<!-- the label is the 44px target; the margins keep the box where it was -->
+			<label
+				class="-my-2 -mr-3 -ml-2.5 flex size-11 shrink-0 cursor-pointer items-center justify-center"
+			>
+				<input
+					type="checkbox"
+					class="checkbox checkbox-sm"
+					checked={selected}
+					aria-label={`Select ${title}`}
+					onchange={(event) => onselect?.(event.currentTarget.checked)}
+				/>
+			</label>
 		{/if}
 		{#if !compact}
 			<div class="relative size-16 shrink-0 overflow-hidden rounded-sm sm:size-22">
