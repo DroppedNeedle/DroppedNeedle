@@ -33,24 +33,32 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import CardTitle from '$lib/ui/CardTitle.svelte';
-	import { getSectionPrefsQuery } from '$lib/features/settings/queries/section-prefs.svelte';
+	import {
+		getSectionPrefsQuery,
+		isHomeCard,
+		switchesFor,
+		type HomeCard
+	} from '$lib/features/settings/queries/section-prefs.svelte';
 
 	useDiscoverActivity(() => ({ feature: 'home' }));
 
 	const homeQuery = getHomeQuery();
 	const homePrefs = getSectionPrefsQuery();
-	const preferences = $derived(homePrefs.data?.pages.home);
+	const preferences = $derived(switchesFor(homePrefs.data?.pages.home ?? [], authStore.isTrusted));
 	const hidden = $derived(
-		new Set(preferences?.filter((entry) => !entry.enabled).map((entry) => entry.key))
+		new Set(preferences.filter((entry) => !entry.enabled).map((entry) => entry.key))
 	);
-	const allHidden = $derived(!!preferences?.length && preferences.every((entry) => !entry.enabled));
-	const show = (key: string) => !homePrefs.isPending && !hidden.has(key);
-	const homeData = $derived.by(() => {
-		const data = homeQuery.data;
-		return data && hidden.size
-			? { ...data, sections: data.sections.filter((section) => !hidden.has(section.key)) }
-			: data;
-	});
+	// a section that cannot show here (an unlinked service) counts as off
+	const isOff = (entry: (typeof preferences)[number]) => !entry.enabled || !entry.available;
+	const allHidden = $derived(preferences.length > 0 && preferences.every(isOff));
+	// every shelf off: the page's cards may still show, but no shelf is coming
+	const shelvesOff = $derived(
+		preferences.length > 0 && preferences.filter((entry) => !isHomeCard(entry.key)).every(isOff)
+	);
+	// every card shows until the switches are read, so nothing below moves up
+	const show = (key: HomeCard) => !hidden.has(key);
+	// the server leaves switched-off sections out, and a save refetches Home
+	const homeData = $derived(homeQuery.data);
 	const loading = $derived(homeQuery.isLoading);
 	const isUpdating = $derived(homeQuery.isRefetching);
 	const lastUpdated = $derived(homeQuery.dataUpdatedAt ? new Date(homeQuery.dataUpdatedAt) : null);
@@ -105,9 +113,9 @@
 	let genreList = $derived(shelfOf(homeData?.sections, 'genre_list'));
 	let postGenreSections = $derived(blocks('your_library'));
 	let hasContent = $derived((homeData?.sections.length ?? 0) > 0);
-	let servicePrompts = $derived(
-		show('setup_cards') ? promptsFor(homeData?.service_prompts ?? [], authStore.isAdmin) : []
-	);
+	let servicePrompts = $derived(promptsFor(homeData?.service_prompts || [], authStore.isAdmin));
+	// skeletons hold the shelves' place, unless every shelf is off
+	let shelvesLoading = $derived(loading && !homeData && !shelvesOff);
 	let downloadClientConfigured = $derived(homeData?.integration_status?.download_client ?? true);
 	let downloadClientPrompt = $derived(servicePrompts.find((p) => p.service === 'download-client'));
 	// the welcome card stands in for the other cards until a download source is set
@@ -184,7 +192,7 @@
 
 	{#if !allHidden && homeQuery.error && !homeData}
 		<ServiceErrorState error={homeQuery.error} what="Home" onretry={() => homeQuery.refetch()} />
-	{:else if !allHidden}
+	{:else}
 		<!-- a render error in any section degrades to the failed card below instead
 		     of crashing the whole SPA (the #147 freeze) -->
 		<svelte:boundary>
@@ -231,7 +239,7 @@
 
 				{#if show('now_playing_card')}<HomeSectionNowPlaying />{/if}
 
-				{#if loading && !homeData}
+				{#if shelvesLoading}
 					<section>
 						<div class="skeleton skeleton-shimmer mb-4 h-6 w-40"></div>
 						<CarouselSkeleton />
@@ -283,7 +291,7 @@
 					{/if}
 				{/if}
 
-				{#if loading && !homeData}
+				{#if shelvesLoading}
 					<section>
 						<div class="skeleton skeleton-shimmer mb-4 h-6 w-36"></div>
 						<div
@@ -298,7 +306,7 @@
 					<GenreGrid title={genreList.title} genres={genreRows(genreList)} />
 				{/if}
 
-				{#if loading && !homeData}
+				{#if shelvesLoading}
 					{#each Array(4) as _, i (`post-genre-skeleton-${i}`)}
 						<section>
 							<div class="skeleton skeleton-shimmer mb-4 h-6 w-32"></div>
@@ -322,7 +330,8 @@
 					</div>
 				{/if}
 
-				{#if show('setup_cards') && !loading && !hasContent && servicePrompts.length === 0}
+				<!-- every shelf off is the person's choice, not an empty library -->
+				{#if !shelvesOff && !loading && !hasContent && servicePrompts.length === 0}
 					<HomeEmptyLibrary />
 				{/if}
 			</div>

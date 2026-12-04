@@ -349,7 +349,8 @@ const getLibraryStatsQueryOptions = (forUser: LibraryV3UserId) =>
 		queryFn: async ({ signal }) => await api.v3.GET(v3('/api/v3/library/stats'), { signal })
 	});
 
-export const getLibraryStatsQuery = () => createQuery(() => getLibraryStatsQueryOptions(userId()));
+export const getLibraryStatsQuery = (getEnabled: Getter<boolean> = () => true) =>
+	createQuery(() => ({ ...getLibraryStatsQueryOptions(userId()), enabled: getEnabled() }));
 
 const RECENTLY_ADDED_LIMIT = 20;
 
