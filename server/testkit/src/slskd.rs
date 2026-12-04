@@ -466,6 +466,19 @@ async fn enqueue(
         if let Some(state) = &guard.refusing {
             return refused(&format!("download files (currently: {state})"));
         }
+        let mut names: Vec<&str> = files
+            .iter()
+            .filter_map(|file| file.get("filename").and_then(Value::as_str))
+            .collect();
+        names.sort_unstable();
+        if names.windows(2).any(|pair| pair[0] == pair[1]) {
+            // slskd refuses a request naming one file twice (#677).
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Two or more files in request are duplicated",
+            )
+                .into_response();
+        }
         if guard.fail_next_enqueue {
             guard.fail_next_enqueue = false;
             return (

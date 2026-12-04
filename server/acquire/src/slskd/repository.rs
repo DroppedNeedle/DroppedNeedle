@@ -547,13 +547,18 @@ impl<T: SlskdHttp> SlskdRepository<T> {
     }
 }
 
-/// Translate peer responses to per-file hits.
-/// Walks up past disc-pattern directories (`Disc N` / `CD N`)
-/// so multi-disc albums group by the album-level folder.
+/// Translate peer responses to per-file hits, each peer's file once: a
+/// peer can list a file twice, and slskd refuses an enqueue naming one
+/// twice (#677). Walks up past disc-pattern directories (`Disc N` /
+/// `CD N`) so multi-disc albums group by the album-level folder.
 pub fn parse_search_responses(responses: &[SlskdUserSearchResponse]) -> Vec<SearchResult> {
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for response in responses {
         for file in &response.files {
+            if !seen.insert((response.username.as_str(), file.filename.as_str())) {
+                continue;
+            }
             let parts: Vec<&str> = file.filename.split(['/', '\\']).collect();
             let mut parent = parts.get(parts.len().saturating_sub(2)).unwrap_or(&"");
             if !parent.is_empty() && is_disc_dir(parent) && parts.len() >= 3 {

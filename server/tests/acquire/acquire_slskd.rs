@@ -994,6 +994,55 @@ async fn failover_walks_every_peer() {
     );
 }
 
+/// A peer can list each file twice, and slskd refuses an enqueue naming a
+/// file twice. The search keeps each peer's file once, so that copy is
+/// asked for whole and the task never stalls on it (#677).
+#[tokio::test]
+async fn a_peer_listing_each_file_twice_is_asked_for_each_once() {
+    use droppedneedle_acquire::sources::SlskdSource;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let mut peer = album_peer("twice", "flac");
+    let files = peer["files"].as_array().expect("files").clone();
+    peer["files"] = files.iter().chain(&files).cloned().collect();
+    peer["fileCount"] = (files.len() * 2).into();
+    mock.script_responses(vec![peer]);
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    let journal = std::sync::Arc::new(Journal::new(db, quiet_ticks()));
+    journal
+        .run("test.seed", |store| {
+            store.insert_task(
+                &NewTask {
+                    id: "t1".to_owned(),
+                    user_id: "u1".to_owned(),
+                    artist_name: "Artist".to_owned(),
+                    album_title: "Album".to_owned(),
+                    release_group_mbid: "rg-1".to_owned(),
+                    origin: "user".to_owned(),
+                    retry_count: 0,
+                },
+                1.0,
+            )
+        })
+        .await
+        .expect("task seeds");
+    let source = SlskdSource::new(
+        std::sync::Arc::new(repository(&mock)),
+        journal.clone(),
+        no_targets(&journal).await,
+    );
+    let handle = source.enqueue("t1", 0).await.expect("enqueues");
+    assert_eq!(handle.username, "twice");
+    assert_eq!(
+        handle.filenames.len(),
+        files.len(),
+        "{:?}",
+        handle.filenames
+    );
+}
+
 // Quality policy at the pick, through the production client builder.
 
 /// A complete two-track album folder: FLAC or APE at 16-bit, or MP3 at 320 kbps.
