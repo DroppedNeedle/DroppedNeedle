@@ -52,7 +52,7 @@
 		"prettier": "^3.10.1",
 		"prettier-plugin-svelte": "^4.2.0",
 		"svelte": "^5.59.2",
-		"svelte-check": "^4.7.8",
+		"svelte-check": "^4.7.9",
 		"tailwindcss": "^4.3.5",
 		"typescript": "^6.0.3",
 		"typescript-eslint": "^8.74.0",
@@ -75,7 +75,7 @@
 		"dompurify": "^3.5.0",
 		"idb-keyval": "^6.3.0",
 		"lucide-svelte": "^1.0.1",
-		"marked": "^18.3.0",
+		"marked": "^18.4.0",
 		"openapi-fetch": "^0.17.0",
 		"runed": "^0.38.0"
 	},
