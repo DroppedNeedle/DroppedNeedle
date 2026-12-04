@@ -578,9 +578,11 @@ impl HeldService {
         Ok(results)
     }
 
-    /// Import or discard whole entries, in the order named, as each entry's
-    /// own button would; one entry's failure never stops the rest. The
-    /// answer holds what each did, or why it did nothing.
+    /// Import or discard entries, in the order named; one entry's failure
+    /// never stops the rest. Import takes only the files
+    /// [`imports_in_bulk`] allows and leaves an entry with none of them as
+    /// it is; Discard deletes every held file. The answer holds what each
+    /// did, or why it did nothing.
     pub async fn bulk(
         &self,
         viewer: &Viewer,
@@ -597,7 +599,7 @@ impl HeldService {
         let mut results = Vec::new();
         for entry_id in entry_ids.into_iter().filter(|id| seen.insert(*id)) {
             let done = match action {
-                BulkAction::Import => self.import(viewer, entry_id, None, actor).await,
+                BulkAction::Import => self.import_in_bulk(viewer, entry_id, actor).await,
                 BulkAction::Discard => self.discard(viewer, entry_id, None).await,
             };
             let done = done.map_err(|error| match error {
@@ -611,6 +613,28 @@ impl HeldService {
             results.push((entry_id, done));
         }
         Ok(results)
+    }
+
+    /// One entry of a bulk import: the files [`imports_in_bulk`] allows.
+    async fn import_in_bulk(
+        &self,
+        viewer: &Viewer,
+        entry_id: i64,
+        actor: &str,
+    ) -> Result<Acted, HeldError> {
+        let entry = self.get(viewer, entry_id).await?;
+        let ids: Vec<i64> = entry
+            .files
+            .iter()
+            .filter(|file| imports_in_bulk(file))
+            .map(|file| file.id)
+            .collect();
+        if ids.is_empty() {
+            return Err(HeldError::Refused(
+                "Nothing here can be imported in bulk. Use the entry's own buttons.".to_owned(),
+            ));
+        }
+        self.import(viewer, entry_id, Some(ids), actor).await
     }
 
     async fn recheck_files(
@@ -2313,6 +2337,17 @@ fn track_on(release: &Release, pairing: &Pairing) -> Option<usize> {
                 .iter()
                 .position(|track| same(&track.recording_id, pairing.recording_mbid.as_deref()))
         })
+}
+
+/// Whether bulk Import takes a file: one its entry offers Import, Retry or
+/// "Use this file" for. A lower-quality version, a single found only on its
+/// album and a file paired with no track wait for their own button.
+pub fn imports_in_bulk(file: &HeldFile) -> bool {
+    match file.reason {
+        Reason::AlbumVersionOnly | Reason::VersionLowerQuality => false,
+        Reason::NoBetterThanYours => true,
+        _ => file.is_paired(),
+    }
 }
 
 /// Whether a reason's hold is retried as it is ("Retry") rather than

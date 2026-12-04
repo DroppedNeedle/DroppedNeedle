@@ -9287,7 +9287,7 @@
         "tags": [
           "held"
         ],
-        "summary": "Import or discard whole entries (at most 25 a call), each as its own\nbutton would. `POST /api/v3/held/bulk`.",
+        "summary": "Import or discard many entries (at most 25 a call). Import takes only\nthe files offering Import, Retry or \"Use this file\".\n`POST /api/v3/held/bulk`.",
         "operationId": "bulk_handler",
         "requestBody": {
           "content": {
@@ -55269,7 +55269,8 @@
         "type": "object",
         "description": "One entry of a bulk action: what it did, or why it did nothing.",
         "required": [
-          "entry_id"
+          "entry_id",
+          "status"
         ],
         "properties": {
           "done": {
@@ -55280,17 +55281,22 @@
               {
                 "$ref": "#/components/schemas/HeldActionResponse"
               }
-            ]
+            ],
+            "description": "What the action did, when it ran."
           },
           "entry_id": {
             "type": "integer",
             "format": "int64"
           },
-          "error": {
+          "message": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Why it failed."
+          },
+          "status": {
+            "$ref": "#/components/schemas/HeldBulkStatus"
           }
         }
       },
@@ -55328,6 +55334,14 @@
             }
           }
         }
+      },
+      "HeldBulkStatus": {
+        "type": "string",
+        "description": "How one entry of a bulk action went.",
+        "enum": [
+          "done",
+          "failed"
+        ]
       },
       "HeldEntryResponse": {
         "type": "object",

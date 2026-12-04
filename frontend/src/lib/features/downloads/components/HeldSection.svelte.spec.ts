@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { fakeApi } from '$lib/test/api';
+import { apiError, fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import type { HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
 
@@ -69,47 +69,136 @@ beforeEach(() => {
 	);
 });
 
+const done = (entry_id: number) => ({
+	entry_id,
+	status: 'done' as const,
+	done: { imported: 1, already_owned: 0, discarded: 0, still_held: 0, message: null },
+	message: null
+});
+
+const many = (n: number, reason: 'no_better_than_yours' | 'no_album_match') =>
+	Array.from({ length: n }, (_, i) => entry(i + 1, reason));
+
 describe('the held list in bulk', () => {
-	it('imports every entry shown for one reason, says what it replaces, and lists what failed', async () => {
+	it('imports five entries a call on a paper warning, skips what it cannot take and lists what failed', async () => {
 		const api = fakeApi({
-			'POST /api/v3/held/bulk': {
-				results: [
-					{
-						entry_id: 1,
-						done: { imported: 1, already_owned: 0, discarded: 0, still_held: 0, message: null },
-						error: null
-					},
-					{ entry_id: 2, done: null, error: 'This entry is already being handled.' }
-				]
-			}
+			'POST /api/v3/held/bulk': (request) => ({
+				results: (request.body as { entry_ids: number[] }).entry_ids.map((id) =>
+					id === 2
+						? {
+								entry_id: id,
+								status: 'failed' as const,
+								done: null,
+								message: 'This entry is already being handled.'
+							}
+						: done(id)
+				)
+			})
 		});
 		await renderWithQuery(HeldSection, {
-			entries: [
-				entry(1, 'no_better_than_yours'),
-				entry(2, 'no_better_than_yours'),
-				entry(3, 'no_album_match')
-			]
+			entries: [...many(6, 'no_better_than_yours'), entry(7, 'no_album_match')]
 		});
 
-		await page.getByRole('combobox', { name: 'Show' }).selectOptions('no_better_than_yours');
-		await expect.element(page.getByText('Album 3')).not.toBeInTheDocument();
-		await page.getByRole('button', { name: 'Select all shown (2)' }).click();
-		await expect.element(page.getByText('2 selected')).toBeVisible();
-
+		const selectAll = page.getByRole('button', { name: 'Select all shown (7)' });
+		await selectAll.click();
+		await expect.element(selectAll).toBeDisabled();
+		await expect.element(page.getByText('7 selected')).toBeVisible();
+		expect(
+			page
+				.getByRole('checkbox', { name: 'Select Album 1', exact: true })
+				.element()
+				.closest('article')
+				?.classList.contains('bg-selected')
+		).toBe(true);
 		await page.getByRole('button', { name: 'Import', exact: true }).click();
-		const dialog = page.getByRole('dialog');
-		await expect
-			.element(dialog.getByText('2 files would replace copies in your library', { exact: false }))
-			.toBeVisible();
-		await dialog.getByRole('button', { name: 'Import' }).click();
 
-		await expect.poll(() => api.calls('POST /api/v3/held/bulk').length).toBe(1);
-		expect(api.calls('POST /api/v3/held/bulk')[0].body).toEqual({
-			entry_ids: [1, 2],
-			action: 'import'
-		});
-		await expect.element(page.getByText('1 entry not handled')).toBeVisible();
+		const dialog = page.getByRole('dialog', { name: 'Import 6 files?' });
+		await expect
+			.element(
+				dialog.getByText(
+					'6 files go into your library. All 6 replace your copies, which go to the recycle bin.'
+				)
+			)
+			.toBeVisible();
+		await expect
+			.element(dialog.getByText('Artist - Album 7 has nothing to import and stays held.'))
+			.toBeVisible();
+		const confirm = dialog.getByRole('button', { name: 'Import', exact: true });
+		expect(confirm.element().classList.contains('btn-warning')).toBe(true);
+		expect(confirm.element().closest('[data-theme]')?.classList.contains('bg-paper')).toBe(true);
+		await confirm.click();
+
+		await expect.poll(() => api.calls('POST /api/v3/held/bulk').length).toBe(2);
+		expect(api.calls('POST /api/v3/held/bulk').map((call) => call.body)).toEqual([
+			{ entry_ids: [1, 2, 3, 4, 5], action: 'import' },
+			{ entry_ids: [6], action: 'import' }
+		]);
+		await expect.element(page.getByText("Couldn't handle 1 entry")).toBeVisible();
 		await expect.element(page.getByText('This entry is already being handled.')).toBeVisible();
+		// The failed entry stays ticked for one-press retry; succeeded and skipped ones clear.
+		await expect.element(page.getByText('1 selected')).toBeVisible();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Select Album 2', exact: true }))
+			.toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Select Album 1', exact: true }))
+			.not.toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Select Album 7', exact: true }))
+			.not.toBeChecked();
+
+		await page.getByRole('button', { name: 'Dismiss' }).click();
+		await expect.element(page.getByText("Couldn't handle 1 entry")).not.toBeInTheDocument();
+	});
+
+	it('discards 25 entries a call on a paper danger confirm and keeps what was done when a call fails', async () => {
+		let call = 0;
+		const api = fakeApi({
+			'POST /api/v3/held/bulk': (request) => {
+				call += 1;
+				if (call > 1) return apiError(409, 'CONFLICT', 'The held list changed.');
+				return { results: (request.body as { entry_ids: number[] }).entry_ids.map(done) };
+			}
+		});
+		await renderWithQuery(HeldSection, { entries: many(27, 'no_album_match') });
+
+		await page.getByRole('button', { name: 'Select all shown (27)' }).click();
+		await page.getByRole('button', { name: 'Discard', exact: true }).click();
+
+		const dialog = page.getByRole('dialog', { name: 'Discard 27 files?' });
+		await expect
+			.element(
+				dialog.getByText(
+					'Deletes 27 files from the import folder. Nothing in your library changes.'
+				)
+			)
+			.toBeVisible();
+		const confirm = dialog.getByRole('button', { name: 'Discard', exact: true });
+		expect(confirm.element().classList.contains('btn-error')).toBe(true);
+		expect(confirm.element().closest('[data-theme]')?.classList.contains('bg-paper')).toBe(true);
+		await confirm.click();
+
+		await expect.poll(() => api.calls('POST /api/v3/held/bulk').length).toBe(2);
+		expect(
+			api.calls('POST /api/v3/held/bulk').map((c) => (c.body as { entry_ids: number[] }).entry_ids)
+		).toEqual([Array.from({ length: 25 }, (_, i) => i + 1), [26, 27]]);
+		await expect.element(page.getByText('Stopped early')).toBeVisible();
+		await expect
+			.element(
+				page.getByText('Stopped: The held list changed. 2 entries may not have been handled.')
+			)
+			.toBeVisible();
+		// Untried entries stay ticked so one press retries them.
+		await expect.element(page.getByText('2 selected')).toBeVisible();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Select Album 26', exact: true }))
+			.toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Select Album 27', exact: true }))
+			.toBeChecked();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Select Album 1', exact: true }))
+			.not.toBeChecked();
 	});
 
 	it('never discards a ticked entry the filter hides', async () => {
@@ -122,13 +211,67 @@ describe('the held list in bulk', () => {
 		await page.getByRole('combobox', { name: 'Show' }).selectOptions('no_album_match');
 		await expect.element(page.getByText('1 selected')).toBeVisible();
 
+		// On a phone the bar docks at the foot as one short strip.
+		await page.viewport(390, 844);
+		const bar = page.getByRole('region', { name: 'Selected held entries' });
+		await expect.poll(() => getComputedStyle(bar.element()).position).toBe('fixed');
+		expect(bar.element().getBoundingClientRect().height).toBeLessThan(160);
+
 		await page.getByRole('button', { name: 'Discard', exact: true }).click();
-		await page.getByRole('dialog').getByRole('button', { name: 'Discard' }).click();
+		await page.getByRole('dialog').getByRole('button', { name: 'Discard', exact: true }).click();
 
 		await expect.poll(() => api.calls('POST /api/v3/held/bulk').length).toBe(1);
 		expect(api.calls('POST /api/v3/held/bulk')[0].body).toEqual({
 			entry_ids: [2],
 			action: 'discard'
 		});
+	});
+
+	it('uses singular grammar when importing one file, replacing one copy, or leaving one file held', async () => {
+		await renderWithQuery(HeldSection, {
+			entries: [
+				{
+					...entry(1, 'no_better_than_yours'),
+					files: [file(1, 'no_better_than_yours'), file(2, 'no_album_match')]
+				},
+				{
+					...entry(2, 'no_better_than_yours'),
+					files: [{ ...file(3, 'no_better_than_yours'), actions: ['import'] }]
+				}
+			]
+		});
+
+		const bar = page.getByRole('region', { name: 'Selected held entries' });
+
+		await page.getByRole('checkbox', { name: 'Select Album 1', exact: true }).click();
+		await bar.getByRole('button', { name: 'Import', exact: true }).click();
+
+		const singleDialog = page.getByRole('dialog', { name: 'Import 1 file?' });
+		await expect
+			.element(
+				singleDialog.getByText(
+					'1 file goes into your library. It replaces your copy, which goes to the recycle bin.'
+				)
+			)
+			.toBeVisible();
+		await expect
+			.element(singleDialog.getByText('1 file needs its own button and stays held.'))
+			.toBeVisible();
+		await singleDialog.getByRole('button', { name: 'Cancel' }).click();
+
+		await page.getByRole('checkbox', { name: 'Select Album 2', exact: true }).click();
+		await bar.getByRole('button', { name: 'Import', exact: true }).click();
+
+		const mixedDialog = page.getByRole('dialog', { name: 'Import 2 files?' });
+		await expect
+			.element(
+				mixedDialog.getByText(
+					'2 files go into your library. 1 replaces your copy, which goes to the recycle bin.'
+				)
+			)
+			.toBeVisible();
+		await expect
+			.element(mixedDialog.getByText('1 file needs its own button and stays held.'))
+			.toBeVisible();
 	});
 });

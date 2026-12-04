@@ -1236,7 +1236,11 @@ Run from the repo root. `make help` lists every target.
   preset-linked group), `RadioCards`, `SegmentedChoice`
   (two or three short options side by side, one radio group, 44px tall on
   a phone or touch screen; `look="caps"` in mono capitals, for a page
-  header; `size="sm"` as tall as a small button beside it), `StatusChip`,
+  header; `size="sm"` as tall as a small button beside it),
+  `SelectionBar` (a flat bar for bulk actions on a ticked list: the count,
+  Clear and right-aligned actions, a working state with progress; sticky
+  under the list's toolbar on a desktop and docked at the foot of a phone,
+  clear of the bottom bar and the player), `StatusChip`,
   `SectionHead` (a shelf's title row), `ListPageHeader` (a browse page's
   title, count, lede or a hub's tagline, ticket and record, with an optional
   brush stroke after the title; `backStyle="link"` puts a mono caps back

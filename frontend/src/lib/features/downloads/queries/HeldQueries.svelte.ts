@@ -23,6 +23,7 @@ import {
 type HeldActionResult = components['schemas']['HeldActionResponse'];
 type HeldRecheckAllResult = components['schemas']['HeldRecheckAllResponse'];
 type HeldBulkItem = components['schemas']['HeldBulkItem'];
+type HeldBulkAction = components['schemas']['HeldBulkAction'];
 
 // Held files waiting for a decision, one entry per download or upload. Three
 // callers: the Downloads queue (every entry), the import tab (an upload's
@@ -191,45 +192,71 @@ export const createRecheckAllHeldMutation = () =>
 	}));
 
 export interface HeldBulkInput {
-	entryIds: number[];
-	action: 'import' | 'discard';
+	/** The entries, in order, with the album each belongs to. */
+	entries: { id: number; release_group_mbid?: string | null }[];
+	action: HeldBulkAction;
 	/** Called after each call with how many entries are done. */
 	onProgress?: (done: number) => void;
 }
 
-// The server takes at most 25 entries a call.
-const BULK_CHUNK = 25;
+/** What a run got through, and why it stopped early when it did. */
+export interface HeldBulkRun {
+	results: HeldBulkItem[];
+	/**
+	 * Why a call failed and the run stopped. That call's entries may still have
+	 * been handled on the server; the ones after it were not tried.
+	 */
+	stopped: string | null;
+}
 
-// Import or discard whole entries, each as its own button would, 25 at a time.
-// One entry's failure never stops the rest; the result lists every entry.
+// Entries one call takes. An import places whole albums, so a call of 5 stays
+// well inside a proxy's time limit; a discard only deletes files.
+const BULK_CHUNK = { import: 5, discard: 25 } as const;
+
+// Import or discard many entries, a chunk a call. One entry's failure never
+// stops the rest, and a failed call keeps what the calls before it did.
 export const createBulkHeldMutation = () =>
 	createAppMutation(() => ({
-		mutationFn: async (input: HeldBulkInput) => {
+		mutationFn: async (input: HeldBulkInput): Promise<HeldBulkRun> => {
+			const size = BULK_CHUNK[input.action];
 			const results: HeldBulkItem[] = [];
-			for (let i = 0; i < input.entryIds.length; i += BULK_CHUNK) {
-				const answer = await api.v3.POST(v3('/api/v3/held/bulk'), {
-					entry_ids: input.entryIds.slice(i, i + BULK_CHUNK),
-					action: input.action
-				});
-				results.push(...answer.results);
+			for (let i = 0; i < input.entries.length; i += size) {
+				try {
+					const answer = await api.v3.POST(v3('/api/v3/held/bulk'), {
+						entry_ids: input.entries.slice(i, i + size).map((entry) => entry.id),
+						action: input.action
+					});
+					results.push(...answer.results);
+				} catch (err) {
+					return { results, stopped: errorMessage(err, 'Could not finish') };
+				}
 				input.onProgress?.(results.length);
 			}
-			return results;
+			return { results, stopped: null };
 		},
-		onSuccess: (results: HeldBulkItem[], input: HeldBulkInput) => {
-			const failed = results.filter((r) => r.error).length;
-			const done = results.length - failed;
+		onSuccess: (run: HeldBulkRun, input: HeldBulkInput) => {
+			const done = run.results.filter((r) => r.status === 'done').length;
+			const failed = run.results.length - done;
 			const verb = input.action === 'import' ? 'Imported' : 'Discarded';
-			toastStore.show({
-				message: failed > 0 ? `${verb} ${done}, ${failed} not handled` : `${verb} ${done}`,
-				type: failed > 0 ? 'info' : 'success'
-			});
+			const summary = failed > 0 ? `${verb} ${done}, ${failed} not handled` : `${verb} ${done}`;
+			toastStore.show(
+				run.stopped
+					? { message: `${summary}. Stopped: ${run.stopped}`, type: 'error' }
+					: { message: summary, type: failed > 0 ? 'info' : 'success' }
+			);
 		},
-		effects: (results: HeldBulkItem[]) =>
-			afterAction(
-				results.some((r) => (r.done?.imported ?? 0) > 0),
-				[]
-			),
+		effects: (run: HeldBulkRun, input: HeldBulkInput) => {
+			const failed = run.results.filter((r) => r.status === 'failed').map((r) => r.entry_id);
+			const imported = run.results.some((r) => (r.done?.imported ?? 0) > 0);
+			// A call that failed may still have finished on the server (a proxy
+			// timing out, say), so a stopped run refreshes as if files went in.
+			return afterAction(
+				imported || run.stopped !== null,
+				input.entries
+					.filter((entry) => !failed.includes(entry.id))
+					.map((entry) => entry.release_group_mbid)
+			);
+		},
 		onError: (err: unknown) => {
 			toastStore.show({ message: errorMessage(err, 'Could not finish'), type: 'error' });
 			void applyEffects(...afterAction(true, []));
