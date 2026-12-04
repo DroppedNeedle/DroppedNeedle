@@ -9,6 +9,7 @@ Lists on rotation are five playlists DroppedNeedle makes for you from your own l
 - [Keeping one, saving a copy](#keeping-one-saving-a-copy)
 - [In music apps](#in-music-apps)
 - [Turning them off](#turning-them-off)
+- [Smart playlists (web only)](#smart-playlists-web-only)
 
 ## The ideas
 
@@ -55,3 +56,11 @@ The lists show in your Subsonic and Jellyfin apps like your other playlists, mar
 ## Turning them off
 
 Turn off **Lists on rotation** in Profile, under Scrobbling & Discovery. That deletes the lists. Turning it back on makes a fresh set within a minute or so.
+
+## Smart playlists (web only)
+
+A smart playlist is a rule you save yourself: every song in the library you rated at least so many stars. Under **Playlists**, choose **New smart playlist** in the Smart playlists heading, name it and pick the lowest rating. Its songs follow your ratings: rate a song up and it joins, rate it down and it leaves.
+
+Open one to play or shuffle every song it matches. **Edit rule** changes its name or rating, and its menu deletes it. Deleting it keeps your songs and ratings.
+
+Smart playlists are private to your account and live in the web app and apps that use DroppedNeedle's own API. They don't show in Subsonic or Jellyfin apps.

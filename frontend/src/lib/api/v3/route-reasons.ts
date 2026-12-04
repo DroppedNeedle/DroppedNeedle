@@ -68,35 +68,5 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 		method: 'GET',
 		path: '/api/v3/admin/discover/health',
 		reason: 'admin read with no screen yet'
-	},
-	{
-		method: 'GET',
-		path: '/api/v3/smart-playlists',
-		reason: 'v3 client smart playlists API (web UI follows)'
-	},
-	{
-		method: 'POST',
-		path: '/api/v3/smart-playlists',
-		reason: 'v3 client smart playlists API (web UI follows)'
-	},
-	{
-		method: 'GET',
-		path: '/api/v3/smart-playlists/{playlist_id}',
-		reason: 'v3 client smart playlists API (web UI follows)'
-	},
-	{
-		method: 'PUT',
-		path: '/api/v3/smart-playlists/{playlist_id}',
-		reason: 'v3 client smart playlists API (web UI follows)'
-	},
-	{
-		method: 'DELETE',
-		path: '/api/v3/smart-playlists/{playlist_id}',
-		reason: 'v3 client smart playlists API (web UI follows)'
-	},
-	{
-		method: 'GET',
-		path: '/api/v3/smart-playlists/{playlist_id}/tracks',
-		reason: 'v3 client smart playlists API (web UI follows)'
 	}
 ];
