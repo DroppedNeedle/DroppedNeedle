@@ -113,6 +113,8 @@ enum Owned {
     HeldMatch,
     /// A share link, which only its owner deletes through `/me/shares`.
     Share,
+    /// A playlist folder, which only its owner sees or changes.
+    PlaylistFolder,
 }
 
 const ADMITTED: u16 = 0;
@@ -458,6 +460,21 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         404,
         404,
     ),
+    // Playlist folders: each person's own, unseen by everyone else.
+    (
+        Owned::PlaylistFolder,
+        "PATCH",
+        "/api/v3/playlist-folders/{folder_id}",
+        404,
+        404,
+    ),
+    (
+        Owned::PlaylistFolder,
+        "DELETE",
+        "/api/v3/playlist-folders/{folder_id}",
+        404,
+        404,
+    ),
     (
         Owned::Session,
         "DELETE",
@@ -743,16 +760,6 @@ const EXACT_EXEMPTIONS: &[(&str, &str, &str)] = &[
         "DELETE",
         "/api/v3/playlists/{playlist_id}/members/me",
         "removes only the caller's own membership (reads_collections checks it)",
-    ),
-    (
-        "PATCH",
-        "/api/v3/playlist-folders/{folder_id}",
-        "changes only the caller's own folders; another's is not found (reads_collections checks it)",
-    ),
-    (
-        "DELETE",
-        "/api/v3/playlist-folders/{folder_id}",
-        "deletes only the caller's own folders; another's is not found (reads_collections checks it)",
     ),
     (
         "POST",
@@ -1067,6 +1074,7 @@ fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
         }
         ("PUT", "/api/v3/playlists/{playlist_id}/members") => Some(json!({"user_ids": []})),
         ("PUT", "/api/v3/playlists/{playlist_id}/folder") => Some(json!({"folder_id": null})),
+        ("PATCH", "/api/v3/playlist-folders/{folder_id}") => Some(json!({"name": "Renamed"})),
         ("PUT", "/api/v3/playlists/{playlist_id}/sync") => Some(json!({"enabled": true})),
         ("PUT", "/api/v3/playlists/{playlist_id}/rotation") => Some(json!({"pinned": true})),
         ("PATCH", "/api/v3/playlists/{playlist_id}/visibility") => {
@@ -1172,6 +1180,27 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
                 "batch_id",
                 batch["id"].as_str().expect("batch id").to_owned(),
             );
+        }
+        Owned::PlaylistFolder => {
+            let name = format!("Folder {n}");
+            let (status, made) = call(
+                app,
+                owner,
+                "POST",
+                "/api/v3/playlist-folders",
+                Some(json!({"name": name})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{made}");
+            let folder_id = made["folders"]
+                .as_array()
+                .expect("folders")
+                .iter()
+                .find(|folder| folder["name"] == json!(name))
+                .and_then(|folder| folder["id"].as_str())
+                .expect("folder id")
+                .to_owned();
+            ids.insert("folder_id", folder_id);
         }
         Owned::Share => {
             let id = 5000 + n;
@@ -1517,6 +1546,7 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
         Owned::Batch => read(fill("/api/v3/discover/batches/{batch_id}", ids)).await,
         Owned::AppPassword => read("/api/v3/me/app-passwords".to_owned()).await,
         Owned::Share => read("/api/v3/me/shares".to_owned()).await["shares"].clone(),
+        Owned::PlaylistFolder => read("/api/v3/playlist-folders".to_owned()).await,
         Owned::Session => {
             let sessions = read("/api/v3/auth/sessions".to_owned()).await;
             json!(
@@ -1681,6 +1711,7 @@ async fn another_users_resources_stay_out_of_reach() {
         Owned::SearchJob,
         Owned::TagWrite,
         Owned::Share,
+        Owned::PlaylistFolder,
     ];
     let mut wrong = Vec::new();
     for (n, kind) in (0u32..).step_by(2).zip(families) {

@@ -560,7 +560,7 @@ const SHIPPED: &[(&str, &str)] = &[
     ),
     (
         "0197_playlist_folders.sql",
-        "407775a5441e7d64ba7ca1294e86e4c0e60e5600ea75ad5d485b92f720828eac",
+        "4aa8fc164ad39728ba292defcdbf947474d27aedefaefba8bf23b638817816e1",
     ),
 ];
 

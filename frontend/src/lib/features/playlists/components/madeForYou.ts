@@ -19,3 +19,11 @@ export function isMadeForYou(
 		playlist.is_owner && (MADE_FOR_YOU_KINDS as readonly PlaylistKind[]).includes(playlist.kind)
 	);
 }
+
+/** Kinds the app keeps for a person, which never go in a folder. */
+const APP_KEPT_KINDS: readonly PlaylistKind[] = [...MADE_FOR_YOU_KINDS, 'discover'];
+
+/** Whether a person may file this playlist in a folder: not one the app keeps. */
+export function canFile(playlist: PlaylistSummary): boolean {
+	return !APP_KEPT_KINDS.includes(playlist.kind);
+}

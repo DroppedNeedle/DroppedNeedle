@@ -677,9 +677,6 @@ droppedneedle_kernel::sql! {
     /// Move user `?1`'s folder `?2` into folder `?3` (the top when NULL).
     pub(super) MOVE_FOLDER = "UPDATE catalog_playlist_folders SET parent_id = ?3 \
          WHERE id = ?2 AND user_id = ?1";
-    /// Set user `?1`'s folder `?2` at `?3` among its siblings.
-    pub(super) SORT_FOLDER = "UPDATE catalog_playlist_folders SET sort_order = ?3 \
-         WHERE id = ?2 AND user_id = ?1";
     /// Whether folder `?1` is folder `?2` or one of the folders holding it:
     /// moving `?1` into `?2` would put it inside itself.
     pub(super) FOLDER_HOLDS = "WITH RECURSIVE up(id) AS (SELECT ?2 \
@@ -692,12 +689,9 @@ droppedneedle_kernel::sql! {
     /// Delete user `?1`'s folder `?2`; its placements go with it.
     pub(super) DELETE_FOLDER = "DELETE FROM catalog_playlist_folders WHERE id = ?2 AND user_id = ?1";
     /// Place user `?1`'s playlist `?2` in folder `?3` (the top when NULL) at
-    /// `?4`, placed at `?5`, milliseconds. A playlist sits in one place, so
-    /// one placed elsewhere moves there.
+    /// `?4`, placed at `?5`, milliseconds.
     pub(super) PLACE = "INSERT INTO catalog_playlist_placements \
-         (user_id, playlist_id, folder_id, sort_order, placed_at) VALUES (?1, ?2, ?3, ?4, ?5) \
-         ON CONFLICT (user_id, playlist_id) DO UPDATE SET folder_id = excluded.folder_id, \
-         sort_order = excluded.sort_order, placed_at = excluded.placed_at";
+         (user_id, playlist_id, folder_id, sort_order, placed_at) VALUES (?1, ?2, ?3, ?4, ?5)";
     /// The place of user `?1`'s playlist `?2` in folder `?3`, when it is
     /// there.
     pub(super) OWN_PLACEMENT = "SELECT sort_order FROM catalog_playlist_placements \

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { childFolders, filedAway, filedIn, folderPaths, trail } from './folderTree';
+import { childFolders, filedAway, filedIn, folderPaths, holds, trail } from './folderTree';
 
 const folders = [
 	{ id: 'b', name: 'Summer', parent_id: 'a', sort_order: 2 },
@@ -26,6 +26,13 @@ describe('folderTree', () => {
 	it('walks from the top down to a folder', () => {
 		expect(trail(folders, 'b').map((f) => f.name)).toEqual(['Trips', 'Summer']);
 		expect(trail(folders, null)).toEqual([]);
+	});
+
+	it('knows which folders a folder holds, so it never moves into one', () => {
+		expect(holds(folders, 'a', 'a')).toBe(true);
+		expect(holds(folders, 'a', 'b')).toBe(true);
+		expect(holds(folders, 'b', 'a')).toBe(false);
+		expect(holds(folders, 'a', 'd')).toBe(false);
 	});
 
 	it('leaves a playlist off the top only while no placement keeps it there', () => {

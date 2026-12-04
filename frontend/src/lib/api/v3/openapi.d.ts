@@ -7158,6 +7158,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/playlist-folders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's playlist folders and where they filed their playlists. */
+        get: operations["list_folders_handler"];
+        put?: never;
+        /** Make a playlist folder. */
+        post: operations["create_folder_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/playlist-folders/{folder_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a playlist folder. Its folders move up a level; no playlist is
+         *     touched.
+         */
+        delete: operations["delete_folder_handler"];
+        options?: never;
+        head?: never;
+        /** Rename a playlist folder, move it, or both. */
+        patch: operations["update_folder_handler"];
+        trace?: never;
+    };
     "/api/v3/playlists": {
         parameters: {
             query?: never;
@@ -7262,6 +7301,26 @@ export interface paths {
          */
         get: operations["export_playlist_handler"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/playlists/{playlist_id}/folder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * File a playlist the caller may read in one of their folders, or at the
+         *     top, out of any other folder.
+         */
+        put: operations["move_playlist_handler"];
         post?: never;
         delete?: never;
         options?: never;
@@ -14749,6 +14808,13 @@ export interface components {
             /** @description Raw API key (`dnk_...`). Shown once. */
             token: string;
         };
+        /** @description New folder body. */
+        CreateFolderBody: {
+            /** @description Name. */
+            name: string;
+            /** @description The folder to make it in; none for the top. */
+            parent_id?: string | null;
+        };
         /** @description Create-playlist body. */
         CreatePlaylistBody: {
             /** @description Display name. Must not be blank. */
@@ -21024,6 +21090,11 @@ export interface components {
          * @enum {string}
          */
         MountReason: "ok" | "not_set" | "missing" | "not_writable" | "different_mount" | "different_filesystem" | "stat_error";
+        /** @description File a playlist in one folder, out of any others. */
+        MovePlaylistBody: {
+            /** @description The folder; none for the top. */
+            folder_id?: string | null;
+        };
         /**
          * @description Multi-disc naming mode for a root override.
          * @enum {string}
@@ -23252,6 +23323,31 @@ export interface components {
          * @enum {string}
          */
         PlaylistEntryState: "requestable" | "no_album_yet" | "finding_album" | "awaiting_approval" | "downloading" | "awaiting_review" | "album_in_library" | "rejected" | "queued";
+        /** @description One of a person's playlist folders. */
+        PlaylistFolder: {
+            /** @description Folder id. */
+            id: string;
+            /** @description Name. */
+            name: string;
+            /** @description The folder it sits in; none at the top. */
+            parent_id?: string | null;
+            /**
+             * Format: int64
+             * @description Its place among its parent's items, as the person set it; none
+             *     sorts after the rest, by name.
+             */
+            sort_order?: number | null;
+        };
+        /**
+         * @description A person's playlist folders and where they filed their playlists. A
+         *     playlist with no placement shows at the top.
+         */
+        PlaylistFoldersResponse: {
+            /** @description Every folder, flat: `parent_id` builds the tree. */
+            folders: components["schemas"]["PlaylistFolder"][];
+            /** @description Every placement of a playlist they may still read. */
+            placements: components["schemas"]["PlaylistPlacement"][];
+        };
         /** @description Where the Spotify import of a playlist stands, while it is not done. */
         PlaylistImportState: {
             /** @enum {string} */
@@ -23289,6 +23385,18 @@ export interface components {
             display_name: string;
             /** @description User id. */
             user_id: string;
+        };
+        /** @description Where a person filed one playlist: in a folder, or at the top. */
+        PlaylistPlacement: {
+            /** @description The folder; none at the top. */
+            folder_id?: string | null;
+            /** @description Playlist id. */
+            playlist_id: string;
+            /**
+             * Format: int64
+             * @description Its place among the folder's items.
+             */
+            sort_order?: number | null;
         };
         /** @description Taste profile behind playlist suggestions. */
         PlaylistProfile: {
@@ -29189,6 +29297,16 @@ export interface components {
             latest_version?: string | null;
             /** @description True when a newer release exists (or a dev build failed comparison). */
             update_available: boolean;
+        };
+        /** @description Folder change body: each field given changes, at least one. */
+        UpdateFolderBody: {
+            /** @description New name. */
+            name?: string | null;
+            /**
+             * @description The folder to move it into; `null` moves it to the top. Leaving it
+             *     out keeps it where it is.
+             */
+            parent_id?: string | null;
         };
         /** @description Rename-playlist body. A missing name leaves the playlist unchanged. */
         UpdatePlaylistBody: {
@@ -50154,6 +50272,190 @@ export interface operations {
             };
         };
     };
+    list_folders_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Folders and placements */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaylistFoldersResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_folder_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateFolderBody"];
+            };
+        };
+        responses: {
+            /** @description Folders and placements now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaylistFoldersResponse"];
+                };
+            };
+            /** @description Bad name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown parent folder */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_folder_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Folder id */
+                folder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Folders and placements now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaylistFoldersResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown folder */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_folder_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Folder id */
+                folder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateFolderBody"];
+            };
+        };
+        responses: {
+            /** @description Folders and placements now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaylistFoldersResponse"];
+                };
+            };
+            /** @description Bad name, or nothing to change */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown folder or parent folder */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The move would put the folder inside itself */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_playlists_handler: {
         parameters: {
             query?: never;
@@ -50672,6 +50974,51 @@ export interface operations {
                 };
             };
             /** @description Unknown playlist id, or one the caller may not read */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    move_playlist_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Playlist id */
+                playlist_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MovePlaylistBody"];
+            };
+        };
+        responses: {
+            /** @description Folders and placements now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaylistFoldersResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown playlist or folder */
             404: {
                 headers: {
                     [name: string]: unknown;

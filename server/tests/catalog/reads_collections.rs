@@ -1804,9 +1804,11 @@ async fn store_faults_render_fixed_500_envelopes() {
 /// Folders are each person's own. A person files any playlist they may
 /// read, theirs or another's, and nobody else sees their folders or can
 /// use them: another's folder and a playlist they may not read are not
-/// found. A folder can't go inside itself; deleting one moves its folders
-/// up a level and touches no playlist. A placement of a playlist that
-/// stops being readable is no longer shown.
+/// found. A folder can't go inside itself, however deep; a rename leaves
+/// it in place and a `null` parent moves it to the top. Deleting one moves
+/// its folders up a level, puts its playlists back at the top and touches
+/// no playlist. Two folders may hold one playlist, and a move keeps one. A
+/// placement of a playlist that stops being readable is no longer shown.
 #[tokio::test]
 async fn playlist_folders_are_each_persons_own() {
     let rig = Rig::open().await;
@@ -1985,6 +1987,7 @@ async fn playlist_folders_are_each_persons_own() {
         json!([{"playlist_id": road, "folder_id": summer, "sort_order": 1}]),
         "the playlist filed only there shows at the top"
     );
+    assert_eq!(left["folders"].as_array().unwrap().len(), 1);
     let (status, _) = call(
         &app,
         Method::GET,
@@ -2023,5 +2026,166 @@ async fn playlist_folders_are_each_persons_own() {
         now["placements"],
         json!([{"playlist_id": road, "folder_id": summer, "sort_order": 1}]),
         "a playlist she may no longer read is not shown"
+    );
+
+    // A folder can't go into a folder it holds, however deep.
+    let folders_now = |made: &Value| -> Vec<(String, String, Value)> {
+        made["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|folder| {
+                (
+                    folder["id"].as_str().unwrap().to_owned(),
+                    folder["name"].as_str().unwrap().to_owned(),
+                    folder["parent_id"].clone(),
+                )
+            })
+            .collect()
+    };
+    let parent_of = |made: &Value, id: &str| -> Value {
+        folders_now(made)
+            .into_iter()
+            .find(|(folder, _, _)| folder == id)
+            .unwrap()
+            .2
+    };
+    let make_folder = |name: &'static str, parent: Option<String>| {
+        let app = app.clone();
+        async move {
+            let (status, made) = call(
+                &app,
+                Method::POST,
+                "/api/v3/playlist-folders",
+                Some(ADA),
+                Some(json!({"name": name, "parent_id": parent})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{made}");
+            folder(&made, name)
+        }
+    };
+    let outer = make_folder("Outer", None).await;
+    let middle = make_folder("Middle", Some(outer.clone())).await;
+    let inner = make_folder("Inner", Some(middle.clone())).await;
+    let patch = |id: String, body: Value| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                Method::PATCH,
+                &format!("/api/v3/playlist-folders/{id}"),
+                Some(ADA),
+                Some(body),
+            )
+            .await
+        }
+    };
+    let (status, _) = patch(outer.clone(), json!({"parent_id": inner})).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "not inside its own grandchild"
+    );
+
+    // A rename leaves the folder where it is; `null` moves it to the top.
+    let (status, renamed) = patch(inner.clone(), json!({"name": "Deepest"})).await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(
+        parent_of(&renamed, &inner),
+        json!(middle),
+        "rename keeps it"
+    );
+    let (status, lifted) = patch(inner.clone(), json!({"parent_id": null})).await;
+    assert_eq!(status, StatusCode::OK, "{lifted}");
+    assert_eq!(parent_of(&lifted, &inner), Value::Null, "null is the top");
+    assert!(
+        folders_now(&lifted)
+            .iter()
+            .any(|(id, name, _)| *id == inner && name == "Deepest"),
+        "a move keeps its name"
+    );
+    let (status, _) = patch(inner.clone(), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "nothing to change");
+    let (status, _) = patch(inner.clone(), json!({"parent_id": middle})).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Deleting a folder that holds a folder and a playlist moves the
+    // folder up one level and puts the playlist back at the top.
+    call(
+        &app,
+        Method::PUT,
+        &format!("/api/v3/playlists/{road}/folder"),
+        Some(ADA),
+        Some(json!({"folder_id": middle})),
+    )
+    .await;
+    let (status, left) = call(
+        &app,
+        Method::DELETE,
+        &format!("/api/v3/playlist-folders/{middle}"),
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{left}");
+    assert_eq!(parent_of(&left, &inner), json!(outer), "up one level");
+    assert_eq!(left["placements"], json!([]), "the playlist is at the top");
+
+    // A placement is one per person, playlist and folder, so two folders
+    // may hold the same playlist; the web UI's move keeps one.
+    let place = |folder: Option<String>, sort_order: i64| {
+        let (road, folder) = (road.clone(), folder.clone());
+        rig.runtime.db().write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed placement",
+            move |tx| {
+                tx.execute(
+                    "INSERT INTO catalog_playlist_placements \
+                     (user_id, playlist_id, folder_id, sort_order, placed_at) \
+                     VALUES ('u-ada', ?1, ?2, ?3, 1)",
+                    rusqlite::params![road, folder, sort_order],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+    };
+    place(Some(summer.clone()), 7).await.unwrap();
+    place(Some(outer.clone()), 8).await.unwrap();
+    place(None, 9).await.unwrap();
+    assert!(
+        place(Some(summer.clone()), 10).await.is_err(),
+        "once a folder"
+    );
+    assert!(place(None, 11).await.is_err(), "once at the top");
+    let (_, both) = call(
+        &app,
+        Method::GET,
+        "/api/v3/playlist-folders",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(
+        both["placements"],
+        json!([
+            {"playlist_id": road, "folder_id": summer, "sort_order": 7},
+            {"playlist_id": road, "folder_id": outer, "sort_order": 8},
+            {"playlist_id": road, "folder_id": null, "sort_order": 9},
+        ])
+    );
+    let (status, moved) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/v3/playlists/{road}/folder"),
+        Some(ADA),
+        Some(json!({"folder_id": inner})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(
+        moved["placements"],
+        json!([{"playlist_id": road, "folder_id": inner, "sort_order": 1}]),
+        "a move takes it out of every other place"
     );
 }

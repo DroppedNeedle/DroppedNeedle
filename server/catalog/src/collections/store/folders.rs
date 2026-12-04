@@ -29,8 +29,6 @@ pub struct FolderChange {
     pub name: Option<String>,
     /// New parent: `Some(None)` moves it to the top.
     pub parent: Option<Option<String>>,
-    /// New place among its parent's items.
-    pub sort_order: Option<i64>,
 }
 
 /// The folder store.
@@ -101,14 +99,13 @@ impl FolderStore {
             .await
     }
 
-    /// Make a folder named `name` in `parent` (the top when none), at
-    /// `sort_order` or after the parent's items. Answers its id.
+    /// Make a folder named `name` in `parent` (the top when none), after
+    /// the parent's items. Answers its id.
     pub async fn create(
         &self,
         user_id: &str,
         name: String,
         parent: Option<String>,
-        sort_order: Option<i64>,
     ) -> Result<FolderWrite<String>, StoreError> {
         let user_id = user_id.to_owned();
         let id = uuid::Uuid::new_v4().to_string();
@@ -118,10 +115,7 @@ impl FolderStore {
                 if !own_folder(tx, &user_id, parent.as_deref())? {
                     return Ok(FolderWrite::Missing);
                 }
-                let place = match sort_order {
-                    Some(place) => place,
-                    None => next_place(tx, &user_id, parent.as_deref())?,
-                };
+                let place = next_place(tx, &user_id, parent.as_deref())?;
                 tx.execute(
                     sql::INSERT_FOLDER.text(),
                     params![id, user_id, parent, name, place, now],
@@ -163,9 +157,6 @@ impl FolderStore {
                 if let Some(name) = &change.name {
                     tx.execute(sql::RENAME_FOLDER.text(), params![user_id, folder_id, name])?;
                 }
-                if let Some(place) = change.sort_order {
-                    tx.execute(sql::SORT_FOLDER.text(), params![user_id, folder_id, place])?;
-                }
                 Ok(FolderWrite::Done(()))
             })
             .await
@@ -195,7 +186,7 @@ impl FolderStore {
         let now = self.db.now_ms();
         self.db
             .write("playlist_folders.move", move |tx| {
-                if !readable_all(tx, &user_id, std::iter::once(&playlist_id))?
+                if !readable(tx, &user_id, &playlist_id)?
                     || !own_folder(tx, &user_id, folder.as_deref())?
                 {
                     return Ok(FolderWrite::Missing);
@@ -225,18 +216,11 @@ impl FolderStore {
     }
 }
 
-/// Whether the user may read every playlist of `playlists`.
-fn readable_all<'a>(
-    tx: &Transaction,
-    user_id: &str,
-    mut playlists: impl Iterator<Item = &'a String>,
-) -> rusqlite::Result<bool> {
-    playlists.try_fold(true, |all, playlist_id| {
-        Ok(all
-            && tx.query_row(
-                sql::READABLE_PLAYLIST.text(),
-                params![user_id, playlist_id],
-                |row| row.get::<_, bool>(0),
-            )?)
-    })
+/// Whether the user may read playlist `playlist_id`.
+fn readable(tx: &Transaction, user_id: &str, playlist_id: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        sql::READABLE_PLAYLIST.text(),
+        params![user_id, playlist_id],
+        |row| row.get(0),
+    )
 }

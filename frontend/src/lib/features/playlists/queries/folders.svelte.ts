@@ -34,10 +34,10 @@ export const createPlaylistFolderMutation = () =>
 		effects: changed
 	}));
 
-/** Rename a folder, or move it: `parentId` '' is the top. */
+/** Rename a folder, move it (`parentId` null is the top), or both. */
 export const createUpdatePlaylistFolderMutation = () =>
 	createAppMutation(() => ({
-		mutationFn: (vars: { id: string; name?: string; parentId?: string }) =>
+		mutationFn: (vars: { id: string; name?: string; parentId?: string | null }) =>
 			api.v3.PATCH(v3('/api/v3/playlist-folders/{folder_id}', { path: { folder_id: vars.id } }), {
 				name: vars.name,
 				parent_id: vars.parentId

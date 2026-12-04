@@ -50,61 +50,55 @@ impl CollectionsService<'_> {
         name: &str,
         parent: Option<String>,
     ) -> Result<PlaylistFoldersResponse, CollectionsError> {
-        self.create_folder_at(user_id, name, parent, None).await?;
-        self.folders(user_id).await
-    }
-
-    /// Make a folder in `parent` at `sort_order` (after its items when
-    /// none). Answers its id.
-    pub async fn create_folder_at(
-        &self,
-        user_id: &str,
-        name: &str,
-        parent: Option<String>,
-        sort_order: Option<i64>,
-    ) -> Result<String, CollectionsError> {
         let name = folder_name(name)?;
         written(
             self.state
                 .stores
                 .folders
-                .create(user_id, name, parent, sort_order)
+                .create(user_id, name, parent)
                 .await?,
-        )
+        )?;
+        self.folders(user_id).await
     }
 
-    /// Rename, move or reorder the caller's folder; at least one change.
+    /// Rename the caller's folder, move it (`Some(None)` to the top), or
+    /// both; at least one change. Answers the folders as they are now.
     pub async fn update_folder(
         &self,
         user_id: &str,
         folder_id: &str,
-        mut change: FolderChange,
-    ) -> Result<(), CollectionsError> {
-        if change.name.is_none() && change.parent.is_none() && change.sort_order.is_none() {
+        name: Option<String>,
+        parent: Option<Option<String>>,
+    ) -> Result<PlaylistFoldersResponse, CollectionsError> {
+        if name.is_none() && parent.is_none() {
             return Err(CollectionsError::invalid("Nothing to change"));
         }
-        change.name = change.name.as_deref().map(folder_name).transpose()?;
+        let change = FolderChange {
+            name: name.as_deref().map(folder_name).transpose()?,
+            parent,
+        };
         written(
             self.state
                 .stores
                 .folders
                 .update(user_id, folder_id, change)
                 .await?,
-        )
+        )?;
+        self.folders(user_id).await
     }
 
     /// Delete the caller's folder; its folders move up a level, and
-    /// playlists filed only there show at the top again.
+    /// playlists filed only there show at the top again. Answers the
+    /// folders as they are now.
     pub async fn delete_folder(
         &self,
         user_id: &str,
         folder_id: &str,
-    ) -> Result<(), CollectionsError> {
-        if self.state.stores.folders.delete(user_id, folder_id).await? {
-            Ok(())
-        } else {
-            Err(CollectionsError::NotFound)
+    ) -> Result<PlaylistFoldersResponse, CollectionsError> {
+        if !self.state.stores.folders.delete(user_id, folder_id).await? {
+            return Err(CollectionsError::NotFound);
         }
+        self.folders(user_id).await
     }
 
     /// File a playlist in one folder only, or at the top. Answers the

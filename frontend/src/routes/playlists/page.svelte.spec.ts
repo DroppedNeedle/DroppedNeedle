@@ -1,6 +1,6 @@
 import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
@@ -197,30 +197,154 @@ describe('the Playlists page', () => {
 			],
 			placements: [
 				{ playlist_id: 'road', folder_id: 'summer', sort_order: 1 },
-				{ playlist_id: 'sams', folder_id: 'trips', sort_order: 2 }
+				{ playlist_id: 'sams', folder_id: 'trips', sort_order: 2 },
+				{ playlist_id: 'mix', folder_id: 'trips', sort_order: 3 }
 			]
 		});
 		await renderWithQuery(PlaylistsPage, {});
 
-		// The top shows the folder first and leaves out what is filed away.
-		await expect
-			.element(region('Your playlists').getByRole('button', { name: /Trips/ }))
-			.toBeVisible();
-		await expect.poll(rowNames).toEqual(['Liked Songs', 'Indie summer']);
+		// The top shows the folder first and leaves out what is filed away;
+		// a list the app keeps stays on its shelf and out of every folder.
+		const tripsLink = region('Your playlists').getByRole('link', { name: /Trips/ });
+		await expect.element(tripsLink).toHaveAttribute('href', '/playlists?folder=trips');
+		await expect.poll(rowNames).toEqual(['Trips', 'Liked Songs', 'Indie summer']);
+		await expect.element(region('Your playlists').getByText('3', { exact: true })).toBeVisible();
 		await expect.element(region('Shared with you').getByText('Wedding')).not.toBeInTheDocument();
+		await expect.element(region('Your playlists').getByText('1 playlist · 1 folder')).toBeVisible();
 
-		await region('Your playlists').getByRole('button', { name: /Trips/ }).click();
+		testPage.url = new URL('http://localhost/playlists?folder=trips');
 		const trips = region('Trips');
-		await expect.element(trips.getByRole('button', { name: /Summer/ })).toBeVisible();
+		await expect
+			.element(trips.getByRole('link', { name: /Summer/ }))
+			.toHaveAttribute('href', '/playlists?folder=summer');
 		await expect.element(trips.getByText('Wedding')).toBeVisible();
-		await expect.element(trips.getByText('1 item', { exact: true })).toBeVisible();
+		await expect.element(trips.getByText('Your Weekly Mix')).not.toBeInTheDocument();
 
-		await trips.getByRole('button', { name: /Summer/ }).click();
+		testPage.url = new URL('http://localhost/playlists?folder=summer');
 		await expect.element(region('Summer').getByText('Road trip')).toBeVisible();
 		const trail = page.getByRole('navigation', { name: 'Folder' });
 		await expect.element(trail.getByText('Summer')).toHaveAttribute('aria-current', 'page');
-		await trail.getByRole('button', { name: 'Playlists' }).click();
-		await expect.element(region('Made for you')).toBeVisible();
+		await expect
+			.element(trail.getByRole('link', { name: 'Trips' }))
+			.toHaveAttribute('href', '/playlists?folder=trips');
+		await expect
+			.element(trail.getByRole('link', { name: 'Your playlists' }))
+			.toHaveAttribute('href', '/playlists');
+	});
+
+	it('keeps an open folder waiting, never showing the top, until the folders load', async () => {
+		testPage.url = new URL('http://localhost/playlists?folder=trips');
+		const api = routes(LISTS);
+		api.use({ 'GET /api/v3/playlist-folders': () => new Promise<never>(() => {}) });
+		await renderWithQuery(PlaylistsPage, {});
+		await expect.poll(() => api.calls('GET /api/v3/playlists').length).toBe(1);
+		await expect.element(page.getByLabelText('Loading playlists')).toBeVisible();
+		expect(region('Your playlists').elements()).toHaveLength(0);
+	});
+
+	it('says when an open folder cannot be read, and tries again', async () => {
+		testPage.url = new URL('http://localhost/playlists?folder=trips');
+		const api = routes(LISTS);
+		api.use({ 'GET /api/v3/playlist-folders': apiError(500, 'INTERNAL') });
+		await renderWithQuery(PlaylistsPage, {});
+		await expect.element(page.getByText("Couldn't load your folders")).toBeVisible();
+		expect(region('Your playlists').elements()).toHaveLength(0);
+
+		api.use({
+			'GET /api/v3/playlist-folders': {
+				folders: [{ id: 'trips', name: 'Trips', parent_id: null, sort_order: 1 }],
+				placements: [{ playlist_id: 'road', folder_id: 'trips', sort_order: 1 }]
+			}
+		});
+		await page.getByRole('button', { name: 'Retry' }).click();
+		await expect.element(region('Trips').getByText('Road trip')).toBeVisible();
+	});
+
+	it('shows your folders when all you have filed is a shared playlist', async () => {
+		routes([LISTS[5]], false, {
+			folders: [{ id: 'trips', name: 'Trips', parent_id: null, sort_order: 1 }],
+			placements: [{ playlist_id: 'sams', folder_id: 'trips', sort_order: 1 }]
+		});
+		await renderWithQuery(PlaylistsPage, {});
+
+		await expect
+			.element(region('Your playlists').getByRole('link', { name: /Trips/ }))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: /Create your first playlist/ }))
+			.not.toBeInTheDocument();
+		await expect.element(region('Shared with you')).not.toBeInTheDocument();
+
+		// A search finds the shared playlist in its folder.
+		await userEvent.fill(page.getByRole('searchbox', { name: 'Find a playlist' }), 'wed');
+		await expect.poll(rowNames).toEqual(['Wedding']);
+	});
+
+	it('makes, renames and moves folders in small dialogs', async () => {
+		const FOLDERS: PlaylistFoldersV3 = {
+			folders: [
+				{ id: 'trips', name: 'Trips', parent_id: null, sort_order: 1 },
+				{ id: 'summer', name: 'Summer', parent_id: 'trips', sort_order: 1 },
+				{ id: 'work', name: 'Work', parent_id: null, sort_order: 2 }
+			],
+			placements: []
+		};
+		const api = routes(LISTS, false, FOLDERS);
+		api.use({
+			'POST /api/v3/playlist-folders': FOLDERS,
+			'PATCH /api/v3/playlist-folders/{folder_id}': FOLDERS
+		});
+		await renderWithQuery(PlaylistsPage, {});
+		const head = region('Your playlists');
+
+		// A phone gets the same button as an icon.
+		await head.getByRole('button', { name: 'New folder' }).first().click();
+		let dialog = page.getByRole('dialog', { name: 'New folder' });
+		await expect.element(dialog.getByRole('textbox', { name: 'Name' })).toHaveFocus();
+		await userEvent.keyboard('Gym');
+		await dialog.getByRole('button', { name: 'Create' }).click();
+		await expect.poll(() => api.calls('POST /api/v3/playlist-folders').length).toBe(1);
+		expect(api.calls('POST /api/v3/playlist-folders')[0].body).toEqual({
+			name: 'Gym',
+			parent_id: null
+		});
+
+		await head.getByLabelText('Actions for folder Work').click();
+		await page.getByRole('menuitem', { name: 'Rename folder' }).click();
+		dialog = page.getByRole('dialog', { name: 'Rename folder' });
+		const name = dialog.getByRole('textbox', { name: 'Name' });
+		await expect.element(name).toHaveValue('Work');
+		await userEvent.fill(name, 'Office');
+		await userEvent.keyboard('{Enter}');
+		const patches = () => api.calls('PATCH /api/v3/playlist-folders/{folder_id}');
+		await expect.poll(() => patches().length).toBe(1);
+		expect(patches()[0].params.folder_id).toBe('work');
+		expect(patches()[0].body).toEqual({ name: 'Office' });
+
+		// A folder moves into another, never into itself or what it holds.
+		await head.getByLabelText('Actions for folder Trips').click();
+		await page.getByRole('menuitem', { name: 'Move folder' }).click();
+		dialog = page.getByRole('dialog', { name: 'Move folder' });
+		const into = dialog.getByRole('combobox', { name: 'Move into' });
+		await expect.element(into).toHaveValue('');
+		expect(
+			[...(into.element() as HTMLSelectElement).options].map((option) => option.textContent)
+		).toEqual(['Top level', 'Work']);
+		await into.selectOptions('Work');
+		await dialog.getByRole('button', { name: 'Move' }).click();
+		await expect.poll(() => patches().length).toBe(2);
+		expect(patches()[1].body).toEqual({ parent_id: 'work' });
+
+		// And back to the top, from inside its folder.
+		testPage.url = new URL('http://localhost/playlists?folder=trips');
+		await region('Trips').getByLabelText('Actions for folder Summer').click();
+		await page.getByRole('menuitem', { name: 'Move folder' }).click();
+		dialog = page.getByRole('dialog', { name: 'Move folder' });
+		await dialog.getByRole('combobox', { name: 'Move into' }).selectOptions('Top level');
+		await dialog.getByRole('button', { name: 'Move' }).click();
+		await expect.poll(() => patches().length).toBe(3);
+		expect(patches()[2].params.folder_id).toBe('summer');
+		expect(patches()[2].body).toEqual({ parent_id: null });
 	});
 
 	it('keeps a way to create the first playlist and to delete an ownerless private one', async () => {

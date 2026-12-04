@@ -32,7 +32,6 @@ use super::{
     },
     service::CollectionsService,
     state::CollectionsState,
-    store::folders::FolderChange,
 };
 
 /// A plain "ok" receipt.
@@ -988,7 +987,7 @@ pub async fn create_folder_handler(
     ))
 }
 
-/// Rename, move or reorder a playlist folder.
+/// Rename a playlist folder, move it, or both.
 #[utoipa::path(
     patch,
     path = "/api/v3/playlist-folders/{folder_id}",
@@ -1009,18 +1008,11 @@ pub async fn update_folder_handler(
     Path(folder_id): Path<String>,
     ValidJson(body): ValidJson<UpdateFolderBody>,
 ) -> HttpResult<Json<PlaylistFoldersResponse>> {
-    let service = CollectionsService::new(&state);
-    let change = FolderChange {
-        name: body.name,
-        parent: body
-            .parent_id
-            .map(|parent| Some(parent).filter(|parent| !parent.is_empty())),
-        sort_order: body.sort_order,
-    };
-    service
-        .update_folder(caller.user_id(), &folder_id, change)
-        .await?;
-    Ok(Json(service.folders(caller.user_id()).await?))
+    Ok(Json(
+        CollectionsService::new(&state)
+            .update_folder(caller.user_id(), &folder_id, body.name, body.parent_id)
+            .await?,
+    ))
 }
 
 /// Delete a playlist folder. Its folders move up a level; no playlist is
@@ -1041,9 +1033,11 @@ pub async fn delete_folder_handler(
     User(caller): User,
     Path(folder_id): Path<String>,
 ) -> HttpResult<Json<PlaylistFoldersResponse>> {
-    let service = CollectionsService::new(&state);
-    service.delete_folder(caller.user_id(), &folder_id).await?;
-    Ok(Json(service.folders(caller.user_id()).await?))
+    Ok(Json(
+        CollectionsService::new(&state)
+            .delete_folder(caller.user_id(), &folder_id)
+            .await?,
+    ))
 }
 
 /// File a playlist the caller may read in one of their folders, or at the
