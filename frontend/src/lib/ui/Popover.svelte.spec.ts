@@ -1,5 +1,5 @@
 import { page, userEvent } from 'vitest/browser';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { cleanup, render } from 'vitest-browser-svelte';
 
 import '../../app.css';
@@ -9,6 +9,26 @@ const opener = () => page.getByRole('button', { name: /Filter/ });
 const panel = () => page.getByRole('dialog', { name: 'Filters' });
 
 describe('Popover', () => {
+	it('keeps the menu inside the clipped page beside the sidebar as the view narrows', async () => {
+		const { innerWidth, innerHeight } = window;
+		onTestFinished(() => page.viewport(innerWidth, innerHeight));
+		await page.viewport(960, 720);
+		await render(PopoverTestHarness, { clipped: true });
+		await opener().click();
+		await expect.element(panel()).toBeVisible();
+
+		const fitsPage = () => {
+			const bounds = page.getByTestId('clip').element().getBoundingClientRect();
+			const rect = panel().element().getBoundingClientRect();
+			return rect.left >= bounds.left && rect.right <= bounds.right;
+		};
+		await expect.poll(fitsPage).toBe(true);
+		await page.viewport(490, 720);
+		await expect.poll(fitsPage).toBe(true);
+		await page.getByRole('button', { name: 'Done' }).click();
+		await expect.element(panel()).not.toBeInTheDocument();
+	});
+
 	it('opens with focus on its first control, and closes on Escape or a tab out', async () => {
 		{
 			// Opens with focus on its first control and names the panel it opened.
