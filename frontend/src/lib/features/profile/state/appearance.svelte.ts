@@ -15,6 +15,7 @@ import {
 	type MyAppearance,
 	type ThemeChoice
 } from '$lib/features/profile/queries/appearance.svelte';
+import type { TrackPopularityFlames } from '$lib/media/trackPopularity';
 import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -96,6 +97,7 @@ type AppearanceSend = (update: AppearanceUpdate) => Promise<unknown>;
 interface QuickUpdate {
 	theme?: ThemeChoice;
 	sidebar_expanded?: boolean;
+	track_popularity_flames?: TrackPopularityFlames;
 }
 
 /** Quick appearance changes to store on the account, and the account they were made for. */
@@ -141,14 +143,32 @@ function dropAlreadyStored(sent: PendingSave): void {
 	) {
 		delete next.sidebar_expanded;
 	}
-	if (next.theme === undefined && next.sidebar_expanded === undefined) {
+	if (
+		sent.update.track_popularity_flames !== undefined &&
+		next.track_popularity_flames === sent.update.track_popularity_flames
+	) {
+		delete next.track_popularity_flames;
+	}
+	if (Object.keys(next).length === 0) {
 		waiting = null;
 	} else {
 		waiting = { ...waiting, update: next };
 	}
 }
 
-function saveFailureMessage(update: QuickUpdate): string {
+// The account whose newest album flames choice failed to save, if any; the
+// choice shows its own line for it instead of a toast. Keyed by account, so
+// it never shows for the next one to sign in.
+let flamesFailedFor = $state<string | null>(null);
+
+/** Whether the signed-in account's newest album flames choice failed to save. */
+export function flamesSaveFailed(): boolean {
+	return flamesFailedFor !== null && flamesFailedFor === authStore.user?.id;
+}
+
+function saveFailureMessage(update: QuickUpdate): string | null {
+	const others = update.theme !== undefined || update.sidebar_expanded !== undefined;
+	if (!others) return null;
 	if (update.theme !== undefined && update.sidebar_expanded !== undefined) {
 		return 'Appearance not saved to your account.';
 	}
@@ -170,7 +190,11 @@ async function sendWaiting(): Promise<void> {
 			await save.send(save.update);
 			stored = true;
 		} catch {
-			toastStore.show({ message: saveFailureMessage(save.update), type: 'error' });
+			const message = saveFailureMessage(save.update);
+			if (message) toastStore.show({ message, type: 'error' });
+		}
+		if (save.update.track_popularity_flames !== undefined) {
+			flamesFailedFor = stored ? null : (save.userId ?? null);
 		}
 		sending = null;
 		// The account holds these choices already, so copies waiting behind them are dropped.
@@ -218,6 +242,18 @@ export function createSidebarSaver(): (expanded: boolean) => void {
 		sidebarStore.set(expanded);
 		claimSidebarCopy();
 		enqueueQuickSave({ sidebar_expanded: expanded }, (update) => save.mutateAsync(update));
+	};
+}
+
+/**
+ * The album flames saver for the component being set up. `saveFlames(next)`
+ * saves `next` to the account through the shared quick-save queue; a failed
+ * save shows in `flamesSaveFailed`.
+ */
+export function createFlamesSaver(): (next: TrackPopularityFlames) => void {
+	const save = createSaveAppearanceMutation(QUICK_SAVE_TIMEOUT_MS);
+	return (next) => {
+		enqueueQuickSave({ track_popularity_flames: next }, (update) => save.mutateAsync(update));
 	};
 }
 

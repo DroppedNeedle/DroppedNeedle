@@ -7,6 +7,7 @@ import { createAppMutation, myAppearanceChanged } from '$lib/queries/effects';
 import { PERSIST } from '$lib/queries/persistedCache';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
+import type { TrackPopularityFlames } from '$lib/media/trackPopularity';
 
 type Schemas = components['schemas'];
 export type MyAppearance = Schemas['MyAppearance'];
@@ -15,7 +16,6 @@ export type AppearanceImported = Schemas['AppearanceImported'];
 export type CssSave = Schemas['CssSave'];
 export type CssProblem = Schemas['CssProblem'];
 export type ThemeChoice = Schemas['ThemeChoice'];
-export type TrackPopularityAppearance = Schemas['TrackPopularityAppearance'];
 
 /** A GET answer that came from the server, not from the browser's saved copy. */
 export interface FetchedAppearance {
@@ -38,7 +38,7 @@ export function takeFetchedAppearance(): FetchedAppearance | null {
 }
 
 // Saved in the browser, so a reload paints the account's sheet and theme at once.
-export const getMyAppearanceQuery = (enabled: () => boolean = () => true) =>
+export const getMyAppearanceQuery = () =>
 	createQuery(() => {
 		const userId = authStore.user?.id;
 		return {
@@ -48,11 +48,18 @@ export const getMyAppearanceQuery = (enabled: () => boolean = () => true) =>
 				if (userId) lastFetched = { userId, answer, fetchedAt: Date.now() };
 				return answer;
 			},
-			enabled: Boolean(userId) && enabled(),
-			refetchOnMount: (query) => (query.state.data?.track_popularity ? true : 'always'),
+			enabled: Boolean(userId),
 			meta: PERSIST
 		};
 	});
+
+/**
+ * Which flames album pages show. A copy saved in the browser before the
+ * choice existed lacks it and reads as the default.
+ */
+export function trackPopularityFlames(appearance: MyAppearance | undefined): TrackPopularityFlames {
+	return appearance?.track_popularity_flames ?? 'all';
+}
 
 export const getMyCssSavesQuery = (enabled: () => boolean = () => true) =>
 	createQuery(() => ({
@@ -63,12 +70,12 @@ export const getMyCssSavesQuery = (enabled: () => boolean = () => true) =>
 
 async function keepAnswer(userId: string | undefined, answer: MyAppearance): Promise<void> {
 	if (!userId || authStore.user?.id !== userId) return;
-	const { theme, custom_css, sidebar_expanded, track_popularity, site, stored } = answer;
+	const { theme, custom_css, sidebar_expanded, track_popularity_flames, site, stored } = answer;
 	await setQueryDataWithPersister(AppearanceQueryKeyFactory.mine(userId), {
 		theme,
 		custom_css,
 		sidebar_expanded,
-		track_popularity,
+		track_popularity_flames,
 		site,
 		stored
 	});

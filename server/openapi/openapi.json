@@ -1963,7 +1963,7 @@
         "tags": [
           "catalog"
         ],
-        "summary": "The most played recordings on the displayed tracklist.",
+        "summary": "ListenBrainz counts for the recordings on the displayed tracklist.",
         "operationId": "album_track_popularity",
         "requestBody": {
           "content": {
@@ -1977,7 +1977,7 @@
         },
         "responses": {
           "200": {
-            "description": "Popular recordings on this tracklist",
+            "description": "Counts for the recordings on this tracklist",
             "content": {
               "application/json": {
                 "schema": {
@@ -44023,26 +44023,16 @@
       },
       "AlbumTrackPopularityResponse": {
         "type": "object",
-        "description": "ListenBrainz counts and rankings for the displayed album tracklist.",
+        "description": "ListenBrainz counts for the displayed album tracklist. A recording\nListenBrainz has no count for is left out.",
         "required": [
-          "album_standouts",
-          "listener_counts"
+          "recordings"
         ],
         "properties": {
-          "album_standouts": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Up to three standouts, ranked by community plays on this tracklist."
-          },
-          "listener_counts": {
+          "recordings": {
             "type": "object",
-            "description": "Distinct listeners, keyed by MusicBrainz recording ID.",
+            "description": "Counts keyed by lowercase MusicBrainz recording ID.",
             "additionalProperties": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
+              "$ref": "#/components/schemas/RecordingPopularity"
             },
             "propertyNames": {
               "type": "string"
@@ -44909,9 +44899,9 @@
             "$ref": "#/components/schemas/ThemeChoice",
             "description": "The theme to use."
           },
-          "track_popularity": {
-            "$ref": "#/components/schemas/TrackPopularityAppearance",
-            "description": "The red flame switch and listener cutoff."
+          "track_popularity_flames": {
+            "$ref": "#/components/schemas/TrackPopularityFlames",
+            "description": "Which flames album pages show on popular tracks."
           }
         }
       },
@@ -64161,7 +64151,7 @@
         "required": [
           "custom_css",
           "sidebar_expanded",
-          "track_popularity",
+          "track_popularity_flames",
           "site",
           "stored"
         ],
@@ -64193,9 +64183,9 @@
             ],
             "description": "The theme the caller chose, or null while they chose none."
           },
-          "track_popularity": {
-            "$ref": "#/components/schemas/TrackPopularityAppearance",
-            "description": "How to mark widely played tracks in the album view."
+          "track_popularity_flames": {
+            "$ref": "#/components/schemas/TrackPopularityFlames",
+            "description": "Which flames album pages show on popular tracks."
           }
         }
       },
@@ -72595,6 +72585,28 @@
           "hi_res",
           "custom"
         ]
+      },
+      "RecordingPopularity": {
+        "type": "object",
+        "description": "One recording's ListenBrainz counts.",
+        "required": [
+          "listens",
+          "listeners"
+        ],
+        "properties": {
+          "listeners": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct listeners behind them.",
+            "minimum": 0
+          },
+          "listens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Plays.",
+            "minimum": 0
+          }
+        }
       },
       "RecoveryCodeResponse": {
         "type": "object",
@@ -82168,26 +82180,14 @@
           }
         }
       },
-      "TrackPopularityAppearance": {
-        "type": "object",
-        "description": "A person's red flame preferences for album tracklists.",
-        "required": [
-          "red_flames_enabled",
-          "red_flame_min_listeners"
-        ],
-        "properties": {
-          "red_flame_min_listeners": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Minimum distinct ListenBrainz listeners. Kept when the switch is off.",
-            "maximum": 4294967295,
-            "minimum": 1
-          },
-          "red_flames_enabled": {
-            "type": "boolean",
-            "description": "Show a red flame on recordings that meet the cutoff."
-          }
-        }
+      "TrackPopularityFlames": {
+        "type": "string",
+        "description": "Which flames a person's album pages show on popular tracks.",
+        "enum": [
+          "off",
+          "standouts",
+          "all"
+        ]
       },
       "TrackPreviewResponse": {
         "type": "object",

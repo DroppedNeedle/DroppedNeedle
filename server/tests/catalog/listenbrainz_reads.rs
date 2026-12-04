@@ -603,8 +603,11 @@ async fn genre_answers_are_kept() {
     assert_eq!(reads.sent(), 1, "the second plan read the kept answer");
 }
 
+/// The album page reads each recording's counts once: editions and singles
+/// sharing recordings reuse the kept rows, a recording ListenBrainz has no
+/// count for is left out, and a long list goes out in recorded batch sizes.
 #[tokio::test]
-async fn album_popularity_caps_standouts_and_reuses_listener_counts() {
+async fn album_popularity_keeps_counts_by_recording() {
     let rig = AuthRig::new("album-popularity").await;
     rig.seed_user("ada", Role::User).await;
     let token = "dn-album-popularity-test-token-00001";
@@ -655,34 +658,106 @@ async fn album_popularity_caps_standouts_and_reuses_listener_counts() {
             .await
             .unwrap();
         assert_eq!(reply.status(), StatusCode::OK);
-        let body = to_bytes(reply.into_body(), 4096).await.unwrap();
+        let body = to_bytes(reply.into_body(), 64 * 1024).await.unwrap();
         serde_json::from_slice::<Value>(&body).unwrap()
     };
 
+    let counts =
+        |listens: u64, listeners: u64| json!({ "listens": listens, "listeners": listeners });
     let ranked = rank((1..=16).rev().map(seed).collect()).await;
     assert_eq!(
-        ranked["album_standouts"],
-        json!([seed(8), seed(10), seed(9)])
-    );
-    assert_eq!(
-        ranked["listener_counts"],
-        json!({ (seed(1)): 80, (seed(2)): 21, (seed(4)): 1, (seed(5)): 14,
-                (seed(6)): 999, (seed(7)): 1000, (seed(8)): 2100,
-                (seed(9)): 1200, (seed(10)): 1900 })
-    );
-    assert_eq!(
-        rank((1..=6).chain(11..=16).map(seed).collect()).await["album_standouts"],
-        json!([seed(6), seed(2), seed(1)])
+        ranked["recordings"],
+        json!({ (seed(1)): counts(400, 80), (seed(2)): counts(800, 21),
+                (seed(4)): counts(900, 1), (seed(5)): counts(200, 14),
+                (seed(6)): counts(1000, 999), (seed(7)): counts(1200, 1000),
+                (seed(8)): counts(8400, 2100), (seed(9)): counts(1500, 1200),
+                (seed(10)): counts(3300, 1900) })
     );
     assert_eq!(
         rank(vec![seed(7)]).await,
-        json!({ "album_standouts": [], "listener_counts": { (seed(7)): 1000 } })
+        json!({ "recordings": { (seed(7)): counts(1200, 1000) } })
     );
     assert_eq!(
         reads.sent(),
         1,
         "editions and singles reuse cached recording counts"
     );
+
+    let batch = u32::try_from(listenbrainz::RECORDING_POPULARITY_BATCH).unwrap();
+    rank((100..101 + batch).map(seed).collect()).await;
+    assert_eq!(
+        reads.sent(),
+        3,
+        "one more than a batch goes out in two reads"
+    );
+}
+
+/// Search and the album page keep one row per recording: counts search
+/// filled are what the album page ranks by, with no second read.
+#[tokio::test]
+async fn search_and_album_pages_share_recording_counts() {
+    let rig = AuthRig::new("album-popularity-shared").await;
+    rig.seed_user("ada", Role::User).await;
+    let token = "dn-album-popularity-test-token-00002";
+    rig.sign_in(USER, token).await;
+    let reads = Reads::new(&rig);
+    let answer = json!([
+        { "recording_mbid": seed(1), "total_listen_count": 400, "total_user_count": 80 },
+        { "recording_mbid": seed(2), "total_listen_count": 800, "total_user_count": 21 },
+        { "recording_mbid": seed(3), "total_listen_count": 300, "total_user_count": 30 }
+    ]);
+    reads.wire.on(
+        Method::Post,
+        &lb("popularity/recording"),
+        Scripted::Answer {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&answer).unwrap(),
+        },
+    );
+    let ids: Vec<String> = (1..=3).map(seed).collect();
+    reads.catalog.cached_listen_counts(&[], &ids, true).await;
+    let kept = tokio::time::timeout(PATIENCE, async {
+        loop {
+            let (_, tracks) = reads.catalog.cached_listen_counts(&[], &ids, false).await;
+            if tracks.len() == 3 {
+                return tracks;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("search kept the counts");
+    assert_eq!(kept.get(&seed(2)), Some(&800));
+    assert_eq!(reads.sent(), 1);
+
+    let app = metadata::routes()
+        .with_state(CatalogDeps {
+            catalog: reads.catalog.clone(),
+        })
+        .into_router()
+        .layer(middleware::from_fn_with_state(
+            rig.session_gate(),
+            require_session,
+        ));
+    let reply = app
+        .oneshot(
+            Request::post("/api/v3/albums/track-popularity")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "recording_mbids": ids }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    let body = to_bytes(reply.into_body(), 4096).await.unwrap();
+    let ranked = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(
+        ranked["recordings"][seed(2)],
+        json!({ "listens": 800, "listeners": 21 })
+    );
+    assert_eq!(reads.sent(), 1, "the album page read what search kept");
 }
 
 /// While ListenBrainz reads are off a Discover build sends nothing to

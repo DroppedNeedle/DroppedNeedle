@@ -11,9 +11,11 @@ import { AlbumQueryKeyFactory } from './AlbumQueryKeyFactory';
 import { fetchAlbumTracks } from './albumTracks';
 import { PERSIST, PERSIST_PROVIDER } from '$lib/queries/persistedCache';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { isValidMbid } from '$lib/utils/formatting';
-import { getMyAppearanceQuery } from '$lib/features/profile/queries/appearance.svelte';
-import type { TrackPopularityTiers } from '$lib/media/trackPopularity';
+import {
+	popularityTiers,
+	type TrackPopularityFlames,
+	type TrackPopularityTiers
+} from '$lib/media/trackPopularity';
 
 type UserId = string | null | undefined;
 
@@ -47,42 +49,38 @@ export const getAlbumTracksQuery = (getUserId: Getter<UserId>, getAlbumId: Gette
 		};
 	});
 
+/** Most recordings one popularity read takes; the server refuses more. */
+export const MAX_POPULARITY_RECORDINGS = 1000;
+
+/**
+ * ListenBrainz counts for a tracklist's recordings, as tiers for `mode`.
+ * Sends nothing while `mode` is off or not known yet, or before `getReady`.
+ */
 export const getAlbumTrackPopularityQuery = (
-	getRecordingMbids: Getter<(string | null | undefined)[]>
-) => {
-	const recordingMbids = $derived.by(() => {
-		const sorted = getRecordingMbids()
-			.flatMap((id) => (id && isValidMbid(id) ? [id.toLowerCase()] : []))
-			.sort();
-		return sorted.filter((id, index) => id !== sorted[index - 1]);
-	});
-	const canRank = () => recordingMbids.length > 0 && recordingMbids.length <= 1000;
-	const appearance = getMyAppearanceQuery(canRank);
-	return createQuery(() => {
-		const preference = appearance.data?.track_popularity;
-		const threshold = preference?.red_flames_enabled ? preference.red_flame_min_listeners : null;
-		const ids = recordingMbids;
+	getRecordingMbids: Getter<string[]>,
+	getMode: Getter<TrackPopularityFlames | null>,
+	getReady: Getter<boolean>
+) =>
+	createQuery(() => {
+		const ids = getRecordingMbids();
+		const mode = getMode();
 		return {
 			queryKey: AlbumQueryKeyFactory.trackPopularity(ids),
-			enabled: !!authStore.user?.id && canRank(),
+			enabled:
+				!!authStore.user?.id &&
+				getReady() &&
+				mode !== null &&
+				mode !== 'off' &&
+				ids.length > 0 &&
+				ids.length <= MAX_POPULARITY_RECORDINGS,
 			staleTime: STALE_SLOW,
 			retry: false,
 			queryFn: ({ signal }: { signal: AbortSignal }) =>
 				api.v3.POST(v3('/api/v3/albums/track-popularity'), { recording_mbids: ids }, { signal }),
-			select: ({ album_standouts, listener_counts }): TrackPopularityTiers => {
-				const tiers: TrackPopularityTiers = Object.fromEntries(
-					album_standouts.map((id) => [id, 'album_standout'])
-				);
-				if (threshold !== null) {
-					for (const [id, listeners] of Object.entries(listener_counts)) {
-						if (listeners >= threshold) tiers[id] = 'widely_played';
-					}
-				}
-				return tiers;
-			}
+			select: ({ recordings }): TrackPopularityTiers =>
+				popularityTiers(ids, recordings, mode ?? 'off')
 		};
 	});
-};
 
 interface DiscoveryParams {
 	albumId: string;

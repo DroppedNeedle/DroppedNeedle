@@ -82,7 +82,7 @@ pub fn view(stored: Option<Stored>, site: SiteAppearance) -> MyAppearance {
             saved_at: stored.css_saved_at,
         },
         sidebar_expanded: stored.sidebar_expanded,
-        track_popularity: stored.track_popularity,
+        track_popularity_flames: stored.track_popularity_flames,
         site,
         stored: present,
     }
@@ -136,7 +136,7 @@ fn checked(
         css: text,
         enabled: css.enabled,
         sidebar_expanded: update.sidebar_expanded,
-        track_popularity: update.track_popularity,
+        track_popularity_flames: update.track_popularity_flames,
     })
 }
 

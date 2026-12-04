@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 use rusqlite::{OptionalExtension as _, params};
 
-use super::ThemeChoice;
-use super::models::TrackPopularityAppearance;
 use super::sql::{self, AppearanceRow, CssSaveRow};
+use super::{ThemeChoice, TrackPopularityFlames};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
@@ -27,8 +26,8 @@ pub struct Stored {
     pub css_saved_at: Option<i64>,
     /// Whether the desktop sidebar stays expanded.
     pub sidebar_expanded: bool,
-    /// The person's album track popularity appearance.
-    pub track_popularity: TrackPopularityAppearance,
+    /// Which flames their album pages show.
+    pub track_popularity_flames: TrackPopularityFlames,
 }
 
 impl Default for Stored {
@@ -39,7 +38,7 @@ impl Default for Stored {
             enabled: true,
             css_saved_at: None,
             sidebar_expanded: false,
-            track_popularity: TrackPopularityAppearance::default(),
+            track_popularity_flames: TrackPopularityFlames::default(),
         }
     }
 }
@@ -52,10 +51,7 @@ impl From<AppearanceRow> for Stored {
             enabled: row.custom_css_enabled,
             css_saved_at: row.css_saved_at.map(|at| at.0),
             sidebar_expanded: row.sidebar_expanded,
-            track_popularity: TrackPopularityAppearance {
-                red_flames_enabled: row.red_flames_enabled,
-                red_flame_min_listeners: row.red_flame_min_listeners,
-            },
+            track_popularity_flames: row.track_popularity_flames,
         }
     }
 }
@@ -71,8 +67,8 @@ pub struct Change {
     pub enabled: Option<bool>,
     /// Whether the desktop sidebar stays expanded.
     pub sidebar_expanded: Option<bool>,
-    /// The red flame switch and cutoff.
-    pub track_popularity: Option<TrackPopularityAppearance>,
+    /// Which flames album pages show.
+    pub track_popularity_flames: Option<TrackPopularityFlames>,
 }
 
 /// What a write found.
@@ -157,8 +153,8 @@ impl AppearanceStore {
                 if let Some(sidebar_expanded) = change.sidebar_expanded {
                     next.sidebar_expanded = sidebar_expanded;
                 }
-                if let Some(track_popularity) = change.track_popularity {
-                    next.track_popularity = track_popularity;
+                if let Some(flames) = change.track_popularity_flames {
+                    next.track_popularity_flames = flames;
                 }
                 if let Some(css) = change.css
                     && css != next.css
@@ -180,8 +176,7 @@ impl AppearanceStore {
                         next.css_saved_at.map(Millis),
                         next.sidebar_expanded,
                         Millis(now),
-                        next.track_popularity.red_flames_enabled,
-                        next.track_popularity.red_flame_min_listeners
+                        next.track_popularity_flames
                     ],
                 )?;
                 Ok(Written::Saved(next))

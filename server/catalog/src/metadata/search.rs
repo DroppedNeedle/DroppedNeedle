@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use droppedneedle_providers::listenbrainz::ListenBrainzCredentials;
+use droppedneedle_providers::listenbrainz::{self, RecordingCounts};
 use droppedneedle_providers::musicbrainz::{
     Criticality, OnEmpty, RecordingSearchHit, RecordingSearchRelease, ReleaseGroupRef, SearchTerm,
     forgiving_term, hit_score, recording_release_group_rank,
@@ -591,9 +591,7 @@ impl Catalog {
         let (groups, missing_groups) = self
             .kept_counts(release_groups, shared::listen_count_key)
             .await;
-        let (tracks, missing_tracks) = self
-            .kept_counts(recordings, recording_listen_count_key)
-            .await;
+        let (tracks, missing_tracks) = self.kept_recording_listens(recordings).await;
         if fill {
             self.fill_listen_counts(client, missing_groups, missing_tracks);
         }
@@ -615,6 +613,36 @@ impl Catalog {
             match row {
                 Some(Some(count)) => {
                     counts.insert(id.to_ascii_lowercase(), count);
+                }
+                Some(None) => {}
+                None => missing.push(id.clone()),
+            }
+        }
+        (counts, missing)
+    }
+
+    /// The listen counts the shared recording rows keep for `recordings`,
+    /// fresh or not, by lowercase id, and the ids with no row.
+    async fn kept_recording_listens(
+        &self,
+        recordings: &[String],
+    ) -> (HashMap<String, i64>, Vec<String>) {
+        let keys: Vec<CacheKey> = recordings
+            .iter()
+            .map(|id| listenbrainz::recording_counts_key(id))
+            .collect();
+        let rows = self
+            .upstream()
+            .cache()
+            .peek_many::<RecordingCounts>(&keys)
+            .await;
+        let mut counts = HashMap::new();
+        let mut missing = Vec::new();
+        for (id, row) in recordings.iter().zip(rows) {
+            match row {
+                Some(Some(row)) => {
+                    let listens = i64::try_from(row.listens).unwrap_or(i64::MAX);
+                    counts.insert(id.to_ascii_lowercase(), listens);
                 }
                 Some(None) => {}
                 None => missing.push(id.clone()),
@@ -726,21 +754,8 @@ impl Catalog {
                 .await?;
         }
         if !recordings.is_empty() {
-            cache
-                .fetch_each(
-                    recordings,
-                    recording_listen_count_key,
-                    Policy::LISTENBRAINZ_RECORDING,
-                    |missing| async move {
-                        client
-                            .recording_popularity(
-                                &missing,
-                                &ListenBrainzCredentials::default(),
-                                priority,
-                            )
-                            .await
-                    },
-                )
+            client
+                .cached_recording_popularity(cache, recordings, priority)
                 .await?;
         }
         Ok(())
@@ -750,14 +765,6 @@ impl Catalog {
 /// How often a background fetch of search listen counts starts while they
 /// keep failing.
 const LISTENS_RETRY: Duration = Duration::from_secs(60);
-
-/// The cache key of one recording's listen count.
-fn recording_listen_count_key(recording_mbid: &str) -> CacheKey {
-    CacheKey::new(
-        Source::ListenBrainz,
-        &["rec_popularity", &recording_mbid.trim().to_lowercase()],
-    )
-}
 
 /// The MusicBrainz ids of one search's rows, per bucket.
 #[derive(Debug, Clone, Copy)]

@@ -810,7 +810,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** The most played recordings on the displayed tracklist. */
+        /** ListenBrainz counts for the recordings on the displayed tracklist. */
         post: operations["album_track_popularity"];
         delete?: never;
         options?: never;
@@ -12124,13 +12124,14 @@ export interface components {
             /** @description MusicBrainz recording IDs, across all discs of the edition. */
             recording_mbids: string[];
         };
-        /** @description ListenBrainz counts and rankings for the displayed album tracklist. */
+        /**
+         * @description ListenBrainz counts for the displayed album tracklist. A recording
+         *     ListenBrainz has no count for is left out.
+         */
         AlbumTrackPopularityResponse: {
-            /** @description Up to three standouts, ranked by community plays on this tracklist. */
-            album_standouts: string[];
-            /** @description Distinct listeners, keyed by MusicBrainz recording ID. */
-            listener_counts: {
-                [key: string]: number;
+            /** @description Counts keyed by lowercase MusicBrainz recording ID. */
+            recordings: {
+                [key: string]: components["schemas"]["RecordingPopularity"];
             };
         };
         /**
@@ -12586,8 +12587,8 @@ export interface components {
             sidebar_expanded?: boolean;
             /** @description The theme to use. */
             theme?: components["schemas"]["ThemeChoice"];
-            /** @description The red flame switch and listener cutoff. */
-            track_popularity?: components["schemas"]["TrackPopularityAppearance"];
+            /** @description Which flames album pages show on popular tracks. */
+            track_popularity_flames?: components["schemas"]["TrackPopularityFlames"];
         };
         /**
          * @description What Apply did with a finding.
@@ -21334,8 +21335,8 @@ export interface components {
             stored: boolean;
             /** @description The theme the caller chose, or null while they chose none. */
             theme?: null | components["schemas"]["ThemeChoice"];
-            /** @description How to mark widely played tracks in the album view. */
-            track_popularity: components["schemas"]["TrackPopularityAppearance"];
+            /** @description Which flames album pages show on popular tracks. */
+            track_popularity_flames: components["schemas"]["TrackPopularityFlames"];
         };
         /** @description The caller's choices for their music apps. */
         MyConnectApps: {
@@ -25176,6 +25177,19 @@ export interface components {
          * @enum {string}
          */
         RecipeQuality: "below_192" | "192_255" | "256_319" | "320_plus" | "cd" | "24_48" | "24_96" | "24_192" | "hi_res" | "custom";
+        /** @description One recording's ListenBrainz counts. */
+        RecordingPopularity: {
+            /**
+             * Format: int64
+             * @description Distinct listeners behind them.
+             */
+            listeners: number;
+            /**
+             * Format: int64
+             * @description Plays.
+             */
+            listens: number;
+        };
         /** @description A minted recovery code. The code appears here once, never again. */
         RecoveryCodeResponse: {
             /**
@@ -29292,16 +29306,11 @@ export interface components {
              */
             play_count: number;
         };
-        /** @description A person's red flame preferences for album tracklists. */
-        TrackPopularityAppearance: {
-            /**
-             * Format: int32
-             * @description Minimum distinct ListenBrainz listeners. Kept when the switch is off.
-             */
-            red_flame_min_listeners: number;
-            /** @description Show a red flame on recordings that meet the cutoff. */
-            red_flames_enabled: boolean;
-        };
+        /**
+         * @description Which flames a person's album pages show on popular tracks.
+         * @enum {string}
+         */
+        TrackPopularityFlames: "off" | "standouts" | "all";
         /** @description A 30-second track preview. Empty (no URL) means no provider had one. */
         TrackPreviewResponse: {
             /**
@@ -32458,7 +32467,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Popular recordings on this tracklist */
+            /** @description Counts for the recordings on this tracklist */
             200: {
                 headers: {
                     [name: string]: unknown;
