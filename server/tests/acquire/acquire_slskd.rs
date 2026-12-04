@@ -13,6 +13,7 @@ use droppedneedle_acquire::client_error::{ClientError, Service};
 use droppedneedle_acquire::slskd;
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1109,6 +1110,91 @@ async fn a_refill_past_an_offline_peer_waits_rather_than_ends() {
         .await
         .expect_err("the only peer with track 2 is offline");
     assert!(matches!(err, SourceError::Unavailable(_)), "{err:?}");
+}
+
+/// When every album rung finds nothing, the artist-only rungs ask slskd
+/// for at most 30 peers and 2,000 files and the album rungs for slskd's own
+/// limits, and every search is deleted once read, so none piles up in
+/// slskd's search database (#735).
+#[tokio::test]
+async fn artist_only_rungs_ask_for_less_and_every_search_is_deleted() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let repo = repository(&mock);
+    mock.script_responses(Vec::new());
+    mock.script_query("Cave", vec![album_peer("someone", "flac")]);
+    let found = repo
+        .search_album("Cave", "Some Album", None)
+        .await
+        .expect("search runs");
+    assert!(!found.is_empty(), "the artist-only rung answers");
+
+    let artist_only = slskd::artist_only_queries("Cave");
+    let texts = mock.search_texts();
+    assert_eq!(texts.last().map(String::as_str), Some("Cave"), "{texts:?}");
+    for (text, limits) in texts.iter().zip(mock.search_limits()) {
+        let expected = artist_only.contains(text).then_some((30, 2_000));
+        assert_eq!(limits, expected, "{text}");
+    }
+    assert_eq!(mock.deleted_searches(), texts.len(), "every search deleted");
+}
+
+/// An slskd whose searches never complete, counting the searches started
+/// and deleted.
+#[derive(Clone, Default)]
+struct OpenSearchHttp {
+    started: Arc<AtomicUsize>,
+    deleted: Arc<AtomicUsize>,
+}
+
+const OPEN_SEARCH: &[u8] = br#"{"id": "s1", "state": "InProgress", "isComplete": false}"#;
+
+impl SlskdHttp for OpenSearchHttp {
+    async fn get(&self, _: &[&str], _: &[(&str, &str)]) -> Result<HttpReply, HttpFault> {
+        Ok(HttpReply {
+            status: 200,
+            retry_after: None,
+            body: OPEN_SEARCH.to_vec(),
+        })
+    }
+    async fn post(&self, _: &[&str], _: Vec<u8>) -> Result<HttpReply, HttpFault> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        Ok(HttpReply {
+            status: 200,
+            retry_after: None,
+            body: OPEN_SEARCH.to_vec(),
+        })
+    }
+    async fn delete(&self, _: &[&str], _: &[(&str, &str)]) -> Result<HttpReply, HttpFault> {
+        self.deleted.fetch_add(1, Ordering::SeqCst);
+        Ok(HttpReply {
+            status: 204,
+            retry_after: None,
+            body: Vec::new(),
+        })
+    }
+}
+
+/// A search slskd has not finished by the deadline is still gathering
+/// answers: it is left for slskd to finish, never deleted under it.
+#[tokio::test(start_paused = true)]
+async fn a_search_still_running_is_not_deleted() {
+    let http = OpenSearchHttp::default();
+    let repo = SlskdRepository::new(
+        SlskdClient::new(http.clone()),
+        "http://slskd.invalid",
+        MOCK_API_KEY,
+        std::env::temp_dir().join("slskd-unused-open-search"),
+        test_policy(),
+    );
+
+    let found = repo
+        .search_track("Cave", "Song", None)
+        .await
+        .expect("a search that runs out of time is not an error");
+
+    assert!(found.is_empty());
+    assert!(http.started.load(Ordering::SeqCst) > 0, "searches started");
+    assert_eq!(http.deleted.load(Ordering::SeqCst), 0, "none deleted");
 }
 
 // Quality policy at the pick, through the production client builder.

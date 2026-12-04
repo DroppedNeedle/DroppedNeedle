@@ -14,13 +14,13 @@ use droppedneedle_library::tags::format_for_extension;
 use tokio::sync::Semaphore;
 use unicode_normalization::UnicodeNormalization;
 
-use super::client::SlskdClient;
+use super::client::{SearchLimits, SlskdClient};
 use super::http::SlskdHttp;
 use super::models::{
     SlskdEnqueueResponse, SlskdServerState, SlskdTransfer, SlskdUserSearchResponse,
 };
 use super::policy::DownloadPolicy;
-use super::query::{album_query_ladder, track_query_ladder};
+use super::query::{album_query_ladder, artist_only_queries, track_query_ladder};
 use crate::client_error::{ClientError, Service};
 use crate::landing::DownloadsFolder;
 
@@ -28,6 +28,15 @@ use crate::landing::DownloadsFolder;
 /// the mount. Small: it is a settings-page check
 /// and a wrong mount makes each a full walk.
 const DIAGNOSIS_SAMPLE: usize = 3;
+
+/// What the artist-only rungs ask for: enough to find one folder. At
+/// slskd's own limits of 250 responses and 25,000 files (slskd 0.26.2,
+/// Soulseek.NET 10.0.2), a short or common name brought back enough to run
+/// slskd out of memory (#735).
+const ARTIST_ONLY_LIMITS: SearchLimits = SearchLimits {
+    responses: 30,
+    files: 2_000,
+};
 
 /// What slskd's status says while it is not logged in to Soulseek.
 const NOT_LOGGED_IN: &str = "slskd is running but not logged in to the Soulseek network";
@@ -261,8 +270,10 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         album_title: &str,
         year: Option<i32>,
     ) -> Result<Vec<SearchResult>, ClientError> {
+        let artist_only = artist_only_queries(artist_name);
         for query in album_query_ladder(artist_name, album_title, year) {
-            let results = self.run_search(&query).await?;
+            let limits = artist_only.contains(&query).then_some(ARTIST_ONLY_LIMITS);
+            let results = self.run_search(&query, limits).await?;
             if !results.is_empty() {
                 return Ok(results);
             }
@@ -280,7 +291,7 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         album_title: Option<&str>,
     ) -> Result<Vec<SearchResult>, ClientError> {
         for query in track_query_ladder(artist_name, track_title, album_title) {
-            let results = self.run_search(&query).await?;
+            let results = self.run_search(&query, None).await?;
             if !results.is_empty() {
                 return Ok(results);
             }
@@ -527,30 +538,54 @@ impl<T: SlskdHttp> SlskdRepository<T> {
             .map_err(|err| ClientError::transport(Service::Slskd, err.to_string()))
     }
 
-    /// Run one query rung: start the search, then poll past the search
-    /// window by the completion grace.
-    async fn run_search(&self, query: &str) -> Result<Vec<SearchResult>, ClientError> {
+    /// Run one query rung: start the search and poll past the search
+    /// window by the completion grace. Once slskd has finished it and its
+    /// responses are read, delete it, so searches don't pile up in slskd's
+    /// search database (#735). One still running when the wait ends, or
+    /// whose read failed, is left to slskd.
+    async fn run_search(
+        &self,
+        query: &str,
+        limits: Option<SearchLimits>,
+    ) -> Result<Vec<SearchResult>, ClientError> {
         let _permit = self
             .search_permits
             .acquire()
             .await
             .map_err(|err| ClientError::transport(Service::Slskd, err.to_string()))?;
         let timeout = self.policy.search_timeout;
-        let search = self.client.start_search(query, timeout).await?;
+        let search = self.client.start_search(query, timeout, limits).await?;
+        let Some(results) = self.read_search(&search.id, timeout).await? else {
+            return Ok(Vec::new());
+        };
+        if let Err(error) = self.client.delete_search(&search.id).await {
+            tracing::warn!(search_id = %search.id, %error, "slskd search not deleted");
+        }
+        Ok(results)
+    }
+
+    /// Poll one started search until it completes and read its responses,
+    /// or `None` when its window and grace pass first: slskd restarts a
+    /// search's timeout on every answer, so a slow trickle can outlast it.
+    async fn read_search(
+        &self,
+        search_id: &str,
+        timeout: std::time::Duration,
+    ) -> Result<Option<Vec<SearchResult>>, ClientError> {
         let deadline = tokio::time::Instant::now() + timeout + self.policy.completion_grace;
         loop {
             if tokio::time::Instant::now() >= deadline {
                 tracing::warn!(
-                    search_id = %search.id,
+                    %search_id,
                     waited_secs = (timeout + self.policy.completion_grace).as_secs(),
                     "slskd search did not complete in time"
                 );
-                return Ok(Vec::new());
+                return Ok(None);
             }
-            let state = self.client.get_search_state(&search.id).await?;
+            let state = self.client.get_search_state(search_id).await?;
             if state.is_complete {
-                let responses = self.client.get_search_responses(&search.id).await?;
-                return Ok(parse_search_responses(&responses));
+                let responses = self.client.get_search_responses(search_id).await?;
+                return Ok(Some(parse_search_responses(&responses)));
             }
             tokio::time::sleep(self.policy.poll_interval).await;
         }
