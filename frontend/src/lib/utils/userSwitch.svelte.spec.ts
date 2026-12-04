@@ -1,7 +1,7 @@
 import { entries } from 'idb-keyval';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$lib/utils/fullPageLoad', () => ({ loadPage: vi.fn() }));
 
 import { queryClient } from '$lib/queries/QueryClient';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';

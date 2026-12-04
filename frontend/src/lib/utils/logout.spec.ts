@@ -3,14 +3,13 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
 	apiLogout: vi.fn(),
 	cleanup: vi.fn(),
-	goto: vi.fn()
+	loadPage: vi.fn()
 }));
 
 vi.mock('$app/environment', () => ({ browser: true }));
-vi.mock('$app/navigation', () => ({ goto: state.goto }));
-vi.mock('$app/paths', () => ({ base: '' }));
 vi.mock('$lib/api/client', () => ({ api: { v3: { POST: state.apiLogout } } }));
 vi.mock('$lib/utils/userSessionCleanup', () => ({ clearUserSessionState: state.cleanup }));
+vi.mock('$lib/utils/fullPageLoad', () => ({ loadPage: state.loadPage }));
 
 import { logout } from './logout';
 
@@ -19,11 +18,11 @@ beforeEach(() => {
 	state.apiLogout.mockResolvedValue(undefined);
 	state.cleanup.mockReset();
 	state.cleanup.mockResolvedValue(undefined);
-	state.goto.mockReset();
-	state.goto.mockResolvedValue(undefined);
+	state.loadPage.mockReset();
 });
 
-it('finishes logout navigation when session cleanup rejects after the revoke attempt', async () => {
+// A full page load, so the sign-in page's stylesheet does not outlast it into the app.
+it('finishes logout with a full page load when session cleanup rejects after the revoke attempt', async () => {
 	state.apiLogout.mockRejectedValueOnce(new Error('revoke unavailable'));
 	state.cleanup.mockRejectedValueOnce(new Error('IndexedDB unavailable'));
 
@@ -31,5 +30,5 @@ it('finishes logout navigation when session cleanup rejects after the revoke att
 
 	expect(state.apiLogout).toHaveBeenCalledWith('/api/v3/auth/logout');
 	expect(state.cleanup).toHaveBeenCalledOnce();
-	expect(state.goto).toHaveBeenCalledWith('/login?local');
+	expect(state.loadPage).toHaveBeenCalledWith('/login?local');
 });
