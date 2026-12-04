@@ -1,15 +1,14 @@
 <!--
 	The way into a person's year from Profile: this year, its plays and
-	minutes so far, and Open. It shows all year, under the review's minimum
-	too; the counts wait for the read and are left out if it fails. A year
-	with enough plays opens on its story.
+	hours so far, and Open. It shows all year, under the review's minimum
+	too; the counts wait for the read and are left out if it fails.
 -->
 <script lang="ts">
 	import { ArrowRight } from 'lucide-svelte';
 	import { getYearReviewQuery } from '$lib/features/year/queries/year.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { count, minutes } from './yearFormat';
+	import { count, hours } from './yearFormat';
 
 	const year = new Date().getFullYear();
 	const reviewQuery = getYearReviewQuery(() => year);
@@ -19,9 +18,7 @@
 <Card
 	variant="paper"
 	padding="none"
-	href={withBasePath(
-		review && review.state !== 'too_few_plays' ? '/your-year?story' : '/your-year'
-	)}
+	href={withBasePath('/your-year')}
 	aria-label="Your year {year}"
 >
 	<div class="yr-card__row">
@@ -35,8 +32,8 @@
 					{count(review.plays)}
 					{review.plays === 1 ? 'play' : 'plays'}
 					{#if review.state !== 'too_few_plays'}
-						· {count(minutes(review.listened_ms))}
-						{minutes(review.listened_ms) === 1 ? 'minute' : 'minutes'}
+						· {count(hours(review.listened_ms))}
+						{hours(review.listened_ms) === 1 ? 'hour' : 'hours'}
 					{/if}
 				</span>
 			{/if}

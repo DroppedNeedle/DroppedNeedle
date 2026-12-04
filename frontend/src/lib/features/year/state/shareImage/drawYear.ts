@@ -1,5 +1,6 @@
 import { albumArtworkPath, artistArtworkPath, coverPath } from '$lib/api/covers';
 import { isValidMbid } from '$lib/utils/formatting';
+import { hours as floorHours } from '../../components/yearFormat';
 import type { YearReview } from '../../queries/year.svelte';
 import type { LoadImage } from './loadImage';
 import { INK } from './palette';
@@ -44,8 +45,8 @@ const BARS = [4, 8, 4, 10, 4, 6, 4, 8, 4, 4, 10, 4, 6, 4, 8, 4];
 
 const numbers = new Intl.NumberFormat('en-US');
 
-function minutes(review: YearReview): string {
-	return numbers.format(Math.floor(review.listened_ms / 60_000));
+function hours(review: YearReview): string {
+	return numbers.format(floorHours(review.listened_ms));
 }
 
 // Each image's route is picked as AlbumImage and ArtistImage pick it: the
@@ -196,7 +197,7 @@ async function drawStory(review: YearReview, load: LoadImage): Promise<HTMLCanva
 	const artists = review.top_artists;
 	const [cover, photo] = await loadAll(load, [albumArt(albums[0], 540), artistPhoto(artists[0])]);
 
-	const stats: [string, string][] = [[minutes(review), 'MINUTES']];
+	const stats: [string, string][] = [[hours(review), 'HOURS']];
 	if (review.new_artists) stats.push([numbers.format(review.new_artists.count), 'NEW ARTISTS']);
 	const albumNames = albums.slice(0, 5).map((album) => album.name);
 	const artistNames = artists.slice(0, 5).map((artist) => artist.name);
@@ -208,7 +209,7 @@ async function drawStory(review: YearReview, load: LoadImage): Promise<HTMLCanva
 		[RANK, '12345'],
 		[NAME, [...artistNames, ...albumNames].join(' ') || 'H'],
 		[STAT, stats.map(([value]) => value).join(' ')],
-		[STAT_LABEL, 'MINUTES NEW ARTISTS'],
+		[STAT_LABEL, 'HOURS NEW ARTISTS'],
 		[MARK, 'DN'],
 		[BRAND, 'DROPPEDNEEDLE']
 	]);
@@ -256,7 +257,7 @@ async function drawSquare(review: YearReview, load: LoadImage): Promise<HTMLCanv
 		shown.map((album) => albumArt(album, cell))
 	);
 	const year = String(review.year);
-	const time = `${minutes(review)} MINUTES`;
+	const time = `${hours(review)} HOURS`;
 	await loadFaces([
 		[BAND_YEAR, year],
 		[BAND, `${time} DROPPEDNEEDLE`]
@@ -281,7 +282,7 @@ async function drawSquare(review: YearReview, load: LoadImage): Promise<HTMLCanv
 
 /**
  * Draw a person's year as a share image in one fixed dark look. It shows
- * the year, their top artists and albums and their minutes, and never their
+ * the year, their top artists and albums and their hours, and never their
  * name or the server's address. Covers come through `load`; one that
  * cannot be had is drawn as its placeholder.
  */

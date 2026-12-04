@@ -12,18 +12,20 @@
 	interface Props {
 		review: YearReview;
 		look?: 'primary' | 'outline';
+		size?: 'display' | 'display-sm';
 	}
 
-	let { review, look = 'primary' }: Props = $props();
+	let { review, look = 'primary', size }: Props = $props();
 
 	let open = $state(false);
+	const buttonSize = $derived(size ?? (look === 'primary' ? 'display' : 'display-sm'));
 </script>
 
 {#if review.state !== 'too_few_plays'}
 	<Button
 		variant={look}
-		size={look === 'primary' ? 'display' : 'display-sm'}
-		icon={look === 'primary' ? ImageIcon : undefined}
+		size={buttonSize}
+		icon={buttonSize === 'display' ? ImageIcon : undefined}
 		onclick={() => (open = true)}
 	>
 		Save image

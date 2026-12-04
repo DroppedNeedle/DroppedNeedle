@@ -19,7 +19,9 @@ export const INK = {
 	rank: '#4d604d',
 	/** --dn-vinyl and --dn-vinyl-groove */
 	vinyl: '#0b0e0c',
-	groove: '#2b342b'
+	groove: '#2b342b',
+	/** --dn-paper */
+	paper: '#f6f3e8'
 } as const;
 
 /** --color-cover-*: the placeholder pairs coverPlaceholder() names. */

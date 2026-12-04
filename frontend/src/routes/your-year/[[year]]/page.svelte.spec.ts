@@ -120,7 +120,7 @@ describe('a year in review', () => {
 		await expect.element(hero.getByRole('heading', { level: 1, name: '2025' })).toBeVisible();
 		await expect.element(hero.getByText('No. 1 album')).toBeVisible();
 		await expect.element(hero.getByText('Artist 1 · 100 PLAYS')).toBeVisible();
-		await expect.element(hero.getByText('7,080', { exact: true })).toBeVisible();
+		await expect.element(hero.getByText('118', { exact: true })).toBeVisible();
 
 		expect(await regionNames()).toEqual([
 			'Your year',

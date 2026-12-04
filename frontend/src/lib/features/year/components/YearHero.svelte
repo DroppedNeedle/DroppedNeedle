@@ -14,7 +14,7 @@
 	import SaveImageButton from './SaveImageButton.svelte';
 	import StoryButton from './StoryButton.svelte';
 	import YearSwitch from './YearSwitch.svelte';
-	import { count, day, minutes, plays } from './yearFormat';
+	import { count, day, hours, plays } from './yearFormat';
 
 	interface Props {
 		review: YearReview;
@@ -24,7 +24,7 @@
 	let { review, years }: Props = $props();
 
 	const stats = $derived<Stat[]>([
-		{ label: 'Minutes', value: count(minutes(review.listened_ms)) },
+		{ label: 'Hours', value: count(hours(review.listened_ms)) },
 		{ label: 'Plays', value: count(review.plays) },
 		{ label: 'Artists', value: count(review.artists) },
 		...(review.new_artists ? [{ label: 'New to you', value: count(review.new_artists.count) }] : [])
@@ -45,7 +45,7 @@
 		<StatRow {stats} label="Your year in numbers" class="yr-hero__stats" />
 		<div class="yr-hero__actions">
 			<StoryButton {review} autoOpen={page.url.searchParams.has('story')} />
-			<SaveImageButton {review} look="outline" />
+			<SaveImageButton {review} look="outline" size="display" />
 			<YearSwitch {years} year={review.year} />
 		</div>
 	</div>
