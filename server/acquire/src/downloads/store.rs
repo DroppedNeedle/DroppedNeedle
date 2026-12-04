@@ -96,12 +96,13 @@ pub struct TaskRow {
     pub downloaded_bytes: i64,
     /// Picked candidate quality (format label), once picked.
     pub quality_format: Option<String>,
-    /// Fetch source: `soulseek`, `usenet`, or `plugin:<key>`.
+    /// Fetch source: `soulseek`, `usenet`, `deezer` or `plugin:<key>`. A
+    /// pick names it, and each attempt moves it to the attempt's source.
     pub source: String,
     /// Download client that owns the transfer (`slskd`, `sabnzbd`).
     pub download_client: String,
-    /// Source username (soulseek) or linked marker (usenet persists `""`,
-    /// never NULL, see issue #245; NULL means never linked).
+    /// The Soulseek peer of the copy the task fetches: the picked one,
+    /// then each attempt's own. None on any other source.
     pub source_username: Option<String>,
     /// Search job id that produced the picked candidate, once linked.
     pub search_job_id: Option<String>,
@@ -763,6 +764,23 @@ impl<'conn> DownloadStore<'conn> {
                 task_id,
                 picked_by_person
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Name the source the task's newest attempt is on and that attempt's
+    /// Soulseek peer (`None` on any other source), so the task reads what
+    /// it is really fetching from.
+    pub fn set_task_source(
+        &self,
+        task_id: &str,
+        source: &str,
+        peer: Option<&str>,
+        now: f64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            sql::SET_TASK_SOURCE.text(),
+            rusqlite::params![source, peer, ms(now), task_id],
         )?;
         Ok(())
     }

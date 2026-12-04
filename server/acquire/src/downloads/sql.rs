@@ -119,6 +119,10 @@ droppedneedle_kernel::sql! {
     pub(super) LINK_CANDIDATE = "UPDATE download_tasks SET source = ?1, source_username = ?2, \
              search_job_id = ?3, candidate_index = ?4, updated_at = ?5, \
              picked_by_person = ?7 WHERE id = ?6";
+    /// Name the source a task's newest attempt (`?1`) is on and that
+    /// attempt's Soulseek peer (`?2`, NULL on any other source).
+    pub(super) SET_TASK_SOURCE = "UPDATE download_tasks \
+             SET source = ?1, source_username = ?2, updated_at = ?3 WHERE id = ?4";
     /// Reimport guard: a failed or partial task with an attempt whose handle
     /// still names its files and whose cleanup has not run.
     /// The request history's `reimportable` filter repeats this test.

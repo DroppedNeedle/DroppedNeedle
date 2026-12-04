@@ -154,11 +154,12 @@ fn verdict_quarantine(
 }
 
 /// Whether a person picked the copy this attempt fetches: they picked
-/// the task's candidate from a search, it is on the attempt's source, and
-/// this is that source's first attempt, the one the pick is enqueued as
-/// (later ones search). A copy the automatic search review took is not.
-fn picked_by_hand(task: &TaskRow, attempt: &AttemptRow) -> bool {
-    task.picked_by_person && attempt.source == task.source && attempt.candidate_index == 0
+/// the task's candidate from a search, and the attempt's handle says it
+/// fetches exactly that candidate. The task's source follows every
+/// attempt, so it never tells a pick from a failover. A copy the
+/// automatic search review took is not.
+fn picked_by_hand(task: &TaskRow, handle: &SourceHandle) -> bool {
+    task.picked_by_person && handle.pinned
 }
 
 impl DownloadWorker {
@@ -181,8 +182,8 @@ impl DownloadWorker {
         if let Ok(mut backoff) = self.poll_backoff.lock() {
             backoff.retain(|(tag, _), _| pass.sources.iter().any(|source| source.tag() == *tag));
         }
-        // Grouped by the source of each task's live attempt; the task row's
-        // own source names only a candidate a person picked.
+        // Grouped by the source of each task's live attempt, the client its
+        // poll asks.
         let mut rounds: HashMap<Option<SourceTag>, Vec<&TaskRow>> = HashMap::new();
         for task in &tasks {
             let Some(attempts) = self.attempts(&task.id).await else {
@@ -291,7 +292,7 @@ impl DownloadWorker {
                 let soulseek = attempt.row.source == SourceTag::Soulseek;
                 let sample = memory.sample(&progress, now, soulseek);
                 let give_way_waited = (soulseek
-                    && !picked_by_hand(task, &attempt.row)
+                    && !picked_by_hand(task, &handle)
                     && handled_count(&attempts, None) < pass.config.max_failover_attempts)
                     .then_some(now - memory.give_way_from);
                 self.store_poll_memory(&task.id, &memory);

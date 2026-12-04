@@ -52135,12 +52135,12 @@
           "attempt_number": {
             "type": "integer",
             "format": "int64",
-            "description": "Sources tried so far, this one included."
+            "description": "Attempts made so far, this one included."
           },
           "attempt_total": {
             "type": "integer",
             "format": "int64",
-            "description": "Sources the task may try in all."
+            "description": "Attempts the task may make in all."
           },
           "bytes_downloaded": {
             "type": "integer",
@@ -52326,12 +52326,12 @@
           "attempt_number": {
             "type": "integer",
             "format": "int64",
-            "description": "Sources tried so far."
+            "description": "Attempts made so far."
           },
           "attempt_total": {
             "type": "integer",
             "format": "int64",
-            "description": "Sources the task may try in all."
+            "description": "Attempts the task may make in all."
           },
           "candidate_index": {
             "type": [

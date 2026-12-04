@@ -355,6 +355,84 @@ pub fn worker_with(
     ))
 }
 
+/// A worker over the saved SABnzbd client and Newznab indexers, on a
+/// clock the test drives.
+pub async fn worker_with_newznab(
+    platform: &Platform,
+    journal: Arc<Journal>,
+    clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
+    settings: &ConfigStore,
+    dir: &Path,
+) -> Arc<DownloadWorker> {
+    use super::bundles::{closed_catalog, idle_host};
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
+
+    let (library, _) = super::library::library_at(platform);
+    let targets = Arc::new(Targets::new(
+        journal.clone(),
+        Arc::new(FixedAlbums::default()),
+        closed_catalog(&platform.db).await,
+    ));
+    let plugins = idle_host(platform, library.core.clone());
+    let http = HttpClientFactory::new().expect("http");
+    let newznab = Providers::unpaced_on(
+        Arc::new(ReqwestWire::new(&http)),
+        Arc::clone(&clock),
+        ProviderEndpoints::closed(),
+    )
+    .newznab;
+    let clients = Arc::new(LiveClients::new(
+        http.no_redirect().clone(),
+        http.same_host_redirects().clone(),
+        http.public_no_redirect().clone(),
+        newznab,
+        ClientLives::new(settings),
+        dir.join("slskd"),
+        journal.clone(),
+        targets.clone(),
+        plugins.clone(),
+        droppedneedle_acquire::test_support::deemix_wiring(settings, clock, &Providers::closed())
+            .expect("deemix wiring"),
+    ));
+    let landing = Arc::new(LandingService::new(
+        journal.clone(),
+        Arc::new(LibraryLanding::new(
+            &library,
+            library.imports.releases.clone(),
+        )),
+        settings.live(),
+        dir.join("held"),
+        settings.live(),
+        settings.live(),
+    ));
+    let worker_settings = Arc::new(WorkerSettings::new(settings, clients));
+    Arc::new(DownloadWorker::new(
+        journal,
+        worker_settings.clone(),
+        SourceReadiness::new(worker_settings),
+        platform.events.clone(),
+        Default::default(),
+        WorkerPorts {
+            landing,
+            plugins,
+            targets,
+        },
+    ))
+}
+
+/// The one file every Soulseek peer of these tests offers.
+pub const PEER_FILE: &str = "@@music\\artist\\album\\01 Track.flac";
+
+/// A Soulseek peer offering the album as one file, [`PEER_FILE`].
+pub fn soulseek_peer(index: i64) -> Value {
+    json!({"username": format!("peer-{index}"), "hasFreeUploadSlot": true,
+        "uploadSpeed": 1_000_000, "queueLength": 0, "fileCount": 1, "lockedFileCount": 0,
+        "lockedFiles": [], "token": 1,
+        "files": [{"filename": PEER_FILE, "size": 30_000_000, "extension": "flac",
+                   "bitDepth": 16, "sampleRate": 44_100, "length": 200}]})
+}
+
 struct FixedLauncher(Arc<FixedConnection>);
 
 impl PluginLauncher for FixedLauncher {

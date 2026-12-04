@@ -15924,12 +15924,12 @@ export interface components {
         DownloadProgress: {
             /**
              * Format: int64
-             * @description Sources tried so far, this one included.
+             * @description Attempts made so far, this one included.
              */
             attempt_number: number;
             /**
              * Format: int64
-             * @description Sources the task may try in all.
+             * @description Attempts the task may make in all.
              */
             attempt_total: number;
             /**
@@ -16023,12 +16023,12 @@ export interface components {
             artist_name: string;
             /**
              * Format: int64
-             * @description Sources tried so far.
+             * @description Attempts made so far.
              */
             attempt_number: number;
             /**
              * Format: int64
-             * @description Sources the task may try in all.
+             * @description Attempts the task may make in all.
              */
             attempt_total: number;
             /** Format: int64 */
