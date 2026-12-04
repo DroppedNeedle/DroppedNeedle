@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -9,9 +10,8 @@
 	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
-	import Button from '$lib/ui/Button.svelte';
+	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
 	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
-	import LibraryColumnHeader from './LibraryColumnHeader.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -26,7 +26,8 @@
 	import type {
 		ArtistSort,
 		LibraryArtistScope,
-		ArtistView
+		ArtistView,
+		PlayStatView
 	} from '$lib/features/library/queries/types';
 	import { artistHref } from '$lib/utils/entityRoutes';
 	import { Disc3, LayoutGrid, List, Mic, Search, UsersRound, X } from 'lucide-svelte';
@@ -56,12 +57,10 @@
 
 	const columnLabels = {
 		releases: 'Releases',
+		tracks: 'Tracks',
 		added: 'Date added',
 		plays: 'My plays',
-		lastPlayed: 'Last played',
-		tracks: 'Tracks',
-		identity: 'MusicBrainz',
-		note: 'Disambiguation'
+		lastPlayed: 'Last played'
 	};
 	type Column = keyof typeof columnLabels;
 	const tableLayout = $derived(page.url.searchParams.get('layout') === 'list');
@@ -72,12 +71,14 @@
 			'plays'
 		])
 	);
-	const tableWidth = $derived(
-		`minmax(9rem, 1fr) ${columns.map((column) => (column === 'note' ? 'minmax(8rem, 12rem)' : 'minmax(5rem, 8rem)')).join(' ')}`
+	// The table's columns stand side by side from a laptop's width; narrower,
+	// each row is the name over one line of the chosen columns.
+	const wide = new MediaQuery('min-width: 1024px');
+	const tableColumns = $derived(
+		`minmax(9rem, 1fr) ${columns.map(() => 'minmax(5.5rem, 8rem)').join(' ')}`
 	);
-	const tableMinimum = $derived(
-		`${10 + columns.reduce((width, column) => width + (column === 'note' ? 8.5 : 5.5), 0)}rem`
-	);
+	// Below this the table scrolls sideways in its box rather than crush a column.
+	const tableMinimum = $derived(`${11 + columns.length * 6}rem`);
 	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
 	const initialMode = untrack(() => mode);
@@ -114,15 +115,15 @@
 		} as const;
 	});
 
-	const releaseSort = $derived(
-		browse.scope === 'album_artists' ? 'album_count' : 'appearance_count'
+	const labels = $derived(
+		browse.scope === 'contributors' ? { ...columnLabels, tracks: 'Appearances' } : columnLabels
 	);
-
-	const columnSort: Partial<Record<Column, ArtistSort>> = $derived({
-		releases: releaseSort,
+	// The columns a heading sorts by; the others have no server order.
+	const columnSort = $derived<Partial<Record<Column, ArtistSort>>>({
+		releases: browse.scope === 'album_artists' ? 'album_count' : 'appearance_count',
 		added: 'date_added',
 		plays: 'my_plays'
-	} as const);
+	});
 	const params = $derived({
 		sortBy: browse.sortBy,
 		sortOrder: browse.sortOrder,
@@ -133,7 +134,8 @@
 		rating: browse.rating,
 		ratingMode: browse.ratingMode === 'atMost' ? ('at_most' as const) : ('at_least' as const),
 		favorites: browse.favorites,
-		includeMyPlays: tableLayout && (columns.includes('plays') || columns.includes('lastPlayed'))
+		// Asked for with the table whatever its columns, so ticking one keeps the list in place.
+		includePlayStats: tableLayout
 	});
 	rememberFilters(initialMode === 'favorites' ? 'favorite-artists' : 'artists', [
 		'min_tracks',
@@ -172,6 +174,58 @@
 	function artistAt(index: number): ArtistView | undefined {
 		const at = Math.floor(index / BLOCK) * BLOCK;
 		return blocks[offsets.indexOf(at)]?.data?.items[index - at];
+	}
+
+	function playsAt(index: number, artist: ArtistView): PlayStatView | undefined {
+		const at = Math.floor(index / BLOCK) * BLOCK;
+		return blocks[offsets.indexOf(at)]?.data?.play_stats?.[artist.id];
+	}
+
+	function counted(count: number, one: string, many: string): string {
+		return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+	}
+
+	// A column's value in the table, or with its words on a narrow row,
+	// where an unknown value is left out.
+	function cell(column: Column, artist: ArtistView, plays: PlayStatView | undefined): string {
+		const leads = browse.scope === 'album_artists';
+		const table = wide.current;
+		switch (column) {
+			case 'releases': {
+				const count = leads ? artist.album_count : artist.appearance_album_count;
+				return table ? count.toLocaleString() : counted(count, 'release', 'releases');
+			}
+			case 'tracks': {
+				const count = leads ? artist.led_track_count : artist.appearance_track_count;
+				if (table) return count.toLocaleString();
+				return leads
+					? counted(count, 'track', 'tracks')
+					: counted(count, 'appearance', 'appearances');
+			}
+			case 'added': {
+				if (artist.date_added == null) return table ? 'Unknown' : '';
+				const added = date.format(artist.date_added * 1000);
+				return table ? added : `Added ${added}`;
+			}
+			case 'plays':
+				if (!plays) return '';
+				return table
+					? plays.play_count.toLocaleString()
+					: counted(plays.play_count, 'play', 'plays');
+			case 'lastPlayed': {
+				if (!plays) return '';
+				if (plays.last_played == null) return table ? 'Never' : 'Never played';
+				const played = date.format(plays.last_played * 1000);
+				return table ? played : `Played ${played}`;
+			}
+		}
+	}
+
+	// A heading sorts names A to Z and counts and dates most or newest first,
+	// and its next press reverses the order.
+	function sortByColumn(sort: ArtistSort): void {
+		if (browse.sortBy === sort) setSort(sort, browse.sortOrder === 'asc' ? 'desc' : 'asc');
+		else setSort(sort, sort === 'name' ? 'asc' : 'desc');
 	}
 
 	const response = $derived(firstBlock?.data);
@@ -314,9 +368,9 @@
 					/>
 				{/if}
 			</div>
-			{#if !tableLayout}
+			<div class="ml-auto flex min-w-0 items-center gap-2">
 				<select
-					class="select dn-toolbar__select"
+					class="select dn-toolbar__select min-w-0 max-sm:flex-1"
 					value="{browse.sortBy}:{browse.sortOrder}"
 					onchange={handleSortChange}
 					aria-label="Sort artists"
@@ -336,49 +390,43 @@
 					<option value="date_added:desc">Recently added</option>
 					<option value="date_added:asc">Oldest added</option>
 				</select>
-			{:else if browse.favorites && browse.sortBy !== 'hearted'}
-				<Button variant="ghost" onclick={() => setSort('hearted', 'asc')}>
-					Recently favourited
-				</Button>
-			{/if}
-			<IconButton
-				variant="outline"
-				icon={tableLayout ? LayoutGrid : List}
-				label={tableLayout ? 'Show artist grid' : 'Show artist list'}
-				onclick={() => setParams({ layout: tableLayout ? 'grid' : 'list' })}
-			/>
-			{#if tableLayout}
-				<LibraryColumns
-					title="Artist columns"
-					labels={browse.scope === 'contributors'
-						? { ...columnLabels, tracks: 'Appearances' }
-						: columnLabels}
-					selected={columns}
-					onchange={(next) => setParams({ columns: next.join(',') || 'none' })}
+				<IconButton
+					variant="ghost"
+					icon={tableLayout ? LayoutGrid : List}
+					label={tableLayout ? 'Show artist grid' : 'Show artist list'}
+					onclick={() => setParams({ layout: tableLayout ? 'grid' : 'list' })}
 				/>
-			{/if}
-			<LibraryFilterMenu
-				minTracks={browse.minTracks}
-				tracksMode={browse.tracksMode}
-				tracksLabel={browse.scope === 'album_artists' ? 'Tracks on their albums' : 'Appearances'}
-				onMinTracks={(min, tracksMode) =>
-					setParams({
-						min_tracks: min > 1 ? String(min) : null,
-						tracks_mode: tracksMode === 'below' && min > 1 ? 'below' : null
-					})}
-				rating={browse.rating}
-				ratingMode={browse.ratingMode}
-				onRating={(stars, ratingMode) =>
-					setParams({
-						rating: stars > 0 ? String(stars) : null,
-						rating_mode: ratingMode === 'atMost' && stars > 0 ? 'at_most' : null
-					})}
-				favoritesOnly={mode === 'all' ? browse.favorites : undefined}
-				onFavoritesOnly={mode === 'all'
-					? (value) => setParams({ favorites: value ? '1' : null, sort: null, order: null })
-					: undefined}
-				onReset={resetFilters}
-			/>
+				{#if tableLayout}
+					<LibraryColumns
+						title="Artist columns"
+						{labels}
+						selected={columns}
+						onchange={(next) => setParams({ columns: next.join(',') || 'none' })}
+					/>
+				{/if}
+				<LibraryFilterMenu
+					minTracks={browse.minTracks}
+					tracksMode={browse.tracksMode}
+					tracksLabel={browse.scope === 'album_artists' ? 'Tracks on their albums' : 'Appearances'}
+					onMinTracks={(min, tracksMode) =>
+						setParams({
+							min_tracks: min > 1 ? String(min) : null,
+							tracks_mode: tracksMode === 'below' && min > 1 ? 'below' : null
+						})}
+					rating={browse.rating}
+					ratingMode={browse.ratingMode}
+					onRating={(stars, ratingMode) =>
+						setParams({
+							rating: stars > 0 ? String(stars) : null,
+							rating_mode: ratingMode === 'atMost' && stars > 0 ? 'at_most' : null
+						})}
+					favoritesOnly={mode === 'all' ? browse.favorites : undefined}
+					onFavoritesOnly={mode === 'all'
+						? (value) => setParams({ favorites: value ? '1' : null, sort: null, order: null })
+						: undefined}
+					onReset={resetFilters}
+				/>
+			</div>
 		{/snippet}
 
 		<p class="mb-4 font-mono text-xs tracking-wider text-muted uppercase">
@@ -393,11 +441,23 @@
 			isEmpty={(data) => data.items.length === 0}
 		>
 			{#snippet loading()}
-				<div class="dn-list-grid">
-					{#each Array(14) as _, index (`skeleton-${index}`)}
-						<MediaTileSkeleton kind="artist" />
-					{/each}
-				</div>
+				{#if tableLayout}
+					<div
+						class="divide-y divide-line/60 overflow-hidden rounded-xl border border-line bg-base-200"
+					>
+						{#each Array(12) as _, index (`skeleton-${index}`)}
+							<div class="flex h-14 flex-col justify-center gap-1.5 px-3 lg:h-11">
+								<span class="skeleton h-3.5 w-40 max-w-full"></span>
+							</div>
+						{/each}
+					</div>
+				{:else}
+					<div class="dn-list-grid">
+						{#each Array(14) as _, index (`skeleton-${index}`)}
+							<MediaTileSkeleton kind="artist" />
+						{/each}
+					</div>
+				{/if}
 			{/snippet}
 			{#snippet empty()}
 				<EmptyState
@@ -417,47 +477,40 @@
 				/>
 			{/snippet}
 			<div class="flex items-start gap-2">
-				<div class="min-w-0 flex-1" class:overflow-x-auto={tableLayout}>
-					{#snippet sortColumn(label: string, sort?: ArtistSort)}
-						<LibraryColumnHeader
-							{label}
-							order={sort === browse.sortBy ? browse.sortOrder : undefined}
-							onSort={sort
-								? () =>
-										setSort(
-											sort,
-											browse.sortBy === sort && browse.sortOrder === 'asc' ? 'desc' : 'asc'
-										)
-								: undefined}
-						/>
-					{/snippet}
+				<div class="min-w-0 flex-1" class:overflow-x-auto={tableLayout && wide.current}>
 					{#snippet tableHeader()}
 						<div
 							role="row"
 							aria-rowindex={1}
-							class="grid gap-2 rounded-t-lg bg-base-300 px-3 py-2 text-xs"
-							style:grid-template-columns={tableWidth}
+							class="grid gap-3 rounded-t-xl border border-b-0 border-line bg-base-300 px-3 text-xs"
+							style:grid-template-columns={tableColumns}
 						>
-							{@render sortColumn('Artist', 'name')}
+							<ColumnHeading
+								label="Artist"
+								order={browse.sortBy === 'name' ? browse.sortOrder : undefined}
+								onsort={() => sortByColumn('name')}
+							/>
 							{#each columns as column (column)}
-								{@render sortColumn(
-									column === 'tracks' && browse.scope === 'contributors'
-										? 'Appearances'
-										: columnLabels[column],
-									columnSort[column]
-								)}
+								{@const sort = columnSort[column]}
+								<ColumnHeading
+									label={labels[column]}
+									order={sort && sort === browse.sortBy ? browse.sortOrder : undefined}
+									onsort={sort ? () => sortByColumn(sort) : undefined}
+								/>
 							{/each}
 						</div>
 					{/snippet}
 					<VirtualRows
 						bind:this={list}
 						count={total}
-						pitch={tableLayout ? 44 : LINE_PITCH}
+						pitch={tableLayout ? (wide.current ? 44 : 56) : LINE_PITCH}
 						layout={tableLayout ? 'rows' : 'grid'}
-						header={tableLayout ? tableHeader : undefined}
-						minWidth={tableLayout ? tableMinimum : undefined}
+						header={tableLayout && wide.current ? tableHeader : undefined}
+						minWidth={tableLayout && wide.current ? tableMinimum : undefined}
 						label={browse.scope === 'album_artists' ? 'Album artists' : 'Contributors'}
-						class={tableLayout ? 'divide-y divide-line/60' : 'dn-list-grid'}
+						class={tableLayout
+							? `divide-y divide-line/60 overflow-hidden border border-line bg-base-200 ${wide.current ? 'rounded-b-xl' : 'rounded-xl'}`
+							: 'dn-list-grid'}
 						onrange={(next) => {
 							range = next;
 							ontopchange?.(next.top);
@@ -465,12 +518,13 @@
 					>
 						{#snippet item(index)}
 							{@const artist = artistAt(index)}
-							{#if tableLayout}
-								{#if artist}
+							{#if tableLayout && artist}
+								{@const plays = playsAt(index, artist)}
+								{#if wide.current}
 									<div
 										role="presentation"
-										class="grid h-11 items-center gap-2 px-3 text-sm"
-										style:grid-template-columns={tableWidth}
+										class="grid h-11 items-center gap-3 px-3 text-sm"
+										style:grid-template-columns={tableColumns}
 									>
 										<div role="cell" class="min-w-0">
 											<a
@@ -481,47 +535,50 @@
 											</a>
 										</div>
 										{#each columns as column (column)}
-											<div role="cell" class="truncate text-muted">
-												{#if column === 'releases'}
-													{(browse.scope === 'album_artists'
-														? artist.album_count
-														: artist.appearance_album_count
-													).toLocaleString()}
-												{:else if column === 'plays'}
-													{artist.my_plays?.toLocaleString() ?? '—'}
-												{:else if column === 'lastPlayed'}
-													{artist.last_played != null
-														? date.format(artist.last_played * 1000)
-														: '—'}
-												{:else if column === 'tracks'}
-													{(browse.scope === 'album_artists'
-														? artist.led_track_count
-														: artist.appearance_track_count
-													).toLocaleString()}
-												{:else if column === 'identity'}
-													{artist.artist_mbid ? 'Linked' : 'Local only'}
-												{:else if column === 'note'}
-													{artist.disambiguation || '—'}
-												{:else}
-													{artist.date_added != null
-														? date.format(artist.date_added * 1000)
-														: 'Unknown'}
-												{/if}
+											<div role="cell" class="truncate font-mono text-xs tabular-nums text-muted">
+												{cell(column, artist, plays)}
 											</div>
 										{/each}
 									</div>
 								{:else}
-									<div
-										role="cell"
-										data-placeholder
-										tabindex="-1"
-										aria-busy="true"
-										aria-label="Loading artist"
-										class="flex h-11 items-center px-3"
-									>
-										<span class="skeleton h-4 w-32"></span>
+									{@const shown = columns
+										.map((column) => cell(column, artist, plays))
+										.filter(Boolean)}
+									<div role="presentation" class="flex h-14 flex-col justify-center px-3">
+										<div role="cell" class="min-w-0">
+											<a
+												href={artistHref(artist.artist_mbid ?? artist.id)}
+												class="block truncate text-sm font-semibold hover:underline"
+											>
+												{artist.name}
+											</a>
+										</div>
+										<div
+											role="presentation"
+											class="truncate font-mono text-xs tabular-nums text-muted"
+										>
+											{#each shown as text, at (at)}
+												{#if at > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span
+													role="cell"
+												>
+													{text}
+												</span>
+											{/each}
+										</div>
 									</div>
 								{/if}
+							{:else if tableLayout}
+								<div
+									role="cell"
+									data-placeholder
+									tabindex="-1"
+									aria-busy="true"
+									aria-label="Loading artist"
+									class="flex flex-col justify-center gap-1.5 px-3 {wide.current ? 'h-11' : 'h-14'}"
+								>
+									<span class="skeleton h-3.5 w-40 max-w-full"></span>
+									{#if !wide.current}<span class="skeleton h-3 w-56 max-w-full"></span>{/if}
+								</div>
 							{:else if artist}
 								<MediaTile
 									kind="artist"

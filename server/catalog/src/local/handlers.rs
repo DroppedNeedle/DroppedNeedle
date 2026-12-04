@@ -15,7 +15,7 @@ use super::LibraryDeps;
 use super::models::{
     AlbumDetailView, AlbumFormatCounts, AlbumPage, AlbumQuery, ArtistPage, ArtistQuery, ArtistView,
     CursorQuery, DecadesResponse, LetterIndex, LibraryAlbumStatus, LibraryMembershipRequest,
-    LibraryMembershipResponse, ListPageQuery, LyricsView, PageQuery, RecentQuery,
+    LibraryMembershipResponse, ListPageQuery, LyricsView, PageQuery, PlayStatsQuery, RecentQuery,
     ResolveTracksRequest, ResolveTracksResponse, StatsView, SuggestionsQuery, SuggestionsResponse,
     TrackListPage, TrackPage, TrackQuery, UnlinkedCopies, UnlinkedCopiesQuery,
 };
@@ -199,7 +199,7 @@ pub async fn list_album_copies(
     get,
     tag = "library",
     path = "/api/v3/library/artists",
-    params(ListPageQuery, ArtistQuery),
+    params(ListPageQuery, ArtistQuery, PlayStatsQuery),
     responses(
         (status = 200, description = "Artist page", body = ArtistPage),
         (status = 400, description = "Bad query string"),
@@ -211,11 +211,18 @@ pub async fn list_artists(
     User(caller): User,
     ValidQuery(paging): ValidQuery<ListPageQuery>,
     ValidQuery(query): ValidQuery<ArtistQuery>,
+    ValidQuery(stats): ValidQuery<PlayStatsQuery>,
 ) -> Result<Json<ArtistPage>, ApiError> {
-    services::list_artists(&deps, caller.user_id(), &paging, &query)
-        .await
-        .map(Json)
-        .map_err(ApiError::from)
+    services::list_artists(
+        &deps,
+        caller.user_id(),
+        &paging,
+        &query,
+        stats.include_play_stats,
+    )
+    .await
+    .map(Json)
+    .map_err(ApiError::from)
 }
 
 /// The artist list's letter index: where each first letter's rows start.

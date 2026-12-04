@@ -13056,6 +13056,13 @@ export interface components {
             /** @description Pass as `after` for the next page; absent on the last page. */
             next?: string | null;
             /**
+             * @description The caller's plays filed under each artist on this page, keyed by
+             *     artist ID: with `include_play_stats`, or sorted by `my_plays`.
+             */
+            play_stats?: {
+                [key: string]: components["schemas"]["PlayStatView"];
+            } | null;
+            /**
              * Format: int64
              * @description Artists matching the scope and filter, all pages.
              */
@@ -13231,21 +13238,11 @@ export interface components {
             /** @description `local_only` or `linked`. */
             identity_state: string;
             /**
-             * Format: double
-             * @description The caller’s most recent play of this artist, in Unix seconds, when requested.
-             */
-            last_played?: number | null;
-            /**
              * Format: int64
              * @description Streamable tracks on albums this artist leads, whoever is credited
              *     on them.
              */
             led_track_count: number;
-            /**
-             * Format: int64
-             * @description The caller’s plays, when requested.
-             */
-            my_plays?: number | null;
             /** @description Display name. */
             name: string;
             /**
@@ -23301,6 +23298,19 @@ export interface components {
          * @enum {string}
          */
         PlaySource: "local" | "youtube" | "jellyfin" | "navidrome" | "plex" | "plugin";
+        /** @description One listener's recorded plays of a local track or artist. */
+        PlayStatView: {
+            /**
+             * Format: double
+             * @description Time of the most recent play in Unix seconds, or null for an unplayed item.
+             */
+            last_played?: number | null;
+            /**
+             * Format: int64
+             * @description Number of plays, including zero for an unplayed item.
+             */
+            play_count: number;
+        };
         /** @description Whether the web player's format asks are converted. */
         PlaybackConversion: {
             /** @description On, turned off by an admin, or impossible without ffmpeg. */
@@ -29225,7 +29235,7 @@ export interface components {
             next?: string | null;
             /** @description The caller's listening history, keyed by track ID, when requested. */
             play_stats?: {
-                [key: string]: components["schemas"]["TrackPlayStat"];
+                [key: string]: components["schemas"]["PlayStatView"];
             } | null;
             /**
              * Format: int64
@@ -29302,19 +29312,6 @@ export interface components {
              * @description Tracks matching the filter, all pages.
              */
             total: number;
-        };
-        /** @description One listener's recorded plays of a local track. */
-        TrackPlayStat: {
-            /**
-             * Format: double
-             * @description Time of the most recent play in Unix seconds, or null for an unplayed track.
-             */
-            last_played?: number | null;
-            /**
-             * Format: int64
-             * @description Number of plays, including zero for an unplayed track.
-             */
-            play_count: number;
         };
         /**
          * @description Which flames a person's album pages show on popular tracks.
@@ -41276,8 +41273,6 @@ export interface operations {
                 seed?: number;
                 /** @description Default `name`. */
                 sort?: components["schemas"]["ArtistListSort"];
-                /** @description Include the caller’s play count and most recent play. Implied by the `my_plays` sort. */
-                include_my_plays?: boolean;
                 /** @description Default `asc`. */
                 order?: components["schemas"]["ListOrder"];
                 /** @description Name substring filter, case folded. */
@@ -41305,6 +41300,11 @@ export interface operations {
                  *     comes first, and `order=asc` puts the oldest first.
                  */
                 favorites?: boolean;
+                /**
+                 * @description Include the caller's play count and most recent play time for each
+                 *     item on this page.
+                 */
+                include_play_stats?: boolean;
             };
             header?: never;
             path?: never;
@@ -41582,8 +41582,6 @@ export interface operations {
             query?: {
                 /** @description Default `name`. */
                 sort?: components["schemas"]["ArtistListSort"];
-                /** @description Include the caller’s play count and most recent play. Implied by the `my_plays` sort. */
-                include_my_plays?: boolean;
                 /** @description Default `asc`. */
                 order?: components["schemas"]["ListOrder"];
                 /** @description Name substring filter, case folded. */

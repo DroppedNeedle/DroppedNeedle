@@ -640,7 +640,8 @@ impl LocalCatalog {
 
     /// One page of artists in scope at an offset, for the player apps,
     /// plus the match total, the album-artist total, and the contributor
-    /// total (totals honor `q`, ignore paging).
+    /// total (totals honor `q`, ignore paging). The apps' pages name no
+    /// listener, so the order by one's plays is refused.
     pub async fn list_artists(
         &self,
         scope: ArtistScope,
@@ -650,6 +651,11 @@ impl LocalCatalog {
         limit: u64,
         offset: u64,
     ) -> Result<ArtistListing, StoreError> {
+        if sort == ArtistSort::MyPlays {
+            return Err(StoreError::Internal(
+                "the artist page at an offset has no listener to order by plays".to_owned(),
+            ));
+        }
         let mut page_values = name_filter(q);
         page_values.extend([count(limit), count(offset)]);
         // Page the ids first; counts aggregate over the page below.
@@ -675,7 +681,8 @@ impl LocalCatalog {
     /// everyone's artists, are remembered per catalog revision.
     /// `favorites_of` narrows the page and its totals to that user's
     /// favourites; `min_tracks` to artists holding at least that many
-    /// indexed tracks, credited or on albums they lead.
+    /// indexed tracks, credited or on albums they lead. `user_id` is the
+    /// caller, whose plays the order by plays counts.
     #[allow(clippy::too_many_arguments)]
     pub async fn artist_list(
         &self,
@@ -698,6 +705,7 @@ impl LocalCatalog {
         let mut names: Vec<Value> = favorites_value(favorites_of, sort == ArtistSort::Favorited)
             .into_iter()
             .collect();
+        // The order by plays reads the caller's, bound after the favourites.
         if sort == ArtistSort::MyPlays {
             names.push(Value::Text(user_id.to_owned()));
         }

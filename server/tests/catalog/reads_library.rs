@@ -1372,6 +1372,9 @@ async fn lists_filter_by_formats_and_minimum_tracks() {
     );
 }
 
+/// The artist list orders by the caller's own plays, most first, whole
+/// list before paging, and carries the page's play figures by artist id
+/// when sorted by them or asked for; nobody else's plays count.
 #[tokio::test]
 async fn artist_page_sorts_and_displays_the_callers_play_history() {
     let fixture = sqlite_fixture().await;
@@ -1389,9 +1392,9 @@ async fn artist_page_sorts_and_displays_the_callers_play_history() {
     let auth = AuthRig::new("artist-page-history").await;
     let router = |caller| app(deps(&auth, fixture.runtime.db(), None), Some(caller));
     let route = "/api/v3/library/artists";
-    let (_, plain) = get(router(ADA), route).await;
-    assert!(plain["items"][0].get("my_plays").is_none());
-    assert!(plain["items"][0].get("last_played").is_none());
+    let (status, plain) = get(router(ADA), route).await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    assert!(plain.get("play_stats").is_none(), "{plain}");
 
     for (caller, first_wanted, plays, last, second_wanted) in [
         (ADA, "a2", 2, 2.0, "a1"),
@@ -1401,24 +1404,36 @@ async fn artist_page_sorts_and_displays_the_callers_play_history() {
         let (status, first) = get(router(caller), &path).await;
         assert_eq!(status, StatusCode::OK, "{first}");
         assert_eq!(first["items"][0]["id"], first_wanted, "{first}");
-        assert_eq!(first["items"][0]["my_plays"], plays, "{first}");
-        assert_eq!(first["items"][0]["last_played"], last, "{first}");
+        assert_eq!(
+            first["play_stats"],
+            serde_json::json!({first_wanted: {"play_count": plays, "last_played": last}}),
+            "{first}"
+        );
         let cursor = first["next"].as_str().expect("next artist");
         let (status, second) = get(router(caller), &format!("{path}&after={cursor}")).await;
         assert_eq!(status, StatusCode::OK, "{second}");
         assert_eq!(second["items"][0]["id"], second_wanted, "{second}");
-        assert_eq!(second["items"][0]["my_plays"], 0, "{second}");
-        assert!(second["items"][0].get("last_played").is_none(), "{second}");
+        assert_eq!(
+            second["play_stats"],
+            serde_json::json!({second_wanted: {"play_count": 0, "last_played": null}}),
+            "{second}"
+        );
     }
 
-    let (_, page) = get(
+    let (status, page) = get(
         router(ADA),
-        &format!("{route}?include_my_plays=true&scope=album_artists"),
+        &format!("{route}?include_play_stats=true&scope=album_artists"),
     )
     .await;
-    assert_eq!(page["items"][0]["my_plays"], 0, "{page}");
-    assert_eq!(page["items"][1]["my_plays"], 2, "{page}");
-    assert_eq!(page["items"][1]["last_played"], 2.0, "{page}");
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        page["play_stats"],
+        serde_json::json!({
+            "a1": {"play_count": 0, "last_played": null},
+            "a2": {"play_count": 2, "last_played": 2.0},
+        }),
+        "{page}"
+    );
 }
 
 #[tokio::test]

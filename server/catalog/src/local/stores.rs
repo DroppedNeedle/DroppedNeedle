@@ -72,7 +72,7 @@ droppedneedle_kernel::sql_choice! {
         AlbumCount,
         /// Albums the artist appears on without leading.
         AppearanceCount,
-        /// Plays in the caller’s history.
+        /// The caller's plays filed under the artist.
         MyPlays,
         /// First import time.
         DateAdded,
