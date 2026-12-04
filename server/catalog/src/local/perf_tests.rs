@@ -677,6 +677,7 @@ async fn walk_artists(
                 limit,
                 &after,
                 &ArtistBounds::default(),
+                "u-load",
             )
             .await
             .expect("lists");
@@ -766,6 +767,7 @@ async fn artist_pages_match_the_fixture() {
                 50,
                 &After::default(),
                 &ArtistBounds::default(),
+                "u-load",
             )
             .await
             .expect("lists");
@@ -786,6 +788,7 @@ async fn artist_pages_match_the_fixture() {
             50,
             &After::default(),
             &ArtistBounds::default(),
+            "u-load",
         )
         .await
         .expect("lists");
@@ -4364,8 +4367,11 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
         ..Default::default()
     };
     let unbounded = ArtistBounds::default();
-    let artists =
-        |scope, sort| catalog.artist_list(scope, None, None, sort, true, 48, &first, &unbounded);
+    let artists = |scope, sort| {
+        catalog.artist_list(
+            scope, None, None, sort, true, 48, &first, &unbounded, "u-load",
+        )
+    };
     match name {
         "library_albums" | "local_albums" => {
             catalog
@@ -4390,6 +4396,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                     50,
                     &first,
                     &ArtistBounds::default(),
+                    "u-load",
                 )
                 .await
                 .expect("lists");
@@ -4465,6 +4472,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                     48,
                     &at,
                     &unbounded,
+                    "u-load",
                 )
                 .await
                 .expect("lists");
@@ -4566,6 +4574,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                         min_tracks: Some(min),
                         ..ArtistBounds::default()
                     },
+                    "u-load",
                 )
                 .await
                 .expect("lists");
@@ -4584,6 +4593,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                         min_tracks: Some(5),
                         ..ArtistBounds::default()
                     },
+                    "u-load",
                 )
                 .await
                 .expect("lists");
@@ -4602,6 +4612,7 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
                         min_tracks: Some(2),
                         ..ArtistBounds::default()
                     },
+                    "u-load",
                 )
                 .await
                 .expect("lists");

@@ -1373,6 +1373,55 @@ async fn lists_filter_by_formats_and_minimum_tracks() {
 }
 
 #[tokio::test]
+async fn artist_page_sorts_and_displays_the_callers_play_history() {
+    let fixture = sqlite_fixture().await;
+    seed(
+        &fixture,
+        "INSERT INTO auth_users (id, display_name, role, created_at)
+         VALUES ('user-ada', 'Ada', 'user', 1);
+         INSERT INTO library_play_history
+         (id, user_id, local_artist_id, track_name, artist_name, played_at) VALUES
+         ('artist-listen1', 'user-ada', 'a2', 'Song', 'Boreal', 1000),
+         ('artist-listen2', 'user-ada', 'a2', 'Song', 'Boreal', 2000),
+         ('artist-listen3', 'u1', 'a1', 'Song', 'Aurora', 3000);",
+    )
+    .await;
+    let auth = AuthRig::new("artist-page-history").await;
+    let router = |caller| app(deps(&auth, fixture.runtime.db(), None), Some(caller));
+    let route = "/api/v3/library/artists";
+    let (_, plain) = get(router(ADA), route).await;
+    assert!(plain["items"][0].get("my_plays").is_none());
+    assert!(plain["items"][0].get("last_played").is_none());
+
+    for (caller, first_wanted, plays, last, second_wanted) in [
+        (ADA, "a2", 2, 2.0, "a1"),
+        (("u1", Role::User), "a1", 1, 3.0, "a2"),
+    ] {
+        let path = format!("{route}?scope=album_artists&sort=my_plays&order=desc&limit=1");
+        let (status, first) = get(router(caller), &path).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(first["items"][0]["id"], first_wanted, "{first}");
+        assert_eq!(first["items"][0]["my_plays"], plays, "{first}");
+        assert_eq!(first["items"][0]["last_played"], last, "{first}");
+        let cursor = first["next"].as_str().expect("next artist");
+        let (status, second) = get(router(caller), &format!("{path}&after={cursor}")).await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_eq!(second["items"][0]["id"], second_wanted, "{second}");
+        assert_eq!(second["items"][0]["my_plays"], 0, "{second}");
+        assert!(second["items"][0].get("last_played").is_none(), "{second}");
+    }
+
+    let (_, page) = get(
+        router(ADA),
+        &format!("{route}?include_my_plays=true&scope=album_artists"),
+    )
+    .await;
+    assert_eq!(page["items"][0]["my_plays"], 0, "{page}");
+    assert_eq!(page["items"][1]["my_plays"], 2, "{page}");
+    assert_eq!(page["items"][1]["last_played"], 2.0, "{page}");
+}
+
+#[tokio::test]
 async fn track_page_includes_only_the_callers_requested_play_history() {
     let fixture = sqlite_fixture().await;
     seed(&fixture, "INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('user-ada', 'Ada', 'user', 1);
