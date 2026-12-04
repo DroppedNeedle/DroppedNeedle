@@ -12,6 +12,7 @@
 	import type { Snippet } from 'svelte';
 	import { ChevronDown } from 'lucide-svelte';
 	import Button, { type ButtonSize, type KitIcon } from './Button.svelte';
+	import { part } from './parts';
 
 	interface Props {
 		/** The button's text. */
@@ -55,7 +56,7 @@
 		children
 	}: Props = $props();
 
-	/** The panel's width, and the least room it keeps from the window's edges. */
+	/** The panel's preferred width and the gap from its available edges. */
 	const WIDTH = 320;
 	const GUTTER = 16;
 
@@ -63,6 +64,7 @@
 	let root: HTMLDivElement | undefined = $state();
 	let left = $state(0);
 	let width = $state(WIDTH);
+	const pane = $derived(root?.closest(`[data-part="${part('page')}"]`));
 	const panelId = $props.id();
 	const filled = $derived(on ?? count > 0);
 
@@ -72,16 +74,19 @@
 		root?.querySelector<HTMLButtonElement>('button')?.focus();
 	}
 
-	// Line the panel up with the button, then keep it inside the window: a
-	// button near a phone's edge would otherwise push it off screen.
+	// The app clips page content at the sidebar. Keep menus inside that pane
+	// as well as the viewport so their controls remain visible.
 	function place(): void {
 		if (!root) return;
 		const box = root.getBoundingClientRect();
-		const room = document.documentElement.clientWidth;
-		width = Math.min(WIDTH, room - 2 * GUTTER);
+		const viewport = document.documentElement.clientWidth;
+		const bounds = pane?.getBoundingClientRect();
+		const start = Math.max(0, bounds?.left ?? 0);
+		const end = Math.min(viewport, bounds?.right ?? viewport);
+		width = Math.max(0, Math.min(WIDTH, end - start - 2 * GUTTER));
 		const wanted = align === 'end' ? box.width - width : 0;
-		const least = GUTTER - box.left;
-		const most = room - GUTTER - width - box.left;
+		const least = start + GUTTER - box.left;
+		const most = end - GUTTER - width - box.left;
 		left = Math.max(least, Math.min(wanted, most));
 	}
 
@@ -106,13 +111,11 @@
 		if (next instanceof Node && root && !root.contains(next)) open = false;
 	}
 
-	// The count's badge changes the button's width; line up again.
 	$effect(() => {
-		if (open && count >= 0) place();
-	});
-
-	$effect(() => {
-		if (!open) return;
+		if (!open || !root) return;
+		const observer = new ResizeObserver(place);
+		observer.observe(root);
+		if (pane) observer.observe(pane);
 		const away = (event: PointerEvent) => {
 			if (root && !root.contains(event.target as Node)) open = false;
 		};
@@ -123,6 +126,7 @@
 		document.addEventListener('keydown', escape);
 		window.addEventListener('resize', place);
 		return () => {
+			observer.disconnect();
 			document.removeEventListener('pointerdown', away);
 			document.removeEventListener('keydown', escape);
 			window.removeEventListener('resize', place);
