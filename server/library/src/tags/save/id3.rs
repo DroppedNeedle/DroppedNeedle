@@ -44,9 +44,9 @@ impl TagFormat for Id3 {
 
     /// A mixed v2.3 tag's truth becomes the ID3v2.4 tag it is saved as:
     /// edits resolve to v2.4 homes, and the verify expects version 2.4.
-    /// Exact-identical duplicate text frames and exact byte-identical non-APIC
-    /// raw frames are deduplicated losslessly before upgrade so upgrade,
-    /// apply, and verify all see the single surviving frame.
+    /// Exact-identical duplicate text frames and exact byte-identical raw
+    /// frames, pictures included, are deduplicated losslessly before upgrade
+    /// so upgrade, apply, and verify all see the single surviving frame.
     fn prepare(mut tag: DeepId3) -> Result<DeepId3, Refusal> {
         dedup_identical_frames(&mut tag);
         as_saved(tag)
@@ -234,9 +234,10 @@ impl TagFormat for Id3 {
 }
 
 /// Deduplicate exact-identical text frames (non-conflicting, matching status)
-/// and exact byte-identical non-APIC raw frames (matching status) so lossless
-/// deduplication matches what lofty writes and `verify_id3` proves zero
-/// information loss.
+/// and exact byte-identical raw frames (matching status), pictures included,
+/// so lossless deduplication matches what lofty writes and `verify_id3`
+/// proves zero information loss. Two pictures that differ only in text
+/// encoding are not byte-identical and stay two.
 fn dedup_identical_frames(tag: &mut DeepId3) {
     let mut seen_text: std::collections::HashSet<(String, FrameStatus)> =
         std::collections::HashSet::new();
@@ -249,8 +250,6 @@ fn dedup_identical_frames(tag: &mut DeepId3) {
                 return true;
             }
             seen_text.insert((key, frame.status))
-        } else if frame.id == "APIC" {
-            true
         } else {
             seen_raw.insert((frame.id.clone(), frame.payload.clone(), frame.status))
         }
