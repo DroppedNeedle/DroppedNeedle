@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { fade, fly } from '$lib/ui/motion';
-	import { Check, CloudDownload, Heart, RefreshCw, Sparkles, Undo2, X } from 'lucide-svelte';
+	import { Check, CircleCheck, CloudDownload, RefreshCw, Sparkles, Undo2, X } from 'lucide-svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import {
 		getAutoDownloadApprovalBatchesQuery,
@@ -130,7 +130,7 @@
 		{:else if autoApprovalsQuery.isPending || mixApprovalsQuery.isPending || batchApprovalsQuery.isPending || syncApprovalsQuery.isPending}
 			<RequestSkeleton count={3} buttons={2} />
 		{:else if autoApprovals.length === 0 && batchApprovals.length === 0 && mixApprovals.length === 0 && syncApprovals.length === 0 && grantedAuto.length === 0 && grantedMix.length === 0 && grantedSync.length === 0}
-			<RequestsEmpty icon={Heart} tone="success" title="No pending approvals">
+			<RequestsEmpty icon={CircleCheck} tone="success" title="No pending approvals">
 				When a user turns on artist auto-download, Weekly Mix or playlist sync, it appears here for
 				your review.
 			</RequestsEmpty>

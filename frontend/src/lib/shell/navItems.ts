@@ -3,11 +3,11 @@
 // or hidden here and nowhere else.
 import type { KitIcon } from '$lib/ui/Button.svelte';
 import {
+	Bell,
 	Cog,
 	Compass,
 	Download,
 	Headphones,
-	Heart,
 	House,
 	Inbox,
 	LibraryBig,
@@ -167,7 +167,7 @@ export const navItems: NavItem[] = [
 	{
 		id: 'following',
 		label: 'Following',
-		icon: Heart,
+		icon: Bell,
 		href: '/following',
 		audience: 'everyone',
 		badge: 'following',

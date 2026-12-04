@@ -2,7 +2,7 @@
 	import { goto } from '$app/navigation';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import { page } from '$app/state';
-	import { Download, Heart, History, Radar, Search, ShieldCheck, TrendingUp } from 'lucide-svelte';
+	import { Bell, Download, History, Radar, Search, ShieldCheck, TrendingUp } from 'lucide-svelte';
 	import {
 		getActiveRequestCountQuery,
 		getActiveRequestsQuery
@@ -113,7 +113,7 @@
 				{
 					id: 'auto-download',
 					label: 'Auto-downloads',
-					icon: Heart,
+					icon: Bell,
 					count: counts.auto,
 					tone: 'warning',
 					show: authStore.isAdmin
