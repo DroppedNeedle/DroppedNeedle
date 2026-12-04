@@ -30,6 +30,7 @@ const { activeItems, mutations } = vi.hoisted(() => {
 		row({
 			musicbrainz_id: 'track-mbid-2',
 			request_kind: 'track',
+			user_id: 'user-2',
 			track_title: 'Unfinished Sympathy',
 			status: 'pending'
 		})
@@ -62,6 +63,19 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 import ActiveTab from './ActiveTab.svelte';
 
 describe('requests Active tab', () => {
+	it('filters by primary requester and clears selections for hidden rows', async () => {
+		await render(ActiveTab, { active: true });
+		await page.getByRole('checkbox', { name: 'Select Blue Lines' }).click();
+		await page.getByRole('combobox', { name: 'Filter by requester' }).selectOptions('others');
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Select Blue Lines' }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Select Unfinished Sympathy' }))
+			.toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Cancel selected' })).toBeDisabled();
+	});
+
 	it('batch-cancels the selected rows with one call per kind', async () => {
 		await render(ActiveTab, { active: true });
 

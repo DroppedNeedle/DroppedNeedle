@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -108,4 +108,26 @@ describe('picking a source by hand', () => {
 			.poll(() => api.calls('POST /api/v3/downloads/search/{job_id}/pick').map((c) => c.body))
 			.toEqual([{ candidate_index: 1, confirm_policy_break: true }]);
 	});
+});
+
+it.each([
+	{ closeSearchOnExit: true, cancellations: 1 },
+	{ closeSearchOnExit: false, cancellations: 0 }
+])('handles Close with closeSearchOnExit set to $closeSearchOnExit', async (options) => {
+	const cancel = 'POST /api/v3/downloads/search/{job_id}/cancel' as const;
+	const api = fakeApi({
+		'GET /api/v3/downloads/search/{job_id}': job,
+		'GET /api/v3/plugins/sources': { sources: [] },
+		[cancel]: { success: true }
+	});
+	const closed = vi.fn();
+	await renderWithQuery(ManualSearch, {
+		jobId: job.job_id,
+		onClose: closed,
+		closeSearchOnExit: options.closeSearchOnExit
+	});
+
+	await page.getByRole('button', { name: 'Close', exact: true }).click();
+	await expect.poll(() => closed.mock.calls.length).toBe(1);
+	expect(api.calls(cancel)).toHaveLength(options.cancellations);
 });

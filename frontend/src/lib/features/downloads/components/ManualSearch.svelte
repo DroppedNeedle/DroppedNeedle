@@ -16,7 +16,11 @@
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 
-	let { jobId, onClose }: { jobId: string; onClose?: () => void } = $props();
+	let {
+		jobId,
+		onClose,
+		closeSearchOnExit = true
+	}: { jobId: string; onClose?: () => void; closeSearchOnExit?: boolean } = $props();
 
 	const jobQuery = getSearchJobQuery(() => jobId);
 	const pick = createPickSearchCandidateMutation();
@@ -118,7 +122,10 @@
 	}
 
 	function handleClose() {
-		if (job?.status === 'searching' || job?.status === 'completed' || job?.status === 'failed') {
+		if (
+			closeSearchOnExit &&
+			(job?.status === 'searching' || job?.status === 'completed' || job?.status === 'failed')
+		) {
 			cancel.mutate(jobId, { onSuccess: () => onClose?.() });
 		} else {
 			onClose?.();

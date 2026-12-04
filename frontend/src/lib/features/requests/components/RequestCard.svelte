@@ -6,6 +6,8 @@
 	import type { RequestItem, RequestKind } from '$lib/features/requests/queries/types';
 	import { liveRequestStatus } from '$lib/features/requests/queries/liveStatus';
 	import { createReimportDownloadMutation } from '$lib/features/downloads/queries/DownloadMutations.svelte';
+	import { getAlbumDownloadsQuery } from '$lib/features/downloads/queries/DownloadQueries.svelte';
+	import ManualSearch from '$lib/features/downloads/components/ManualSearch.svelte';
 	import { createFromAlbumMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -240,6 +242,28 @@
 	}
 
 	const isActive = $derived(mode === 'active');
+	const canReview = $derived(
+		isActive &&
+			authStore.isAdmin &&
+			!isTrackRequest &&
+			status === 'awaiting_review' &&
+			!!item.task_id
+	);
+	let reviewOpen = $state(false);
+	const reviewDownloads = getAlbumDownloadsQuery(
+		() => item.musicbrainz_id,
+		() => canReview && reviewOpen
+	);
+	const reviewTask = $derived(
+		reviewDownloads.data?.items.find(
+			(task) =>
+				task.id === item.task_id &&
+				task.status === 'queued' &&
+				task.candidate_index == null &&
+				!task.held_for_review
+		)
+	);
+
 	const hasProgress = $derived(
 		isActive && !waiting && (status === 'downloading' || status === 'importing')
 	);
@@ -379,6 +403,17 @@
 				{showStatusDetails ? 'Hide details' : 'Show details'}
 			</Button>
 		{/if}
+		{#if canReview}
+			<Button
+				variant="outline"
+				size="display-sm"
+				icon={Eye}
+				aria-expanded={reviewOpen}
+				onclick={() => (reviewOpen = !reviewOpen)}
+			>
+				{reviewOpen ? 'Hide review' : 'Review'}
+			</Button>
+		{/if}
 		{#if isActive}
 			{#if confirmingCancel}
 				<span class="rq-confirm" role="alert">Cancel?</span>
@@ -506,6 +541,9 @@
 		{#if isActive && item.protocol}
 			<span>Protocol {item.protocol}</span>
 		{/if}
+		{#if authStore.isAdmin && item.requested_by_name}
+			<span>Requested by {item.requested_by_name}</span>
+		{/if}
 		{#if item.requester_count > 0}
 			<span>+{item.requester_count} other{item.requester_count === 1 ? '' : 's'}</span>
 		{/if}
@@ -516,6 +554,26 @@
 		{/if}
 	</p>
 </RequestRow>
+
+{#if canReview && reviewOpen}
+	{#if reviewTask?.search_job_id}
+		{#key reviewTask.search_job_id}
+			<ManualSearch
+				jobId={reviewTask.search_job_id}
+				closeSearchOnExit={false}
+				onClose={() => (reviewOpen = false)}
+			/>
+		{/key}
+	{:else}
+		<p class="px-3 py-2 text-sm text-muted">
+			{reviewDownloads.isPending
+				? 'Loading review…'
+				: reviewDownloads.isError
+					? 'Could not load the download review.'
+					: 'This download has no release choices waiting for review.'}
+		</p>
+	{/if}
+{/if}
 
 {#if showDeleteModal}
 	<DeleteAlbumModal

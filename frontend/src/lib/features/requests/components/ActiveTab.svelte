@@ -10,6 +10,7 @@
 		createCancelRequestMutation
 	} from '$lib/features/requests/queries/RequestMutations.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import RequestsAlert from './RequestsAlert.svelte';
 	import RequestsEmpty from './RequestsEmpty.svelte';
 	import RequestSkeleton from './RequestSkeleton.svelte';
@@ -22,7 +23,15 @@
 	let { active }: Props = $props();
 
 	const activeListQuery = getActiveRequestsQuery(() => active);
-	const activeItems = $derived(activeListQuery.data?.items ?? []);
+	let requester = $state<'all' | 'mine' | 'others'>('all');
+	const allItems = $derived(activeListQuery.data?.items ?? []);
+	const activeItems = $derived.by(() => {
+		if (!authStore.isAdmin || requester === 'all') return allItems;
+		const me = authStore.user?.id;
+		return allItems.filter((item) =>
+			requester === 'mine' ? item.user_id === me : !!item.user_id && item.user_id !== me
+		);
+	});
 	const activeLoading = $derived(activeListQuery.isPending);
 	const activeError = $derived(activeListQuery.isError ? "Couldn't load active requests" : null);
 
@@ -91,11 +100,21 @@
 			<RequestsAlert message={activeError} onretry={() => void activeListQuery.refetch()} />
 		{/if}
 
+		{#if authStore.isAdmin && allItems.length}
+			<select class="select mb-4" aria-label="Filter by requester" bind:value={requester}>
+				<option value="all">All requests</option>
+				<option value="mine">My requests</option>
+				<option value="others">Other users' requests</option>
+			</select>
+		{/if}
+
 		{#if activeLoading && activeItems.length === 0}
 			<RequestSkeleton count={3} />
 		{:else if activeItems.length === 0}
 			<RequestsEmpty icon={CircleCheck} tone="success" title="All clear">
-				No active downloads. Search for albums and request them to see progress here.
+				{allItems.length
+					? 'No active requests match this requester filter.'
+					: 'No active downloads. Search for albums and request them to see progress here.'}
 			</RequestsEmpty>
 		{:else}
 			<div class="rq-select">
