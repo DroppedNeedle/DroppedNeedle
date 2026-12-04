@@ -4532,11 +4532,11 @@ fn id3_frame_flags(path: &Path, id: &str) -> Option<[u8; 2]> {
 /// What the writer would merge is refused by the pictures plan. Two frames
 /// it keeps only once (two play counters, two `UFID`s of one owner) are
 /// refused at preview in words, and a save leaves the file as it was. Two
-/// byte-identical pictures lose nothing as one, so they save as one (#692). Two APICs differing only in text encoding, which the
-/// writer's single encoding would merge so an undo could never put both
-/// back, and two FLAC file icons, of which lofty's picture writer keeps
-/// one, are refused only when a save writes pictures; a save that leaves
-/// them alone keeps both.
+/// byte-identical pictures lose nothing as one, so they save as one. Two
+/// APICs differing only in text encoding, which the writer's single
+/// encoding would merge so an undo could never put both back, and two FLAC
+/// file icons, of which lofty's picture writer keeps one, are refused only
+/// when a save writes pictures; a save that leaves them alone keeps both.
 #[test]
 fn kept_frame_refusals_by_pictures_plan() {
     let cases: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
@@ -4567,13 +4567,20 @@ fn kept_frame_refusals_by_pictures_plan() {
             .unwrap()
             .refusal
     };
+    let apic_count = |path: &Path| {
+        std::fs::read(path)
+            .unwrap()
+            .windows(4)
+            .filter(|window| window == b"APIC")
+            .count()
+    };
 
     // Two byte-identical pictures save as one, the picture unchanged.
     let picture = b"\0image/png\0\x03\0abc".to_vec();
     let frames = vec![
         ("TIT2", latin1(&["Probe"])),
         ("APIC", picture.clone()),
-        ("APIC", picture),
+        ("APIC", picture.clone()),
     ];
     let (_dir, path) = raw_id3_mp3("identical-apic", 3, &frames);
     assert_eq!(
@@ -4588,12 +4595,157 @@ fn kept_frame_refusals_by_pictures_plan() {
     let after = tags::save::read_document(track_file(&path)).unwrap();
     assert_eq!(after.values[&TagField::Title], vec!["New".to_owned()]);
     assert_eq!(after.pictures, before, "identical apic");
-    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(apic_count(&path), 1, "one picture frame kept");
+
+    // Interleaved duplicate pictures [A, B, A] keep the last copy of A so
+    // the saved order matches lofty's read order [B, A] and passes verify.
+    let pic_a = b"\0image/png\0\x03\0aaa".to_vec();
+    let pic_b = b"\0image/png\0\x04\0bbb".to_vec();
+    let frames = vec![
+        ("TIT2", latin1(&["Probe"])),
+        ("APIC", pic_a.clone()),
+        ("APIC", pic_b),
+        ("APIC", pic_a),
+    ];
+    let (_dir, path) = raw_id3_mp3("interleaved-apic", 3, &frames);
     assert_eq!(
-        bytes.windows(4).filter(|window| window == b"APIC").count(),
-        1,
-        "one picture frame kept"
+        refusal(&path, PicturesPlan::Untouched),
+        None,
+        "interleaved apic"
     );
+    tags::save::check_file_writable(track_file(&path), &[TagEdit::set_title("New")], None)
+        .expect("interleaved apic writable");
+    let before = tags::save::read_document(track_file(&path))
+        .unwrap()
+        .pictures;
+    assert_eq!(before.len(), 2, "interleaved apic reads two pictures");
+    assert_eq!(before[0].data, b"bbb");
+    assert_eq!(before[1].data, b"aaa");
+    tags::save_tags(&path, &[TagEdit::set_title("New")]).expect("interleaved apic saves cleanly");
+    let after = tags::save::read_document(track_file(&path)).unwrap();
+    assert_eq!(after.values[&TagField::Title], vec!["New".to_owned()]);
+    assert_eq!(after.pictures, before, "interleaved apic order preserved");
+    assert_eq!(apic_count(&path), 2, "two picture frames kept");
+
+    // Three identical pictures collapse cleanly to one.
+    let frames = vec![
+        ("TIT2", latin1(&["Probe"])),
+        ("APIC", picture.clone()),
+        ("APIC", picture.clone()),
+        ("APIC", picture.clone()),
+    ];
+    let (_dir, path) = raw_id3_mp3("triple-identical-apic", 3, &frames);
+    assert_eq!(
+        refusal(&path, PicturesPlan::Untouched),
+        None,
+        "triple identical apic"
+    );
+    let before = tags::save::read_document(track_file(&path))
+        .unwrap()
+        .pictures;
+    assert_eq!(before.len(), 1, "triple identical apic reads one picture");
+    tags::save_tags(&path, &[TagEdit::set_title("New")]).unwrap();
+    let after = tags::save::read_document(track_file(&path)).unwrap();
+    assert_eq!(after.pictures, before, "triple identical apic");
+    assert_eq!(apic_count(&path), 1, "one picture frame kept from three");
+
+    // Same-payload APIC frames with differing status flags refuse on both
+    // untouched and written picture plans, leaving the file untouched.
+    let flagged_frames = vec![
+        ("TIT2", latin1(&["Probe"]), [0, 0]),
+        ("APIC", picture.clone(), [0, 0]),
+        ("APIC", picture.clone(), [0x20, 0]),
+    ];
+    let (_dir, path) = raw_id3_mp3_flagged("flagged-apic", 3, &flagged_frames);
+    let message = refusal(&path, PicturesPlan::Untouched).unwrap();
+    assert!(message.contains("two APIC frames"), "{message}");
+    let message = refusal(&path, PicturesPlan::Written).unwrap();
+    assert!(message.contains("same picture twice"), "{message}");
+    let before_bytes = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        tags::save::check_file_writable(track_file(&path), &[TagEdit::set_title("New")], None),
+        Err(TagsError::SaveRefused { .. })
+    ));
+    assert!(matches!(
+        tags::save::check_file_writable(track_file(&path), &[], Some(&[])),
+        Err(TagsError::SaveRefused { .. })
+    ));
+    assert!(matches!(
+        tags::save_tags(&path, &[TagEdit::set_title("New")]),
+        Err(TagsError::SaveRefused { .. })
+    ));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before_bytes,
+        "flagged apic file untouched"
+    );
+
+    // Written picture plan + undo round-trip on two identical APIC frames.
+    let frames = vec![
+        ("TIT2", latin1(&["Probe"])),
+        ("APIC", picture.clone()),
+        ("APIC", picture.clone()),
+    ];
+    let (_dir, path) = raw_id3_mp3("identical-apic-written-undo", 3, &frames);
+    assert_eq!(
+        refusal(&path, PicturesPlan::Written),
+        None,
+        "identical apic written plan"
+    );
+    let before = tags::save::read_document(track_file(&path))
+        .unwrap()
+        .pictures;
+    assert_eq!(before.len(), 1, "two identical apics capture as one");
+    let replacement = tags::save::PictureSpec {
+        kind: 3,
+        mime: "image/png".to_owned(),
+        description: String::new(),
+        data: b"replacement".to_vec(),
+        info: None,
+    };
+    tags::save::save_tags_with_pictures(&path, &[], Some(std::slice::from_ref(&replacement)))
+        .expect("replace cover on identical apics");
+    let replaced = tags::save::read_document(track_file(&path))
+        .unwrap()
+        .pictures;
+    assert_eq!(replaced, vec![replacement]);
+    tags::save::save_tags_with_pictures(&path, &[], Some(&before))
+        .expect("undo restores captured picture cleanly");
+    let restored = tags::save::read_document(track_file(&path))
+        .unwrap()
+        .pictures;
+    assert_eq!(restored, before);
+    assert_eq!(apic_count(&path), 1, "one picture frame restored");
+
+    // Mixed ID3v2.3 -> v2.4 upgrade (TDRC + two identical APIC frames).
+    let frames = vec![
+        ("TIT2", latin1(&["Probe"])),
+        ("TDRC", latin1(&["2024"])),
+        ("APIC", picture.clone()),
+        ("APIC", picture),
+    ];
+    let (_dir, path) = raw_id3_mp3("mixed-v23-identical-apic", 3, &frames);
+    let kept = tags::save::tags_kept(track_file(&path), PicturesPlan::Untouched).unwrap();
+    assert_eq!(kept.refusal, None, "mixed v2.3 identical apic");
+    assert!(
+        !kept.upgrade_notes.is_empty(),
+        "mixed v2.3 reports upgrade note"
+    );
+    tags::save::check_file_writable(track_file(&path), &[TagEdit::set_title("New")], None)
+        .expect("mixed v2.3 identical apic writable");
+    let before = tags::save::read_document(track_file(&path))
+        .unwrap()
+        .pictures;
+    assert_eq!(before.len(), 1);
+    let report = tags::save_tags(&path, &[TagEdit::set_title("New")])
+        .expect("mixed v2.3 identical apic upgrades cleanly");
+    assert_eq!(report.id3_version.as_deref(), Some("2.4"));
+    let after = tags::save::read_document(track_file(&path)).unwrap();
+    assert_eq!(after.values[&TagField::Title], vec!["New".to_owned()]);
+    assert_eq!(after.values[&TagField::Date], vec!["2024".to_owned()]);
+    assert_eq!(after.pictures, before, "mixed v2.3 identical apic");
+    assert_eq!(std::fs::read(&path).unwrap()[3], 4, "upgraded to ID3v2.4");
+    assert_eq!(apic_count(&path), 1, "one picture frame after v2.4 upgrade");
 
     // APICs differing only in text encoding read as two equal pictures.
     let frames = vec![
