@@ -1099,6 +1099,71 @@ async fn playlist_entry_covers_only_from_known_addresses() {
     assert_eq!(list["playlists"][0]["cover_urls"], json!(kept));
 }
 
+/// A library entry stored with no cover reads its album's own art, else
+/// that album's release group's cover, else none. A stored cover stays, and
+/// an entry that does not play from the library takes nothing.
+#[tokio::test]
+async fn a_library_entry_with_no_cover_reads_its_albums() {
+    let kept = "/api/v3/covers/release-group/0f1e2d3c-1234-4abc-9def-0123456789ab?size=250";
+    let group = "/api/v3/covers/release-group/8a7b6c5d-1234-4abc-9def-0123456789ab?size=250";
+    let rig = Rig::open().await;
+    rig.seed_library().await;
+    rig.seed_owned_album("8A7B6C5D-1234-4ABC-9DEF-0123456789AB")
+        .await;
+    let (db, app) = (rig.runtime.db(), rig.app());
+    let seed = |sql: String| {
+        db.write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed",
+            move |tx| {
+                tx.execute_batch(&sql)?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+    };
+    let covers = || async {
+        let (_, detail) = call(
+            &app,
+            Method::GET,
+            "/api/v3/playlists/pl-old",
+            Some(ADA),
+            None,
+        )
+        .await;
+        let tracks = detail["tracks"].as_array().cloned().unwrap_or_default();
+        tracks
+            .iter()
+            .map(|track| track["cover_url"].clone())
+            .collect::<Vec<_>>()
+    };
+    seed(format!(
+        "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id) \
+         VALUES ('pl-old', 'Old import', 1, 1, 'u-ada'); \
+         INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+         artist_name, album_name, album_id, library_file_id, cover_url, source_type, \
+         created_at) VALUES ('e-kept', 'pl-old', 0, 'T', 'A', 'B', 'alb-a', 'trk-a1', \
+         '{kept}', 'local', 1), ('e-own', 'pl-old', 1, 'T', 'A', 'B', 'alb-a', 'trk-a2', \
+         '', 'local', 1), ('e-none', 'pl-old', 2, 'T', 'A', 'B', 'alb-1', 'trk-9', NULL, \
+         'local', 1), ('e-away', 'pl-old', 3, 'T', 'A', 'B', 'alb-a', NULL, NULL, 'local', 1);"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        covers().await,
+        [json!(kept), json!(group), Value::Null, Value::Null]
+    );
+
+    seed(
+        "INSERT INTO local_album_artwork (local_album_id, source, version, updated_at) \
+         VALUES ('alb-a', 'folder', 3, 1);"
+            .to_owned(),
+    )
+    .await
+    .unwrap();
+    let own = json!("/api/v3/library/albums/alb-a/artwork?size=250&v=3");
+    assert_eq!(covers().await, [json!(kept), own, Value::Null, Value::Null]);
+}
+
 #[tokio::test]
 async fn favorites_stay_per_user() {
     let rig = Rig::open().await;

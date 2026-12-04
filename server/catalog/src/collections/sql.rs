@@ -28,6 +28,33 @@ macro_rules! not_app_kept {
     };
 }
 
+/// The cover of the entry over an alias. One with none stored that plays
+/// from the library takes its album's own art, else its album's release
+/// group's cover, as a new entry from the library does: an import before
+/// that took a cover only from the album's own art. `import_entry` in
+/// `service/playlists.rs` stores the same rule for new entries; the tile
+/// reads (`LIST_COVERS`, `PLAYLIST_COVERS`) use stored covers only.
+macro_rules! library_entry_cover {
+    ($entry:literal) => {
+        concat!(
+            "COALESCE(NULLIF(",
+            $entry,
+            ".cover_url, ''), (SELECT CASE WHEN w.local_album_id IS NOT NULL \
+             THEN '/api/v3/library/albums/' || t.local_album_id || '/artwork?size=250&v=' \
+             || w.version WHEN trim(ae.release_group_mbid) != '' \
+             THEN '/api/v3/covers/release-group/' || lower(trim(ae.release_group_mbid)) \
+             || '?size=250' END FROM local_tracks t \
+             LEFT JOIN local_album_artwork w ON w.local_album_id = t.local_album_id \
+             AND w.source IN ('folder', 'embedded') \
+             LEFT JOIN local_album_external_identities ae \
+             ON ae.local_album_id = t.local_album_id AND ae.provider = 'musicbrainz' \
+             WHERE t.id = ",
+            $entry,
+            ".library_file_id))"
+        )
+    };
+}
+
 /// The playlist over an alias is one the app made for its owner: the Weekly
 /// Mix, a list on rotation or a list Discover keeps for their apps. Their
 /// songs are not the person's own choice.
@@ -99,7 +126,9 @@ droppedneedle_kernel::sql! {
     fragment BY_NAME = " ORDER BY p.name COLLATE NOCASE, p.id";
     /// One entry, in `PlaylistTrack`'s mapper order.
     fragment TRACK_COLUMNS = "SELECT id, position, track_name, artist_name, album_name, \
-         album_id, artist_id, track_source_id, cover_url, source_type, available_sources, \
+         album_id, artist_id, track_source_id, "
+        + (library_entry_cover!("catalog_playlist_tracks"))
+        + ", source_type, available_sources, \
          format, track_number, disc_number, duration_ms / 1000.0, created_at / 1000, \
          plex_rating_key, library_file_id, recording_mbid FROM catalog_playlist_tracks";
 
