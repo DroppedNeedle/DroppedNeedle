@@ -12,6 +12,9 @@
 	import { withBasePath } from '$lib/utils/basePath';
 	import Card from '$lib/ui/Card.svelte';
 
+	let { showMusic = true, showImport = true }: { showMusic?: boolean; showImport?: boolean } =
+		$props();
+
 	type CardState = 'loading' | 'prompt' | 'error' | 'stats';
 	interface Stat {
 		value: string;
@@ -33,7 +36,7 @@
 
 	const integrations = useIntegrationStatus();
 	const localEnabled = $derived(integrations.current.localfiles);
-	const canImport = $derived(authStore.isTrusted);
+	const canImport = $derived(showImport && authStore.isTrusted);
 
 	const localStatsQuery = getLocalStatsV3Query(() => localEnabled);
 	const libraryStatsQuery = getLibraryStatsQuery();
@@ -215,11 +218,11 @@
 {/snippet}
 
 <div
-	class="discover-section-enter grid grid-cols-1 gap-4 sm:gap-5 {canImport
+	class="discover-section-enter grid grid-cols-1 gap-4 sm:gap-5 {showMusic && canImport
 		? 'lg:grid-cols-[minmax(0,3fr)_minmax(15rem,1fr)]'
 		: ''}"
 >
-	{@render entryCard(musicCard)}
+	{#if showMusic}{@render entryCard(musicCard)}{/if}
 	{#if canImport}
 		<DropImportZone compact className="h-full">
 			{#snippet footer()}

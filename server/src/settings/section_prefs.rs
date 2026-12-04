@@ -1,7 +1,7 @@
 //! Per-user section visibility prefs (`/me/section-prefs`).
 //!
 //! The home and discover entries come from the catalog's section list,
-//! the sidebar's from the list here; only the per-user disabled sets
+//! with Home's page cards and the sidebar's entries listed here. Only per-user disabled sets
 //! persist, in
 //! `app_section_prefs`. Reads overlay the disabled set on the catalog and
 //! compute `available` from service requirements plus per-user link state
@@ -56,9 +56,43 @@ const SIDEBAR: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Cards in Home's page shell, outside the catalog's generated shelves.
+const HOME_CARDS: &[(&str, &str, &str)] = &[
+    (
+        "your_music_card",
+        "Your Music",
+        "Library totals and a shortcut to your music.",
+    ),
+    (
+        "import_card",
+        "Import music",
+        "The upload area and import history shortcut.",
+    ),
+    (
+        "now_playing_card",
+        "Now Playing",
+        "The current playback card on Home.",
+    ),
+    (
+        "discover_preview_card",
+        "Discover preview",
+        "A preview of your weekly picks.",
+    ),
+    (
+        "year_in_review_card",
+        "Year in Review",
+        "The seasonal link to your listening recap.",
+    ),
+    (
+        "setup_cards",
+        "Setup and connection tips",
+        "Cards that help you set up the library and integrations.",
+    ),
+];
+
 /// The entries of one page, in page order.
 pub fn catalog(page: SectionPage) -> Vec<CatalogEntry> {
-    let sections_of = |page: Page| {
+    let sections_of = |page: Page| -> Vec<CatalogEntry> {
         sections::of(page)
             .map(|def| CatalogEntry {
                 key: def.key.name(),
@@ -70,7 +104,21 @@ pub fn catalog(page: SectionPage) -> Vec<CatalogEntry> {
             .collect()
     };
     match page {
-        SectionPage::Home => sections_of(Page::Home),
+        SectionPage::Home => {
+            let mut entries = sections_of(Page::Home);
+            entries.extend(
+                HOME_CARDS
+                    .iter()
+                    .map(|(key, title, description)| CatalogEntry {
+                        key: (*key).to_owned(),
+                        title,
+                        description,
+                        zone: "Home cards",
+                        requires: None,
+                    }),
+            );
+            entries
+        }
         SectionPage::Discover => sections_of(Page::Discover),
         SectionPage::Sidebar => SIDEBAR
             .iter()

@@ -501,6 +501,49 @@ async fn a_switch_for_a_section_that_has_gone_never_fails_a_save() {
     );
 }
 
+#[tokio::test]
+async fn home_cards_can_quiet_the_page_for_one_account() {
+    let rig = AuthRig::new("home-card-prefs").await;
+    let ada = rig.seed_user("ada", Role::User).await;
+    let bea = rig.seed_user("bea", Role::User).await;
+    let prefs = SectionPrefs::new(
+        rig.platform.db.clone(),
+        rig.platform.clock.clone(),
+        crate::common::bundles::queue_app_lists_at(&rig.platform),
+    );
+    let masters = Masters {
+        listenbrainz: true,
+        sound_analysis: false,
+    };
+    let catalog = section_prefs::catalog(SectionPage::Home);
+    assert_eq!(
+        catalog
+            .iter()
+            .filter(|item| item.zone == "Home cards")
+            .count(),
+        6
+    );
+    let update = SectionPrefsUpdate {
+        page: SectionPage::Home,
+        sections: catalog
+            .into_iter()
+            .map(|item| SectionPrefUpdateItem {
+                key: item.key,
+                enabled: false,
+            })
+            .collect(),
+    };
+    section_prefs::save_page(&prefs, &ada.id, &update, masters)
+        .await
+        .expect("save all of Ada's Home switches");
+    for (user, expected) in [(&ada, false), (&bea, true)] {
+        let home = section_prefs::page(&prefs, &user.id, SectionPage::Home, masters)
+            .await
+            .expect("Home switches read");
+        assert!(home.iter().all(|item| item.enabled == expected));
+    }
+}
+
 /// By ear follows the sound analysis switch in the section settings: turned
 /// off while analysis is off, and there to switch while it is on.
 #[tokio::test]
