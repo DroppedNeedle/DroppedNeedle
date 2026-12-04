@@ -331,6 +331,14 @@ export const EFFECTS = {
 		{ key: YearReviewQueryKeyFactory.all(userId) }
 	],
 	/**
+	 * The caller toggled counting imported ListenBrainz listens in Your year:
+	 * their year list, every year review, and their scrobble preferences.
+	 */
+	yearReviewListensChanged: (userId: UserId): Sweep[] => [
+		{ key: YearReviewQueryKeyFactory.all(userId) },
+		{ key: ScrobblePreferencesQueryKeyFactory.get(userId) }
+	],
+	/**
 	 * Where recommendations come from changed (the ListenBrainz switch or the
 	 * caller's primary source): the album and artist shelves and which
 	 * sections can show.
@@ -764,6 +772,7 @@ export const artistChanged = fact('artistChanged');
 export const artistLinkChanged = fact('artistLinkChanged');
 export const playlistSourcesDropped = fact('playlistSourcesDropped');
 export const discoverRadioChanged = fact('discoverRadioChanged');
+export const yearReviewListensChanged = fact('yearReviewListensChanged');
 
 const FAVORITE_LIST_SEGMENTS = new Set([
 	'albums',

@@ -81,6 +81,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(193, "0193_library_publish_swaps_and_sidecars.sql"),
     migration!(194, "0194_compat_shares.sql"),
     migration!(195, "0195_needle_drop_list.sql"),
+    migration!(196, "0196_year_review_include_listens.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

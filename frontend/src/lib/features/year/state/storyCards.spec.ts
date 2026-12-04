@@ -18,6 +18,8 @@ const base: YearReview = {
 	month_artists: [],
 	top_genres: [],
 	genres: 0,
+	has_imported_listens: false,
+	listens_enabled: false,
 	includes_listens: false,
 	top_albums: [],
 	top_artists: [],
@@ -166,5 +168,45 @@ describe('storyCards', () => {
 			shareLine: 'Your 64 most played songs this year.'
 		});
 		expect(playlist?.playlist?.coverUrls).toEqual(['/covers/a', '/covers/b']);
+	});
+
+	it('labels hours and minutes as library-only and hides month minutes when listens count', () => {
+		const artist = (n: number, plays: number, listened_ms: number) => ({
+			id: `r${n}`,
+			mbid: null,
+			name: `A${n}`,
+			plays,
+			listened_ms,
+			art_missing: true
+		});
+		const cards = storyCards({
+			...base,
+			has_imported_listens: true,
+			listens_enabled: true,
+			includes_listens: true,
+			top_artists: [artist(1, 20, 600_000), artist(2, 10, 120_000)],
+			month_artists: [artist(1, 20, 600_000), artist(2, 10, 60_000), ...Array(10).fill(null)]
+		});
+		const mins = cards.find((card) => card.key === 'minutes');
+		expect(mins?.kicker).toBe('Library listening');
+		expect(mins?.headline).toBe('180 library minutes');
+		expect(mins?.line).toContain('About 3 library hours.');
+		const months = cards.find((card) => card.key === 'by-month')?.months ?? [];
+		expect(months.map((m) => m.minutes)).toEqual([null, null]);
+		const ticket = cards.at(-1)?.ticket;
+		expect(ticket?.listens).toBe(true);
+		expect(ticket?.stats[0]?.label).toBe('Library min');
+	});
+
+	it('drops the minutes card and ticket minutes stat at 0 min, but keeps sub-hour minutes', () => {
+		const zero = storyCards({ ...base, listened_ms: 0 });
+		expect(zero.map((card) => card.key)).toEqual(['intro', 'summary']);
+		expect(zero.at(-1)?.ticket?.stats.some((s) => /min/i.test(s.label))).toBe(false);
+
+		const forty = storyCards({ ...base, listened_ms: 40 * 60_000 });
+		const mins = forty.find((card) => card.key === 'minutes');
+		expect(mins?.headline).toBe('40 minutes');
+		expect(mins?.line).not.toContain('hour');
+		expect(forty.at(-1)?.ticket?.stats[0]).toMatchObject({ label: 'Minutes', value: '40' });
 	});
 });

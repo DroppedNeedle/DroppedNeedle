@@ -42,8 +42,20 @@ export const count = (n: number): string => n.toLocaleString();
 /** Whole hours of the songs played. */
 export const hours = (ms: number): number => Math.floor(ms / 3_600_000);
 
+/** Whole hours when at least one hour was heard; null when 0. */
+export const wholeHours = (ms: number): number | null => {
+	const n = hours(ms);
+	return n > 0 ? n : null;
+};
+
 /** Whole minutes of the songs played. */
 export const minutes = (ms: number): number => Math.floor(ms / 60_000);
+
+/** Whole minutes when at least one minute was heard; null when 0. */
+export const wholeMinutes = (ms: number): number | null => {
+	const n = minutes(ms);
+	return n > 0 ? n : null;
+};
 
 /** A list rank as printed beside a cover: "02". */
 export const rank = (place: number): string => String(place).padStart(2, '0');

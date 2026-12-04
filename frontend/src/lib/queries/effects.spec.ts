@@ -125,6 +125,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'year')
 	],
 	listeningHistoryChanged: [key(U, 'me', 'listening-history'), key(U, 'year')],
+	yearReviewListensChanged: [key(U, 'year'), key(U, 'me', 'scrobble-preferences')],
 	recommendationSourcesChanged: [
 		key(U, 'albums', 'similar'),
 		key(U, 'artist'),

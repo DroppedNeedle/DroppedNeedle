@@ -18,9 +18,17 @@ use crate::local::sql::{musicbrainz, owned_album};
 
 droppedneedle_kernel::sql! {
     /// The plays that count, as `h`: the person `?1`'s own rows of the plays
-    /// table, played from `?2` up to `?3`. Imported listens, how a playback
-    /// ended and play marks are other tables and never count.
+    /// table, played from `?2` up to `?3`. How a playback ended and play marks
+    /// never count; imported ListenBrainz listens are read only through
+    /// [`YEAR_LISTENS`] when the person opts in.
     fragment COUNTED = "h.user_id = ?1 AND h.played_at >= ?2 AND h.played_at < ?3";
+    /// Whether person `?1` turned on counting imported ListenBrainz listens in
+    /// Your year; no row is off.
+    pub(super) YEAR_LISTENS_PREF = "SELECT year_review_include_listens \
+         FROM user_listening_prefs WHERE user_id = ?1";
+    /// Whether person `?1` has any imported ListenBrainz listens stored.
+    pub(super) HAS_IMPORTED_LISTENS = "SELECT EXISTS (SELECT 1 \
+         FROM media_imported_listens WHERE user_id = ?1)";
     /// A placeholder artist row ("Various Artists", unknown), over an
     /// artist alias `r` that may be missing: 0 when it is.
     fragment PLACEHOLDER = "COALESCE(r.kind IN ('various_artists', 'unknown'), 0)";
@@ -58,8 +66,9 @@ droppedneedle_kernel::sql! {
          WHERE " + COUNTED + " ORDER BY h.played_at";
     /// The person `?1`'s imported ListenBrainz listens from `?2` up to `?3`,
     /// oldest first, in the shape of [`YEAR_PLAYS`], for a year that counts
-    /// them. A listen is the library's song when a track carries its
-    /// recording, and the library's artist when one carries its artist id;
+    /// them. A listen matches a live indexed track on an owned album first when
+    /// one carries its recording, and a live non-retired library artist by
+    /// artist MBID (falling back to the matched track's or album's live artist);
     /// otherwise it counts under its own names. Its length is its track's,
     /// so a listen the library lacks adds no time.
     pub(super) YEAR_LISTENS = "SELECT l.listened_at AS played_at, \
@@ -68,20 +77,46 @@ droppedneedle_kernel::sql! {
          COALESCE(" + (owned_album!("a")) + ", 0) AS album_listed, \
          r.id AS artist_id, r.display_name AS artist_display, \
          " + PLACEHOLDER + " AS artist_placeholder, \
-         lower(l.artist_mbid) AS artist_mbid, l.artist_name AS artist_name, \
+         COALESCE( \
+           (SELECT lower(ai2.provider_artist_id) \
+            FROM local_artist_external_identities ai2 \
+            WHERE ai2.local_artist_id = r.id AND " + (musicbrainz!("ai2")) + " \
+            ORDER BY ai2.provider_artist_id LIMIT 1), \
+           NULLIF(lower(l.artist_mbid), '')) AS artist_mbid, \
+         l.artist_name AS artist_name, \
          lower(NULLIF(l.recording_mbid, '')) AS recording, \
          CASE WHEN t.duration_seconds > 0 THEN CAST(t.duration_seconds * 1000 AS INTEGER) \
          END AS length_ms \
          FROM media_imported_listens l \
          LEFT JOIN local_tracks t ON t.id = (SELECT tri.local_track_id \
            FROM local_track_external_identities tri \
-           WHERE lower(tri.recording_mbid) = lower(l.recording_mbid) \
-           ORDER BY tri.local_track_id LIMIT 1) \
+           JOIN local_tracks t2 ON t2.id = tri.local_track_id \
+           LEFT JOIN local_albums a2 ON a2.id = t2.local_album_id \
+           WHERE l.recording_mbid IS NOT NULL AND l.recording_mbid <> '' \
+             AND lower(tri.recording_mbid) = lower(l.recording_mbid) \
+             AND " + (musicbrainz!("tri")) + " \
+           ORDER BY (t2.availability = 'indexed' AND COALESCE(" + (owned_album!("a2")) + ", 0)) DESC, \
+             (t2.availability = 'indexed') DESC, tri.local_track_id \
+           LIMIT 1) \
          LEFT JOIN local_albums a ON a.id = t.local_album_id \
-         LEFT JOIN local_artists r ON r.id = (SELECT ai.local_artist_id \
-           FROM local_artist_external_identities ai \
-           WHERE lower(ai.provider_artist_id) = lower(l.artist_mbid) \
-           AND " + (musicbrainz!("ai")) + " ORDER BY ai.local_artist_id LIMIT 1) \
+         LEFT JOIN local_artists r ON r.id = COALESCE( \
+           (SELECT ai.local_artist_id \
+            FROM local_artist_external_identities ai \
+            JOIN local_artists r2 ON r2.id = ai.local_artist_id \
+            WHERE l.artist_mbid IS NOT NULL AND l.artist_mbid <> '' \
+              AND lower(ai.provider_artist_id) = lower(l.artist_mbid) \
+              AND " + (musicbrainz!("ai")) + " \
+              AND r2.retired_into_artist_id IS NULL \
+            ORDER BY ai.local_artist_id LIMIT 1), \
+           (SELECT ta.local_artist_id \
+            FROM local_track_artists ta \
+            JOIN local_artists r3 ON r3.id = ta.local_artist_id \
+            WHERE ta.local_track_id = t.id \
+              AND r3.retired_into_artist_id IS NULL \
+            ORDER BY ta.position, ta.local_artist_id LIMIT 1), \
+           (SELECT r4.id FROM local_artists r4 \
+            WHERE r4.id = a.album_artist_id \
+              AND r4.retired_into_artist_id IS NULL)) \
          WHERE l.user_id = ?1 AND l.listened_at >= ?2 AND l.listened_at < ?3 \
          ORDER BY l.listened_at";
     pub(crate) row YearPlay for [YEAR_PLAYS, YEAR_LISTENS] {
@@ -165,6 +200,10 @@ droppedneedle_kernel::sql! {
         genre: String,
         plays: i64,
     }
+    /// Genre tags carried by one library track `?1`.
+    pub(super) TRACK_GENRES = "SELECT name FROM local_track_genres WHERE local_track_id = ?1";
+    /// Learned genres for one artist MBID `?1` (lowercase).
+    pub(super) ARTIST_GENRES = "SELECT genre FROM catalog_artist_genres WHERE artist_mbid = ?1";
 
     /// One album's artist name and what its cover hangs on: art of its own
     /// and its release group.

@@ -27377,6 +27377,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "listens",
+            "in": "query",
+            "description": "Count the caller's imported ListenBrainz listens beside their plays here; defaults to their stored preference",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -27459,7 +27468,7 @@
           {
             "name": "listens",
             "in": "query",
-            "description": "Count the caller's imported ListenBrainz listens beside their plays here",
+            "description": "Count the caller's imported ListenBrainz listens beside their plays here; defaults to their stored preference",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -75922,6 +75931,10 @@
           "scrobble_to_listenbrainz": {
             "type": "boolean",
             "description": "Forward plays to ListenBrainz."
+          },
+          "year_review_include_listens": {
+            "type": "boolean",
+            "description": "Opt-in to count imported ListenBrainz listens in Your year."
           }
         }
       },
@@ -75971,6 +75984,14 @@
               "null"
             ],
             "description": "New ListenBrainz forwarding switch.",
+            "default": null
+          },
+          "year_review_include_listens": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "New Your year ListenBrainz opt-in switch.",
             "default": null
           }
         }
@@ -83796,6 +83817,8 @@
           "month_artists",
           "top_genres",
           "genres",
+          "has_imported_listens",
+          "listens_enabled",
           "includes_listens"
         ],
         "properties": {
@@ -83854,9 +83877,13 @@
             "description": "Distinct genres played; 0 under too few plays.",
             "minimum": 0
           },
+          "has_imported_listens": {
+            "type": "boolean",
+            "description": "True when the caller has any imported ListenBrainz listens stored."
+          },
           "includes_listens": {
             "type": "boolean",
-            "description": "True when the review counts imported ListenBrainz listens beside the\nplays made here."
+            "description": "True when at least one deduplicated imported ListenBrainz listen counted\nin this year."
           },
           "last_day": {
             "type": "string",
@@ -83867,6 +83894,10 @@
             "format": "int64",
             "description": "The lengths of the songs played, in milliseconds.",
             "minimum": 0
+          },
+          "listens_enabled": {
+            "type": "boolean",
+            "description": "True when the caller's stored preference includes ListenBrainz listens."
           },
           "longest_streak": {
             "oneOf": [
@@ -84344,9 +84375,19 @@
         "description": "The years a person can look back on, newest first.",
         "required": [
           "zone",
-          "years"
+          "years",
+          "has_imported_listens",
+          "listens_enabled"
         ],
         "properties": {
+          "has_imported_listens": {
+            "type": "boolean",
+            "description": "True when the caller has any imported ListenBrainz listens stored."
+          },
+          "listens_enabled": {
+            "type": "boolean",
+            "description": "True when the caller's stored preference includes ListenBrainz listens."
+          },
           "years": {
             "type": "array",
             "items": {

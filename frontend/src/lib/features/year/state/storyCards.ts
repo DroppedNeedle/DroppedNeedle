@@ -9,10 +9,10 @@ import {
 	MIN_MONTHS,
 	count,
 	dayTitle,
-	hours,
-	minutes,
 	monthName,
-	monthShort
+	monthShort,
+	wholeHours,
+	wholeMinutes
 } from '../components/yearFormat';
 import { DEFAULT_TONES } from './storyPalette';
 
@@ -88,9 +88,9 @@ export interface StoryCard {
 const plural = (n: number, word: string) => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
 
 function artistMeta(artist: Artist): string {
-	const mins = minutes(artist.listened_ms);
+	const mins = wholeMinutes(artist.listened_ms);
 	const plays = plural(artist.plays, 'play');
-	return mins > 0 ? `${count(mins)} min · ${plays}` : plays;
+	return mins !== null ? `${count(mins)} min · ${plays}` : plays;
 }
 
 export function albumArt(album: Album): StoryArt {
@@ -187,14 +187,20 @@ export function storyCards(
 		dark: true,
 		line: `${review.year}, in music.`
 	});
-	const hrs = hours(review.listened_ms);
-	const listeningSummary = `${plural(review.plays, 'play')} of ${plural(review.artists, 'artist')}, over ${plural(review.days_played, 'day')}.`;
-	add({
-		key: 'minutes',
-		kicker: 'You listened for',
-		headline: plural(minutes(review.listened_ms), 'minute'),
-		line: hrs > 0 ? `About ${plural(hrs, 'hour')}. ${listeningSummary}` : listeningSummary
-	});
+	const totalMins = wholeMinutes(review.listened_ms);
+	const hrs = wholeHours(review.listened_ms);
+	if (totalMins !== null) {
+		const listeningSummary = `${plural(review.plays, 'play')} of ${plural(review.artists, 'artist')}, over ${plural(review.days_played, 'day')}.`;
+		add({
+			key: 'minutes',
+			kicker: review.includes_listens ? 'Library listening' : 'You listened for',
+			headline: plural(totalMins, review.includes_listens ? 'library minute' : 'minute'),
+			line:
+				hrs !== null
+					? `About ${plural(hrs, review.includes_listens ? 'library hour' : 'hour')}. ${listeningSummary}`
+					: listeningSummary
+		});
+	}
 
 	const artist = review.top_artists[0];
 	if (artist) {
@@ -305,13 +311,13 @@ export function storyCards(
 			dark: true,
 			months: review.month_artists.flatMap((m, i) => {
 				if (!m) return [];
-				const mins = minutes(m.listened_ms);
+				const mins = wholeMinutes(m.listened_ms);
 				return [
 					{
 						label: monthShort(i + 1),
 						name: m.name,
 						art: artistArt(m),
-						minutes: mins > 0 ? mins : null,
+						minutes: !review.includes_listens ? mins : null,
 						tone: monthTones[i] ?? tones[i % tones.length] ?? 1,
 						top: (m.id ?? m.name) === topId
 					}
@@ -353,7 +359,12 @@ export function storyCards(
 			: { label: 'New to you', items: (found?.artists ?? []).slice(0, 5).map((a) => a.name) }
 	].filter((list) => list.items.length >= MIN_LIST);
 	const stats = [
-		{ label: 'Minutes', value: count(minutes(review.listened_ms)) },
+		totalMins !== null
+			? {
+					label: review.includes_listens ? 'Library min' : 'Minutes',
+					value: count(totalMins)
+				}
+			: null,
 		{ label: 'Plays', value: count(review.plays) },
 		{ label: 'Songs', value: count(review.songs) },
 		{ label: 'Artists', value: count(review.artists) },

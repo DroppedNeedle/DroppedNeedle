@@ -383,6 +383,9 @@ pub struct ScrobblePreferences {
     /// Standing-grant state for auto-request.
     #[serde(default = "default_mix_state")]
     pub auto_request_state: MixGrantState,
+    /// Opt-in to count imported ListenBrainz listens in Your year.
+    #[serde(default)]
+    pub year_review_include_listens: bool,
 }
 
 /// Where the user's personal-mix auto-request stands.
@@ -427,6 +430,8 @@ pub struct ScrobblePreferencesUpdate {
     pub now_playing_visibility: Option<Visibility>,
     /// New personal-mix auto-request intent.
     pub auto_request_personal_mix: Option<bool>,
+    /// New Your year ListenBrainz opt-in switch.
+    pub year_review_include_listens: Option<bool>,
 }
 
 /// ListenBrainz connect request. The username is required: it drives every

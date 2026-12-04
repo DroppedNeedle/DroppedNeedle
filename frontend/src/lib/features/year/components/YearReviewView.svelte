@@ -6,16 +6,15 @@
 	A year the list does not offer shows the not-found state.
 -->
 <script lang="ts">
+	import { flushSync } from 'svelte';
 	import { ArrowRight } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
 	import {
+		createSetYearListensMutation,
 		getYearReviewQuery,
 		getYearReviewYearsQuery
 	} from '$lib/features/year/queries/year.svelte';
-	import { getListeningHistoryQuery } from '$lib/features/profile/queries/listening-history.svelte';
 	import BarcodeTicket from '$lib/ui/BarcodeTicket.svelte';
-	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import { yearListens } from '../state/listens.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import SaveImageButton from './SaveImageButton.svelte';
@@ -38,9 +37,32 @@
 
 	const yearsQuery = getYearReviewYearsQuery();
 	const reviewQuery = getYearReviewQuery(() => year);
-	const historyQuery = getListeningHistoryQuery();
-	// Offered once there are listens to count, and kept while it is on.
-	const offerListens = $derived(yearListens.on || (historyQuery.data?.imported_listens ?? 0) > 0);
+	const setListens = createSetYearListensMutation();
+	let pendingListens = $state<boolean | null>(null);
+	const serverListens = $derived(
+		reviewQuery.data?.listens_enabled ?? yearsQuery.data?.listens_enabled ?? false
+	);
+	const listensChecked = $derived(pendingListens ?? serverListens);
+
+	// Release optimistic switch state once the refetched server state matches.
+	$effect(() => {
+		if (pendingListens !== null && !setListens.isPending && serverListens === pendingListens) {
+			pendingListens = null;
+		}
+	});
+
+	function toggleListens(enabled: boolean) {
+		// Commit synchronously before the request so a failed PUT always drives a
+		// reactive transition back to the stored value on the native checkbox.
+		flushSync(() => {
+			pendingListens = enabled;
+		});
+		setListens.mutate(enabled, {
+			onError: () => {
+				pendingListens = null;
+			}
+		});
+	}
 
 	const years = $derived(yearsQuery.data?.years.map((y) => y.year) ?? [year]);
 	const current = $derived(yearsQuery.data?.years[0]?.year ?? new Date().getFullYear());
@@ -57,15 +79,16 @@
 
 <div class="yr-page">
 	{#if notFound}
-		<YearNotFound />
+		<YearNotFound
+			hasImportedListens={yearsQuery.data?.has_imported_listens ?? false}
+			listensEnabled={listensChecked}
+			showListensToggle={Boolean(
+				yearsQuery.data?.has_imported_listens && !yearsQuery.data.listens_enabled
+			)}
+			togglingListens={setListens.isPending}
+			onToggleListens={toggleListens}
+		/>
 	{:else}
-		{#if offerListens}
-			<ToggleRow
-				label="Include my ListenBrainz listens"
-				description="Count the listens you imported from ListenBrainz beside your plays here, for your year only."
-				bind:checked={() => yearListens.on, (on) => yearListens.set(on)}
-			/>
-		{/if}
 		<QueryBoundary query={reviewQuery} what="your year">
 			{#snippet loading()}
 				<div class="flex flex-col gap-6" aria-busy="true">
@@ -76,10 +99,23 @@
 			{/snippet}
 			{#snippet children(review)}
 				{#if review.state === 'too_few_plays'}
-					<YearFewPlays {review} {years} current={year === current} />
+					<YearFewPlays
+						{review}
+						{years}
+						current={year === current}
+						listensEnabled={listensChecked}
+						togglingListens={setListens.isPending}
+						onToggleListens={toggleListens}
+					/>
 				{:else}
 					{@const months = review.months.filter((n) => n > 0).length}
-					<YearHero {review} {years} />
+					<YearHero
+						{review}
+						{years}
+						listensEnabled={listensChecked}
+						togglingListens={setListens.isPending}
+						onToggleListens={toggleListens}
+					/>
 					{#if review.top_albums.length >= MIN_LIST}
 						<YearTopAlbums albums={review.top_albums} />
 					{/if}

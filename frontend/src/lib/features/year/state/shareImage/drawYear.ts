@@ -1,6 +1,6 @@
 import { albumArtworkPath, artistArtworkPath, coverPath } from '$lib/api/covers';
 import { isValidMbid } from '$lib/utils/formatting';
-import { hours as floorHours } from '../../components/yearFormat';
+import { wholeHours } from '../../components/yearFormat';
 import type { YearReview } from '../../queries/year.svelte';
 import type { LoadImage } from './loadImage';
 import { INK } from './palette';
@@ -38,16 +38,13 @@ const MARK: Face = { family: 'display', weight: 400, size: 44 };
 const BRAND: Face = { family: 'mono', weight: 600, size: 24, spacing: 6 };
 const BAND_YEAR: Face = { family: 'display', weight: 400, size: 52, spacing: 2 };
 const BAND: Face = { family: 'mono', weight: 600, size: 24, spacing: 5 };
+const BAND_SUB: Face = { family: 'mono', weight: 600, size: 18, spacing: 4 };
 
 const MARGIN = 72;
 // The bars of the barcode at the story's foot, in pixels.
 const BARS = [4, 8, 4, 10, 4, 6, 4, 8, 4, 4, 10, 4, 6, 4, 8, 4];
 
 const numbers = new Intl.NumberFormat('en-US');
-
-function hours(review: YearReview): string {
-	return numbers.format(floorHours(review.listened_ms));
-}
 
 // Each image's route is picked as AlbumImage and ArtistImage pick it: the
 // library's own art first, else the MusicBrainz cover. Art the library says
@@ -163,7 +160,7 @@ function drawStats(ctx: Ctx, stats: [string, string][], top: number): number {
 		const x = MARGIN + column * i + (i > 0 ? 36 : 0);
 		if (i > 0) rule(ctx, MARGIN + column * i, top, 2, bottom - top);
 		drawText(ctx, value, STAT, x, numberTop, { color: INK.text, maxWidth: column - 36 });
-		drawText(ctx, label, STAT_LABEL, x, labelTop, { color: INK.muted });
+		drawText(ctx, label, STAT_LABEL, x, labelTop, { color: INK.muted, maxWidth: column - 36 });
 	});
 	return bottom;
 }
@@ -197,7 +194,12 @@ async function drawStory(review: YearReview, load: LoadImage): Promise<HTMLCanva
 	const artists = review.top_artists;
 	const [cover, photo] = await loadAll(load, [albumArt(albums[0], 540), artistPhoto(artists[0])]);
 
-	const stats: [string, string][] = [[hours(review), 'HOURS']];
+	const hrs = wholeHours(review.listened_ms);
+	const firstStat: [string, string] =
+		hrs !== null
+			? [numbers.format(hrs), review.includes_listens ? 'LIBRARY HOURS' : 'HOURS']
+			: [numbers.format(review.plays), 'PLAYS'];
+	const stats: [string, string][] = [firstStat];
 	if (review.new_artists) stats.push([numbers.format(review.new_artists.count), 'NEW ARTISTS']);
 	const albumNames = albums.slice(0, 5).map((album) => album.name);
 	const artistNames = artists.slice(0, 5).map((artist) => artist.name);
@@ -209,15 +211,27 @@ async function drawStory(review: YearReview, load: LoadImage): Promise<HTMLCanva
 		[RANK, '12345'],
 		[NAME, [...artistNames, ...albumNames].join(' ') || 'H'],
 		[STAT, stats.map(([value]) => value).join(' ')],
-		[STAT_LABEL, 'HOURS NEW ARTISTS'],
+		[STAT_LABEL, `${firstStat[1]} NEW ARTISTS WITH LISTENBRAINZ`],
 		[MARK, 'DN'],
 		[BRAND, 'DROPPEDNEEDLE']
 	]);
 
 	const { canvas, ctx } = newCanvas('story');
 	drawHalftone(ctx, photo, { x: 440, y: -40, size: 720 }, 14);
-	drawText(ctx, 'MY YEAR ON THE NEEDLE', KICKER, MARGIN, 80, { color: INK.muted });
-	const yearTop = 80 + capHeight(ctx, KICKER) + 48;
+	const kickerMaxW = 1080 - MARGIN * 2;
+	drawText(ctx, 'MY YEAR ON THE NEEDLE', KICKER, MARGIN, 80, {
+		color: INK.muted,
+		maxWidth: kickerMaxW
+	});
+	const kickerBottom = 80 + capHeight(ctx, KICKER);
+	let yearTop = kickerBottom + 48;
+	if (review.includes_listens) {
+		drawText(ctx, 'WITH LISTENBRAINZ', STAT_LABEL, MARGIN, kickerBottom + 14, {
+			color: INK.muted,
+			maxWidth: kickerMaxW
+		});
+		yearTop = kickerBottom + 14 + capHeight(ctx, STAT_LABEL) + 32;
+	}
 	drawText(ctx, String(review.year), YEAR, MARGIN - 6, yearTop, { color: INK.acid });
 	const coverTop = yearTop + capHeight(ctx, YEAR) + 72;
 	drawNumberOne(ctx, albums[0], cover, coverTop);
@@ -257,10 +271,15 @@ async function drawSquare(review: YearReview, load: LoadImage): Promise<HTMLCanv
 		shown.map((album) => albumArt(album, cell))
 	);
 	const year = String(review.year);
-	const time = `${hours(review)} HOURS`;
+	const hrs = wholeHours(review.listened_ms);
+	const time =
+		hrs !== null
+			? `${numbers.format(hrs)} ${review.includes_listens ? 'LIBRARY HOURS' : 'HOURS'}`
+			: `${numbers.format(review.plays)} PLAYS`;
 	await loadFaces([
 		[BAND_YEAR, year],
-		[BAND, `${time} DROPPEDNEEDLE`]
+		[BAND, `${time} DROPPEDNEEDLE`],
+		[BAND_SUB, 'WITH LISTENBRAINZ']
 	]);
 
 	const { canvas, ctx } = newCanvas('square');
@@ -275,8 +294,21 @@ async function drawSquare(review: YearReview, load: LoadImage): Promise<HTMLCanv
 		color: INK.acid
 	});
 	const bandTop = bandMiddle - capHeight(ctx, BAND) / 2;
-	drawText(ctx, time, BAND, 540, bandTop, { color: INK.text, align: 'center' });
-	drawText(ctx, 'DROPPEDNEEDLE', BAND, 1080 - 32, bandTop, { color: INK.text, align: 'right' });
+	if (review.includes_listens) {
+		const mainH = capHeight(ctx, BAND);
+		const subH = capHeight(ctx, BAND_SUB);
+		const stackTop = bandMiddle - (mainH + 10 + subH) / 2;
+		drawText(ctx, time, BAND, 540, stackTop, { color: INK.text, align: 'center', maxWidth: 580 });
+		drawText(ctx, 'WITH LISTENBRAINZ', BAND_SUB, 540, stackTop + mainH + 10, {
+			color: INK.muted,
+			align: 'center',
+			maxWidth: 580
+		});
+		drawText(ctx, 'DROPPEDNEEDLE', BAND, 1080 - 32, stackTop, { color: INK.text, align: 'right' });
+	} else {
+		drawText(ctx, time, BAND, 540, bandTop, { color: INK.text, align: 'center', maxWidth: 580 });
+		drawText(ctx, 'DROPPEDNEEDLE', BAND, 1080 - 32, bandTop, { color: INK.text, align: 'right' });
+	}
 	return canvas;
 }
 

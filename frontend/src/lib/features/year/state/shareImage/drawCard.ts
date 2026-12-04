@@ -741,7 +741,7 @@ export async function drawCard(
 		[NAME, allText || 'H'],
 		[SUB, allText.toUpperCase() || 'H'],
 		[TICKET_TITLE, `${STORY_NAME} ${year}`.toUpperCase()],
-		[TICKET_SMALL, allText.toUpperCase() || 'H'],
+		[TICKET_SMALL, `${allText.toUpperCase()} DROPPEDNEEDLE SO FAR WITH LISTENBRAINZ NO.`],
 		[TICKET_ITEM, allText || 'H'],
 		[TICKET_FIRST, allText || 'H'],
 		[TICKET_RANK, '12345'],

@@ -56,6 +56,8 @@ function review(albums: YearReview['top_albums']): YearReview {
 		month_artists: [],
 		top_genres: [],
 		genres: 0,
+		has_imported_listens: false,
+		listens_enabled: false,
 		includes_listens: false,
 		new_artists: { count: 19, artists: [], first: null }
 	};
@@ -208,6 +210,47 @@ describe('the year share image', () => {
 			const png = await pngSize(await toPng(canvas));
 			expect(png.signature).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 			expect([png.width, png.height]).toEqual([1080, 1920]);
+		}
+	});
+
+	it('draws Story and Square PNGs cleanly when ListenBrainz listens count', async () => {
+		const red = await solidPng('#ff0000');
+		fakeApi({ [artistArt]: () => binaryReply(red) });
+		const data = {
+			...review([album('album-1', 'Dummy', { art_missing: true })]),
+			has_imported_listens: true,
+			listens_enabled: true,
+			includes_listens: true
+		};
+		for (const [shape, expected] of [
+			['story', [1080, 1920]],
+			['square', [1080, 1080]]
+		] as const) {
+			const canvas = await drawYear(data, shape, loadImageFromApi);
+			const png = await pngSize(await toPng(canvas));
+			expect(png.signature).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+			expect([png.width, png.height]).toEqual(expected);
+		}
+	});
+
+	it('falls back to plays in Story and Square PNGs when whole hours are 0', async () => {
+		const red = await solidPng('#ff0000');
+		fakeApi({ [artistArt]: () => binaryReply(red) });
+		const data = {
+			...review([album('album-1', 'Dummy', { art_missing: true })]),
+			listened_ms: 40 * 60_000,
+			has_imported_listens: true,
+			listens_enabled: true,
+			includes_listens: true
+		};
+		for (const [shape, expected] of [
+			['story', [1080, 1920]],
+			['square', [1080, 1080]]
+		] as const) {
+			const canvas = await drawYear(data, shape, loadImageFromApi);
+			const png = await pngSize(await toPng(canvas));
+			expect(png.signature).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+			expect([png.width, png.height]).toEqual(expected);
 		}
 	});
 });
