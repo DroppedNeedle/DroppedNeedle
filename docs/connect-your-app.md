@@ -69,7 +69,9 @@ Similar songs (Subsonic `getSimilarSongs`) and instant mixes (Jellyfin's Instant
 
 ### Saved smart playlists
 
-A client signed in to the native v3 API can save a private playlist of library tracks rated by that listener.
+Saved smart playlists are available over the native v3 API only and are not exposed in OpenSubsonic or Jellyfin apps.
+
+A client signed in to the native v3 API can save a private playlist of library tracks rated by that listener (up to 100 per account).
 Send `{"name":"Five stars","min_rating":5}` to `POST /api/v3/smart-playlists`.
 A minimum of 1 through 5 stars is supported. The response includes the new playlist's
 `id`. List the listener's definitions with `GET /api/v3/smart-playlists`, or use

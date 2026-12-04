@@ -1,4 +1,5 @@
 //! Private library playlists evaluated against the signed-in listener's current ratings.
+mod service;
 mod store;
 
 use axum::{
@@ -16,12 +17,9 @@ use droppedneedle_kernel::{
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::{error::CollectionsError, http::HttpResult};
-use crate::local::{
-    LibraryDeps,
-    models::{ListPageQuery, TrackQuery, TrackView},
-    services::list_tracks,
-};
+use self::service::{SmartPlaylistsService, TracksError};
+use super::http::HttpResult;
+use crate::local::{LibraryDeps, models::TrackView};
 
 /// A saved rule. Track membership is evaluated when a client requests a page.
 #[derive(Serialize, ToSchema)]
@@ -49,23 +47,25 @@ pub struct SmartPlaylistInput {
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 struct MatchesQuery {
-    /// Tracks per page, default 50, clamped to 1–500.
+    /// Tracks per page, default 50, clamped to 1-500.
     limit: Option<u32>,
     /// The previous page's opaque `next_cursor`.
     cursor: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct MatchesCursor {
+pub(super) struct MatchesCursor {
     playlist_id: String,
     min_rating: u8,
     library_cursor: String,
 }
 
-fn owned<'a>(deps: &'a LibraryDeps, user_id: &str) -> store::Owned<'a> {
-    store::Owned {
-        db: deps.catalog.db(),
-        user_id: user_id.to_owned(),
+impl From<TracksError> for ApiError {
+    fn from(error: TracksError) -> Self {
+        match error {
+            TracksError::Collections(error) => error.into(),
+            TracksError::Library(error) => error.into(),
+        }
     }
 }
 
@@ -96,10 +96,9 @@ async fn list_smart_playlists(
     User(caller): User,
 ) -> HttpResult<Json<Vec<SmartPlaylist>>> {
     Ok(Json(
-        owned(&deps, caller.user_id())
-            .list()
-            .await
-            .map_err(CollectionsError::from)?,
+        SmartPlaylistsService::new(&deps)
+            .list(caller.user_id())
+            .await?,
     ))
 }
 
@@ -122,7 +121,11 @@ async fn create_smart_playlist(
 ) -> HttpResult<(StatusCode, Json<SmartPlaylist>)> {
     Ok((
         StatusCode::CREATED,
-        Json(owned(&deps, caller.user_id()).save(None, body).await?),
+        Json(
+            SmartPlaylistsService::new(&deps)
+                .create(caller.user_id(), body)
+                .await?,
+        ),
     ))
 }
 
@@ -143,7 +146,11 @@ async fn get_smart_playlist(
     User(caller): User,
     Path(id): Path<String>,
 ) -> HttpResult<Json<SmartPlaylist>> {
-    Ok(Json(owned(&deps, caller.user_id()).get(id).await?))
+    Ok(Json(
+        SmartPlaylistsService::new(&deps)
+            .get(caller.user_id(), id)
+            .await?,
+    ))
 }
 
 /// Replace a saved rule without changing its id.
@@ -167,7 +174,9 @@ async fn update_smart_playlist(
     ValidJson(body): ValidJson<SmartPlaylistInput>,
 ) -> HttpResult<Json<SmartPlaylist>> {
     Ok(Json(
-        owned(&deps, caller.user_id()).save(Some(id), body).await?,
+        SmartPlaylistsService::new(&deps)
+            .update(caller.user_id(), id, body)
+            .await?,
     ))
 }
 
@@ -188,7 +197,9 @@ async fn delete_smart_playlist(
     User(caller): User,
     Path(id): Path<String>,
 ) -> HttpResult<StatusCode> {
-    owned(&deps, caller.user_id()).delete(id).await?;
+    SmartPlaylistsService::new(&deps)
+        .delete(caller.user_id(), id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -211,37 +222,10 @@ async fn smart_playlist_tracks(
     Path(id): Path<String>,
     ValidQuery(query): ValidQuery<MatchesQuery>,
 ) -> HttpResult<Json<Page<TrackView>>> {
-    let playlist = owned(&deps, caller.user_id()).get(id).await?;
     let page = PageRequest::<MatchesCursor>::read(query.limit, query.cursor.as_deref(), 50, 500)?;
-    let after = match page.after {
-        Some(cursor)
-            if cursor.playlist_id == playlist.id && cursor.min_rating == playlist.min_rating =>
-        {
-            Some(cursor.library_cursor)
-        }
-        Some(_) => {
-            return Err(ApiError::invalid_input(
-                "Start from the first page of this playlist.",
-            ));
-        }
-        None => None,
-    };
-    let paging = ListPageQuery {
-        limit: Some(page.limit as i64),
-        after,
-        ..Default::default()
-    };
-    let query = TrackQuery {
-        rating: Some(playlist.min_rating),
-        ..Default::default()
-    };
-    let matches = list_tracks(&deps, caller.user_id(), &paging, &query).await?;
-    let next = matches.next.map(|library_cursor| MatchesCursor {
-        playlist_id: playlist.id,
-        min_rating: playlist.min_rating,
-        library_cursor,
-    });
     Ok(Json(
-        Page::new(matches.items, next).with_total(matches.total),
+        SmartPlaylistsService::new(&deps)
+            .tracks(caller.user_id(), id, page)
+            .await?,
     ))
 }
