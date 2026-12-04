@@ -9,17 +9,17 @@ use axum::{
 
 use droppedneedle_auth::User;
 use droppedneedle_kernel::error::ApiError;
-use droppedneedle_kernel::extract::ValidQuery;
+use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_providers::RequestPriority;
 
 use super::CatalogDeps;
 use super::error::CatalogError;
 use super::models::{
-    AlbumAboutResponse, AlbumArtistQuery, AlbumBasicInfo, AlbumEditionsResponse, AlbumTracksInfo,
-    ArtistExtendedInfo, ArtistInfo, ArtistPurchaseOptionsResponse, ArtistPurchaseQuery,
-    ArtistReleases, DiscoveryQuery, MoreByArtistResponse, OwnedReleases, PluginDetails,
-    PurchaseOptionsResponse, ReleasesQuery, SimilarAlbumsResponse, SimilarArtistsResponse,
-    TopAlbumsResponse, TopSongsResponse,
+    AlbumAboutResponse, AlbumArtistQuery, AlbumBasicInfo, AlbumEditionsResponse,
+    AlbumTrackPopularityRequest, AlbumTrackPopularityResponse, AlbumTracksInfo, ArtistExtendedInfo,
+    ArtistInfo, ArtistPurchaseOptionsResponse, ArtistPurchaseQuery, ArtistReleases, DiscoveryQuery,
+    MoreByArtistResponse, OwnedReleases, PluginDetails, PurchaseOptionsResponse, ReleasesQuery,
+    SimilarAlbumsResponse, SimilarArtistsResponse, TopAlbumsResponse, TopSongsResponse,
 };
 
 type Answer<T> = Result<Json<T>, ApiError>;
@@ -286,6 +286,31 @@ pub async fn album_tracks(
     Path(id): Path<String>,
 ) -> Answer<AlbumTracksInfo> {
     answer(deps.catalog.album_tracks(&id).await)
+}
+
+/// The most played recordings on the displayed tracklist.
+#[utoipa::path(
+    post,
+    tag = "catalog",
+    path = "/api/v3/albums/track-popularity",
+    request_body = AlbumTrackPopularityRequest,
+    responses(
+        (status = 200, description = "Popular recordings on this tracklist", body = AlbumTrackPopularityResponse),
+        (status = 400, description = "Invalid recording MBID or too many recordings"),
+        (status = 401, description = "Not authenticated"),
+        (status = 503, description = "ListenBrainz unavailable"),
+    )
+)]
+pub async fn album_track_popularity(
+    State(deps): State<CatalogDeps>,
+    _user: User,
+    ValidJson(body): ValidJson<AlbumTrackPopularityRequest>,
+) -> Answer<AlbumTrackPopularityResponse> {
+    answer(
+        deps.catalog
+            .popular_album_recordings(&body.recording_mbids)
+            .await,
+    )
 }
 
 /// Every edition of the album.

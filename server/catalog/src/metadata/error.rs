@@ -23,9 +23,8 @@ pub enum CatalogError {
     /// what.
     #[error("missing: {0}")]
     Missing(String),
-    /// MusicBrainz failed and the library has no copy to show. It answers
-    /// by its kind: an outage is 503 `PROVIDER_UNAVAILABLE`.
-    #[error("musicbrainz unavailable: {0}")]
+    /// A provider failed and the service has no answer to show.
+    #[error("provider unavailable: {0}")]
     Unavailable(ProviderError),
     /// A local read failed.
     #[error("internal: {0}")]

@@ -5,6 +5,8 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
 	import LocalFilesIcon from '$lib/media/icons/LocalFilesIcon.svelte';
+	import TrackPopularityBadge from '$lib/media/TrackPopularityBadge.svelte';
+	import type { TrackPopularityTiers } from '$lib/media/trackPopularity';
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
@@ -19,6 +21,7 @@
 
 	interface Props {
 		tracks: TrackView[];
+		popularRecordings?: TrackPopularityTiers;
 		/** A sentence about a file, by track id, shown on its row. */
 		notes?: Map<string, string>;
 		getTrackMenuItems?: (track: TrackView) => MenuItem[];
@@ -34,6 +37,7 @@
 
 	let {
 		tracks,
+		popularRecordings,
 		notes,
 		getTrackMenuItems,
 		trackRatings = {},
@@ -95,7 +99,14 @@
 					</span>
 				</div>
 				<div class="order-2 min-w-0 flex-1 py-1">
-					<p class="text-[0.9375rem] leading-snug font-semibold break-words">{track.title}</p>
+					<p class="text-[0.9375rem] leading-snug font-semibold break-words">
+						{track.title}
+						{#if track.recording_mbid}
+							<TrackPopularityBadge
+								tier={popularRecordings?.[track.recording_mbid.toLowerCase()]}
+							/>
+						{/if}
+					</p>
 					<a
 						href={artistHref(track.artist_mbid ?? track.artist_id ?? '')}
 						class="text-xs text-muted hover:underline"

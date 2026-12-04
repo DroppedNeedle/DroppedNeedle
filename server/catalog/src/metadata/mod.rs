@@ -27,6 +27,7 @@ pub mod library;
 pub mod mapping;
 pub mod models;
 pub mod plugin_sources;
+mod popularity;
 pub mod ports;
 pub mod precache;
 pub mod search;
@@ -384,6 +385,7 @@ pub fn routes() -> Routes<CatalogDeps> {
         .user(routes!(artist_purchase_options))
         .user(routes!(album_basic))
         .user(routes!(album_tracks))
+        .user(routes!(album_track_popularity))
         .user(routes!(album_editions))
         .user(routes!(edition_tracks))
         .user(routes!(album_refresh))

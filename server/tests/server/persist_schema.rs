@@ -566,6 +566,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0198_smart_playlists.sql",
         "52ebf57cc6e6ad2f468a1b4ea8cb52e3832ab29bc05d53c9121e9678c72eaad5",
     ),
+    (
+        "0199_track_popularity_appearance.sql",
+        "011f45a4b834450f5f60ea7e3fdec87495cb410414c80e5f64377246d80ceaa5",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -9168,4 +9172,39 @@ fn playlist_folders_upgrade_adds_empty_tables() {
             0
         );
     }
+}
+
+#[test]
+fn track_popularity_upgrade_defaults_existing_appearance() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 199)
+        .expect("migration 0199 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'Ada', 1);
+             INSERT INTO app_user_appearances
+                 (user_id, theme, custom_css, updated_at, sidebar_expanded)
+             VALUES ('u1', 'dark', 'a {}', 10, 1);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let row: (String, String, bool, bool, u32) = connection
+        .query_row(
+            "SELECT theme, custom_css, sidebar_expanded, red_flames_enabled, red_flame_min_listeners
+             FROM app_user_appearances WHERE user_id = 'u1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        ("dark".to_owned(), "a {}".to_owned(), true, true, 10_000)
+    );
 }

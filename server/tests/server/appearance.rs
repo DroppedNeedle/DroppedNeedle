@@ -125,6 +125,49 @@ async fn a_refused_change_saves_nothing() {
     app.stop().await;
 }
 
+/// The preference starts at the default, stays on its account across writes
+/// to other appearance fields, and retains its cutoff while turned off.
+#[tokio::test]
+async fn album_popularity_is_an_account_preference() {
+    let app = TestApp::start("appearance-track-popularity").await;
+    let ada = app.login_user("ada").await.authorization;
+    let bob = app.login_user("bob").await.authorization;
+    let default = json!({"red_flames_enabled": true, "red_flame_min_listeners": 10000});
+    let off = json!({"red_flames_enabled": false, "red_flame_min_listeners": 25000});
+
+    let (_, body) = call(&app, &ada, "GET", MINE, None).await;
+    assert_eq!(body["track_popularity"], default);
+    let (status, body) = call(
+        &app,
+        &ada,
+        "PUT",
+        MINE,
+        Some(json!({"track_popularity": off})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["track_popularity"], off);
+    let (status, body) = call(&app, &ada, "PUT", MINE, Some(json!({"theme": "dark"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["track_popularity"], off);
+    let (status, body) = call(
+        &app,
+        &ada,
+        "PUT",
+        MINE,
+        Some(json!({"track_popularity": {
+            "red_flames_enabled": true, "red_flame_min_listeners": 0
+        }})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (_, body) = call(&app, &ada, "GET", MINE, None).await;
+    assert_eq!(body["track_popularity"], off);
+    let (_, body) = call(&app, &bob, "GET", MINE, None).await;
+    assert_eq!(body["track_popularity"], default);
+    app.stop().await;
+}
+
 /// The newest ten saves are kept, newest first. Saving the same text again,
 /// clearing it and saving only a byte order mark add none, and a clear keeps
 /// the history. A sheet of only U+0085 is not blank, so it is kept.

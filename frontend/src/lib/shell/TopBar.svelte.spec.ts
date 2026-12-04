@@ -17,6 +17,7 @@ describe('TopBar theme toggle', () => {
 			'GET /api/v3/system/health': { degraded: [] },
 			'PUT /api/v3/me/appearance': ({ body }) => ({
 				theme: (body as { theme: 'dark' | 'light' | 'midnight' }).theme,
+				track_popularity: { red_flames_enabled: true, red_flame_min_listeners: 10_000 },
 				custom_css: { text: '', enabled: true, saved_at: null },
 				sidebar_expanded: false,
 				site: { css: '', allow_user_css: true },

@@ -186,6 +186,9 @@ pub struct RecordingPopularity {
     /// no count, and the row is skipped.
     #[serde(default, deserialize_with = "loose_count")]
     pub total_listen_count: Option<i64>,
+    /// Distinct listeners behind those plays.
+    #[serde(default, deserialize_with = "loose_count")]
+    pub total_user_count: Option<i64>,
 }
 
 /// `GET /1/popularity/top-release-groups-for-artist/{mbid}`, most played

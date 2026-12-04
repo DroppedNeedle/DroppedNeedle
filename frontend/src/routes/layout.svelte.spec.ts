@@ -314,6 +314,7 @@ describe('+layout.svelte sidebar', () => {
 			theme: 'dark',
 			custom_css: { text: '', enabled: true, saved_at: null },
 			sidebar_expanded: true,
+			track_popularity: { red_flames_enabled: true, red_flame_min_listeners: 10_000 },
 			site: { css: '', allow_user_css: true },
 			stored: true
 		};
@@ -469,6 +470,7 @@ describe('+layout.svelte sidebar', () => {
 			theme: 'dark',
 			custom_css: { text: '', enabled: true, saved_at: null },
 			sidebar_expanded: true,
+			track_popularity: { red_flames_enabled: true, red_flame_min_listeners: 10_000 },
 			site: { css: '', allow_user_css: true },
 			stored: true
 		};

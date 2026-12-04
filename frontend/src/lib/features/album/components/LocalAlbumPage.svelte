@@ -41,6 +41,7 @@
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
 	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
 	import { getDownloadAccessQuery } from '$lib/features/album/queries/DownloadAccessQuery.svelte';
+	import { getAlbumTrackPopularityQuery } from '../queries/AlbumQueries.svelte';
 	import {
 		getAlbumEditionStatusQuery,
 		getEditionPlanQuery
@@ -81,6 +82,9 @@
 	const tracksQuery = getLibraryAlbumTracksQuery(() => albumId);
 	const album = $derived(albumQuery.data);
 	const tracks = $derived(tracksQuery.data?.items ?? []);
+	const popularityQuery = getAlbumTrackPopularityQuery(() =>
+		tracks.map((track) => track.recording_mbid)
+	);
 	// The track count is over files in the library: none means nothing to play.
 	const hasFiles = $derived((album?.track_count ?? 0) > 0);
 	const copiesQuery = getLibraryAlbumCopiesQuery(() =>
@@ -459,6 +463,7 @@
 						{/snippet}
 						<LocalAlbumTrackList
 							{tracks}
+							popularRecordings={popularityQuery.data}
 							framed={false}
 							notes={fileNotes}
 							getTrackMenuItems={getLocalTrackMenuItems}

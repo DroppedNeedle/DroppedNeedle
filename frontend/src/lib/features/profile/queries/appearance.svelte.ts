@@ -15,6 +15,7 @@ export type AppearanceImported = Schemas['AppearanceImported'];
 export type CssSave = Schemas['CssSave'];
 export type CssProblem = Schemas['CssProblem'];
 export type ThemeChoice = Schemas['ThemeChoice'];
+export type TrackPopularityAppearance = Schemas['TrackPopularityAppearance'];
 
 /** A GET answer that came from the server, not from the browser's saved copy. */
 export interface FetchedAppearance {
@@ -37,7 +38,7 @@ export function takeFetchedAppearance(): FetchedAppearance | null {
 }
 
 // Saved in the browser, so a reload paints the account's sheet and theme at once.
-export const getMyAppearanceQuery = () =>
+export const getMyAppearanceQuery = (enabled: () => boolean = () => true) =>
 	createQuery(() => {
 		const userId = authStore.user?.id;
 		return {
@@ -47,7 +48,8 @@ export const getMyAppearanceQuery = () =>
 				if (userId) lastFetched = { userId, answer, fetchedAt: Date.now() };
 				return answer;
 			},
-			enabled: Boolean(userId),
+			enabled: Boolean(userId) && enabled(),
+			refetchOnMount: (query) => (query.state.data?.track_popularity ? true : 'always'),
 			meta: PERSIST
 		};
 	});
@@ -61,21 +63,21 @@ export const getMyCssSavesQuery = (enabled: () => boolean = () => true) =>
 
 async function keepAnswer(userId: string | undefined, answer: MyAppearance): Promise<void> {
 	if (!userId || authStore.user?.id !== userId) return;
-	const { theme, custom_css, sidebar_expanded, site, stored } = answer;
+	const { theme, custom_css, sidebar_expanded, track_popularity, site, stored } = answer;
 	await setQueryDataWithPersister(AppearanceQueryKeyFactory.mine(userId), {
 		theme,
 		custom_css,
 		sidebar_expanded,
+		track_popularity,
 		site,
 		stored
 	});
 }
 
 /**
- * Save the caller's theme, desktop sidebar state or CSS. Send only the fields
- * that changed. A save first cancels the account's answer still on its way, so
- * that answer cannot land after the save. `timeoutMs` sets a deadline for the
- * request.
+ * Save the caller's appearance. Send only the fields that changed. A save
+ * first cancels the account's answer still on its way, so that answer cannot
+ * land after the save. `timeoutMs` sets a deadline for the request.
  */
 export const createSaveAppearanceMutation = (timeoutMs?: number) => {
 	const client = useQueryClient();

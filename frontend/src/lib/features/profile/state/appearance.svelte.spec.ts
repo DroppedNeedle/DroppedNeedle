@@ -62,6 +62,7 @@ function account(id: string): MyAppearance {
 	return (
 		accounts.get(id) ?? {
 			theme: null,
+			track_popularity: { red_flames_enabled: true, red_flame_min_listeners: 10_000 },
 			custom_css: { text: '', enabled: true, saved_at: null },
 			sidebar_expanded: false,
 			site,
@@ -74,6 +75,7 @@ function write(id: string, update: AppearanceUpdate): MyAppearance {
 	const now = account(id);
 	const next: MyAppearance = {
 		theme: update.theme ?? now.theme,
+		track_popularity: update.track_popularity ?? now.track_popularity,
 		custom_css: {
 			text: update.custom_css?.text ?? now.custom_css.text,
 			enabled: update.custom_css?.enabled ?? now.custom_css.enabled,
