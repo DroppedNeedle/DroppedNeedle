@@ -19,7 +19,7 @@
 //! | getLicense | license | yes | static valid:true |
 //! | getOpenSubsonicExtensions | openSubsonicExtensions | PUBLIC | 7 extensions, sonicSimilarity the 8th while sound serves apps; songLyrics 1 and 2, the rest v1 |
 //! | getMusicFolders | musicFolders | yes | only folder 1; others 70 |
-//! | getArtists/getIndexes | artists/indexes | yes | article-stripped A-Z buckets |
+//! | getArtists/getIndexes | artists/indexes | yes | article-stripped A-Z buckets; lastModified is when the library last changed (ms), and only its echo as ifModifiedSince means unchanged |
 //! | getArtist/getAlbum/getSong | artist/album/song | yes | artist embeds albums, album embeds songs |
 //! | getAlbumList2/getAlbumList | albumList2/albumList | yes | `highest` = caller's rated, best first; byYear needs from+to |
 //! | getRandomSongs | randomSongs | yes | filters |

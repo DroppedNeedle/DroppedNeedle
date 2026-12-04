@@ -118,9 +118,9 @@ pub async fn music_folders(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 /// ID3 artists in A-Z buckets.
 pub async fn artists(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     validate_music_folder(&ctx.params)?;
-    let revision = ctx
+    let changed_at = ctx
         .store
-        .get_library_revision()
+        .get_library_changed_at()
         .await
         .map_err(Ctx::store_err)?;
     let artists = ctx
@@ -145,7 +145,7 @@ pub async fn artists(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     Outcome::keyed(
         "artists",
         SArtistsID3 {
-            lastModified: revision,
+            lastModified: changed_at,
             ignoredArticles: IGNORED_ARTICLES.to_owned(),
             index,
         },
@@ -155,19 +155,19 @@ pub async fn artists(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 /// File-structure artist indexes, with freshness short-circuit.
 pub async fn indexes(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     validate_music_folder(&ctx.params)?;
-    let revision = ctx
+    let changed_at = ctx
         .store
-        .get_library_revision()
+        .get_library_changed_at()
         .await
         .map_err(Ctx::store_err)?;
     let since = ctx.pint("ifModifiedSince", None, Some(0), None)?;
-    // lastModified is a change counter, not a time: only its echo means
-    // unchanged. A client's clock time (milliseconds) gets the full index.
-    if since == Some(revision) {
+    // Only an echo of lastModified means unchanged: an app that sends its
+    // own clock time gets the full index, however its clock is set.
+    if since == Some(changed_at) {
         return Outcome::keyed(
             "indexes",
             SIndexes {
-                lastModified: revision,
+                lastModified: changed_at,
                 ignoredArticles: IGNORED_ARTICLES.to_owned(),
                 index: vec![],
             },
@@ -195,7 +195,7 @@ pub async fn indexes(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     Outcome::keyed(
         "indexes",
         SIndexes {
-            lastModified: revision,
+            lastModified: changed_at,
             ignoredArticles: IGNORED_ARTICLES.to_owned(),
             index,
         },

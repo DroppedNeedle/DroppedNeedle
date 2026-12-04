@@ -232,7 +232,7 @@
                 "name": "ユ"
               }
             ],
-            "lastModified": 2
+            "lastModified": "__CHANGED_AT__"
           },
           "openSubsonic": true,
           "serverVersion": "re:\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.]+)?",
@@ -309,7 +309,7 @@
                 "name": "ユ"
               }
             ],
-            "lastModified": 2
+            "lastModified": "__CHANGED_AT__"
           },
           "openSubsonic": true,
           "serverVersion": "re:\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.]+)?",
