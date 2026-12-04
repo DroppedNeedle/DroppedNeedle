@@ -48,7 +48,7 @@
 							<StatusChip tone={problem.level === 'error' ? 'error' : 'warning'}>
 								{problem.level === 'error' ? 'Error' : 'Warning'}
 							</StatusChip>
-							<span class="min-w-0 flex-1 break-words">{problem.message}</span>
+							<span class="min-w-0 grow basis-48 break-words">{problem.message}</span>
 							{#if problem.location}
 								<span class="font-mono text-xs text-muted">{problem.location}</span>
 							{/if}

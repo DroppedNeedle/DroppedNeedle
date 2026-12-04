@@ -90,10 +90,13 @@
 </header>
 
 <style>
+	/* wraps rather than squeezing its text: what does not fit, the depth
+	   switch first, drops to the next row */
 	.dn-week-head {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 1.5rem;
+		gap: 0.75rem 1.5rem;
 		min-height: 3.75rem;
 		margin-bottom: 0.75rem;
 	}
@@ -113,9 +116,12 @@
 	}
 	.dn-week-head__lines {
 		display: flex;
+		flex: none;
 		flex-direction: column;
 		gap: 0.3rem;
 		margin: 0;
+		white-space: nowrap;
+		overflow-wrap: normal;
 		font-family: var(--font-mono);
 		font-size: 0.78125rem;
 		font-weight: 500;
@@ -154,7 +160,6 @@
 			display: none;
 		}
 		.dn-week-head {
-			flex-wrap: wrap;
 			row-gap: 0.25rem;
 		}
 		.dn-week-head__notice {
