@@ -215,9 +215,9 @@ async fn acoustid_requests_and_recorded_answers_map_to_recordings() {
 /// request AcoustID does not serve fails the whole lookup; a print it cannot
 /// read is steady, not an outage: left out of an answer or refused with its
 /// code, it is absent and the other files still answer. Only error code 4, a
-/// refused key, and 21, a missing user key, read as no key; an outage, a redirect, a bare 401, a
-/// 400 naming another code, a 429 or a result without its id is unavailable,
-/// so the work waits.
+/// refused application key, 6, a refused user key, and 21, a missing user key,
+/// read as no key; an outage, a redirect, a bare 401, a 400 naming another
+/// code, a 429 or a result without its id is unavailable, so the work waits.
 #[tokio::test(start_paused = true)]
 async fn acoustid_never_reads_an_unanswered_print_as_heard_nothing() {
     use acoustid::{BatchOutcome, Unanswered};
@@ -242,6 +242,7 @@ async fn acoustid_never_reads_an_unanswered_print_as_heard_nothing() {
         error(3),
         json_answer(200, &batch_payload(4)),
         error(4),
+        error(6),
         error(21),
     ] {
         let (_, providers) = acoustid_providers([json_answer(200, &batch_payload(20)), second]);
@@ -253,8 +254,15 @@ async fn acoustid_never_reads_an_unanswered_print_as_heard_nothing() {
     }
     assert_eq!(
         outcomes,
-        [Err(Unanswered::Code(2)), Ok(20), Ok(24), Ok(0), Ok(0)],
-        "second batch answered with code 2, code 3, a short answer, code 4, code 21"
+        [
+            Err(Unanswered::Code(2)),
+            Ok(20),
+            Ok(24),
+            Ok(0),
+            Ok(0),
+            Ok(0)
+        ],
+        "second batch answered with code 2, code 3, a short answer, code 4, code 6, code 21"
     );
 
     let lookup = |answer: Scripted| async move {
@@ -269,6 +277,16 @@ async fn acoustid_never_reads_an_unanswered_print_as_heard_nothing() {
         lookup(bytes_answer(400, acoustid_fixture("invalid_key.json"))).await,
         BatchOutcome::KeyRefused,
         "recorded invalid key"
+    );
+    assert_eq!(
+        lookup(error(6)).await,
+        BatchOutcome::KeyRefused,
+        "code 6 invalid user key"
+    );
+    assert_eq!(
+        lookup(error(21)).await,
+        BatchOutcome::KeyRefused,
+        "code 21 user key required"
     );
     assert_eq!(
         lookup(bytes_answer(503, Vec::new())).await,

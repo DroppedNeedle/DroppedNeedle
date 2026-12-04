@@ -260,14 +260,14 @@
 
 	{#if section.draft && !section.draft.acoustid_api_key}
 		<div class="alert alert-warning">
-			<TriangleAlert class="h-5 w-5" /><span class="text-sm">
-				No AcoustID key - fingerprint identification is off for files without MusicBrainz tags. Add
-				a key to enable it.
+			<TriangleAlert class="h-5 w-5 shrink-0" /><span class="text-sm">
+				No AcoustID application key - fingerprint identification is off for files without
+				MusicBrainz tags. Add an application key to enable it.
 			</span>
 		</div>
 	{:else if section.draft && !section.draft.acoustid_user_key}
 		<div class="alert alert-warning">
-			<TriangleAlert class="h-5 w-5" /><span class="text-sm">
+			<TriangleAlert class="h-5 w-5 shrink-0" /><span class="text-sm">
 				Add your AcoustID user key: from 1 January 2027 AcoustID answers lookups only with it.
 			</span>
 		</div>

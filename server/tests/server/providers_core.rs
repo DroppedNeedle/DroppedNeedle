@@ -1375,7 +1375,8 @@ async fn audiodb_rows_follow_the_saved_key() {
     );
 }
 
-/// The AcoustID rules: a 4xx naming error code 4 is a refused key, a 4xx
+/// The AcoustID rules: a 4xx naming error code 4 (invalid app key), 6
+/// (invalid user key) or 21 (missing user key) is a refused key, a 4xx
 /// naming another code waits on that code, and a 200 whose status is not
 /// "ok" an outage.
 #[tokio::test(start_paused = true)]
@@ -1389,6 +1390,24 @@ async fn acoustid_hooks() {
                 400,
                 &[],
                 r#"{"status": "error", "error": {"code": 4, "message": "invalid API key"}}"#,
+            ),
+            |outcome| *outcome == acoustid::BatchOutcome::KeyRefused,
+        ),
+        (
+            "code 6 in a 400",
+            answer(
+                400,
+                &[],
+                r#"{"status": "error", "error": {"code": 6, "message": "invalid user API key"}}"#,
+            ),
+            |outcome| *outcome == acoustid::BatchOutcome::KeyRefused,
+        ),
+        (
+            "code 21 in a 400",
+            answer(
+                400,
+                &[],
+                r#"{"status": "error", "error": {"code": 21, "message": "user API key required"}}"#,
             ),
             |outcome| *outcome == acoustid::BatchOutcome::KeyRefused,
         ),

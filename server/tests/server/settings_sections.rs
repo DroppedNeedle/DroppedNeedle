@@ -391,7 +391,10 @@ async fn section_saves_mask_and_check_revisions() {
     let saved = service
         .save_library(
             request(
-                json!({"acoustid_api_key": "acoustid-secret"}),
+                json!({
+                    "acoustid_api_key": "acoustid-secret",
+                    "acoustid_user_key": "acoustid-user-secret",
+                }),
                 &view.policy_revision,
             ),
             false,
@@ -399,6 +402,7 @@ async fn section_saves_mask_and_check_revisions() {
         .await
         .expect("saves");
     assert_eq!(saved.settings.acoustid_api_key.expose(), SECRET_MASK);
+    assert_eq!(saved.settings.acoustid_user_key.expose(), SECRET_MASK);
     assert_eq!(
         effects.calls(),
         [Effect::RefreshLibraryRoots],
@@ -406,6 +410,27 @@ async fn section_saves_mask_and_check_revisions() {
     );
     let stored = service.store.get_raw::<TypedLibrary>().expect("raw reads");
     assert_eq!(stored.acoustid_api_key.expose(), "acoustid-secret");
+    assert_eq!(stored.acoustid_user_key.expose(), "acoustid-user-secret");
+
+    // Re-saving with the application key masked keeps it while updating the user key.
+    let updated = service
+        .save_library(
+            request(
+                json!({
+                    "acoustid_api_key": SECRET_MASK,
+                    "acoustid_user_key": "acoustid-user-next",
+                }),
+                &saved.policy_revision,
+            ),
+            false,
+        )
+        .await
+        .expect("re-saves with mask");
+    assert_eq!(updated.settings.acoustid_api_key.expose(), SECRET_MASK);
+    assert_eq!(updated.settings.acoustid_user_key.expose(), SECRET_MASK);
+    let stored = service.store.get_raw::<TypedLibrary>().expect("raw reads");
+    assert_eq!(stored.acoustid_api_key.expose(), "acoustid-secret");
+    assert_eq!(stored.acoustid_user_key.expose(), "acoustid-user-next");
 }
 
 /// A switch saved for a Discover section that has since gone reads as no

@@ -29,9 +29,9 @@ pub const SOURCE: &str = "acoustid";
 /// lists every release of every match, which can pass 4 MiB.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// AcoustID on the wire. A 4xx whose body names error code 4 is a bad key,
-/// and code 21 a missing user key ([`ProviderError::Unauthorized`], and the
-/// only ways to get one). Code 14,
+/// AcoustID on the wire. A 4xx whose body names error code 4 (bad
+/// application key), code 6 (bad user key) or code 21 (missing user key)
+/// is [`ProviderError::Unauthorized`], and the only ways to get one. Code 14,
 /// too many requests, is a 429 and rests the client the same way. Any
 /// other 4xx that names an AcoustID error code passes through, so the
 /// batch request can read the code; one that names none is
@@ -51,6 +51,12 @@ pub static SPEC: Spec = Spec {
 
 /// AcoustID's error code for a client over its request rate.
 const TOO_MANY_REQUESTS: i64 = 14;
+/// AcoustID's error code for an invalid user key
+/// (`ERROR_INVALID_USER_APIKEY = 6` in AcoustID's webservice error table,
+/// verified against AcoustID's documented error codes and live wire
+/// response `"invalid user API key"` on 2026-11-25). Final, like a refused
+/// application key.
+const INVALID_USER_KEY: i64 = 6;
 /// AcoustID's error code for a lookup without the user's own key, which
 /// it refuses from 2027-01-01 (AcoustID's announcement of 2026-11-19, as
 /// its maintainer described it in DroppedNeedle#857; not yet seen on the
@@ -68,7 +74,9 @@ pub fn classify(answer: &Answer<'_>) -> Result<(), ProviderError> {
     let decoded = || answer.reply.json::<Envelope>().ok();
     if (400..500).contains(&status) && status != 429 {
         return match decoded().and_then(|envelope| envelope.error?.code) {
-            Some(4 | USER_KEY_NEEDED) => Err(ProviderError::Unauthorized { provider: SOURCE }),
+            Some(4 | INVALID_USER_KEY | USER_KEY_NEEDED) => {
+                Err(ProviderError::Unauthorized { provider: SOURCE })
+            }
             Some(TOO_MANY_REQUESTS) => Err(ProviderError::RateLimited {
                 provider: SOURCE,
                 retry_after: answer.retry_after(),
@@ -285,8 +293,8 @@ pub enum BatchOutcome {
     Answered(Vec<(usize, Vec<BatchResult>)>),
     /// No key was given, so nothing was sent.
     NoKey,
-    /// AcoustID refused the key (its error code 4) or needs the user key
-    /// (code 21).
+    /// AcoustID refused the application key (error code 4), refused the
+    /// user key (code 6), or requires a user key (code 21).
     KeyRefused,
     /// No usable answer now; asking later may get one.
     Unavailable(Unanswered),

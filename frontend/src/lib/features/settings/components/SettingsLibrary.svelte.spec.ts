@@ -408,4 +408,33 @@ describe('SettingsLibrary target policy UI', () => {
 			expected_policy_revision: 'policy-9'
 		});
 	});
+
+	it('warns when the AcoustID application key is set without a user key and hides once both are set', async () => {
+		h.settings = {
+			data: {
+				...structuredClone(baseSettings),
+				acoustid_api_key: '••••',
+				acoustid_user_key: ''
+			},
+			isLoading: false,
+			isError: false
+		};
+		const screen = await render(SettingsLibrary);
+		await expect.element(page.getByText(/Add your AcoustID user key/)).toBeVisible();
+		await expect.element(page.getByText(/No AcoustID application key/)).not.toBeInTheDocument();
+		await screen.unmount();
+
+		h.settings = {
+			data: {
+				...structuredClone(baseSettings),
+				acoustid_api_key: '••••',
+				acoustid_user_key: '••••'
+			},
+			isLoading: false,
+			isError: false
+		};
+		await render(SettingsLibrary);
+		await expect.element(page.getByText(/Add your AcoustID user key/)).not.toBeInTheDocument();
+		await expect.element(page.getByText(/No AcoustID application key/)).not.toBeInTheDocument();
+	});
 });
