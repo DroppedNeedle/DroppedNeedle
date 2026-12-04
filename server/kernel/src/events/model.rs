@@ -381,9 +381,9 @@ pub struct DownloadProgress {
     pub queue_position_end: Option<i64>,
     /// True while the transfer waits in the peer's queue with no bytes.
     pub remote_queued: bool,
-    /// Sources tried so far, this one included.
+    /// Attempts made so far, this one included.
     pub attempt_number: i64,
-    /// Sources the task may try in all.
+    /// Attempts the task may make in all.
     pub attempt_total: i64,
     /// Whether another source may still be tried.
     pub has_next_source: bool,

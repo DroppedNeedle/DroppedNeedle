@@ -2191,80 +2191,6 @@ fn a_live_attempts_handle_is_rewritten_only_at_its_revision() {
     );
 }
 
-/// A worker over the saved SABnzbd client and Newznab indexers, on a
-/// clock the test drives.
-async fn worker_with_newznab(
-    platform: &droppedneedle_kernel::platform::Platform,
-    journal: Arc<Journal>,
-    clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
-    settings: &droppedneedle_kernel::runtime_config::ConfigStore,
-    dir: &std::path::Path,
-) -> Arc<droppedneedle_acquire::downloads::worker::DownloadWorker> {
-    use crate::common::acquire::FixedAlbums;
-    use crate::common::bundles::{closed_catalog, idle_host};
-    use droppedneedle_acquire::clients::LiveClients;
-    use droppedneedle_acquire::downloads::worker::{DownloadWorker, WorkerPorts, WorkerSettings};
-    use droppedneedle_acquire::landing::LandingService;
-    use droppedneedle_acquire::landing::library::LibraryLanding;
-    use droppedneedle_acquire::readiness::SourceReadiness;
-    use droppedneedle_acquire::target::Targets;
-    use droppedneedle_acquire::wiring::ClientLives;
-    use droppedneedle_kernel::http_client::HttpClientFactory;
-    use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
-
-    let (library, _) = crate::common::library::library_at(platform);
-    let targets = Arc::new(Targets::new(
-        journal.clone(),
-        Arc::new(FixedAlbums::default()),
-        closed_catalog(&platform.db).await,
-    ));
-    let plugins = idle_host(platform, library.core.clone());
-    let http = HttpClientFactory::new().expect("http");
-    let newznab = Providers::unpaced_on(
-        Arc::new(ReqwestWire::new(&http)),
-        Arc::clone(&clock),
-        ProviderEndpoints::closed(),
-    )
-    .newznab;
-    let clients = Arc::new(LiveClients::new(
-        http.no_redirect().clone(),
-        http.same_host_redirects().clone(),
-        http.public_no_redirect().clone(),
-        newznab,
-        ClientLives::new(settings),
-        dir.join("slskd"),
-        journal.clone(),
-        targets.clone(),
-        plugins.clone(),
-        droppedneedle_acquire::test_support::deemix_wiring(settings, clock, &Providers::closed())
-            .expect("deemix wiring"),
-    ));
-    let landing = Arc::new(LandingService::new(
-        journal.clone(),
-        Arc::new(LibraryLanding::new(
-            &library,
-            library.imports.releases.clone(),
-        )),
-        settings.live(),
-        dir.join("held"),
-        settings.live(),
-        settings.live(),
-    ));
-    let worker_settings = Arc::new(WorkerSettings::new(settings, clients));
-    Arc::new(DownloadWorker::new(
-        journal,
-        worker_settings.clone(),
-        SourceReadiness::new(worker_settings),
-        platform.events.clone(),
-        Default::default(),
-        WorkerPorts {
-            landing,
-            plugins,
-            targets,
-        },
-    ))
-}
-
 /// A grab the indexer's daily cap refuses carries its wait into the
 /// task's backoff: the task stays queued and tries again after that wait,
 /// not after the flat enqueue backoff.
@@ -2409,7 +2335,7 @@ async fn nzb_paced_retry_after_sets_task_backoff() {
         .expect("indexer saves");
     crate::common::acquire::review_off_in(&settings);
 
-    let worker = worker_with_newznab(
+    let worker = crate::common::acquire::worker_with_newznab(
         &platform,
         journal.clone(),
         Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>,

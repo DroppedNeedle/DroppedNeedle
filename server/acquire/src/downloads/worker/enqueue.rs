@@ -7,6 +7,7 @@ use std::sync::Arc;
 use super::poll::PollMemory;
 use super::{Attempt, DownloadWorker, Pass, failover_exhausted, handled_count, live_attempt};
 use crate::dispatch::DispatchOrigin;
+use crate::downloads::source_tag::SourceTag;
 use crate::downloads::sources::{DownloadSource, SourceError, SourceHandle};
 use crate::downloads::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, StoreError, TaskOutcome, TaskRow};
@@ -361,13 +362,14 @@ impl DownloadWorker {
         crate::plugin_events::download_event(&self.plugins, kind, task, &task.source, outcome);
     }
 
-    /// Journal one successful enqueue: the attempt row plus the
-    /// Downloading transition in one write, then fresh poll memory. A copy
-    /// that gives way names the live attempt it `replaces`: that attempt is
-    /// handed to cleanup for discarding, and the task's outcome says why,
-    /// in the same write. If the attempt id is already taken (another
-    /// writer journaled this slot), the new client job is aborted so it
-    /// never runs untracked. Answers whether the attempt was journaled.
+    /// Journal one successful enqueue: the attempt row, the task's source
+    /// and Soulseek peer moved to the attempt's and the Downloading
+    /// transition in one write, then fresh poll memory. A copy that gives
+    /// way names the live attempt it `replaces`: that attempt is handed to
+    /// cleanup for discarding, and the task's outcome says why, in the same
+    /// write. If the attempt id is already taken (another writer journaled
+    /// this slot), the new client job is aborted so it never runs
+    /// untracked. Answers whether the attempt was journaled.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn journal_enqueued(
         &self,
@@ -390,6 +392,8 @@ impl DownloadWorker {
         let attempt_id = format!("{}-a{attempt_number}", task.id);
         let task_id = task.id.clone();
         let journal_source = source.tag().to_string();
+        let peer = (source.tag() == SourceTag::Soulseek && !handle.username.is_empty())
+            .then(|| handle.username.clone());
         let job_name = handle.job_name.clone();
         let replaced = replaces.map(|attempt| (attempt.id.clone(), attempt.row_revision));
         let journaled = self
@@ -428,6 +432,7 @@ impl DownloadWorker {
                     AttemptState::Acquiring,
                     now,
                 )?;
+                store.set_task_source(&task_id, &journal_source, peer.as_deref(), now)?;
                 store.transition_task(&task_id, TaskStatus::Downloading, now, outcome)
             })
             .await;

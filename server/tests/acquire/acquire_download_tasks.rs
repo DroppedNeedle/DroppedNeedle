@@ -30,7 +30,9 @@ use droppedneedle_kernel::ids::UuidGenerator;
 use serde_json::Value;
 use tower::ServiceExt as _;
 
-use crate::common::acquire::{FixedAlbums, review_off_in, save_slskd, worker_over};
+use crate::common::acquire::{
+    FixedAlbums, PEER_FILE, review_off_in, save_slskd, soulseek_peer, worker_over,
+};
 use crate::common::auth::{test_principal, with_test_principal};
 use crate::common::bundles::quiet_ticks;
 use droppedneedle_testkit::slskd::MockSlskd;
@@ -146,18 +148,6 @@ async fn soulseek_worker(journal: &Arc<Journal>, mock: &MockSlskd) -> Arc<Downlo
     )
     .await;
     worker
-}
-
-/// The one file every Soulseek peer of these tests offers.
-const PEER_FILE: &str = "@@music\\artist\\album\\01 Track.flac";
-
-/// A Soulseek peer offering the album as one file, [`PEER_FILE`].
-fn soulseek_peer(index: i64) -> Value {
-    json!({"username": format!("peer-{index}"), "hasFreeUploadSlot": true,
-        "uploadSpeed": 1_000_000, "queueLength": 0, "fileCount": 1, "lockedFileCount": 0,
-        "lockedFiles": [], "token": 1,
-        "files": [{"filename": PEER_FILE, "size": 30_000_000, "extension": "flac",
-                   "bitDepth": 16, "sampleRate": 44_100, "length": 200}]})
 }
 
 async fn send(journal: &Arc<Journal>, (req, who): (Request<Body>, Who)) -> (StatusCode, Value) {
@@ -920,11 +910,23 @@ async fn queued_past_the_wait(
         release_group_mbid: Some("rg-1".to_owned()),
         release_mbid: None,
     };
+    // The search listed peer-0's folder, the copy a pick fetches.
+    let listed = json!({
+        "view": {
+            "candidate_index": 0, "source": "soulseek", "title": "album",
+            "tier": "recommended", "note": {"code": "complete", "text": "album"},
+            "username": "peer-0", "files": [], "file_count": 1, "size_bytes": 30_000_000,
+        },
+        "pin": {
+            "kind": "soulseek", "username": "peer-0", "folder": "@@music\\artist\\album",
+            "files": [{"filename": PEER_FILE, "size": 30_000_000}],
+        },
+    });
     let payload = || JobPayload {
         release_mbid: None,
         release_preferred: false,
         tracks_total: None,
-        candidates: Vec::new(),
+        candidates: vec![serde_json::from_value(listed.clone()).expect("candidate decodes")],
     };
     let jobs = JobStore::new(db);
     let peer = Some("peer-0".to_owned());

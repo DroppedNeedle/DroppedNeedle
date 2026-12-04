@@ -14,10 +14,16 @@ use std::time::Duration;
 
 use crate::common::acquire::no_targets;
 use crate::common::bundles::quiet_ticks;
+use droppedneedle_acquire::downloads::state::TaskStatus;
+use droppedneedle_acquire::downloads::store::TaskRow;
+use droppedneedle_acquire::downloads::worker::DownloadWorker;
+use droppedneedle_kernel::test_support::ManualClock;
 use droppedneedle_providers::newznab::NewznabIndexers;
 use droppedneedle_providers::{ProviderEndpoints, ProviderError, Providers, RequestPriority};
+use droppedneedle_testkit::slskd::MockSlskd;
 use droppedneedle_testkit::usenet::{
-    NewznabMock, NewznabScenario, ProwlarrMock, ProwlarrScenario, SabnzbdMock, serve_loopback,
+    NewznabMock, NewznabScenario, ProwlarrMock, ProwlarrScenario, SabnzbdMock, ServerGuard,
+    serve_loopback,
 };
 use usenet::newznab::{
     NewznabClient, NewznabError, NewznabIndexer, NewznabIndexerEntry, UsenetRelease,
@@ -2480,4 +2486,331 @@ fn rows_without_their_identity_fail_to_decode() {
     assert!(serde_json::from_value::<ProwlarrRelease>(release).is_err());
     let member = serde_json::json!({"name": "NZBGeek", "protocol": "usenet", "enable": true});
     assert!(serde_json::from_value::<ProwlarrIndexerInfo>(member).is_err());
+}
+
+/// The one release the worker rig's indexer lists, and its size.
+const RIG_RELEASE: &str = "Portishead - Dummy (1994) [FLAC]";
+const RIG_RELEASE_SIZE: u64 = 314_572_800;
+
+/// The production download worker on a scratch journal holding one queued
+/// album task, `t-1` of `u1`, with the search review off and SABnzbd on.
+/// Its indexer lists [`RIG_RELEASE`], whose NZB SABnzbd's mock serves;
+/// SABnzbd names every job it takes `nzo-test-1`. With `soulseek`, slskd's
+/// mock is on too.
+struct WorkerRig {
+    journal: std::sync::Arc<droppedneedle_acquire::downloads::journal::Journal>,
+    worker: std::sync::Arc<DownloadWorker>,
+    clock: std::sync::Arc<ManualClock>,
+    sab: SabnzbdMock,
+    slskd: Option<MockSlskd>,
+    _servers: Vec<ServerGuard>,
+}
+
+impl WorkerRig {
+    async fn new(soulseek: bool) -> Self {
+        use droppedneedle_acquire::db::AcquireDb;
+        use droppedneedle_acquire::downloads::journal::Journal;
+        use droppedneedle_acquire::downloads::store::NewTask;
+        use droppedneedle_kernel::clock::Clock;
+        use droppedneedle_kernel::runtime_config::secret_sections::NewznabIndexer as Indexer;
+        use std::sync::Arc;
+
+        const NOW: i64 = 1_700_000_000;
+        let clock = Arc::new(ManualClock::at(NOW * 1000));
+        let db = AcquireDb::new(
+            droppedneedle_kernel::db::Db::scratch("worker-rig").expect("scratch db"),
+            clock.clone(),
+        );
+        db.add_user("u1", "U", "user").await.expect("user seeds");
+        let dir = db.path().parent().expect("scratch dir").to_path_buf();
+        let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+        journal
+            .run("test.seed", |store| {
+                let task = NewTask {
+                    id: "t-1".to_owned(),
+                    user_id: "u1".to_owned(),
+                    artist_name: "artist".to_owned(),
+                    album_title: "album".to_owned(),
+                    release_group_mbid: "rg-1".to_owned(),
+                    origin: "user".to_owned(),
+                    retry_count: 0,
+                };
+                store.insert_task(&task, NOW as f64)
+            })
+            .await
+            .expect("task inserts");
+        let platform = crate::common::TestPlatform::on(db.db(), &dir)
+            .clock(clock.clone() as Arc<dyn Clock>)
+            .build()
+            .await;
+        let settings = platform.settings.clone();
+
+        let sab = SabnzbdMock::new();
+        let (sab_base, sab_server) = serve_loopback(sab.router()).await.expect("sab serves");
+        let feed = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+ <channel>
+  <newznab:response offset="0" total="1"/>
+  <item>
+   <title>{RIG_RELEASE}</title>
+   <guid>dummy-flac</guid>
+   <enclosure url="{sab_base}/nzb/good" length="{RIG_RELEASE_SIZE}" type="application/x-nzb"/>
+   <newznab:attr name="category" value="3040"/>
+   <newznab:attr name="size" value="{RIG_RELEASE_SIZE}"/>
+   <newznab:attr name="files" value="12"/>
+  </item>
+ </channel>
+</rss>"#
+        );
+        let indexer = axum::Router::new().route(
+            "/api",
+            axum::routing::get(move || {
+                let feed = feed.clone();
+                async move {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/rss+xml")],
+                        feed,
+                    )
+                }
+            }),
+        );
+        let (indexer_base, indexer_server) = serve_loopback(indexer).await.expect("indexer serves");
+        std::fs::create_dir_all(dir.join("sab")).expect("mount");
+        crate::common::acquire::save_sabnzbd(&settings, &sab_base, &dir.join("sab"));
+        settings
+            .save_indexer_blocking(Indexer {
+                name: "Dummy".to_owned(),
+                url: format!("{indexer_base}/api"),
+                api_key: "NZKEY".into(),
+                categories: vec![3040],
+                enabled: true,
+                ..Default::default()
+            })
+            .expect("indexer saves");
+        let slskd = if soulseek {
+            let mock = MockSlskd::start().await.expect("slskd mock starts");
+            crate::common::acquire::save_slskd(&settings, &mock.base_url());
+            Some(mock)
+        } else {
+            None
+        };
+        crate::common::acquire::review_off_in(&settings);
+        let worker = crate::common::acquire::worker_with_newznab(
+            &platform,
+            journal.clone(),
+            clock.clone() as Arc<dyn Clock>,
+            &settings,
+            &dir,
+        )
+        .await;
+        WorkerRig {
+            journal,
+            worker,
+            clock,
+            sab,
+            slskd,
+            _servers: vec![sab_server, indexer_server],
+        }
+    }
+
+    fn slskd(&self) -> &MockSlskd {
+        self.slskd.as_ref().expect("soulseek is on")
+    }
+
+    /// `t-1` as the journal holds it.
+    async fn task(&self) -> TaskRow {
+        self.journal
+            .read_task("t-1")
+            .await
+            .expect("task reads")
+            .expect("task exists")
+    }
+
+    /// `t-1`'s attempts as (source, index within the source, state), in
+    /// the journal's order.
+    async fn attempts(&self) -> Vec<(String, i64, String)> {
+        self.journal
+            .read_attempts("t-1")
+            .await
+            .expect("attempts read")
+            .into_iter()
+            .map(|attempt| {
+                (
+                    attempt.source.to_string(),
+                    attempt.candidate_index,
+                    attempt.state.as_str().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// A person picks for `t-1` the one copy a finished search listed on
+    /// `source`: `pin` says what to fetch, `username` is its Soulseek peer.
+    async fn pick(&self, source: &str, username: Option<&str>, pin: serde_json::Value) {
+        use droppedneedle_acquire::search_jobs::candidates::Candidate;
+        use droppedneedle_acquire::search_jobs::store::{JobPayload, JobStatus, JobStore, NewJob};
+
+        let candidate: Candidate = serde_json::from_value(serde_json::json!({
+            "view": {
+                "candidate_index": 0, "source": source, "title": "picked",
+                "tier": "recommended", "note": {"code": "complete", "text": "picked"},
+                "username": username, "files": [], "file_count": 1, "size_bytes": 1,
+            },
+            "pin": pin,
+        }))
+        .expect("candidate decodes");
+        let jobs = JobStore::new(self.journal.db().clone());
+        jobs.insert(NewJob {
+            id: "job-1".to_owned(),
+            user_id: "u1".to_owned(),
+            artist_name: "artist".to_owned(),
+            album_title: "album".to_owned(),
+            year: None,
+            release_group_mbid: Some("rg-1".to_owned()),
+            release_mbid: None,
+        })
+        .await
+        .expect("job inserts");
+        let payload = JobPayload {
+            candidates: vec![candidate],
+            ..JobPayload::default()
+        };
+        jobs.finish("job-1", JobStatus::Completed, payload, None)
+            .await
+            .expect("job finishes");
+        let (source, username) = (source.to_owned(), username.map(str::to_owned));
+        self.journal
+            .run("test.pick", move |store| {
+                store.link_candidate("t-1", &source, username.as_deref(), "job-1", 0, true, 1.0)
+            })
+            .await
+            .expect("pick links");
+    }
+}
+
+/// A download the worker starts by itself names the source it is on: with
+/// only SABnzbd set up and the search review off, the downloads list reads
+/// the album's task as `usenet`, never the column's `soulseek` default.
+#[tokio::test]
+async fn a_download_names_the_source_it_is_on() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use droppedneedle_auth::Role;
+    use droppedneedle_auth::session::store::SessionKind;
+    use tower::ServiceExt as _;
+
+    let rig = WorkerRig::new(false).await;
+    rig.worker.run_once(1).await;
+    assert_eq!(rig.task().await.status, TaskStatus::Downloading);
+
+    let router = droppedneedle_acquire::test_support::downloads_router(rig.worker.clone())
+        .expect("router builds");
+    let principal =
+        crate::common::auth::test_principal("u1", Role::User, "sess-1", SessionKind::Standard);
+    let response = crate::common::auth::with_test_principal(router, principal)
+        .oneshot(
+            Request::get("/api/v3/downloads/tasks")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("answers");
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    let list: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(list["items"][0]["id"], "t-1", "{list}");
+    assert_eq!(list["items"][0]["source"], "usenet", "{list}");
+}
+
+/// A failover moves the task's source with it, and only the copy a person
+/// picked counts as their pick.
+///
+/// A picked Soulseek copy moved on by hand fails over to Usenet: the task
+/// reads `usenet` and no longer names the peer. A picked Usenet release
+/// that fails goes on to Soulseek's own search: the task reads `soulseek`
+/// with the peer it found, and that copy, waiting in its peer's queue past
+/// the preferred-quality wait, gives way to the next peer as any automatic
+/// copy does, and the task names that peer.
+#[tokio::test]
+async fn a_failover_names_its_new_source_and_is_never_a_pick() {
+    use crate::common::acquire::{PEER_FILE, soulseek_peer};
+
+    let rig = WorkerRig::new(true).await;
+    rig.slskd().script_responses(vec![soulseek_peer(0)]);
+    rig.slskd().queue_enqueued(true);
+    let folder = serde_json::json!({
+        "kind": "soulseek", "username": "peer-0", "folder": "@@music\\artist\\album",
+        "files": [{"filename": PEER_FILE, "size": 30_000_000}],
+    });
+    rig.pick("soulseek", Some("peer-0"), folder).await;
+    rig.worker.run_once(1).await;
+    let task = rig.task().await;
+    assert_eq!(
+        (task.source.as_str(), task.source_username.as_deref()),
+        ("soulseek", Some("peer-0")),
+        "the pick is fetched first"
+    );
+    rig.worker
+        .next_source("t-1", 0)
+        .await
+        .expect("moves on by hand");
+    rig.worker.run_once(2).await;
+    let attempts = rig.attempts().await;
+    assert_eq!(attempts[1].0, "usenet", "{attempts:?}");
+    let task = rig.task().await;
+    assert_eq!(task.source, "usenet", "the task follows the failover");
+    assert_eq!(task.source_username, None, "no peer stays on a Usenet job");
+
+    let rig = WorkerRig::new(true).await;
+    rig.slskd()
+        .script_responses(vec![soulseek_peer(0), soulseek_peer(1)]);
+    rig.slskd().queue_enqueued(true);
+    let release = serde_json::json!({
+        "kind": "release", "identity": usenet_identity(RIG_RELEASE, RIG_RELEASE_SIZE),
+    });
+    rig.pick("usenet", None, release).await;
+    rig.worker.run_once(1).await;
+    assert_eq!(
+        rig.task().await.source,
+        "usenet",
+        "the pick is fetched first"
+    );
+    rig.sab.history_job(
+        "nzo-test-1",
+        "droppedneedle-t-1-0",
+        "Failed",
+        "",
+        0,
+        "Out of retention",
+    );
+    rig.worker.run_once(2).await;
+    rig.worker.run_once(3).await;
+    let task = rig.task().await;
+    assert_eq!(
+        (task.source.as_str(), task.source_username.as_deref()),
+        ("soulseek", Some("peer-0")),
+        "the task follows the failover and names its peer"
+    );
+    rig.clock.advance(16 * 60 * 1000);
+    rig.worker.run_once(4).await;
+    rig.clock.advance(60 * 1000);
+    rig.worker.run_once(5).await;
+    let attempts = rig.attempts().await;
+    let soulseek: Vec<_> = attempts
+        .iter()
+        .filter(|attempt| attempt.0 == "soulseek")
+        .map(|(_, index, state)| (*index, state.as_str()))
+        .collect();
+    assert_eq!(
+        soulseek,
+        [(0, "complete"), (1, "acquiring")],
+        "the automatic copy gives way: {attempts:?}"
+    );
+    assert_eq!(
+        rig.task().await.source_username.as_deref(),
+        Some("peer-1"),
+        "the task names the peer it gave way to"
+    );
 }

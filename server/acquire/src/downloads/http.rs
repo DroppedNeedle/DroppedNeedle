@@ -162,9 +162,9 @@ pub struct DownloadTaskResponse {
     pub queue_position_end: Option<i64>,
     /// Waiting in the peer's upload queue with no bytes yet.
     pub remote_queued: bool,
-    /// Sources tried so far.
+    /// Attempts made so far.
     pub attempt_number: i64,
-    /// Sources the task may try in all.
+    /// Attempts the task may make in all.
     pub attempt_total: i64,
     /// Whether another source may still be tried.
     pub has_next_source: bool,
