@@ -1,19 +1,62 @@
 <script lang="ts">
-	import { Pencil } from 'lucide-svelte';
+	import { goto } from '$app/navigation';
+	import { libraryCoverPath } from '$lib/features/library/queries/LocalV3Adapters';
 	import SmartPlaylistEditor from '$lib/features/playlists/components/SmartPlaylistEditor.svelte';
+	import SmartPlaylistHeader from '$lib/features/playlists/components/SmartPlaylistHeader.svelte';
 	import SmartPlaylistTracks from '$lib/features/playlists/components/SmartPlaylistTracks.svelte';
-	import { getSmartPlaylistQuery } from '$lib/features/playlists/queries/SmartPlaylistQueries.svelte';
+	import {
+		createDeleteSmartPlaylistMutation,
+		getSmartPlaylistQuery,
+		getSmartTracksQuery
+	} from '$lib/features/playlists/queries/smart.svelte';
+	import { createSmartQueue } from '$lib/features/playlists/state/smartQueue.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import Button from '$lib/ui/Button.svelte';
-	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
+	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import type { PageProps } from './$types';
 
 	let { params }: PageProps = $props();
 	const definition = getSmartPlaylistQuery(() => params.id);
+	const matches = getSmartTracksQuery(() => params.id);
+	const remove = createDeleteSmartPlaylistMutation();
+	const queue = createSmartQueue();
+	$effect(() => () => queue.abort());
+
 	const currentId = $derived(authStore.user?.id + '/' + params.id);
 	let editingId = $state<string | null>(null);
+	let deleteOpen = $state(false);
+
+	const tracks = $derived(matches.data?.pages.flatMap((page) => page.items) ?? []);
+	const total = $derived(matches.data?.pages[0]?.total ?? null);
+	// The first few albums' covers make the sleeve.
+	const coverUrls = $derived.by(() => {
+		const albums: string[] = [];
+		const urls: string[] = [];
+		for (const track of tracks) {
+			if (urls.length === 4) break;
+			if (albums.includes(track.album_id)) continue;
+			const url = libraryCoverPath(track.album_id, track.release_group_mbid, track.art_missing);
+			if (url) {
+				albums.push(track.album_id);
+				urls.push(url);
+			}
+		}
+		return urls;
+	});
+
+	function playFrom(index: number) {
+		const next = matches.data?.pages.at(-1)?.next_cursor ?? null;
+		void queue.playFrom(params.id, { tracks, next }, index);
+	}
+
+	async function confirmDelete() {
+		const userId = authStore.user?.id;
+		if (!userId) return;
+		await remove.mutateAsync({ id: params.id, userId });
+		await goto(withBasePath('/playlists'));
+	}
 </script>
 
 <svelte:head>
@@ -22,31 +65,47 @@
 
 <QueryBoundary query={definition} what="this smart playlist">
 	{#snippet children(playlist)}
-		<ListPageHeader
-			title={playlist.name}
-			fitTitle
-			subtitle={'My rating is at least ' +
-				playlist.min_rating +
-				(playlist.min_rating === 1 ? ' star' : ' stars')}
-			ticket="DN / CC 3.2"
-			backHref={withBasePath('/playlists')}
-			backLabel="Back to playlists"
-		>
-			{#snippet actions()}<Button
-					variant="outline"
-					icon={Pencil}
-					onclick={() => (editingId = currentId)}
-				>
-					Edit rule
-				</Button>{/snippet}
-		</ListPageHeader>
-		<div class="space-y-4 px-4 pb-10 sm:px-6 lg:px-8">
-			{#key currentId + '/' + playlist.min_rating}
-				<SmartPlaylistTracks id={playlist.id} />
-			{/key}
+		<SmartPlaylistHeader
+			{playlist}
+			{coverUrls}
+			{total}
+			starting={queue.starting}
+			onplay={() => void queue.play(playlist.id)}
+			onshuffle={() => void queue.shuffle(playlist.id)}
+			onedit={() => (editingId = currentId)}
+			ondelete={() => (deleteOpen = true)}
+		/>
+		<div class="mx-auto w-full max-w-7xl px-4 pb-10 sm:px-6 lg:px-8">
+			<QueryBoundary
+				query={matches}
+				what="the matching songs"
+				isEmpty={(data) => data.pages[0]?.items.length === 0}
+			>
+				{#snippet empty()}
+					<PaperPanel>
+						<p class="px-6 py-10 text-center text-sm">No songs match this rule yet.</p>
+					</PaperPanel>
+				{/snippet}
+				<SmartPlaylistTracks
+					{tracks}
+					hasMore={matches.hasNextPage}
+					loadingMore={matches.isFetchingNextPage}
+					loadMoreError={matches.isFetchNextPageError}
+					onmore={() => void matches.fetchNextPage()}
+					onplay={playFrom}
+				/>
+			</QueryBoundary>
 		</div>
 		{#if editingId === currentId}
 			<SmartPlaylistEditor {playlist} onclose={() => (editingId = null)} />
 		{/if}
+		<ConfirmDialog
+			bind:open={deleteOpen}
+			title="Delete smart playlist"
+			message={`Delete "${playlist.name}"? Your songs and ratings stay.`}
+			confirmLabel="Delete"
+			tone="danger"
+			onconfirm={confirmDelete}
+		/>
 	{/snippet}
 </QueryBoundary>

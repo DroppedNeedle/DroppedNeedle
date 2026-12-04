@@ -1,10 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { ApiError } from '$lib/api/errors';
-	import {
-		createSaveSmartPlaylistMutation,
-		type SmartPlaylist
-	} from '../queries/SmartPlaylistQueries.svelte';
+	import { createSaveSmartPlaylistMutation, type SmartPlaylist } from '../queries/smart.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
@@ -50,7 +47,7 @@
 			<p class="text-error" role="alert">
 				{mutation.error instanceof ApiError && mutation.error.status === 400
 					? mutation.error.message
-					: "Couldn't save the smart playlist. Try again."}
+					: "Couldn't save the playlist."}
 			</p>
 		{/if}
 		<div class="flex justify-end gap-2">

@@ -1,0 +1,224 @@
+<!--
+	The top of a smart playlist's page, the playlist hero: its first songs'
+	covers on a sleeve, a mono eyebrow, the name, the rule and the song
+	count, then Play All, Shuffle and Edit rule. The "..." menu at the top
+	right deletes it. The name is the page's only h1.
+-->
+<script lang="ts">
+	import { ArrowLeft, ListFilter, Pencil, Play, Shuffle, Trash2 } from 'lucide-svelte';
+	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import VinylSleeve from '$lib/ui/VinylSleeve.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
+	import { ruleLabel, type SmartPlaylist } from '../queries/smart.svelte';
+
+	interface Props {
+		playlist: SmartPlaylist;
+		coverUrls: string[];
+		/** Matching songs, once counted. */
+		total: number | null;
+		/** Which start is reading its first songs. */
+		starting: 'play' | 'shuffle' | null;
+		onplay: () => void;
+		onshuffle: () => void;
+		onedit: () => void;
+		ondelete: () => void;
+	}
+
+	let { playlist, coverUrls, total, starting, onplay, onshuffle, onedit, ondelete }: Props =
+		$props();
+
+	const menu = $derived<MenuItem[]>([
+		{ label: 'Delete smart playlist', icon: Trash2, className: 'text-error', onclick: ondelete }
+	]);
+
+	// A long name steps down so it wraps to a few lines, never clips.
+	const titleSize = $derived(
+		playlist.name.length > 40 ? 'long' : playlist.name.length > 16 ? 'mid' : 'short'
+	);
+</script>
+
+<section class="sp-hero" aria-labelledby="smart-playlist-title">
+	<div class="sp-hero__inner">
+		<div class="sp-hero__top">
+			<IconButton
+				variant="outline"
+				icon={ArrowLeft}
+				label="Back to Playlists"
+				href={withBasePath('/playlists')}
+			/>
+			<ContextMenu items={menu} position="end" trigger="button" label="Smart playlist actions" />
+		</div>
+
+		<div class="sp-hero__grid">
+			<VinylSleeve class="sp-hero__sleeve">
+				<PlaylistMosaic
+					playlistId={playlist.id}
+					{coverUrls}
+					size="w-full aspect-square"
+					rounded="rounded-none"
+				/>
+			</VinylSleeve>
+
+			<div class="sp-hero__main">
+				<p class="sp-hero__eyebrow">Smart playlist</p>
+				<h1 id="smart-playlist-title" class="sp-hero__title" data-size={titleSize}>
+					{playlist.name}
+				</h1>
+
+				<div class="sp-hero__facts">
+					<StatusChip tone="neutral" icon={ListFilter}>
+						Rated {ruleLabel(playlist.min_rating)}
+					</StatusChip>
+					{#if total !== null}
+						<span class="sp-hero__fact">
+							{total.toLocaleString()}
+							{total === 1 ? 'song' : 'songs'}
+						</span>
+					{/if}
+				</div>
+
+				<div class="sp-hero__actions">
+					<Button
+						variant="primary"
+						size="display"
+						icon={Play}
+						class="[&_svg]:fill-current"
+						loading={starting === 'play'}
+						disabled={total === 0}
+						onclick={onplay}
+					>
+						Play All
+					</Button>
+					<Button
+						variant="outline"
+						size="display"
+						icon={Shuffle}
+						loading={starting === 'shuffle'}
+						disabled={total !== null && total < 2}
+						onclick={onshuffle}
+					>
+						Shuffle
+					</Button>
+					<Button variant="outline" size="display" icon={Pencil} onclick={onedit}>Edit rule</Button>
+				</div>
+			</div>
+		</div>
+	</div>
+</section>
+
+<style>
+	.sp-hero__inner {
+		width: 100%;
+		max-width: 80rem;
+		margin: 0 auto;
+		padding: 1rem 1rem 1.5rem;
+	}
+
+	.sp-hero__top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: 0.75rem;
+	}
+
+	.sp-hero__grid {
+		display: grid;
+		gap: 1.5rem;
+		align-items: center;
+	}
+	.sp-hero__grid > :global(.sp-hero__sleeve) {
+		justify-self: center;
+		width: min(100%, 19rem);
+	}
+
+	.sp-hero__main {
+		display: flex;
+		min-width: 0;
+		flex-direction: column;
+		align-items: flex-start;
+	}
+
+	.sp-hero__eyebrow,
+	.sp-hero__fact {
+		font-family: var(--font-mono);
+		font-size: 0.8125rem;
+		font-weight: 600;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+	}
+	.sp-hero__eyebrow {
+		margin-bottom: 0.5rem;
+		color: var(--dn-muted);
+	}
+
+	.sp-hero__title {
+		max-width: 100%;
+		font-size: clamp(2.75rem, 1.1rem + 4.3vw, 5.25rem);
+		line-height: 0.92;
+		overflow-wrap: break-word;
+		hyphens: auto;
+		text-wrap: balance;
+	}
+	.sp-hero__title[data-size='mid'] {
+		font-size: clamp(2.25rem, 0.9rem + 3.3vw, 4rem);
+	}
+	.sp-hero__title[data-size='long'] {
+		font-size: clamp(1.875rem, 0.85rem + 2.3vw, 2.875rem);
+		line-height: 0.98;
+	}
+
+	.sp-hero__facts {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 0.75rem;
+		margin-top: 1rem;
+	}
+
+	.sp-hero__actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.75rem;
+		margin-top: 1.5rem;
+	}
+
+	@media (min-width: 480px) {
+		.sp-hero__grid > :global(.sp-hero__sleeve) {
+			width: min(100%, 24rem);
+		}
+	}
+
+	@media (min-width: 768px) {
+		.sp-hero__inner {
+			padding: 1.25rem 1.5rem 2rem;
+		}
+		.sp-hero__grid {
+			grid-template-columns: 17rem minmax(0, 1fr);
+			gap: 2.25rem;
+		}
+		.sp-hero__grid > :global(.sp-hero__sleeve) {
+			width: 100%;
+		}
+	}
+
+	@media (min-width: 1024px) {
+		.sp-hero__inner {
+			padding: 1.5rem 2rem 2.25rem;
+		}
+		.sp-hero__grid {
+			grid-template-columns: 21rem minmax(0, 1fr);
+			gap: 3rem;
+		}
+	}
+
+	@media (min-width: 1280px) {
+		.sp-hero__grid {
+			grid-template-columns: 24rem minmax(0, 1fr);
+		}
+	}
+</style>

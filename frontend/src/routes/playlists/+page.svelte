@@ -368,6 +368,12 @@
 				{/if}
 			</section>
 
+			{#if authStore.user}
+				{#key authStore.user.id}
+					<SmartPlaylistShelf />
+				{/key}
+			{/if}
+
 			{#if sharedAtTop.length > 0 || redactedPlaylists.length > 0}
 				<section aria-label="Shared with you">
 					<SectionHead title="Shared with you">
@@ -385,12 +391,6 @@
 					</div>
 				</section>
 			{/if}
-		{/if}
-
-		{#if authStore.user}
-			{#key authStore.user.id}
-				<SmartPlaylistShelf />
-			{/key}
 		{/if}
 	</div>
 </div>

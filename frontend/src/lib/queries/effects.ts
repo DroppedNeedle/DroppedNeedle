@@ -512,10 +512,15 @@ export const EFFECTS = {
 		{ key: PlaylistQueryKeyFactory.rotation(userId) },
 		{ key: PlaylistQueryKeyFactory.list(userId) }
 	],
+	/** One of the caller's smart playlists: its rule and its songs. */
 	smartPlaylistChanged: (userId: UserId, id: string): Sweep[] => [
 		{ key: PlaylistQueryKeyFactory.smartList(userId) },
 		{ key: PlaylistQueryKeyFactory.smartDetail(userId, id) },
 		{ key: PlaylistQueryKeyFactory.smartTracks(userId, id) }
+	],
+	/** A smart playlist was deleted: the list refreshes, and its own page closes. */
+	smartPlaylistRemoved: (userId: UserId): Sweep[] => [
+		{ key: PlaylistQueryKeyFactory.smartList(userId) }
 	],
 	/** One playlist, and whom it is shared with. */
 	playlistChanged: (userId: UserId, playlistId: string): Sweep[] => [
@@ -752,6 +757,7 @@ export const playlistListChanged = fact('playlistListChanged');
 export const playlistFoldersChanged = fact('playlistFoldersChanged');
 export const playlistRotationChanged = fact('playlistRotationChanged');
 export const smartPlaylistChanged = fact('smartPlaylistChanged');
+export const smartPlaylistRemoved = fact('smartPlaylistRemoved');
 export const playlistChanged = fact('playlistChanged');
 export const playlistRequestStatesChanged = fact('playlistRequestStatesChanged');
 export const pluginsChanged = fact('pluginsChanged');

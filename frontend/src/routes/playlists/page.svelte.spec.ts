@@ -92,12 +92,13 @@ const NO_FOLDERS: PlaylistFoldersV3 = { folders: [], placements: [] };
 function routes(
 	lists: PlaylistListItemV3[],
 	spotifyLinked = false,
-	folders: PlaylistFoldersV3 = NO_FOLDERS
+	folders: PlaylistFoldersV3 = NO_FOLDERS,
+	smart: RouteData<'GET /api/v3/smart-playlists'> = []
 ) {
 	return fakeApi({
 		'GET /api/v3/playlists': { playlists: lists },
 		'GET /api/v3/playlist-folders': folders,
-		'GET /api/v3/smart-playlists': [],
+		'GET /api/v3/smart-playlists': smart,
 		'GET /api/v3/me/connections': {
 			connections: spotifyLinked ? [{ service: 'spotify', enabled: true, username: 'me' }] : []
 		},
@@ -157,6 +158,30 @@ describe('the Playlists page', () => {
 
 		await expect.element(page.getByRole('button', { name: 'Play Road trip' })).toBeInTheDocument();
 		expect(page.getByRole('button', { name: /Delete/ }).elements()).toHaveLength(0);
+	});
+
+	it('puts smart playlists after your playlists and folders, before shared ones', async () => {
+		routes(
+			LISTS,
+			false,
+			{ folders: [{ id: 'f1', name: 'Road trips', parent_id: null }], placements: [] },
+			[{ id: 'keepers', name: 'Keepers', min_rating: 4 }]
+		);
+		await renderWithQuery(PlaylistsPage, {});
+
+		const smart = region('Smart playlists');
+		await expect
+			.element(smart.getByRole('link', { name: 'Keepers' }))
+			.toHaveAttribute('href', '/playlists/smart/keepers');
+		await expect.element(smart.getByText('4+ stars')).toBeVisible();
+		await expect.element(region('Your playlists').getByText('Road trips')).toBeVisible();
+		expect(
+			page
+				.getByRole('region')
+				.elements()
+				.map((el) => el.getAttribute('aria-label'))
+				.filter((name) => name !== null)
+		).toEqual(['Made for you', 'Your playlists', 'Smart playlists', 'Shared with you']);
 	});
 
 	it('finds and orders your playlists in the browser', async () => {
