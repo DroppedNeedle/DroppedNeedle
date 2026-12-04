@@ -331,7 +331,7 @@
 							? np.albumId
 							: ''}
 						customUrl={np.coverUrl ?? null}
-						alt=""
+						alt={np.albumName}
 						size="full"
 						requestSize={250}
 						lazy={false}
@@ -342,7 +342,11 @@
 				<div class="min-w-0">
 					<p class="truncate text-[0.9375rem] leading-tight font-bold md:text-base">
 						{#if np.trackName}
-							<a href={nowPlayingHref} class="dn-player__link" title="Open Now Playing">
+							<a
+								href={nowPlayingHref}
+								class="dn-player__link inline-block max-w-full truncate align-top"
+								title="Open Now Playing"
+							>
 								{np.trackName}
 							</a>
 						{:else}

@@ -190,7 +190,7 @@ Ratings are kept per account, and they are the same ratings Subsonic apps show a
 
 The player bar shows the heart and stars of the track playing, under its name; on a narrower screen only the heart, and on a phone the heart sits left of Previous. On a phone a queue tab above the bar, beside Close player, opens the queue, and the Listening Room is in the More menu while Local Files is on and not hidden. A Jellyfin, Navidrome or Plex track rates its copy in your library, and one with no library copy shows neither. The Listening Room's deck shows the same heart and stars under the track's title and artist, at every width.
 
-Click the artwork or track title in the player bar to open Now Playing in the Listening Room. The back button returns to the page you were browsing while playback continues.
+Click the artwork or track title in the player bar to open Now Playing in the Listening Room. On a phone, long titles are shortened to leave room for the playback controls. The back button returns to the page you were browsing while playback continues.
 
 In the player bar and on the deck, the artist and album names link to their pages. An album links when it has a MusicBrainz match, or when it is a local album on a track from your library.
 
