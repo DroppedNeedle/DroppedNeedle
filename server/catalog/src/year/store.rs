@@ -338,7 +338,7 @@ pub fn read_years(
         let kept = review::dedupe_listens(&combined, raw_listens);
         combined.extend(kept);
         // Walk newest first so year bucketing matches the plays-only loop.
-        combined.sort_by(|a, b| b.played_at.0.cmp(&a.played_at.0));
+        combined.sort_by_key(|a| std::cmp::Reverse(a.played_at.0));
         for row in combined {
             while start.is_some_and(|start| row.played_at.0 < start) {
                 if plays > 0 {

@@ -90,7 +90,7 @@ const RECORDINGS: &[Recording] = &[
     // for it.
     Recording {
         path: "/release-group/b1392450-e666-3926-a536-22c65f834433",
-        inc: &["artist-credits", "media", "releases", "url-rels"],
+        inc: &["artist-credits", "media", "releases", "tags", "url-rels"],
         param: None,
         body: include_str!("../../tests/fixtures/catalog/mb_release_group.json"),
     },
