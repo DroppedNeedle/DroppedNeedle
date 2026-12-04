@@ -13,6 +13,8 @@ import type { QueueItem } from '$lib/features/player/playback/types';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
+import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
+import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { fakeApi, type FakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { dragSeekBar, expectSeekNear, playSeekableTrack, seekBar } from '$lib/test/seekBar';
@@ -22,7 +24,8 @@ describe("the player bar's seek bar", () => {
 	beforeEach(async () => {
 		await playSeekableTrack();
 		fakeApi({
-			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' }
+			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+			'GET /api/v3/me/section-prefs': { pages: {} }
 		});
 	});
 
@@ -67,6 +70,7 @@ describe("the player bar's Repeat", () => {
 		await playSeekableTrack();
 		fakeApi({
 			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 		});
@@ -117,6 +121,7 @@ describe('a station in the player bar', () => {
 		await playSeekableTrack();
 		api = fakeApi({
 			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
@@ -333,6 +338,7 @@ describe('local album artwork in the player bar', () => {
 		await playSeekableTrack();
 		fakeApi({
 			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
@@ -380,5 +386,90 @@ describe('local album artwork in the player bar', () => {
 			}
 			view.unmount();
 		}
+	});
+});
+
+describe('the player bar opens the Listening Room', () => {
+	const statusKey = HomeQueryKeyFactory.integrationStatus('user-1');
+	const routes = (localFilesShown: boolean) => ({
+		'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+		'GET /api/v3/me/section-prefs': {
+			pages: {
+				sidebar: [
+					{
+						key: 'localfiles',
+						title: 'Local Files',
+						description: '',
+						available: true,
+						enabled: localFilesShown,
+						turned_off: false,
+						zone: 'Services'
+					}
+				]
+			}
+		},
+		'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+		'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+	});
+
+	beforeEach(async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Ada',
+				role: 'user',
+				email: null,
+				avatar_url: null,
+				username: 'ada',
+				username_display: 'Ada'
+			})
+		);
+		// after playSeekableTrack, which clears the app's query cache
+		await playSeekableTrack();
+		await setQueryDataWithPersister(statusKey, {
+			download_client: false,
+			jellyfin: false,
+			lastfm: false,
+			library: true,
+			listenbrainz: false,
+			localfiles: true,
+			navidrome: false,
+			plex: false,
+			youtube: false,
+			youtube_api: false
+		});
+	});
+
+	afterEach(() => {
+		playerStore.stop();
+		queryClient.removeQueries({ queryKey: statusKey });
+		authStore.clear();
+		vi.restoreAllMocks();
+	});
+
+	it('from the cover and the track title while Local Files is in the navigation', async () => {
+		fakeApi(routes(true));
+		await renderWithQuery(Player, {});
+		await expect
+			.element(page.getByRole('link', { name: 'Open the Listening Room', exact: true }))
+			.toHaveAttribute('href', '/library/local');
+		const title = page.getByRole('link', { name: 'Track', exact: true });
+		await expect.element(title).toHaveAttribute('href', '/library/local');
+		await expect.element(title).toHaveAttribute('title', 'Open the Listening Room');
+	});
+
+	it('not while Local Files is hidden', async () => {
+		fakeApi(routes(false));
+		await renderWithQuery(Player, {});
+		await expect.element(page.getByText('Track', { exact: true })).toBeVisible();
+		const toRoom = () =>
+			page
+				.getByRole('link')
+				.elements()
+				.filter(
+					(a) =>
+						new URL(a.getAttribute('href') ?? '', location.origin).pathname === '/library/local'
+				);
+		await expect.poll(() => toRoom().length).toBe(0);
 	});
 });

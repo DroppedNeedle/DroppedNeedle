@@ -55,6 +55,8 @@
 	import { libraryStore } from '$lib/stores/library';
 	import { skipByRating } from '$lib/features/player/state/skipByRating.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { servicePath } from '$lib/shell/navItems';
+	import { useServiceEntries } from '$lib/shell/serviceEntries.svelte';
 	import { playedAlbumHref, playedArtistHref } from '$lib/utils/entityRoutes';
 	import { getLyricsQuery } from '$lib/features/player/queries/lyrics.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -83,6 +85,12 @@
 		Ban,
 		Download
 	} from 'lucide-svelte';
+
+	// the cover and the title open the Listening Room while it has a navigation entry
+	const services = useServiceEntries();
+	const roomHref = $derived(
+		services.hasEntry('localfiles') ? withBasePath(servicePath('localfiles')) : null
+	);
 
 	const floor = $derived(skipByRating.floor);
 	const floorLabel = $derived(
@@ -323,21 +331,38 @@
 
 		<div class="dn-player__grid">
 			<div class="dn-player__now" data-part={part('player-bar-now')}>
-				<AlbumImage
-					mbid={!np.coverUrl && np.sourceType !== 'local' && isValidMbid(np.albumId)
-						? np.albumId
-						: ''}
-					customUrl={np.coverUrl ?? null}
-					alt={np.albumName}
-					size="full"
-					requestSize={250}
-					lazy={false}
-					rounded="sm"
-					className="dn-player__cover"
-				/>
+				{#snippet cover()}
+					<AlbumImage
+						mbid={!np.coverUrl && np.sourceType !== 'local' && isValidMbid(np.albumId)
+							? np.albumId
+							: ''}
+						customUrl={np.coverUrl ?? null}
+						alt={np.albumName}
+						size="full"
+						requestSize={250}
+						lazy={false}
+						rounded="sm"
+						className="dn-player__cover"
+					/>
+				{/snippet}
+				{#if roomHref}
+					<a href={roomHref} class="dn-player__cover-link" aria-label="Open the Listening Room">
+						{@render cover()}
+					</a>
+				{:else}
+					{@render cover()}
+				{/if}
 				<div class="min-w-0">
 					<p class="truncate text-[0.9375rem] leading-tight font-bold md:text-base">
-						{#if np.trackName}{np.trackName}{:else}{@render albumName()}{/if}
+						{#if np.trackName && roomHref}
+							<a
+								href={roomHref}
+								class="dn-player__link dn-player__title-link inline-block max-w-full truncate align-top"
+								title="Open the Listening Room"
+							>
+								{np.trackName}
+							</a>
+						{:else if np.trackName}{np.trackName}{:else}{@render albumName()}{/if}
 					</p>
 					<p class="truncate text-xs text-muted md:text-[0.8125rem]">
 						{#if np.trackName}{@render albumName()}<span class="px-1" aria-hidden="true">
@@ -744,10 +769,23 @@
 		align-items: center;
 		gap: 0.75rem;
 	}
+	/* rounded like the cover, so the kit's focus ring follows its corners */
+	.dn-player__cover-link {
+		display: block;
+		flex-shrink: 0;
+		border-radius: var(--radius-sm);
+	}
+
 	.dn-player__now :global(.dn-player__cover) {
 		width: 3.25rem;
 		height: 3.25rem;
 		flex-shrink: 0;
+	}
+
+	/* room inside the clipped title row for the title link's focus ring */
+	.dn-player__now p:has(> .dn-player__title-link) {
+		margin: -0.25rem;
+		padding: 0.25rem;
 	}
 
 	.dn-player__link:hover {
