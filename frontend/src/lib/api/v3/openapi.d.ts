@@ -12829,7 +12829,7 @@ export interface components {
          * @description How the artist list is sorted.
          * @enum {string}
          */
-        ArtistListSort: "name" | "album_count" | "appearance_count" | "date_added";
+        ArtistListSort: "name" | "album_count" | "appearance_count" | "my_plays" | "date_added";
         /** @description A previewed artist merge to apply. */
         ArtistMergeApplyBody: {
             expected_revisions?: {
@@ -13084,11 +13084,21 @@ export interface components {
             /** @description `local_only` or `linked`. */
             identity_state: string;
             /**
+             * Format: double
+             * @description The caller’s most recent play of this artist, in Unix seconds, when requested.
+             */
+            last_played?: number | null;
+            /**
              * Format: int64
              * @description Streamable tracks on albums this artist leads, whoever is credited
              *     on them.
              */
             led_track_count: number;
+            /**
+             * Format: int64
+             * @description The caller’s plays, when requested.
+             */
+            my_plays?: number | null;
             /** @description Display name. */
             name: string;
             /**
@@ -40850,6 +40860,8 @@ export interface operations {
                 seed?: number;
                 /** @description Default `name`. */
                 sort?: components["schemas"]["ArtistListSort"];
+                /** @description Include the caller’s play count and most recent play. Implied by the `my_plays` sort. */
+                include_my_plays?: boolean;
                 /** @description Default `asc`. */
                 order?: components["schemas"]["ListOrder"];
                 /** @description Name substring filter, case folded. */
@@ -41154,6 +41166,8 @@ export interface operations {
             query?: {
                 /** @description Default `name`. */
                 sort?: components["schemas"]["ArtistListSort"];
+                /** @description Include the caller’s play count and most recent play. Implied by the `my_plays` sort. */
+                include_my_plays?: boolean;
                 /** @description Default `asc`. */
                 order?: components["schemas"]["ListOrder"];
                 /** @description Name substring filter, case folded. */

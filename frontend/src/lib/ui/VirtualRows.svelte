@@ -33,11 +33,15 @@
 		scrollMargin?: number;
 		/** Classes of the box the items sit in: a grid's template, borders. */
 		class?: string;
+		/** Width of the table when its columns need horizontal scrolling. */
+		minWidth?: string;
 		/**
 		 * The item at a position, or a placeholder: an element marked
 		 * `data-placeholder` with `tabindex="-1"`, so focus can wait on it.
 		 */
 		item: Snippet<[number]>;
+		/** A table header row, above the virtualized rows. */
+		header?: Snippet;
 		onrange?: (range: VirtualRange) => void;
 	}
 
@@ -48,7 +52,9 @@
 		label,
 		scrollMargin = 80,
 		class: className = '',
+		minWidth,
 		item,
+		header,
 		onrange
 	}: Props = $props();
 
@@ -259,33 +265,41 @@
 
 <svelte:window onscroll={schedule} onresize={schedule} />
 
-<div bind:this={box} class="relative" style:height="{lines * pitch}px">
-	<div
-		bind:this={inner}
-		class={className}
-		role={layout === 'rows' ? 'table' : 'list'}
-		aria-label={label}
-		aria-rowcount={layout === 'rows' ? count : undefined}
-		style:transform="translateY({startLine * pitch}px)"
-		onfocusin={focusin}
-		onfocusout={focusout}
-	>
-		{#each mounted as index (index)}
-			{@const kept = index < start || index >= end}
-			<div
-				data-index={index}
-				role={layout === 'rows' ? 'row' : 'listitem'}
-				aria-rowindex={layout === 'rows' ? index + 1 : undefined}
-				aria-setsize={layout === 'grid' ? count : undefined}
-				aria-posinset={layout === 'grid' ? index + 1 : undefined}
-				class={kept ? 'absolute' : undefined}
-				style:top={kept ? `${(Math.floor(index / perLine) - startLine) * pitch}px` : undefined}
-				style:left={kept ? `${((index % perLine) * 100) / perLine}%` : undefined}
-				style:width={kept ? `${100 / perLine}%` : undefined}
-				style:height={itemHeight}
-			>
-				{@render item(index)}
-			</div>
-		{/each}
+<div
+	role={header ? 'table' : undefined}
+	aria-label={header ? label : undefined}
+	aria-rowcount={header ? count + 1 : undefined}
+	style:min-width={minWidth}
+>
+	{#if header}{@render header()}{/if}
+	<div bind:this={box} class="relative" style:height="{lines * pitch}px">
+		<div
+			bind:this={inner}
+			class={className}
+			role={layout === 'grid' ? 'list' : header ? 'rowgroup' : 'table'}
+			aria-label={header ? undefined : label}
+			aria-rowcount={layout === 'rows' && !header ? count : undefined}
+			style:transform="translateY({startLine * pitch}px)"
+			onfocusin={focusin}
+			onfocusout={focusout}
+		>
+			{#each mounted as index (index)}
+				{@const kept = index < start || index >= end}
+				<div
+					data-index={index}
+					role={layout === 'rows' ? 'row' : 'listitem'}
+					aria-rowindex={layout === 'rows' ? index + (header ? 2 : 1) : undefined}
+					aria-setsize={layout === 'grid' ? count : undefined}
+					aria-posinset={layout === 'grid' ? index + 1 : undefined}
+					class={kept ? 'absolute' : undefined}
+					style:top={kept ? `${(Math.floor(index / perLine) - startLine) * pitch}px` : undefined}
+					style:left={kept ? `${((index % perLine) * 100) / perLine}%` : undefined}
+					style:width={kept ? `${100 / perLine}%` : undefined}
+					style:height={itemHeight}
+				>
+					{@render item(index)}
+				</div>
+			{/each}
+		</div>
 	</div>
 </div>

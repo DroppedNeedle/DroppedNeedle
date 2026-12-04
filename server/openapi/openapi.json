@@ -14627,6 +14627,15 @@
             }
           },
           {
+            "name": "include_my_plays",
+            "in": "query",
+            "description": "Include the caller’s play count and most recent play. Implied by the `my_plays` sort.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "order",
             "in": "query",
             "description": "Default `asc`.",
@@ -15104,6 +15113,15 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/ArtistListSort"
+            }
+          },
+          {
+            "name": "include_my_plays",
+            "in": "query",
+            "description": "Include the caller’s play count and most recent play. Implied by the `my_plays` sort.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -45175,6 +45193,7 @@
           "name",
           "album_count",
           "appearance_count",
+          "my_plays",
           "date_added"
         ]
       },
@@ -45741,10 +45760,27 @@
             "type": "string",
             "description": "`local_only` or `linked`."
           },
+          "last_played": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "The caller’s most recent play of this artist, in Unix seconds, when requested."
+          },
           "led_track_count": {
             "type": "integer",
             "format": "int64",
             "description": "Streamable tracks on albums this artist leads, whoever is credited\non them.",
+            "minimum": 0
+          },
+          "my_plays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The caller’s plays, when requested.",
             "minimum": 0
           },
           "name": {

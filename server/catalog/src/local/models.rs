@@ -211,6 +211,8 @@ pub enum ArtistListSort {
     AlbumCount,
     /// Albums the artist appears on without leading.
     AppearanceCount,
+    /// Plays recorded for this artist in the caller’s history.
+    MyPlays,
     /// First import time.
     DateAdded,
 }
@@ -474,6 +476,12 @@ pub struct ArtistView {
     /// Streamable tracks credited to this artist on albums led by someone
     /// else.
     pub appearance_track_count: u64,
+    /// The caller’s plays, when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub my_plays: Option<u64>,
+    /// The caller’s most recent play of this artist, in Unix seconds, when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_played: Option<f64>,
     /// First import time, unix seconds.
     pub date_added: Option<f64>,
     /// True when the server knows the picture route the web UI would ask
@@ -501,6 +509,8 @@ impl From<(ArtistRecord, bool, bool)> for ArtistView {
             led_track_count: artist.led_track_count,
             appearance_album_count: artist.appearance_album_count,
             appearance_track_count: artist.appearance_track_count,
+            my_plays: None,
+            last_played: None,
             date_added: artist.date_added,
             art_missing,
             favorite,
@@ -530,6 +540,8 @@ pub struct ArtistPage {
 pub struct ArtistQuery {
     /// Default `name`.
     pub sort: Option<ArtistListSort>,
+    /// Include the caller’s play count and most recent play. Implied by the `my_plays` sort.
+    pub include_my_plays: Option<bool>,
     /// Default `asc`.
     pub order: Option<ListOrder>,
     /// Name substring filter, case folded.
