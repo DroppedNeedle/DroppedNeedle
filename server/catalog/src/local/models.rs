@@ -211,7 +211,7 @@ pub enum ArtistListSort {
     AlbumCount,
     /// Albums the artist appears on without leading.
     AppearanceCount,
-    /// Plays recorded for this artist in the caller’s history.
+    /// The caller's plays filed under the artist.
     MyPlays,
     /// First import time.
     DateAdded,
@@ -476,12 +476,6 @@ pub struct ArtistView {
     /// Streamable tracks credited to this artist on albums led by someone
     /// else.
     pub appearance_track_count: u64,
-    /// The caller’s plays, when requested.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub my_plays: Option<u64>,
-    /// The caller’s most recent play of this artist, in Unix seconds, when requested.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_played: Option<f64>,
     /// First import time, unix seconds.
     pub date_added: Option<f64>,
     /// True when the server knows the picture route the web UI would ask
@@ -509,8 +503,6 @@ impl From<(ArtistRecord, bool, bool)> for ArtistView {
             led_track_count: artist.led_track_count,
             appearance_album_count: artist.appearance_album_count,
             appearance_track_count: artist.appearance_track_count,
-            my_plays: None,
-            last_played: None,
             date_added: artist.date_added,
             art_missing,
             favorite,
@@ -532,6 +524,20 @@ pub struct ArtistPage {
     pub contributor_total: u64,
     /// Pass as `after` for the next page; absent on the last page.
     pub next: Option<String>,
+    /// The caller's plays filed under each artist on this page, keyed by
+    /// artist ID: with `include_play_stats`, or sorted by `my_plays`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_stats: Option<HashMap<String, PlayStatView>>,
+}
+
+/// Whether a list page carries the caller's play figures.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct PlayStatsQuery {
+    /// Include the caller's play count and most recent play time for each
+    /// item on this page.
+    #[serde(default)]
+    pub include_play_stats: bool,
 }
 
 /// Artist list filters and order.
@@ -540,8 +546,6 @@ pub struct ArtistPage {
 pub struct ArtistQuery {
     /// Default `name`.
     pub sort: Option<ArtistListSort>,
-    /// Include the caller’s play count and most recent play. Implied by the `my_plays` sort.
-    pub include_my_plays: Option<bool>,
     /// Default `asc`.
     pub order: Option<ListOrder>,
     /// Name substring filter, case folded.
@@ -691,15 +695,15 @@ pub struct TrackListPage {
     pub next: Option<String>,
     /// The caller's listening history, keyed by track ID, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub play_stats: Option<HashMap<String, TrackPlayStat>>,
+    pub play_stats: Option<HashMap<String, PlayStatView>>,
 }
 
-/// One listener's recorded plays of a local track.
+/// One listener's recorded plays of a local track or artist.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct TrackPlayStat {
-    /// Number of plays, including zero for an unplayed track.
+pub struct PlayStatView {
+    /// Number of plays, including zero for an unplayed item.
     pub play_count: u64,
-    /// Time of the most recent play in Unix seconds, or null for an unplayed track.
+    /// Time of the most recent play in Unix seconds, or null for an unplayed item.
     pub last_played: Option<f64>,
 }
 

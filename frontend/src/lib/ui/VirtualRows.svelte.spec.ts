@@ -65,4 +65,17 @@ describe('VirtualRows', () => {
 		const focused = () => document.activeElement?.textContent;
 		await expect.poll(focused, { timeout: 5000, interval: 100 }).toBe('Row 9999');
 	});
+
+	it("counts a header row as the table's first row", async () => {
+		const header = createRawSnippet(() => ({
+			render: () => `<div role="row" aria-rowindex="1"><div role="columnheader">Name</div></div>`
+		}));
+		await render(VirtualRows, { count: 3, pitch: 40, label: 'Rows', item: row, header });
+		const table = page.getByRole('table', { name: 'Rows' });
+		await expect.element(table).toHaveAttribute('aria-rowcount', '4');
+		await expect.element(table.getByRole('columnheader', { name: 'Name' })).toBeVisible();
+		await expect
+			.element(table.getByRole('row').filter({ hasText: 'Row 0' }))
+			.toHaveAttribute('aria-rowindex', '2');
+	});
 });

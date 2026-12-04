@@ -1940,9 +1940,10 @@ fn counts_scope(
     }
 }
 
-/// One page of artist keys in a scope: the name filter (bound twice), the
-/// cursor, with `min_tracks` the minimum tracks as [`min_tracks_test`]
-/// binds it, the limit. A count sort walks the kept counts.
+/// One page of artist keys in a scope: the listener for the order by
+/// plays, the name filter (bound twice), the cursor, with `min_tracks` the
+/// minimum tracks as [`min_tracks_test`] binds it, the limit. A count sort
+/// walks the kept counts.
 pub(crate) fn artist_page(
     scope: ArtistScope,
     sort: ArtistSort,
@@ -2157,10 +2158,10 @@ pub(crate) fn favorite_artist_keys(sort: ArtistSort, descending: bool) -> Vec<Or
     artist_keys(ArtistScope::WithMusic, sort, descending)
 }
 
-/// One page of a user's favourite artists in a scope: the user, the name
-/// filter (bound twice), the cursor, with `min_tracks` the minimum tracks
-/// as [`min_tracks_test`] binds it, the limit. Ordered by
-/// [`favorite_artist_keys`].
+/// One page of a user's favourite artists in a scope: the user, the
+/// listener for the order by plays, the name filter (bound twice), the
+/// cursor, with `min_tracks` the minimum tracks as [`min_tracks_test`]
+/// binds it, the limit. Ordered by [`favorite_artist_keys`].
 pub(crate) fn favorite_artist_page(
     scope: ArtistScope,
     sort: ArtistSort,
@@ -2218,7 +2219,8 @@ fn artist_list_page(
 }
 
 /// One page of artist ids in a scope at an offset, for the player apps:
-/// the name filter (bound twice), the limit, the offset.
+/// the name filter (bound twice), the limit, the offset. The store refuses
+/// the order by plays, whose listener this page does not bind.
 pub(crate) fn artist_offset_page(scope: ArtistScope, sort: ArtistSort, descending: bool) -> String {
     format!(
         "SELECT r.id FROM {} \
@@ -2233,7 +2235,8 @@ pub(crate) fn artist_offset_page(scope: ArtistScope, sort: ArtistSort, descendin
 
 /// The artists `r` a page reads: one user's favourites when asked or when
 /// the order needs them, with the kept counts for a count sort that does
-/// not walk them.
+/// not walk them, or one listener's (bound) plays per artist for the order
+/// by plays.
 fn artist_from(sort: ArtistSort, favorites: bool) -> String {
     let artists = if favorites || sort == ArtistSort::Favorited {
         FAVORITE_ARTISTS

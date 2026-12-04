@@ -131,8 +131,9 @@ export interface LibraryArtistsParams {
 	/** Only artists the caller rated: this many stars, see `ratingMode`. */
 	rating?: number;
 	ratingMode?: LibraryV3ArtistsParams['ratingMode'];
-	includeMyPlays?: boolean;
 	favorites?: boolean;
+	/** The caller's play figures for each artist on a page. */
+	includePlayStats?: boolean;
 }
 
 /** The artist list's server params for the page's `params`, `limit` rows a page. */
@@ -145,7 +146,6 @@ export function libraryArtistParams(
 		...(params.sortBy === 'hearted' ? {} : { sort: params.sortBy, order: params.sortOrder }),
 		q: params.q || undefined,
 		scope: params.scope,
-		...(params.includeMyPlays ? { includeMyPlays: true } : {}),
 		...(params.minTracks && params.minTracks > 1
 			? { minTracks: params.minTracks, ...(params.tracksBelow ? { tracksBelow: true } : {}) }
 			: {}),
@@ -155,7 +155,8 @@ export function libraryArtistParams(
 					...(params.ratingMode === 'at_most' ? { ratingMode: 'at_most' as const } : {})
 				}
 			: {}),
-		...(params.favorites ? { favorites: true } : {})
+		...(params.favorites ? { favorites: true } : {}),
+		...(params.includePlayStats ? { includePlayStats: true } : {})
 	};
 }
 
@@ -303,7 +304,8 @@ export const getLibraryArtistLettersQuery = (
 	getEnabled: Getter<boolean> = () => true
 ) =>
 	createQuery(() => {
-		const params = lettersParams(getParams());
+		// The letters route reads no play figures.
+		const { includePlayStats: _plays, ...params } = lettersParams(getParams());
 		return queryOptions({
 			enabled: getEnabled(),
 			meta: PERSIST,

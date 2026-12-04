@@ -294,11 +294,12 @@ const TRACK_SORTS: [TrackSort; 5] = [
 ];
 
 /// Every artist sort.
-const ARTIST_SORTS: [ArtistSort; 4] = [
+const ARTIST_SORTS: [ArtistSort; 5] = [
     ArtistSort::Name,
     ArtistSort::DateAdded,
     ArtistSort::AlbumCount,
     ArtistSort::AppearanceCount,
+    ArtistSort::MyPlays,
 ];
 
 /// The album list's id order for each sort and direction over every album
@@ -621,8 +622,9 @@ async fn filtered_player_totals_count_once_per_revision() {
 }
 
 /// The artist list's id order for each sort and direction over every
-/// credited artist of the small fixture.
-const ARTIST_ORDERS: [(ArtistSort, bool, [&str; 3]); 8] = [
+/// credited artist of the small fixture, `u-load`'s plays
+/// ([`seed_artist_plays`]) ordering by plays.
+const ARTIST_ORDERS: [(ArtistSort, bool, [&str; 3]); 10] = [
     (ArtistSort::Name, false, ["a1", "a2", "a3"]),
     (ArtistSort::Name, true, ["a3", "a2", "a1"]),
     (ArtistSort::AlbumCount, false, ["a3", "a1", "a2"]),
@@ -631,7 +633,28 @@ const ARTIST_ORDERS: [(ArtistSort, bool, [&str; 3]); 8] = [
     (ArtistSort::DateAdded, true, ["a3", "a2", "a1"]),
     (ArtistSort::AppearanceCount, false, ["a2", "a1", "a3"]),
     (ArtistSort::AppearanceCount, true, ["a1", "a3", "a2"]),
+    (ArtistSort::MyPlays, false, ["a1", "a3", "a2"]),
+    (ArtistSort::MyPlays, true, ["a2", "a3", "a1"]),
 ];
+
+/// Plays filed under the small fixture's artists: `u-load` played Boreal
+/// twice and the guest once, and Aurora never, while `u-other` played
+/// Aurora most.
+async fn seed_artist_plays(fixture: &Fixture) {
+    write_batch(
+        fixture,
+        "artist plays",
+        "INSERT INTO auth_users (id, display_name, role, created_at) VALUES \
+         ('u-load', 'Load', 'user', 0), ('u-other', 'Other', 'user', 0); \
+         INSERT INTO library_play_history (id, user_id, local_artist_id, track_name, \
+         artist_name, played_at) VALUES \
+         ('ap-1', 'u-load', 'a2', 'x', 'x', 1000), ('ap-2', 'u-load', 'a2', 'x', 'x', 2000), \
+         ('ap-3', 'u-load', 'a3', 'x', 'x', 3000), ('ap-4', 'u-other', 'a1', 'x', 'x', 4000), \
+         ('ap-5', 'u-other', 'a1', 'x', 'x', 5000), ('ap-6', 'u-other', 'a1', 'x', 'x', 6000);"
+            .to_owned(),
+    )
+    .await;
+}
 
 /// The small fixture's credited artists with their counts: a double credit
 /// counts once, Empty Halls has no files and is not counted, and an album's
@@ -694,11 +717,13 @@ async fn walk_artists(
 /// both directions, a name filter, walked by cursor one page and two at a
 /// time, with the scope totals; text filters with LIKE metacharacters and
 /// quotes; single gets of live, retired and unknown ids. The retired artist
-/// and the uncredited placeholders are never listed. The player apps' page
-/// at an offset reads the same order.
+/// and the uncredited placeholders are never listed. The order by plays
+/// counts only the caller's. The player apps' page at an offset reads the
+/// same order, and refuses the order by plays, having no listener.
 #[tokio::test]
 async fn artist_pages_match_the_fixture() {
     let fixture = seed_small().await;
+    seed_artist_plays(&fixture).await;
     let scopes: [(ArtistScope, &[&str]); 4] = [
         (ArtistScope::All, &["a1", "a2", "a3"]),
         (ArtistScope::AlbumArtists, &["a1", "a2"]),
@@ -729,11 +754,15 @@ async fn artist_pages_match_the_fixture() {
                     (named.clone(), vec![totals; pages]),
                     "{what} q={q:?} limit={limit}"
                 );
-                let (artists, total, led, contributors) = fixture
+                let at_offset = fixture
                     .catalog
                     .list_artists(scope, q, sort, descending, limit, 1)
-                    .await
-                    .expect("lists at an offset");
+                    .await;
+                if sort == ArtistSort::MyPlays {
+                    assert!(at_offset.is_err(), "{what} names no listener at an offset");
+                    continue;
+                }
+                let (artists, total, led, contributors) = at_offset.expect("lists at an offset");
                 assert_eq!(
                     (artist_ids(&artists), (total, led, contributors)),
                     (
@@ -3963,6 +3992,8 @@ const PLAY_ROWS: usize = 1000;
 /// plays each, so the history table is shared as a real one is. `p-u1`
 /// also has 40,000 plays that name no track, one in eight of them filed
 /// under an album: what an upgrade leaves when plays fit no single song.
+/// A play of a track is filed under its album and its artist, as a play is
+/// written.
 async fn seed_100k_plays(fixture: &Fixture) {
     let mut listeners = String::from(
         "INSERT INTO auth_users (id, display_name, role, created_at) \
@@ -4022,16 +4053,17 @@ async fn seed_100k_plays(fixture: &Fixture) {
     for (chunk_index, chunk) in rows.chunks(PLAY_ROWS).enumerate() {
         let mut sql = String::from(
             "INSERT INTO library_play_history (id, user_id, local_track_id, local_album_id, \
-             track_name, artist_name, played_at) VALUES ",
+             local_artist_id, track_name, artist_name, played_at) VALUES ",
         );
         for (index, (user, track, minute)) in chunk.iter().enumerate() {
             if index > 0 {
                 sql.push_str(", ");
             }
             sql.push_str(&format!(
-                "('p-h{chunk_index}-{index}', '{user}', 'p-t{track:06}', 'p-al{:05}', 'x', 'x', \
-                 {})",
+                "('p-h{chunk_index}-{index}', '{user}', 'p-t{track:06}', 'p-al{:05}', \
+                 'p-a{:04}', 'x', 'x', {})",
                 track / 10,
+                track / 200,
                 play_at(&format!(
                     "2026-01-{:02}T{:02}:{:02}:00+00:00",
                     minute / 1440 + 1,
@@ -4124,6 +4156,7 @@ async fn perf_100k_endpoints_hold_p95() {
     let fixture = seed_small().await;
     seed_100k(&fixture).await;
     seed_100k_guests(&fixture).await;
+    seed_100k_plays(&fixture).await;
     // Settle the store like production: the seed leaves megabytes of WAL
     // no steady-state server carries, and the bench seeds checkpoint too.
     let checkpoint = fixture.runtime.checkpoint().clone();
@@ -4216,6 +4249,7 @@ async fn perf_100k_endpoints_hold_p95() {
         "library_contributors_by_appearances",
         "library_artists_by_appearances",
         "library_artists_by_album_count",
+        "library_artists_by_my_plays",
         "library_albums_formats",
         "library_albums_in_a_format",
         "library_albums_without_a_format",
@@ -4367,9 +4401,10 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
         ..Default::default()
     };
     let unbounded = ArtistBounds::default();
+    // The caller is the listener the 100k plays seed, for the order by plays.
     let artists = |scope, sort| {
         catalog.artist_list(
-            scope, None, None, sort, true, 48, &first, &unbounded, "u-load",
+            scope, None, None, sort, true, 48, &first, &unbounded, "p-u1",
         )
     };
     match name {
@@ -4413,6 +4448,11 @@ async fn read_endpoint(catalog: &LocalCatalog, name: &str, deep: &(After, After,
         }
         "library_artists_by_album_count" => {
             artists(ArtistScope::All, ArtistSort::AlbumCount)
+                .await
+                .expect("lists");
+        }
+        "library_artists_by_my_plays" => {
+            artists(ArtistScope::AlbumArtists, ArtistSort::MyPlays)
                 .await
                 .expect("lists");
         }

@@ -6,6 +6,7 @@ export type AlbumView = Schemas['AlbumView'];
 export type AlbumDetailView = Schemas['AlbumDetailView'];
 export type ArtistView = Schemas['ArtistView'];
 export type TrackView = Schemas['TrackView'];
+export type PlayStatView = Schemas['PlayStatView'];
 export type LibraryAlbumStatus = Schemas['LibraryAlbumStatus'];
 
 export type ArtistSort = Schemas['ArtistListSort'];

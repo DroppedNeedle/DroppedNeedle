@@ -14695,15 +14695,6 @@
             }
           },
           {
-            "name": "include_my_plays",
-            "in": "query",
-            "description": "Include the caller’s play count and most recent play. Implied by the `my_plays` sort.",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
             "name": "order",
             "in": "query",
             "description": "Default `asc`.",
@@ -14774,6 +14765,15 @@
             "name": "favorites",
             "in": "query",
             "description": "Only the caller's favourites. Without `sort`, the newest favourite\ncomes first, and `order=asc` puts the oldest first.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "include_play_stats",
+            "in": "query",
+            "description": "Include the caller's play count and most recent play time for each\nitem on this page.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -15181,15 +15181,6 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/ArtistListSort"
-            }
-          },
-          {
-            "name": "include_my_plays",
-            "in": "query",
-            "description": "Include the caller’s play count and most recent play. Implied by the `my_plays` sort.",
-            "required": false,
-            "schema": {
-              "type": "boolean"
             }
           },
           {
@@ -46197,6 +46188,19 @@
             ],
             "description": "Pass as `after` for the next page; absent on the last page."
           },
+          "play_stats": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The caller's plays filed under each artist on this page, keyed by\nartist ID: with `include_play_stats`, or sorted by `my_plays`.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PlayStatView"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "total": {
             "type": "integer",
             "format": "int64",
@@ -46559,27 +46563,10 @@
             "type": "string",
             "description": "`local_only` or `linked`."
           },
-          "last_played": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "double",
-            "description": "The caller’s most recent play of this artist, in Unix seconds, when requested."
-          },
           "led_track_count": {
             "type": "integer",
             "format": "int64",
             "description": "Streamable tracks on albums this artist leads, whoever is credited\non them.",
-            "minimum": 0
-          },
-          "my_plays": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "The caller’s plays, when requested.",
             "minimum": 0
           },
           "name": {
@@ -68658,6 +68645,29 @@
           "plugin"
         ]
       },
+      "PlayStatView": {
+        "type": "object",
+        "description": "One listener's recorded plays of a local track or artist.",
+        "required": [
+          "play_count"
+        ],
+        "properties": {
+          "last_played": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Time of the most recent play in Unix seconds, or null for an unplayed item."
+          },
+          "play_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of plays, including zero for an unplayed item.",
+            "minimum": 0
+          }
+        }
+      },
       "PlaybackConversion": {
         "type": "object",
         "description": "Whether the web player's format asks are converted.",
@@ -82069,7 +82079,7 @@
             ],
             "description": "The caller's listening history, keyed by track ID, when requested.",
             "additionalProperties": {
-              "$ref": "#/components/schemas/TrackPlayStat"
+              "$ref": "#/components/schemas/PlayStatView"
             },
             "propertyNames": {
               "type": "string"
@@ -82189,29 +82199,6 @@
             "type": "integer",
             "format": "int64",
             "description": "Tracks matching the filter, all pages.",
-            "minimum": 0
-          }
-        }
-      },
-      "TrackPlayStat": {
-        "type": "object",
-        "description": "One listener's recorded plays of a local track.",
-        "required": [
-          "play_count"
-        ],
-        "properties": {
-          "last_played": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "double",
-            "description": "Time of the most recent play in Unix seconds, or null for an unplayed track."
-          },
-          "play_count": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Number of plays, including zero for an unplayed track.",
             "minimum": 0
           }
         }

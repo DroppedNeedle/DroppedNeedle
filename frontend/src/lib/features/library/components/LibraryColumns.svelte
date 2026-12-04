@@ -1,19 +1,24 @@
+<!--
+	A table's Columns menu: a tick for each column, shown or hidden. The
+	columns keep the order of `labels`.
+-->
 <script module lang="ts">
+	/**
+	 * The columns a saved list names, in the order of `labels`: `defaults`
+	 * while nothing is saved, and none for a saved list naming none.
+	 */
 	export function readColumns<Column extends string>(
 		saved: string | null,
 		labels: Record<Column, string>,
 		defaults: Column[]
 	): Column[] {
-		if (saved === null) return defaults;
-		return [...new Set(saved.split(','))].filter((column): column is Column =>
-			Object.hasOwn(labels, column)
-		);
+		const chosen: string[] = saved === null ? defaults : saved.split(',');
+		return (Object.keys(labels) as Column[]).filter((column) => chosen.includes(column));
 	}
 </script>
 
 <script lang="ts" generics="Column extends string">
-	import { ArrowDown, ArrowUp, Columns3 } from 'lucide-svelte';
-	import IconButton from '$lib/ui/IconButton.svelte';
+	import { Columns3 } from 'lucide-svelte';
 	import Popover from '$lib/ui/Popover.svelte';
 
 	interface Props {
@@ -24,48 +29,25 @@
 	}
 
 	let { title, labels, selected, onchange }: Props = $props();
-	const options = $derived([
-		...selected,
-		...(Object.keys(labels) as Column[]).filter((column) => !selected.includes(column))
-	]);
+	const columns = $derived(Object.keys(labels) as Column[]);
 
-	function move(from: number, to: number): void {
-		const next = [...selected];
-		[next[from], next[to]] = [next[to], next[from]];
-		onchange(next);
+	function toggle(column: Column): void {
+		onchange(
+			columns.filter((id) => (id === column ? !selected.includes(id) : selected.includes(id)))
+		);
 	}
 </script>
 
-<Popover label="Columns" {title} icon={Columns3}>
-	{#each options as column, index (column)}
-		{@const visible = index < selected.length}
-		<div class="flex items-center gap-1">
-			<label class="flex min-h-9 flex-1 items-center gap-2 text-sm">
-				<input
-					type="checkbox"
-					class="checkbox checkbox-sm"
-					checked={visible}
-					onchange={() =>
-						onchange(visible ? selected.filter((id) => id !== column) : [...selected, column])}
-				/>
-				{labels[column]}
-			</label>
-			{#if visible}
-				<IconButton
-					size="xs"
-					icon={ArrowUp}
-					label="Move {labels[column]} earlier"
-					disabled={index === 0}
-					onclick={() => move(index, index - 1)}
-				/>
-				<IconButton
-					size="xs"
-					icon={ArrowDown}
-					label="Move {labels[column]} later"
-					disabled={index === selected.length - 1}
-					onclick={() => move(index, index + 1)}
-				/>
-			{/if}
-		</div>
+<Popover label="Columns" {title} icon={Columns3} look="icon">
+	{#each columns as column (column)}
+		<label class="flex min-h-11 items-center gap-2 text-sm">
+			<input
+				type="checkbox"
+				class="checkbox checkbox-sm"
+				checked={selected.includes(column)}
+				onchange={() => toggle(column)}
+			/>
+			{labels[column]}
+		</label>
 	{/each}
 </Popover>

@@ -1249,7 +1249,9 @@ Run from the repo root. `make help` lists every target.
   Clear and right-aligned actions, a working state with progress; sticky
   under the list's toolbar on a desktop and docked at the foot of a phone,
   clear of the bottom bar and the player), `StatusChip`,
-  `SectionHead` (a shelf's title row), `ListPageHeader` (a browse page's
+  `SectionHead` (a shelf's title row), `ColumnHeading` (a table's column
+  heading; with `onsort` a 44px button that sorts by it, its arrow and
+  `aria-sort` showing the order), `ListPageHeader` (a browse page's
   title, count, lede or a hub's tagline, ticket and record, with an optional
   brush stroke after the title; `backStyle="link"` puts a mono caps back
   link over the title, `compact` suits a working page, `facts` puts a figure
