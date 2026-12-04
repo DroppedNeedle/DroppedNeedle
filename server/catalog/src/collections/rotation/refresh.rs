@@ -71,12 +71,15 @@ pub async fn refresh(
         // Needle Drop is named for its year: in a new year last year's list
         // stays with its owner as an ordinary playlist, and a new one starts.
         if found.idea == RotationIdea::NeedleDrop
-            && playlist_id.is_some()
+            && let Some(id) = playlist_id.clone()
             && row
                 .and_then(|row| row.last_live_at)
                 .is_some_and(|at| year_of(at.0) < year_of(now_ms))
         {
-            changes.push(Change::Hand { idea: found.idea });
+            changes.push(Change::Hand {
+                idea: found.idea,
+                playlist_id: id,
+            });
             playlist_id = None;
         }
         match (live.contains(&found.idea), playlist_id) {

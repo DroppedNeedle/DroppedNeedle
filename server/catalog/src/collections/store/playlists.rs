@@ -104,6 +104,8 @@ pub struct RotationMark {
     pub decade: Option<i32>,
     /// True when its owner keeps it on rotation.
     pub pinned: bool,
+    /// When it was last live, ms; none when never stamped.
+    pub last_live_at: Option<i64>,
 }
 
 /// One row of the full list: a playlist the caller may read, or only the
@@ -459,6 +461,7 @@ fn playlist_from_row(row: &Row<'_>) -> rusqlite::Result<PlaylistRow> {
                 idea,
                 decade: row.get(17)?,
                 pinned: row.get::<_, Option<bool>>(18)?.unwrap_or(false),
+                last_live_at: row.get(19)?,
             }),
             None => None,
         },
@@ -1704,7 +1707,7 @@ impl VisiblePlaylists<'_> {
                 let mut stmt = conn.prepare(sql::LIST_ALL.text())?;
                 let mut listed = stmt
                     .query_map(params![user_id, with_private_strays], |row| {
-                        if row.get::<_, i64>(19)? != 0 {
+                        if row.get::<_, i64>(20)? != 0 {
                             Ok(Listed::Readable(playlist_from_row(row)?))
                         } else {
                             Ok(Listed::Hidden {

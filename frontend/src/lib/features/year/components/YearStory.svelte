@@ -17,6 +17,7 @@
 	import { ChevronLeft, ChevronRight, Pause, Play, Share2, X } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
+	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
 	import BarcodeOrnament from '$lib/ui/BarcodeOrnament.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -70,11 +71,15 @@
 
 	let tones = $state<number[]>(DEFAULT_TONES);
 	let monthTones = $state<(number | null)[]>([]);
-	// The person's Needle Drop playlist, kept by the lists on rotation.
+	// The person's Needle Drop playlist for this exact year, kept by lists on rotation.
 	const playlists = getPlaylistListV3Query(() => open);
 	const needleDrop = $derived(
 		playlists.data?.flatMap((list) =>
-			'rotation' in list && list.rotation?.idea === 'needle_drop' ? [list] : []
+			'rotation' in list &&
+			list.rotation?.idea === 'needle_drop' &&
+			list.rotation?.year === review.year
+				? [list]
+				: []
 		)[0] ?? null
 	);
 	const needleDropSongs = getPlaylistDetailV3Query(
@@ -86,14 +91,27 @@
 			review,
 			tones,
 			monthTones,
-			needleDrop ? { name: needleDrop.name, songs: needleDrop.track_count } : null
+			needleDrop
+				? {
+						id: needleDrop.id,
+						name: needleDrop.name,
+						songs: needleDrop.track_count,
+						coverUrls: needleDrop.cover_urls,
+						customCoverUrl: needleDrop.custom_cover_url ?? null
+					}
+				: null
 		)
 	);
 
 	/** Play the year's playlist from its first song, and close the story to hear it. */
 	function playNeedleDrop() {
 		const detail = needleDropSongs.data;
-		if (!detail) return;
+		if (!detail) {
+			if (needleDropSongs.isError) {
+				toastStore.show({ message: 'Could not load this playlist right now', type: 'error' });
+			}
+			return;
+		}
 		const items = detail.tracks
 			.map((track) => playlistTrackToQueueItem(toPageTrack(track)))
 			.filter((item) => item !== null);
@@ -116,7 +134,7 @@
 	const last = $derived(cards.length === 0 || activeIndex === cards.length - 1);
 
 	const reduced = $derived(prefersReducedMotion.current);
-	const paused = $derived(held || stopped || reduced || hidden);
+	const paused = $derived(held || stopped || reduced || hidden || card?.key === 'playlist');
 
 	const ticketCells = $derived<ReceiptCell[]>(
 		card?.ticket?.stats.map((stat) => ({ figure: stat.value, label: stat.label })) ?? []
@@ -210,8 +228,8 @@
 	let press: { x: number; y: number; at: number; timer: number } | null = null;
 
 	function down(event: PointerEvent) {
-		// A button on the card does its own thing; the card doesn't move on.
-		if (event.button !== 0 || (event.target as Element).closest('button')) return;
+		// A button or action control on the card does its own thing; the card doesn't move on.
+		if (event.button !== 0 || isInteractive(event.target)) return;
 		// Keep the finger's moves and its lift here, even past the card's edge.
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 		press = {
@@ -251,7 +269,9 @@
 	function isInteractive(target: EventTarget | null): boolean {
 		return (
 			target instanceof Element &&
-			target.closest('button, a, input, select, textarea, [role="button"]') !== null
+			target.closest(
+				'button, a, input, select, textarea, [role="button"], [data-story-control]'
+			) !== null
 		);
 	}
 
@@ -548,17 +568,15 @@
 							<Tape look={card.dark ? 'acid' : 'ink'}>{card.kicker}</Tape>
 							{#if card.key === 'intro'}
 								<VinylRecord sheen="acid" label class="yr-story__record" />
-							{:else if card.mosaic}
-								<div class="yr-story__cover">
-									<div class="yr-story__cover-art">
-										{#each card.mosaic as art, i (i)}
-											<span>{@render picture(art)}</span>
-										{/each}
-									</div>
-									<div class="yr-story__cover-name">
-										<Tape size="sm">{review.year}</Tape>
-										<span>{STORY_NAME}</span>
-									</div>
+							{:else if card.playlist}
+								<div class="yr-story__cover" aria-hidden="true">
+									<PlaylistMosaic
+										playlistId={card.playlist.id}
+										coverUrls={card.playlist.coverUrls}
+										customCoverUrl={card.playlist.customCoverUrl}
+										size="w-full h-full"
+										rounded="rounded-lg"
+									/>
 								</div>
 							{:else if card.art && !isTopArtist}
 								<VinylSleeve playing class="yr-story__sleeve">
@@ -618,7 +636,7 @@
 								<h2
 									class={[
 										'yr-story__headline',
-										(card.art || card.list || card.months || card.mosaic) &&
+										(card.art || card.list || card.months || card.playlist) &&
 											'yr-story__headline--small'
 									]}
 								>
@@ -628,15 +646,23 @@
 									<p class="yr-story__line">{card.line}</p>
 								{/if}
 								{#if card.key === 'playlist'}
-									<Button
-										variant="primary"
-										size="display-sm"
-										icon={Play}
-										disabled={!needleDropSongs.data}
-										onclick={playNeedleDrop}
-									>
-										Play {card.headline}
-									</Button>
+									<div class="yr-story__action" data-story-control>
+										<Button
+											variant="primary"
+											size="display-sm"
+											icon={Play}
+											aria-label="Play {card.headline}"
+											disabled={!needleDropSongs.data}
+											onclick={playNeedleDrop}
+										>
+											Play
+										</Button>
+										{#if needleDropSongs.isError}
+											<p class="yr-story__error" role="status">
+												Could not load this playlist right now.
+											</p>
+										{/if}
+									</div>
 								{/if}
 								{#if card.months}
 									{@const monthRows = Math.min(6, Math.ceil(card.months.length / 2))}
@@ -929,34 +955,21 @@
 	.yr-story__body :global(.yr-story__sleeve) {
 		width: min(80%, 20rem);
 	}
-	/* The year's playlist cover: four covers under a dark fade, its name on top. */
+	/* The year's playlist cover: kit PlaylistMosaic, whole and unshaded. */
 	.yr-story__cover {
-		position: relative;
-		width: min(70%, 20rem);
+		width: min(64%, 17rem);
 		aspect-ratio: 1;
-		overflow: hidden;
-		border-radius: 4px;
-		box-shadow: 0 1rem 2.5rem rgb(0 0 0 / 0.55);
 	}
-	.yr-story__cover-art {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-	}
-	.yr-story__cover-name {
-		position: absolute;
-		inset: 0;
+	.yr-story__action {
 		display: flex;
 		flex-direction: column;
-		align-items: flex-start;
-		justify-content: flex-end;
-		gap: 0.35rem;
-		padding: 0.8rem;
-		background: linear-gradient(transparent 35%, rgb(0 0 0 / 0.85));
-		color: var(--pale);
-		font-family: var(--font-display);
-		font-size: 2.4rem;
-		line-height: 0.9;
-		text-transform: uppercase;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.yr-story__error {
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		color: var(--dn-muted);
 	}
 	.yr-story__headline {
 		color: inherit;

@@ -161,6 +161,13 @@ pub fn year_start(ms: i64) -> i64 {
         .map_or(0, |start| start.timestamp().as_millisecond())
 }
 
+/// 1 January 00:00 UTC of the year after `ms`, ms.
+pub fn next_year_start(ms: i64) -> i64 {
+    jiff::civil::date(year_of(ms).saturating_add(1), 1, 1)
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .map_or(i64::MAX, |start| start.timestamp().as_millisecond())
+}
+
 /// The start of the week `now_ms` falls in: Monday 00:00 UTC, ms. The
 /// epoch was a Thursday.
 pub fn week_start(now_ms: i64) -> i64 {
@@ -224,13 +231,28 @@ pub(crate) fn pick(
     repick: bool,
 ) -> Vec<RotationIdea> {
     let week = week_start(now_ms);
+    let current_year = year_of(now_ms);
+    let same_year = |at: i64| year_of(at) == current_year;
     let qualifies = |standing: &Standing| standing.matches >= standing.idea.bar();
-    // The idea kept beside the five: on with enough songs, unless its list
-    // was deleted this week.
+    // The idea kept beside the five: on with enough songs, stays live mid-week
+    // while it still has songs, and stays out until Monday only if deleted
+    // this week in the same year (a new-year handoff is not a deletion).
     let beside = ideas.iter().filter(|standing| {
-        standing.idea.beside()
-            && qualifies(standing)
-            && (repick || standing.live || !standing.last_live_at.is_some_and(|at| at >= week))
+        if !standing.idea.beside() {
+            return false;
+        }
+        let live_this_year = standing.live && standing.last_live_at.is_none_or(same_year);
+        let deleted_this_week = !standing.live
+            && standing
+                .last_live_at
+                .is_some_and(|at| at >= week && same_year(at));
+        if repick {
+            qualifies(standing)
+        } else if live_this_year {
+            standing.matches > 0
+        } else {
+            qualifies(standing) && !deleted_this_week
+        }
     });
     let beside: Vec<RotationIdea> = beside.map(|standing| standing.idea).collect();
     let ideas: Vec<Standing> = ideas

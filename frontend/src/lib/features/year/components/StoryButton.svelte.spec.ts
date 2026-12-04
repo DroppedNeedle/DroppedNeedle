@@ -4,6 +4,7 @@ import { fakeApi, textReply, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
+import { playerStore } from '$lib/features/player/state/player.svelte';
 import type { YearReview } from '../queries/year.svelte';
 import StoryButton from './StoryButton.svelte';
 
@@ -195,7 +196,7 @@ describe('Play your year', () => {
 		await expect.element(story).not.toBeInTheDocument();
 	});
 
-	it("offers to play the year's Needle Drop playlist", async () => {
+	it("offers to play the matching year's Needle Drop playlist and closes on Play", async () => {
 		authStore.setUser(
 			toAuthUser({
 				id: 'user-1',
@@ -207,12 +208,38 @@ describe('Play your year', () => {
 				username_display: 'Someone'
 			})
 		);
-		onTestFinished(() => authStore.clear());
+		const playQueue = vi.spyOn(playerStore, 'playQueue').mockImplementation(() => {});
+		onTestFinished(() => {
+			playQueue.mockRestore();
+			authStore.clear();
+		});
 		const needleDrop: RouteData<'GET /api/v3/playlists/{playlist_id}'> = {
 			id: 'pl-needle',
 			name: 'Needle Drop 2026',
 			track_count: 1,
-			tracks: [],
+			tracks: [
+				{
+					id: 'pt-1',
+					position: 0,
+					track_name: 'Song 1',
+					artist_name: 'Artist 1',
+					album_name: 'Album 1',
+					album_id: 'alb-1',
+					artist_id: 'art-1',
+					track_source_id: 'trk-1',
+					cover_url: null,
+					source_type: 'library',
+					available_sources: ['library'],
+					format: 'flac',
+					track_number: 1,
+					disc_number: 1,
+					duration: 240,
+					created_at: 0,
+					plex_rating_key: null,
+					library_file_id: 'trk-1',
+					recording_mbid: null
+				}
+			],
 			cover_urls: [],
 			created_at: 0,
 			updated_at: 0,
@@ -226,6 +253,7 @@ describe('Play your year', () => {
 			rotation: {
 				idea: 'needle_drop',
 				decade: null,
+				year: 2026,
 				pinned: false,
 				always_on: true,
 				next_change_at: 0
@@ -242,9 +270,67 @@ describe('Play your year', () => {
 		const story = page.getByRole('dialog', { name: 'Needle Drop 2026' });
 		await story.getByRole('button', { name: 'Pause' }).click();
 		for (let i = 0; i < 6; i++) await userEvent.keyboard('{ArrowRight}');
-		await expect.element(story.getByText(/kept up to date until the year ends/)).toBeVisible();
 		await expect
-			.element(story.getByRole('button', { name: 'Play Needle Drop 2026' }))
-			.toBeEnabled();
+			.element(story.getByText('Your 1 most played song this year. In Playlists and your apps.'))
+			.toBeVisible();
+		const playBtn = story.getByRole('button', { name: 'Play Needle Drop 2026' });
+		await expect.element(playBtn).toBeEnabled();
+		await playBtn.click();
+		expect(playQueue).toHaveBeenCalledTimes(1);
+		await expect.element(story).not.toBeInTheDocument();
+	});
+
+	it("hides the current year's Needle Drop playlist on a past year's story", async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Someone',
+				role: 'user',
+				email: null,
+				avatar_url: null,
+				username: 'someone',
+				username_display: 'Someone'
+			})
+		);
+		onTestFinished(() => authStore.clear());
+		fakeApi({
+			'GET /api/v3/playlists': {
+				playlists: [
+					{
+						id: 'pl-needle-2026',
+						name: 'Needle Drop 2026',
+						track_count: 10,
+						cover_urls: [],
+						created_at: 0,
+						updated_at: 0,
+						is_owner: true,
+						is_public: false,
+						is_shared: false,
+						is_redacted: false,
+						can_edit: false,
+						can_delete: true,
+						kind: 'rotation',
+						rotation: {
+							idea: 'needle_drop',
+							decade: null,
+							year: 2026,
+							pinned: false,
+							always_on: true,
+							next_change_at: 0
+						}
+					}
+				]
+			}
+		});
+		const past = { ...review(), year: 2025, first_day: '2025-01-01', last_day: '2025-12-31' };
+		await renderWithQuery(StoryButton, { review: past });
+
+		await page.getByRole('button', { name: 'Play your year' }).click();
+		const story = page.getByRole('dialog', { name: 'Needle Drop 2025' });
+		await story.getByRole('button', { name: 'Pause' }).click();
+		for (let i = 0; i < 6; i++) await userEvent.keyboard('{ArrowRight}');
+		// Step 6 lands straight on the summary ticket, not the 2026 playlist card.
+		await expect.element(story.getByRole('heading', { name: 'Needle Drop 2025' })).toBeVisible();
+		await expect.element(story.getByText('Needle Drop 2026')).not.toBeInTheDocument();
 	});
 });

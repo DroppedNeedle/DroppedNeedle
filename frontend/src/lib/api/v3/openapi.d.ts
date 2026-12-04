@@ -26271,6 +26271,11 @@ export interface components {
             next_change_at: number;
             /** @description True when the owner keeps it on rotation past Monday. */
             pinned: boolean;
+            /**
+             * Format: int32
+             * @description The calendar year it counts, for Needle Drop: 2026 for Needle Drop 2026.
+             */
+            year?: number | null;
         };
         /** @description Body that keeps a list on rotation past Monday, or lets it go. */
         RotationPinBody: {

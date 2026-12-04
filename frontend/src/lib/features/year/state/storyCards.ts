@@ -72,12 +72,14 @@ export interface StoryCard {
 	kicker: string;
 	headline: string;
 	line?: string;
+	/** Optional shorter line for the exported share PNG (omits in-app-only details). */
+	shareLine?: string;
 	/** The picture the card shows, on its sleeve or as a halftone/round photo. */
 	art?: StoryArt;
 	list?: StoryRow[];
 	months?: StoryMonth[];
-	/** The year's playlist cover: four of its covers, with its name over them. */
-	mosaic?: StoryArt[];
+	/** The year's Needle Drop playlist, shown with its real covers via PlaylistMosaic. */
+	playlist?: StoryPlaylist;
 	ticket?: StoryTicket;
 }
 
@@ -143,10 +145,13 @@ export function artistArt(artist: Artist): StoryArt {
 	};
 }
 
-/** The person's Needle Drop playlist, when they have one live. */
+/** The person's Needle Drop playlist, when they have one live for the viewed year. */
 export interface StoryPlaylist {
+	id: string;
 	name: string;
 	songs: number;
+	coverUrls: string[];
+	customCoverUrl?: string | null;
 }
 
 /**
@@ -324,14 +329,16 @@ export function storyCards(
 			art: month.album ? albumArt(month.album) : undefined
 		});
 	}
-	if (playlist && song) {
+	if (playlist) {
+		const countLine = `Your ${plural(playlist.songs, 'most played song')} this year.`;
 		add({
 			key: 'playlist',
-			kicker: 'Your playlist',
+			kicker: `Your playlist · ${review.year}`,
 			headline: playlist.name,
-			line: `Your ${plural(playlist.songs, 'most played song')} this year, kept up to date until the year ends. It's in your playlists and your music apps.`,
-			backdrop: songArt(song),
-			mosaic: review.top_songs.slice(0, 4).map(songArt)
+			dark: true,
+			line: `${countLine} In Playlists and your apps.`,
+			shareLine: countLine,
+			playlist
 		});
 	}
 	const toneAt = (i: number) => tones[i % tones.length] ?? 1;

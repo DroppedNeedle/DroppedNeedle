@@ -77,7 +77,7 @@ droppedneedle_kernel::sql! {
           WHERE m.playlist_id = p.id AND m.user_id = ?1), \
          EXISTS (SELECT 1 FROM catalog_playlist_members m WHERE m.playlist_id = p.id), \
          CASE WHEN " + (listed_user!("u")) + " THEN u.display_name END, \
-         r.idea, r.decade, r.pinned";
+         r.idea, r.decade, r.pinned, r.last_live_at";
     /// The tables a playlist row is read from. A list on rotation has its
     /// row in `catalog_rotation_lists`.
     fragment PLAYLIST_FROM = " FROM catalog_playlists p \
