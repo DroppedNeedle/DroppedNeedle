@@ -14,6 +14,10 @@
 //!   with zero peers, the live-verified "a specific query sometimes returns
 //!   nothing when a broader one returns thousands" that justifies the query
 //!   ladder (v2 `search_album`).
+//! - Offline peer: an enqueue for a peer in `set_offline_peers` answers 500
+//!   "User <name> appears to be offline", as slskd does (issue #882). slskd
+//!   0.26.2 looks the peer up in its controller before `EnqueueAsync`
+//!   checks for the duplicate files below.
 //! - Duplicate files: an enqueue that names a file twice answers 500, as
 //!   slskd 0.25.1 does (issue #677).
 //! - Partial rejection: enqueued filenames containing `REJECT-ME` land in
@@ -121,6 +125,8 @@ struct MockState {
     /// The server connection's state while slskd refuses searches and
     /// enqueues with its 409, or `None` to take them.
     refusing: Option<String>,
+    /// Peers an enqueue finds offline, answered with slskd's 500.
+    offline_peers: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -473,6 +479,15 @@ async fn enqueue(
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 Json(json!({"detail": "only one concurrent operation is permitted"})),
+            )
+                .into_response();
+        }
+        if guard.offline_peers.contains(&username) {
+            // slskd's own answer: 500 with the exception's text (#882). Its
+            // controller looks the peer up before the duplicate check below.
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("User {username} appears to be offline"),
             )
                 .into_response();
         }
@@ -909,6 +924,15 @@ impl MockSlskd {
             .push(transfer);
     }
 
+    /// Answer enqueues for these peers as slskd does for an offline one.
+    pub fn set_offline_peers(&self, peers: &[&str]) {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .offline_peers = peers.iter().map(|peer| (*peer).to_owned()).collect();
+    }
+
     /// Clear in-memory state between tests (v2 `reset_state`).
     pub fn reset(&self) {
         let mut guard = self
@@ -931,6 +955,7 @@ impl MockSlskd {
         guard.fail_removals = false;
         guard.logged_out = false;
         guard.refusing = None;
+        guard.offline_peers.clear();
         self.statuses.reset();
     }
 }

@@ -56,9 +56,13 @@ use super::usenet::queue::{UsenetClients, UsenetError, client_for_id};
 use super::usenet::sabnzbd::{NzbGrab, SabnzbdError};
 use droppedneedle_providers::RequestPriority;
 
+/// How many offline peers one enqueue passes over before it waits like an
+/// outage: each costs slskd a lookup on the Soulseek server.
+const OFFLINE_PEERS_PER_PASS: usize = 5;
+
 /// A refused request or an answer of the wrong shape is the client
-/// rejecting this request; a refused key, a missing item, a rate limit or
-/// an outage leaves the client unavailable for now.
+/// rejecting this request; a refused key, a missing item, a rate limit, an
+/// outage or an offline peer leaves the client unavailable for now.
 fn client_error(error: ClientError) -> SourceError {
     match &error {
         ClientError::BadRequest { .. } | ClientError::Decode { .. } => {
@@ -68,7 +72,8 @@ fn client_error(error: ClientError) -> SourceError {
         | ClientError::Redirected { .. }
         | ClientError::NotFound { .. }
         | ClientError::RateLimited { .. }
-        | ClientError::Unavailable { .. } => SourceError::Unavailable(error.to_string()),
+        | ClientError::Unavailable { .. }
+        | ClientError::PeerOffline { .. } => SourceError::Unavailable(error.to_string()),
     }
 }
 
@@ -368,50 +373,85 @@ impl SlskdSource {
             _ => Vec::new(),
         };
         let pinned_pick = !picked.is_empty();
-        let payload: Vec<EnqueueFile> = if picked.is_empty() {
+        let mut choices = if pinned_pick {
+            Vec::new()
+        } else {
             let keep = |hit: &super::slskd::SearchResult| {
                 !blocked.blocks_file(&hit.username, &hit.filename) && !tried.contains(&hit.username)
             };
-            let choice = soulseek::choose(self.repo.as_ref(), &target, keep)
+            soulseek::choose(self.repo.as_ref(), &target, keep)
                 .await
                 .map_err(|miss| match miss {
                     SoulseekMiss::Search(error) => client_error(error),
                     SoulseekMiss::Nothing { reason, detail } => {
                         SourceError::rejected(reason, detail)
                     }
-                })?;
-            if let Some(reason) = choice.lone_reason {
-                self.targets.record_lone_track(&task, reason);
+                })?
+        }
+        .into_iter();
+        // A person's pick is asked as it is. Otherwise a peer slskd finds
+        // offline passes to the next folder of the same search.
+        let mut picked = pinned_pick.then_some(picked);
+        let mut offline: Vec<String> = Vec::new();
+        let mut lone_reason = None;
+        let (payload, handle) = loop {
+            let payload: Vec<EnqueueFile> = if let Some(picked) = picked.take() {
+                picked
+            } else {
+                let Some(choice) = choices.find(|choice| !offline.contains(&choice.pick.username))
+                else {
+                    return Err(SourceError::Unavailable(format!(
+                        "no online slskd peer with this release is left ({} offline)",
+                        offline.len()
+                    )));
+                };
+                lone_reason = choice.lone_reason;
+                choice
+                    .pick
+                    .files
+                    .into_iter()
+                    .filter(|hit| {
+                        !by_name
+                            || crate::landing::matching::position_in_name(&hit.filename)
+                                .is_none_or(|position| missing.contains(&position))
+                    })
+                    .map(|hit| EnqueueFile {
+                        username: hit.username,
+                        filename: hit.filename,
+                        size: hit.size,
+                    })
+                    .collect()
+            };
+            let Some(peer) = payload.first().map(|file| file.username.clone()) else {
+                // Past an offline peer that may hold the missing tracks,
+                // another folder lacking them says nothing: look on, and
+                // wait if none is left, rather than end the task.
+                if !offline.is_empty() {
+                    continue;
+                }
+                return Err(SourceError::rejected(
+                    Reason::NoSource,
+                    "slskd's best remaining peer has none of the missing tracks",
+                ));
+            };
+            match self.repo.enqueue(&payload).await {
+                Ok(handle) => break (payload, handle),
+                Err(ClientError::PeerOffline { .. })
+                    if !pinned_pick && offline.len() < OFFLINE_PEERS_PER_PASS =>
+                {
+                    tracing::info!(task_id, %peer, "slskd peer is offline; trying the next folder");
+                    offline.push(peer);
+                }
+                Err(error) => return Err(client_error(error)),
             }
-            choice
-                .pick
-                .files
-                .iter()
-                .filter(|hit| {
-                    !by_name
-                        || crate::landing::matching::position_in_name(&hit.filename)
-                            .is_none_or(|position| missing.contains(&position))
-                })
-                .map(|hit| EnqueueFile {
-                    username: hit.username.clone(),
-                    filename: hit.filename.clone(),
-                    size: hit.size,
-                })
-                .collect()
-        } else {
-            picked
         };
-        if payload.is_empty() {
-            return Err(SourceError::rejected(
-                Reason::NoSource,
-                "slskd's best remaining peer has none of the missing tracks",
-            ));
+        if let Some(reason) = lone_reason {
+            self.targets.record_lone_track(&task, reason);
         }
         let advertised: HashMap<&str, i64> = payload
             .iter()
             .map(|file| (file.filename.as_str(), file.size))
             .collect();
-        let handle = self.repo.enqueue(&payload).await.map_err(client_error)?;
         let sizes = handle
             .filenames
             .iter()
