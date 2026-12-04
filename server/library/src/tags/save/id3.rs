@@ -235,24 +235,36 @@ impl TagFormat for Id3 {
 
 /// Deduplicate exact-identical text frames (non-conflicting, matching status)
 /// and exact byte-identical raw frames (matching status), pictures included,
-/// so lossless deduplication matches what lofty writes and `verify_id3`
-/// proves zero information loss. Two pictures that differ only in text
-/// encoding are not byte-identical and stay two.
+/// keeping the last copy of each duplicate so surviving frame order matches
+/// lofty's `FrameList::insert` (for example, interleaved `[A, B, A]` pictures
+/// keep `[B, A]`). `verify_id3` then proves zero information loss. Two
+/// pictures that differ only in text encoding are not byte-identical and
+/// stay two.
 fn dedup_identical_frames(tag: &mut DeepId3) {
-    let mut seen_text: std::collections::HashSet<(String, FrameStatus)> =
-        std::collections::HashSet::new();
-    let mut seen_raw: std::collections::HashSet<(String, Vec<u8>, FrameStatus)> =
-        std::collections::HashSet::new();
-    tag.frames.retain(|frame| {
-        if frame.text.is_some() {
-            let key = frame_key(frame);
-            if tag.conflicting_text_keys.contains(&key) {
-                return true;
-            }
-            seen_text.insert((key, frame.status))
-        } else {
-            seen_raw.insert((frame.id.clone(), frame.payload.clone(), frame.status))
+    let mut keep = vec![false; tag.frames.len()];
+    {
+        let mut seen_text: std::collections::HashSet<(String, FrameStatus)> =
+            std::collections::HashSet::new();
+        let mut seen_raw: std::collections::HashSet<(&str, &[u8], FrameStatus)> =
+            std::collections::HashSet::new();
+        for (index, frame) in tag.frames.iter().enumerate().rev() {
+            keep[index] = if frame.text.is_some() {
+                let key = frame_key(frame);
+                if tag.conflicting_text_keys.contains(&key) {
+                    true
+                } else {
+                    seen_text.insert((key, frame.status))
+                }
+            } else {
+                seen_raw.insert((frame.id.as_str(), frame.payload.as_slice(), frame.status))
+            };
         }
+    }
+    let mut index = 0;
+    tag.frames.retain(|_| {
+        let kept = keep[index];
+        index += 1;
+        kept
     });
 }
 
