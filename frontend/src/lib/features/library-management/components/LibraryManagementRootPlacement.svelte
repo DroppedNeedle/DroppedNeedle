@@ -1,5 +1,5 @@
 <!--
-	One library's card on the Automation tab of Library Management: whether
+	One library's card on the Rules tab of Library Management: whether
 	DroppedNeedle can add a file there only when its name is free. Says
 	nothing for a library that can, warns for one whose disk cannot, and
 	offers the check for one that has not been checked. Showing this never
@@ -28,7 +28,7 @@
 	const check = createCheckLibraryManagementPlacementMutation(() => authStore.user?.id);
 	const checking = $derived(check.isPending && check.variables === rootId);
 	const checkNote =
-		'Check again creates a small test folder at the top of this library and removes it again.';
+		'Checking creates a small test folder at the top of this library and removes it again.';
 </script>
 
 <QueryBoundary query={placementQuery} what="the overwrite check for this library">
@@ -72,7 +72,7 @@
 					pending={checking}
 					onclick={() => check.mutate(rootId)}
 				>
-					Check again
+					Check now
 				</AsyncButton>
 				<span class="basis-full">{checkNote}</span>
 			</p>

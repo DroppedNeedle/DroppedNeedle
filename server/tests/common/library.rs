@@ -295,6 +295,7 @@ pub fn library_core(
             platform.config.slskd_downloads_path.clone(),
             platform.config.plugins_dir(),
         ),
+        Arc::new(droppedneedle_library::wiring::NoopTrackRetargeter),
     )
     .expect("library write side builds")
 }

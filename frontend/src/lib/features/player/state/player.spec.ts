@@ -473,6 +473,75 @@ describe('playerStore queue methods', () => {
 		});
 	});
 
+	describe('repeat', () => {
+		const signIn = (id: string) =>
+			authStore.setUser({
+				id,
+				display_name: id,
+				role: 'user',
+				email: null,
+				avatar_url: null,
+				username: id,
+				username_display: id,
+				providers: ['local']
+			});
+		const repeatAs = (mode: string) => {
+			for (let i = 0; i < 3 && playerStore.repeatMode !== mode; i++) playerStore.cycleRepeat();
+			expect(playerStore.repeatMode).toBe(mode);
+		};
+
+		beforeEach(() => signIn('user-1'));
+		afterEach(() => {
+			signIn('user-1');
+			repeatAs('off');
+		});
+
+		it('plays the queue again from the start, keeping every played track', async () => {
+			repeatAs('queue');
+			playerStore.playQueue(makeItems(6));
+			for (let i = 1; i < 6; i++) {
+				playerStore.nextTrack();
+				await vi.waitFor(() => expect(playerStore.nowPlaying?.trackName).toBe(`Track ${i + 1}`));
+			}
+			expect(playerStore.queue).toHaveLength(6);
+			expect(playerStore.currentIndex).toBe(5);
+
+			capturedStateCallbacks.forEach((cb) => cb('ended'));
+			await vi.waitFor(() => expect(playerStore.nowPlaying?.trackName).toBe('Track 1'));
+			expect(playerStore.currentIndex).toBe(0);
+			expect(playerStore.queue).toHaveLength(6);
+		});
+
+		it('plays this track again when it ends, while Next still moves on', async () => {
+			repeatAs('one');
+			playerStore.playQueue(makeItems(3));
+			await vi.waitFor(() => expect(playerStore.nowPlaying?.trackName).toBe('Track 1'));
+			const loads = vi.mocked(createPlaybackSource).mock.calls.length;
+			const play = playerStore.playId;
+
+			capturedStateCallbacks.forEach((cb) => cb('ended'));
+			await vi.waitFor(() => expect(playerStore.playId).toBe(play + 1));
+			await vi.waitFor(() => expect(playerStore.nowPlaying?.trackName).toBe('Track 1'));
+			expect(vi.mocked(createPlaybackSource).mock.calls.length).toBe(loads + 1);
+			expect(playerStore.currentIndex).toBe(0);
+
+			playerStore.nextTrack();
+			await vi.waitFor(() => expect(playerStore.nowPlaying?.trackName).toBe('Track 2'));
+		});
+
+		it('is kept per account in this browser, across queues', () => {
+			repeatAs('queue');
+			expect(localStorage.getItem('droppedneedle_player_repeat:user-1')).toBe('queue');
+			playerStore.stop();
+			expect(playerStore.repeatMode).toBe('queue');
+
+			signIn('user-2');
+			expect(playerStore.repeatMode).toBe('off');
+			signIn('user-1');
+			expect(playerStore.repeatMode).toBe('queue');
+		});
+	});
+
 	describe('session migration with queueOrigin', () => {
 		it('defaults missing queueOrigin to context during resume', () => {
 			authStore.setUser({

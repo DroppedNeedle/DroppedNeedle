@@ -826,20 +826,47 @@ impl ImportSpec for PinnedEdition {
             return Verdict::accept();
         };
         if subject.target.release_preferred {
-            return match subject
+            if let Some(other) = subject
                 .matched
                 .and_then(|matched| matched.other_album.as_deref())
             {
-                Some(other) => Verdict::reject(
+                return Verdict::reject(
                     Reason::WrongAlbum,
                     Disposition::Permanent,
                     Some(QuarantineReason::VerifyFailed),
                     format!(
                         "the files are tagged as release {other}, which belongs to another album"
                     ),
-                ),
-                None => Verdict::accept(),
-            };
+                );
+            }
+            if !subject.target.release_group_mbid.is_empty()
+                && let Some(found) = subject.matched.and_then(MatchSummary::best)
+                && !found.release.release_group_id.is_empty()
+            {
+                let in_expected_group = found
+                    .release
+                    .release_group_id
+                    .eq_ignore_ascii_case(&subject.target.release_group_mbid)
+                    || subject
+                        .matched
+                        .and_then(|matched| matched.preferred_group.as_deref())
+                        .filter(|group| !group.is_empty())
+                        .is_some_and(|group| {
+                            found.release.release_group_id.eq_ignore_ascii_case(group)
+                        });
+                if !in_expected_group {
+                    return Verdict::reject(
+                        Reason::WrongAlbum,
+                        Disposition::Permanent,
+                        Some(QuarantineReason::VerifyFailed),
+                        format!(
+                            "matched release {} belongs to another album",
+                            found.release.id
+                        ),
+                    );
+                }
+            }
+            return Verdict::accept();
         }
         let pinned = subject
             .matched
@@ -2060,6 +2087,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn landed_track(
         path: &str,
         artist: &str,
@@ -2099,11 +2127,13 @@ mod tests {
         }
     }
 
+    type TestReleaseTrack<'a> = (&'a str, &'a str, u32, Option<u64>, &'a [&'a str]);
+
     fn test_release(
         artist: &str,
         title: &str,
         date: Option<&str>,
-        tracks: &[(&str, &str, u32, Option<u64>, &[&str])],
+        tracks: &[TestReleaseTrack<'_>],
     ) -> droppedneedle_library::matching::Release {
         use droppedneedle_library::matching::{
             CreditedArtist, Release, ReleaseMedium, ReleaseTrack,
@@ -2755,5 +2785,91 @@ mod tests {
             ),
             "requested file's own mismatched album tag must stay held: {verdict:?}"
         );
+    }
+
+    #[test]
+    fn upgrade_release_preferred_accepts_same_group_and_rejects_other_group() {
+        let target = Target {
+            artist_name: "Artist".to_owned(),
+            album_title: "Album".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            release_mbid: Some("rel-a".to_owned()),
+            release_preferred: true,
+            origin: "upgrade".to_owned(),
+            ..Target::default()
+        };
+        let landing = Landing::default();
+        let policy = QualityPolicy::default();
+
+        // Another release in the SAME release group passes PinnedEdition.
+        let same_release = droppedneedle_library::matching::Release {
+            id: "rel-b".to_owned(),
+            release_group_id: "rg-1".to_owned(),
+            title: "Album".to_owned(),
+            ..droppedneedle_library::matching::Release::default()
+        };
+        let same_scored = droppedneedle_library::matching::match_release(
+            &droppedneedle_library::matching::LocalAlbum::default(),
+            &same_release,
+            &HashMap::new(),
+        );
+        let same_group = MatchSummary {
+            state: MatchState::Matched,
+            found: Some(FoundRelease {
+                release: same_release,
+                scored: same_scored,
+            }),
+            considered: vec![("rel-b".to_owned(), 0.0)],
+            owned: crate::landing::ports::OwnedTracks::default(),
+            album_copies: HashMap::new(),
+            set_aside: HashMap::new(),
+            other_album: None,
+            preferred_group: None,
+        };
+        let subject_same = Subject {
+            target: &target,
+            landing: &landing,
+            policy: &policy,
+            matched: Some(&same_group),
+            heard: None,
+        };
+        assert!(matches!(
+            PinnedEdition.check(&subject_same),
+            Verdict::Accept { .. }
+        ));
+
+        // A release from a DIFFERENT release group is rejected as WrongAlbum.
+        let other_release = droppedneedle_library::matching::Release {
+            id: "rel-other".to_owned(),
+            release_group_id: "rg-other".to_owned(),
+            title: "Album".to_owned(),
+            ..droppedneedle_library::matching::Release::default()
+        };
+        let other_scored = droppedneedle_library::matching::match_release(
+            &droppedneedle_library::matching::LocalAlbum::default(),
+            &other_release,
+            &HashMap::new(),
+        );
+        let other_group = MatchSummary {
+            found: Some(FoundRelease {
+                release: other_release,
+                scored: other_scored,
+            }),
+            ..same_group
+        };
+        let subject_other = Subject {
+            target: &target,
+            landing: &landing,
+            policy: &policy,
+            matched: Some(&other_group),
+            heard: None,
+        };
+        assert!(matches!(
+            PinnedEdition.check(&subject_other),
+            Verdict::Reject(Rejection {
+                code: Reason::WrongAlbum,
+                ..
+            })
+        ));
     }
 }

@@ -57,14 +57,10 @@ const RUST_NOT_READERS: &[&str] = &[
 /// on them, as path prefixes from `frontend/src/`.
 const WEB_NOT_READERS: &[&str] = &[
     "lib/features/settings/components/",
-    "lib/features/library-management/components/LibraryManagementActivation",
-    "lib/features/library-management/components/LibraryManagementEditor",
-    "lib/features/library-management/components/LibraryManagementProfile",
+    "lib/features/library-management/components/ActivationSampleSheet",
     "lib/features/library-management/components/LibraryManagementPurge",
-    "lib/features/library-management/components/LibraryManagementRoot",
-    "lib/features/library-management/components/LibraryManagementScript",
-    "lib/features/library-management/components/SettingsLibraryManagement",
-    "lib/features/library-management/components/activationWizard",
+    "lib/features/library-management/components/RulesCustomizeSheet",
+    "lib/features/library-management/components/RulesTab",
     "lib/features/library-management/components/libraryManagementTestFixtures",
     "lib/features/library-management/components/managementProfileLists",
     "lib/features/library-management/components/managementSettingsDraft",

@@ -603,6 +603,35 @@ pub struct SBookmark {
     pub comment: Option<String>,
 }
 
+/// Share (OpenSubsonic `share`: id, url, username, created, visitCount and
+/// the songs are always present; description, expires and lastVisited only
+/// when set).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SShare {
+    /// Share id.
+    pub id: String,
+    /// The link anyone can open.
+    pub url: String,
+    /// What the person wrote about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Owner username.
+    pub username: String,
+    /// Created timestamp ISO.
+    pub created: String,
+    /// When the link stops working, ISO.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    /// Last time someone opened the page, ISO.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_visited: Option<String>,
+    /// How many times the page was opened.
+    pub visit_count: i64,
+    /// The shared songs.
+    pub entry: Vec<SChild>,
+}
+
 /// Legacy flat lyrics.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SLyrics {
@@ -872,7 +901,7 @@ pub struct SUser {
     pub streamRole: bool,
     /// Always false.
     pub jukeboxRole: bool,
-    /// Always false.
+    /// True for a caller who may make share links now.
     pub shareRole: bool,
     /// Always false.
     pub videoConversionRole: bool,
@@ -885,7 +914,13 @@ pub struct SUser {
 
 impl SUser {
     /// Caller user object: admin flips admin+settings roles.
-    pub fn caller(username: String, is_admin: bool, may_download: bool, max_bit_rate: i64) -> Self {
+    pub fn caller(
+        username: String,
+        is_admin: bool,
+        may_download: bool,
+        may_share: bool,
+        max_bit_rate: i64,
+    ) -> Self {
         Self {
             username,
             scrobblingEnabled: true,
@@ -899,7 +934,7 @@ impl SUser {
             podcastRole: false,
             streamRole: true,
             jukeboxRole: false,
-            shareRole: false,
+            shareRole: may_share,
             videoConversionRole: false,
             maxBitRate: Some(max_bit_rate),
             folder: vec![1],

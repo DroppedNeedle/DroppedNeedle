@@ -77,7 +77,7 @@ droppedneedle_kernel::sql! {
           WHERE m.playlist_id = p.id AND m.user_id = ?1), \
          EXISTS (SELECT 1 FROM catalog_playlist_members m WHERE m.playlist_id = p.id), \
          CASE WHEN " + (listed_user!("u")) + " THEN u.display_name END, \
-         r.idea, r.decade, r.pinned";
+         r.idea, r.decade, r.pinned, r.last_live_at";
     /// The tables a playlist row is read from. A list on rotation has its
     /// row in `catalog_rotation_lists`.
     fragment PLAYLIST_FROM = " FROM catalog_playlists p \
@@ -398,6 +398,19 @@ droppedneedle_kernel::sql! {
          album_artist, album_kind, album_tracks) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
          ON CONFLICT (playlist_id, source_song_id) DO NOTHING";
+    /// Give entry `?1` the ISRC `?2` its source gives, while it has none:
+    /// entries written before playlists kept ISRCs have none.
+    pub(super) FILL_ENTRY_ISRC = "UPDATE catalog_playlist_tracks SET isrc = ?2 \
+         WHERE id = ?1 AND isrc IS NULL AND ?2 IS NOT NULL";
+    /// [`FILL_ENTRY_ISRC`] for the entry of playlist `?1`'s source song
+    /// `?2`, with ISRC `?3`.
+    pub(super) FILL_SOURCE_ISRC = "UPDATE catalog_playlist_tracks SET isrc = ?3 \
+         WHERE isrc IS NULL AND ?3 IS NOT NULL AND id = (SELECT entry_id \
+         FROM catalog_playlist_source_songs WHERE playlist_id = ?1 AND source_song_id = ?2)";
+    /// Playlist `?1`'s source song `?2`, not followed up, is looked for at
+    /// the next pass.
+    pub(super) LOOK_NOW = "UPDATE catalog_playlist_source_songs SET look_again_at = NULL \
+         WHERE playlist_id = ?1 AND source_song_id = ?2 AND followed_up_at IS NULL";
     /// Whether playlist `?1` took source song `?2` before.
     pub(super) SOURCE_SONG_SEEN = "SELECT 1 FROM catalog_playlist_source_songs \
          WHERE playlist_id = ?1 AND source_song_id = ?2";
@@ -498,12 +511,13 @@ droppedneedle_kernel::sql! {
     pub(super) OPEN_SOURCE_ENTRIES = "SELECT entry_id FROM catalog_playlist_source_songs \
          WHERE playlist_id = ?1 AND followed_up_at IS NULL AND entry_id IS NOT NULL \
          AND (look_again_at IS NULL OR look_again_at <= ?2)";
-    /// Give entry `?2` of playlist `?1`, still on release group `?3` with
-    /// no file and no source, the artist's own album `?4`: its cover `?5`,
+    /// Give entry `?2` of playlist `?1`, still on release group `?3` (or on
+    /// none, when `?3` is NULL) with no file and no source, the artist's own
+    /// album `?4`: its cover `?5`,
     /// its title `?6` and, when known, the recording `?7` on it.
     pub(super) MOVE_TO_OWN_ALBUM = "UPDATE catalog_playlist_tracks SET album_id = ?4, \
          cover_url = ?5, album_name = ?6, recording_mbid = ?7 \
-         WHERE id = ?2 AND playlist_id = ?1 AND lower(album_id) = ?3 AND source_type = '' \
+         WHERE id = ?2 AND playlist_id = ?1 AND lower(album_id) IS ?3 AND source_type = '' \
          AND library_file_id IS NULL";
     /// Playlist `?1`'s source song `?2` was moved off the source's filing.
     pub(super) PICK_OWN_ALBUM = "UPDATE catalog_playlist_source_songs \

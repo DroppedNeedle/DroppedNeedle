@@ -58,23 +58,6 @@ impl QueueDb {
         Ok(found)
     }
 
-    /// Remember one release to release-group answer (a miss as `None`).
-    pub async fn save_resolution(&self, release: String, group: Option<String>) {
-        let written: Result<(), DbError> = self
-            .db
-            .write(Lane::Background, "discover.queue.resolutions", move |tx| {
-                tx.execute(
-                    sql::SAVE_RESOLUTION.text(),
-                    rusqlite::params![release, group],
-                )?;
-                Ok(())
-            })
-            .await;
-        if let Err(error) = written {
-            tracing::warn!(%error, "could not save a release group answer; it is looked up again next time");
-        }
-    }
-
     /// The given release groups (lowercased) that some library album is
     /// identified as.
     pub async fn owned(&self, release_group_mbids: &[String]) -> Result<HashSet<String>, String> {

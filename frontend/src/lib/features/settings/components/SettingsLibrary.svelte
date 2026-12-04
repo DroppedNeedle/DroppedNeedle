@@ -1,6 +1,5 @@
 <script lang="ts">
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
-	import '$lib/features/library-management/components/library-management.css';
 	import { TriangleAlert, ArrowRight, FolderCog, ScanSearch } from 'lucide-svelte';
 	import {
 		getLibraryRestorableRootsQuery,
@@ -447,26 +446,34 @@
 	{#if authStore.isAdmin}
 		<SettingsLyrics />
 		<SettingsCovers />
-		<section class="management-settings-portal">
-			<div class="management-write-mark"><FolderCog class="h-6 w-6" /></div>
-			<div class="min-w-0 flex-1">
-				<p class="management-kicker">Administrator workspace</p>
-				<h3 class="font-display text-lg font-semibold">Organize files</h3>
-				<p class="mt-1 text-sm text-muted">
-					Profiles, automatic write access, dry runs, and recovery live in the Library Management
-					workspace under the Automation tab.
-				</p>
+		<Card as="section" variant="bordered" padding="md">
+			<div class="flex flex-wrap items-center gap-4">
+				<div
+					class="grid h-11 w-11 shrink-0 place-items-center rounded-box bg-base-200 text-base-content"
+				>
+					<FolderCog class="h-6 w-6" />
+				</div>
+				<div class="min-w-0 flex-1">
+					<p class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
+						Administrator workspace
+					</p>
+					<h3 class="font-display text-lg font-semibold">Library Management</h3>
+					<p class="mt-1 text-sm text-muted">
+						Organize files, configure folder rules, and review or undo changes in Library
+						Management.
+					</p>
+				</div>
+				<Button
+					variant="outline"
+					size="sm"
+					href={withBasePath('/library/management?tab=rules')}
+					icon={ArrowRight}
+					iconPosition="end"
+				>
+					Open Rules
+				</Button>
 			</div>
-			<Button
-				variant="warning"
-				size="sm"
-				href={withBasePath('/library/management?tab=automation')}
-				icon={ArrowRight}
-				iconPosition="end"
-			>
-				Open Organize files settings
-			</Button>
-		</section>
+		</Card>
 	{/if}
 </div>
 
@@ -620,30 +627,12 @@
 		color: var(--color-library-index);
 	}
 
-	.management-settings-portal {
-		display: flex;
-		align-items: center;
-		gap: 1rem;
-		padding: 1.25rem;
-		border: 1px solid color-mix(in oklab, var(--color-library-manage) 28%, transparent);
-		border-radius: var(--radius-box);
-		background:
-			linear-gradient(
-				135deg,
-				color-mix(in oklab, var(--color-library-manage) 8%, var(--color-base-100)),
-				var(--color-base-100)
-			),
-			var(--color-base-100);
-	}
-
-	@media (max-width: 639px) {
-		.management-settings-portal {
-			align-items: flex-start;
-			flex-wrap: wrap;
-		}
-
-		.management-settings-portal > :global(.btn) {
-			width: 100%;
-		}
+	.library-scanning-kicker {
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		font-weight: 600;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+		color: var(--color-library-index);
 	}
 </style>

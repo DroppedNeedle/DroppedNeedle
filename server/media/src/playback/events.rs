@@ -311,3 +311,24 @@ fn checked_recording(request: &PlaybackEventRequest) -> Result<Option<String>, S
             }),
     }
 }
+
+impl droppedneedle_library::wiring::TrackRetargeter for PlaybackStore {
+    fn retarget_track_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        old_track_id: &str,
+        new_track_id: &str,
+    ) -> rusqlite::Result<usize> {
+        tx.prepare_cached(super::sql::RETARGET_EVENT_TRACK.text())?
+            .execute(rusqlite::params![old_track_id, new_track_id])
+    }
+
+    fn detach_tracks_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        track_ids_json: &str,
+    ) -> rusqlite::Result<usize> {
+        tx.prepare_cached(super::sql::DETACH_EVENT_TRACKS.text())?
+            .execute(rusqlite::params![track_ids_json])
+    }
+}

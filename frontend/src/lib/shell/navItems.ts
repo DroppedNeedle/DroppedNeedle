@@ -5,7 +5,6 @@ import type { KitIcon } from '$lib/ui/Button.svelte';
 import {
 	Cog,
 	Compass,
-	CopyCheck,
 	Download,
 	Headphones,
 	Heart,
@@ -226,17 +225,13 @@ export const navItems: NavItem[] = [
 		href: '/library/review',
 		audience: 'curator',
 		badge: 'check-albums',
-		sidebar: { group: 'admin', active: within('/library/review') },
-		more: { active: within('/library/review') }
-	},
-	{
-		id: 'duplicates',
-		label: 'Duplicates',
-		icon: CopyCheck,
-		href: '/library/duplicates',
-		audience: 'curator',
-		sidebar: { group: 'admin', active: within('/library/duplicates') },
-		more: { active: within('/library/duplicates') }
+		sidebar: {
+			group: 'admin',
+			active: (path) => within('/library/review')(path) || within('/library/duplicates')(path)
+		},
+		more: {
+			active: (path) => within('/library/review')(path) || within('/library/duplicates')(path)
+		}
 	},
 	{
 		id: 'recycle-bin',
@@ -255,7 +250,7 @@ export const navItems: NavItem[] = [
 		updateHref: '/settings?tab=about',
 		audience: 'admin',
 		badge: 'update',
-		sidebar: { group: 'footer' },
+		sidebar: { group: 'footer', active: within('/settings') },
 		bottom: { active: within('/settings') }
 	}
 ];

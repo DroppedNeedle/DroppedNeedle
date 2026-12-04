@@ -19,7 +19,7 @@ use super::person::{
 use super::reads::indexed_track_ids;
 use super::sql;
 use super::{IdentityError, PROVIDER, Refusal, TrackRow, upsert_track_identity};
-use crate::corrections::continuation::{Scope, continue_tracks};
+use crate::corrections::continuation::{Scope, TrackRetargeter, continue_tracks};
 use crate::corrections::copy_join::join_copies_for_release;
 use crate::corrections::release_join::join_replaced;
 
@@ -298,6 +298,7 @@ pub fn place_choice(
     pending: &PendingRemap,
     offer: &Offer,
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> Result<(usize, usize), IdentityError> {
     let album_id = pending.local_album_id.as_str();
     let fitted = fit(tx, album_id, offer)?;
@@ -312,7 +313,7 @@ pub fn place_choice(
     drop_satellite(tx, album_id, sql::DROP_REMAP)?;
     crate::management::automatic::queue(tx, album_id, now)?;
     join_replaced(tx, Scope::Album(album_id), now)?;
-    continue_tracks(tx, Scope::Album(album_id), now)?;
+    continue_tracks(tx, Scope::Album(album_id), now, retargeter)?;
     let _ = join_copies_for_release(tx, &release, now)?;
     let Fit { placed, extra, .. } = fitted;
     tracing::info!(
@@ -360,6 +361,7 @@ pub fn place_files(
     pending: &PendingRemap,
     offer: &Offer,
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> Result<(usize, usize), IdentityError> {
     let album_id = pending.local_album_id.as_str();
     let custom: bool = tx
@@ -431,7 +433,7 @@ pub fn place_files(
         crate::management::automatic::queue(tx, album_id, now)?;
     }
     join_replaced(tx, Scope::Album(album_id), now)?;
-    continue_tracks(tx, Scope::Album(album_id), now)?;
+    continue_tracks(tx, Scope::Album(album_id), now, retargeter)?;
     if unseen.is_empty() {
         let _ = join_copies_for_release(tx, &release, now)?;
     }

@@ -563,6 +563,7 @@ impl LocalCatalog {
                     row_revision: row.row_revision,
                     listing_revision: row.listing_revision,
                     pending_review_id: row.pending_review_id,
+                    grouping_locked: row.grouping_locked,
                     can_forget: row.can_forget,
                 })
             })

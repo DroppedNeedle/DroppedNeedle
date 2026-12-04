@@ -57,7 +57,8 @@
 		your_top_albums: { link: '/your-top', showPreview: false },
 		recently_added: { link: '/library/albums', showPreview: false },
 		library_artists: { link: '/library/artists' },
-		library_albums: { link: '/library/albums' }
+		library_albums: { link: '/library/albums' },
+		latest_releases: { link: '/library/albums?sort=release_date', showPreview: false }
 	};
 
 	function blocks(zone: SectionZone): Block[] {
@@ -268,6 +269,7 @@
 								<HomeSection
 									section={block.section}
 									headerLink={block.link}
+									showPreview={block.showPreview}
 									madeFrom="home_shelf"
 								/>
 							{/if}

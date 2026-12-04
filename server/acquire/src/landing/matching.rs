@@ -75,6 +75,10 @@ pub struct MatchSummary {
     /// For a preferred edition: the release the files' tags name, when
     /// MusicBrainz places it in another release group.
     pub other_album: Option<String>,
+    /// For a preferred edition: the release group MusicBrainz currently places
+    /// that preferred edition in (may differ from `target.release_group_mbid`
+    /// when the requested group was merged).
+    pub preferred_group: Option<String>,
 }
 
 impl MatchSummary {
@@ -200,12 +204,20 @@ pub fn local_album(files: &[LandedFile], target: &Target) -> LocalAlbum {
             .filter(|name| !name.is_empty())
             .unwrap_or(file.tag.artist.trim())
     }));
+    let folder = files.iter().find_map(|file| {
+        file.path
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+    });
     LocalAlbum {
         title: album_name.unwrap_or_else(|| target.album_title.clone()),
         artist: artist_tag.unwrap_or_else(|| target.artist_name.clone()),
         year: files.iter().find_map(|file| file.tag.year).or(target.year),
         is_compilation: files.iter().any(|file| file.tag.compilation),
         tracks,
+        folder,
         ..LocalAlbum::default()
     }
 }
@@ -230,31 +242,42 @@ pub async fn find(
         let Recalled {
             releases,
             other_album,
+            preferred_group,
         } = recall(library, target, &local).await?;
         let album_copies = take_album_copies(library, target, &mut local, &releases).await?;
         let set_aside = set_aside_editions(target, &landing.audio, &mut local, &releases);
         let aliases = merged_recordings(library, &local, &releases, PRIORITY).await?;
-        Ok::<_, String>((releases, aliases, album_copies, set_aside, other_album))
+        Ok::<_, String>((
+            releases,
+            aliases,
+            album_copies,
+            set_aside,
+            other_album,
+            preferred_group,
+        ))
     };
-    let (releases, aliases, album_copies, set_aside, other_album) = match recalled.await {
-        Ok(recalled) => recalled,
-        Err(detail) => {
-            return MatchSummary {
-                state: MatchState::Unavailable(detail),
-                found: None,
-                considered: Vec::new(),
-                owned,
-                album_copies: HashMap::new(),
-                set_aside: HashMap::new(),
-                other_album: None,
-            };
-        }
-    };
+    let (releases, aliases, album_copies, set_aside, other_album, preferred_group) =
+        match recalled.await {
+            Ok(recalled) => recalled,
+            Err(detail) => {
+                return MatchSummary {
+                    state: MatchState::Unavailable(detail),
+                    found: None,
+                    considered: Vec::new(),
+                    owned,
+                    album_copies: HashMap::new(),
+                    set_aside: HashMap::new(),
+                    other_album: None,
+                    preferred_group: None,
+                };
+            }
+        };
     let mut summary = choose(&local, releases, &aliases, target);
     summary.owned = owned;
     summary.album_copies = album_copies;
     summary.set_aside = set_aside;
     summary.other_album = other_album;
+    summary.preferred_group = preferred_group;
     summary
 }
 
@@ -554,6 +577,7 @@ pub async fn merged_recordings(
 struct Recalled {
     releases: Vec<Release>,
     other_album: Option<String>,
+    preferred_group: Option<String>,
 }
 
 /// Candidate releases of the requested group. A pinned edition is the
@@ -593,21 +617,25 @@ async fn recall(
             return Ok(Recalled {
                 releases,
                 other_album: None,
+                preferred_group: None,
             });
         }
         preferred_group = releases
             .first()
             .map(|preferred| preferred.release_group_id.clone());
-        let only =
-            |releases: Vec<Release>, other_album: Option<String>| -> Result<Recalled, String> {
-                Ok(Recalled {
-                    releases,
-                    other_album,
-                })
-            };
+        let only = |releases: Vec<Release>,
+                    other_album: Option<String>,
+                    preferred_group: Option<String>|
+         -> Result<Recalled, String> {
+            Ok(Recalled {
+                releases,
+                other_album,
+                preferred_group,
+            })
+        };
         if let Some(tagged) = local.tagged_release() {
             if releases.iter().any(|known| known.answers_to(&tagged)) {
-                return only(releases, None);
+                return only(releases, None, preferred_group);
             }
             // A preferred release MusicBrainz did not know is not asked
             // for twice.
@@ -615,9 +643,9 @@ async fn recall(
                 match library.release(&tagged, PRIORITY).await.map_err(error)? {
                     Some(found) if in_group(&found, &preferred_group) => {
                         fetch(Some(found), &mut releases);
-                        return only(releases, None);
+                        return only(releases, None, preferred_group);
                     }
-                    Some(_) => return only(releases, Some(tagged)),
+                    Some(_) => return only(releases, Some(tagged), preferred_group),
                     // A release MusicBrainz does not know is no evidence.
                     None => {}
                 }
@@ -627,7 +655,7 @@ async fn recall(
             .first()
             .is_some_and(|preferred| makes_up_whole(local, preferred))
         {
-            return only(releases, None);
+            return only(releases, None, preferred_group);
         }
     } else if let Some(tagged) = local.tagged_release() {
         fetch(
@@ -665,6 +693,7 @@ async fn recall(
     Ok(Recalled {
         releases,
         other_album: None,
+        preferred_group,
     })
 }
 
@@ -747,6 +776,7 @@ pub fn choose(
             album_copies: HashMap::new(),
             set_aside: HashMap::new(),
             other_album: None,
+            preferred_group: None,
         };
     }
     let scored: Vec<ReleaseMatch> = releases
@@ -774,6 +804,7 @@ pub fn choose(
             album_copies: HashMap::new(),
             set_aside: HashMap::new(),
             other_album: None,
+            preferred_group: None,
         };
     };
     let tagged = local.tagged_release();
@@ -816,6 +847,7 @@ pub fn choose(
             album_copies: HashMap::new(),
             set_aside: HashMap::new(),
             other_album: None,
+            preferred_group: None,
         };
     };
     let mut releases = releases;
@@ -831,6 +863,7 @@ pub fn choose(
         album_copies: HashMap::new(),
         set_aside: HashMap::new(),
         other_album: None,
+        preferred_group: None,
     }
 }
 

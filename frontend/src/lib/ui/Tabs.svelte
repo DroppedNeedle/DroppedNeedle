@@ -75,6 +75,39 @@
 	const tabLooks = { box: 'tab', border: 'tab', caps: 'dn-tab-caps', folder: 'dn-tab-folder' };
 	let row = $state<HTMLDivElement | null>(null);
 
+	$effect(() => {
+		// Track selected tab AND tab labels/counts so late-loading counts that
+		// widen earlier tabs still keep the active tab 100% scrolled into view.
+		const activeId = tabId(selected);
+		const layoutKey = tabs.map((tab) => `${tab.id}:${tab.label}:${tab.count ?? ''}`).join('|');
+		void layoutKey;
+		if (!scroll || !row) return;
+
+		const container = row;
+		const reveal = (): void => {
+			const activeEl = container.querySelector<HTMLElement>(`#${CSS.escape(activeId)}`);
+			if (!activeEl) return;
+			const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+			if (maxScroll <= 0) return;
+			const containerRect = container.getBoundingClientRect();
+			const tabRect = activeEl.getBoundingClientRect();
+			const gutter = 12;
+			if (tabRect.right > containerRect.right - gutter) {
+				const delta = tabRect.right - containerRect.right + gutter;
+				container.scrollLeft = Math.min(maxScroll, container.scrollLeft + delta);
+			} else if (tabRect.left < containerRect.left + gutter) {
+				const delta = containerRect.left + gutter - tabRect.left;
+				container.scrollLeft = Math.max(0, container.scrollLeft - delta);
+			}
+		};
+
+		reveal();
+		if (typeof requestAnimationFrame === 'function') {
+			const frame = requestAnimationFrame(reveal);
+			return () => cancelAnimationFrame(frame);
+		}
+	});
+
 	function move(event: KeyboardEvent): void {
 		const at = tabs.findIndex((tab) => tab.id === selected);
 		const last = tabs.length - 1;

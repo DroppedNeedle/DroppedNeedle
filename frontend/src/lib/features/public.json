@@ -76,6 +76,7 @@
 		"components/LocalIdentityBadge.svelte",
 		"components/NoFilesBadge.svelte",
 		"components/edition/EditionPlate.svelte",
+		"components/edition/EditionSheet.svelte",
 		"components/edition/editionCopy.ts",
 		"components/edition/editionSheetState.svelte.ts",
 		"queries/EditionQueries.svelte.ts",
@@ -98,12 +99,13 @@
 		"queries/types.ts"
 	],
 	"library-management": [
-		"components/AlbumOrganizationDialog.svelte",
+		"components/AlbumGroupingDialog.svelte",
 		"components/AlbumRetagPairs.svelte",
 		"components/DuplicateAlbums.svelte",
 		"components/LibraryRootPolicyEditor.svelte",
 		"components/LibraryScanScheduleControl.svelte",
 		"components/ManagementHoldSection.svelte",
+		"components/MixedUndoSheet.svelte",
 		"components/OperationJobStrip.svelte",
 		"components/RecycleBinFolderAccept.svelte",
 		"components/RecycledRemovals.svelte",
@@ -148,18 +150,21 @@
 	"playlists": [
 		"components/AddToPlaylistModal.svelte",
 		"queries/PlaylistV3Queries.svelte.ts",
+		"queries/playlistV3Adapter.ts",
 		"queries/spotify.svelte.ts",
 		"state/playlistModal.svelte.ts"
 	],
 	"profile": [
 		"components/CssSnippetsMenu.svelte",
 		"components/CssVariablesPanel.svelte",
+		"components/ShareLinkModal.svelte",
 		"components/cssVocabulary.ts",
 		"queries/ConnectionsMutations.svelte.ts",
 		"queries/ConnectionsQuery.svelte.ts",
 		"queries/appearance.svelte.ts",
 		"queries/connect-apps.svelte.ts",
 		"queries/listening-history.svelte.ts",
+		"queries/shares.svelte.ts",
 		"queries/scrobble-preferences.svelte.ts"
 	],
 	"remote-library": [
@@ -174,10 +179,13 @@
 		"queries/types.ts"
 	],
 	"search": [
+		"components/SearchNotice.svelte",
+		"components/searchStatus.ts",
 		"queries/SearchQueryKeyFactory.ts",
 		"queries/SearchV3Adapters.ts",
 		"queries/SearchV3Queries.svelte.ts",
 		"queries/enrichment.ts",
+		"queries/types.ts",
 		"queries/unifiedSearchQuery.ts"
 	],
 	"settings": [

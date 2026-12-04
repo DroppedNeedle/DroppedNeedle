@@ -355,7 +355,7 @@ pub async fn current_id(
 }
 
 /// Track ids as they are now, one read each, in order.
-async fn current_tracks(
+pub(crate) async fn current_tracks(
     ctx: &Ctx<'_>,
     file_ids: Vec<String>,
 ) -> Result<Vec<String>, SubsonicError> {
@@ -1327,6 +1327,7 @@ pub async fn user(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
             effective_username(caller),
             caller.is_admin(),
             ctx.settings.download_access.admits(caller.role()),
+            super::share::caller_may_share(ctx.settings, caller.role()),
             ctx.settings.transcode_max_bitrate_kbps,
         ),
     )

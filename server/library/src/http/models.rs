@@ -149,8 +149,46 @@ pub struct CandidateView {
     pub supported_tracks: usize,
     /// Contradictory track count.
     pub contradictory_tracks: usize,
+    /// Candidate release date, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    /// Candidate release country code, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// Candidate medium formats, when known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_formats: Vec<String>,
+    /// Candidate release disambiguation, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disambiguation: Option<String>,
+    /// Total tracks on the candidate release, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_tracks: Option<usize>,
     /// How each of the album's files fits this release.
     pub track_evidence: Vec<TrackEvidenceView>,
+}
+
+/// Track-level local-vs-candidate diff for transparent match inspection.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct TrackDiffView {
+    pub local_track_id: String,
+    pub local_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_duration_secs: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate_duration_secs: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_delta_secs: Option<f64>,
+    pub local_disc_number: u32,
+    pub local_track_number: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate_disc_number: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate_track_position: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pair_distance: Option<f64>,
 }
 
 /// How one file fits a candidate release.
@@ -166,6 +204,9 @@ pub struct TrackEvidenceView {
     pub recording_mbid: Option<String>,
     /// The release's track it matched, when it matched one.
     pub release_track_mbid: Option<String>,
+    /// Local-vs-candidate diff for this track, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<TrackDiffView>,
 }
 
 /// A release every selected review lists.

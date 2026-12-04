@@ -2,27 +2,19 @@ import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 
-import { h, roots, resetLibraryManagementMocks } from './libraryManagementTestFixtures';
+import { h, resetLibraryManagementMocks } from './libraryManagementTestFixtures';
 
-vi.mock(
-	'$lib/features/library-management/queries/LibraryManagementPreviewTokens',
-	async () => (await import('./libraryManagementTestFixtures')).previewTokensMock
-);
-vi.mock(
-	'$lib/features/library-management/queries/LibraryManagementQueries.svelte',
-	async () => (await import('./libraryManagementTestFixtures')).queriesMock
-);
 vi.mock(
 	'$lib/features/library-management/queries/LibraryManagementMutations.svelte',
 	async () => (await import('./libraryManagementTestFixtures')).mutationsMock
 );
 
-import SettingsLibraryManagement from './SettingsLibraryManagement.svelte';
+import LibraryManagementPurgeDialog from './LibraryManagementPurgeDialog.svelte';
 
 beforeEach(resetLibraryManagementMocks);
 
 describe('LibraryManagementPurgeDialog', () => {
-	it('keeps irreversible baseline purge in advanced retention with impact and typed confirmation', async () => {
+	it('keeps irreversible baseline purge behind impact and typed CONFIRM', async () => {
 		h.purgeData = {
 			baseline_count: 14,
 			referenced_blob_count: 9,
@@ -39,22 +31,24 @@ describe('LibraryManagementPurgeDialog', () => {
 			existing: false
 		});
 
-		await render(SettingsLibraryManagement, { roots, policyRevision: 'policy-1' });
-		await page.getByText('Retention and refresh').click();
-		await page.getByRole('button', { name: 'Purge baselines...' }).click();
+		await render(LibraryManagementPurgeDialog, { onerror: vi.fn() });
+		await page.getByRole('button', { name: 'Purge backups...' }).click();
 		await expect
-			.element(page.getByRole('heading', { name: 'Purge original baselines?' }))
+			.element(page.getByRole('heading', { name: 'Purge original backups?' }))
 			.toHaveFocus();
-		await expect.element(page.getByText(/permanently removes 14 baselines/)).toBeVisible();
+		await expect.element(page.getByText(/saved backups for\s+14 tracks/)).toBeVisible();
 		await expect
-			.element(page.getByRole('button', { name: 'Purge baselines', exact: true }))
+			.element(page.getByText(/Restore originals can no longer put these tracks back/))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Purge backups', exact: true }))
 			.toBeDisabled();
-		await page.getByRole('textbox', { name: /CONFIRM/ }).fill('PURGE BASELINES');
+		await page.getByRole('textbox', { name: /CONFIRM/ }).fill('PURGE BACKUPS');
 		await expect
-			.element(page.getByRole('button', { name: 'Purge baselines', exact: true }))
+			.element(page.getByRole('button', { name: 'Purge backups', exact: true }))
 			.toBeDisabled();
 		await page.getByRole('textbox', { name: /CONFIRM/ }).fill('CONFIRM');
-		await page.getByRole('button', { name: 'Purge baselines', exact: true }).click();
+		await page.getByRole('button', { name: 'Purge backups', exact: true }).click();
 
 		expect(h.purge).toHaveBeenCalledWith(
 			expect.objectContaining({

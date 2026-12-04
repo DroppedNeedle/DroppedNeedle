@@ -33,11 +33,22 @@
 	// Lists on rotation show while their status loads or fails; only "off" hides them.
 	const rotationOn = $derived(status?.enabled !== false);
 
-	/** Each kind's lists in shelf order, empty kinds left out. */
+	/** Each kind's lists in shelf order, empty kinds left out. Needle Drop leads rotation. */
 	const groups = $derived(
 		MADE_FOR_YOU_KINDS.map((kind) => ({
 			kind,
-			lists: kind === 'rotation' && !rotationOn ? [] : lists.filter((l) => l.kind === kind)
+			lists:
+				kind === 'rotation'
+					? rotationOn
+						? lists
+								.filter((l) => l.kind === kind)
+								.sort(
+									(a, b) =>
+										Number(b.rotation?.idea === 'needle_drop') -
+										Number(a.rotation?.idea === 'needle_drop')
+								)
+						: []
+					: lists.filter((l) => l.kind === kind)
 		})).filter((group) => group.lists.length > 0)
 	);
 	const count = $derived(groups.reduce((sum, group) => sum + group.lists.length, 0));
@@ -51,6 +62,7 @@
 			case 'weekly_mix':
 				return 'Each week';
 			case 'rotation': {
+				if (playlist.rotation?.idea === 'needle_drop') return 'This year';
 				const next = playlist.rotation?.next_change_at ?? status?.next_change_at;
 				return next ? `Changes ${changeWeekday(next)}` : 'Each week';
 			}

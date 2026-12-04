@@ -121,6 +121,13 @@
 		--btn-bg: transparent;
 		--btn-border: transparent;
 	}
+	/* a pressed ghost toggle (Shuffle, Repeat): a soft primary disc behind a
+	   primary icon, see-through so it reads on any surface */
+	.btn.dn-btn-ghost.btn-active:not(:disabled, [aria-disabled='true'], .btn-disabled) {
+		--btn-bg: color-mix(in oklab, var(--color-primary) 18%, transparent);
+		--btn-fg: var(--color-primary);
+		color: var(--color-primary);
+	}
 	.dn-btn-caps {
 		font-family: var(--font-mono);
 		font-size: 0.8125rem;
@@ -206,6 +213,9 @@
 		.dn-btn-ghost:hover {
 			--btn-bg: color-mix(in oklab, var(--color-base-content) 9%, transparent);
 		}
+		.btn.dn-btn-ghost.btn-active:not(:disabled, [aria-disabled='true'], .btn-disabled):hover {
+			--btn-bg: color-mix(in oklab, var(--color-primary) 26%, transparent);
+		}
 		.dn-btn-paper:hover {
 			--btn-bg: color-mix(in oklab, var(--dn-paper-content) 10%, var(--dn-paper));
 		}
@@ -280,6 +290,13 @@
 	:where(.toggle):not(:checked) {
 		color: var(--dn-edge);
 	}
+	/* a switch that can't be flipped reads as disabled, its edge still crisp */
+	:where(.toggle, .checkbox, .radio):disabled {
+		opacity: 0.55;
+	}
+	:where(.toggle):disabled {
+		border-color: var(--dn-edge);
+	}
 
 	/* Cards and dialogs: flat tone steps with a hairline */
 	:where(.card) {
@@ -290,6 +307,11 @@
 		--dn-muted: color-mix(in oklab, var(--dn-paper-content) 74%, var(--dn-paper));
 		--dn-title: var(--dn-paper-content);
 		--dn-warn-ink: var(--dn-paper-warning);
+	}
+	/* amber fill on dark-mode cream paper needs an ink-side edge to read at 3:1 */
+	.dn-card-paper
+		.btn-warning:is(.dn-btn-loading, :not(:disabled, [aria-disabled='true'], .btn-disabled)) {
+		--btn-border: var(--dn-paper-warning);
 	}
 	[data-theme='light'] .dn-card-paper {
 		box-shadow: 0 10px 24px -18px color-mix(in oklab, var(--dn-paper-content) 45%, transparent);
@@ -487,6 +509,14 @@
 		text-transform: uppercase;
 		letter-spacing: 0.01em;
 		color: var(--dn-title);
+	}
+	/* a small heading inside a dialog is a plain Inter label, not a display title */
+	:where(.modal-box) :is(h1, h2, h3):where(.text-xs, .text-sm, .text-base) {
+		font-family: var(--font-sans);
+		font-weight: 600;
+		text-transform: none;
+		letter-spacing: normal;
+		color: var(--color-base-content);
 	}
 
 	/* Tabs: the chosen one is inked in, like a label on a sleeve */

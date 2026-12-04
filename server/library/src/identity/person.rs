@@ -21,7 +21,9 @@ use crate::catalog_actions::ActionKind;
 use crate::catalog_actions::CatalogAction;
 use crate::catalog_actions::record_action;
 use crate::catalog_revision::bump_catalog;
-use crate::corrections::continuation::{Scope, continue_tracks};
+use crate::corrections::continuation::{
+    NoopTrackRetargeter, Scope, TrackRetargeter, continue_tracks,
+};
 use crate::corrections::copy_join::{AlbumCopyJoin, CopyJoinBlock, join_copies_for_release};
 use crate::corrections::release_join::join_replaced;
 use crate::identify::models::PriorTrackIdentity;
@@ -259,6 +261,29 @@ pub fn choose(
     missing: &[String],
     now: f64,
 ) -> Result<Chosen, IdentityError> {
+    choose_retargeting(
+        tx,
+        album_id,
+        offer,
+        candidate_key,
+        actor,
+        missing,
+        now,
+        &NoopTrackRetargeter,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn choose_retargeting(
+    tx: &Transaction<'_>,
+    album_id: &str,
+    offer: &Offer,
+    candidate_key: &str,
+    actor: Option<&str>,
+    missing: &[String],
+    now: f64,
+    retargeter: &dyn TrackRetargeter,
+) -> Result<Chosen, IdentityError> {
     let (fit, anyway) = match fit(tx, album_id, offer) {
         Err(IdentityError::Refused(Refusal::EditionFitsNoFile)) if offer.use_anyway => {
             let extra = indexed_track_ids(tx, album_id)?;
@@ -315,7 +340,7 @@ pub fn choose(
     keep_choice_undo(tx, album_id, &before, &undo_action, false, now)?;
     crate::management::automatic::queue(tx, album_id, now)?;
     join_replaced(tx, Scope::Album(album_id), now)?;
-    continue_tracks(tx, Scope::Album(album_id), now)?;
+    continue_tracks(tx, Scope::Album(album_id), now, retargeter)?;
     if let Some(actor) = actor {
         settle_reviews(tx, album_id, "approved", Some(candidate_key), actor, now)?;
     }
@@ -372,6 +397,7 @@ pub fn confirm(
     album_id: &str,
     actor: &str,
     now: f64,
+    retargeter: &dyn TrackRetargeter,
 ) -> Result<String, IdentityError> {
     let before = snapshot(tx, album_id)?;
     let Some(release) = before
@@ -387,7 +413,7 @@ pub fn confirm(
     }
     make_persons(tx, album_id, &before, actor, now)?;
     join_replaced(tx, Scope::Album(album_id), now)?;
-    continue_tracks(tx, Scope::Album(album_id), now)?;
+    continue_tracks(tx, Scope::Album(album_id), now, retargeter)?;
     let join = join_copies_for_release(tx, &release, now)?.for_album(album_id);
     bump_catalog(tx)?;
     Ok(join.survivor_album_id)
@@ -631,6 +657,7 @@ pub fn approve(
     tx: &Transaction<'_>,
     album_id: &str,
     approved: &Approved<'_>,
+    retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
     let before = snapshot(tx, album_id)?;
     seal_persons_album(
@@ -666,7 +693,7 @@ pub fn approve(
     // The album now holds a person's match: an album its files replaced
     // joins it now, as after any choice.
     join_replaced(tx, Scope::Album(album_id), approved.now)?;
-    continue_tracks(tx, Scope::Album(album_id), approved.now)?;
+    continue_tracks(tx, Scope::Album(album_id), approved.now, retargeter)?;
     bump_catalog(tx)?;
     Ok(())
 }
@@ -695,6 +722,14 @@ pub struct Matched<'a> {
 /// edition becomes the person's first, as "Looks right" does, with the
 /// edition's undo kept; a v2 choice already is one.
 pub fn hand_match(tx: &Transaction<'_>, matched: &Matched<'_>) -> rusqlite::Result<()> {
+    hand_match_retargeting(tx, matched, &NoopTrackRetargeter)
+}
+
+pub(crate) fn hand_match_retargeting(
+    tx: &Transaction<'_>,
+    matched: &Matched<'_>,
+    retargeter: &dyn TrackRetargeter,
+) -> rusqlite::Result<()> {
     let album_id = matched.album_id;
     let now = matched.now;
     let before = snapshot(tx, album_id)?;
@@ -746,7 +781,7 @@ pub fn hand_match(tx: &Transaction<'_>, matched: &Matched<'_>) -> rusqlite::Resu
     )?;
     crate::management::automatic::queue(tx, album_id, now)?;
     join_replaced(tx, Scope::Album(album_id), now)?;
-    continue_tracks(tx, Scope::Album(album_id), now)?;
+    continue_tracks(tx, Scope::Album(album_id), now, retargeter)?;
     bump_catalog(tx)?;
     Ok(())
 }

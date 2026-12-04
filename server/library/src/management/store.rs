@@ -9,19 +9,23 @@
 //! history reads through the same queries. Plain SQL on a caller's
 //! connection; the service owns the transactions.
 
+use std::collections::HashMap;
+
 use crate::management::sql::OverrideSubject;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::after_apply::RefreshTarget;
 use super::models::{
-    DesiredDocument, Eligibility, HistoryFilter, HistoryItem, ItemDiff, ItemFacts, ItemFilter,
-    ItemPage, ItemScope, JobIntent, JobMode, Origin, PlannedItem, ResultItem, ResultPage,
-    ResultState, Revisions, Summary, TagScope,
+    AlbumBucket, AlbumFilter, AlbumPage, AlbumRiskTier, DesiredDocument, Eligibility,
+    HistoryFilter, HistoryItem, ItemDiff, ItemFacts, ItemFilter, ItemPage, ItemScope, JobIntent,
+    JobMode, Origin, PlannedAlbum, PlannedItem, ResultItem, ResultPage, ResultState, Revisions,
+    Summary, TagScope, album_will_fetch_on_apply, classify_album_bucket, classify_album_risk,
 };
 use super::reasons::{self, ItemReason};
 use super::sql::{
-    self, AppliedBundle, ItemRow, LiveUndo, RefreshJobs, SnapshotRow, TrackStateRow, UndoCountsRow,
-    WorkOutcome, WritableBundle,
+    self, ActivationPreflightAlbumRow, AlbumDisplayMetaRow, AlbumScopeRow, AppliedBundle,
+    BundleJournalState, ItemRow, LiveUndo, PreviewBundleItemRow, RefreshJobs, SnapshotRow,
+    TrackStateRow, UndoCountsRow, WorkOutcome, WritableBundle,
 };
 use crate::clock::at_secs;
 use crate::jobs::{
@@ -85,6 +89,13 @@ impl Snapshot {
                 .unwrap_or_default()
                 .to_owned()
         };
+        if value
+            .get("root_profiles")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|map| map.len() > 1)
+        {
+            return (String::new(), "Folder defaults".to_owned());
+        }
         (text("/profile/id"), text("/profile/name"))
     }
 }
@@ -171,6 +182,67 @@ pub fn insert_job(
             now: job.now,
         },
     )?;
+    insert_snapshot_row(tx, job, ManagementPhase::Planning)
+}
+
+/// Create a job already in `Ready` state with all its planned items stored in
+/// the same transaction so no worker claims it before `begin()` transitions it.
+pub fn insert_ready_job(
+    tx: &Transaction<'_>,
+    job: &NewJob<'_>,
+    items: &[PlannedItem],
+) -> Result<OperationJob, super::models::ManagementError> {
+    jobs::insert_ready(
+        tx,
+        &NewJobRow {
+            id: job.id,
+            kind: OperationKind::LibraryManagement,
+            requested_by: job.requested_by,
+            idempotency_key: job.idempotency_key,
+            catalog_revision: Some(job.catalog_revision),
+            expected_work_count: 0,
+            now: job.now,
+        },
+    )?;
+    insert_snapshot_row(tx, job, ManagementPhase::Ready)?;
+    let snap = snapshot(tx, job.id)?.ok_or_else(|| {
+        super::models::ManagementError::Store("inserted ready management job missing".to_owned())
+    })?;
+    if !items.is_empty() {
+        insert_items(tx, job.id, &snap, items, job.now)?;
+    }
+    Ok(snap.job)
+}
+
+/// Create a completed job snapshot (used when a single-pass auto-managed import
+/// writes files directly under the folder's pinned profile).
+pub fn insert_completed_job(
+    tx: &Transaction<'_>,
+    job: &NewJob<'_>,
+    terminal_code: &str,
+    work_count: i64,
+) -> Result<(), super::models::ManagementError> {
+    jobs::insert_completed(
+        tx,
+        &NewJobRow {
+            id: job.id,
+            kind: OperationKind::LibraryManagement,
+            requested_by: job.requested_by,
+            idempotency_key: job.idempotency_key,
+            catalog_revision: Some(job.catalog_revision),
+            expected_work_count: work_count,
+            now: job.now,
+        },
+        terminal_code,
+    )?;
+    insert_snapshot_row(tx, job, ManagementPhase::Complete)
+}
+
+fn insert_snapshot_row(
+    tx: &Transaction<'_>,
+    job: &NewJob<'_>,
+    phase: ManagementPhase,
+) -> Result<(), super::models::ManagementError> {
     tx.execute(
         crate::management::sql::INSERT_JOB.text(),
         params![
@@ -194,7 +266,7 @@ pub fn insert_job(
             serde_json::to_string(job.summary)?,
             job.origin.as_str(),
             job.proposed_settings_revision,
-            ManagementPhase::Planning,
+            phase,
         ],
     )?;
     Ok(())
@@ -270,6 +342,7 @@ pub fn clear_dead_chunk(
     if items + refs > 0 {
         tx.prepare_cached(crate::jobs::sql::PLAN_CHANGED.text())?
             .execute(params![job_id])?;
+        crate::jobs::bump_operation_stream(tx)?;
     }
     Ok(Cleared { items, refs })
 }
@@ -429,6 +502,415 @@ pub fn bundle_items(
     let mut statement = conn.prepare_cached(crate::management::sql::BUNDLE_ITEMS.text())?;
     let rows = statement.query_map(params![job_id, bundle_ordinal], map_item)?;
     rows.collect()
+}
+
+/// Unfiltered album-bundle counts per review bucket for a preview job.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PreviewBucketCounts {
+    pub ready: i64,
+    pub needs_call: i64,
+    pub organized: i64,
+}
+
+/// Count album bundles in each review bucket for `job_id` without view filters.
+pub fn preview_album_bucket_counts(
+    conn: &Connection,
+    job_id: &str,
+) -> rusqlite::Result<PreviewBucketCounts> {
+    conn.query_row(
+        sql::PREVIEW_ALBUM_BUCKET_COUNTS.text(),
+        params![job_id],
+        |row| {
+            Ok(PreviewBucketCounts {
+                ready: row.get(0)?,
+                needs_call: row.get(1)?,
+                organized: row.get(2)?,
+            })
+        },
+    )
+}
+
+/// One page of album-grouped bundles after `after_bundle_ordinal`.
+/// Never splits an album across pages and runs in a single connection snapshot.
+pub fn albums_page(
+    conn: &Connection,
+    job_id: &str,
+    after_bundle_ordinal: i64,
+    limit: i64,
+    filter: &AlbumFilter,
+) -> rusqlite::Result<AlbumPage> {
+    let search = filter
+        .search
+        .as_deref()
+        .map(droppedneedle_kernel::db::fold_text)
+        .filter(|text| !text.is_empty())
+        .map(|folded| {
+            let escaped = folded
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("%{escaped}%")
+        });
+    let mut bundles_stmt = conn.prepare_cached(sql::PREVIEW_ALBUM_BUNDLES.text())?;
+    let mut ordinals = bundles_stmt
+        .query_map(
+            params![
+                job_id,
+                after_bundle_ordinal,
+                filter.bucket.map(AlbumBucket::as_str),
+                filter.risk.map(AlbumRiskTier::as_str),
+                filter.root_id,
+                filter.change_kind,
+                search,
+                limit + 1,
+            ],
+            |row| row.get::<_, i64>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let has_more = ordinals.len() as i64 > limit;
+    ordinals.truncate(usize::try_from(limit).unwrap_or(0));
+    if ordinals.is_empty() {
+        return Ok(AlbumPage {
+            albums: Vec::new(),
+            next_after_bundle_ordinal: None,
+            has_more: false,
+        });
+    }
+    let next_after_bundle_ordinal = if has_more {
+        ordinals.last().copied()
+    } else {
+        None
+    };
+    let ordinals_json = serde_json::to_string(&ordinals).unwrap_or_else(|_| "[]".to_owned());
+    let mut items_stmt = conn.prepare_cached(sql::PREVIEW_BUNDLES_ITEMS.text())?;
+    let rows = items_stmt
+        .query_map(params![job_id, ordinals_json], PreviewBundleItemRow::read)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    struct GroupedBundle {
+        bundle_ordinal: i64,
+        local_album_id: Option<String>,
+        title: Option<String>,
+        album_artist_name: Option<String>,
+        year: Option<i64>,
+        has_cover: bool,
+        items: Vec<PlannedItem>,
+    }
+    let mut grouped: Vec<GroupedBundle> = Vec::new();
+    for row in rows {
+        let desired: DesiredDocument =
+            serde_json::from_str(&row.desired_document_json).unwrap_or_default();
+        let diff: ItemDiff = serde_json::from_str(&row.diff_json).unwrap_or_default();
+        let mut facts: ItemFacts = serde_json::from_str(&row.capability_json).unwrap_or_default();
+        if facts.reason.is_none()
+            && let Some(code) = row.reason_code
+        {
+            facts.reason = Some(ItemReason {
+                message: String::new(),
+                action: String::new(),
+                code,
+            });
+        }
+        let bundle_ordinal = row.bundle_ordinal;
+        let album_id_opt = row.local_album_id.clone().filter(|id| !id.is_empty());
+        let item = PlannedItem {
+            ordinal: row.ordinal,
+            bundle_ordinal,
+            album_id: row.local_album_id.unwrap_or_default(),
+            artist_id: row.local_artist_id,
+            album_revision: row.expected_album_revision.unwrap_or(0),
+            track_id: row.local_track_id,
+            source_root: row.expected_root_id,
+            source_rel: row.expected_relative_path,
+            dest_root: row.destination_root_id,
+            dest_rel: row.destination_relative_path,
+            eligibility: row.eligibility,
+            estimated_bytes: u64::try_from(row.estimated_temporary_bytes).unwrap_or(0),
+            fingerprint: row.expected_file_fingerprint,
+            desired,
+            diff,
+            facts,
+        };
+        match grouped.last_mut() {
+            Some(group) if group.bundle_ordinal == bundle_ordinal => group.items.push(item),
+            _ => grouped.push(GroupedBundle {
+                bundle_ordinal,
+                local_album_id: album_id_opt,
+                title: row.album_title,
+                album_artist_name: row.album_artist_name,
+                year: row.album_year,
+                has_cover: row.has_cover,
+                items: vec![item],
+            }),
+        }
+    }
+
+    let albums = grouped
+        .into_iter()
+        .map(|group| {
+            let fallback_title = group
+                .items
+                .first()
+                .and_then(|item| item.facts.catalog_album_title.clone())
+                .unwrap_or_default();
+            let fallback_artist = group
+                .items
+                .first()
+                .and_then(|item| item.facts.catalog_artist_name.clone());
+            let bucket = classify_album_bucket(&group.items);
+            let risk = classify_album_risk(&group.items);
+            let will_fetch_on_apply = album_will_fetch_on_apply(&group.items);
+            PlannedAlbum {
+                bundle_ordinal: group.bundle_ordinal,
+                local_album_id: group.local_album_id,
+                title: group.title.unwrap_or(fallback_title),
+                album_artist_name: group.album_artist_name.or(fallback_artist),
+                year: group.year,
+                has_cover: group.has_cover,
+                bucket,
+                risk,
+                will_fetch_on_apply,
+                items: group.items,
+            }
+        })
+        .collect();
+
+    Ok(AlbumPage {
+        albums,
+        next_after_bundle_ordinal,
+        has_more,
+    })
+}
+
+/// Persist updated `intent_json` on a management job snapshot.
+pub fn set_intent(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    intent: &JobIntent,
+    now: f64,
+) -> Result<(), super::models::ManagementError> {
+    tx.execute(
+        sql::SET_INTENT.text(),
+        params![
+            job_id,
+            serde_json::to_string(intent)?,
+            crate::clock::ms(now)
+        ],
+    )?;
+    Ok(())
+}
+
+/// Distinct roots holding indexed tracks for the given album ids.
+pub fn distinct_roots_of_albums(
+    conn: &Connection,
+    album_ids: &[String],
+) -> rusqlite::Result<Vec<String>> {
+    if album_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let json_ids = serde_json::to_string(album_ids).unwrap_or_else(|_| "[]".to_owned());
+    let mut stmt = conn.prepare_cached(sql::DISTINCT_ROOTS_OF_ALBUMS.text())?;
+    let rows = stmt.query_map(params![json_ids], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// Distinct live album ids whose apply work row in `job_id` failed.
+pub fn failed_live_albums(conn: &Connection, job_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(sql::FAILED_LIVE_ALBUMS.text())?;
+    let rows = stmt.query_map(params![job_id], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// True when `album_id` is live, has an accepted match, is not excluded, and
+/// is not taken over.
+pub fn album_clean_confirmed(conn: &Connection, album_id: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(sql::ALBUM_CLEAN_CONFIRMED.text())?
+        .query_row(params![album_id], |row| row.get(0))
+}
+
+/// Find the bundle ordinal of `album_id` inside preview `job_id`.
+pub fn find_album_bundle(
+    conn: &Connection,
+    job_id: &str,
+    album_id: &str,
+) -> rusqlite::Result<Option<i64>> {
+    conn.prepare_cached(sql::FIND_ALBUM_BUNDLE.text())?
+        .query_row(params![job_id, album_id], |row| row.get(0))
+}
+
+/// All plan items belonging to other writable bundles in `job_id`, grouped by
+/// `bundle_ordinal`.
+pub fn other_writable_bundle_items(
+    conn: &Connection,
+    job_id: &str,
+    exclude_bundle_ordinal: i64,
+) -> rusqlite::Result<Vec<Vec<PlannedItem>>> {
+    let mut stmt = conn.prepare_cached(sql::OTHER_WRITABLE_BUNDLE_ITEMS.text())?;
+    let items = stmt
+        .query_map(params![job_id, exclude_bundle_ordinal], map_item)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut groups: Vec<Vec<PlannedItem>> = Vec::new();
+    for item in items {
+        match groups.last_mut() {
+            Some(group)
+                if group
+                    .first()
+                    .is_some_and(|f| f.bundle_ordinal == item.bundle_ordinal) =>
+            {
+                group.push(item);
+            }
+            _ => groups.push(vec![item]),
+        }
+    }
+    Ok(groups)
+}
+
+/// Highest plan item ordinal currently present in `job_id` (or -1 if none).
+pub fn max_plan_ordinal(conn: &Connection, job_id: &str) -> rusqlite::Result<i64> {
+    conn.prepare_cached(sql::MAX_PLAN_ORDINAL.text())?
+        .query_row(params![job_id], |row| row.get(0))
+}
+
+/// Delete all plan items for `(job_id, bundle_ordinal)`.
+pub fn delete_bundle_items(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    bundle_ordinal: i64,
+) -> rusqlite::Result<usize> {
+    tx.prepare_cached(sql::DELETE_BUNDLE_ITEMS.text())?
+        .execute(params![job_id, bundle_ordinal])
+}
+
+/// Update `summary_json` and bump snapshot `row_revision`.
+pub fn update_snapshot_summary(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    summary: &Summary,
+    now: f64,
+) -> Result<(), super::models::ManagementError> {
+    tx.prepare_cached(sql::UPDATE_SNAPSHOT_SUMMARY.text())?
+        .execute(params![
+            job_id,
+            serde_json::to_string(summary)?,
+            crate::clock::ms(now)
+        ])?;
+    Ok(())
+}
+
+/// Display metadata for a single local album.
+#[derive(Debug, Clone)]
+pub struct AlbumDisplayMeta {
+    pub title: String,
+    pub album_artist_name: Option<String>,
+    pub year: Option<i64>,
+    pub has_cover: bool,
+}
+
+/// Album display metadata for a single album.
+pub fn album_display_meta(
+    conn: &Connection,
+    album_id: &str,
+) -> rusqlite::Result<Option<AlbumDisplayMeta>> {
+    conn.prepare_cached(sql::ALBUM_DISPLAY_META.text())?
+        .query_row(params![album_id], AlbumDisplayMetaRow::read)
+        .optional()
+        .map(|opt| {
+            opt.map(|r| AlbumDisplayMeta {
+                title: r.title,
+                album_artist_name: r.album_artist_name,
+                year: r.year,
+                has_cover: r.has_cover,
+            })
+        })
+}
+
+/// Pick one live matched album for stateless draft preview, optionally limited to `root_id`.
+pub fn pick_sample_matched_album(
+    conn: &Connection,
+    root_id: Option<&str>,
+) -> rusqlite::Result<Option<(String, i64)>> {
+    conn.prepare_cached(sql::PICK_SAMPLE_MATCHED_ALBUM.text())?
+        .query_row(params![root_id], AlbumScopeRow::read)
+        .optional()
+        .map(|opt| opt.map(|r| (r.id, r.row_revision)))
+}
+
+/// Look up one live album by id.
+pub fn album_by_id_if_live(
+    conn: &Connection,
+    album_id: &str,
+) -> rusqlite::Result<Option<(String, i64)>> {
+    conn.prepare_cached(sql::ALBUM_BY_ID_IF_LIVE.text())?
+        .query_row(params![album_id], AlbumScopeRow::read)
+        .optional()
+        .map(|opt| opt.map(|r| (r.id, r.row_revision)))
+}
+
+/// Candidate album metadata for stateless activation preflight sampling.
+#[derive(Debug, Clone)]
+pub struct PreflightAlbumCandidate {
+    pub id: String,
+    pub row_revision: i64,
+    pub title: String,
+    pub album_artist_name: Option<String>,
+    pub year: Option<i64>,
+    pub is_compilation: bool,
+    pub has_cover: bool,
+    pub max_disc: i64,
+    pub track_count: i64,
+    pub is_matched: bool,
+    pub is_flagged: bool,
+    pub is_unconfirmed: bool,
+    pub is_custom: bool,
+    pub is_excluded: bool,
+    pub is_taken_over: bool,
+    pub has_queue_error: bool,
+    pub is_organized: bool,
+}
+
+/// All live albums in `root_id` with lightweight stratification signals for
+/// stateless activation preflight (strictly read-only).
+pub fn activation_preflight_albums(
+    conn: &Connection,
+    root_id: &str,
+    profile_id: &str,
+    profile_revisions_json: &str,
+    naming_revision: &str,
+    tagging_scripts_key: &str,
+) -> rusqlite::Result<Vec<PreflightAlbumCandidate>> {
+    let mut stmt = conn.prepare_cached(sql::ACTIVATION_PREFLIGHT_ALBUMS.text())?;
+    let rows = stmt.query_map(
+        params![
+            root_id,
+            profile_id,
+            profile_revisions_json,
+            naming_revision,
+            tagging_scripts_key
+        ],
+        ActivationPreflightAlbumRow::read,
+    )?;
+    rows.map(|row| {
+        row.map(|r| PreflightAlbumCandidate {
+            id: r.id,
+            row_revision: r.row_revision,
+            title: r.title,
+            album_artist_name: r.album_artist_name,
+            year: r.year,
+            is_compilation: r.is_compilation,
+            has_cover: r.has_cover,
+            max_disc: r.max_disc,
+            track_count: r.track_count,
+            is_matched: r.is_matched,
+            is_flagged: r.is_flagged,
+            is_unconfirmed: r.is_unconfirmed,
+            is_custom: r.is_custom,
+            is_excluded: r.is_excluded,
+            is_taken_over: r.is_taken_over,
+            has_queue_error: r.has_queue_error,
+            is_organized: r.is_organized,
+        })
+    })
+    .collect()
 }
 
 /// Album bundles of a ready job that have something to write: ordinal,
@@ -665,12 +1147,13 @@ pub fn results(
     };
     let page = items_page(conn, job_id, after_ordinal, limit, &filter)?;
     let mut work = conn.prepare_cached(sql::WORK_RESULT.text())?;
-    let mut items = Vec::with_capacity(page.items.len());
+    let mut raw = Vec::with_capacity(page.items.len());
+    let mut bundle_ids: Vec<String> = Vec::new();
     for plan in page.items {
         let row = work
             .query_row(params![job_id, plan.bundle_ordinal], WorkOutcome::read)
             .optional()?;
-        let (work_state, failure, result) = match row {
+        let (work_state, failure, result, bundle_id) = match row {
             Some(WorkOutcome {
                 state,
                 failure_code: code,
@@ -682,12 +1165,15 @@ pub fn results(
                     .and_then(|text| serde_json::from_str(text).ok())
                     .unwrap_or(serde_json::Value::Null);
                 // The bundle is shown with the album's outcome.
-                if let Some(bundle_id) = bundle_id {
+                if let Some(bundle_id) = &bundle_id {
+                    if !bundle_ids.contains(bundle_id) {
+                        bundle_ids.push(bundle_id.clone());
+                    }
                     if result.is_null() {
                         result = serde_json::json!({});
                     }
                     if let Some(object) = result.as_object_mut() {
-                        object.insert("bundle_id".to_owned(), bundle_id.into());
+                        object.insert("bundle_id".to_owned(), bundle_id.clone().into());
                     }
                 }
                 let failure = result
@@ -700,7 +1186,7 @@ pub fn results(
                             action: String::new(),
                         })
                     });
-                (state.into(), failure, result)
+                (state.into(), failure, result, bundle_id)
             }
             None => {
                 let failure = if plan.eligibility.writes() {
@@ -708,14 +1194,55 @@ pub fn results(
                 } else {
                     plan.reason().cloned()
                 };
-                (ResultState::NotScheduled, failure, serde_json::Value::Null)
+                (
+                    ResultState::NotScheduled,
+                    failure,
+                    serde_json::Value::Null,
+                    None,
+                )
             }
         };
+        raw.push((plan, work_state, failure, result, bundle_id));
+    }
+    let mut journals_by_bundle: std::collections::HashMap<String, Vec<BundleJournalState>> =
+        std::collections::HashMap::new();
+    if !bundle_ids.is_empty() {
+        let json_ids = serde_json::to_string(&bundle_ids).unwrap_or_else(|_| "[]".to_owned());
+        let mut stmt = conn.prepare_cached(sql::BUNDLE_JOURNAL_STATES.text())?;
+        let rows = stmt.query_map(params![json_ids], BundleJournalState::read)?;
+        for row in rows {
+            let row = row?;
+            journals_by_bundle
+                .entry(row.bundle_id.clone())
+                .or_default()
+                .push(row);
+        }
+    }
+    let mut items = Vec::with_capacity(raw.len());
+    for (plan, work_state, failure, result, bundle_id) in raw {
+        let mut journal_states = Vec::new();
+        if let Some(rows) = bundle_id
+            .as_deref()
+            .and_then(|id| journals_by_bundle.get(id))
+        {
+            let track_id = plan.track_id.as_deref();
+            for row in rows {
+                let applies = match (&row.track_id, track_id) {
+                    (Some(row_track), Some(item_track)) => row_track == item_track,
+                    (None, _) => true,
+                    (Some(_), None) => true,
+                };
+                if applies && !journal_states.contains(&row.state) {
+                    journal_states.push(row.state.clone());
+                }
+            }
+        }
         items.push(ResultItem {
             plan,
             work_state,
             failure,
             result,
+            journal_states,
         });
     }
     Ok(ResultPage {
@@ -813,6 +1340,21 @@ pub fn undo_counts(conn: &Connection, job_id: &str, today: i64) -> rusqlite::Res
     })
 }
 
+/// Stale plan items of `job_id`: total count and up to 10 sample relative paths.
+pub fn stale_inputs(conn: &Connection, job_id: &str) -> rusqlite::Result<(i64, Vec<String>)> {
+    let count: i64 = conn.query_row(sql::STALE_INPUT_COUNT.text(), params![job_id], |row| {
+        row.get(0)
+    })?;
+    if count == 0 {
+        return Ok((0, Vec::new()));
+    }
+    let mut stmt = conn.prepare_cached(sql::STALE_SAMPLE_PATHS.text())?;
+    let paths = stmt
+        .query_map(params![job_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok((count, paths))
+}
+
 /// Files of a job with a saved original a baseline restore could use.
 pub fn baseline_available(conn: &Connection, job_id: &str) -> rusqlite::Result<i64> {
     conn.query_row(
@@ -822,10 +1364,34 @@ pub fn baseline_available(conn: &Connection, job_id: &str) -> rusqlite::Result<i
     )
 }
 
+/// Batched undo availability for a page of history jobs.
+fn history_undo_availability(
+    conn: &Connection,
+    job_ids: &[String],
+    today: i64,
+) -> rusqlite::Result<HashMap<String, (i64, Option<i64>)>> {
+    if job_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids_json = serde_json::to_string(job_ids).unwrap_or_else(|_| "[]".to_owned());
+    let mut stmt = conn.prepare_cached(sql::HISTORY_UNDO_AVAILABILITY.text())?;
+    let rows = stmt.query_map(
+        params![ids_json, today * crate::clock::DAY_MS, WorkState::Succeeded],
+        sql::HistoryUndoRow::read,
+    )?;
+    let mut out = HashMap::with_capacity(job_ids.len());
+    for row in rows {
+        let row = row?;
+        out.insert(row.job_id, (row.available, row.first_expiry_day));
+    }
+    Ok(out)
+}
+
 /// One page of management history, newest first.
 pub fn history(
     conn: &Connection,
     filter: &HistoryFilter,
+    today_day: i64,
 ) -> rusqlite::Result<(Vec<HistoryItem>, Option<TimeKey>)> {
     let (cursor_at, cursor_id) = filter
         .cursor
@@ -845,12 +1411,31 @@ pub fn history(
         cursor_id,
         filter.limit + 1,
     ])?;
-    let mut items = Vec::new();
+    let mut snapshots = Vec::new();
     while let Some(row) = rows.next()? {
-        let Some(snapshot) = map_snapshot(conn, row)? else {
-            continue;
-        };
+        if let Some(snapshot) = map_snapshot(conn, row)? {
+            snapshots.push(snapshot);
+        }
+    }
+    let more = snapshots.len() as i64 > filter.limit;
+    snapshots.truncate(usize::try_from(filter.limit).unwrap_or(0));
+
+    let undo_check_ids: Vec<String> = snapshots
+        .iter()
+        .filter(|snapshot| {
+            (snapshot.mode == "apply" || snapshot.mode == "automatic_apply")
+                && snapshot.phase == ManagementPhase::Complete
+                && snapshot.job.succeeded_count > 0
+        })
+        .map(|snapshot| snapshot.job.id.clone())
+        .collect();
+    let undo_map = history_undo_availability(conn, &undo_check_ids, today_day)?;
+
+    let mut items = Vec::with_capacity(snapshots.len());
+    for snapshot in snapshots {
         let (profile_id, profile_name) = snapshot.profile_label();
+        let (undo_available_count, first_expiry_day) =
+            undo_map.get(&snapshot.job.id).copied().unwrap_or((0, None));
         items.push(HistoryItem {
             summary: snapshot.summary(),
             selection: serde_json::from_str(&snapshot.selection_json).unwrap_or_default(),
@@ -861,12 +1446,13 @@ pub fn history(
             profile_name,
             profile_revision: snapshot.profile_revision,
             target_root_id: snapshot.target_root_id,
+            activation_preview: snapshot.proposed_settings_revision.is_some(),
             expires_at: snapshot.preview_expires_at,
+            undo_available_count,
+            undo_expires_at: first_expiry_day.map(|day| day as f64 * 86_400.0),
             job: snapshot.job,
         });
     }
-    let more = items.len() as i64 > filter.limit;
-    items.truncate(usize::try_from(filter.limit).unwrap_or(0));
     let next = if more {
         items
             .last()
@@ -966,6 +1552,68 @@ pub fn mark_restored(
         crate::management::sql::DROP_MANAGED_IDENTITY.text(),
         params![track_id],
     )?;
+    Ok(())
+}
+
+/// Record that an undo put one file back to its prior management state
+/// (or cleared its profile/identity columns when it was unmanaged before),
+/// keeping `last_operation_job_id` non-NULL and `last_outcome = 'undone'`.
+pub fn mark_undone(
+    tx: &Transaction<'_>,
+    track_id: &str,
+    prior: Option<&crate::publish::undo::PriorManagementState>,
+    job_id: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
+    let applied_profile_id = prior.and_then(|p| p.applied_profile_id.as_deref());
+    let (
+        applied_profile_revision,
+        applied_naming_script_revision,
+        applied_override_revision,
+        managed_root_id,
+        managed_path_revision,
+    ) = if applied_profile_id.is_some() {
+        (
+            prior.and_then(|p| p.applied_profile_revision.as_deref()),
+            prior.and_then(|p| p.applied_naming_script_revision.as_deref()),
+            prior.and_then(|p| p.applied_override_revision.as_deref()),
+            prior.and_then(|p| p.managed_root_id.as_deref()),
+            prior.and_then(|p| p.managed_path_revision.as_deref()),
+        )
+    } else {
+        (None, None, None, None, None)
+    };
+    tx.execute(
+        crate::management::sql::WRITE_UNDONE_STATE.text(),
+        params![
+            track_id,
+            applied_profile_id,
+            applied_profile_revision,
+            applied_naming_script_revision,
+            applied_override_revision,
+            managed_root_id,
+            managed_path_revision,
+            job_id,
+            crate::clock::ms(now),
+        ],
+    )?;
+    if let Some(prior) = prior.filter(|p| p.applied_profile_id.is_some()) {
+        tx.execute(
+            crate::management::sql::WRITE_MANAGED_IDENTITY.text(),
+            params![
+                track_id,
+                prior.applied_album_identity_revision,
+                prior.applied_track_identity_revision,
+                prior.applied_release_mbid.as_deref(),
+                prior.applied_release_track_mbid.as_deref(),
+            ],
+        )?;
+    } else {
+        tx.execute(
+            crate::management::sql::DROP_MANAGED_IDENTITY.text(),
+            params![track_id],
+        )?;
+    }
     Ok(())
 }
 
@@ -1191,4 +1839,25 @@ pub fn revert_tag_edit(
         }
     }
     Ok(())
+}
+
+/// Bump `library_operation_jobs` row and event revisions after an inline plan change.
+pub fn bump_plan_changed(tx: &Transaction<'_>, job_id: &str) -> rusqlite::Result<()> {
+    tx.prepare_cached(crate::jobs::sql::PLAN_CHANGED.text())?
+        .execute(params![job_id])?;
+    crate::jobs::bump_operation_stream(tx)
+}
+
+/// Look up the local track id currently indexed at `(root_id, relative_path)`.
+pub fn lookup_track_at_path(
+    conn: &Connection,
+    root_id: &str,
+    relative_path: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        crate::management::sql::PLAN_DUPLICATE.text(),
+        params![root_id, relative_path],
+        |row| row.get(0),
+    )
+    .optional()
 }

@@ -21,7 +21,11 @@ const IDEAS: Record<RotationIdea, { name: string; rule: string }> = {
 	lossless: { name: 'Lossless', rule: 'FLAC, WAV and ALAC files.' },
 	a_year_ago: { name: 'A year ago', rule: 'What you played this time a year ago.' },
 	decade: { name: 'A decade', rule: 'Songs from one decade.' },
-	long_ones: { name: 'Long ones', rule: 'Songs of 7 minutes or more.' }
+	long_ones: { name: 'Long ones', rule: 'Songs of 7 minutes or more.' },
+	needle_drop: {
+		name: 'Needle Drop',
+		rule: 'Your 100 most played songs this year, most played first.'
+	}
 };
 
 /** The ideas whose 50 songs are drawn again each Monday. */

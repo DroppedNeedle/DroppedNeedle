@@ -225,7 +225,7 @@
 				</div>
 			</Card>
 		{:else if releases && releases.length > 0}
-			<div class="space-y-3 border-l-2 border-accent/20 pl-6">
+			<div class="space-y-3 border-l border-line pl-6">
 				{#each releases as release (release.tag_name)}
 					<div
 						class="collapse collapse-arrow bg-base-200 rounded-box shadow-md border border-base-content/5 hover:shadow-lg hover:border-accent/10 transition-all duration-200 relative"

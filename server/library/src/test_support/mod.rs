@@ -250,7 +250,7 @@ impl crate::publish::session::Publishing {
         let mut cell = self
             .core
             .publish
-            .lock()
+            .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if cell.refresh(&registry, &self.core.root_dirs).is_ok()
             && let Ok(open) = cell.open()
@@ -266,7 +266,7 @@ impl crate::publish::session::Publishing {
         let mut cell = self
             .core
             .publish
-            .lock()
+            .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if cell.refresh(&registry, &self.core.root_dirs).is_ok()
             && let Ok(open) = cell.open()
@@ -287,7 +287,7 @@ impl crate::publish::session::Publishing {
         let mut cell = self
             .core
             .publish
-            .lock()
+            .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if cell.refresh(&registry, &self.core.root_dirs).is_ok()
             && let Ok(open) = cell.open()
@@ -307,7 +307,15 @@ pub fn reconcile_with_seams(
     clock: &dyn Clock,
     seams: Seams,
 ) -> Result<Vec<BundleRecovery>, PublishError> {
-    reconcile_with(db, sandbox, jobs, clock, seams)
+    reconcile_with(
+        db,
+        sandbox,
+        jobs,
+        clock,
+        seams,
+        &crate::scan::watcher::WatcherSync::default(),
+        &crate::wiring::NoopTrackRetargeter,
+    )
 }
 
 /// Fixed resolver for tests and single-config runtimes.

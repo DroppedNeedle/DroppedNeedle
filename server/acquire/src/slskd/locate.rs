@@ -5,9 +5,12 @@
 //! skipped. Exact spelling is always tried before a normalized alias, and a
 //! fuzzy track-number/title fallback runs last. Alias lookup is bounded and
 //! fail-closed on purpose: confined to the resolved mount, regular files
-//! only, and a hit only when exactly one matching file exists.
+//! only, and a hit only when exactly one matching file exists, or when every
+//! matching file holds the same bytes (slskd files a repeated download of a
+//! track under a numbered name).
 
 use std::collections::HashSet;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
@@ -17,6 +20,16 @@ use crate::landing::confine::{self, FolderFault, Place};
 
 /// Shared cap for all normalized fallback directory entries.
 const MAX_WALK_ENTRIES: usize = 10_000;
+
+/// Most candidates compared byte by byte to see whether they are copies of one
+/// file; more stay ambiguous.
+const MAX_IDENTICAL_CANDIDATES: usize = 8;
+
+/// Largest file read for that comparison; a bigger one stays ambiguous.
+const MAX_COMPARE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Read size for that comparison.
+const COMPARE_CHUNK: usize = 64 * 1024;
 
 /// Locator bound to the configured mounts. Sync filesystem I/O only; the
 /// repository offloads every call off the async runtime.
@@ -47,6 +60,11 @@ impl Locator {
     /// final size rejection for that case belongs to the verifier
     /// (`SIZE_MISMATCH`), not the locator. Unknown size keeps the old
     /// name-only behavior everywhere.
+    ///
+    /// Several candidates left by the alias and fuzzy lookups resolve only when
+    /// every one holds the same bytes (slskd keeps a repeated download as a
+    /// numbered copy): the first path in sorted order is taken. Copies that
+    /// differ, cannot be read, or are too many stay ambiguous (issue #897).
     #[must_use]
     pub fn locate_file(
         &self,
@@ -97,6 +115,18 @@ impl Locator {
             candidate.is_file().then_some(candidate)
         };
 
+        // 0. Parent + disc/sub folder: {mount}/{parts[len-3]}/{parts[len-2]}/{basename}.
+        // Checked before leaf-only so `Box Set/Disc 1/01.flac` prefers
+        // `{mount}/Box Set/Disc 1/` over an unrelated `{mount}/Disc 1/`.
+        if parts.len() >= 3 {
+            let grand = mount.join(parts[parts.len() - 3]);
+            if !is_link(&grand)
+                && let Some(nested) = find_direct_exact(&grand.join(parts[parts.len() - 2]))
+                && direct_hit_usable(&nested)
+            {
+                return Some(nested);
+            }
+        }
         // 1. slskd's common layout: {mount}/{leaf remote folder}/{filename}.
         if parts.len() >= 2
             && let Some(leaf) = find_direct_exact(&mount.join(parts[parts.len() - 2]))
@@ -112,14 +142,17 @@ impl Locator {
         }
         // 3. Peers that file by username: walk {mount}/{username}/ at any
         // depth (scoped so a same-named track from another peer cannot
-        // be picked up).
+        // be picked up), preferring candidates whose parent folders match
+        // the remote path suffix before bare basename fallback.
         let user_root = if username.is_empty() {
             None
         } else {
             within_mount(&mount.join(username)).filter(|root| root.is_dir())
         };
         if let Some(root) = &user_root
-            && let Some(hit) = walk_find(root, &mount, &|entry| entry.file_name() == basename)
+            && let Some(hit) = walk_find_preferring_parents(root, &mount, &parts, &|entry| {
+                entry.file_name() == basename
+            })
         {
             return Some(hit);
         }
@@ -146,7 +179,7 @@ impl Locator {
         if let (Some(want), Some(root)) = (expected_size, &user_root)
             && root.is_dir()
         {
-            let hit = walk_find(root, &mount, &|entry| {
+            let hit = walk_find_preferring_parents(root, &mount, &parts, &|entry| {
                 entry
                     .metadata()
                     .map(|meta| meta.len() as i64 == want)
@@ -157,8 +190,9 @@ impl Locator {
             }
         }
         // 6. Whole-mount exact-name fallback for a file nested deeper than
-        // the cheap steps look. Validates byte size when known.
-        let hit = walk_find(&mount, &mount, &|entry| {
+        // the cheap steps look. Validates byte size when known and prefers
+        // candidates matching the remote parent folders.
+        let hit = walk_find_preferring_parents(&mount, &mount, &parts, &|entry| {
             if entry.file_name() != basename {
                 return false;
             }
@@ -179,6 +213,25 @@ impl Locator {
         // cross peers merely because an unrelated same-sized file happens to
         // be encountered first.
         let mut budget = EntryBudget::new(MAX_WALK_ENTRIES);
+        if parts.len() >= 3 {
+            let grand = mount.join(parts[parts.len() - 3]);
+            if !is_link(&grand) {
+                match find_normalised_in_directory(
+                    &grand.join(parts[parts.len() - 2]),
+                    &mount,
+                    &normalised_basename,
+                    expected_size,
+                    &mut budget,
+                ) {
+                    AliasOutcome::Hit(path) => return Some(path),
+                    AliasOutcome::FailClosed(kind, count) => {
+                        log_unlocatable(&mount, basename, size, kind, count);
+                        return None;
+                    }
+                    AliasOutcome::NotFound => {}
+                }
+            }
+        }
         if parts.len() >= 2 {
             match find_normalised_in_directory(
                 &mount.join(parts[parts.len() - 2]),
@@ -215,6 +268,7 @@ impl Locator {
             match walk_find_normalised(
                 root,
                 &mount,
+                &parts,
                 basename,
                 &normalised_basename,
                 expected_size,
@@ -231,6 +285,7 @@ impl Locator {
         match walk_find_normalised(
             &mount,
             &mount,
+            &parts,
             basename,
             &normalised_basename,
             expected_size,
@@ -249,8 +304,9 @@ impl Locator {
         // as "NN. Title" inside an album folder (issue #229).
         // Fail-closed like the NFC phases: confined to the mount, regular
         // files only, sharing the same budget, a hit only when exactly one
-        // candidate matches. The peer scope runs first; the mount-wide sweep
-        // stays behind a mandatory exact byte-size gate.
+        // candidate matches or every candidate holds the same bytes. The peer
+        // scope runs first; the mount-wide sweep stays behind a mandatory exact
+        // byte-size gate.
         let expected_key = fuzzy_file_key(basename);
         if let Some(root) = &user_root
             && root.is_dir()
@@ -903,18 +959,51 @@ enum FailKind {
     None,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum AliasOutcome {
     Hit(PathBuf),
     FailClosed(FailKind, usize),
     NotFound,
 }
 
-/// Find the first matching regular file under `root`.
+/// How many trailing remote parent folders `candidate` matches (2 when both
+/// grandparent and immediate parent match, 1 when immediate parent matches,
+/// 0 otherwise).
+fn parent_suffix_rank(candidate: &Path, parts: &[&str]) -> usize {
+    if parts.len() < 2 {
+        return 0;
+    }
+    let Some(parent_name) = candidate
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy())
+    else {
+        return 0;
+    };
+    if !matches_sanitised_folder(&parent_name, parts[parts.len() - 2]) {
+        return 0;
+    }
+    if parts.len() >= 3
+        && let Some(grand_name) = candidate
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy())
+        && matches_sanitised_folder(&grand_name, parts[parts.len() - 3])
+    {
+        return 2;
+    }
+    1
+}
+
+/// Find the best matching regular file under `root`, preferring candidates
+/// whose trailing parent folder(s) match `parts` over bare basename hits.
 /// Bounded, confined to the resolved mount, and keyed by resolved directory
 /// paths so in-mount symlink loops cannot revisit forever.
-fn walk_find(
+fn walk_find_preferring_parents(
     root: &Path,
     mount: &Path,
+    parts: &[&str],
     predicate: &dyn Fn(&std::fs::DirEntry) -> bool,
 ) -> Option<PathBuf> {
     let mount = mount.canonicalize().ok()?;
@@ -925,6 +1014,14 @@ fn walk_find(
     let mut stack = vec![root];
     let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
     let mut seen = 0;
+    let mut best: Option<(usize, PathBuf)> = None;
+    let max_possible_rank = if parts.len() >= 3 {
+        2
+    } else if parts.len() >= 2 {
+        1
+    } else {
+        0
+    };
     while let Some(current) = stack.pop() {
         let current = current.canonicalize().ok()?;
         if !current.starts_with(&mount) || !current.is_dir() || !seen_dirs.insert(current.clone()) {
@@ -934,7 +1031,7 @@ fn walk_find(
         for entry in entries.flatten() {
             seen += 1;
             if seen > MAX_WALK_ENTRIES {
-                return None;
+                return best.map(|(_, path)| path);
             }
             if is_link(&entry.path()) {
                 continue;
@@ -950,10 +1047,22 @@ fn walk_find(
             if !resolved.is_file() || !predicate(&entry) {
                 continue;
             }
-            return Some(resolved);
+            let rank = parent_suffix_rank(&resolved, parts);
+            if max_possible_rank == 0 {
+                return Some(resolved);
+            }
+            let replace = match &best {
+                None => true,
+                Some((best_rank, best_path)) => {
+                    rank > *best_rank || (rank == *best_rank && resolved < *best_path)
+                }
+            };
+            if replace {
+                best = Some((rank, resolved));
+            }
         }
     }
-    None
+    best.map(|(_, path)| path)
 }
 
 /// Whether `path` is itself a symbolic link. A finished download is never
@@ -1006,26 +1115,206 @@ fn find_normalised_in_directory(
             continue;
         }
         matches.insert(resolved);
-        if matches.len() > 1 {
+        if matches.len() > MAX_IDENTICAL_CANDIDATES {
             return AliasOutcome::FailClosed(FailKind::Ambiguous, matches.len());
         }
     }
-    match matches.into_iter().next() {
-        Some(hit) => AliasOutcome::Hit(hit),
-        None => AliasOutcome::NotFound,
-    }
+    pick_identical(mount, matches)
 }
 
 /// One normalized alias under `root`, confined and loop-safe. When the
 /// size-gated set is empty but the expected size is known, the
 /// already-collected in-memory alias set is retried without the size gate:
 /// exactly one alias resolves (size rejection is then the verifier's job), zero
-/// stays not-found, several fail closed as ambiguous. The ungated retry keeps
+/// stays not-found, several fail closed as ambiguous unless they hold the same
+/// bytes. The ungated retry keeps
 /// non-exact aliases only: an exact-named file whose bytes mismatch is a stale
 /// file from another peer's folder (issue #397), never a Unicode-drift alias.
+fn pick_unique_preferring_parents(
+    mount: &Path,
+    matches: HashSet<PathBuf>,
+    parts: &[&str],
+) -> AliasOutcome {
+    let best_rank = matches
+        .iter()
+        .map(|path| parent_suffix_rank(path, parts))
+        .max()
+        .unwrap_or(0);
+    if best_rank > 0 {
+        let preferred: HashSet<PathBuf> = matches
+            .into_iter()
+            .filter(|path| parent_suffix_rank(path, parts) == best_rank)
+            .collect();
+        return pick_identical(mount, preferred);
+    }
+    pick_identical(mount, matches)
+}
+
+/// The outcome for candidates that all passed the same name and size tests.
+/// One is a hit. Several are a hit only when every one holds exactly the same
+/// bytes, as when slskd files a repeated download under a numbered name: the
+/// first path in sorted order is then taken. Different bytes, an unreadable
+/// file, a non-regular file or link, or too many candidates stay ambiguous.
+fn pick_identical(mount: &Path, matches: HashSet<PathBuf>) -> AliasOutcome {
+    let mut paths: Vec<PathBuf> = matches.into_iter().collect();
+    paths.sort();
+    let count = paths.len();
+    if count > 1 && (count > MAX_IDENTICAL_CANDIDATES || !all_byte_identical(mount, &paths)) {
+        return AliasOutcome::FailClosed(FailKind::Ambiguous, count);
+    }
+    match paths.into_iter().next() {
+        Some(hit) => AliasOutcome::Hit(hit),
+        None => AliasOutcome::NotFound,
+    }
+}
+
+/// Whether every path beneath `mount` opens as a regular file with the same
+/// bytes as the first. Opens every candidate through `confine::open_beneath`
+/// (no-follow, non-blocking, regular files only), checks all lengths up front,
+/// deduplicates hardlinks on Unix, and compares the remaining open handles in
+/// lockstep chunks. Any I/O or confinement error is logged and answers `false`.
+fn all_byte_identical(mount: &Path, paths: &[PathBuf]) -> bool {
+    if paths.len() < 2 || paths.len() > MAX_IDENTICAL_CANDIDATES {
+        return false;
+    }
+    let folders = [mount.to_path_buf()];
+    let mut first_file: Option<std::fs::File> = None;
+    let mut first_len = 0_u64;
+    #[cfg(unix)]
+    let mut seen_inodes: Vec<(u64, u64)> = Vec::with_capacity(paths.len());
+    let mut others: Vec<std::fs::File> = Vec::with_capacity(paths.len() - 1);
+
+    for path in paths {
+        let file = match confine::open_beneath(&folders, path) {
+            Ok(file) => file,
+            Err(err) => {
+                log_compare_io_error("open", &err);
+                return false;
+            }
+        };
+        let meta = match file.metadata() {
+            Ok(meta) => meta,
+            Err(err) => {
+                log_compare_io_error("stat", &err);
+                return false;
+            }
+        };
+        let len = meta.len();
+        if len > MAX_COMPARE_BYTES {
+            return false;
+        }
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt as _;
+            (meta.dev(), meta.ino())
+        };
+        if first_file.is_none() {
+            first_len = len;
+            #[cfg(unix)]
+            seen_inodes.push(inode);
+            first_file = Some(file);
+            continue;
+        }
+        if len != first_len {
+            return false;
+        }
+        #[cfg(unix)]
+        if seen_inodes.contains(&inode) {
+            continue;
+        } else {
+            seen_inodes.push(inode);
+        }
+        others.push(file);
+    }
+
+    let Some(mut first) = first_file else {
+        return false;
+    };
+    if others.is_empty() {
+        return true;
+    }
+
+    let mut first_chunk = vec![0_u8; COMPARE_CHUNK];
+    let mut other_chunk = vec![0_u8; COMPARE_CHUNK];
+    let mut read_total = 0_u64;
+    loop {
+        let first_read = match fill_chunk(&mut first, &mut first_chunk) {
+            Ok(read) => read,
+            Err(err) => {
+                log_compare_io_error("read", &err);
+                return false;
+            }
+        };
+        if first_read == 0 {
+            if read_total != first_len {
+                return false;
+            }
+            for other in &mut others {
+                match fill_chunk(other, &mut other_chunk[..1]) {
+                    Ok(0) => {}
+                    Ok(_) => return false,
+                    Err(err) => {
+                        log_compare_io_error("read", &err);
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        read_total = read_total.saturating_add(first_read as u64);
+        if read_total > MAX_COMPARE_BYTES || read_total > first_len {
+            return false;
+        }
+        for other in &mut others {
+            let other_read = match fill_chunk(other, &mut other_chunk[..first_read]) {
+                Ok(read) => read,
+                Err(err) => {
+                    log_compare_io_error("read", &err);
+                    return false;
+                }
+            };
+            if other_read != first_read || other_chunk[..other_read] != first_chunk[..first_read] {
+                return false;
+            }
+        }
+    }
+}
+
+/// Log an I/O or confinement failure from [`all_byte_identical`] without
+/// exposing candidate paths, usernames, or raw error text.
+fn log_compare_io_error(stage: &'static str, err: &std::io::Error) {
+    if droppedneedle_kernel::beneath::met_a_link(err) {
+        tracing::warn!(
+            stage,
+            "slskd identical-copy check met a link beneath the downloads mount; refusing candidate"
+        );
+    } else {
+        tracing::debug!(
+            stage,
+            error_kind = ?err.kind(),
+            "slskd identical-copy check could not read candidate"
+        );
+    }
+}
+
+/// Fill `chunk` from `file`, stopping early only at the end of the file.
+fn fill_chunk(file: &mut std::fs::File, chunk: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < chunk.len() {
+        match file.read(&mut chunk[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(filled)
+}
+
 fn walk_find_normalised(
     root: &Path,
     mount: &Path,
+    parts: &[&str],
     basename: &str,
     normalised_basename: &str,
     expected_size: Option<i64>,
@@ -1081,23 +1370,14 @@ fn walk_find_normalised(
                 }
                 matches.insert(resolved);
             }
-            if matches.len() > 1 {
-                return AliasOutcome::FailClosed(FailKind::Ambiguous, matches.len());
-            }
         }
     }
-    if let Some(hit) = matches.into_iter().next() {
-        return AliasOutcome::Hit(hit);
-    }
-    if expected_size.is_some() {
-        if ungated.len() == 1 {
-            return AliasOutcome::Hit(ungated.into_iter().next().unwrap_or_default());
+    match pick_unique_preferring_parents(mount, matches, parts) {
+        AliasOutcome::NotFound if expected_size.is_some() => {
+            pick_unique_preferring_parents(mount, ungated, parts)
         }
-        if ungated.len() > 1 {
-            return AliasOutcome::FailClosed(FailKind::Ambiguous, ungated.len());
-        }
+        outcome => outcome,
     }
-    AliasOutcome::NotFound
 }
 
 /// Log a fail-closed miss with the minimal shape:
@@ -1305,15 +1585,12 @@ fn walk_find_fuzzy(
                 continue;
             }
             matches.insert(resolved);
-            if matches.len() > 1 {
+            if matches.len() > MAX_IDENTICAL_CANDIDATES {
                 return AliasOutcome::FailClosed(FailKind::Ambiguous, matches.len());
             }
         }
     }
-    match matches.into_iter().next() {
-        Some(hit) => AliasOutcome::Hit(hit),
-        None => AliasOutcome::NotFound,
-    }
+    pick_identical(mount, matches)
 }
 
 #[cfg(test)]
@@ -1651,5 +1928,358 @@ mod tests {
             .locate_for_removal("alice", r"@@music\Locked\01.flac", Some(6))
             .expect_err("unreadable album folder must surface I/O error");
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn locate_file_distinguishes_multidisc_parent_and_leaf_folders() {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("locate-multidisc")
+            .expect("scratch");
+        let mount = scratch
+            .path()
+            .canonicalize()
+            .expect("canon")
+            .join("downloads");
+        std::fs::create_dir_all(&mount).expect("mount");
+
+        // Unrelated top-level Disc 1/01.flac plus Box Set/Disc 1 & Disc 2.
+        let top_disc1 = mount.join("Disc 1/01.flac");
+        let box_disc1 = mount.join("Box Set/Disc 1/01.flac");
+        let box_disc2 = mount.join("Box Set/Disc 2/01.flac");
+        for (path, bytes) in [
+            (&top_disc1, b"top-11" as &[u8]),
+            (&box_disc1, b"box-11"),
+            (&box_disc2, b"box-22"),
+        ] {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, bytes).expect("write");
+        }
+
+        // Deep peer layout with same-size files across Disc 1 and Disc 2.
+        let peer_disc1 = mount.join("peer/Nested/Anthology/Disc 1/01.flac");
+        let peer_disc2 = mount.join("peer/Nested/Anthology/Disc 2/01.flac");
+        for path in [&peer_disc1, &peer_disc2] {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, b"same-size").expect("write");
+        }
+
+        // NFC alias across Disc 1 and Disc 2 under deep folder.
+        let nfc_disc1 = mount.join("peer/Cafe/Disc 1/01 Cafe\u{0301}.flac");
+        let nfc_disc2 = mount.join("peer/Cafe/Disc 2/01 Cafe\u{0301}.flac");
+        for path in [&nfc_disc1, &nfc_disc2] {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, b"nfc-audio").expect("write");
+        }
+
+        let locator = Locator::new(mount.clone(), None);
+        assert_eq!(
+            locator.locate_file("alice", r"@@music\Box Set\Disc 1\01.flac", Some(6)),
+            Some(box_disc1),
+            "step 0 must prefer Box Set/Disc 1 over unrelated top-level Disc 1"
+        );
+        assert_eq!(
+            locator.locate_file("alice", r"@@music\Box Set\Disc 2\01.flac", Some(6)),
+            Some(box_disc2),
+            "step 0 must resolve Box Set/Disc 2 directly"
+        );
+        assert_eq!(
+            locator.locate_file("peer", r"@@share\Anthology\Disc 2\01.flac", Some(9)),
+            Some(peer_disc2),
+            "recursive peer walk must prefer Disc 2 parent suffix over Disc 1"
+        );
+        assert_eq!(
+            locator.locate_file(
+                "peer",
+                "@@share\\Cafe\\Disc 2\\01 Caf\u{00e9}.flac",
+                Some(9)
+            ),
+            Some(nfc_disc2),
+            "NFC walk must disambiguate Disc 2 by parent suffix"
+        );
+    }
+
+    /// Scratch downloads mount holding the given files (relative path, bytes).
+    fn mount_with(
+        label: &str,
+        files: &[(&str, &[u8])],
+    ) -> (droppedneedle_kernel::test_support::ScratchDir, PathBuf) {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new(label).expect("scratch");
+        let mount = scratch
+            .path()
+            .canonicalize()
+            .expect("canon")
+            .join("downloads");
+        for (relative, bytes) in files {
+            let path = mount.join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&path, bytes).expect("write");
+        }
+        (scratch, mount)
+    }
+
+    // slskd files a repeated download as `{name}_{ticks}{ext}`; the plain name
+    // is gone (imported earlier), so only the numbered copies are left.
+    const FIRST_COPY: &str = "Album/Artist - Album - 02 - Track_639000000000000001.flac";
+    const SECOND_COPY: &str = "Album/Artist - Album - 02 - Track_639000000000000002.flac";
+    const WANTED_TRACK: &str = r"@@music\Album\Artist - Album - 02 - Track.flac";
+    const WANTED_CAFE: &str = "@@share\\Cafe\\01 Caf\u{00e9}.flac";
+
+    #[test]
+    fn locate_file_takes_the_first_of_byte_identical_copies() {
+        // Longer than one comparison chunk.
+        let audio = vec![7_u8; 200_000];
+        let (_scratch, mount) = mount_with(
+            "locate-identical-fuzzy",
+            &[(FIRST_COPY, &audio), (SECOND_COPY, &audio)],
+        );
+        assert_eq!(
+            Locator::new(mount.clone(), None).locate_file("alice", WANTED_TRACK, Some(200_000)),
+            Some(mount.join(FIRST_COPY)),
+        );
+    }
+
+    #[test]
+    fn locate_file_takes_the_first_identical_copy_in_the_peers_folder() {
+        let audio = vec![7_u8; 200_000];
+        let (_scratch, mount) = mount_with(
+            "locate-identical-peer",
+            &[
+                (&format!("alice/{FIRST_COPY}"), &audio),
+                (&format!("alice/{SECOND_COPY}"), &audio),
+            ],
+        );
+        assert_eq!(
+            Locator::new(mount.clone(), None).locate_file("alice", WANTED_TRACK, None),
+            Some(mount.join(format!("alice/{FIRST_COPY}"))),
+            "size unknown"
+        );
+    }
+
+    #[test]
+    fn locate_file_takes_the_first_identical_unicode_alias() {
+        // The same name in two folders, neither matching the remote folder.
+        let audio = vec![7_u8; 200_000];
+        let (_scratch, mount) = mount_with(
+            "locate-identical-nfc",
+            &[
+                ("A/01 Cafe\u{0301}.flac", &audio),
+                ("B/01 Cafe\u{0301}.flac", &audio),
+            ],
+        );
+        assert_eq!(
+            Locator::new(mount.clone(), None).locate_file("bob", WANTED_CAFE, Some(200_000)),
+            Some(mount.join("A/01 Cafe\u{0301}.flac")),
+        );
+    }
+
+    #[test]
+    fn locate_file_refuses_copies_that_differ_or_cannot_be_compared() {
+        let audio = vec![7_u8; 200_000];
+        let mut other_tail = audio.clone();
+        other_tail[199_999] = 8;
+        let shorter = &audio[..199_999];
+
+        // Same size, bytes differ only in the last chunk.
+        let (_scratch, mount) = mount_with(
+            "locate-differ-bytes",
+            &[(FIRST_COPY, &audio), (SECOND_COPY, &other_tail)],
+        );
+        assert_eq!(
+            Locator::new(mount, None).locate_file("alice", WANTED_TRACK, Some(200_000)),
+            None,
+            "same size, different bytes"
+        );
+
+        // Different sizes (no expected size to filter them first).
+        let (_scratch, mount) = mount_with(
+            "locate-differ-size",
+            &[
+                (&format!("alice/{FIRST_COPY}"), &audio),
+                (&format!("alice/{SECOND_COPY}"), shorter),
+            ],
+        );
+        assert_eq!(
+            Locator::new(mount, None).locate_file("alice", WANTED_TRACK, None),
+            None,
+            "different sizes"
+        );
+
+        // Unicode alias phase with different bytes.
+        let (_scratch, mount) = mount_with(
+            "locate-differ-nfc",
+            &[
+                ("A/01 Cafe\u{0301}.flac", &audio),
+                ("B/01 Cafe\u{0301}.flac", &other_tail),
+            ],
+        );
+        assert_eq!(
+            Locator::new(mount, None).locate_file("bob", WANTED_CAFE, Some(200_000)),
+            None,
+            "alias with different bytes"
+        );
+
+        // Nine identical copies are one more than are compared.
+        let names: Vec<String> = (1..=9)
+            .map(|n| format!("Album/Artist - Album - 02 - Track_63900000000000000{n}.flac"))
+            .collect();
+        let files: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), audio.as_slice()))
+            .collect();
+        let (_scratch, mount) = mount_with("locate-too-many", &files);
+        assert_eq!(
+            Locator::new(mount, None).locate_file("alice", WANTED_TRACK, Some(200_000)),
+            None,
+            "too many copies"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_file_refuses_identical_looking_copies_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct RestoreMode(PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+            }
+        }
+
+        let audio = vec![7_u8; 200_000];
+        let (_scratch, mount) = mount_with(
+            "locate-unreadable",
+            &[(FIRST_COPY, &audio), (SECOND_COPY, &audio)],
+        );
+        let locked = mount.join(SECOND_COPY);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let _guard = RestoreMode(locked.clone());
+        if std::fs::File::open(&locked).is_ok() {
+            // Running as root: the mode does not stop the read.
+            return;
+        }
+        assert_eq!(
+            Locator::new(mount, None).locate_file("alice", WANTED_TRACK, Some(200_000)),
+            None,
+        );
+    }
+
+    #[test]
+    fn locate_for_removal_still_refuses_identical_copies() {
+        let audio = vec![7_u8; 200_000];
+        let (_scratch, mount) = mount_with(
+            "locate-removal-identical",
+            &[
+                (FIRST_COPY, &audio),
+                (SECOND_COPY, &audio),
+                ("Album_ Sanitised_/01.flac", &audio),
+                ("Album Sanitised/01.flac", &audio),
+            ],
+        );
+        let locator = Locator::new(mount, None);
+        // Numbered copies are not the file that was enqueued.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", WANTED_TRACK, Some(200_000))
+                .expect("locates"),
+            None
+        );
+        // Two sanitised folders match the same remote folder.
+        assert_eq!(
+            locator
+                .locate_for_removal("alice", r"@@music\Album: Sanitised?\01.flac", Some(200_000))
+                .expect("locates"),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pick_identical_refuses_symlinks_and_non_regular_files() {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("locate-pick-confine")
+            .expect("scratch");
+        let base = scratch.path().canonicalize().expect("canon");
+        let mount = base.join("downloads");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&mount).expect("mount");
+        std::fs::create_dir_all(&outside).expect("outside");
+
+        let audio = vec![7_u8; 4096];
+        let real = mount.join("01_a.flac");
+        let secret = outside.join("secret.flac");
+        std::fs::write(&real, &audio).expect("real");
+        std::fs::write(&secret, &audio).expect("secret");
+
+        let link = mount.join("01_b.flac");
+        std::os::unix::fs::symlink(&secret, &link).expect("symlink");
+
+        let matches = HashSet::from([real.clone(), link]);
+        assert_eq!(
+            pick_identical(&mount, matches),
+            AliasOutcome::FailClosed(FailKind::Ambiguous, 2),
+            "symlink to an outside file must not be followed"
+        );
+
+        // A FIFO alongside an empty regular file must fail closed immediately
+        // without blocking on open.
+        let empty = mount.join("02_a.flac");
+        std::fs::write(&empty, b"").expect("empty");
+        let fifo = mount.join("02_b.flac");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed");
+
+        let fifo_matches = HashSet::from([empty, fifo]);
+        assert_eq!(
+            pick_identical(&mount, fifo_matches),
+            AliasOutcome::FailClosed(FailKind::Ambiguous, 2),
+            "FIFO must be rejected without blocking"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pick_identical_accepts_hardlinks_in_sorted_order() {
+        let scratch = droppedneedle_kernel::test_support::ScratchDir::new("locate-pick-hardlink")
+            .expect("scratch");
+        let base = scratch.path().canonicalize().expect("canon");
+        let mount = base.join("downloads");
+        std::fs::create_dir_all(&mount).expect("mount");
+
+        let audio = vec![9_u8; 200_000];
+        let first = mount.join("01_a.flac");
+        let second = mount.join("01_b.flac");
+        std::fs::write(&first, &audio).expect("first");
+        std::fs::hard_link(&first, &second).expect("hardlink");
+
+        let matches = HashSet::from([second.clone(), first.clone()]);
+        assert_eq!(
+            pick_identical(&mount, matches),
+            AliasOutcome::Hit(first.clone()),
+            "hardlinks beneath mount resolve to the first path in sorted order"
+        );
+
+        // A third distinct file with matching bytes still resolves to first.
+        let copy = mount.join("01_c.flac");
+        std::fs::write(&copy, &audio).expect("copy");
+        let matches = HashSet::from([copy, second.clone(), first.clone()]);
+        assert_eq!(
+            pick_identical(&mount, matches),
+            AliasOutcome::Hit(first.clone()),
+            "hardlinks plus a byte-identical copy resolve to first"
+        );
+
+        // A third distinct file with different bytes stays ambiguous.
+        let mut altered = audio;
+        altered[199_999] = 10;
+        let diff = mount.join("01_d.flac");
+        std::fs::write(&diff, &altered).expect("diff");
+        let matches = HashSet::from([diff, second, first]);
+        assert_eq!(
+            pick_identical(&mount, matches),
+            AliasOutcome::FailClosed(FailKind::Ambiguous, 3),
+            "hardlinks alongside a differing file stay ambiguous"
+        );
     }
 }

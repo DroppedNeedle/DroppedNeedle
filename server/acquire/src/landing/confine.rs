@@ -11,8 +11,9 @@
 //!
 //! That check is made when the download lands. Whoever can write the
 //! client's folder could swap a folder there for a link after it, so the
-//! reads that move bytes out of the folder or remove a file or tree in it
-//! ([`open_beneath`], [`remove_beneath`], [`remove_beneath_if_size`],
+//! reads that move bytes out of the folder, check whether a file is still
+//! there or remove a file or tree in it ([`open_beneath`],
+//! [`exists_beneath`], [`remove_beneath`], [`remove_beneath_if_size`],
 //! [`remove_dir_beneath`], [`remove_tree_beneath`]) open every component
 //! again with `O_NOFOLLOW`, one directory at a time, and never follow a link
 //! met on the way.
@@ -305,6 +306,43 @@ pub fn remove_beneath_if_unchanged(
         Ok(true)
     } else {
         Err(io::Error::last_os_error())
+    }
+}
+
+/// Whether an entry exists at `path`, beneath whichever of `folders` holds
+/// it, opening every component from `/` with `O_NOFOLLOW` and checking the
+/// final name with `AT_SYMLINK_NOFOLLOW`.
+///
+/// Returns `Ok(true)` when the entry is present, `Ok(false)` when the entry
+/// or an intermediate subfolder strictly below an existing root is absent,
+/// and `Err` on a missing or linked root, a linked or non-directory
+/// ancestor, a path outside `folders`, or any other filesystem error.
+/// Blocking.
+pub fn exists_beneath(folders: &[PathBuf], path: &Path) -> io::Result<bool> {
+    let Some((dir, name)) = open_parent_beneath_if_present(folders, path)? else {
+        return Ok(false);
+    };
+
+    // SAFETY: an all-zero `stat` is a valid buffer for `fstatat` to fill.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `dir` is an open directory descriptor and `name` is a
+    // NUL-terminated string, both alive for the call.
+    let status = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if status == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::NotFound {
+        Ok(false)
+    } else {
+        Err(error)
     }
 }
 
@@ -1034,5 +1072,79 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         drop(_guard);
         assert!(ro_file.is_file(), "locked file stays");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exists_beneath_checks_presence_without_following_links() {
+        let scratch =
+            droppedneedle_kernel::test_support::ScratchDir::new("confine-exists").expect("scratch");
+        let scratch = scratch.path().canonicalize().expect("scratch path");
+        let mount = scratch.join("downloads");
+        let album = mount.join("Album");
+        let outside = scratch.join("outside");
+        std::fs::create_dir_all(&album).expect("album");
+        std::fs::create_dir_all(&outside).expect("outside");
+
+        let present = album.join("01.flac");
+        std::fs::write(&present, b"flac").expect("present");
+        std::fs::write(outside.join("secret.flac"), b"secret").expect("secret");
+        std::os::unix::fs::symlink(&outside, mount.join("linked-dir")).expect("linked dir");
+
+        assert!(
+            exists_beneath(std::slice::from_ref(&mount), &present)
+                .expect("present file returns Ok(true)")
+        );
+        assert!(
+            !exists_beneath(std::slice::from_ref(&mount), &album.join("missing.flac"))
+                .expect("missing file returns Ok(false)")
+        );
+        assert!(
+            !exists_beneath(
+                std::slice::from_ref(&mount),
+                &mount.join("missing-album/01.flac"),
+            )
+            .expect("missing subfolder returns Ok(false)")
+        );
+
+        let err = exists_beneath(
+            std::slice::from_ref(&mount),
+            &mount.join("linked-dir/secret.flac"),
+        )
+        .expect_err("symlinked ancestor to existing file must fail closed");
+        assert!(
+            beneath::met_a_link(&err),
+            "expected link error, got: {err:?}"
+        );
+
+        let err = exists_beneath(
+            std::slice::from_ref(&mount),
+            &mount.join("linked-dir/absent.flac"),
+        )
+        .expect_err("symlinked ancestor to absent file must fail closed");
+        assert!(
+            beneath::met_a_link(&err),
+            "expected link error, got: {err:?}"
+        );
+
+        let missing_mount = scratch.join("missing-mount");
+        let err = exists_beneath(
+            std::slice::from_ref(&missing_mount),
+            &missing_mount.join("Album/01.flac"),
+        )
+        .expect_err("missing mount root must fail closed");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        let linked_mount = scratch.join("linked-mount");
+        std::os::unix::fs::symlink(&mount, &linked_mount).expect("linked mount");
+        let err = exists_beneath(
+            std::slice::from_ref(&linked_mount),
+            &linked_mount.join("Album/01.flac"),
+        )
+        .expect_err("linked mount root must fail closed");
+        assert!(
+            beneath::met_a_link(&err),
+            "expected link error, got: {err:?}"
+        );
     }
 }

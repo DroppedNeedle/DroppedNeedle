@@ -47,16 +47,16 @@ import {
 	storeVolume,
 	storeSessionData,
 	stampOrigin,
+	dealLap,
 	stampSingleOrigin,
 	showQueueMutationToast,
 	type StoredSession
 } from './playerUtils';
 import {
-	computeAllowedIndex,
-	computeNextIndex,
-	computePreviousIndex,
-	computeUpcomingLength,
+	nextStep,
+	previousStep,
 	upcomingIndexes,
+	type Step,
 	computeNextAlbumIndex,
 	computePreviousAlbumIndex,
 	queueHasAlbums,
@@ -64,6 +64,7 @@ import {
 } from './playerQueueOps';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
 import { libraryTrackId, skipByRating, skippedRating } from './skipByRating.svelte';
+import { repeat, type RepeatMode } from './repeat.svelte';
 import {
 	cachedTrackRatings,
 	readTrackRatings,
@@ -98,6 +99,8 @@ import {
 	changeItemSource,
 	updateItemByPlaylistTrackId
 } from './playerPlaybackMethods';
+
+export { REPEAT_LABELS } from './repeat.svelte';
 
 const MAX_CONSECUTIVE_ERRORS = 3;
 const PREVIEW_FADE_S = 2;
@@ -255,6 +258,9 @@ function createPlayerStore() {
 		skipTimer: null
 	};
 	let lastPersistTime = 0;
+	// A repeating shuffled queue's next lap, dealt once for the queue's length
+	// and last track, so what plays next holds still until the lap starts.
+	let lap: { key: string; order: number[] } | null = null;
 
 	function cancelSkip(): void {
 		if (recovery.skipTimer) clearTimeout(recovery.skipTimer);
@@ -276,6 +282,8 @@ function createPlayerStore() {
 		return gen === recovery.generation;
 	}
 
+	// A station never runs out, so Repeat waits while one plays.
+	const repeatMode = $derived<RepeatMode>(radioSession.active ? 'off' : repeat.mode);
 	const isPlaying = $derived(playbackState === 'playing');
 	const isBuffering = $derived(playbackState === 'buffering' || playbackState === 'loading');
 	const hasQueue = $derived(queue.length > 0);
@@ -287,20 +295,22 @@ function createPlayerStore() {
 	const cachedRatings = $derived(
 		floorTrackIds.length > 0 ? cachedTrackRatings(floorTrackIds) : null
 	);
-	const hasNext = $derived(getNextIndex() !== null);
-	// The track that plays next, by what the cache holds of the ratings.
+	const hasNext = $derived(getNextStep() !== null);
+	// The track that plays when this one ends, by what the cache holds of the ratings.
 	const upcoming = $derived.by(() => {
-		const index = getNextIndex();
-		return index === null ? null : (queue[index] ?? null);
+		const step = getEndStep();
+		return step === null ? null : (queue[step.index] ?? null);
 	});
-	const hasPrevious = $derived(getPreviousIndex() !== null);
+	const hasPrevious = $derived(getPreviousStep() !== null);
 	const upcomingLength = $derived.by(() => {
-		if (cachedRatings === null) {
-			return computeUpcomingLength(queue.length, currentIndex, shuffleEnabled, shuffleOrder);
-		}
-		return upcomingIndexes(queue.length, currentIndex, shuffleEnabled, shuffleOrder).filter(
-			plays(cachedRatings)
-		).length;
+		const indexes = upcomingIndexes(
+			queue.length,
+			currentIndex,
+			shuffleEnabled,
+			shuffleOrder,
+			nextLap()
+		);
+		return cachedRatings === null ? indexes.length : indexes.filter(plays(cachedRatings)).length;
 	});
 	const currentQueueItem = $derived(queue.length > 0 ? queue[currentIndex] : null);
 	const queueLength = $derived(queue.length);
@@ -345,15 +355,15 @@ function createPlayerStore() {
 
 	/** The song after the one at `index`, in play order. */
 	function nextAfter(index: number): QueueItem | null {
-		const next = computeAllowedIndex(
-			computeNextIndex,
+		const next = nextStep(
 			index,
 			queue.length,
 			shuffleEnabled,
 			shuffleOrder,
+			nextLap(),
 			plays(cachedRatings)
 		);
-		return next === null ? null : (queue[next] ?? null);
+		return next === null ? null : (queue[next.index] ?? null);
 	}
 
 	/**
@@ -401,27 +411,52 @@ function createPlayerStore() {
 		return (index) => skippedRating(floor, ratings, queue[index]) === null;
 	}
 
+	/**
+	 * The order the queue plays in again once it runs out, or null when it
+	 * stops at its end. A shuffled queue deals a fresh order for each lap.
+	 */
+	function nextLap(): number[] | null {
+		if (repeatMode !== 'queue' || queue.length === 0) return null;
+		if (!shuffleEnabled) return Array.from({ length: queue.length }, (_, i) => i);
+		const last = shuffleOrder.at(-1);
+		const key = `${queue.length}:${last}`;
+		if (lap?.key !== key) lap = { key, order: dealLap(queue.length, last) };
+		return lap.order;
+	}
+
 	// Next and previous pass over the tracks the rating floor skips, by the
 	// ratings given, else by what the cache holds.
-	function getNextIndex(ratings: TrackRatings | null = cachedRatings): number | null {
-		return computeAllowedIndex(
-			computeNextIndex,
+	function getNextStep(ratings: TrackRatings | null = cachedRatings): Step | null {
+		return nextStep(
 			currentIndex,
 			queue.length,
 			shuffleEnabled,
 			shuffleOrder,
+			nextLap(),
 			plays(ratings)
 		);
 	}
-	function getPreviousIndex(ratings: TrackRatings | null = cachedRatings): number | null {
-		return computeAllowedIndex(
-			computePreviousIndex,
+	function getPreviousStep(ratings: TrackRatings | null = cachedRatings): Step | null {
+		return previousStep(
 			currentIndex,
 			queue.length,
 			shuffleEnabled,
 			shuffleOrder,
+			repeatMode === 'queue',
 			plays(ratings)
 		);
+	}
+	/** What plays when the current track ends by itself: itself again under "Repeat: this track". */
+	function getEndStep(ratings: TrackRatings | null = cachedRatings): Step | null {
+		if (repeatMode === 'one' && queue[currentIndex]) return { index: currentIndex, lap: null };
+		return getNextStep(ratings);
+	}
+
+	/** A step past the end of a shuffled queue starts its next lap's order. */
+	function enterLap(step: Step): void {
+		if (!step.lap || !shuffleEnabled || step.lap.length !== queue.length) return;
+		shuffleOrder = [...step.lap];
+		lap = null;
 	}
 
 	/**
@@ -444,41 +479,52 @@ function createPlayerStore() {
 	}
 
 	interface Pick {
-		index: number | null;
+		step: Step | null;
 		/** Tracks are left that the floor passes over. */
 		floorStopped: boolean;
 	}
 
 	/**
-	 * Hands `use` the next (or previous) track to play: at once while the
-	 * floor is off, else once the ratings are read, and never when another
-	 * track loaded meanwhile.
+	 * Hands `use` the next or previous track, or the one that follows the
+	 * current one's end: at once while the floor is off, else once the
+	 * ratings are read, and never when another track loaded meanwhile.
 	 */
-	function pick(step: 'next' | 'previous', use: (picked: Pick) => void): void {
-		const find = step === 'next' ? getNextIndex : getPreviousIndex;
+	function pick(move: 'next' | 'previous' | 'end', use: (picked: Pick) => void): void {
+		const find = { next: getNextStep, previous: getPreviousStep, end: getEndStep }[move];
 		const any = find(null);
 		if (any === null || floorTrackIds.length === 0) {
-			use({ index: any, floorStopped: false });
+			use({ step: any, floorStopped: false });
 			return;
 		}
 		const gen = recovery.generation;
 		void ratingsForPick().then((ratings) => {
 			if (!isCurrent(gen)) return;
-			const index = find(ratings);
-			use({ index, floorStopped: index === null });
+			const step = find(ratings);
+			use({ step, floorStopped: step === null });
 		});
 	}
 
+	// A repeating queue keeps what it played, to come back to it.
 	function tidy(): void {
-		const c = performCleanup(queue, currentIndex, shuffleEnabled, shuffleOrder, MAX_HISTORY_LENGTH);
-		queue = c.newQueue;
-		currentIndex = c.newIndex;
-		shuffleOrder = c.newShuffleOrder;
+		if (repeatMode !== 'queue') {
+			const c = performCleanup(
+				queue,
+				currentIndex,
+				shuffleEnabled,
+				shuffleOrder,
+				MAX_HISTORY_LENGTH
+			);
+			queue = c.newQueue;
+			currentIndex = c.newIndex;
+			shuffleOrder = c.newShuffleOrder;
+		}
 		persist();
 	}
 
-	function loadAndTidy(index: number): void {
-		void loadQueueItem(index).then(tidy);
+	/** Plays the track a forward step lands on. */
+	function advance(step: Step): void {
+		enterLap(step);
+		void loadQueueItem(step.index).then(tidy);
 	}
 	function persist(): void {
 		doPersistSession(nowPlaying, queue, currentIndex, progress, shuffleEnabled, shuffleOrder);
@@ -777,12 +823,14 @@ function createPlayerStore() {
 				: undefined;
 		const say = (message: string, type: 'warning' | 'error') =>
 			action ? toastStore.show({ message, type, action }) : toastStore.notify(message, type);
-		const nextIdx = getNextIndex();
-		if (nextIdx !== null) {
+		const next = getNextStep();
+		if (next !== null) {
 			say(`Skipped "${trackName}": ${why}`, 'warning');
 			recovery.skipTimer = setTimeout(() => {
 				recovery.skipTimer = null;
-				if (isCurrent(gen)) void loadQueueItem(nextIdx);
+				if (!isCurrent(gen)) return;
+				enterLap(next);
+				void loadQueueItem(next.index);
 			}, ERROR_SKIP_DELAY_MS);
 		} else {
 			say(
@@ -816,9 +864,9 @@ function createPlayerStore() {
 		if (preloadFor === gen || transition.hasTail()) return;
 		if (!(currentSource instanceof NativeAudioSource)) return;
 		preloadFor = gen;
-		pick('next', ({ index }) => {
-			if (!isCurrent(gen) || preloadFor !== gen || index === null) return;
-			const item = queue[index];
+		pick('end', ({ step }) => {
+			if (!isCurrent(gen) || preloadFor !== gen || step === null) return;
+			const item = queue[step.index];
 			if (!item || item.sourceType === 'youtube' || unplayableReasonFor(item)) return;
 			void preload(item, gen);
 		});
@@ -868,15 +916,15 @@ function createPlayerStore() {
 
 	/** The preloaded track takes over, just before it plays: A's session ends, B's begins. */
 	function handover(next: Preload): boolean {
-		const index = getNextIndex();
-		if (index === null || queue[index] !== next.item) return false;
+		const step = getEndStep();
+		if (step === null || queue[step.index] !== next.item) return false;
 		void session.end(duration || progress);
 		const gen = beginLoad('loading');
 		recovery.directFailed = false;
 		recovery.fellBack = false;
 		applyBuilt(next);
 		currentSource = next.source;
-		currentIndex = index;
+		currentIndex = step.index;
 		nowPlaying = buildNowPlayingMetadata(next.item);
 		playbackState = 'playing';
 		progress = 0;
@@ -886,6 +934,7 @@ function createPlayerStore() {
 		currentLevel = { playId, factor: deckLevels[next.source.lease.deck] ?? 1 };
 		subscribeToSource(next.source, gen);
 		session.begin(sessionKeyFor(next.item));
+		enterLap(step);
 		tidy();
 		return true;
 	}
@@ -915,10 +964,10 @@ function createPlayerStore() {
 			if (state === 'ended') {
 				if (transition.ended()) return;
 				void session.end(progress);
-				pick('next', (next) => {
+				pick('end', (next) => {
 					if (!isCurrent(gen)) return;
-					if (next.index !== null) {
-						loadAndTidy(next.index);
+					if (next.step !== null) {
+						advance(next.step);
 					} else if (next.floorStopped) {
 						// The rest of the queue stays, for the floor to be lowered or a track picked.
 						floorStopped = true;
@@ -1015,6 +1064,14 @@ function createPlayerStore() {
 		get shuffleEnabled() {
 			return shuffleEnabled;
 		},
+		/** What happens at the queue's end, or a track's; off while a station plays. */
+		get repeatMode() {
+			return repeatMode;
+		},
+		/** Repeat can be changed: not while a station plays. */
+		get canRepeat() {
+			return !radioSession.active;
+		},
 		get queue() {
 			return queue;
 		},
@@ -1106,27 +1163,32 @@ function createPlayerStore() {
 		},
 
 		nextTrack(): void {
-			pick('next', ({ index }) => {
-				if (index !== null) loadAndTidy(index);
+			pick('next', ({ step }) => {
+				if (step !== null) advance(step);
 			});
 		},
 
 		previousTrack(): void {
-			pick('previous', ({ index }) => {
-				if (index !== null) void loadQueueItem(index);
+			pick('previous', ({ step }) => {
+				if (step !== null) void loadQueueItem(step.index);
 			});
 		},
 
 		nextAlbum(): void {
 			if (!hasNextAlbum) return;
 			const idx = computeNextAlbumIndex(queue, currentIndex);
-			if (idx !== null) loadAndTidy(idx);
+			if (idx !== null) advance({ index: idx, lap: null });
 		},
 
 		previousAlbum(): void {
 			if (!hasPreviousAlbum) return;
 			const idx = computePreviousAlbumIndex(queue, currentIndex);
 			if (idx !== null) void loadQueueItem(idx);
+		},
+
+		/** Off, then the whole queue, then this track. */
+		cycleRepeat(): void {
+			if (!radioSession.active) repeat.cycle();
 		},
 
 		toggleShuffle(): void {

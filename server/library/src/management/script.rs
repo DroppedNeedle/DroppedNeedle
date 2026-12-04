@@ -48,7 +48,7 @@ pub enum Value {
 }
 
 impl Value {
-    fn truthy(&self) -> bool {
+    pub fn truthy(&self) -> bool {
         match self {
             Self::Null => false,
             Self::Text(text) => !text.is_empty(),
@@ -167,7 +167,7 @@ fn arity(name: &str) -> Option<(usize, usize)> {
         "equals" | "eq" | "contains" => (2, 2),
         "slice" | "pad" => (2, 3),
         "lower" | "upper" | "title" | "first" | "sortname" | "sort_name" | "asciifold"
-        | "ascii_fold" | "not" | "is_empty" | "empty" => (1, 1),
+        | "ascii_fold" | "initial" | "not" | "is_empty" | "empty" => (1, 1),
         "join" | "pathsafe" | "path_safe" => (1, 2),
         _ => return None,
     })
@@ -525,9 +525,10 @@ fn slice_bounds(len: usize, start: i64, end: Option<i64>) -> (usize, usize) {
 }
 
 fn title_case(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut previous_cased = false;
-    for c in text.chars() {
+    for (idx, &c) in chars.iter().enumerate() {
         if c.is_alphabetic() {
             if previous_cased {
                 out.extend(c.to_lowercase());
@@ -535,6 +536,11 @@ fn title_case(text: &str) -> String {
                 out.extend(c.to_uppercase());
             }
             previous_cased = true;
+        } else if matches!(c, '\'' | '\u{2019}')
+            && previous_cased
+            && chars.get(idx + 1).is_some_and(|next| next.is_alphabetic())
+        {
+            out.push(c);
         } else {
             out.push(c);
             previous_cased = false;
@@ -544,7 +550,32 @@ fn title_case(text: &str) -> String {
 }
 
 fn ascii_fold(text: &str) -> String {
-    text.nfkd().filter(char::is_ascii).collect()
+    deunicode::deunicode(text)
+}
+
+/// The one-letter ASCII bucket for a name: strips leading English articles
+/// (`the`, `an`, `a`) when followed by more text, transliterates via
+/// `deunicode`, and returns the first ASCII letter uppercased or `"#"`.
+pub(crate) fn initial_bucket(text: &str) -> String {
+    let trimmed = text.trim();
+    let lowered = trimmed.to_ascii_lowercase();
+    let stripped = ["the ", "an ", "a "]
+        .into_iter()
+        .find_map(|article| {
+            lowered
+                .starts_with(article)
+                .then(|| trimmed[article.len()..].trim_start())
+                .filter(|rest| !rest.is_empty())
+        })
+        .unwrap_or(trimmed);
+    let folded = deunicode::deunicode(stripped);
+    folded
+        .trim_start()
+        .chars()
+        .next()
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "#".to_owned())
 }
 
 fn invalid_path_char(c: char) -> bool {
@@ -613,6 +644,7 @@ fn call(name: &str, values: Vec<Value>, line: usize, column: usize) -> Result<Va
         "lower" => Value::Text(text(0).to_lowercase()),
         "upper" => Value::Text(text(0).to_uppercase()),
         "title" => Value::Text(title_case(&text(0))),
+        "initial" => Value::Text(initial_bucket(&text(0))),
         "first" => match values.into_iter().next().unwrap_or_default() {
             Value::List(items) if !items.is_empty() => Value::Text(items[0].clone()),
             other => other,
@@ -898,6 +930,95 @@ fn sanitize_value(value: &str, compat: &PathCompatibilitySettings) -> String {
         .collect()
 }
 
+/// Maximum UTF-8 byte length allowed for a leaf filename component, clamped to
+/// the 255-byte filesystem component ceiling. Hidden staging temps cap
+/// themselves independently via `worst_case_hidden_leaf_len`.
+pub(crate) fn leaf_component_limit(compat: &PathCompatibilitySettings) -> usize {
+    usize::try_from(compat.maximum_component_length.max(1))
+        .unwrap_or(255)
+        .min(255)
+}
+
+/// True for components that are never safe on any platform: traversal names
+/// (`.` / `..`), `.recycle` (case-folded), and DroppedNeedle's hidden staging
+/// prefix (`.droppedneedle-*`).
+fn is_forbidden_component(component: &str) -> bool {
+    if matches!(component, "." | "..") {
+        return true;
+    }
+    let folded = crate::publish::paths::fold_component(component);
+    folded == ".recycle"
+        || folded.starts_with(".droppedneedle-")
+        || folded.starts_with(crate::publish::HIDDEN_PREFIX)
+}
+
+/// Split `component` into `(stem, Some(".ext"))` when `last` is true and
+/// preserving the extension leaves at least one byte for the stem.
+fn split_extension(component: &str, last: bool, max_bytes: usize) -> (&str, Option<&str>) {
+    if !last {
+        return (component, None);
+    }
+    let Some(dot) = component.rfind('.') else {
+        return (component, None);
+    };
+    if dot == 0 || dot + 1 >= component.len() {
+        return (component, None);
+    }
+    let suffix = &component[dot..];
+    if suffix.len() < max_bytes {
+        (&component[..dot], Some(suffix))
+    } else {
+        (component, None)
+    }
+}
+
+/// Truncate `stem` so `stem + suffix` fits within `max_bytes` UTF-8 bytes
+/// without chopping the file extension or producing a leading-dot hidden name.
+fn fit_component_with_extension(
+    stem: &str,
+    suffix: Option<&str>,
+    max_bytes: usize,
+    windows_compat: bool,
+    replacement: &str,
+) -> String {
+    match suffix.filter(|suffix| suffix.len() < max_bytes) {
+        Some(suffix) => {
+            let mut cut = truncate_bytes(stem, max_bytes - suffix.len()).to_owned();
+            if windows_compat {
+                cut = cut.trim_end_matches([' ', '.']).to_owned();
+            }
+            if cut.is_empty() {
+                if !replacement.is_empty()
+                    && !replacement.starts_with('.')
+                    && replacement.len() + suffix.len() <= max_bytes
+                {
+                    let candidate = format!("{replacement}{suffix}");
+                    if !is_forbidden_component(&candidate) {
+                        return candidate;
+                    }
+                }
+                let full = format!("{stem}{suffix}");
+                let fallback = truncate_bytes(&full, max_bytes).to_owned();
+                if windows_compat {
+                    fallback.trim_matches(|c| c == ' ' || c == '.').to_owned()
+                } else {
+                    fallback
+                }
+            } else {
+                format!("{cut}{suffix}")
+            }
+        }
+        None => {
+            let cut = truncate_bytes(stem, max_bytes).to_owned();
+            if windows_compat {
+                cut.trim_matches(|c| c == ' ' || c == '.').to_owned()
+            } else {
+                cut
+            }
+        }
+    }
+}
+
 fn clean_component(component: &str, compat: &PathCompatibilitySettings, last: bool) -> String {
     let replacement = compat.separator_replacement.as_str();
     let mut cleaned = sanitize_value(&normalize(component, compat.unicode_normalization), compat);
@@ -919,38 +1040,44 @@ fn clean_component(component: &str, compat: &PathCompatibilitySettings, last: bo
             cleaned = format!("{replacement}{cleaned}");
         }
     }
+    if is_forbidden_component(&cleaned) {
+        cleaned = format!("{replacement}{cleaned}");
+    }
     if cleaned.is_empty() {
         cleaned = replacement.to_owned();
     }
-    let maximum = usize::try_from(compat.maximum_component_length.max(1)).unwrap_or(255);
+    let maximum = if last {
+        leaf_component_limit(compat)
+    } else {
+        usize::try_from(compat.maximum_component_length.max(1))
+            .unwrap_or(255)
+            .min(255)
+    };
     if cleaned.len() > maximum {
-        let suffix = std::path::Path::new(&cleaned)
-            .extension()
-            .map(|ext| format!(".{}", ext.to_string_lossy()))
-            .filter(|suffix| last && suffix.len() < maximum);
-        cleaned = match suffix {
-            Some(suffix) => {
-                let stem = &cleaned[..cleaned.len() - suffix.len()];
-                let mut stem = truncate_bytes(stem, maximum - suffix.len()).to_owned();
-                if compat.windows_compatible {
-                    stem = stem.trim_end_matches([' ', '.']).to_owned();
-                }
-                format!("{stem}{suffix}")
-            }
-            None => {
-                let cut = truncate_bytes(&cleaned, maximum).to_owned();
-                if compat.windows_compatible {
-                    strip(&cut)
-                } else {
-                    cut
-                }
-            }
-        };
+        let (stem, suffix) = split_extension(&cleaned, last, maximum);
+        cleaned = fit_component_with_extension(
+            stem,
+            suffix,
+            maximum,
+            compat.windows_compatible,
+            replacement,
+        );
         if cleaned.is_empty() {
-            cleaned = replacement.to_owned();
+            cleaned = truncate_bytes(replacement, maximum).to_owned();
         }
-        if compat.windows_compatible && reserved(&cleaned) {
-            cleaned = truncate_bytes(&format!("{replacement}{cleaned}"), maximum).to_owned();
+    }
+    if (compat.windows_compatible && reserved(&cleaned)) || is_forbidden_component(&cleaned) {
+        let (stem, suffix) = split_extension(&cleaned, last, maximum);
+        let prefixed_stem = format!("{replacement}{stem}");
+        cleaned = fit_component_with_extension(
+            &prefixed_stem,
+            suffix,
+            maximum,
+            compat.windows_compatible,
+            replacement,
+        );
+        if cleaned.is_empty() {
+            cleaned = truncate_bytes(replacement, maximum).to_owned();
         }
     }
     cleaned
@@ -974,7 +1101,18 @@ pub fn render_path(
     compat: &PathCompatibilitySettings,
     root: &str,
 ) -> Result<String, ScriptFault> {
-    let rendered = render_text(source, variables, compat)?;
+    let segments = compile_naming(source)?;
+    render_compiled_path(&segments, variables, compat, root)
+}
+
+/// Render an already-compiled naming template into a relative path.
+pub fn render_compiled_path(
+    segments: &[Segment],
+    variables: &Variables,
+    compat: &PathCompatibilitySettings,
+    root: &str,
+) -> Result<String, ScriptFault> {
+    let rendered = render_compiled_text(segments, variables, compat)?;
     finish_path(&rendered, compat, root)
 }
 
@@ -986,12 +1124,21 @@ pub fn render_text(
     variables: &Variables,
     compat: &PathCompatibilitySettings,
 ) -> Result<String, ScriptFault> {
+    let segments = compile_naming(source)?;
+    render_compiled_text(&segments, variables, compat)
+}
+
+fn render_compiled_text(
+    segments: &[Segment],
+    variables: &Variables,
+    compat: &PathCompatibilitySettings,
+) -> Result<String, ScriptFault> {
     let mut budget = Budget::default();
     let mut rendered = String::new();
-    for segment in compile_naming(source)? {
+    for segment in segments {
         let text = match segment {
             Segment::Literal(text) => {
-                rendered.push_str(&text);
+                rendered.push_str(text);
                 continue;
             }
             Segment::Variable {
@@ -1000,31 +1147,69 @@ pub fn render_text(
                 line,
                 column,
             } => {
-                let text = variables.get(&name).map(Value::text).unwrap_or_default();
+                let text = variables.get(name).map(Value::text).unwrap_or_default();
                 match spec {
                     None => text,
                     Some(spec) => {
                         let number = text.trim().parse::<i64>().ok();
-                        match number.and_then(|number| format_number(number, &spec)) {
+                        match number.and_then(|number| format_number(number, spec)) {
                             Some(formatted) => formatted,
                             None => {
                                 return fault(
                                     format!(
                                         "{{{name}:{spec}}} needs a whole number, but {name} is \"{text}\"."
                                     ),
-                                    line,
-                                    column,
+                                    *line,
+                                    *column,
                                 );
                             }
                         }
                     }
                 }
             }
-            Segment::Expression(expr) => evaluate(&expr, variables, &mut budget)?.text(),
+            Segment::Expression(expr) => evaluate(expr, variables, &mut budget)?.text(),
         };
         rendered.push_str(&sanitize_value(&text, compat));
     }
     Ok(rendered)
+}
+
+/// Enforce the profile's combined path-length (accounting for hidden staging
+/// temp expansion beside the leaf) and leaf-component limits on a relative
+/// destination under `root`.
+pub(crate) fn check_path_limits(
+    relative: &str,
+    compat: &PathCompatibilitySettings,
+    root: &str,
+) -> Result<(), ScriptFault> {
+    let limit = usize::try_from(compat.maximum_path_length.max(1)).unwrap_or(4096);
+    let root_trimmed = root.trim_end_matches('/');
+    let absolute = format!("{root_trimmed}/{relative}");
+    let (parent_rel, leaf) = match relative.rsplit_once('/') {
+        Some((parent, leaf)) => (Some(parent), leaf),
+        None => (None, relative),
+    };
+    let leaf_too_long = leaf.len() > leaf_component_limit(compat);
+    let parent_abs_len = match parent_rel {
+        Some(parent) => root_trimmed.len() + 1 + parent.len(),
+        None => root_trimmed.len(),
+    };
+    let staging_leaf_len = crate::publish::paths::worst_case_hidden_leaf_len(leaf);
+    let effective_abs_len = parent_abs_len + 1 + leaf.len().max(staging_leaf_len);
+    let too_long = relative.len() > limit
+        || absolute.len() > limit
+        || effective_abs_len > limit
+        || leaf_too_long
+        || (compat.windows_legacy_path_limit && absolute.chars().count() > 259);
+    if too_long {
+        return Err(ScriptFault {
+            message: "The path this file would get is longer than the profile allows.".to_owned(),
+            line: 1,
+            column: 1,
+            path_too_long: true,
+        });
+    }
+    Ok(())
 }
 
 fn finish_path(
@@ -1032,16 +1217,18 @@ fn finish_path(
     compat: &PathCompatibilitySettings,
     root: &str,
 ) -> Result<String, ScriptFault> {
-    // Windows-compatible names lose leading and trailing dots, so a value
-    // of `.` or `..` becomes the replacement there, as `...` already does.
-    // Without that cleaning it would name a folder outside the path.
-    let parts: Vec<&str> = rendered.split('/').collect();
-    if rendered.is_empty()
-        || rendered.starts_with('/')
-        || parts.iter().any(|part| {
-            part.is_empty() || (!compat.windows_compatible && matches!(*part, "." | ".."))
-        })
-    {
+    if rendered.is_empty() || rendered.starts_with('/') || rendered.ends_with('/') {
+        return fault(
+            "The naming script made an empty folder or file name, or a path that leaves the library folder.",
+            1,
+            1,
+        );
+    }
+    let parts: Vec<&str> = rendered
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
         return fault(
             "The naming script made an empty folder or file name, or a path that leaves the library folder.",
             1,
@@ -1066,19 +1253,7 @@ fn finish_path(
         );
     }
     let relative = cleaned.join("/");
-    let limit = usize::try_from(compat.maximum_path_length.max(1)).unwrap_or(4096);
-    let absolute = format!("{}/{relative}", root.trim_end_matches('/'));
-    let too_long = relative.len() > limit
-        || absolute.len() > limit
-        || (compat.windows_legacy_path_limit && absolute.chars().count() > 259);
-    if too_long {
-        return Err(ScriptFault {
-            message: "The path this file would get is longer than the profile allows.".to_owned(),
-            line: 1,
-            column: 1,
-            path_too_long: true,
-        });
-    }
+    check_path_limits(&relative, compat, root)?;
     Ok(relative)
 }
 
@@ -1351,7 +1526,7 @@ mod tests {
                 "{album}/x",
                 &dots,
                 false,
-                Err(None),
+                Ok("_../x"),
             ),
         ];
         for (label, source, variables, windows_compatible, expected) in cases {
@@ -1432,5 +1607,251 @@ mod tests {
         assert_eq!(fields["comment"], vec!["Ripped"]);
         assert_eq!(fields["genre"], vec!["Rock"]);
         assert!(fields["title"].is_empty());
+    }
+
+    #[test]
+    fn script_truncation_preserves_extension_and_blocks_dot_prefix() {
+        // Truncating down to a Windows reserved stem (CON) then prefixing must
+        // keep the `.flac` extension intact rather than chopping it to `.fla`.
+        let win_short = PathCompatibilitySettings {
+            windows_compatible: true,
+            maximum_component_length: 8,
+            ..PathCompatibilitySettings::default()
+        };
+        let v = vars(&[
+            ("title", Value::Text("CON12345".into())),
+            ("ext", Value::Text("flac".into())),
+        ]);
+        let rendered = render_path("{title}.{ext}", &v, &win_short, "/m").expect("renders");
+        assert!(
+            rendered.ends_with(".flac"),
+            "extension must be preserved after reserved-name prefixing, got {rendered:?}"
+        );
+        assert!(rendered.len() <= 8, "must fit max_bytes, got {rendered:?}");
+        assert!(
+            !reserved(&rendered),
+            "must not remain reserved, got {rendered:?}"
+        );
+
+        // Even when windows_compatible = false, `.`, `..`, `.recycle`
+        // (case-folded), and `.droppedneedle-*` components must be prefixed.
+        let unix = PathCompatibilitySettings {
+            windows_compatible: false,
+            ..PathCompatibilitySettings::default()
+        };
+        for (input, forbidden) in [
+            (".", "."),
+            ("..", ".."),
+            (".recycle", ".recycle"),
+            (".RECYCLE", ".recycle"),
+            (".droppedneedle-management-abc", ".droppedneedle-"),
+            (".DROPPEDNEEDLE-foo", ".droppedneedle-"),
+        ] {
+            let v = vars(&[("album", Value::Text(input.into()))]);
+            let rendered = render_path("{album}/track.flac", &v, &unix, "/m")
+                .unwrap_or_else(|e| panic!("input {input:?} should prefix safely, got err {e}"));
+            let dir = rendered.split('/').next().unwrap();
+            assert!(
+                dir.starts_with('_'),
+                "expected replacement prefix for {input:?}, got {dir:?}"
+            );
+            assert_ne!(dir.to_lowercase(), forbidden);
+            assert!(!dir.to_lowercase().starts_with(".droppedneedle-"));
+        }
+
+        // Combined root + relative path exceeding maximum_path_length must be rejected.
+        let max_255 = PathCompatibilitySettings {
+            maximum_component_length: 255,
+            maximum_path_length: 260,
+            ..PathCompatibilitySettings::default()
+        };
+        assert!(
+            check_path_limits("deep/sub/song.flac", &max_255, &"/r".repeat(130)).is_err(),
+            "combined root + relative path exceeding maximum_path_length must be rejected"
+        );
+    }
+
+    #[test]
+    fn fit_component_never_produces_dotfile_on_empty_stem() {
+        // Multi-byte UTF-8 stems that truncate to 0 bytes must not become ".flac".
+        let compat_8 = PathCompatibilitySettings {
+            windows_compatible: false,
+            maximum_component_length: 8,
+            ..PathCompatibilitySettings::default()
+        };
+        let emoji = render_path(
+            "{title}.{ext}",
+            &vars(&[
+                ("title", Value::Text("🎵".into())),
+                ("ext", Value::Text("flac".into())),
+            ]),
+            &compat_8,
+            "/m",
+        )
+        .expect("emoji renders");
+        assert_eq!(emoji, "_.flac");
+
+        let compat_7 = PathCompatibilitySettings {
+            windows_compatible: false,
+            maximum_component_length: 7,
+            ..PathCompatibilitySettings::default()
+        };
+        let cjk = render_path(
+            "{title}.{ext}",
+            &vars(&[
+                ("title", Value::Text("日本語".into())),
+                ("ext", Value::Text("flac".into())),
+            ]),
+            &compat_7,
+            "/m",
+        )
+        .expect("cjk renders");
+        assert_eq!(cjk, "_.flac");
+
+        // Space/dot-heavy stem trimmed to empty under windows_compatible must not become ".flac".
+        let win_8 = PathCompatibilitySettings {
+            windows_compatible: true,
+            maximum_component_length: 8,
+            ..PathCompatibilitySettings::default()
+        };
+        let dotted = fit_component_with_extension("   ...", Some(".flac"), 8, true, "_");
+        assert_eq!(dotted, "_.flac");
+
+        let rendered_dotted = render_path(
+            "{title}.{ext}",
+            &vars(&[
+                ("title", Value::Text("   ...a".into())),
+                ("ext", Value::Text("flac".into())),
+            ]),
+            &win_8,
+            "/m",
+        )
+        .expect("dotted renders");
+        assert!(!rendered_dotted.starts_with('.'), "got {rendered_dotted:?}");
+
+        // When replacement itself won't fit with the extension, fall back without a leading dot.
+        let wide_rep = PathCompatibilitySettings {
+            windows_compatible: false,
+            maximum_component_length: 8,
+            separator_replacement: "____".to_owned(),
+            ..PathCompatibilitySettings::default()
+        };
+        let fallback = render_path(
+            "{title}.{ext}",
+            &vars(&[
+                ("title", Value::Text("🎵".into())),
+                ("ext", Value::Text("flac".into())),
+            ]),
+            &wide_rep,
+            "/m",
+        )
+        .expect("fallback renders");
+        assert!(!fallback.starts_with('.'), "got {fallback:?}");
+        assert!(fallback.len() <= 8, "got {fallback:?}");
+    }
+
+    #[test]
+    fn path_limits_account_for_staging_temp_and_allow_long_unrenamed_leaf() {
+        // Deep directory + short filename whose final path fits 260 bytes,
+        // but whose hidden staging temp (.droppedneedle-management-<16>.01.flac.tmp.flac = 59 bytes)
+        // overflows 260 bytes.
+        let tight_path = PathCompatibilitySettings {
+            maximum_component_length: 255,
+            maximum_path_length: 260,
+            ..PathCompatibilitySettings::default()
+        };
+        let deep_dir = format!("{}/{}", "a".repeat(105), "b".repeat(105)); // 211 bytes
+        let short_rel = format!("{deep_dir}/01.flac"); // abs with "/m" = 2 + 1 + 211 + 1 + 7 = 222 <= 260
+        assert!(
+            check_path_limits(&short_rel, &tight_path, "/m").is_err(),
+            "staging temp expansion in deep directory must be caught by check_path_limits"
+        );
+
+        // Valid unrenamed 250-byte leaf filename under maximum_component_length = 255
+        // must NOT be falsely rejected (hidden_path caps itself well below 255 bytes).
+        let long_leaf_compat = PathCompatibilitySettings {
+            maximum_component_length: 255,
+            maximum_path_length: 4096,
+            ..PathCompatibilitySettings::default()
+        };
+        let valid_250 = format!("Album/{}.flac", "x".repeat(245));
+        assert!(
+            check_path_limits(&valid_250, &long_leaf_compat, "/m").is_ok(),
+            "valid 250-byte leaf under max_component=255 must be allowed"
+        );
+    }
+
+    #[test]
+    fn empty_segments_collapse_while_edge_slashes_fail_and_acdc_stays_safe() {
+        let compat = PathCompatibilitySettings::default();
+        let collapsed = render_path(
+            "{albumartist}/{album}/{disc_subtitle}/{track:02d} - {title}.{ext}",
+            &vars(&[
+                ("albumartist", Value::Text("AC/DC".into())),
+                ("album", Value::Text("Back in Black".into())),
+                ("disc_subtitle", Value::Text(String::new())),
+                ("track", Value::Int(1)),
+                ("title", Value::Text("Hells Bells".into())),
+                ("ext", Value::Text("flac".into())),
+            ]),
+            &compat,
+            "/music",
+        )
+        .expect("interior empty segment collapses");
+        assert_eq!(collapsed, "AC_DC/Back in Black/01 - Hells Bells.flac");
+
+        assert!(
+            render_path(
+                "{year}/{title}.{ext}",
+                &vars(&[
+                    ("year", Value::Text(String::new())),
+                    ("title", Value::Text("Song".into())),
+                    ("ext", Value::Text("flac".into())),
+                ]),
+                &compat,
+                "/music",
+            )
+            .is_err(),
+            "leading slash must still be refused"
+        );
+        assert!(
+            render_path(
+                "{album}/{title}",
+                &vars(&[
+                    ("album", Value::Text("Album".into())),
+                    ("title", Value::Text(String::new())),
+                ]),
+                &compat,
+                "/music",
+            )
+            .is_err(),
+            "trailing slash must still be refused"
+        );
+    }
+
+    #[test]
+    fn deunicode_title_case_contractions_and_initial_function() {
+        assert_eq!(ascii_fold("Øresund"), "Oresund");
+        assert_eq!(ascii_fold("Straße"), "Strasse");
+        assert_eq!(ascii_fold("Łódź"), "Lodz");
+        let jp = ascii_fold("坂本龍一");
+        assert!(jp.is_ascii() && !jp.trim().is_empty(), "got {jp:?}");
+
+        assert_eq!(title_case("don't stop believing"), "Don't Stop Believing");
+        assert_eq!(title_case("it's a test"), "It's A Test");
+        assert_eq!(title_case("it\u{2019}s fine"), "It\u{2019}s Fine");
+        assert_eq!(title_case("'hello'"), "'Hello'");
+
+        assert_eq!(initial_bucket("The Cure"), "C");
+        assert_eq!(initial_bucket("A Perfect Circle"), "P");
+        assert_eq!(initial_bucket("An Awesome Wave"), "A");
+        assert_eq!(initial_bucket("The"), "T");
+        assert_eq!(initial_bucket("Øresund"), "O");
+        assert_eq!(initial_bucket("Édith Piaf"), "E");
+        assert_eq!(initial_bucket("100 gecs"), "#");
+
+        let expr = compile_expression("initial(\"The Cure\")", 1, 1).expect("compile");
+        let val = evaluate(&expr, &Variables::new(), &mut Budget::default()).expect("eval");
+        assert_eq!(val, Value::Text("C".into()));
     }
 }

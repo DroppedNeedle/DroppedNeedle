@@ -30,7 +30,7 @@
 	   200x200 viewport and forbid hiding the player, so never collapse or breakpoint-hide this.
 	   The floor is repeated inline on the element, so it survives this stylesheet changing. */
 	.droppedneedle-yt-popout {
-		bottom: calc(var(--ms-bottom-nav-offset) + var(--ms-player-height) + 0.75rem);
+		bottom: calc(var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + 0.5rem);
 		width: clamp(200px, calc(100vw - 1.5rem), 356px);
 		height: 200px;
 		animation: droppedneedle-yt-popout-in 200ms ease-out;

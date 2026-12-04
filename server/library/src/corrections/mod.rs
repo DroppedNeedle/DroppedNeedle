@@ -38,6 +38,8 @@ pub(crate) mod artist_convergence;
 pub(crate) mod artist_join;
 mod artists;
 pub mod continuation;
+#[cfg(test)]
+mod continuation_tests;
 pub(crate) mod copy_join;
 mod edition;
 pub(crate) mod membership;

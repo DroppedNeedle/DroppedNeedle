@@ -204,3 +204,61 @@ export type ScriptPreviewResponse = Schemas['ScriptPreviewResponse'];
 export type ScriptPreviewSample = Schemas['ScriptPreviewSample'];
 export type ScriptPreviewFault = Schemas['ScriptPreviewFault'];
 export type ExampleAlbum = Schemas['ExampleAlbum'];
+
+export type ManagementOverviewResponse = Schemas['ManagementOverviewResponse'];
+export type OverviewActiveJob = Schemas['OverviewActiveJob'];
+export type OverviewUndoableApply = Schemas['OverviewUndoableApply'];
+export type OverviewRootSummary = Schemas['OverviewRootSummary'];
+export type AlbumBucket = Schemas['AlbumBucket'];
+export type AlbumRiskTier = Schemas['AlbumRiskTier'];
+export type ApplySelection = Schemas['ApplySelection'];
+export type ReplanAction = Schemas['ReplanAction'];
+
+export type LibraryManagementPlanAlbum = Omit<Schemas['ManagementPlanAlbumView'], 'items'> & {
+	items: LibraryManagementPlanItem[];
+};
+
+export interface LibraryManagementPlanAlbumPageResponse {
+	items: LibraryManagementPlanAlbum[];
+	next_cursor: string | null;
+	total: number | null;
+}
+
+export interface LibraryManagementPlanAlbumParams {
+	cursor?: string;
+	afterBundleOrdinal?: number;
+	limit?: number;
+	bucket?: AlbumBucket;
+	risk?: AlbumRiskTier;
+	rootId?: string;
+	changeKind?: ManagementChangeKind;
+	search?: string;
+}
+
+export type LibraryManagementReplanAlbumRequest = Schemas['ManagementReplanAlbumBody'];
+
+export type LibraryManagementReplanAlbumResponse = Omit<
+	Schemas['ManagementReplanAlbumResponse'],
+	'album'
+> & {
+	album: LibraryManagementPlanAlbum;
+};
+
+export type LibraryManagementReplanFailedRequest = Schemas['ManagementReplanFailedBody'];
+export type LibraryManagementDirectOrganizeRequest = Schemas['ManagementDirectOrganizeBody'];
+export type LibraryManagementDirectOrganizeResponse = Schemas['ManagementDirectOrganizeResponse'];
+export type SamplePreviewRequest = Schemas['SamplePreviewRequest'];
+export type ManagementSampleReceiptResponse = Schemas['ManagementSampleReceiptResponse'];
+export type LibraryManagementTagEditResponse = Schemas['ManagementTagEditResponse'];
+export type LibraryManagementUndoRequest = Schemas['ManagementUndoBody'];
+export type LibraryManagementUndoResponse = Schemas['ManagementUndoResponse'];
+export type LibraryManagementUndoBlockedBundle = Schemas['ManagementUndoBlockedBundleView'];
+export type LibraryManagementUndoCleanBundle = Schemas['ManagementUndoCleanBundleView'];
+export type LibraryManagementActivationPreflightRequest =
+	Schemas['ManagementActivationPreflightBody'];
+export type LibraryManagementActivationPreflightResponse = Schemas['ActivationPreflightResponse'];
+export type ActivationPreflightAlbumView = Schemas['ActivationPreflightAlbumView'];
+export type PreflightStratum = Schemas['PreflightStratum'];
+export type ManagementActivationPreflightProofBody =
+	Schemas['ManagementActivationPreflightProofBody'];
+export type PathRule = Schemas['PathRule'];

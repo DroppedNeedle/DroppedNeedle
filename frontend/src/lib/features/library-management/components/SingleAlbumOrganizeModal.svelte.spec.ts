@@ -295,7 +295,7 @@ describe('SingleAlbumOrganizeModal', () => {
 		});
 		expect(readLibraryManagementPreviewToken('preview-1')).toBe('token-1');
 
-		const profileSelect = page.getByLabelText('Profile');
+		const profileSelect = page.getByLabelText('Rule set');
 		await expect.element(profileSelect).toHaveValue(SECOND_PROFILE_ID);
 		await profileSelect.selectOptions(profileId);
 
@@ -544,7 +544,7 @@ describe('SingleAlbumOrganizeModal', () => {
 
 		await expect
 			.element(page.getByRole('link', { name: /Organization history/i }))
-			.toHaveAttribute('href', expect.stringContaining('/library/management/history'));
+			.toHaveAttribute('href', expect.stringContaining('/library/management?tab=activity'));
 		await expect
 			.element(page.getByRole('link', { name: /View operation/i }))
 			.toHaveAttribute('href', expect.stringContaining('/library/management/operations/op-42'));

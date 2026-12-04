@@ -845,7 +845,7 @@ async fn management_preview_blocks_an_album_whose_edition_is_being_placed() {
                     ids: vec![waiting.clone(), other.clone()],
                     catalog_filter: None,
                 },
-                profile_id: lm::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
                 expected_settings_revision: managed.settings_revision(),
                 expected_policy_revision: managed
                     .library
@@ -856,6 +856,8 @@ async fn management_preview_blocks_an_album_whose_edition_is_being_placed() {
                 target_root_id: None,
                 overrides: None,
                 include_organized: false,
+                fetch_online: true,
+                stale_rules_only: false,
             },
             "admin",
         )
@@ -1461,12 +1463,18 @@ async fn an_approved_release_is_placed_and_its_undo_survives() {
                     evidence_kinds: Vec::new(),
                     recording_mbid: Some(on_release.recording_id.clone()),
                     release_track_mbid: Some(on_release.id.clone()),
+                    diff: None,
                 })
                 .collect(),
             score: 1.0,
             reason_code: "EDITION_UNCERTAIN".to_owned(),
             distance: 0.0,
             penalties: Vec::new(),
+            release_date: None,
+            country: None,
+            media_formats: Vec::new(),
+            disambiguation: None,
+            total_tracks: None,
         }],
     )
     .unwrap();
@@ -1565,12 +1573,18 @@ async fn an_approved_release_that_is_not_listed_stays_chosen() {
                     evidence_kinds: Vec::new(),
                     recording_mbid: Some(on_release.recording_id.clone()),
                     release_track_mbid: Some(on_release.id.clone()),
+                    diff: None,
                 })
                 .collect(),
             score: 1.0,
             reason_code: "EDITION_UNCERTAIN".to_owned(),
             distance: 0.0,
             penalties: Vec::new(),
+            release_date: None,
+            country: None,
+            media_formats: Vec::new(),
+            disambiguation: None,
+            total_tracks: None,
         }],
     )
     .unwrap();

@@ -111,6 +111,24 @@ pub struct EditionCandidateView {
     pub distance: f64,
     /// What the distance is made of, largest share first.
     pub penalties: Vec<PenaltyView>,
+    /// Candidate release date, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    /// Candidate country code, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// Candidate medium formats, when known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_formats: Vec<String>,
+    /// Candidate release disambiguation, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disambiguation: Option<String>,
+    /// Total tracks on the candidate release, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_tracks: Option<usize>,
+    /// Per-track local-vs-candidate diffs, when recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_diffs: Vec<super::models::TrackDiffView>,
 }
 
 impl From<&CandidateEvidence> for EditionCandidateView {
@@ -129,6 +147,31 @@ impl From<&CandidateEvidence> for EditionCandidateView {
                 .map(|penalty| PenaltyView {
                     name: penalty.name.clone(),
                     share: penalty.share,
+                })
+                .collect(),
+            release_date: candidate.release_date.clone(),
+            country: candidate.country.clone(),
+            media_formats: candidate.media_formats.clone(),
+            disambiguation: candidate.disambiguation.clone(),
+            total_tracks: candidate.total_tracks,
+            track_diffs: candidate
+                .track_evidence
+                .iter()
+                .filter_map(|evidence| {
+                    let diff = evidence.diff.as_ref()?;
+                    Some(super::models::TrackDiffView {
+                        local_track_id: evidence.local_track_id.clone(),
+                        local_title: diff.local_title.clone(),
+                        candidate_title: diff.candidate_title.clone(),
+                        local_duration_secs: diff.local_duration_secs,
+                        candidate_duration_secs: diff.candidate_duration_secs,
+                        duration_delta_secs: diff.duration_delta_secs,
+                        local_disc_number: diff.local_disc_number,
+                        local_track_number: diff.local_track_number,
+                        candidate_disc_number: diff.candidate_disc_number,
+                        candidate_track_position: diff.candidate_track_position,
+                        pair_distance: diff.pair_distance,
+                    })
                 })
                 .collect(),
         }
@@ -1554,6 +1597,7 @@ pub async fn apply_edition_tags(
         expected_row_revision: body.expected_row_revision,
         idempotency_key: body.idempotency_key,
         confirmation: true,
+        selection: None,
     };
     let found =
         blocking(move || management.apply_edition_tags(&album_id, &job_id, request, &caller))

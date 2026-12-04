@@ -3,6 +3,20 @@
 // plain calendar dates, never shifted into another zone.
 
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+const MONTHS_TITLE = [
+	'Jan',
+	'Feb',
+	'Mar',
+	'Apr',
+	'May',
+	'Jun',
+	'Jul',
+	'Aug',
+	'Sep',
+	'Oct',
+	'Nov',
+	'Dec'
+];
 const MONTH_NAMES = [
 	'January',
 	'February',
@@ -28,6 +42,21 @@ export const count = (n: number): string => n.toLocaleString();
 /** Whole hours of the songs played. */
 export const hours = (ms: number): number => Math.floor(ms / 3_600_000);
 
+/** Whole hours when at least one hour was heard; null when 0. */
+export const wholeHours = (ms: number): number | null => {
+	const n = hours(ms);
+	return n > 0 ? n : null;
+};
+
+/** Whole minutes of the songs played. */
+export const minutes = (ms: number): number => Math.floor(ms / 60_000);
+
+/** Whole minutes when at least one minute was heard; null when 0. */
+export const wholeMinutes = (ms: number): number | null => {
+	const n = minutes(ms);
+	return n > 0 ? n : null;
+};
+
 /** A list rank as printed beside a cover: "02". */
 export const rank = (place: number): string => String(place).padStart(2, '0');
 
@@ -49,6 +78,12 @@ function parts(iso: string): { year: number; month: number; day: number } | null
 export function day(iso: string): string {
 	const date = parts(iso);
 	return date ? `${date.day} ${monthShort(date.month)}` : iso;
+}
+
+/** "3 Feb": sentence-case short date for prose. */
+export function dayTitle(iso: string): string {
+	const date = parts(iso);
+	return date ? `${date.day} ${MONTHS_TITLE[date.month - 1] ?? ''}` : iso;
 }
 
 /** "SAT 14 JUN". */

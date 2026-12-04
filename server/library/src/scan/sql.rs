@@ -11,8 +11,9 @@ use droppedneedle_kernel::db::time::Millis;
 use crate::identify::sql::RELOOK_OPEN;
 use crate::identity::sql::PERSONS;
 use crate::scan::models::{
-    ArtworkSource, Availability, Counter, EffectivePolicy, FailureCode, GroupingSource, Phase,
-    RequestedControl, ScanKind, ScanPhase, ScanTrigger, TagProvenance, Verdict,
+    ArtworkSource, Availability, Counter, EffectivePolicy, FailureCode, GenreSource,
+    GroupingSource, Phase, RequestedControl, ScanKind, ScanPhase, ScanTrigger, TagProvenance,
+    Verdict,
 };
 use crate::scan::sqlite_store::sql::{
     MOVED_COLUMNS, MOVED_MATCH, SAME_PLACE, TRACK_GONE, TRACK_PRESENT, WALKED_PAST, awaits_admin,
@@ -363,8 +364,24 @@ droppedneedle_kernel::sql! {
              WHERE t.root_id = ?1 AND t.relative_path = ?2";
     pub(super) MOVE_TRACK_PATH = "UPDATE local_tracks SET root_id = ?2, relative_path = ?3, path_hash = ?4, \
                  file_path = ?5, row_revision = row_revision + 1 WHERE id = ?1";
-    pub(super) TRACK_MEMBERSHIP = "SELECT membership_source, membership_locked = 1 AS locked, \
-         COALESCE(album_artist_name_folded, '') AS album_artist_folded FROM local_tracks WHERE id = ?1";
+    pub(super) TRACK_MEMBERSHIP = "SELECT t.membership_source, t.membership_locked = 1 AS locked, \
+         COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked, \
+         COALESCE(t.album_artist_name_folded, '') AS album_artist_folded \
+         FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id WHERE t.id = ?1";
+    pub(super) DIRECTORY_TRACKS_BELOW = "SELECT t.relative_path, t.tag_album_title, \
+         t.tag_album_artist_name, t.artist_name, t.embedded_release_mbid, \
+         t.embedded_release_group_mbid, t.membership_locked = 1 AS locked, \
+         COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked \
+         FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id \
+         WHERE t.root_id = ?1 AND t.availability = 'indexed' \
+         AND t.relative_path >= ?2 AND t.relative_path < ?3";
+    pub(super) DIRECTORY_TRACKS_ROOT = "SELECT t.relative_path, t.tag_album_title, \
+         t.tag_album_artist_name, t.artist_name, t.embedded_release_mbid, \
+         t.embedded_release_group_mbid, t.membership_locked = 1 AS locked, \
+         COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked \
+         FROM local_tracks t LEFT JOIN local_albums a ON a.id = t.local_album_id \
+         WHERE t.root_id = ?1 AND +t.availability = 'indexed' \
+         AND instr(substr(t.relative_path, instr(t.relative_path, '/') + 1), '/') = 0";
     pub(super) TRACK_EXISTS = "SELECT EXISTS(SELECT 1 FROM local_tracks WHERE id = ?1)";
     pub(super) WRITE_TRACK_ROW = "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
          path_hash, file_size_bytes, file_mtime_ns, stat_revision, stat_revision_kind, \
@@ -448,6 +465,85 @@ droppedneedle_kernel::sql! {
     pub(super) DROP_LOCAL_GENRES = "DELETE FROM local_track_genres WHERE local_track_id = ?1 AND source = ?2";
     pub(super) WRITE_LOCAL_GENRE = "INSERT OR IGNORE INTO local_track_genres (local_track_id, position, name, folded_name, \
          source, source_document_revision) VALUES (?1, ?2, ?3, ?4, ?6, ?5)";
+    /// Inline refresh for a tag-edited published track: updates path, stat, and
+    /// tag metadata while deliberately omitting `local_album_id`, `availability`,
+    /// `file_format`, `bit_depth`, `genre`, and `genre_folded` to avoid trigger storms.
+    pub(super) REFRESH_PUBLISHED_TRACK = "UPDATE local_tracks SET \
+         root_id = ?2, relative_path = ?3, file_path = ?4, path_hash = ?5, \
+         file_size_bytes = ?6, file_mtime_ns = ?7, stat_revision = ?8, \
+         stat_revision_kind = 'exact', tag_revision = ?9, tags_read_at = ?10, \
+         title = ?11, title_folded = ?12, artist_name = ?13, artist_name_folded = ?14, \
+         album_title = ?15, album_title_folded = ?16, album_artist_name = ?17, \
+         album_artist_name_folded = ?18, tag_album_title = ?19, tag_album_artist_name = ?20, \
+         disc_number = ?21, track_number = ?22, year = ?23, release_type = ?24, \
+         title_sort = ?25, artist_sort = ?26, album_sort = ?27, album_artist_sort = ?28, \
+         disc_subtitle = ?29, is_compilation = ?30, embedded_release_group_mbid = ?31, \
+         embedded_release_mbid = ?32, embedded_recording_mbid = ?33, \
+         embedded_release_track_mbid = ?34, embedded_artist_mbid = ?35, \
+         embedded_album_artist_mbid = ?36, duration_seconds = ?37, duration_measured = ?38, \
+         bit_rate = ?39, sample_rate = ?40, channels = ?41, \
+         replaygain_track_gain = ?42, replaygain_album_gain = ?43, \
+         replaygain_track_peak = ?44, replaygain_album_peak = ?45, \
+         title_provenance = ?46, album_title_provenance = ?47, \
+         album_artist_provenance = ?48, row_revision = row_revision + 1 \
+         WHERE id = ?1";
+    /// Fallback inline tag refresh when the placed file's stat could not be read.
+    pub(super) REFRESH_PUBLISHED_TRACK_NO_STAT = "UPDATE local_tracks SET \
+         root_id = ?2, relative_path = ?3, file_path = ?4, path_hash = ?5, \
+         tag_revision = ?6, tags_read_at = ?7, \
+         title = ?8, title_folded = ?9, artist_name = ?10, artist_name_folded = ?11, \
+         album_title = ?12, album_title_folded = ?13, album_artist_name = ?14, \
+         album_artist_name_folded = ?15, tag_album_title = ?16, tag_album_artist_name = ?17, \
+         disc_number = ?18, track_number = ?19, year = ?20, release_type = ?21, \
+         title_sort = ?22, artist_sort = ?23, album_sort = ?24, album_artist_sort = ?25, \
+         disc_subtitle = ?26, is_compilation = ?27, embedded_release_group_mbid = ?28, \
+         embedded_release_mbid = ?29, embedded_recording_mbid = ?30, \
+         embedded_release_track_mbid = ?31, embedded_artist_mbid = ?32, \
+         embedded_album_artist_mbid = ?33, duration_seconds = ?34, duration_measured = ?35, \
+         bit_rate = ?36, sample_rate = ?37, channels = ?38, \
+         replaygain_track_gain = ?39, replaygain_album_gain = ?40, \
+         replaygain_track_peak = ?41, replaygain_album_peak = ?42, \
+         title_provenance = ?43, album_title_provenance = ?44, \
+         album_artist_provenance = ?45, row_revision = row_revision + 1 \
+         WHERE id = ?1";
+    /// Guarded genre update so unguarded `trg_genre_artwork_track_update` never
+    /// fires when a tag edit left `genre` and `genre_folded` unchanged.
+    pub(super) REFRESH_PUBLISHED_TRACK_GENRE = "UPDATE local_tracks \
+         SET genre = ?2, genre_folded = ?3 \
+         WHERE id = ?1 AND (genre IS NOT ?2 OR genre_folded IS NOT ?3)";
+    pub(super) READ_EDITION_TAGS = "SELECT media, barcode, catalog_number, release_country, \
+         total_discs, release_date, total_tracks, isrcs \
+         FROM local_track_edition_tags WHERE local_track_id = ?1";
+    pub(super) READ_TRACK_CREDITS = "SELECT position, local_artist_id, role, credited_name, \
+         join_phrase, artist_mbid \
+         FROM local_track_artists WHERE local_track_id = ?1 ORDER BY position";
+    pub(super) READ_TRACK_GENRES = "SELECT position, name, folded_name, source \
+         FROM local_track_genres WHERE local_track_id = ?1 ORDER BY position";
+    /// Current grouping and display fields of an album for inline publish sync.
+    pub(super) READ_ALBUM_FOR_PUBLISH_SYNC = "SELECT grouping_source, retired_into_album_id, \
+         grouping_key, title, album_artist_name, tag_album_title, tag_album_artist_name, \
+         album_artist_id, album_artist_sort_name, year, original_release_date, primary_genre, \
+         is_compilation FROM local_albums WHERE id = ?1";
+    /// Count of indexed tracks on album `?1` that are not in the JSON array `?2`.
+    pub(super) COUNT_OTHER_INDEXED_ALBUM_TRACKS = "SELECT COUNT(*) \
+         FROM local_tracks INDEXED BY idx_local_tracks_album_availability \
+         WHERE local_album_id = ?1 AND availability = 'indexed' \
+         AND id NOT IN (SELECT value FROM json_each(?2))";
+    /// Inline album grouping & metadata sync after all indexed tracks of an automatic
+    /// album were refreshed by `publish::commit_bundle`.
+    pub(super) SYNC_PUBLISHED_ALBUM = "UPDATE local_albums SET \
+         grouping_key = ?2, title = ?3, title_folded = ?4, \
+         album_artist_name = ?5, album_artist_name_folded = ?6, \
+         tag_album_title = ?7, tag_album_artist_name = ?8, \
+         album_artist_id = ?9, album_artist_sort_name = ?10, \
+         year = COALESCE(?11, year), \
+         original_release_date = COALESCE(?12, original_release_date), \
+         primary_genre = COALESCE(?13, primary_genre), \
+         is_compilation = ?14, updated_at = ?15, row_revision = row_revision + 1 \
+         WHERE id = ?1";
+    pub(super) READ_ALBUM_CREDITS = "SELECT position, local_artist_id, role, credited_name, \
+         join_phrase, artist_mbid \
+         FROM local_album_artists WHERE local_album_id = ?1 ORDER BY position";
     pub(super) RECORD_ALBUM_MOVE = "INSERT INTO library_scan_album_moves (run_id, root_id, relative_path, \
              local_track_id, previous_album_id) VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT (run_id, root_id, relative_path) DO UPDATE SET \
@@ -632,6 +728,10 @@ droppedneedle_kernel::sql! {
     pub(super) TRACK_ID_AT_PATH = "SELECT id FROM local_tracks WHERE root_id = ?1 AND relative_path = ?2";
     pub(super) FOLDER_DIGESTS = "SELECT relative_path, digest, audio_files FROM library_folder_digests \
                  WHERE root_id = ?1";
+    /// Whether the folder watcher has baselined at least one folder digest for
+    /// root `?1`. Publish digest patches persist only when true.
+    pub(super) HAS_FOLDER_DIGESTS = "SELECT EXISTS(SELECT 1 FROM library_folder_digests \
+                 WHERE root_id = ?1)";
     pub(super) WRITE_FOLDER_DIGEST = "INSERT INTO library_folder_digests \
                              (root_id, relative_path, digest, audio_files) VALUES (?1, ?2, ?3, ?4) \
                              ON CONFLICT (root_id, relative_path) DO UPDATE SET \
@@ -1319,7 +1419,41 @@ droppedneedle_kernel::sql! {
     pub(super) row TrackMembership for [TRACK_MEMBERSHIP] {
         membership_source: GroupingSource,
         locked: bool,
+        album_grouping_locked: bool,
         album_artist_folded: String,
+    }
+    pub(super) row DirectoryTrackRow for [DIRECTORY_TRACKS_BELOW, DIRECTORY_TRACKS_ROOT] {
+        relative_path: String,
+        tag_album_title: Option<String>,
+        tag_album_artist_name: Option<String>,
+        artist_name: String,
+        embedded_release_mbid: Option<String>,
+        embedded_release_group_mbid: Option<String>,
+        locked: bool,
+        album_grouping_locked: bool,
+    }
+    pub(super) row AlbumPublishSyncRow for [READ_ALBUM_FOR_PUBLISH_SYNC] {
+        grouping_source: GroupingSource,
+        retired_into_album_id: Option<String>,
+        grouping_key: String,
+        title: String,
+        album_artist_name: Option<String>,
+        tag_album_title: Option<String>,
+        tag_album_artist_name: Option<String>,
+        album_artist_id: Option<String>,
+        album_artist_sort_name: Option<String>,
+        year: Option<i32>,
+        original_release_date: Option<String>,
+        primary_genre: Option<String>,
+        is_compilation: bool,
+    }
+    pub(super) row AlbumCreditRow for [READ_ALBUM_CREDITS] {
+        position: i64,
+        local_artist_id: String,
+        role: String,
+        credited_name: Option<String>,
+        join_phrase: String,
+        artist_mbid: Option<String>,
     }
     pub(super) row TrackAndAlbum for [TRACK_AND_ALBUM_AT_PATH] {
         id: String,
@@ -1453,6 +1587,30 @@ droppedneedle_kernel::sql! {
         new_album_id: String,
         old_album_id: String,
         track_id: String,
+    }
+    pub(super) row EditionTagsRow for [READ_EDITION_TAGS] {
+        media: Option<String>,
+        barcode: Option<String>,
+        catalog_number: Option<String>,
+        release_country: Option<String>,
+        total_discs: Option<i64>,
+        release_date: Option<String>,
+        total_tracks: Option<i64>,
+        isrcs: Option<String>,
+    }
+    pub(super) row TrackCreditRow for [READ_TRACK_CREDITS] {
+        position: i64,
+        local_artist_id: String,
+        role: String,
+        credited_name: Option<String>,
+        join_phrase: String,
+        artist_mbid: Option<String>,
+    }
+    pub(super) row TrackGenreRow for [READ_TRACK_GENRES] {
+        position: i64,
+        name: String,
+        folded_name: String,
+        source: GenreSource,
     }
 }
 

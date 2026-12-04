@@ -13,7 +13,7 @@ use support::{
     settings_rows, settings_store, stored_settings, test_crypto,
 };
 
-use droppedneedle_tool::import::{ExitCode, run_import};
+use droppedneedle_tool::import::{ExitCode, run_import, validate_export};
 
 fn counts(report: &droppedneedle_tool::import::ImportReport, entity: &str) -> (u64, u64, u64, u64) {
     let found = &report.entities[entity];
@@ -776,6 +776,51 @@ async fn settings_replace_filters_and_preserves() {
     assert!(!text.contains("audio-key"));
 }
 
+/// A v2 install that has a Last.fm username set exports it in plain text
+/// (it is no secret). The file still passes validation and imports; the
+/// username is not carried over, the instance key pair is.
+#[tokio::test]
+async fn lastfm_username_in_plain_text_imports_without_it() {
+    let fixture = Fixture::shared();
+    let mut export = fixture.shell();
+    export["settings"]["lastfm_settings"] = json!({
+        "enabled": true,
+        "api_key": fixture.seal("lastfm-key"),
+        "shared_secret": fixture.seal("lastfm-secret"),
+        "session_key": fixture.seal("legacy-session"),
+        "username": "dj",
+    });
+    assert!(validate_export(&export).valid());
+
+    let (target_db, _target) = migrated_file();
+    let (_dir, config_path, crypto) = scratch_config("lastfm-username");
+    let report = run_import(import_request(
+        &export,
+        target_db.clone(),
+        config_path,
+        crypto,
+    ))
+    .await;
+
+    assert_eq!(report.exit.code, ExitCode::Ok);
+    let stored = stored_settings(&target_db);
+    assert_eq!(stored["lastfm_settings"]["enabled"], json!(true));
+    for field in ["api_key", "shared_secret"] {
+        assert!(
+            stored["lastfm_settings"][field]
+                .as_str()
+                .is_some_and(|cipher| cipher.starts_with("v3:")),
+            "{field}"
+        );
+    }
+    assert!(stored["lastfm_settings"].get("username").is_none());
+    assert!(stored["lastfm_settings"].get("session_key").is_none());
+    let text = serde_json::to_string(&stored).unwrap();
+    for secret in ["\"dj\"", "legacy-session", "lastfm-key", "lastfm-secret"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+}
+
 /// A single sign-on address that does not end in v2's callback path (a
 /// proxy's own path) is kept as it is, and the summary says to set v3's.
 #[tokio::test]
@@ -1186,11 +1231,14 @@ async fn v2_management_fields_carry_over_as_they_were() {
     use droppedneedle_kernel::runtime_config::sections::FieldMode;
     use droppedneedle_library::management::settings::service::LibraryManagementService;
     use droppedneedle_library::management::settings::{
-        PICARD_ORGANIZER_PROFILE_ID, initial_settings,
+        PICARD_ORGANIZER_PROFILE_ID, initial_settings, picard_style_organizer_profile,
     };
     use std::sync::Arc;
 
-    let mut management = serde_json::to_value(initial_settings()).unwrap();
+    let mut base = initial_settings();
+    base.profiles = vec![picard_style_organizer_profile()];
+    base.default_profile_id = PICARD_ORGANIZER_PROFILE_ID.to_owned();
+    let mut management = serde_json::to_value(base).unwrap();
     let fields: Vec<Value> = V2_MANAGED_FIELDS
         .iter()
         .filter(|name| **name != "artist_sort")
@@ -1290,11 +1338,18 @@ async fn v2_profile_that_ticked_other_gets_the_role_fields() {
     use droppedneedle_kernel::runtime_config::sections::FieldMode;
     use droppedneedle_library::management::settings::service::LibraryManagementService;
     use droppedneedle_library::management::settings::{
-        COMPLETE_LIBRARY_ORGANIZER_PROFILE_ID, PICARD_ORGANIZER_PROFILE_ID, initial_settings,
+        COMPLETE_LIBRARY_ORGANIZER_PROFILE_ID, PICARD_ORGANIZER_PROFILE_ID,
+        complete_library_organizer_profile, initial_settings, picard_style_organizer_profile,
     };
     use std::sync::Arc;
 
-    let mut management = serde_json::to_value(initial_settings()).unwrap();
+    let mut base = initial_settings();
+    base.profiles = vec![
+        picard_style_organizer_profile(),
+        complete_library_organizer_profile(),
+    ];
+    base.default_profile_id = PICARD_ORGANIZER_PROFILE_ID.to_owned();
+    let mut management = serde_json::to_value(base).unwrap();
     let fields: Vec<Value> = V2_MANAGED_FIELDS
         .iter()
         .map(
@@ -1981,4 +2036,128 @@ async fn a_local_row_keeps_its_uid_on_an_account_with_no_username() {
     assert_eq!(uid, "local:u1");
     assert_eq!(hash, BCRYPT_HASH);
     assert_eq!(scheme, "bcrypt");
+}
+
+/// Importing `plex_settings` with `login_enabled: true` without a valid URL
+/// and non-blank token switches Plex login off, adds a summary note, and
+/// stays idempotent on re-import; a complete configuration keeps it on.
+#[tokio::test]
+async fn plex_login_import_disables_when_server_missing_and_preserves_when_valid() {
+    const DISABLE_NOTE: &str = "Plex login was switched off because no valid Plex server URL and \
+         token were set. Configure Plex under Settings > Plex to turn it back on.";
+    let fixture = Fixture::shared();
+
+    let incomplete_cases: &[(&str, Value)] = &[
+        (
+            "blank url and empty sealed token",
+            json!({
+                "plex_url": "",
+                "plex_token": fixture.seal(""),
+                "enabled": false,
+                "login_enabled": true,
+            }),
+        ),
+        (
+            "valid url and whitespace sealed token",
+            json!({
+                "plex_url": "http://plex:32400",
+                "plex_token": fixture.seal("   "),
+                "enabled": false,
+                "login_enabled": true,
+            }),
+        ),
+        (
+            "malformed url and valid sealed token",
+            json!({
+                "plex_url": "ftp://plex:32400",
+                "plex_token": fixture.seal("live-token"),
+                "enabled": false,
+                "login_enabled": true,
+            }),
+        ),
+    ];
+
+    for (label, plex) in incomplete_cases {
+        let mut export = fixture.shell();
+        export["settings"]["plex_settings"] = plex.clone();
+
+        let (target_db, _target) = migrated_file();
+        let (_dir, config_path, crypto) = scratch_config("plex-incomplete");
+        let first = run_import(import_request(
+            &export,
+            target_db.clone(),
+            config_path.clone(),
+            crypto,
+        ))
+        .await;
+        assert_eq!(
+            first.exit.code,
+            ExitCode::Ok,
+            "{label}: {}",
+            first.exit.message
+        );
+        assert!(
+            first.notes.iter().any(|note| note == DISABLE_NOTE),
+            "{label}: expected disable note, got {:?}",
+            first.notes
+        );
+        let stored = stored_settings(&target_db);
+        assert_eq!(
+            stored["plex_settings"]["login_enabled"],
+            json!(false),
+            "{label}: login_enabled must be switched off"
+        );
+
+        let rows_before = settings_rows(&target_db);
+        let runs_before = count(&target_db, "import_runs");
+        let second = run_import(import_request(
+            &export,
+            target_db.clone(),
+            config_path,
+            test_crypto(),
+        ))
+        .await;
+        assert_eq!(
+            second.exit.code,
+            ExitCode::Ok,
+            "{label}: {}",
+            second.exit.message
+        );
+        assert_eq!(
+            settings_rows(&target_db),
+            rows_before,
+            "{label}: re-import must not rewrite settings"
+        );
+        assert_eq!(
+            count(&target_db, "import_runs"),
+            runs_before,
+            "{label}: re-import writes zero runs"
+        );
+    }
+
+    // Complete configuration keeps login_enabled: true with no disable note.
+    let mut valid_export = fixture.shell();
+    valid_export["settings"]["plex_settings"] = json!({
+        "plex_url": "http://plex:32400",
+        "plex_token": fixture.seal("live-token"),
+        "enabled": false,
+        "login_enabled": true,
+    });
+    let (target_db, _target) = migrated_file();
+    let (_dir, config_path, crypto) = scratch_config("plex-valid");
+    let report = run_import(import_request(
+        &valid_export,
+        target_db.clone(),
+        config_path,
+        crypto,
+    ))
+    .await;
+    assert_eq!(report.exit.code, ExitCode::Ok, "{}", report.exit.message);
+    assert!(
+        !report.notes.iter().any(|note| note == DISABLE_NOTE),
+        "valid config must not emit disable note: {:?}",
+        report.notes
+    );
+    let stored = stored_settings(&target_db);
+    assert_eq!(stored["plex_settings"]["login_enabled"], json!(true));
 }

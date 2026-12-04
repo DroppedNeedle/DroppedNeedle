@@ -34,7 +34,7 @@ use droppedneedle_testkit::slskd::MockSlskd;
 use serde_json::{Value, json};
 
 use crate::common::acquire::{
-    FixedAlbums, review_off_in, save_slskd, worker_over_catalog, worker_with,
+    FixedAlbums, review_off_in, save_policy, save_slskd, worker_over_catalog, worker_with,
 };
 use crate::common::auth::test_principal;
 use crate::common::bundles::quiet_ticks;
@@ -89,8 +89,11 @@ fn album() -> AlbumRelease {
 }
 
 struct Rig {
+    db: AcquireDb,
     journal: Arc<Journal>,
     staging: crate::common::ScratchDir,
+    /// The saved settings, the download policy's quotas included.
+    settings: droppedneedle_kernel::runtime_config::ConfigStore,
     worker: Arc<DownloadWorker>,
     jobs: Arc<SearchJobs>,
     events: EventHub,
@@ -158,12 +161,14 @@ async fn rig_with(
         JobStore::new(db.clone()),
         worker.clone(),
         targets,
-        Arc::new(QuotaLedger::unlimited(db.clone()).expect("quota ledger")),
+        Arc::new(QuotaLedger::new(settings.live(), db.clone())),
         events.clone(),
     ));
     Rig {
+        db,
         journal,
         staging,
+        settings,
         worker,
         jobs,
         events,
@@ -214,6 +219,7 @@ async fn manual_search_ranks_folders_and_fetches_the_picked_one() {
         worker,
         jobs,
         events,
+        ..
     } = rig(&mock, false).await;
     let owner = principal("u1");
     let mut updates = events.subscribe(owner.user_id());
@@ -351,6 +357,7 @@ async fn a_pick_keeps_a_preferred_edition_as_a_preference() {
         worker: _worker,
         jobs,
         events,
+        ..
     } = rig(&mock, false).await;
     let owner = principal("u1");
     let mut updates = events.subscribe(owner.user_id());
@@ -524,6 +531,211 @@ async fn automatic_download_waits_for_a_pick_when_unsure() {
     drop(rig.staging);
 }
 
+/// An admin reviews another user's parked download: they read its search,
+/// and their pick resumes that user's download, which counts against that
+/// user's storage quota, not the admin's. Another plain user still reads
+/// nothing of it.
+#[tokio::test]
+async fn an_admin_picks_for_another_users_parked_download() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![peer(
+        "halfway",
+        "@@music\\Massive Attack\\Blue Lines",
+        &[0, 1],
+    )]);
+    let rig = rig(&mock, true).await;
+    let task_id = "0123456789abcdef0123456789abcdef";
+    seed_album_task(&rig.journal, task_id, "user").await;
+    let mut updates = rig.events.subscribe("u1");
+    rig.worker.run_once(1).await;
+    look_finishes(&mut updates, &rig.worker).await;
+    let job_id = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("task reads")
+        .expect("task exists")
+        .search_job_id
+        .expect("parked on its search");
+
+    let admin = test_principal("admin-1", Role::Admin, "sess-admin", SessionKind::Standard);
+    let view = rig
+        .jobs
+        .get(&admin, &job_id)
+        .await
+        .expect("an admin reads it");
+    assert_eq!(view.row.user_id, "u1");
+    assert!(
+        matches!(
+            rig.jobs.get(&principal("u2"), &job_id).await,
+            Err(SearchJobError::Forbidden)
+        ),
+        "another plain user reads nothing of it"
+    );
+
+    // u1 has 2 GiB in the library from their downloads, over a 1 GB budget.
+    save_policy(&rig.settings, |policy| policy.default_storage_quota_gb = 1);
+    seed_user_storage(&rig.db, task_id).await;
+    let refused = rig.jobs.pick(&admin, &job_id, 0, false).await;
+    assert!(
+        matches!(refused, Err(SearchJobError::Refused(_))),
+        "u1's budget is full, whoever picks: {refused:?}"
+    );
+
+    save_policy(&rig.settings, |policy| policy.default_storage_quota_gb = 0);
+    let picked = rig
+        .jobs
+        .pick(&admin, &job_id, 0, false)
+        .await
+        .expect("an admin's pick resumes it");
+    assert_eq!(picked, task_id, "the parked download resumes");
+    let task = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("task reads")
+        .expect("task exists");
+    assert_eq!(task.user_id, "u1", "the download stays the requester's");
+    assert_eq!(task.candidate_index, Some(0));
+    drop(rig.staging);
+}
+
+/// An admin cancelling another user's parked search closes the job and
+/// cancels the parked download task with it. Another plain user still
+/// cannot cancel it.
+#[tokio::test]
+async fn an_admin_cancels_another_users_parked_download() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![peer(
+        "halfway",
+        "@@music\\Massive Attack\\Blue Lines",
+        &[0, 1],
+    )]);
+    let rig = rig(&mock, true).await;
+    let task_id = "0123456789abcdef0123456789abcdef";
+    seed_album_task(&rig.journal, task_id, "user").await;
+    let mut updates = rig.events.subscribe("u1");
+    rig.worker.run_once(1).await;
+    look_finishes(&mut updates, &rig.worker).await;
+    let job_id = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("task reads")
+        .expect("task exists")
+        .search_job_id
+        .expect("parked on its search");
+
+    assert!(
+        matches!(
+            rig.jobs.cancel(&principal("u2"), &job_id).await,
+            Err(SearchJobError::Forbidden)
+        ),
+        "another plain user cannot cancel it"
+    );
+
+    let admin = test_principal("admin-1", Role::Admin, "sess-admin", SessionKind::Standard);
+    rig.jobs
+        .cancel(&admin, &job_id)
+        .await
+        .expect("an admin cancels it");
+
+    let view = rig.jobs.get(&admin, &job_id).await.expect("job reads");
+    assert_eq!(view.row.status, JobStatus::Cancelled);
+    let task = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("task reads")
+        .expect("task exists");
+    assert_eq!(task.user_id, "u1");
+    assert_eq!(task.status.as_str(), "cancelled");
+    drop(rig.staging);
+}
+
+/// An admin picking a release for a trusted requester over the default
+/// storage quota is admitted because the requester's role exemption applies.
+#[tokio::test]
+async fn an_admin_picks_for_a_trusted_user_over_the_default_quota() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![peer(
+        "halfway",
+        "@@music\\Massive Attack\\Blue Lines",
+        &[0, 1],
+    )]);
+    let rig = rig(&mock, true).await;
+    rig.db
+        .add_user("trusted-1", "T", "trusted")
+        .await
+        .expect("trusted user seeds");
+    let task_id = "0123456789abcdef0123456789abcdef";
+    seed_task_for(
+        &rig.journal,
+        "trusted-1",
+        task_id,
+        "user",
+        Some(RELEASE),
+        1_000.0,
+    )
+    .await;
+    let mut updates = rig.events.subscribe("trusted-1");
+    rig.worker.run_once(1).await;
+    look_finishes(&mut updates, &rig.worker).await;
+    let job_id = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("task reads")
+        .expect("task exists")
+        .search_job_id
+        .expect("parked on its search");
+
+    // trusted-1 has 2 GiB in the library, over a 1 GB default quota.
+    save_policy(&rig.settings, |policy| policy.default_storage_quota_gb = 1);
+    seed_user_storage(&rig.db, task_id).await;
+
+    let admin = test_principal("admin-1", Role::Admin, "sess-admin", SessionKind::Standard);
+    let picked = rig
+        .jobs
+        .pick(&admin, &job_id, 0, false)
+        .await
+        .expect("trusted requester is exempt from default storage quota");
+    assert_eq!(picked, task_id, "the parked download resumes");
+    let task = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("task reads")
+        .expect("task exists");
+    assert_eq!(
+        task.user_id, "trusted-1",
+        "the download stays the requester's"
+    );
+    assert_eq!(task.candidate_index, Some(0));
+    drop(rig.staging);
+}
+
+async fn seed_user_storage(db: &AcquireDb, task_id: &'static str) {
+    db.write("test.seed_storage", move |tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+               updated_at) VALUES ('ar1', 'A', 'a', 'person', 0, 0);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+               album_artist_id, grouping_source, created_at, updated_at)
+               VALUES ('al1', 'r1', 'g', 'T', 't', 'ar1', 'automatic', 0, 0);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, \
+               relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
+               title, title_folded, album_title, album_title_folded, file_format, \
+               ingest_source, imported_at, membership_source, download_task_id)
+               VALUES ('t1', 'al1', 'r1', '/m/a.flac', 'a.flac', 'h', 2147483648, 0, 's', \
+               'T', 't', 'T', 't', 'flac', 'scan', 0, 'automatic', '{task_id}');"
+        ))?;
+        Ok(())
+    })
+    .await
+    .expect("storage seeds");
+}
+
 async fn seed_album_task(journal: &Journal, task_id: &'static str, origin: &'static str) {
     seed_task(journal, task_id, origin, Some(RELEASE), 1_000.0).await;
 }
@@ -537,12 +749,23 @@ async fn seed_task(
     release: Option<&'static str>,
     at: f64,
 ) {
+    seed_task_for(journal, "u1", task_id, origin, release, at).await;
+}
+
+async fn seed_task_for(
+    journal: &Journal,
+    user_id: &'static str,
+    task_id: &'static str,
+    origin: &'static str,
+    release: Option<&'static str>,
+    at: f64,
+) {
     journal
         .run("test.seed", move |store| {
             store.insert_task(
                 &NewTask {
                     id: task_id.to_owned(),
-                    user_id: "u1".to_owned(),
+                    user_id: user_id.to_owned(),
                     artist_name: "Massive Attack".to_owned(),
                     album_title: "Blue Lines".to_owned(),
                     release_group_mbid: GROUP.to_owned(),

@@ -62,6 +62,10 @@ pub struct LibraryManagementSettingsResponse {
     /// wait until then.
     #[serde(default)]
     pub settings_unreadable: bool,
+    /// Direct organize job queued when `organize_existing` was requested
+    /// during activation confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organize_job_id: Option<String>,
 }
 
 /// Why the recycle bin path is not used.

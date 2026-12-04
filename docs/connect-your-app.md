@@ -11,6 +11,7 @@ DroppedNeedle answers the OpenSubsonic and Jellyfin APIs, so music apps can play
 - [Each app](#each-app)
 - [Signing in from the browser](#signing-in-from-the-browser)
 - [What apps get](#what-apps-get)
+- [Share links](#share-links)
 
 ## Before you start
 
@@ -65,3 +66,16 @@ Apps list your own playlists and those shared with you, plus other people's publ
 Discover keeps playlists for you in your apps: "This week's set" (the albums of your weekly set your library holds), "From your shelves" (your own albums played a lot but not lately, and the ones you asked for and never played) and one for each of your Daily Mixes (its tracks your library holds, named as the mix). The app makes them and changes them by itself; you can play them in your apps but not edit them, and the web UI doesn't list them, as Discover shows them there already. A list whose section you switched off on Discover is left out, and "Discover playlists in apps" under Profile > Scrobbling & Discovery turns them all off. "Forget my history" removes them.
 
 Similar songs (Subsonic `getSimilarSongs`) and instant mixes (Jellyfin's Instant Mix and Similar) come from your library only. Once an admin turns on sound analysis (Settings > Library) and it has analysed nine in ten of your tracks, they are the tracks that sound like the song, album or artist; until then, and for a track it hasn't analysed yet, the album artist's own tracks. While it has, Subsonic apps that support the OpenSubsonic `sonicSimilarity` extension can also ask for tracks that sound alike and for a path of songs from one track to another. An artist's similar artists list the artists in your library that Discover found close to it. A track is transcoded only when the app asks for another format or a lower bitrate. A Jellyfin app gets at most 20,000 items per request, and apps that page through a list get the rest. The details, including sign-in limits, pictures and ids, are in [Music apps](discovery.md#music-apps).
+
+## Share links
+
+A share link is a link to songs that anyone can open, with no account: it opens a page with each song's cover and a player. Make one with **Share link** in the menu of a song, an album or a playlist in the web app, which shows the link with buttons to share or copy it, or with a Subsonic app's Share button (Arpeggi has one). The web app makes links, and links open, with the OpenSubsonic API off; a Subsonic app needs it on to make them. The page offers no download button, but it plays the original files, so whoever has the link can save them. Under each song, **Open in** links search for it on Spotify, Apple Music, YouTube Music and Deezer, for a friend who listens there.
+
+- **Off until an admin turns it on,** under Settings > Connect Apps > Share links. Only admins and trusted users can make links, and only those the download setting under Settings > Security lets download. A link stops working when its owner loses either.
+- **Every link expires.** The app can ask for a date; with none, or one later than the admin allows ("Longest a link lasts", 365 days unless changed), the link lasts that longest time. Lowering it closes links already older than the new limit. The app can change a link's description and expiry later.
+- **A link plays only what was shared:** the songs it was made with, from a song, an album or a playlist, and nothing else on the server. A song later removed from the library leaves the page.
+- **Your links** are listed in Profile > Connect Apps > Share links, each named for the song, album or playlist it shares, with how many songs it holds, when it stops working and how often it was opened, to send again or delete. Admin API keys can't make, list or delete share links.
+- **Stopping a link:** delete it there or from the app. Links also stop when they expire, while share links are off, and if the server's data key is replaced.
+- **The address:** links use the first `https` address under Settings > Security > [Public address](reverse-proxy-and-security.md#public-address), else the address the app or browser used. For links that work outside your network, your reverse proxy only has to publish addresses that start with `/share/` (after any `BASE_PATH`); the rest of the server can stay private.
+
+The page counts its visits, at most one a minute, which the app can show. Each address may open share pages at the rate limit for requests without sign-in.

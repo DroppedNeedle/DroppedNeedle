@@ -86,4 +86,22 @@ describe('Modal', () => {
 		expect(onrequestclose).toHaveBeenCalledTimes(2);
 		await expect.element(dialog()).toBeVisible();
 	});
+
+	it('renders size="story" borderless without a style hook and closes on backdrop click', async () => {
+		const onclose = vi.fn();
+		await render(ModalTestHarness, { size: 'story', onclose });
+		await opener().click();
+		await expect.element(dialog()).toBeVisible();
+
+		const box = dialog().element().querySelector('.modal-box') as HTMLElement;
+		expect(box.dataset.part).toBeUndefined();
+		expect(getComputedStyle(box).borderTopWidth).toBe('0px');
+
+		// Clicking directly on the story container outside its inner card closes it.
+		box.click();
+
+		await expect.element(dialog()).not.toBeInTheDocument();
+		await expect.element(opener()).toHaveFocus();
+		expect(onclose).toHaveBeenCalledOnce();
+	});
 });

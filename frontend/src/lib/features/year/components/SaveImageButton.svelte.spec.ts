@@ -31,8 +31,17 @@ function review(state: YearReview['state'] = 'in_progress'): YearReview {
 				release_group_mbid: null
 			}
 		],
-		top_artists: [{ id: 'r1', mbid: null, name: 'Portishead', plays: 60, art_missing: true }],
+		top_artists: [
+			{ id: 'r1', mbid: null, name: 'Portishead', plays: 60, listened_ms: 0, art_missing: true }
+		],
 		top_songs: [],
+		songs: 0,
+		month_artists: [],
+		top_genres: [],
+		genres: 0,
+		has_imported_listens: false,
+		listens_enabled: false,
+		includes_listens: false,
 		new_artists: null
 	};
 }

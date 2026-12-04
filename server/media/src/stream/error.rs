@@ -14,6 +14,8 @@ pub const STREAM_NOT_FOUND: &str = "STREAM_NOT_FOUND";
 pub const STREAM_FORBIDDEN: &str = "STREAM_FORBIDDEN";
 /// Range header present but unsatisfiable. Carries `Content-Range: bytes */N`.
 pub const RANGE_NOT_SATISFIABLE: &str = "RANGE_NOT_SATISFIABLE";
+/// `If-Match` precondition did not match the current representation.
+pub const PRECONDITION_FAILED: &str = "PRECONDITION_FAILED";
 /// Direct or transcode leases exhausted. Carries `Retry-After: 1`.
 pub const STREAM_CAPACITY_EXHAUSTED: &str = "STREAM_CAPACITY_EXHAUSTED";
 /// The web player asked for a format and the server is not converting.
@@ -37,6 +39,8 @@ pub enum StreamError {
         /// What was wrong.
         message: String,
     },
+    /// `If-Match` did not strongly match the current entity-tag. Renders 412.
+    PreconditionFailed,
     /// Unsatisfiable range. Renders 416 plus `Content-Range: bytes */N`.
     Unsatisfiable {
         /// Object length for the `bytes */N` header.
@@ -71,6 +75,15 @@ impl StreamError {
     }
 }
 
+/// 412 Precondition Failed, shared with the download routes.
+pub(crate) fn precondition_failed() -> ApiError {
+    ApiError::new(
+        StatusCode::PRECONDITION_FAILED,
+        PRECONDITION_FAILED,
+        "Precondition failed",
+    )
+}
+
 /// 416 with `Content-Range: bytes */N`, shared with the download routes.
 pub(crate) fn unsatisfiable(total_len: u64) -> ApiError {
     let error = ApiError::new(
@@ -94,6 +107,7 @@ impl From<StreamError> for ApiError {
                 ApiError::new(StatusCode::FORBIDDEN, STREAM_FORBIDDEN, message)
             }
             StreamError::InvalidInput { message } => ApiError::invalid_input(message),
+            StreamError::PreconditionFailed => precondition_failed(),
             StreamError::Unsatisfiable { total_len } => unsatisfiable(total_len),
             StreamError::Capacity => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,

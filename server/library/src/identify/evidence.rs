@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::models::{
-    AlbumIdentity, CandidateEvidence, EvidenceClass, LocalAlbumFacts, TrackEvidence,
+    AlbumIdentity, CandidateEvidence, EvidenceClass, LocalAlbumFacts, TrackDiff, TrackEvidence,
 };
 use crate::matching::decide::{ACCEPT_ALBUM, ACCEPT_TRACK, REVIEW_CEILING};
 use crate::matching::score::{FINGERPRINT_DISPUTED, FINGERPRINT_OVERRULED, LIBRARY_EXCLUDED};
@@ -85,6 +85,11 @@ pub fn local_album(
             "malformed MusicBrainz ids in tags left out of matching"
         );
     }
+    let folder = facts.tracks.iter().find_map(|track| {
+        let dir = crate::scan::naming::grouping_directory(&track.relative_path);
+        let leaf = dir.rsplit('/').next().unwrap_or(&dir).trim();
+        (!leaf.is_empty() && leaf != ".").then(|| leaf.to_owned())
+    });
     LocalAlbum {
         title: facts.title.clone(),
         artist: facts.album_artist_name.clone(),
@@ -92,6 +97,7 @@ pub fn local_album(
         is_compilation: facts.is_compilation,
         tracks,
         hints: hints(facts),
+        folder,
     }
 }
 
@@ -204,6 +210,28 @@ pub fn candidate_evidence(
         .iter()
         .enumerate()
         .map(|(index, track)| {
+            let base_diff = |candidate: Option<&crate::matching::ReleaseTrack>,
+                             pair_distance: Option<f64>| {
+                let candidate_duration_secs = candidate
+                    .and_then(|c| c.length_ms)
+                    .map(|ms| ms as f64 / 1000.0);
+                let duration_delta_secs = match (track.duration_secs, candidate_duration_secs) {
+                    (Some(local_secs), Some(cand_secs)) => Some(local_secs - cand_secs),
+                    _ => None,
+                };
+                TrackDiff {
+                    local_title: track.title.clone(),
+                    candidate_title: candidate.map(|c| c.title.clone()),
+                    local_duration_secs: track.duration_secs,
+                    candidate_duration_secs,
+                    duration_delta_secs,
+                    local_disc_number: track.disc_number,
+                    local_track_number: track.track_number,
+                    candidate_disc_number: candidate.map(|c| c.disc),
+                    candidate_track_position: candidate.map(|c| c.position),
+                    pair_distance,
+                }
+            };
             if let Some(conflict) = matched.conflicts.iter().find(|c| c.local == index) {
                 return TrackEvidence {
                     local_track_id: track.id.clone(),
@@ -211,6 +239,7 @@ pub fn candidate_evidence(
                     evidence_kinds: vec![conflict.kind.code().to_owned()],
                     recording_mbid: None,
                     release_track_mbid: None,
+                    diff: Some(base_diff(None, None)),
                 };
             }
             match matched.pair_for(index) {
@@ -238,6 +267,7 @@ pub fn candidate_evidence(
                         evidence_kinds,
                         recording_mbid: Some(candidate.recording_id.clone()),
                         release_track_mbid: Some(candidate.id.clone()),
+                        diff: Some(base_diff(Some(candidate), Some(pair.distance))),
                     }
                 }
                 None => TrackEvidence {
@@ -246,6 +276,7 @@ pub fn candidate_evidence(
                     evidence_kinds: vec!["unmatched".to_owned()],
                     recording_mbid: None,
                     release_track_mbid: None,
+                    diff: Some(base_diff(None, None)),
                 },
             }
         })
@@ -263,6 +294,18 @@ pub fn candidate_evidence(
     } else {
         "DISTANT_MATCH"
     };
+    let mut media_formats: Vec<String> = Vec::new();
+    for medium in &release.media {
+        if let Some(format) = medium
+            .format
+            .as_deref()
+            .map(str::trim)
+            .filter(|format| !format.is_empty())
+            && !media_formats.iter().any(|seen| seen == format)
+        {
+            media_formats.push(format.to_owned());
+        }
+    }
     CandidateEvidence {
         candidate_key: format!("{}:{}", release.release_group_id, release.id),
         release_group_mbid: release.release_group_id.clone(),
@@ -274,6 +317,11 @@ pub fn candidate_evidence(
         reason_code: reason_code.to_owned(),
         distance,
         penalties: matched.distance.shares_excluding(LIBRARY_EXCLUDED),
+        release_date: release.date.clone(),
+        country: release.country.clone(),
+        media_formats,
+        disambiguation: release.disambiguation.clone(),
+        total_tracks: Some(release.tracks.len()),
     }
 }
 
@@ -404,5 +452,94 @@ mod tests {
             .map(|(name, _, _)| name)
             .collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn legacy_candidates_json_deserializes_and_fresh_evidence_populates_track_diffs() {
+        // Legacy persisted row lacking release metadata and per-track diff fields.
+        let legacy = r#"[{
+            "candidate_key": "rg1:rel1",
+            "release_group_mbid": "rg1",
+            "release_mbid": "rel1",
+            "album_title": "Old Album",
+            "album_artist_name": "Old Artist",
+            "track_evidence": [{
+                "local_track_id": "t1",
+                "classification": "supported",
+                "evidence_kinds": ["embedded_id"],
+                "recording_mbid": "rec1",
+                "release_track_mbid": "rt1"
+            }],
+            "score": 0.95,
+            "reason_code": "CLOSE_MATCH",
+            "distance": 0.05,
+            "penalties": [{"name": "year", "share": 0.05}]
+        }]"#;
+        let parsed: Vec<CandidateEvidence> =
+            serde_json::from_str(legacy).expect("legacy candidates_json must deserialize");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].release_date, None);
+        assert!(parsed[0].media_formats.is_empty());
+        assert_eq!(parsed[0].track_evidence[0].diff, None);
+
+        // Fresh candidate_evidence populates release metadata and track diffs.
+        let release = crate::matching::Release {
+            id: "rel-1".to_owned(),
+            release_group_id: "rg-1".to_owned(),
+            title: "Night Shift".to_owned(),
+            date: Some("1999-05-01".to_owned()),
+            country: Some("GB".to_owned()),
+            disambiguation: Some("UK Press".to_owned()),
+            media: vec![crate::matching::ReleaseMedium {
+                position: 1,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: 1,
+            }],
+            tracks: vec![crate::matching::ReleaseTrack {
+                id: "rt-1".to_owned(),
+                recording_id: "rec-1".to_owned(),
+                title: "Opening Track".to_owned(),
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(200_000),
+                ..crate::matching::ReleaseTrack::default()
+            }],
+            ..crate::matching::Release::default()
+        };
+        let local = crate::matching::LocalAlbum {
+            title: "Night Shift".to_owned(),
+            tracks: vec![crate::matching::LocalTrack {
+                id: "t1".to_owned(),
+                title: "Opening Track".to_owned(),
+                track_number: 1,
+                disc_number: 1,
+                duration_secs: Some(201.5),
+                ..crate::matching::LocalTrack::default()
+            }],
+            ..crate::matching::LocalAlbum::default()
+        };
+        let matched = crate::matching::match_release(&local, &release, &HashMap::new());
+        let evidence = candidate_evidence(&local, &release, &matched);
+        assert_eq!(evidence.release_date.as_deref(), Some("1999-05-01"));
+        assert_eq!(evidence.country.as_deref(), Some("GB"));
+        assert_eq!(evidence.media_formats, vec!["CD".to_owned()]);
+        assert_eq!(evidence.disambiguation.as_deref(), Some("UK Press"));
+        assert_eq!(evidence.total_tracks, Some(1));
+        let diff = evidence.track_evidence[0]
+            .diff
+            .as_ref()
+            .expect("track diff");
+        assert_eq!(diff.local_title, "Opening Track");
+        assert_eq!(diff.candidate_title.as_deref(), Some("Opening Track"));
+        assert_eq!(diff.duration_delta_secs, Some(1.5));
+        assert_eq!(diff.candidate_disc_number, Some(1));
+        assert_eq!(diff.candidate_track_position, Some(1));
+
+        let edition_view = crate::http::edition::EditionCandidateView::from(&evidence);
+        assert_eq!(edition_view.country.as_deref(), Some("GB"));
+        assert_eq!(edition_view.track_diffs.len(), 1);
+        assert_eq!(edition_view.track_diffs[0].duration_delta_secs, Some(1.5));
     }
 }

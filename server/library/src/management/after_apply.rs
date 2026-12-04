@@ -121,6 +121,39 @@ impl Management {
         }
         let written = items.iter().filter(|item| item.eligibility.writes());
         match mode {
+            Some(JobMode::Undo) => {
+                let source_bundle = match snapshot.linked_job_id.as_deref() {
+                    Some(source_job) => {
+                        self.parts
+                            .db
+                            .read_blocking("management.undo_source_bundle", |conn| {
+                                Ok::<_, ManagementError>(jobs::work_bundle(
+                                    conn, source_job, ordinal,
+                                )?)
+                            })?
+                    }
+                    None => None,
+                };
+                let prior_states = match source_bundle.as_deref() {
+                    Some(bundle_id) => self
+                        .parts
+                        .publishing
+                        .prior_management_states(bundle_id)
+                        .map_err(|error| ManagementError::Store(format!("{error:?}")))?,
+                    None => std::collections::HashMap::new(),
+                };
+                let track_ids: Vec<String> =
+                    written.filter_map(|item| item.track_id.clone()).collect();
+                self.parts
+                    .db
+                    .write_blocking(Lane::Background, "management.mark_undone", |tx| {
+                        for track_id in &track_ids {
+                            let prior = prior_states.get(track_id).and_then(|state| state.as_ref());
+                            store::mark_undone(tx, track_id, prior, job_id, now)?;
+                        }
+                        Ok::<_, ManagementError>(())
+                    })
+            }
             Some(JobMode::BaselineRestore) => {
                 self.parts
                     .db
@@ -134,20 +167,23 @@ impl Management {
                     })
             }
             // A profile run: remember what it applied. Tag edits and
-            // duplicate resolutions apply no whole profile. An undo leaves
-            // the row as its commit wrote it, `managed`, never the
-            // `succeeded` that says the profile is applied. A file whose
-            // plan missed a source (genres, lyrics, a cover, AcoustID) stays
-            // `managed` too, so it is planned again.
+            // duplicate resolutions apply no whole profile; undo and baseline
+            // restore are handled in the arms above. A file whose plan missed
+            // a source (genres, lyrics, a cover, AcoustID) stays `managed`
+            // too, so it is planned again.
             Some(mode @ (JobMode::Apply | JobMode::AutomaticApply))
                 if intent.tag_edit.is_none() =>
             {
-                let (profile_id, _) = snapshot.profile_label();
+                let pinned = Self::pinned(snapshot).ok();
+                let (fallback_profile_id, _) = snapshot.profile_label();
                 let sandbox = self.parts.publishing.publish_sandbox().ok();
                 struct Mark {
                     track_id: String,
                     album_id: String,
                     root: String,
+                    profile_id: String,
+                    profile_revision: String,
+                    naming_revision: String,
                     override_revision: u64,
                     path: Option<String>,
                     found: Option<String>,
@@ -158,16 +194,72 @@ impl Management {
                         let track_id = item.track_id.clone()?;
                         let root = item.dest_root.clone().unwrap_or(item.source_root.clone());
                         let rel = item.dest_rel.clone().unwrap_or(item.source_rel.clone());
+                        let (profile_id, profile_revision, naming_revision) = match pinned.as_ref()
+                        {
+                            Some(p) if p.has_root_profiles() => {
+                                let root_pinned = p.for_root(&item.source_root);
+                                (
+                                    root_pinned.profile.id.clone(),
+                                    root_pinned.profile.revision.clone(),
+                                    crate::management::settings::naming_policy_revision(
+                                        &root_pinned.naming_script,
+                                        root_pinned.multi_disc_naming_script.as_ref(),
+                                    ),
+                                )
+                            }
+                            Some(p) => (
+                                p.profile.id.clone(),
+                                snapshot.profile_revision.clone(),
+                                snapshot.naming_revision.clone(),
+                            ),
+                            None => (
+                                fallback_profile_id.clone(),
+                                snapshot.profile_revision.clone(),
+                                snapshot.naming_revision.clone(),
+                            ),
+                        };
+                        let (path, found) =
+                            if item.desired.plan.is_none() && item.fingerprint.is_empty() {
+                                // Unchanged sibling whose source hash was deferred:
+                                // hash once and derive both path_revision and
+                                // written_sha256 from that same Hashed snapshot.
+                                match sandbox.as_ref().and_then(|sandbox| {
+                                    sandbox.resolve_no_symlink(&root, &rel).ok().and_then(
+                                        |file_path| {
+                                            crate::publish::paths::hash_regular_file(&file_path)
+                                                .ok()
+                                        },
+                                    )
+                                }) {
+                                    Some(hashed) => (
+                                        (hashed.stat.mtime_ns >= 0).then(|| {
+                                            super::automatic::path_revision_from_stat(
+                                                &root,
+                                                &rel,
+                                                hashed.stat,
+                                            )
+                                        }),
+                                        Some(hashed.sha256),
+                                    ),
+                                    None => (None, None),
+                                }
+                            } else {
+                                (
+                                    sandbox.as_ref().and_then(|sandbox| {
+                                        super::automatic::path_revision(sandbox, &root, &rel)
+                                    }),
+                                    (item.desired.plan.is_none() && !item.fingerprint.is_empty())
+                                        .then(|| item.fingerprint.clone()),
+                                )
+                            };
                         Some(Mark {
                             override_revision: self.override_revision(&item.album_id, &track_id),
                             album_id: item.album_id.clone(),
-                            path: sandbox.as_ref().and_then(|sandbox| {
-                                super::automatic::path_revision(sandbox, &root, &rel)
-                            }),
-                            // A file with no plan of its own was left as
-                            // the plan read it.
-                            found: (item.desired.plan.is_none() && !item.fingerprint.is_empty())
-                                .then(|| item.fingerprint.clone()),
+                            profile_id,
+                            profile_revision,
+                            naming_revision,
+                            path,
+                            found,
                             sources_deferred: !item.diff.deferred_sources.is_empty(),
                             track_id,
                             root,
@@ -210,21 +302,28 @@ impl Management {
                                 &mark.album_id,
                                 album.as_ref(),
                             )?;
+                            let is_local = release.as_deref().is_some_and(|release| {
+                                release.starts_with(super::custom::LOCAL_PREFIX)
+                            });
                             let track = read_track_identity(tx, &mark.track_id)?;
                             let release_track = super::organized::applied_release_track(
                                 track.as_ref(),
                                 release.as_deref(),
                             );
-                            let album_identity = album.map(|identity| identity.row_revision);
-                            let track_identity = track.map(|identity| identity.row_revision);
+                            let album_identity = album
+                                .map(|identity| identity.row_revision)
+                                .or_else(|| is_local.then_some(0));
+                            let track_identity = track
+                                .map(|identity| identity.row_revision)
+                                .or_else(|| is_local.then_some(0));
                             store::mark_managed(
                                 tx,
                                 &ManagedMark {
                                     track_id: &mark.track_id,
                                     root_id: &mark.root,
-                                    profile_id: &profile_id,
-                                    profile_revision: &snapshot.profile_revision,
-                                    naming_revision: &snapshot.naming_revision,
+                                    profile_id: &mark.profile_id,
+                                    profile_revision: &mark.profile_revision,
+                                    naming_revision: &mark.naming_revision,
                                     override_revision: mark.override_revision,
                                     job_id,
                                     album_identity_revision: album_identity,
@@ -336,11 +435,40 @@ impl Management {
     }
 
     /// The media servers a finished run asks to rescan: every server whose
-    /// own switch is on, when the run's profile and the library-wide
-    /// switch both ask for it. Settings that cannot be read ask for none.
+    /// own switch is on, when the run's profile (or any written root's profile)
+    /// and the library-wide switch both ask for it. Settings that cannot be read
+    /// ask for none.
     pub(super) fn refresh_targets(&self, snapshot: &Snapshot) -> Vec<RefreshTarget> {
-        let wants = Self::pinned(snapshot)
-            .is_ok_and(|pinned| pinned.profile.notification.refresh_external_servers);
+        let wants = match Self::pinned(snapshot) {
+            Ok(pinned) if !pinned.has_root_profiles() => {
+                pinned.profile.notification.refresh_external_servers
+            }
+            Ok(pinned) => {
+                let written_roots = self
+                    .parts
+                    .db
+                    .read_blocking("management.refresh_written_roots", |conn| {
+                        let mut roots = std::collections::BTreeSet::new();
+                        for (ordinal, _) in store::applied_bundles(conn, &snapshot.job.id)? {
+                            for item in store::bundle_items(conn, &snapshot.job.id, ordinal)? {
+                                if item.eligibility.writes() && !item.source_root.is_empty() {
+                                    roots.insert(item.source_root);
+                                }
+                            }
+                        }
+                        Ok::<_, ManagementError>(roots)
+                    })
+                    .unwrap_or_default();
+                written_roots.iter().any(|root_id| {
+                    pinned
+                        .for_root(root_id)
+                        .profile
+                        .notification
+                        .refresh_external_servers
+                })
+            }
+            Err(_) => false,
+        };
         if !wants {
             return Vec::new();
         }

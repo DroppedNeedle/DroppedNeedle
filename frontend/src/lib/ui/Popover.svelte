@@ -11,7 +11,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { ChevronDown } from 'lucide-svelte';
-	import Button, { type KitIcon } from './Button.svelte';
+	import Button, { type ButtonSize, type KitIcon } from './Button.svelte';
 
 	interface Props {
 		/** The button's text. */
@@ -19,6 +19,7 @@
 		/** The panel's name, for screen readers. */
 		title: string;
 		icon?: KitIcon;
+		size?: ButtonSize;
 		/** How many settings in the panel are on; shown on the button when above 0. */
 		count?: number;
 		/** A down arrow after the label, so the button reads as a menu. */
@@ -42,6 +43,7 @@
 		label,
 		title,
 		icon = undefined,
+		size = 'md',
 		count = 0,
 		caret = false,
 		align = 'end',
@@ -147,6 +149,7 @@
 	{:else}
 		<Button
 			variant={filled ? 'primary' : 'outline'}
+			{size}
 			{icon}
 			class={caret ? 'w-full justify-start' : ''}
 			aria-expanded={open}

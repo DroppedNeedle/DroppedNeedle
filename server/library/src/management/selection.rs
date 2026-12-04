@@ -181,3 +181,69 @@ pub fn tracks(conn: &Connection, scope: &AlbumScope) -> Result<Vec<CatalogTrack>
     }
     Ok(tracks)
 }
+
+#[derive(serde::Serialize)]
+struct StaleRulePinPayload {
+    root_id: Option<String>,
+    profile_id: String,
+    profile_revisions: Vec<String>,
+    naming_revision: String,
+    tagging_scripts_key: String,
+}
+
+fn stale_pin_entry(
+    root_id: Option<String>,
+    pinned: &super::models::PinnedProfile,
+) -> StaleRulePinPayload {
+    let mut profile_revisions = vec![pinned.profile.revision.clone()];
+    profile_revisions.extend(super::profile::pre_migration_revisions(&pinned.profile));
+    let naming_revision = super::settings::naming_policy_revision(
+        &pinned.naming_script,
+        pinned.multi_disc_naming_script.as_ref(),
+    );
+    let tagging_scripts_key = pinned
+        .tagging_scripts
+        .iter()
+        .map(|script| format!("{}:{}", script.id, script.revision))
+        .collect::<Vec<_>>()
+        .join("\n");
+    StaleRulePinPayload {
+        root_id,
+        profile_id: pinned.profile.id.clone(),
+        profile_revisions,
+        naming_revision,
+        tagging_scripts_key,
+    }
+}
+
+/// Filter `scopes` to only albums following older rules relative to `pinned`
+/// (matching per-root pins in `pinned.root_profiles` when present, falling back
+/// to top-level `pinned`, and excluding excluded and taken-over albums),
+/// preserving the input order.
+pub fn filter_stale_rules(
+    conn: &Connection,
+    scopes: Vec<AlbumScope>,
+    pinned: &super::models::PinnedProfile,
+) -> Result<Vec<AlbumScope>, ManagementError> {
+    if scopes.is_empty() {
+        return Ok(scopes);
+    }
+    let album_ids: Vec<String> = scopes.iter().map(|scope| scope.album_id.clone()).collect();
+    let albums_json = ids_json(&album_ids);
+    let mut pin_entries = Vec::with_capacity(1 + pinned.root_profiles.len());
+    pin_entries.push(stale_pin_entry(None, pinned));
+    for (root_id, root_pinned) in &pinned.root_profiles {
+        pin_entries.push(stale_pin_entry(Some(root_id.clone()), root_pinned));
+    }
+    let pins_json = serde_json::to_string(&pin_entries)?;
+    let mut statement = conn.prepare_cached(crate::management::sql::STALE_RULES_ALBUMS.text())?;
+    let stale_ids: std::collections::HashSet<String> = statement
+        .query_map(params![albums_json, pins_json], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(scopes
+        .into_iter()
+        .filter(|scope| stale_ids.contains(&scope.album_id))
+        .collect())
+}

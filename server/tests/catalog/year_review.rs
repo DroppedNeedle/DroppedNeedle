@@ -1,8 +1,9 @@
 //! A person's year in review over the production builder: it counts only
 //! their own plays here, in the calendar year of the zone they name, an
 //! album by where its track is now and only while it is owned, a song once
-//! however many copies were played, and an artist as new only when nothing
-//! before the year says it was heard.
+//! however many copies were played, a genre from the track's tags else
+//! its artist's, and an artist as new only when nothing before the year
+//! says it was heard.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -110,6 +111,7 @@ fn ids(list: &Value) -> Vec<Value> {
 #[tokio::test]
 async fn a_year_counts_the_callers_own_plays_here() {
     const GROUP: &str = "1f9e3a5c-7b2d-4c8e-9a6f-0d1e2b3c4a5d";
+    const ARTIST: &str = "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
     let app = TestApp::start("year-review-counts").await;
     let ada = app.login_user("ada").await;
     let bob = app.login_user("bob").await;
@@ -129,6 +131,14 @@ async fn a_year_counts_the_callers_own_plays_here() {
             "INSERT INTO local_album_external_identities (local_album_id, \
              release_group_mbid, decision_source, selected_at) \
              VALUES ('alb-now', '{GROUP}', 'manual', 0);"
+        ),
+        artist_mbid("art-1", ARTIST),
+        format!(
+            "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, \
+             source) VALUES ('trk-1', 0, 'Shoegaze', 'shoegaze', 'local'), \
+             ('trk-1', 1, 'Dream Pop', 'dream pop', 'local'); \
+             INSERT INTO catalog_artist_genres (artist_mbid, genre_folded, genre, learned_at) \
+             VALUES ('{ARTIST}', 'indie', 'Indie', 0), ('{ARTIST}', 'shoegaze', 'Shoegaze', 0);"
         ),
     ]
     .concat();
@@ -258,6 +268,41 @@ async fn a_year_counts_the_callers_own_plays_here() {
     );
     assert_eq!(year["busiest_month"]["month"], 3, "{year}");
     assert_eq!(year["busiest_month"]["album"]["id"], "alb-now", "{year}");
+    assert_eq!(
+        year["top_artists"][0]["listened_ms"],
+        20 * 200_000 + 6 * 100_000,
+        "an artist's minutes are its plays' lengths: {year}"
+    );
+    assert_eq!(year["songs"], 7, "{year}");
+    let months = year["month_artists"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(months.len(), 12, "{year}");
+    assert_eq!(
+        (
+            months[2]["id"].clone(),
+            months[2]["plays"].clone(),
+            months[2]["listened_ms"].clone()
+        ),
+        (json!("art-1"), json!(26), json!(20 * 200_000 + 6 * 100_000)),
+        "a month's No. 1 with that month's plays and lengths: {year}"
+    );
+    assert_eq!(
+        months[3]["id"], "art-2",
+        "a tie goes to the earlier play: {year}"
+    );
+    assert_eq!(months[0], Value::Null, "a month without a play: {year}");
+    assert_eq!(
+        year["top_genres"],
+        json!([
+            {"name": "Shoegaze", "plays": 26},
+            {"name": "Dream Pop", "plays": 20},
+            {"name": "Indie", "plays": 6}
+        ]),
+        "a track's own genres, else its artist's, one genre however it came: {year}"
+    );
+    assert_eq!(year["genres"], 3, "{year}");
 
     let years = review(
         &app,
@@ -285,10 +330,128 @@ async fn a_year_counts_the_callers_own_plays_here() {
     .await;
     assert_eq!(year["state"], "too_few_plays", "{year}");
     assert_eq!(year["plays"], 29, "{year}");
-    for list in ["top_albums", "top_artists", "top_songs"] {
+    for list in [
+        "top_albums",
+        "top_artists",
+        "top_songs",
+        "month_artists",
+        "top_genres",
+    ] {
         assert_eq!(year[list], json!([]), "{list}: {year}");
     }
+    assert_eq!(year["songs"], 0, "{year}");
+    assert_eq!(year["genres"], 0, "{year}");
     assert_eq!(year["new_artists"], Value::Null, "{year}");
+    app.stop().await;
+}
+
+/// Learned artist genres match an artist whose MusicBrainz id is stored in
+/// uppercase, and genre spellings that differ only by case or punctuation
+/// ("hip hop" vs "Hip-Hop") fold into one genre keeping the highest-play form.
+#[tokio::test]
+async fn genres_match_uppercase_mbids_and_fold_punctuation() {
+    const UPPER_ARTIST: &str = "AA4C3B2A-1F0E-4D9C-8B7A-6F5E4D3C2B1A";
+    const LOWER_ARTIST: &str = "aa4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+    let app = TestApp::start("year-review-genres").await;
+    let ada = app.login_user("ada").await;
+    let mut seed = [
+        artist("art-1", "Upper Case Artist"),
+        artist("art-2", "Second"),
+        artist("art-3", "Third"),
+        artist("art-4", "Fourth"),
+        artist("art-5", "Fifth"),
+        artist_mbid("art-1", UPPER_ARTIST),
+        album("alb-1", "Tagged Album", "art-1"),
+        track("trk-hh-1", "alb-1", "Beat One", 180.0, "indexed"),
+        track("trk-hh-2", "alb-1", "Beat Two", 180.0, "indexed"),
+        track("trk-untagged", "alb-1", "No Tag", 180.0, "indexed"),
+        format!(
+            "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+             VALUES ('trk-hh-1', 0, 'Hip-Hop', 'hip-hop', 'local'), \
+             ('trk-hh-2', 0, 'hip hop', 'hip hop', 'local'); \
+             INSERT INTO catalog_artist_genres (artist_mbid, genre_folded, genre, learned_at) \
+             VALUES ('{LOWER_ARTIST}', 'trip-hop', 'Trip-Hop', 0);"
+        ),
+    ]
+    .concat();
+    let base = at(2025, 6, 1, 12, 0);
+    // 10 plays of "Hip-Hop", 6 plays of "hip hop" -> fold into 16 plays of "Hip-Hop".
+    for n in 0..10 {
+        seed += &play(
+            &format!("hh1-{n}"),
+            &ada.user_id,
+            Some("trk-hh-1"),
+            Some("alb-1"),
+            Some("art-1"),
+            ("Beat One", "Upper Case Artist"),
+            Some(180_000),
+            base + n * 60_000,
+        );
+    }
+    for n in 0..6 {
+        seed += &play(
+            &format!("hh2-{n}"),
+            &ada.user_id,
+            Some("trk-hh-2"),
+            Some("alb-1"),
+            Some("art-1"),
+            ("Beat Two", "Upper Case Artist"),
+            Some(180_000),
+            base + (20 + n) * 60_000,
+        );
+    }
+    // 10 plays of untagged track by art-1 (uppercase MBID) -> matches lowercase catalog_artist_genres.
+    for n in 0..10 {
+        seed += &play(
+            &format!("ut-{n}"),
+            &ada.user_id,
+            Some("trk-untagged"),
+            Some("alb-1"),
+            Some("art-1"),
+            ("No Tag", "Upper Case Artist"),
+            Some(180_000),
+            base + (40 + n) * 60_000,
+        );
+    }
+    // 4 more distinct artists to meet MIN_PLAYS (30) and MIN_ARTISTS (5).
+    for (n, (id, name)) in [
+        ("art-2", "Second"),
+        ("art-3", "Third"),
+        ("art-4", "Fourth"),
+        ("art-5", "Fifth"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        seed += &play(
+            &format!("other-{n}"),
+            &ada.user_id,
+            None,
+            None,
+            Some(id),
+            ("Other", name),
+            Some(120_000),
+            base + (60 + n as i64) * 60_000,
+        );
+    }
+    app.seed(seed).await;
+
+    let year = review(
+        &app,
+        &ada.authorization,
+        "/api/v3/me/year-in-review/2025?zone=UTC",
+    )
+    .await;
+    assert_eq!(year["state"], "complete", "{year}");
+    assert_eq!(
+        year["top_genres"],
+        json!([
+            {"name": "Hip-Hop", "plays": 16},
+            {"name": "Trip-Hop", "plays": 10}
+        ]),
+        "uppercase artist MBIDs join learned genres and punctuation variants fold: {year}"
+    );
+    assert_eq!(year["genres"], 2, "{year}");
     app.stop().await;
 }
 
@@ -444,5 +607,367 @@ async fn new_to_you_skips_artists_heard_before_the_year() {
     let first_year = review(&app, &dee.authorization, uri).await;
     assert_eq!(first_year["state"], "complete", "{first_year}");
     assert_eq!(first_year["new_artists"], Value::Null, "{first_year}");
+    app.stop().await;
+}
+
+/// Imported ListenBrainz listens count only when the person asks: a year
+/// of listens alone has no review without them, and with them it counts
+/// each listen, files one whose recording a track carries under that track
+/// and its album, one whose artist id an artist carries under that artist,
+/// and the rest under their own names, with the track's length as minutes.
+#[tokio::test]
+async fn listens_count_only_when_asked() {
+    const RECORDING: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const ARTIST: &str = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e";
+    let app = TestApp::start("year-review-listens").await;
+    let ada = app.login_user("ada").await;
+    let mut seed = [
+        artist("art-1", "Library Band"),
+        artist_mbid("art-1", ARTIST),
+        album("alb-1", "Held Here", "art-1"),
+        track("trk-1", "alb-1", "Known Song", 200.0, "indexed"),
+        format!(
+            "INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
+             decision_source, selected_at) VALUES ('trk-1', '{RECORDING}', 'manual', 0);"
+        ),
+    ]
+    .concat();
+    let listen = |n: i64, recording: Option<&str>, artist_mbid: Option<&str>, artist: &str| {
+        let text = |value: Option<&str>| value.map_or("NULL".to_owned(), |v| format!("'{v}'"));
+        format!(
+            "INSERT INTO media_imported_listens (user_id, listened_at, recording_mbid, \
+             artist_mbid, artist_name, track_name, imported_at) VALUES ('{user}', {at}, \
+             {recording}, {artist_mbid}, '{artist}', 'Song {n}', 0);",
+            user = ada.user_id,
+            at = at(2025, 6, 1, 12, 0) + n * 60_000,
+            recording = text(recording),
+            artist_mbid = text(artist_mbid),
+        )
+    };
+    for n in 0..20 {
+        seed += &listen(n, Some(RECORDING), Some(ARTIST), "Library Band");
+    }
+    for (n, name) in [
+        "Elsewhere One",
+        "Elsewhere Two",
+        "Elsewhere Three",
+        "Elsewhere Four",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for k in 0..3 {
+            seed += &listen(100 + n as i64 * 10 + k, None, None, name);
+        }
+    }
+    app.seed(seed).await;
+
+    let (status, body) = get(
+        &app,
+        &ada.authorization,
+        "/api/v3/me/year-in-review/2025?zone=UTC",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no plays here: {body}");
+
+    let year = review(
+        &app,
+        &ada.authorization,
+        "/api/v3/me/year-in-review/2025?zone=UTC&listens=true",
+    )
+    .await;
+    assert_eq!(year["includes_listens"], true, "{year}");
+    assert_eq!(year["state"], "complete", "{year}");
+    assert_eq!(
+        (year["plays"].clone(), year["artists"].clone()),
+        (json!(32), json!(5)),
+        "{year}"
+    );
+    assert_eq!(year["listened_ms"], 20 * 200_000, "{year}");
+    assert_eq!(year["top_songs"][0]["id"], "trk-1", "{year}");
+    assert_eq!(year["top_songs"][0]["plays"], 20, "{year}");
+    assert_eq!(year["top_albums"][0]["id"], "alb-1", "{year}");
+    assert_eq!(year["top_artists"][0]["id"], "art-1", "{year}");
+    assert_eq!(year["top_artists"][1]["id"], Value::Null, "{year}");
+    assert_eq!(year["top_artists"][1]["name"], "Elsewhere One", "{year}");
+    app.stop().await;
+}
+
+/// Opt-in ListenBrainz listens deduplicate against local plays within 30
+/// minutes, prefer live indexed tracks on owned albums over missing copies,
+/// skip retired artists and fall back to a matched track's live artist, count
+/// genres for matched listens, stay false on `includes_listens` when zero
+/// listens counted in a year, and follow the account-level preference saved
+/// through `PUT /api/v3/me/scrobble-preferences` across both year routes.
+#[tokio::test]
+async fn listens_dedupe_prefer_live_tracks_count_genres_and_honor_stored_pref() {
+    const REC_LIVE: &str = "aaaaaaaa-1111-4111-8111-111111111111";
+    const ART_LIVE_MBID: &str = "bbbbbbbb-2222-4222-8222-222222222222";
+    const ART_RETIRED_MBID: &str = "cccccccc-3333-4333-8333-333333333333";
+    let app = TestApp::start("year-review-listens-hardened").await;
+    let ada = app.login_user("ada").await;
+    let auth = ada.authorization.as_str();
+
+    let mut seed = [
+        // Live artist + retired artist carrying its own old MBID.
+        artist("art-live", "Live Band"),
+        artist_mbid("art-live", ART_LIVE_MBID),
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, retired_into_artist_id, \
+         created_at, updated_at) VALUES ('art-0-retired', 'Retired Alias', 'retired alias', \
+         'group', 'art-live', 0, 0);"
+            .to_owned(),
+        artist_mbid("art-0-retired", ART_RETIRED_MBID),
+        // Fallback track artist (matched via local_track_artists when listen lacks artist_mbid).
+        artist("art-fallback", "Track Owner"),
+        // Missing album/track with earlier id vs live indexed track on owned album.
+        album("alb-0-missing", "Ghost Edition", "art-fallback"),
+        track(
+            "trk-0-missing",
+            "alb-0-missing",
+            "Dream Song",
+            180.0,
+            "missing",
+        ),
+        album("alb-z-live", "Owned Edition", "art-fallback"),
+        track("trk-z-live", "alb-z-live", "Dream Song", 240.0, "indexed"),
+        album("alb-shoe", "Haze", "art-live"),
+        track("trk-shoe-cap", "alb-shoe", "Wall A", 200.0, "indexed"),
+        track("trk-shoe-low", "alb-shoe", "Wall B", 200.0, "indexed"),
+        "INSERT INTO local_track_artists (local_track_id, local_artist_id, role, position) \
+         VALUES ('trk-z-live', 'art-fallback', 'primary', 0);"
+            .to_owned(),
+        format!(
+            "INSERT INTO local_track_external_identities (local_track_id, recording_mbid, \
+             decision_source, selected_at) VALUES \
+             ('trk-0-missing', '{REC_LIVE}', 'manual', 0), \
+             ('trk-z-live', '{REC_LIVE}', 'manual', 0);"
+        ),
+        "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+         VALUES ('trk-z-live', 0, 'Dream Pop', 'dream pop', 'local'), \
+                ('trk-shoe-cap', 0, 'Shoegaze', 'shoegaze', 'local'), \
+                ('trk-shoe-low', 0, 'shoegaze', 'shoegaze', 'local');"
+            .to_owned(),
+        format!(
+            "INSERT INTO catalog_artist_genres (artist_mbid, genre_folded, genre, learned_at) \
+             VALUES ('{ART_LIVE_MBID}', 'shoegaze', 'Shoegaze', 0);"
+        ),
+        // One local play in 2023 (no listens in 2023) to verify includes_listens is false there.
+        play(
+            "p-2023",
+            &ada.user_id,
+            Some("trk-z-live"),
+            Some("alb-z-live"),
+            Some("art-fallback"),
+            ("Dream Song", "Track Owner"),
+            Some(240_000),
+            at(2023, 5, 1, 10, 0),
+        ),
+        // One local play in 2025 at 12:00 UTC.
+        play(
+            "p-2025-local",
+            &ada.user_id,
+            Some("trk-z-live"),
+            Some("alb-z-live"),
+            Some("art-fallback"),
+            ("Dream Song", "Track Owner"),
+            Some(240_000),
+            at(2025, 6, 1, 12, 0),
+        ),
+    ]
+    .concat();
+
+    // Local plays for split-spelling genre test: 4 local 'Shoegaze' + 10 listen 'Shoegaze' = 14
+    // must beat 12 local 'shoegaze' (total 26 under 'Shoegaze').
+    for n in 0..4 {
+        seed += &play(
+            &format!("p-shoe-cap-{n}"),
+            &ada.user_id,
+            Some("trk-shoe-cap"),
+            Some("alb-shoe"),
+            Some("art-live"),
+            ("Wall A", "Live Band"),
+            Some(200_000),
+            at(2025, 5, 1, 12, 0) + n * 3_600_000,
+        );
+    }
+    for n in 0..12 {
+        seed += &play(
+            &format!("p-shoe-low-{n}"),
+            &ada.user_id,
+            Some("trk-shoe-low"),
+            Some("alb-shoe"),
+            Some("art-live"),
+            ("Wall B", "Live Band"),
+            Some(200_000),
+            at(2025, 5, 2, 12, 0) + n * 3_600_000,
+        );
+    }
+
+    // Duplicate ListenBrainz listen 10 minutes after the local play (consumed 1-to-1),
+    // followed by a genuine external replay 5 minutes later (must be KEPT).
+    seed += &format!(
+        "INSERT INTO media_imported_listens (user_id, listened_at, recording_mbid, artist_mbid, \
+         artist_name, track_name, imported_at) VALUES \
+         ('{user}', {dup}, '{REC_LIVE}', NULL, 'Track Owner', 'Dream Song', 0), \
+         ('{user}', {replay}, '{REC_LIVE}', NULL, 'Track Owner', 'Dream Song', 0);",
+        user = ada.user_id,
+        dup = at(2025, 6, 1, 12, 10),
+        replay = at(2025, 6, 1, 12, 15),
+    );
+    // 14 more non-duplicate listens of REC_LIVE (no artist_mbid -> falls back to art-fallback & trk-z-live).
+    for n in 0..14 {
+        seed += &format!(
+            "INSERT INTO media_imported_listens (user_id, listened_at, recording_mbid, artist_mbid, \
+             artist_name, track_name, imported_at) VALUES ('{user}', {at}, '{REC_LIVE}', NULL, \
+             'Different Spelling', 'Dream Song', 0);",
+            user = ada.user_id,
+            at = at(2025, 6, 2, 12, 0) + n * 3_600_000,
+        );
+    }
+    // 10 listens of ART_LIVE_MBID (must match art-live, not art-0-retired, and count shoegaze).
+    for n in 0..10 {
+        seed += &format!(
+            "INSERT INTO media_imported_listens (user_id, listened_at, recording_mbid, artist_mbid, \
+             artist_name, track_name, imported_at) VALUES ('{user}', {at}, NULL, '{ART_LIVE_MBID}', \
+             'Live Band', 'Track {n}', 0);",
+            user = ada.user_id,
+            at = at(2025, 7, 1, 12, 0) + n * 3_600_000,
+        );
+    }
+    // 6 listens across 3 extra artists (one carrying ART_RETIRED_MBID, which must
+    // not bind to retired row art-0-retired) so 2025 clears MIN_PLAYS (30) and MIN_ARTISTS (5).
+    for (i, (name, mbid)) in [
+        ("Other One", Some(ART_RETIRED_MBID)),
+        ("Other Two", None),
+        ("Other Three", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mbid_sql = mbid.map_or("NULL".to_owned(), |m| format!("'{m}'"));
+        for k in 0..2 {
+            seed += &format!(
+                "INSERT INTO media_imported_listens (user_id, listened_at, recording_mbid, \
+                 artist_mbid, artist_name, track_name, imported_at) VALUES ('{user}', {at}, NULL, \
+                 {mbid_sql}, '{name}', 'Song {k}', 0);",
+                user = ada.user_id,
+                at = at(2025, 8, 1, 12, 0) + (i as i64 * 10 + k) * 3_600_000,
+            );
+        }
+    }
+    // Past year 2024 with listens only (no local plays in 2024).
+    seed += &format!(
+        "INSERT INTO media_imported_listens (user_id, listened_at, recording_mbid, artist_mbid, \
+         artist_name, track_name, imported_at) VALUES ('{user}', {at}, NULL, NULL, \
+         'Only In 2024', 'Old Tune', 0);",
+        user = ada.user_id,
+        at = at(2024, 4, 10, 12, 0),
+    );
+    app.seed(seed).await;
+
+    // Default (pref off): 2024 is absent from year list; has_imported_listens is true.
+    let (status, years_off) = get(&app, auth, "/api/v3/me/year-in-review?zone=UTC").await;
+    assert_eq!(status, StatusCode::OK, "{years_off}");
+    assert_eq!(years_off["has_imported_listens"], true, "{years_off}");
+    assert_eq!(years_off["listens_enabled"], false, "{years_off}");
+    let listed_off: Vec<i64> = years_off["years"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|y| y["year"].as_i64())
+        .collect();
+    assert!(
+        !listed_off.contains(&2024),
+        "2024 hidden while off: {listed_off:?}"
+    );
+
+    // Save the account-level preference through the existing listening-prefs PUT route.
+    let (status, saved) = app
+        .call(
+            "PUT",
+            "/api/v3/me/scrobble-preferences",
+            &[("authorization", auth)],
+            Some(json!({ "year_review_include_listens": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["year_review_include_listens"], true, "{saved}");
+
+    // Now GET /api/v3/me/year-in-review without ?listens honors the stored pref and includes 2024.
+    let (status, years_on) = get(&app, auth, "/api/v3/me/year-in-review?zone=UTC").await;
+    assert_eq!(status, StatusCode::OK, "{years_on}");
+    assert_eq!(years_on["has_imported_listens"], true, "{years_on}");
+    assert_eq!(years_on["listens_enabled"], true, "{years_on}");
+    let listed_on: Vec<i64> = years_on["years"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|y| y["year"].as_i64())
+        .collect();
+    assert!(
+        listed_on.contains(&2024),
+        "listens-only 2024 appears: {listed_on:?}"
+    );
+
+    // 2025 honors stored pref: 17 local + 1 replay + 14 + 10 + 6 = 48 plays (1 duplicate dropped, 1 replay kept).
+    let year_2025 = review(&app, auth, "/api/v3/me/year-in-review/2025?zone=UTC").await;
+    assert_eq!(year_2025["has_imported_listens"], true, "{year_2025}");
+    assert_eq!(year_2025["listens_enabled"], true, "{year_2025}");
+    assert_eq!(year_2025["includes_listens"], true, "{year_2025}");
+    assert_eq!(
+        year_2025["plays"], 48,
+        "1 duplicate dropped, 1 replay kept: {year_2025}"
+    );
+    // Live track + owned album won over trk-0-missing, and track artist fallback unified plays.
+    assert_eq!(year_2025["top_songs"][0]["id"], "trk-z-live", "{year_2025}");
+    assert_eq!(year_2025["top_songs"][0]["plays"], 16, "{year_2025}");
+    assert!(
+        year_2025["top_albums"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == "alb-z-live" && a["plays"] == 16),
+        "owned live album won over missing album: {year_2025}"
+    );
+    assert!(
+        year_2025["top_albums"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["id"] != "alb-0-missing"),
+        "missing album skipped: {year_2025}"
+    );
+    assert_eq!(year_2025["top_artists"][0]["id"], "art-live", "{year_2025}");
+    assert_eq!(year_2025["top_artists"][0]["plays"], 26, "{year_2025}");
+    assert_eq!(
+        year_2025["top_artists"][1]["id"], "art-fallback",
+        "{year_2025}"
+    );
+    assert_eq!(year_2025["top_artists"][1]["plays"], 16, "{year_2025}");
+    assert!(
+        year_2025["top_artists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["id"] != "art-0-retired"),
+        "retired artist row skipped: {year_2025}"
+    );
+    // Genres sum per exact spelling across local plays + listens: 'Shoegaze' (4 + 10 = 14) beats
+    // 'shoegaze' (12) for total 26, followed by 'Dream Pop' (16).
+    assert_eq!(year_2025["genres"], 2, "{year_2025}");
+    assert_eq!(
+        year_2025["top_genres"][0],
+        json!({ "name": "Shoegaze", "plays": 26 })
+    );
+    assert_eq!(
+        year_2025["top_genres"][1],
+        json!({ "name": "Dream Pop", "plays": 16 })
+    );
+
+    // 2023 had 0 imported listens, so includes_listens is false even while listens_enabled is true.
+    let year_2023 = review(&app, auth, "/api/v3/me/year-in-review/2023?zone=UTC").await;
+    assert_eq!(year_2023["has_imported_listens"], true, "{year_2023}");
+    assert_eq!(year_2023["listens_enabled"], true, "{year_2023}");
+    assert_eq!(year_2023["includes_listens"], false, "{year_2023}");
     app.stop().await;
 }

@@ -2333,3 +2333,139 @@ async fn finamps_library_download_gets_every_item() {
     assert_eq!(loose["TotalRecordCount"], 0);
     rig.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn audio_stream_honours_etag_if_match_and_if_range() {
+    use axum::body::Body;
+    use axum::http::{HeaderValue, Request, header};
+
+    let rig = CompatApp::transcoding("jf-audio-etag").await;
+    let auth = finamp(&rig.secret);
+    let one = track_id(&rig, &auth, "One").await;
+    let file = rig.file("one");
+    let direct_uri = format!("/jellyfin/Audio/{one}/stream?static=true");
+
+    let send_req = |req: Request<Body>| {
+        let app = &rig.app;
+        async move {
+            let response = app.request(req).await;
+            let status = response.status();
+            let headers = response.headers().clone();
+            let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .expect("body reads")
+                .to_vec();
+            (status, headers, bytes)
+        }
+    };
+
+    // 1) Direct play returns a strong ETag.
+    let direct = get(&rig, &direct_uri, Some(&auth)).await;
+    assert_eq!(direct.status, StatusCode::OK);
+    assert_eq!(direct.body, file);
+    let etag = direct
+        .headers
+        .get(header::ETAG)
+        .expect("ETag present on Jellyfin direct stream")
+        .to_str()
+        .expect("ascii etag")
+        .to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+
+    // 2) Matching If-Match -> 200; mismatched -> 412; multi-header -> 200; non-ASCII -> 412.
+    let ok = raw(
+        &rig,
+        "GET",
+        &direct_uri,
+        vec![("if-match", &etag)],
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(ok.status, StatusCode::OK);
+    let bad = raw(
+        &rig,
+        "GET",
+        &direct_uri,
+        vec![("if-match", "\"stale\"")],
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::PRECONDITION_FAILED);
+
+    let multi = Request::builder()
+        .method("GET")
+        .uri(&direct_uri)
+        .header("host", "test.local")
+        .header(header::AUTHORIZATION, &auth)
+        .header(header::IF_MATCH, "\"other\"")
+        .header(header::IF_MATCH, &etag)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send_req(multi).await.0, StatusCode::OK);
+
+    let non_ascii = Request::builder()
+        .method("GET")
+        .uri(&direct_uri)
+        .header("host", "test.local")
+        .header(header::AUTHORIZATION, &auth)
+        .header(
+            header::IF_MATCH,
+            HeaderValue::from_bytes(b"\"\xff\"").unwrap(),
+        )
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send_req(non_ascii).await.0, StatusCode::PRECONDITION_FAILED);
+
+    // 3) Matching If-Range + Range -> 206; mismatched If-Range + Range -> 200 full body.
+    let ranged = raw(
+        &rig,
+        "GET",
+        &direct_uri,
+        vec![("range", "bytes=0-3"), ("if-range", &etag)],
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(ranged.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(ranged.body, &file[..4]);
+
+    let fallback = raw(
+        &rig,
+        "GET",
+        &direct_uri,
+        vec![("range", "bytes=0-3"), ("if-range", "\"stale\"")],
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(fallback.status, StatusCode::OK);
+    assert_eq!(fallback.body, file);
+
+    // 4) Transcoded Jellyfin stream: If-Match: * -> 200; specific tag -> 412.
+    let transcode_uri =
+        format!("/jellyfin/Audio/{one}/stream.mp3?audioCodec=mp3&audioBitRate=128000");
+    let star = raw(
+        &rig,
+        "GET",
+        &transcode_uri,
+        vec![("if-match", "*")],
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(star.status, StatusCode::OK);
+    let tagged = raw(
+        &rig,
+        "GET",
+        &transcode_uri,
+        vec![("if-match", "\"any-tag\"")],
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(tagged.status, StatusCode::PRECONDITION_FAILED);
+
+    rig.stop().await;
+}

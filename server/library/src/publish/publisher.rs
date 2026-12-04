@@ -13,9 +13,9 @@
 
 use crate::identity::ReleaseIdentity;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Instant;
 
 use droppedneedle_kernel::db::{CancelFlag, Db, Durable, DurableLane, Lane};
@@ -37,6 +37,15 @@ use super::tags_seam::TagDocument;
 use super::{PublishError, paths};
 use crate::scan::models::Availability;
 use droppedneedle_kernel::clock::Clock;
+
+/// Parsed metadata cached from `save_in_place_with_bytes` (or crash-recovery
+/// fallback) for an inline catalog refresh inside `commit_bundle`.
+#[derive(Debug, Clone)]
+pub(crate) struct StagedTrackMeta {
+    pub tag: crate::tags::AudioTag,
+    pub header: crate::tags::HeaderInfo,
+    pub audio_verified_unchanged: bool,
+}
 
 /// One track row in the atomic catalog commit.
 #[derive(Debug, Clone)]
@@ -68,9 +77,21 @@ pub struct TrackCommit {
     /// before the commit's transaction by [`read_adopted`].
     pub indexed: Option<crate::scan::store::CommitIndexedItem>,
     /// The placed file's stat revision as a scan spells it, read by
-    /// [`read_placed_stats`] for a bundle written from the album's match;
-    /// `None` otherwise.
+    /// [`read_non_adopted_before_commit`] for a bundle written from the
+    /// album's match; `None` otherwise.
     pub placed_stat: Option<String>,
+    /// The placed file's `lstat` metadata, read before the commit's
+    /// transaction so `commit_bundle` keeps `local_tracks` fresh inline.
+    pub placed_file_stat: Option<paths::FileStat>,
+    /// Whether `commit_bundle` should advance `local_tracks.stat_revision` to
+    /// the placed file's stat (and sync album grouping / carry forward
+    /// analyses). True for pure moves and `from_match` tag writes; false for
+    /// user tag edits, undos, and writes over unscanned outside changes so the
+    /// next scan still offers the album for re-identification.
+    pub sync_stat: bool,
+    /// Parsed tags and header for tag-edited tracks so `commit_bundle`
+    /// refreshes metadata inline without waiting for a rescan.
+    pub(crate) refreshed_meta: Option<StagedTrackMeta>,
     /// The rows a track that is not adopted was sealed against. The commit
     /// refuses the bundle when they moved, or when there is no seal.
     pub sealed: Option<CommitSeal>,
@@ -78,6 +99,20 @@ pub struct TrackCommit {
     /// journaled it: what the commit seals as the file's identity. Set only
     /// with `adopt`.
     pub identity: Option<ReleaseIdentity>,
+}
+
+/// One committed sidecar move or rewrite inside a bundle, applied atomically
+/// to `library_publish_sidecar_baselines` during `commit_bundle`.
+#[derive(Debug, Clone)]
+pub struct SidecarCommit {
+    pub track_id: String,
+    pub source_root: String,
+    pub source_rel: String,
+    pub dest_root: String,
+    pub dest_rel: String,
+    pub original_sha256: String,
+    pub original_size_bytes: u64,
+    pub rewritten: bool,
 }
 
 /// The single-transaction catalog bundle commit.
@@ -91,6 +126,11 @@ pub struct BundleCommit {
     pub removal: Option<super::planner::Removal>,
     /// The tracks a put-back indexes again.
     pub put_back: Option<super::put_back::PutBackCommit>,
+    /// Sidecars committed by non-adopted tracks in this bundle.
+    pub sidecars: Vec<SidecarCommit>,
+    /// True when this bundle is an Undo apply (advances existing sidecar
+    /// baselines without inserting brand-new baseline rows).
+    pub commit_as_undone: bool,
 }
 
 /// Queue what a committed bundle asks to run after it, on the commit's own
@@ -170,6 +210,7 @@ pub(super) fn commit_bundle(
     tx: &Durable<'_>,
     commit: &BundleCommit,
     clock: &dyn Clock,
+    retargeter: &dyn crate::corrections::continuation::TrackRetargeter,
 ) -> Result<(), PublishError> {
     let conn: &Connection = tx;
     // The folders the bundle made hold its files now: no unwind removes
@@ -227,10 +268,47 @@ pub(super) fn commit_bundle(
     // Joined files to place, by album, with the release they join.
     let mut placing: BTreeMap<String, (String, Vec<(String, JoinedTrack)>)> = BTreeMap::new();
     let mut imported = Vec::new();
-    for (track, written) in commit.tracks.iter().zip(&written) {
+    // Pass 0: retire replaced tracks first so their (root_id, relative_path)
+    // slots are free before moving tracks claim destinations.
+    for track in &commit.tracks {
         if let Some((replaced, recycle_to)) = &track.replaces {
             retire_replaced(conn, &commit.bundle_id, track, replaced, recycle_to, now)?;
         }
+    }
+    // Pass 1: park every moving (non-adopted) track whose path changes on a
+    // hidden path inside this single transaction so intra-bundle swaps and
+    // shift chains never collide on UNIQUE(root_id, relative_path) or
+    // trigger false `give_up_destination` refusals against sibling tracks.
+    for track in &commit.tracks {
+        if track.adopt.is_some() {
+            continue;
+        }
+        let path_changes = track.source.as_ref().is_some_and(|(src_root, src_rel)| {
+            src_root != &track.root_id || src_rel != &track.rel_path
+        });
+        if !path_changes {
+            continue;
+        }
+        let parked_rel = format!(
+            "{}commit/{}/{}",
+            super::HIDDEN_PREFIX,
+            commit.bundle_id,
+            track.track_id
+        );
+        let parked_path = parked_rel.clone();
+        conn.prepare_cached(crate::publish::sql::PARK_TRACK_PLACE.text())?
+            .execute(rusqlite::params![
+                track.track_id,
+                parked_rel,
+                parked_path,
+                sha256_hex(parked_rel.as_bytes()),
+            ])?;
+    }
+    // Pass 2: give up any non-bundle dead occupants, then write final track
+    // placements (bumping row_revision once) and adopt new tracks.
+    let mut moved_albums: Vec<(&str, &str)> = Vec::new();
+    let mut synced_album_tracks: Vec<crate::scan::sqlite_store::PublishedAlbumTrack> = Vec::new();
+    for (track, written) in commit.tracks.iter().zip(&written) {
         if let Some(adoption) = &track.adopt {
             let joined = adopt_track(conn, track, adoption)?;
             if let Some(identity) = &track.identity {
@@ -251,8 +329,52 @@ pub(super) fn commit_bundle(
                     .push((track.track_id.clone(), on.clone()));
             }
         } else {
+            let old_stat_revision: Option<String> = conn
+                .prepare_cached(crate::publish::sql::TRACK_STAT_REVISION.text())?
+                .query_row(rusqlite::params![track.track_id], |row| row.get(0))
+                .optional()?
+                .flatten();
             give_up_destination(conn, track)?;
-            move_track(conn, track)?;
+            let stat_for_row = track.sync_stat.then_some(track.placed_file_stat).flatten();
+            if let Some(meta) = &track.refreshed_meta {
+                let Some(album_track) = crate::scan::sqlite_store::refresh_published_track(
+                    conn,
+                    &track.track_id,
+                    &track.root_id,
+                    &track.rel_path,
+                    &track.file_path,
+                    &sha256_hex(track.rel_path.as_bytes()),
+                    stat_for_row,
+                    &meta.tag,
+                    &meta.header,
+                    now,
+                )?
+                else {
+                    return Err(PublishError::Catalog(
+                        format!("track {} is not in the catalog", track.track_id).into(),
+                    ));
+                };
+                if track.sync_stat {
+                    synced_album_tracks.push(album_track);
+                }
+            } else {
+                move_track_row(conn, track, stat_for_row)?;
+            }
+            let audio_unchanged = track.adopt.is_none()
+                && track.replaces.is_none()
+                && (track.source_sha256.as_deref() == Some(track.fingerprint.as_str())
+                    || track
+                        .refreshed_meta
+                        .as_ref()
+                        .is_some_and(|meta| meta.audio_verified_unchanged));
+            if audio_unchanged
+                && let (Some(old_rev), Some(stat)) = (old_stat_revision.as_deref(), stat_for_row)
+            {
+                let new_rev = crate::scan::exact_stat_revision(stat.size, stat.mtime_ns);
+                crate::loudness::carry_forward_stat(conn, &track.track_id, old_rev, &new_rev)?;
+                crate::sound::carry_forward_stat(conn, &track.track_id, old_rev, &new_rev)?;
+            }
+            moved_albums.push((&track.track_id, &track.root_id));
         }
         conn.execute(
             crate::publish::sql::COMMIT_BUNDLE.text(),
@@ -267,13 +389,37 @@ pub(super) fn commit_bundle(
             ],
         )?;
     }
+    if !synced_album_tracks.is_empty() {
+        crate::scan::sqlite_store::sync_published_album_groupings(conn, &synced_album_tracks, now)?;
+    }
+    // Pass 3: update album root_id after every track in the bundle has
+    // moved, so cross-root album moves always see all sibling tracks in the
+    // new root.
+    for (track_id, root_id) in moved_albums {
+        conn.execute(
+            crate::publish::sql::MOVE_ALBUM_ROOT.text(),
+            rusqlite::params![track_id, root_id],
+        )?;
+    }
     for (album, (release, files)) in &placing {
-        crate::edition::choice::place_imported(tx, album, release, files, now)?;
+        crate::edition::choice::place_imported(tx, album, release, files, now, retargeter)?;
     }
     // After the placements: a person's edition keeps them, and the
     // seal never writes over a person's rows.
     if !imported.is_empty() {
-        crate::identity::adopt_import(tx, &imported, now)?;
+        crate::identity::adopt_import_retargeting(tx, &imported, now, retargeter)?;
+    }
+    if !commit.sidecars.is_empty() {
+        let now_ms = crate::clock::ms(now);
+        let baseline_refs = super::snapshots::BaselineStore::new(conn).commit_sidecars(
+            &commit.sidecars,
+            commit.commit_as_undone,
+            now_ms,
+        )?;
+        let snapshots = SnapshotStore::new(conn);
+        for (track_id, sha) in baseline_refs {
+            snapshots.add_ref(&sha, BlobOwner::Baseline, &track_id)?;
+        }
     }
     Ok(())
 }
@@ -412,29 +558,46 @@ pub(super) fn give_up(
     Ok(())
 }
 
-/// Move an existing track row to its published location. An organize
-/// that moves a whole album into another root takes the album row along;
-/// track and album ids (and with them the identity) stay.
-fn move_track(conn: &Connection, track: &TrackCommit) -> Result<(), PublishError> {
-    let moved = conn.execute(
-        crate::publish::sql::WRITE_TRACK_PLACE.text(),
-        rusqlite::params![
-            track.track_id,
-            track.root_id,
-            track.rel_path,
-            track.file_path,
-            sha256_hex(track.rel_path.as_bytes())
-        ],
-    )?;
+/// Move an existing track row to its published location, refreshing file stat
+/// columns inline without touching genre/availability/album columns so no
+/// triggers fire on a pure move. Album root updates run in Pass 3 after all
+/// moving tracks in the bundle have landed.
+fn move_track_row(
+    conn: &Connection,
+    track: &TrackCommit,
+    stat: Option<paths::FileStat>,
+) -> Result<(), PublishError> {
+    let path_hash = sha256_hex(track.rel_path.as_bytes());
+    let moved = match stat {
+        Some(stat) => {
+            let stat_rev = crate::scan::exact_stat_revision(stat.size, stat.mtime_ns);
+            conn.prepare_cached(crate::publish::sql::WRITE_TRACK_PLACE.text())?
+                .execute(rusqlite::params![
+                    track.track_id,
+                    track.root_id,
+                    track.rel_path,
+                    track.file_path,
+                    path_hash,
+                    stat.size as i64,
+                    stat.mtime_ns,
+                    stat_rev,
+                ])?
+        }
+        None => conn
+            .prepare_cached(crate::publish::sql::WRITE_TRACK_PLACE_NO_STAT.text())?
+            .execute(rusqlite::params![
+                track.track_id,
+                track.root_id,
+                track.rel_path,
+                track.file_path,
+                path_hash,
+            ])?,
+    };
     if moved != 1 {
         return Err(PublishError::Catalog(
             format!("track {} is not in the catalog", track.track_id).into(),
         ));
     }
-    conn.execute(
-        crate::publish::sql::MOVE_ALBUM_ROOT.text(),
-        rusqlite::params![track.track_id, track.root_id],
-    )?;
     Ok(())
 }
 
@@ -661,24 +824,71 @@ pub(super) fn read_adopted(
     Ok(())
 }
 
-/// Read the stat of each library file a commit placed, never through a
-/// link, before its transaction, as a scan spells it. Only a bundle
-/// written from the album's match ([`super::planner::PlanBundle::from_match`])
-/// reads them. A file whose stat cannot be read records none: the next
-/// scan then offers its album to identification as for any change.
-pub(super) fn read_placed_stats(tracks: &mut [TrackCommit]) {
+/// Collect `lstat` metadata (and parsed tags for tag-edited tracks) for every
+/// non-adopted track before the commit transaction opens, so `commit_bundle`
+/// never performs filesystem I/O while holding `WriteLane`.
+///
+/// - Pure moves (`source_sha256 == Some(fingerprint)`): `lstat` only, 0 file
+///   reads.
+/// - Tag-edited tracks: `lstat` + cached [`StagedTrackMeta`] from `prepare`
+///   (0 file reads), or a pre-tx `read_scan_metadata` fallback on crash
+///   recovery with `audio_verified_unchanged = false`.
+pub(super) fn read_non_adopted_before_commit(
+    tracks: &mut [TrackCommit],
+    from_match: bool,
+    staged_meta: &BTreeMap<String, StagedTrackMeta>,
+) {
     for track in tracks.iter_mut().filter(|track| track.adopt.is_none()) {
-        track.placed_stat = match paths::FileStat::read(Path::new(&track.file_path)) {
-            Ok(stat) => Some(crate::scan::exact_stat_revision(stat.size, stat.mtime_ns)),
+        match paths::FileStat::read(Path::new(&track.file_path)) {
+            Ok(stat) => {
+                track.placed_file_stat = Some(stat);
+                if from_match {
+                    track.placed_stat =
+                        Some(crate::scan::exact_stat_revision(stat.size, stat.mtime_ns));
+                }
+            }
             Err(error) => {
                 tracing::warn!(
                     track_id = %track.track_id,
                     %error,
                     "the placed file's stat was not read; the next scan reads it as any change"
                 );
-                None
+                track.placed_file_stat = None;
+                track.placed_stat = None;
             }
-        };
+        }
+        let tags_changed = track.source_sha256.as_deref() != Some(track.fingerprint.as_str());
+        track.sync_stat = !tags_changed || from_match;
+        if !tags_changed {
+            continue;
+        }
+        if let Some(meta) = staged_meta.get(&track.track_id) {
+            track.refreshed_meta = Some(meta.clone());
+            continue;
+        }
+        // Crash-recovery fallback: no in-memory `StagedTrackMeta` survived,
+        // so read tags from the placed file once before the write transaction.
+        let path = Path::new(&track.file_path);
+        if let Ok(format) = crate::tags::format_for_path(path)
+            && let Some(file) = crate::tags::TrackFile::in_library(path, &track.rel_path)
+        {
+            match crate::tags::read::read_scan_metadata(file, format) {
+                Ok((tag, header)) => {
+                    track.refreshed_meta = Some(StagedTrackMeta {
+                        tag,
+                        header,
+                        audio_verified_unchanged: false,
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        track_id = %track.track_id,
+                        %error,
+                        "recovered tag-edited file unreadable before commit; next scan will refresh it"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -730,6 +940,17 @@ pub enum CrashPoint {
     /// original moves there. Same-path bundles only, so not in
     /// [`CrashPoint::all`].
     AfterBackupJournaled,
+    /// After a swap/shift-chain row durably journaled its `source_backup`
+    /// path, before moving the source aside.
+    AfterSwapBackupJournaled,
+    /// After the first swap/shift-chain source moved to its `source_backup`.
+    AfterFirstSwapSetAside,
+    /// After all swap/shift-chain sources moved to `source_backup`, before
+    /// Phase 2 placements begin.
+    AfterAllSwapSetAsides,
+    /// After Hop 1 of a two-hop case-only directory rename (`old -> temp`),
+    /// before Hop 2 (`temp -> new`).
+    AfterDirRenameHop1,
     /// After the first destination rename.
     AfterFirstRename,
     /// After all renames, before the catalog transaction.
@@ -771,6 +992,10 @@ impl CrashPoint {
         match self {
             Self::AfterStage => "after-stage",
             Self::AfterBackupJournaled => "after-backup-journaled",
+            Self::AfterSwapBackupJournaled => "after-swap-backup-journaled",
+            Self::AfterFirstSwapSetAside => "after-first-swap-set-aside",
+            Self::AfterAllSwapSetAsides => "after-all-swap-set-asides",
+            Self::AfterDirRenameHop1 => "after-dir-rename-hop1",
             Self::AfterFirstRename => "after-first-rename",
             Self::BeforeCatalogCommit => "before-catalog-commit",
             Self::AfterCatalogCommit => "after-catalog-commit",
@@ -818,7 +1043,9 @@ impl PublishOutcome {
 /// Staged publisher. It holds the database and no connection of its own:
 /// every journal row goes through a durable write, so it is on disk before
 /// the file step it describes, and the catalog commit with its journal
-/// transitions is one of them.
+/// transitions is one of them. All per-publish scratch state lives on the
+/// stack in [`PublishRun`], so non-overlapping publishes run concurrently
+/// under `&self`.
 pub struct Publisher<P: SpaceProbe> {
     sandbox: Sandbox,
     db: Db,
@@ -833,25 +1060,37 @@ pub struct Publisher<P: SpaceProbe> {
     pub(crate) bin_seams: super::place::Seams,
     pub(crate) before_place: Option<BeforePlace>,
     pub(crate) before_set_aside: Option<BeforePlace>,
+    /// Wall clock read at the start of each publish: a publisher stays open
+    /// for as long as the root set does.
+    clock: Arc<dyn Clock>,
+    undo_retention_days: AtomicI64,
+    /// The undo folder before-states are kept in.
+    blobs: BlobStore,
+    /// Live post-cleanup folder digest channel to the folder watcher.
+    watcher_sync: crate::scan::watcher::WatcherSync,
+    /// Cross-area port keeping playback events aligned on import continuation.
+    track_retargeter: Arc<dyn crate::corrections::continuation::TrackRetargeter>,
+}
+
+/// Per-publish stack-local state so [`Publisher`] stays `&self + Sync`.
+struct PublishRun<'a, P: SpaceProbe> {
+    publisher: &'a Publisher<P>,
     /// Each put-back temp's identity as this publish wrote it, by journal
     /// id: publish and cleanup check it instead of reading the file again.
     temps: BTreeMap<String, paths::FileStat>,
     /// What this publish hashed while it copied and wrote files: later
     /// steps check a file by its identity instead of reading it again.
     known: paths::Known,
+    /// Parsed tags and header from `stage_tags_with_bytes`, reused by
+    /// `commit_bundle` so tag-edited tracks refresh inline with 0 extra reads.
+    staged_meta: BTreeMap<String, StagedTrackMeta>,
     /// The bytes of the file the bundle being published adds.
     added_bytes: Option<Vec<u8>>,
     /// When the file the bundle being published adds stops being wanted:
     /// its deadline, and the flag set when whoever asked stopped waiting.
     add_budget: Option<(Instant, Arc<AtomicBool>)>,
-    /// Unix milliseconds, read at the start of each publish: a publisher
-    /// stays open for as long as the root set does.
-    clock: Arc<dyn Clock>,
     now_ms: i64,
     today_day: i64,
-    undo_retention_days: i64,
-    /// The undo folder before-states are kept in.
-    blobs: BlobStore,
 }
 
 /// What a file fails with when no safe step can place it and the unwind
@@ -862,7 +1101,7 @@ pub const NO_SAFE_METHOD_ORIGINAL_ASIDE: &str = "This folder has no safe way to 
 
 /// Test hook run with the destination just before a staged file is
 /// placed there, after every check has passed.
-pub type BeforePlace = Box<dyn Fn(&Path) + Send>;
+pub type BeforePlace = Box<dyn Fn(&Path) + Send + Sync>;
 
 /// Runs in the transaction that records a change, with the bundle id and
 /// the publish's time in unix milliseconds. An error records nothing.
@@ -911,6 +1150,32 @@ fn management_state(conn: &Connection, track_id: &str) -> Result<Option<String>,
     Ok(locate(conn, track_id)?.and_then(|located| located.last_outcome))
 }
 
+fn prior_management_state(
+    conn: &Connection,
+    track_id: &str,
+) -> Result<Option<super::undo::PriorManagementState>, PublishError> {
+    conn.prepare_cached(super::sql::PRIOR_MANAGEMENT_STATE.text())?
+        .query_row(rusqlite::params![track_id], |row| {
+            let row = super::sql::PriorManagementRow::read(row)?;
+            Ok(super::undo::PriorManagementState {
+                applied_profile_id: row.applied_profile_id,
+                applied_profile_revision: row.applied_profile_revision,
+                applied_naming_script_revision: row.applied_naming_script_revision,
+                applied_override_revision: row.applied_override_revision,
+                managed_root_id: row.managed_root_id,
+                managed_path_revision: row.managed_path_revision,
+                last_operation_job_id: row.last_operation_job_id,
+                last_outcome: row.last_outcome,
+                applied_album_identity_revision: row.applied_album_identity_revision,
+                applied_track_identity_revision: row.applied_track_identity_revision,
+                applied_release_mbid: row.applied_release_mbid,
+                applied_release_track_mbid: row.applied_release_track_mbid,
+            })
+        })
+        .optional()
+        .map_err(PublishError::from)
+}
+
 impl<P: SpaceProbe> Publisher<P> {
     /// A publisher over `db`, queueing a commit's follow-up work on `jobs`.
     /// `clock` is the wall clock its stamps and day boundaries read;
@@ -923,7 +1188,31 @@ impl<P: SpaceProbe> Publisher<P> {
         clock: Arc<dyn Clock>,
         blobs: BlobStore,
     ) -> Self {
-        let now_ms = clock.now_ms();
+        Self::new_synced(
+            sandbox,
+            db,
+            space,
+            jobs,
+            clock,
+            blobs,
+            crate::scan::watcher::WatcherSync::default(),
+            Arc::new(crate::corrections::continuation::NoopTrackRetargeter),
+        )
+    }
+
+    /// [`Self::new`] wired to a live [`crate::scan::watcher::WatcherSync`]
+    /// channel and [`crate::corrections::continuation::TrackRetargeter`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_synced(
+        sandbox: Sandbox,
+        db: Db,
+        space: P,
+        jobs: JobQueue,
+        clock: Arc<dyn Clock>,
+        blobs: BlobStore,
+        watcher_sync: crate::scan::watcher::WatcherSync,
+        track_retargeter: Arc<dyn crate::corrections::continuation::TrackRetargeter>,
+    ) -> Self {
         Self {
             sandbox,
             db,
@@ -935,23 +1224,19 @@ impl<P: SpaceProbe> Publisher<P> {
             bin_seams: super::place::Seams::default(),
             before_place: None,
             before_set_aside: None,
-            temps: BTreeMap::new(),
-            known: paths::Known::default(),
-            added_bytes: None,
-            add_budget: None,
-            now_ms,
-            today_day: day_of(now_ms),
             clock,
-            undo_retention_days: super::DEFAULT_UNDO_RETENTION_DAYS as i64,
+            undo_retention_days: AtomicI64::new(super::DEFAULT_UNDO_RETENTION_DAYS as i64),
             blobs,
+            watcher_sync,
+            track_retargeter,
         }
     }
 
     /// Keep before-state snapshots for this many days (the Library
     /// Management undo retention). Values below one keep the default.
-    pub fn set_undo_retention_days(&mut self, days: i64) {
+    pub fn set_undo_retention_days(&self, days: i64) {
         if days >= 1 {
-            self.undo_retention_days = days;
+            self.undo_retention_days.store(days, Ordering::Relaxed);
         }
     }
 
@@ -959,7 +1244,7 @@ impl<P: SpaceProbe> Publisher<P> {
     /// commit, and cleanup. `docs` carries the current semantic tag
     /// document per track id for the staged writer seam.
     pub fn publish(
-        &mut self,
+        &self,
         sealed: &SealedPreview,
         live: &SealRecheck,
         docs: &BTreeMap<String, TagDocument>,
@@ -971,7 +1256,7 @@ impl<P: SpaceProbe> Publisher<P> {
     /// file's bytes and no time bound. The bundle runs the same steps as
     /// every other.
     pub fn publish_add(
-        &mut self,
+        &self,
         sealed: &SealedPreview,
         live: &SealRecheck,
         bytes: Vec<u8>,
@@ -983,7 +1268,7 @@ impl<P: SpaceProbe> Publisher<P> {
     /// deadline, or no longer wanted, is never placed. Its bundle unwinds
     /// and the publish fails with [`PublishError::TimedOut`].
     pub fn publish_add_within(
-        &mut self,
+        &self,
         sealed: &SealedPreview,
         live: &SealRecheck,
         bytes: Vec<u8>,
@@ -1007,7 +1292,7 @@ impl<P: SpaceProbe> Publisher<P> {
     /// hear the same answer, and recovery finishes or unwinds the bundle
     /// at the next start or maintenance tick.
     pub fn publish_as(
-        &mut self,
+        &self,
         sealed: &SealedPreview,
         live: &SealRecheck,
         docs: &BTreeMap<String, TagDocument>,
@@ -1016,11 +1301,10 @@ impl<P: SpaceProbe> Publisher<P> {
         self.publish_adding(sealed, live, docs, applied_by, None, None)
     }
 
-    /// Every publish starts here: it sets the added file's bytes and
-    /// budget for this publish alone, so a publish that stopped partway
-    /// never leaves them to the next one, and clears them after.
+    /// Every publish starts here with a fresh stack-local [`PublishRun`] so
+    /// concurrent non-overlapping publishes share no mutable scratch state.
     fn publish_adding(
-        &mut self,
+        &self,
         sealed: &SealedPreview,
         live: &SealRecheck,
         docs: &BTreeMap<String, TagDocument>,
@@ -1028,139 +1312,98 @@ impl<P: SpaceProbe> Publisher<P> {
         bytes: Option<Vec<u8>>,
         terms: Option<AddTerms<'_>>,
     ) -> Result<PublishOutcome, PublishError> {
-        self.added_bytes = bytes;
-        let on_record = match terms {
-            Some(terms) => {
-                self.add_budget = Some((terms.deadline, terms.cancelled));
-                Some(terms.on_record)
-            }
-            None => {
-                self.add_budget = None;
-                None
-            }
+        let (add_budget, on_record) = match terms {
+            Some(terms) => (
+                Some((terms.deadline, terms.cancelled)),
+                Some(terms.on_record),
+            ),
+            None => (None, None),
         };
-        let outcome = self.publish_recorded(sealed, live, docs, applied_by, on_record);
-        self.added_bytes = None;
-        self.add_budget = None;
-        outcome
+        let now_ms = self.clock.now_ms();
+        let mut run = PublishRun {
+            publisher: self,
+            temps: BTreeMap::new(),
+            known: paths::Known::default(),
+            staged_meta: BTreeMap::new(),
+            added_bytes: bytes,
+            add_budget,
+            now_ms,
+            today_day: day_of(now_ms),
+        };
+        run.publish_recorded(sealed, live, docs, applied_by, on_record)
     }
 
-    /// [`Self::publish_as`], running `on_record` in the transaction that
-    /// records the operation.
-    fn publish_recorded(
-        &mut self,
-        sealed: &SealedPreview,
-        live: &SealRecheck,
-        docs: &BTreeMap<String, TagDocument>,
-        applied_by: Option<&str>,
-        on_record: Option<OnRecord<'_>>,
-    ) -> Result<PublishOutcome, PublishError> {
-        let bundle = &sealed.bundle;
-        self.temps.clear();
-        self.known.clear();
-        self.now_ms = self.clock.now_ms();
-        self.today_day = day_of(self.now_ms);
-        self.run_pregates(sealed, live)?;
-        // Durable source operation for undo: recorded after the gates
-        // pass, before the first byte stages. Rows for operations that
-        // then fail linger harmlessly: undo of one compares the published
-        // bytes, which never landed, so it stays put.
-        let now = self.now_ms;
-        self.db
-            .write_blocking(Lane::Background, "publish.record_operation", |tx| {
-                super::operations::record_operation(tx, bundle, now, applied_by)?;
-                match on_record {
-                    Some(on_record) => on_record(tx, &bundle.id, now),
-                    None => Ok(()),
-                }
-            })?;
-        // A file that cannot be staged unwinds the ones staged before it,
-        // so no part of the bundle is held or later finished by recovery.
-        if let Err(err) = self.prepare(bundle, docs) {
-            if Self::compensatable(&err) {
-                self.compensate(bundle)?;
-            }
-            return Err(err);
+    /// Insert one fresh journal row, durably, before its temp is written.
+    fn journal_insert(&self, journal: &FileJournal) -> Result<(), PublishError> {
+        durable(&self.db, "publish.journal_prepare", |tx| {
+            JournalWriter::new(tx).insert(journal)
+        })
+    }
+
+    /// Move one row from `Prepared` to `Staged`, durably.
+    fn journal_staged(&self, id: &str) -> Result<(), PublishError> {
+        durable(&self.db, "publish.journal_staged", |tx| {
+            JournalWriter::new(tx).advance(id, JournalState::Prepared, JournalState::Staged)
+        })
+    }
+
+    /// Whether a publish failure compensates (pre-commit) rather than
+    /// surfacing a post-commit state. Injected crashes compensate or
+    /// resume through recovery, never here, and so does a database that
+    /// refused a call: the unwind's own rows would hear the same answer.
+    /// A write that ran out of time committed nothing and unwinds like
+    /// any other failure.
+    fn compensatable(err: &PublishError) -> bool {
+        !matches!(
+            err,
+            PublishError::InjectedCrash(_)
+                | PublishError::Cleanup(_)
+                | PublishError::Interrupted(_)
+                | PublishError::BinsUnknown(_)
+        )
+    }
+
+    /// Fail with the armed crash point, if it matches.
+    fn maybe_crash(&self, point: CrashPoint) -> Result<(), PublishError> {
+        if self.injector == Some(point) {
+            return Err(PublishError::InjectedCrash(point));
         }
-        self.maybe_crash(CrashPoint::AfterStage)?;
-        // From here on a publish runs the steps recovery runs, from
-        // `Staged`, with the plan it holds.
-        let advanced = self.run().advance(&bundle.id, Some(bundle));
-        let (err, backup_kept) = match advanced {
-            Ok(Advanced::Committed { pending: false }) => return Ok(PublishOutcome::Committed),
-            Ok(Advanced::Committed { pending: true }) => {
-                return Ok(PublishOutcome::CleanupPending);
-            }
-            Ok(Advanced::Unwound { refused, kept }) => (
-                // A file of the bundle changed under it before anything
-                // committed, and the bundle was put back as it was.
-                refused.map_or_else(
-                    || {
-                        PublishError::Validation(
-                            format!(
-                                "bundle {} changed while it was being written and was put back",
-                                bundle.id
-                            )
-                            .into(),
-                        )
-                    },
-                    |refused| refused.error,
-                ),
-                kept.is_some(),
-            ),
-            Ok(Advanced::CommitRefused(err)) => (err, false),
-            Ok(Advanced::Attention(reason)) => return Err(PublishError::Journal(reason.into())),
-            Ok(Advanced::Waiting(_)) => return Err(PublishError::FolderMissing),
-            Ok(Advanced::Noop | Advanced::FoldersWait | Advanced::CleanupFinished) => {
-                return Err(PublishError::Journal(
-                    format!("bundle {} was not published", bundle.id).into(),
+        Ok(())
+    }
+
+    /// One blob's bytes, hash-verified.
+    fn blob(&self, sha256: &str) -> Result<Vec<u8>, PublishError> {
+        long_read(&self.db, "publish.blob", |conn| {
+            self.blobs.get(conn, sha256)
+        })
+    }
+
+    /// The pictures a plan item sets, with their bytes from the blob
+    /// store; `None` when it leaves the file's pictures alone.
+    fn planned_pictures(
+        &self,
+        item: &super::planner::PlanItem,
+    ) -> Result<Option<Vec<crate::tags::save::PictureSpec>>, PublishError> {
+        let Some(pictures) = item.managed_updates.pictures() else {
+            return Ok(None);
+        };
+        let mut specs = Vec::with_capacity(pictures.len());
+        for picture in pictures {
+            let data = self.blob(&picture.sha256)?;
+            if sha256_hex(&data) != picture.sha256 {
+                return Err(PublishError::Validation(
+                    "a planned picture is not the stored one".into(),
                 ));
             }
-            Err(err) => {
-                if !Self::compensatable(&err) {
-                    return Err(err);
-                }
-                let backup_kept = self.compensate(bundle)?;
-                (err, backup_kept)
-            }
-        };
-        // Only the unwind knows whether a set-aside original made it home,
-        // so the sentence is chosen after it.
-        if backup_kept && matches!(err, PublishError::NoSafePlacement(_)) {
-            return Err(PublishError::NoSafePlacement(
-                NO_SAFE_METHOD_ORIGINAL_ASIDE.to_owned().into(),
-            ));
+            specs.push(crate::tags::save::PictureSpec {
+                kind: picture.kind,
+                mime: picture.mime.clone(),
+                description: picture.description.clone(),
+                data,
+                info: picture.info,
+            });
         }
-        Err(err)
-    }
-
-    /// The shared steps, with this publish's own state and hooks.
-    fn run(&self) -> Run<'_> {
-        Run {
-            db: &self.db,
-            sandbox: &self.sandbox,
-            jobs: &self.jobs,
-            seams: self.place_seams,
-            bin_seams: self.bin_seams,
-            now_ms: self.now_ms,
-            clock: &*self.clock,
-            adoption: AdoptionFrom::Plan,
-            known_removals: true,
-            temps: &self.temps,
-            known: &self.known,
-            hooks: Hooks {
-                crash: self.injector,
-                before_place: self
-                    .before_place
-                    .as_deref()
-                    .map(|hook| hook as &dyn Fn(&Path)),
-                before_set_aside: self
-                    .before_set_aside
-                    .as_deref()
-                    .map(|hook| hook as &dyn Fn(&Path)),
-                add_budget: self.add_budget.as_ref(),
-            },
-        }
+        Ok(Some(specs))
     }
 
     /// Pre-gates, in order: seal, capability (plus a v2 original that
@@ -1356,18 +1599,419 @@ impl<P: SpaceProbe> Publisher<P> {
         Ok(())
     }
 
-    /// Insert one fresh journal row, durably, before its temp is written.
-    fn journal_insert(&self, journal: &FileJournal) -> Result<(), PublishError> {
-        durable(&self.db, "publish.journal_prepare", |tx| {
-            JournalWriter::new(tx).insert(journal)
-        })
+    /// On case-insensitive filesystems, emit durably-journaled two-hop
+    /// `DirRename` rows (deepest-child first, initially `Prepared`) for every
+    /// directory prefix whose spelling changes only by case (`same_file(old, new)`)
+    /// and that holds no outside tracks (including excluded/missing) or
+    /// untracked files on disk.
+    fn prepare_dir_renames_prepared(
+        &self,
+        bundle: &PlanBundle,
+    ) -> Result<Vec<String>, PublishError> {
+        use std::collections::{BTreeSet, HashSet};
+        // Collect candidate (depth, root_id, old_dir_rel, new_dir_rel) pairs.
+        let mut candidates: BTreeSet<(usize, String, String, String)> = BTreeSet::new();
+        let collect_dir_pair = |candidates: &mut BTreeSet<(usize, String, String, String)>,
+                                src_root: &str,
+                                src_rel: &str,
+                                dst_root: &str,
+                                dst_rel: &str| {
+            if src_root != dst_root {
+                return;
+            }
+            let src_dir = Path::new(src_rel)
+                .parent()
+                .and_then(|p| p.to_str())
+                .unwrap_or("");
+            let dst_dir = Path::new(dst_rel)
+                .parent()
+                .and_then(|p| p.to_str())
+                .unwrap_or("");
+            if src_dir.is_empty()
+                || dst_dir.is_empty()
+                || src_dir == dst_dir
+                || paths::collision_key(src_root, src_dir)
+                    != paths::collision_key(dst_root, dst_dir)
+            {
+                return;
+            }
+            let src_parts: Vec<&str> = src_dir.split('/').collect();
+            let dst_parts: Vec<&str> = dst_dir.split('/').collect();
+            if src_parts.len() != dst_parts.len() {
+                return;
+            }
+            // Build per-component renames deepest first: each step renames
+            // only its final component while keeping ancestor spelling from
+            // `src_parts` so the parent exists verbatim during Hop 1/2.
+            for idx in (0..src_parts.len()).rev() {
+                if src_parts[idx] == dst_parts[idx] {
+                    continue;
+                }
+                let prefix = if idx == 0 {
+                    String::new()
+                } else {
+                    src_parts[..idx].join("/")
+                };
+                let old_comp = if prefix.is_empty() {
+                    src_parts[idx].to_owned()
+                } else {
+                    format!("{prefix}/{}", src_parts[idx])
+                };
+                let new_comp = if prefix.is_empty() {
+                    dst_parts[idx].to_owned()
+                } else {
+                    format!("{prefix}/{}", dst_parts[idx])
+                };
+                candidates.insert((idx + 1, src_root.to_owned(), old_comp, new_comp));
+            }
+        };
+        let mut bundle_paths: HashSet<PathBuf> = HashSet::new();
+        for item in &bundle.items {
+            if let Ok(p) = self
+                .sandbox
+                .resolve_no_symlink(&item.source_root, &item.source_rel)
+            {
+                bundle_paths.insert(p);
+            }
+            if let Ok(p) = self
+                .sandbox
+                .resolve_no_symlink(&item.dest_root, &item.dest_rel)
+            {
+                bundle_paths.insert(p);
+            }
+            collect_dir_pair(
+                &mut candidates,
+                &item.source_root,
+                &item.source_rel,
+                &item.dest_root,
+                &item.dest_rel,
+            );
+            for sidecar in &item.sidecars {
+                if let Ok(p) = self
+                    .sandbox
+                    .resolve_no_symlink(&sidecar.source_root, &sidecar.source_rel)
+                {
+                    bundle_paths.insert(p);
+                }
+                if let Ok(p) = self
+                    .sandbox
+                    .resolve_no_symlink(&sidecar.dest_root, &sidecar.dest_rel)
+                {
+                    bundle_paths.insert(p);
+                }
+                collect_dir_pair(
+                    &mut candidates,
+                    &sidecar.source_root,
+                    &sidecar.source_rel,
+                    &sidecar.dest_root,
+                    &sidecar.dest_rel,
+                );
+            }
+            for output in &item.outputs {
+                if let Ok(p) = self
+                    .sandbox
+                    .resolve_no_symlink(&output.dest_root, &output.dest_rel)
+                {
+                    bundle_paths.insert(p);
+                }
+            }
+            for removal in &item.removals {
+                if let Ok(p) = self
+                    .sandbox
+                    .resolve_no_symlink(&removal.dest_root, &removal.dest_rel)
+                {
+                    bundle_paths.insert(p);
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let bundle_tracks_json = serde_json::to_string(
+            &bundle
+                .items
+                .iter()
+                .map(|i| i.track_id.as_str())
+                .collect::<Vec<_>>(),
+        )?;
+        // Order deepest first (descending depth, then deterministic path order).
+        let mut ordered: Vec<(usize, String, String, String)> = candidates.into_iter().collect();
+        ordered.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        let mut ordinal = 0usize;
+        let mut ids = Vec::new();
+        for (_, root_id, old_rel, new_rel) in ordered {
+            let Ok(old_abs) = self.sandbox.resolve_no_symlink(&root_id, &old_rel) else {
+                continue;
+            };
+            let Ok(new_abs) = self.sandbox.resolve_no_symlink(&root_id, &new_rel) else {
+                continue;
+            };
+            // Only emit DirRename when the filesystem treats old and new as the
+            // same directory (case-insensitive FS). On case-sensitive FS,
+            // `folders::make` creates the new folder and cleanup prunes the old.
+            if !paths::same_file(&old_abs, &new_abs) {
+                continue;
+            }
+            let prefix_start = format!("{old_rel}/");
+            let shared_db: bool = long_read(&self.db, "publish.dir_rename_shared", |conn| {
+                Ok(conn
+                    .prepare_cached(super::sql::SUBTREE_OUTSIDE_TRACKS.text())?
+                    .query_row(
+                        rusqlite::params![root_id, prefix_start, bundle_tracks_json],
+                        |row| row.get::<_, bool>(0),
+                    )?)
+            })?;
+            if shared_db || !dir_only_holds_bundle_files(&old_abs, &bundle_paths) {
+                continue;
+            }
+            let journal_id = format!("{}-dir-{ordinal:03}", bundle.id);
+            ordinal += 1;
+            let staged = self.sandbox.dir_case_temp_path_for(&old_abs, &journal_id)?;
+            self.sandbox.ensure_under_roots(&staged)?;
+            let journal = FileJournal {
+                id: journal_id.clone(),
+                bundle_id: bundle.id.clone(),
+                kind: JournalKind::DirRename,
+                source: Some((root_id.clone(), old_rel)),
+                dest_root: root_id,
+                dest_rel: new_rel,
+                staged: staged.to_string_lossy().to_string(),
+                backup: None,
+                source_backup: None,
+                source_sha256: Some(String::new()),
+                staged_sha256: String::new(),
+                track_id: None,
+                commit_as: None,
+                state: JournalState::Prepared,
+                seq: 0,
+                replaces: None,
+            };
+            durable(&self.db, "publish.journal_dir_rename_prepared", |tx| {
+                JournalWriter::new(tx).insert(&journal)
+            })?;
+            ids.push(journal_id);
+        }
+        Ok(ids)
     }
 
-    /// Move one row from `Prepared` to `Staged`, durably.
-    fn journal_staged(&self, id: &str) -> Result<(), PublishError> {
-        durable(&self.db, "publish.journal_staged", |tx| {
-            JournalWriter::new(tx).advance(id, JournalState::Prepared, JournalState::Staged)
+    /// Advance pre-inserted `DirRename` journal rows from `Prepared` to `Staged`
+    /// once every file in the bundle has staged cleanly.
+    fn stage_dir_renames(&self, ids: &[String]) -> Result<(), PublishError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        durable(&self.db, "publish.journal_dir_rename_staged", |tx| {
+            let writer = JournalWriter::new(tx);
+            for id in ids {
+                writer.advance(id, JournalState::Prepared, JournalState::Staged)?;
+            }
+            Ok(())
         })
+    }
+}
+
+/// True when `dir` recursively contains no symlinks, unreadable entries, or
+/// regular files outside `bundle_paths` (comparing via `same_file` so
+/// case-insensitive paths match). Fails closed (`false`) on any I/O error.
+fn dir_only_holds_bundle_files(
+    dir: &Path,
+    bundle_paths: &std::collections::HashSet<PathBuf>,
+) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                return false;
+            };
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                return false;
+            }
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() {
+                let owned = bundle_paths
+                    .iter()
+                    .any(|bp| bp == &path || paths::same_file(bp, &path));
+                if !owned {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+impl<P: SpaceProbe> std::ops::Deref for PublishRun<'_, P> {
+    type Target = Publisher<P>;
+
+    fn deref(&self) -> &Self::Target {
+        self.publisher
+    }
+}
+
+impl<P: SpaceProbe> PublishRun<'_, P> {
+    /// Run one publish to completion using this stack-local state.
+    fn publish_recorded(
+        &mut self,
+        sealed: &SealedPreview,
+        live: &SealRecheck,
+        docs: &BTreeMap<String, TagDocument>,
+        applied_by: Option<&str>,
+        on_record: Option<OnRecord<'_>>,
+    ) -> Result<PublishOutcome, PublishError> {
+        self.run_pregates(sealed, live)?;
+        // Resolve any stat-pinned deferred source hashes from the verified live
+        // fingerprints before recording the operation, journaling, staging, or
+        // capturing before-states. Fail closed if any deferred item lacks a
+        // verified non-empty live SHA-256.
+        let resolved_bundle: std::borrow::Cow<'_, PlanBundle> = if sealed
+            .bundle
+            .items
+            .iter()
+            .any(|item| item.fingerprint.sha256.is_empty())
+        {
+            let mut resolved = sealed.bundle.clone();
+            for item in &mut resolved.items {
+                if item.fingerprint.sha256.is_empty() {
+                    let Some(live_fp) = live
+                        .fingerprints
+                        .get(&item.track_id)
+                        .filter(|fp| item.fingerprint.matches_live(fp))
+                    else {
+                        return Err(PublishError::Validation(
+                            format!("track {} changed under the preview", item.track_id).into(),
+                        ));
+                    };
+                    item.fingerprint.sha256 = live_fp.sha256.clone();
+                }
+            }
+            std::borrow::Cow::Owned(resolved)
+        } else {
+            std::borrow::Cow::Borrowed(&sealed.bundle)
+        };
+        let bundle = resolved_bundle.as_ref();
+        // Durable source operation for undo: recorded after the gates
+        // pass, before the first byte stages. Rows for operations that
+        // then fail linger harmlessly: undo of one compares the published
+        // bytes, which never landed, so it stays put.
+        let now = self.now_ms;
+        self.db
+            .write_blocking(Lane::Background, "publish.record_operation", |tx| {
+                super::operations::record_operation(tx, bundle, now, applied_by)?;
+                match on_record {
+                    Some(on_record) => on_record(tx, &bundle.id, now),
+                    None => Ok(()),
+                }
+            })?;
+        // A file that cannot be staged unwinds the ones staged before it,
+        // so no part of the bundle is held or later finished by recovery.
+        if let Err(err) = self.prepare(bundle, docs) {
+            if Publisher::<P>::compensatable(&err) {
+                self.compensate(bundle)?;
+            }
+            return Err(err);
+        }
+        self.maybe_crash(CrashPoint::AfterStage)?;
+        // From here on a publish runs the steps recovery runs, from
+        // `Staged`, with the plan it holds.
+        let advanced = self.run().advance(&bundle.id, Some(bundle));
+        let (err, backup_kept) = match advanced {
+            Ok(Advanced::Committed { pending: false }) => return Ok(PublishOutcome::Committed),
+            Ok(Advanced::Committed { pending: true }) => {
+                return Ok(PublishOutcome::CleanupPending);
+            }
+            Ok(Advanced::Unwound { refused, kept }) => (
+                // A file of the bundle changed under it before anything
+                // committed, and the bundle was put back as it was.
+                refused.map_or_else(
+                    || {
+                        PublishError::Validation(
+                            format!(
+                                "bundle {} changed while it was being written and was put back",
+                                bundle.id
+                            )
+                            .into(),
+                        )
+                    },
+                    |refused| refused.error,
+                ),
+                kept.is_some(),
+            ),
+            Ok(Advanced::CommitRefused(err)) => (err, false),
+            Ok(Advanced::Attention(reason)) => return Err(PublishError::Journal(reason.into())),
+            Ok(Advanced::Waiting(_)) => return Err(PublishError::FolderMissing),
+            Ok(
+                Advanced::Noop
+                | Advanced::FoldersWait
+                | Advanced::CleanupFinished
+                | Advanced::CleanupPending,
+            ) => {
+                return Err(PublishError::Journal(
+                    format!("bundle {} was not published", bundle.id).into(),
+                ));
+            }
+            Err(err) => {
+                if !Publisher::<P>::compensatable(&err) {
+                    return Err(err);
+                }
+                let backup_kept = self.compensate(bundle)?;
+                (err, backup_kept)
+            }
+        };
+        // Only the unwind knows whether a set-aside original made it home,
+        // so the sentence is chosen after it.
+        if backup_kept && matches!(err, PublishError::NoSafePlacement(_)) {
+            return Err(PublishError::NoSafePlacement(
+                NO_SAFE_METHOD_ORIGINAL_ASIDE.to_owned().into(),
+            ));
+        }
+        Err(err)
+    }
+
+    /// The shared steps, with this publish's own state and hooks.
+    fn run(&self) -> Run<'_> {
+        Run {
+            db: &self.db,
+            sandbox: &self.sandbox,
+            jobs: &self.jobs,
+            seams: self.place_seams,
+            bin_seams: self.bin_seams,
+            now_ms: self.now_ms,
+            clock: &*self.clock,
+            adoption: AdoptionFrom::Plan,
+            known_removals: true,
+            temps: &self.temps,
+            known: &self.known,
+            staged_meta: &self.staged_meta,
+            watcher_sync: &self.watcher_sync,
+            track_retargeter: self.track_retargeter.as_ref(),
+            hooks: Hooks {
+                crash: self.injector,
+                before_place: self
+                    .before_place
+                    .as_deref()
+                    .map(|hook| hook as &dyn Fn(&Path)),
+                before_set_aside: self
+                    .before_set_aside
+                    .as_deref()
+                    .map(|hook| hook as &dyn Fn(&Path)),
+                add_budget: self.add_budget.as_ref(),
+            },
+        }
     }
 
     /// Prepare: copy each source into its destination-side temp, checked
@@ -1430,7 +2074,21 @@ impl<P: SpaceProbe> Publisher<P> {
         if let Some(added) = &bundle.added {
             self.prepare_added(bundle, added)?;
         }
+        // Emit any case-only directory rename rows as `Prepared` BEFORE
+        // staging the first item, so a crash anywhere during staging leaves
+        // them `Prepared` and prevents `staged_in_full` from resuming without
+        // them. They advance to `Staged` once every item finishes staging.
+        let dir_renames = self.prepare_dir_renames_prepared(bundle)?;
         for (ordinal, item) in bundle.items.iter().enumerate() {
+            if item.fingerprint.sha256.is_empty() {
+                return Err(PublishError::Validation(
+                    format!(
+                        "source for track {} has no resolved fingerprint",
+                        item.track_id
+                    )
+                    .into(),
+                ));
+            }
             let source = self
                 .sandbox
                 .resolve_no_symlink(&item.source_root, &item.source_rel)?;
@@ -1467,7 +2125,10 @@ impl<P: SpaceProbe> Publisher<P> {
             let pictures = self
                 .planned_pictures(item)
                 .map_err(|error| error.track(&item.track_id))?;
-            let tags_change = !item.managed_updates.is_empty() || pictures.is_some();
+            let tags_change = !item.managed_updates.is_empty()
+                || pictures.is_some()
+                || item.normalize_tags
+                || item.raw_header_restore.is_some();
             let temp = if tags_change {
                 let extension = super::staging::writable_extension(item.format)
                     .map_err(|error| error.track(&item.track_id))?;
@@ -1486,6 +2147,7 @@ impl<P: SpaceProbe> Publisher<P> {
                 dest_rel: item.dest_rel.clone(),
                 staged: temp.to_string_lossy().to_string(),
                 backup: None,
+                source_backup: None,
                 source_sha256: Some(item.fingerprint.sha256.clone()),
                 // A tag write's hash is known once its temp is written; the
                 // row records it when it moves to staged.
@@ -1497,6 +2159,8 @@ impl<P: SpaceProbe> Publisher<P> {
                 track_id: Some(item.track_id.clone()),
                 commit_as: Some(if item.adopt.is_some() {
                     MgmtState::Imported
+                } else if bundle.commit_as_undone {
+                    MgmtState::Undone
                 } else {
                     MgmtState::Managed
                 }),
@@ -1523,21 +2187,102 @@ impl<P: SpaceProbe> Publisher<P> {
                 None
             };
             // One read of the source: hashed while it is copied.
-            let read = paths::copy_hashed(&source, &temp, mode)?;
-            if read.size != item.fingerprint.size || read.sha256 != item.fingerprint.sha256 {
-                return Err(PublishError::Validation(
-                    format!("source for track {} changed after planning", item.track_id).into(),
-                ));
-            }
-            self.known.record(read.stat, &read.sha256);
+            // When tags change, capture the source bytes up to the memory cap
+            // without a premature pre-tag fsync so `stage_tags_with_bytes`
+            // parses pre-edit tags from memory, edits in place, and syncs once.
+            let mut captured_raw_header: Option<(crate::tags::save::RawHeaderSnapshot, Vec<u8>)> =
+                None;
             let staged_sha = if tags_change {
-                super::staging::stage_tags(&temp, &item.managed_updates, pictures.as_deref())
+                let (read, original_bytes) = paths::copy_hashed_for_tag_edit(
+                    &source,
+                    &temp,
+                    None,
+                    paths::TAG_EDIT_BUFFER_CAP,
+                )?;
+                if read.size != item.fingerprint.size || read.sha256 != item.fingerprint.sha256 {
+                    return Err(PublishError::Validation(
+                        format!("source for track {} changed after planning", item.track_id).into(),
+                    ));
+                }
+                self.known.record(read.stat, &read.sha256);
+                let saved = if let Some(raw_restore) = &item.raw_header_restore {
+                    let raw_blob = self.blob(&raw_restore.snapshot.blob_sha256)?;
+                    super::staging::stage_raw_header_restore(
+                        &temp,
+                        item.format,
+                        &raw_blob,
+                        raw_restore,
+                    )
                     .map_err(|error| {
                         error
                             .track(&item.track_id)
                             .file(&item.source_root, &item.source_rel)
                     })?
+                } else {
+                    let original_bytes = if item.normalize_tags && original_bytes.is_none() {
+                        Some(std::fs::read(&temp)?)
+                    } else {
+                        original_bytes
+                    };
+                    let needs_heal = item.normalize_tags
+                        && original_bytes.as_deref().is_some_and(|bytes| {
+                            crate::tags::save::raw_header::needs_structural_healing(
+                                item.format,
+                                bytes,
+                            )
+                        });
+                    if needs_heal {
+                        let (saved, snap, raw_blob) = super::staging::stage_normalized_tags(
+                            &temp,
+                            item.format,
+                            &item.managed_updates,
+                            pictures.as_deref(),
+                            original_bytes,
+                            &item.fingerprint.sha256,
+                        )
+                        .map_err(|error| {
+                            error
+                                .track(&item.track_id)
+                                .file(&item.source_root, &item.source_rel)
+                        })?;
+                        captured_raw_header = Some((snap, raw_blob));
+                        saved
+                    } else {
+                        super::staging::stage_tags_with_bytes(
+                            &temp,
+                            &item.managed_updates,
+                            pictures.as_deref(),
+                            original_bytes,
+                        )
+                        .map_err(|error| {
+                            error
+                                .track(&item.track_id)
+                                .file(&item.source_root, &item.source_rel)
+                        })?
+                    }
+                };
+                if mode.is_some() {
+                    let (file, _) = paths::open_regular(&temp)?;
+                    paths::lend_mode(&file, mode, &temp);
+                    super::journal::fsync_file(&file)?;
+                }
+                self.staged_meta.insert(
+                    item.track_id.clone(),
+                    StagedTrackMeta {
+                        tag: saved.tag,
+                        header: saved.header,
+                        audio_verified_unchanged: saved.audio_verified_unchanged,
+                    },
+                );
+                saved.sha256
             } else {
+                let read = paths::copy_hashed(&source, &temp, mode)?;
+                if read.size != item.fingerprint.size || read.sha256 != item.fingerprint.sha256 {
+                    return Err(PublishError::Validation(
+                        format!("source for track {} changed after planning", item.track_id).into(),
+                    ));
+                }
+                self.known.record(read.stat, &read.sha256);
                 read.sha256
             };
             let staged_stat = paths::FileStat::read(&temp).map_err(PublishError::from)?;
@@ -1547,7 +2292,7 @@ impl<P: SpaceProbe> Publisher<P> {
             }
             self.maybe_crash(CrashPoint::AfterTempWritten)?;
             if item.adopt.is_none() {
-                self.capture_before(bundle, item, before)?;
+                self.capture_before(bundle, item, before, captured_raw_header)?;
             }
             // Staged only once its before-state is kept: recovery resumes
             // a bundle only when every row is staged. This durable write
@@ -1575,42 +2320,8 @@ impl<P: SpaceProbe> Publisher<P> {
                 self.maybe_crash(CrashPoint::AfterFirstFileStaged)?;
             }
         }
+        self.stage_dir_renames(&dir_renames)?;
         Ok(())
-    }
-
-    /// One blob's bytes, hash-verified.
-    fn blob(&self, sha256: &str) -> Result<Vec<u8>, PublishError> {
-        long_read(&self.db, "publish.blob", |conn| {
-            self.blobs.get(conn, sha256)
-        })
-    }
-
-    /// The pictures a plan item sets, with their bytes from the blob
-    /// store; `None` when it leaves the file's pictures alone.
-    fn planned_pictures(
-        &self,
-        item: &super::planner::PlanItem,
-    ) -> Result<Option<Vec<crate::tags::save::PictureSpec>>, PublishError> {
-        let Some(pictures) = item.managed_updates.pictures() else {
-            return Ok(None);
-        };
-        let mut specs = Vec::with_capacity(pictures.len());
-        for picture in pictures {
-            let data = self.blob(&picture.sha256)?;
-            if sha256_hex(&data) != picture.sha256 {
-                return Err(PublishError::Validation(
-                    "a planned picture is not the stored one".into(),
-                ));
-            }
-            specs.push(crate::tags::save::PictureSpec {
-                kind: picture.kind,
-                mime: picture.mime.clone(),
-                description: picture.description.clone(),
-                data,
-                info: picture.info,
-            });
-        }
-        Ok(Some(specs))
     }
 
     /// Before-state for undo and the first-management baseline: its
@@ -1622,22 +2333,35 @@ impl<P: SpaceProbe> Publisher<P> {
         bundle: &PlanBundle,
         item: &super::planner::PlanItem,
         before: TagDocument,
+        raw_header: Option<(crate::tags::save::RawHeaderSnapshot, Vec<u8>)>,
     ) -> Result<(), PublishError> {
-        let (today, expires) = (self.today_day, self.today_day + self.undo_retention_days);
-        let prior_mgmt = long_read(&self.db, "publish.capture_state", |conn| {
-            management_state(conn, &item.track_id)
+        let retention = self.undo_retention_days.load(Ordering::Relaxed);
+        let (today, expires) = (self.today_day, self.today_day + retention);
+        let (prior_mgmt, prior_full) = long_read(&self.db, "publish.capture_state", |conn| {
+            Ok((
+                management_state(conn, &item.track_id)?,
+                prior_management_state(conn, &item.track_id)?,
+            ))
         })?;
+        let raw_header_sha = raw_header
+            .as_ref()
+            .map(|(snap, _)| snap.blob_sha256.clone());
         let before_state = super::undo::BeforeState {
             doc: before,
             source_root: item.source_root.clone(),
             source_sha256: item.fingerprint.sha256.clone(),
             source_rel: item.source_rel.clone(),
             mgmt_state_before: prior_mgmt.clone(),
+            management_state_before: prior_full,
+            raw_header_blob: raw_header.as_ref().map(|(snap, _)| snap.clone()),
         };
         let doc = before_state.to_bytes()?;
         let pictures = &before_state.doc.picture_bytes;
         let mut blobs: Vec<&[u8]> = vec![&doc];
         blobs.extend(pictures.values().map(Vec::as_slice));
+        if let Some((_, raw_bytes)) = &raw_header {
+            blobs.push(raw_bytes.as_slice());
+        }
         self.blobs.keep(
             &self.db,
             Lane::Background,
@@ -1653,8 +2377,19 @@ impl<P: SpaceProbe> Publisher<P> {
                         .into(),
                     ));
                 }
-                if !pictures.keys().eq(hashes.iter().skip(1)) {
+                let pic_end = 1 + pictures.len();
+                if !pictures
+                    .keys()
+                    .eq(hashes.get(1..pic_end).unwrap_or(&[]).iter())
+                {
                     return Err(PublishError::Snapshot("picture bytes hash mismatch".into()));
+                }
+                if let Some(expected_raw) = raw_header_sha.as_deref()
+                    && hashes.get(pic_end).map(String::as_str) != Some(expected_raw)
+                {
+                    return Err(PublishError::Snapshot(
+                        "raw header blob hash mismatch".into(),
+                    ));
                 }
                 let blob = hashes
                     .first()
@@ -1667,6 +2402,9 @@ impl<P: SpaceProbe> Publisher<P> {
                 if baselines.get(&item.track_id)?.is_none() {
                     for sha256 in pictures.keys() {
                         snapshots.add_ref(sha256, BlobOwner::Baseline, &item.track_id)?;
+                    }
+                    if let Some(raw_sha) = raw_header_sha.as_deref() {
+                        snapshots.add_ref(raw_sha, BlobOwner::Baseline, &item.track_id)?;
                     }
                     match baselines.capture(
                         &item.track_id,
@@ -1681,6 +2419,9 @@ impl<P: SpaceProbe> Publisher<P> {
                 }
                 for sha256 in pictures.keys() {
                     snapshots.add_ref(sha256, BlobOwner::Operation, &bundle.id)?;
+                }
+                if let Some(raw_sha) = raw_header_sha.as_deref() {
+                    snapshots.add_ref(raw_sha, BlobOwner::Operation, &bundle.id)?;
                 }
                 snapshots.record(
                     &format!("{}-{}", bundle.id, item.track_id),
@@ -1724,6 +2465,11 @@ impl<P: SpaceProbe> Publisher<P> {
         }
         let temp = self.sandbox.temp_path_for(&dest, &journal_id)?;
         self.sandbox.ensure_under_roots(&temp)?;
+        let staged_sha = sidecar
+            .rewritten
+            .as_ref()
+            .map_or(&sidecar.fingerprint.sha256, |r| &r.sha256)
+            .clone();
         self.journal_insert(&FileJournal {
             id: journal_id.clone(),
             bundle_id: bundle.id.clone(),
@@ -1733,8 +2479,9 @@ impl<P: SpaceProbe> Publisher<P> {
             dest_rel: sidecar.dest_rel.clone(),
             staged: temp.to_string_lossy().to_string(),
             backup: None,
+            source_backup: None,
             source_sha256: Some(sidecar.fingerprint.sha256.clone()),
-            staged_sha256: sidecar.fingerprint.sha256.clone(),
+            staged_sha256: staged_sha.clone(),
             track_id: None,
             commit_as: None,
             state: JournalState::Prepared,
@@ -1744,17 +2491,58 @@ impl<P: SpaceProbe> Publisher<P> {
         let mode = keep_mode
             .then(|| paths::permission_bits(&source))
             .transpose()?;
-        let read = paths::copy_hashed(&source, &temp, mode)?;
-        if read.size != sidecar.fingerprint.size || read.sha256 != sidecar.fingerprint.sha256 {
-            return Err(PublishError::Validation(
-                format!("sidecar {} changed after planning", sidecar.source_rel).into(),
-            ));
-        }
-        self.known.record(read.stat, &read.sha256);
-        self.known
-            .record(paths::FileStat::read(&temp)?, &read.sha256);
-        if let Some(parent) = temp.parent() {
-            super::journal::fsync_dir(parent)?;
+        if let Some(rewritten) = &sidecar.rewritten {
+            let cap = (super::playlist::MAX_PLAYLIST_BYTES as u64).max(sidecar.fingerprint.size);
+            let (orig_bytes, hashed) = paths::read_regular_capped(&source, cap)?;
+            if hashed.size != sidecar.fingerprint.size
+                || hashed.sha256 != sidecar.fingerprint.sha256
+            {
+                return Err(PublishError::Validation(
+                    format!("sidecar {} changed after planning", sidecar.source_rel).into(),
+                ));
+            }
+            let rewritten_bytes = self.blob(&rewritten.sha256)?;
+            if rewritten_bytes.len() as u64 != rewritten.size
+                || sha256_hex(&rewritten_bytes) != rewritten.sha256
+            {
+                return Err(PublishError::Validation(
+                    format!(
+                        "rewritten sidecar {} does not match planned bytes",
+                        sidecar.dest_rel
+                    )
+                    .into(),
+                ));
+            }
+            // Keep original bytes under Operation (for lossless Undo and so
+            // `commit_bundle` can add `BlobOwner::Baseline` atomically).
+            let orig_sha = hashed.sha256.clone();
+            self.blobs.keep(
+                &self.db,
+                Lane::Background,
+                "publish.keep_rewritten_sidecar",
+                &[orig_bytes.as_slice()],
+                |tx, _| {
+                    SnapshotStore::new(tx).add_ref(&orig_sha, BlobOwner::Operation, &bundle.id)?;
+                    Ok(())
+                },
+            )?;
+            write_staged_temp(&temp, &rewritten_bytes, mode)?;
+            self.known.record(hashed.stat, &orig_sha);
+            self.known
+                .record(paths::FileStat::read(&temp)?, &rewritten.sha256);
+        } else {
+            let read = paths::copy_hashed(&source, &temp, mode)?;
+            if read.size != sidecar.fingerprint.size || read.sha256 != sidecar.fingerprint.sha256 {
+                return Err(PublishError::Validation(
+                    format!("sidecar {} changed after planning", sidecar.source_rel).into(),
+                ));
+            }
+            self.known.record(read.stat, &read.sha256);
+            self.known
+                .record(paths::FileStat::read(&temp)?, &read.sha256);
+            if let Some(parent) = temp.parent() {
+                super::journal::fsync_dir(parent)?;
+            }
         }
         self.journal_staged(&journal_id)
     }
@@ -1830,6 +2618,7 @@ impl<P: SpaceProbe> Publisher<P> {
             dest_rel: output.dest_rel.clone(),
             staged: temp.to_string_lossy().to_string(),
             backup: None,
+            source_backup: None,
             source_sha256: None,
             staged_sha256: output.sha256.clone(),
             track_id: None,
@@ -1912,6 +2701,7 @@ impl<P: SpaceProbe> Publisher<P> {
             dest_rel: removal.dest_rel.clone(),
             staged: aside.to_string_lossy().to_string(),
             backup: None,
+            source_backup: None,
             source_sha256: Some(removal.sha256.clone()),
             staged_sha256: removal.sha256.clone(),
             track_id: None,
@@ -1954,6 +2744,7 @@ impl<P: SpaceProbe> Publisher<P> {
             dest_rel: (*rel).to_owned(),
             staged: aside.to_string_lossy().to_string(),
             backup: None,
+            source_backup: None,
             source_sha256: Some(file.fingerprint.sha256.clone()),
             staged_sha256: file.fingerprint.sha256.clone(),
             track_id: None,
@@ -2000,6 +2791,7 @@ impl<P: SpaceProbe> Publisher<P> {
             dest_rel: file.relative_path.clone(),
             staged: temp.to_string_lossy().to_string(),
             backup: None,
+            source_backup: None,
             source_sha256: None,
             staged_sha256: file.sha256.clone(),
             track_id: None,
@@ -2066,6 +2858,7 @@ impl<P: SpaceProbe> Publisher<P> {
             dest_rel: item.relative_path.clone(),
             staged: temp.to_string_lossy().to_string(),
             backup: None,
+            source_backup: None,
             source_sha256: Some(item.fingerprint.sha256.clone()),
             staged_sha256: item.fingerprint.sha256.clone(),
             track_id: item.track_id.clone(),
@@ -2109,30 +2902,6 @@ impl<P: SpaceProbe> Publisher<P> {
     fn compensate(&mut self, bundle: &PlanBundle) -> Result<bool, PublishError> {
         Ok(self.run().unwind(&bundle.id)?.is_some())
     }
-
-    /// Whether a publish failure compensates (pre-commit) rather than
-    /// surfacing a post-commit state. Injected crashes compensate or
-    /// resume through recovery, never here, and so does a database that
-    /// refused a call: the unwind's own rows would hear the same answer.
-    /// A write that ran out of time committed nothing and unwinds like
-    /// any other failure.
-    fn compensatable(err: &PublishError) -> bool {
-        !matches!(
-            err,
-            PublishError::InjectedCrash(_)
-                | PublishError::Cleanup(_)
-                | PublishError::Interrupted(_)
-                | PublishError::BinsUnknown(_)
-        )
-    }
-
-    /// Fail with the armed crash point, if it matches.
-    fn maybe_crash(&self, point: CrashPoint) -> Result<(), PublishError> {
-        if self.injector == Some(point) {
-            return Err(PublishError::InjectedCrash(point));
-        }
-        Ok(())
-    }
 }
 
 /// Deterministic journal ids for idempotent retry: an audio file's row,
@@ -2165,7 +2934,8 @@ pub(super) fn probe_root(sandbox: &Sandbox, journal: &FileJournal) -> Result<(),
         | JournalKind::Artwork
         | JournalKind::Output
         | JournalKind::Add
-        | JournalKind::Delete => sandbox.probe_placement(&journal.dest_root)?,
+        | JournalKind::Delete
+        | JournalKind::DirRename => sandbox.probe_placement(&journal.dest_root)?,
     };
     Ok(())
 }

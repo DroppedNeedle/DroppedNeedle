@@ -253,6 +253,8 @@ pub struct AlbumPageState {
     pub listing_revision: i64,
     /// The newest pending identification review, if any.
     pub pending_review_id: Option<String>,
+    /// True when rescans keep this album's track grouping fixed.
+    pub grouping_locked: bool,
     /// True when the album has no indexed files and nothing holds it back from
     /// being forgotten.
     pub can_forget: bool,

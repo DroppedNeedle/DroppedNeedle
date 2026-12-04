@@ -5,13 +5,15 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
+use droppedneedle_kernel::db::fold::fold_text;
 use droppedneedle_library::scan::naming::{UNKNOWN_ARTIST, VARIOUS_ARTISTS, artist_name_key};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 use super::models::YearReviewState;
-use super::sql::YearPlay;
+use super::sql::{YearGenre, YearPlay};
+use crate::discover::engine::history::SAME_PLAY_MS;
 
 /// Under this many plays a year has too few to review.
 pub const MIN_PLAYS: u64 = 30;
@@ -23,6 +25,8 @@ pub const TOP: usize = 10;
 pub const NEW_TOP: usize = 8;
 /// The plays an album needs in the busiest month to be named for it.
 pub const MONTH_ALBUM_PLAYS: u64 = 5;
+/// The most genres listed.
+pub const GENRES_TOP: usize = 5;
 
 /// What a play counts for in the artist lists: the library artist, else
 /// the name key of the name the play carries. A placeholder artist row and
@@ -51,6 +55,180 @@ pub fn artist_key(id: Option<&str>, placeholder: bool, name: &str) -> Option<Art
             (!key.is_empty() && !named_nobody).then_some(ArtistKey::Name(key))
         }
     }
+}
+
+/// Normalized key for merging genre spellings across case, accents and
+/// punctuation/separators (e.g. "hip hop" and "Hip-Hop" fold together).
+/// Falls back to [`fold_text`] when a tag has no alphanumeric characters.
+pub fn genre_key(name: &str) -> String {
+    let folded = fold_text(name);
+    let alnum: String = folded.chars().filter(|c| c.is_alphanumeric()).collect();
+    if alnum.is_empty() { folded } else { alnum }
+}
+
+/// Merge genre rows that share a [`genre_key`], accumulating plays per exact
+/// trimmed spelling across split inputs before picking the highest-play
+/// display form (tie-breaking lexicographically, which favours capitalized
+/// forms such as "Hip-Hop" over "hip hop").
+pub fn fold_genres(rows: &[YearGenre]) -> Vec<(String, u64)> {
+    let mut merged: HashMap<String, (u64, HashMap<String, u64>)> = HashMap::new();
+    for row in rows {
+        let plays = u64::try_from(row.plays).unwrap_or(0);
+        if plays == 0 {
+            continue;
+        }
+        let trimmed = row.genre.trim();
+        let key = genre_key(trimmed);
+        if key.is_empty() {
+            continue;
+        }
+        let entry = merged.entry(key).or_default();
+        entry.0 += plays;
+        *entry.1.entry(trimmed.to_owned()).or_default() += plays;
+    }
+    let mut out: Vec<(String, u64)> = merged
+        .into_values()
+        .filter_map(|(total, spellings)| {
+            let (name, _) =
+                spellings
+                    .into_iter()
+                    .min_by(|(a_name, a_plays), (b_name, b_plays)| {
+                        b_plays.cmp(a_plays).then_with(|| a_name.cmp(b_name))
+                    })?;
+            Some((name, total))
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+/// Pre-computed normalized keys used to match an imported ListenBrainz listen
+/// against a local play within [`SAME_PLAY_MS`].
+struct PlayFingerprint<'a> {
+    played_at: i64,
+    artist_id: Option<&'a str>,
+    artist_mbid: Option<String>,
+    artist_name: String,
+    artist_display: Option<String>,
+    recording: Option<String>,
+    track_name: String,
+    track_title: Option<String>,
+}
+
+impl<'a> PlayFingerprint<'a> {
+    fn from_play(play: &'a YearPlay) -> Self {
+        let norm_id = |value: Option<&str>| {
+            value
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+        };
+        let norm_text = |value: &str| fold_text(value);
+        Self {
+            played_at: play.played_at.0,
+            artist_id: play.artist_id.as_deref(),
+            artist_mbid: norm_id(play.artist_mbid.as_deref()),
+            artist_name: artist_name_key(&play.artist_name),
+            artist_display: play
+                .artist_display
+                .as_deref()
+                .map(artist_name_key)
+                .filter(|s| !s.is_empty()),
+            recording: norm_id(play.recording.as_deref()),
+            track_name: norm_text(&play.track_name),
+            track_title: play
+                .track_title
+                .as_deref()
+                .map(norm_text)
+                .filter(|s| !s.is_empty()),
+        }
+    }
+
+    fn same_artist(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (self.artist_id, other.artist_id)
+            && a == b
+        {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (self.artist_mbid.as_deref(), other.artist_mbid.as_deref())
+            && a == b
+        {
+            return true;
+        }
+        let left = [
+            Some(self.artist_name.as_str()),
+            self.artist_display.as_deref(),
+        ];
+        let right = [
+            Some(other.artist_name.as_str()),
+            other.artist_display.as_deref(),
+        ];
+        left.into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .any(|a| right.into_iter().flatten().any(|b| !b.is_empty() && a == b))
+    }
+
+    fn same_song(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (self.recording.as_deref(), other.recording.as_deref())
+            && a == b
+        {
+            return true;
+        }
+        let left = [Some(self.track_name.as_str()), self.track_title.as_deref()];
+        let right = [
+            Some(other.track_name.as_str()),
+            other.track_title.as_deref(),
+        ];
+        left.into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .any(|a| right.into_iter().flatten().any(|b| !b.is_empty() && a == b))
+    }
+}
+
+/// Drop imported listens that duplicate a local play of the same artist and
+/// recording/title within [`SAME_PLAY_MS`] (30 minutes). Each local play
+/// consumes at most one matching listen so a genuine replay within the window
+/// is preserved. Both inputs must be sorted ascending by `played_at`.
+pub fn dedupe_listens(plays: &[YearPlay], listens: Vec<YearPlay>) -> Vec<YearPlay> {
+    if plays.is_empty() || listens.is_empty() {
+        return listens;
+    }
+    let play_fps: Vec<PlayFingerprint<'_>> = plays.iter().map(PlayFingerprint::from_play).collect();
+    let mut used = vec![false; play_fps.len()];
+    let mut kept = Vec::with_capacity(listens.len());
+    let mut lo = 0usize;
+    let mut hi = 0usize;
+    for listen in listens {
+        let at = listen.played_at.0;
+        let min_at = at.saturating_sub(SAME_PLAY_MS);
+        let max_at = at.saturating_add(SAME_PLAY_MS);
+        while lo < play_fps.len() && play_fps[lo].played_at < min_at {
+            lo += 1;
+        }
+        if hi < lo {
+            hi = lo;
+        }
+        while hi < play_fps.len() && play_fps[hi].played_at <= max_at {
+            hi += 1;
+        }
+        let listen_fp = PlayFingerprint::from_play(&listen);
+        let matched = play_fps[lo..hi]
+            .iter()
+            .enumerate()
+            .find_map(|(offset, play_fp)| {
+                (!used[lo + offset]
+                    && play_fp.same_artist(&listen_fp)
+                    && play_fp.same_song(&listen_fp))
+                .then_some(lo + offset)
+            });
+        if let Some(idx) = matched {
+            used[idx] = true;
+        } else {
+            kept.push(listen);
+        }
+    }
+    kept
 }
 
 /// A year's state from its plays and distinct artists.
@@ -138,6 +316,8 @@ pub struct PlayedArtist {
     pub tally: Tally<ArtistKey>,
     /// Its MusicBrainz id, lowercased, when it has one.
     pub mbid: Option<String>,
+    /// The summed lengths of its plays.
+    pub listened_ms: u64,
 }
 
 /// A song the year played: its tally, keyed by the song, and the track
@@ -176,6 +356,11 @@ pub struct Lists {
     pub streak: (u64, Date, Date),
     /// Every library artist played, by id, for the new-artist check.
     pub library_artists: HashMap<String, PlayedArtist>,
+    /// Each month's most played artist, January first, with its plays and
+    /// lengths in that month; none for a month without a play.
+    pub month_artists: Vec<Option<PlayedArtist>>,
+    /// Distinct songs played.
+    pub songs_played: u64,
 }
 
 /// A year worked out from its plays.
@@ -237,14 +422,20 @@ pub fn work_out(plays: &[YearPlay], zone: &TimeZone, current: bool) -> Worked {
     let mut artists: HashMap<ArtistKey, PlayedArtist> = HashMap::new();
     let mut days: BTreeMap<Date, u64> = BTreeMap::new();
     let mut dates = Vec::with_capacity(plays.len());
+    let mut by_month: Vec<HashMap<ArtistKey, Tally<ArtistKey>>> = vec![HashMap::new(); 12];
+    let mut month_ms: Vec<HashMap<ArtistKey, u64>> = vec![HashMap::new(); 12];
     for play in plays {
         let at = play.played_at.0;
         let date = local_date(zone, at);
         dates.push(date);
         totals.plays += 1;
-        match play.length_ms.and_then(|ms| u64::try_from(ms).ok()) {
-            Some(ms) if ms > 0 => totals.listened_ms += ms,
-            _ => totals.plays_without_length += 1,
+        let length = play
+            .length_ms
+            .and_then(|ms| u64::try_from(ms).ok())
+            .filter(|&ms| ms > 0);
+        match length {
+            Some(ms) => totals.listened_ms += ms,
+            None => totals.plays_without_length += 1,
         }
         let month = usize::try_from(date.month() - 1).unwrap_or_default();
         if let Some(count) = totals.months.get_mut(month) {
@@ -257,14 +448,25 @@ pub fn work_out(plays: &[YearPlay], zone: &TimeZone, current: bool) -> Worked {
             &play.artist_name,
         ) {
             let artist = artists.entry(key.clone()).or_insert_with(|| PlayedArtist {
-                tally: Tally::new(key, at, artist_shown(play)),
+                tally: Tally::new(key.clone(), at, artist_shown(play)),
                 mbid: play
                     .artist_mbid
                     .as_deref()
                     .map(|id| id.trim().to_ascii_lowercase())
                     .filter(|id| !id.is_empty()),
+                listened_ms: 0,
             });
             artist.tally.plays += 1;
+            artist.listened_ms += length.unwrap_or(0);
+            if let (Some(tallies), Some(lengths)) =
+                (by_month.get_mut(month), month_ms.get_mut(month))
+            {
+                tallies
+                    .entry(key.clone())
+                    .or_insert_with(|| Tally::new(key.clone(), at, String::new()))
+                    .plays += 1;
+                *lengths.entry(key).or_default() += length.unwrap_or(0);
+            }
         }
     }
     totals.artists = artists.len() as u64;
@@ -366,6 +568,31 @@ pub fn work_out(plays: &[YearPlay], zone: &TimeZone, current: bool) -> Worked {
             ArtistKey::Name(_) => None,
         })
         .collect();
+    let month_artists = by_month
+        .into_iter()
+        .zip(month_ms)
+        .map(|(tallies, lengths)| {
+            let mut month: Vec<Tally<ArtistKey>> = tallies
+                .into_values()
+                .map(|mut tally| {
+                    tally.name = artists
+                        .get(&tally.key)
+                        .map(|artist| artist.tally.name.clone())
+                        .unwrap_or_default();
+                    tally
+                })
+                .collect();
+            month.sort_by(order);
+            let top = month.into_iter().next()?;
+            let artist = artists.get(&top.key)?;
+            Some(PlayedArtist {
+                listened_ms: lengths.get(&top.key).copied().unwrap_or(0),
+                mbid: artist.mbid.clone(),
+                tally: top,
+            })
+        })
+        .collect();
+    let songs_played = songs.len() as u64;
     let mut top_artists: Vec<PlayedArtist> = artists.into_values().collect();
     top_artists.sort_by(|a, b| order(&a.tally, &b.tally));
     top_artists.truncate(TOP);
@@ -390,6 +617,8 @@ pub fn work_out(plays: &[YearPlay], zone: &TimeZone, current: bool) -> Worked {
             busiest_day,
             streak,
             library_artists,
+            month_artists,
+            songs_played,
         }),
     }
 }

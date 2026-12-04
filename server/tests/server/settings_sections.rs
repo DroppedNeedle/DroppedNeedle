@@ -765,6 +765,143 @@ async fn lyrics_lookup_on_by_default_off_stays_off() {
     assert_eq!(read["enabled"], false);
 }
 
+/// Saving Plex settings requires a valid http/https URL and a non-blank
+/// resolved token whenever Plex login is enabled, and rejects malformed
+/// non-empty URLs even when login is off.
+#[tokio::test]
+async fn plex_settings_validate_url_and_resolved_token() {
+    use droppedneedle_kernel::runtime_config::secret_sections::PlexConnection;
+
+    let rig = Rig::open(true).await;
+
+    let put = |body: Value| call(rig.admin_app(), "PUT", "/api/v3/settings/plex", Some(body));
+
+    // login_enabled: true with blank plex_url -> 400 on plex_url.
+    for blank in ["", "   "] {
+        let (status, body) = put(json!({
+            "plex_url": blank,
+            "plex_token": "live-token",
+            "enabled": false,
+            "login_enabled": true,
+            "music_library_ids": [],
+        }))
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{blank:?}: {body}");
+        assert_eq!(body["error"]["details"]["field"], "plex_url", "{body}");
+    }
+
+    // Malformed plex_url -> 400 on plex_url (both with login_enabled true and false).
+    for malformed in [
+        "ftp://plex:32400",
+        "HTTP://plex:32400",
+        "http://@plex:32400",
+        "http://user:pass@plex:32400",
+        "http://plex:32400?x=1",
+        "http://plex:32400#f",
+        "http://plex:32400\nfoo",
+    ] {
+        for login_enabled in [true, false] {
+            let (status, body) = put(json!({
+                "plex_url": malformed,
+                "plex_token": "live-token",
+                "enabled": false,
+                "login_enabled": login_enabled,
+                "music_library_ids": [],
+            }))
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{malformed:?} (login={login_enabled}): {body}"
+            );
+            assert_eq!(body["error"]["details"]["field"], "plex_url", "{body}");
+        }
+    }
+
+    // login_enabled: true with valid URL and empty, unbacked-mask, or whitespace token -> 400 on plex_token.
+    for bad_token in ["", SECRET_MASK, "   "] {
+        let (status, body) = put(json!({
+            "plex_url": "http://plex:32400",
+            "plex_token": bad_token,
+            "enabled": false,
+            "login_enabled": true,
+            "music_library_ids": [],
+        }))
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_token:?}: {body}");
+        assert_eq!(body["error"]["details"]["field"], "plex_token", "{body}");
+    }
+
+    // Previously stored whitespace-only token + SECRET_MASK + login_enabled: true -> 400 on plex_token.
+    let (status, saved_ws) = put(json!({
+        "plex_url": "http://plex:32400",
+        "plex_token": "   ",
+        "enabled": false,
+        "login_enabled": false,
+        "music_library_ids": [],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved_ws}");
+    assert_eq!(saved_ws["plex_token"], SECRET_MASK);
+
+    let (status, body) = put(json!({
+        "plex_url": "http://plex:32400",
+        "plex_token": SECRET_MASK,
+        "enabled": false,
+        "login_enabled": true,
+        "music_library_ids": [],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["details"]["field"], "plex_token", "{body}");
+
+    // Stored valid token + SECRET_MASK + valid URL + login_enabled: true -> 200 OK (mask keeps).
+    let (status, saved) = put(json!({
+        "plex_url": "http://plex:32400/",
+        "plex_token": "live-plex-token",
+        "enabled": false,
+        "login_enabled": false,
+        "music_library_ids": [],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["plex_token"], SECRET_MASK);
+    assert_eq!(saved["plex_url"], "http://plex:32400");
+
+    let (status, enabled) = put(json!({
+        "plex_url": "http://plex:32400",
+        "plex_token": SECRET_MASK,
+        "enabled": false,
+        "login_enabled": true,
+        "music_library_ids": [],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{enabled}");
+    assert_eq!(enabled["login_enabled"], true);
+    assert_eq!(enabled["plex_token"], SECRET_MASK);
+    let stored = rig
+        .settings
+        .service()
+        .store
+        .get_raw::<PlexConnection>()
+        .expect("raw plex reads");
+    assert_eq!(stored.plex_token.expose(), "live-plex-token");
+
+    // Clearing URL and token while turning login_enabled off -> 200 OK.
+    let (status, cleared) = put(json!({
+        "plex_url": "",
+        "plex_token": "",
+        "enabled": false,
+        "login_enabled": false,
+        "music_library_ids": [],
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["login_enabled"], false);
+    assert_eq!(cleared["plex_url"], "");
+    assert_eq!(cleared["plex_token"], "");
+}
+
 /// The BrainzMash ceremony runs over HTTP: stage, consent, verify the
 /// binding, activate. A stale binding is a 409.
 #[tokio::test]

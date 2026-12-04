@@ -56,7 +56,8 @@ type SourcePlaylistSource = Parameters<typeof SourcePlaylistQueryKeyFactory.sour
  * itself when `exact`), or under `[feature, ...parts]` in every scope.
  * `dropSaved` also removes the saved copies, for a change where painting the
  * old answer first would be wrong; `mark` only marks the queries stale, for a
- * page that refetches them itself.
+ * page that refetches them itself; `favoritesLists` narrows a catalog sweep to
+ * active `favorites: true` list and letter queries.
  */
 export type Sweep =
 	| {
@@ -64,6 +65,7 @@ export type Sweep =
 			readonly exact?: true;
 			readonly dropSaved?: true;
 			readonly mark?: true;
+			readonly favoritesLists?: true;
 	  }
 	| { readonly everyScope: readonly [feature: string, ...parts: string[]] };
 
@@ -250,14 +252,17 @@ export const EFFECTS = {
 	appPasswordsChanged: (userId: string): Sweep[] => [
 		{ key: ConnectAppsQueryKeyFactory.appPasswords(userId) }
 	],
+	/** The caller's share links. */
+	sharesChanged: (userId: string): Sweep[] => [{ key: ConnectAppsQueryKeyFactory.shares(userId) }],
 	/** Every account's app passwords, as the admin sees them. */
 	appPasswordRosterChanged: (): Sweep[] => [
 		{ key: ConnectAppsQueryKeyFactory.adminAppPasswords() }
 	],
-	/** The connect-apps settings, and whether the web player's tracks are converted. */
+	/** The connect-apps settings, whether the web player's tracks are converted, and who may share. */
 	connectAppsSettingsChanged: (): Sweep[] => [
 		{ key: ConnectAppsQueryKeyFactory.settings() },
-		{ key: ConnectAppsQueryKeyFactory.conversion() }
+		{ key: ConnectAppsQueryKeyFactory.conversion() },
+		{ everyScope: [ConnectAppsQueryKeyFactory.feature, 'shares'] }
 	],
 	/** The apps that may sign in through the browser. */
 	appConnectSettingsChanged: (): Sweep[] => [{ key: ConnectAppsQueryKeyFactory.appConnect() }],
@@ -324,6 +329,14 @@ export const EFFECTS = {
 	listeningHistoryChanged: (userId: UserId): Sweep[] => [
 		{ key: ListeningHistoryQueryKeyFactory.get(userId) },
 		{ key: YearReviewQueryKeyFactory.all(userId) }
+	],
+	/**
+	 * The caller toggled counting imported ListenBrainz listens in Your year:
+	 * their year list, every year review, and their scrobble preferences.
+	 */
+	yearReviewListensChanged: (userId: UserId): Sweep[] => [
+		{ key: YearReviewQueryKeyFactory.all(userId) },
+		{ key: ScrobblePreferencesQueryKeyFactory.get(userId) }
 	],
 	/**
 	 * Where recommendations come from changed (the ListenBrainz switch or the
@@ -560,7 +573,8 @@ export const EFFECTS = {
 		{ key: LibraryQueryKeyFactory.albumPrefix(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.unconfirmedPrefix(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.stats(userId) },
-		{ key: LibraryQueryKeyFactory.reviewsPrefix() }
+		{ key: LibraryQueryKeyFactory.reviewsPrefix() },
+		{ everyScope: ['library-management'] }
 	],
 	/** One release group's album page: header, tracklist, editions and where to buy it. */
 	albumGroupChanged: (userId: UserId, group: string): Sweep[] => [
@@ -579,11 +593,14 @@ export const EFFECTS = {
 	],
 	/**
 	 * The caller's favourites. Their flags ride on the library's views, which
-	 * a heart patches in place, so those are only marked stale.
+	 * a heart patches in place, so general catalog views are only marked stale
+	 * while stats and any mounted favourites lists refetch immediately.
 	 */
 	favoritesChanged: (userId: UserId): Sweep[] => [
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
-		{ key: LibraryQueryKeyFactory.albumPrefix(userId), mark: true }
+		{ key: LibraryQueryKeyFactory.albumPrefix(userId), mark: true },
+		{ key: LibraryQueryKeyFactory.catalog.stats(userId), exact: true },
+		{ key: LibraryQueryKeyFactory.catalog.root(userId), favoritesLists: true }
 	],
 	/** The caller's task list itself, not the lists nested under it. */
 	downloadTaskListChanged: (userId: UserId): Sweep[] => [
@@ -661,6 +678,7 @@ export const userQuotaChanged = fact('userQuotaChanged');
 export const albumReread = fact('albumReread');
 export const albumHeaderChanged = fact('albumHeaderChanged');
 export const appPasswordsChanged = fact('appPasswordsChanged');
+export const sharesChanged = fact('sharesChanged');
 export const appPasswordRosterChanged = fact('appPasswordRosterChanged');
 export const connectAppsSettingsChanged = fact('connectAppsSettingsChanged');
 export const appConnectSettingsChanged = fact('appConnectSettingsChanged');
@@ -754,13 +772,38 @@ export const artistChanged = fact('artistChanged');
 export const artistLinkChanged = fact('artistLinkChanged');
 export const playlistSourcesDropped = fact('playlistSourcesDropped');
 export const discoverRadioChanged = fact('discoverRadioChanged');
+export const yearReviewListensChanged = fact('yearReviewListensChanged');
+
+const FAVORITE_LIST_SEGMENTS = new Set([
+	'albums',
+	'tracks',
+	'album-block',
+	'artist-block',
+	'track-block',
+	'album-letters',
+	'artist-letters',
+	'track-letters'
+]);
+
+function isFavoritesListQuery(query: { queryKey: QueryKey }): boolean {
+	const segment = query.queryKey[3];
+	const params = query.queryKey[4];
+	return (
+		typeof segment === 'string' &&
+		FAVORITE_LIST_SEGMENTS.has(segment) &&
+		typeof params === 'object' &&
+		params !== null &&
+		(params as { favorites?: unknown }).favorites === true
+	);
+}
 
 function filterFor(sweep: Sweep) {
 	if ('everyScope' in sweep) return everyScope(...sweep.everyScope);
 	return {
 		queryKey: sweep.key,
 		...(sweep.exact ? { exact: true } : {}),
-		...(sweep.mark ? { refetchType: 'none' as const } : {})
+		...(sweep.mark ? { refetchType: 'none' as const } : {}),
+		...(sweep.favoritesLists ? { predicate: isFavoritesListQuery } : {})
 	};
 }
 

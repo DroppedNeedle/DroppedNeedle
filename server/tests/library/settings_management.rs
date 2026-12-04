@@ -157,7 +157,7 @@ fn the_preset_migration_adds_ttml_only_to_an_unedited_sidecar_list() {
     settings.profiles[1].organization.sidecar_patterns = edited.clone();
 
     migrate_presets(&mut settings);
-    assert_eq!(settings.preset_catalog_version, 2);
+    assert_eq!(settings.preset_catalog_version, 3);
     let lists: Vec<&Vec<String>> = settings
         .profiles
         .iter()
@@ -305,6 +305,7 @@ fn a_section_from_before_removed_options_keeps_its_activation() {
     }
 
     let mut settings = initial_settings();
+    settings.profiles.push(lm::picard_style_organizer_profile());
     let picard = settings
         .profiles
         .iter_mut()
@@ -429,7 +430,9 @@ fn a_section_from_before_removed_options_keeps_its_activation() {
 
     // A field entry no version names, on fresh settings: the read drops it
     // and writes the section back without it, and what was read saves.
-    let mut management = serde_json::to_value(initial_settings()).expect("serializes");
+    let mut base = initial_settings();
+    base.profiles.push(lm::picard_style_organizer_profile());
+    let mut management = serde_json::to_value(base).expect("serializes");
     let fresh_picard = management["profiles"]
         .as_array_mut()
         .expect("profiles")
@@ -493,6 +496,7 @@ fn lastfm_genre_source_retirement_keeps_affected_folders_stale() {
 
     let build_doc = |genres_enabled: bool, stored_sources: Value| {
         let mut settings = initial_settings();
+        settings.profiles.push(lm::picard_style_organizer_profile());
         let picard = settings
             .profiles
             .iter_mut()
@@ -815,7 +819,7 @@ async fn profile_export_preview_import_round_trip() {
     // First read seeds the presets.
     let (status, seeded) = call("GET", base.to_owned(), None).await;
     assert_eq!(status, StatusCode::OK, "{seeded}");
-    assert_eq!(seeded["profiles"].as_array().map(Vec::len), Some(2));
+    assert_eq!(seeded["profiles"].as_array().map(Vec::len), Some(4));
     let revision = seeded["settings_revision"]
         .as_str()
         .expect("revision")
@@ -991,6 +995,7 @@ mod fields {
     /// the version 4 preset left them.
     fn stored(fields: Vec<ManagedField>, preserve: &[&str]) -> LibraryManagement {
         let mut settings = lm::initial_settings();
+        settings.profiles.push(lm::picard_style_organizer_profile());
         let picard = settings
             .profiles
             .iter_mut()
@@ -1185,7 +1190,9 @@ mod fields {
             field.clear_when_canonical_missing |= field.field == "comment";
         }
         lm::normalize(&mut settings).expect("valid");
-        let mut expected = modes(&lm::initial_settings());
+        let mut fresh = lm::initial_settings();
+        fresh.profiles.push(lm::picard_style_organizer_profile());
+        let mut expected = modes(&fresh);
         for name in [
             "title_sort",
             "album_sort",
@@ -1396,6 +1403,7 @@ mod fields {
     /// ticked or not.
     fn without_other_role_fields(other: bool) -> LibraryManagement {
         let mut settings = lm::initial_settings();
+        settings.profiles.push(lm::picard_style_organizer_profile());
         let picard = settings
             .profiles
             .iter_mut()
@@ -1980,4 +1988,71 @@ fn operational_retention_prunes_expired_metadata_snapshots_in_chunks() {
     let report = prune_operational_history(&db, now_ms).unwrap();
     assert_eq!(report.expired_metadata_snapshots, 0);
     assert_eq!(report.total(), 0);
+}
+
+#[test]
+fn unconfirmed_automatic_widening_returns_activation_confirmation_required() {
+    use axum::http::StatusCode;
+    use droppedneedle_kernel::error::ApiError;
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        IdentificationPolicy, LibraryRoot, TypedLibrary,
+    };
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
+    use droppedneedle_kernel::runtime_config::settings_error::{
+        ACTIVATION_CONFIRMATION_REQUIRED, SettingsError,
+    };
+    use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
+    use droppedneedle_library::management::settings::initial_settings;
+    use droppedneedle_library::management::settings::service::LibraryManagementService;
+    use std::sync::Arc;
+
+    let dir = common::ScratchDir::new("management-activation-code");
+    let music_dir = dir.join("music");
+    std::fs::create_dir_all(&music_dir).expect("music dir");
+    let library = TypedLibrary {
+        library_roots: vec![LibraryRoot {
+            id: "root-music".to_owned(),
+            label: "Music".to_owned(),
+            path: music_dir.to_string_lossy().into_owned(),
+            policy: IdentificationPolicy::Automatic,
+            rules: Vec::new(),
+        }],
+        ..TypedLibrary::default()
+    };
+    let management = initial_settings();
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::json!({
+            "library_settings": library,
+            "library_management": management
+        })
+        .to_string(),
+    )
+    .expect("config writes");
+
+    let store = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[9u8; 32]).expect("key"))
+            .expect("store opens"),
+    );
+    let service = LibraryManagementService::new(store);
+    let read = service.get_settings().expect("settings read");
+
+    let mut proposed = read.settings;
+    proposed.root_assignments = vec![LibraryManagementRootAssignment {
+        root_id: "root-music".to_owned(),
+        enabled: true,
+        automatic_acquisitions: true,
+        ..LibraryManagementRootAssignment::default()
+    }];
+
+    let err = service
+        .save_settings(proposed, &read.settings_revision)
+        .expect_err("unconfirmed automatic widening must be refused");
+    assert!(
+        matches!(err, SettingsError::ActivationConfirmationRequired { .. }),
+        "expected ActivationConfirmationRequired, got {err:?}"
+    );
+    let api_error = ApiError::from(err);
+    assert_eq!(api_error.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(api_error.code(), ACTIVATION_CONFIRMATION_REQUIRED);
 }

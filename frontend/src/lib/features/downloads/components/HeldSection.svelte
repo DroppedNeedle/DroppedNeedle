@@ -1,8 +1,17 @@
 <script lang="ts">
-	import { RotateCcw } from 'lucide-svelte';
-	import { createRecheckAllHeldMutation } from '$lib/features/downloads/queries/HeldQueries.svelte';
-	import type { HeldEntry } from '$lib/features/downloads/queries/types';
+	import { Check, CircleAlert, RotateCcw, Trash2, X } from 'lucide-svelte';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import {
+		createBulkHeldMutation,
+		createRecheckAllHeldMutation
+	} from '$lib/features/downloads/queries/HeldQueries.svelte';
+	import type { HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
 	import Button from '$lib/ui/Button.svelte';
+	import Card from '$lib/ui/Card.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
+	import SelectionBar from '$lib/ui/SelectionBar.svelte';
 
 	import HeldEntryCard from './HeldEntryCard.svelte';
 	import QueueSectionHead from './QueueSectionHead.svelte';
@@ -22,6 +31,142 @@
 			.filter((entry) => entry.files.some((file) => file.actions.includes('recheck')))
 			.map((entry) => entry.id)
 	);
+
+	// Each hold reason once, with how many entries hold a file for it.
+	const ALL = 'all';
+	let reason = $state<string>(ALL);
+	const reasons = $derived.by(() => {
+		const counts = new SvelteMap<string, { text: string; count: number }>();
+		for (const entry of entries) {
+			for (const file of new Map(entry.files.map((f) => [f.reason, f])).values()) {
+				const row = counts.get(file.reason) ?? { text: file.reason_text, count: 0 };
+				row.count += 1;
+				counts.set(file.reason, row);
+			}
+		}
+		return [...counts].sort((a, b) => b[1].count - a[1].count);
+	});
+	const shown = $derived(
+		reason === ALL ? entries : entries.filter((e) => e.files.some((f) => f.reason === reason))
+	);
+
+	const selected = new SvelteSet<number>();
+	// Only ticked entries the filter shows are acted on, so nothing hidden goes.
+	const picked = $derived(shown.filter((e) => selected.has(e.id)));
+	const pickedFiles = $derived(picked.flatMap((e) => e.files));
+	const allShownPicked = $derived(shown.length > 0 && shown.every((e) => selected.has(e.id)));
+	function selectAllShown() {
+		for (const entry of shown) selected.add(entry.id);
+	}
+
+	const bulk = createBulkHeldMutation();
+	let run = $state<{ action: 'import' | 'discard'; done: number; total: number } | null>(null);
+	let confirming = $state<'import' | 'discard' | null>(null);
+	let failures = $state<{ name: string; error: string }[]>([]);
+	let stopped = $state<{ error: string; unsure: number } | null>(null);
+	const nameOf = (entry: HeldEntry | undefined) =>
+		[entry?.artist_name, entry?.album_title].filter(Boolean).join(' - ') ||
+		entry?.files[0]?.original_name ||
+		'Held files';
+
+	// The files bulk Import takes, as the server picks them: those offering
+	// Import, Retry or "Use this file". A lower-quality version, a single found
+	// only on its album and a file with no track wait for their own button.
+	const takes = (file: HeldFile) =>
+		file.actions.some(
+			(action) => action === 'import' || action === 'retry' || action === 'use_this_file'
+		);
+	const importing = $derived(picked.filter((e) => e.files.some(takes)));
+	const importFiles = $derived(importing.flatMap((e) => e.files.filter(takes)));
+	const replaces = $derived(importFiles.filter((f) => f.actions.includes('use_this_file')).length);
+	const skipped = $derived(picked.filter((e) => !e.files.some(takes)));
+	const leftOver = $derived(
+		importing.reduce((n, e) => n + e.files.filter((f) => !takes(f)).length, 0)
+	);
+	const importFolderFiles = $derived(
+		picked.filter((e) => e.origin === 'import_folder').reduce((n, e) => n + e.files.length, 0)
+	);
+
+	const files = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
+	const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
+	const entriesText = (n: number) => `${n} ${n === 1 ? 'entry' : 'entries'}`;
+	const importLines = $derived(
+		importFiles.length === 0
+			? ["Nothing ticked can be imported in bulk. Use each entry's own buttons."]
+			: [
+					(importFiles.length === 1
+						? '1 file goes into your library.'
+						: `${importFiles.length} files go into your library.`) +
+						(replaces === 0
+							? ''
+							: replaces === 1 && importFiles.length === 1
+								? ' It replaces your copy, which goes to the recycle bin.'
+								: replaces === 1
+									? ' 1 replaces your copy, which goes to the recycle bin.'
+									: replaces === importFiles.length
+										? ` All ${replaces} replace your copies, which go to the recycle bin.`
+										: ` ${replaces} replace your copies, which go to the recycle bin.`),
+					skipped.length === 1
+						? `${nameOf(skipped[0])} has nothing to import and stays held.`
+						: skipped.length > 1
+							? `${entriesText(skipped.length)} have nothing to import and stay held.`
+							: '',
+					leftOver === 1
+						? '1 file needs its own button and stays held.'
+						: leftOver > 1
+							? `${leftOver} files need their own button and stay held.`
+							: ''
+				].filter(Boolean)
+	);
+	const discardLines = $derived([
+		importFolderFiles === 0
+			? `Deletes ${files(pickedFiles.length)}. Nothing in your library changes.`
+			: importFolderFiles === pickedFiles.length
+				? `Deletes ${files(pickedFiles.length)} from the import folder. Nothing in your library changes.`
+				: `Deletes ${files(pickedFiles.length)}, ${importFolderFiles} of them from the import folder. Nothing in your library changes.`
+	]);
+
+	function start(action: 'import' | 'discard') {
+		const targets = (action === 'import' ? importing : picked).map((e) => ({
+			id: e.id,
+			release_group_mbid: e.release_group_mbid
+		}));
+		const names = new Map(targets.map((t) => [t.id, nameOf(entries.find((e) => e.id === t.id))]));
+		run = { action, done: 0, total: targets.length };
+		failures = [];
+		stopped = null;
+		confirming = null;
+		bulk.mutate(
+			{
+				entries: targets,
+				action,
+				onProgress: (done) => {
+					if (run) run.done = done;
+				}
+			},
+			{
+				onSuccess: (result) => {
+					const handled = new Set(result.results.map((r) => r.entry_id));
+					const retryIds = [
+						...result.results.filter((r) => r.status === 'failed').map((r) => r.entry_id),
+						...targets.filter((t) => !handled.has(t.id)).map((t) => t.id)
+					];
+					selected.clear();
+					for (const id of retryIds) selected.add(id);
+					failures = result.results
+						.filter((r) => r.status === 'failed')
+						.map((r) => ({
+							name: names.get(r.entry_id) ?? 'Held files',
+							error: r.message ?? 'This entry could not be handled.'
+						}));
+					stopped = result.stopped
+						? { error: result.stopped, unsure: targets.length - result.results.length }
+						: null;
+				},
+				onSettled: () => (run = null)
+			}
+		);
+	}
 </script>
 
 <section>
@@ -41,9 +186,135 @@
 			{/if}
 		{/snippet}
 	</QueueSectionHead>
+
+	{#if entries.length > 1}
+		<div class="mb-3 flex flex-wrap items-center gap-2">
+			<SelectField
+				label="Show"
+				bare
+				size="sm"
+				class="max-w-full"
+				bind:value={reason}
+				options={[
+					{ value: ALL, label: `Every reason (${entries.length})` },
+					...reasons.map(([code, row]) => ({ value: code, label: `${row.text} (${row.count})` }))
+				]}
+			/>
+			<Button
+				variant="ghost"
+				size="sm"
+				disabled={allShownPicked || shown.length === 0}
+				onclick={selectAllShown}
+			>
+				Select all shown ({shown.length})
+			</Button>
+		</div>
+	{/if}
+
+	{#if entries.length > 1 || run !== null}
+		<SelectionBar
+			count={picked.length}
+			label="Selected held entries"
+			working={run !== null}
+			workingLabel={run?.action === 'import' ? 'Importing' : 'Discarding'}
+			progress={run}
+			alwaysShow={entries.length > 1}
+			onclear={() => selected.clear()}
+		>
+			{#snippet actions()}
+				<Button
+					variant="warning"
+					size="sm"
+					icon={Check}
+					loading={run?.action === 'import'}
+					disabled={picked.length === 0 || run !== null}
+					onclick={() => (confirming = 'import')}
+				>
+					Import
+				</Button>
+				<Button
+					variant="danger-outline"
+					size="sm"
+					icon={Trash2}
+					loading={run?.action === 'discard'}
+					disabled={picked.length === 0 || run !== null}
+					onclick={() => (confirming = 'discard')}
+				>
+					Discard
+				</Button>
+			{/snippet}
+		</SelectionBar>
+	{/if}
+
+	{#if failures.length > 0 || stopped}
+		<Card variant="bordered" padding="sm" class="mb-3">
+			<div class="flex items-start gap-2">
+				<CircleAlert class="mt-0.5 size-4 shrink-0 text-error" aria-hidden="true" />
+				<div class="min-w-0 flex-1 text-sm" role="status">
+					<p class="font-semibold">
+						{failures.length > 0
+							? `Couldn't handle ${entriesText(failures.length)}`
+							: 'Stopped early'}
+					</p>
+					{#if failures.length > 0}
+						<ul class="mt-1 space-y-0.5">
+							{#each failures as failure, i (i)}
+								<li><span class="font-medium">{failure.name}</span>: {failure.error}</li>
+							{/each}
+						</ul>
+					{/if}
+					{#if stopped}
+						<p class="mt-1">
+							Stopped: {sentence(stopped.error)}
+							{entriesText(stopped.unsure)} may not have been handled.
+						</p>
+					{/if}
+				</div>
+				<IconButton
+					icon={X}
+					label="Dismiss"
+					size="sm"
+					onclick={() => {
+						failures = [];
+						stopped = null;
+					}}
+				/>
+			</div>
+		</Card>
+	{/if}
+
 	<div class="space-y-3">
-		{#each entries as entry (entry.id)}
-			<HeldEntryCard {entry} retryTaskId={retryTaskOf(entry)} />
+		{#each shown as entry (entry.id)}
+			<HeldEntryCard
+				{entry}
+				retryTaskId={retryTaskOf(entry)}
+				selected={entries.length > 1 ? selected.has(entry.id) : undefined}
+				onselect={(on) => (on ? selected.add(entry.id) : selected.delete(entry.id))}
+			/>
 		{/each}
 	</div>
 </section>
+
+<ConfirmDialog
+	bind:open={
+		() => confirming !== null,
+		(open) => {
+			if (!open) confirming = null;
+		}
+	}
+	paper
+	title={confirming === 'import'
+		? `Import ${files(importFiles.length)}?`
+		: `Discard ${files(pickedFiles.length)}?`}
+	icon={confirming === 'import' ? Check : Trash2}
+	confirmLabel={confirming === 'import' ? 'Import' : 'Discard'}
+	canConfirm={confirming === 'discard' || importFiles.length > 0}
+	tone={confirming === 'import' ? 'warning' : 'danger'}
+	onconfirm={() => confirming && start(confirming)}
+	oncancel={() => (confirming = null)}
+	onclose={() => (confirming = null)}
+>
+	{#each confirming === 'import' ? importLines : discardLines as line, i (i)}
+		<p class={i === 0 ? '' : 'mt-2'}>{line}</p>
+	{/each}
+</ConfirmDialog>

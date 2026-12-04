@@ -29,7 +29,7 @@ Local passwords must be at least 8 characters by default. Admins can change the 
 
 Deleting an account under Settings > Users also deletes its play history.
 
-Any signed-in user can see other users' display names, and nothing else about them, when sharing a playlist. Only names people chose are listed: someone shows up there once they save a display name under Profile, or when an admin typed one other than their username while making their account. A name that came from Jellyfin, Plex or single sign-on is never listed. Someone's private playlist shows to everyone else on the Playlists page under Shared with you as a locked row with its track count and its owner's display name if they chose one, never its name, cover or songs; **Only me** in Share says so. Shared and public playlists name their owner the same way in the web UI and in music apps.
+Any signed-in user can see other users' display names, and nothing else about them, when sharing a playlist. Only names people chose are listed: someone shows up there once they save a display name under Profile, when an admin typed one other than their username while making their account, or once an admin renames them under Settings > Users (the pencil on their row). A name that came from Jellyfin, Plex or single sign-on is never listed until one of those happens. Someone's private playlist shows to everyone else on the Playlists page under Shared with you as a locked row with its track count and its owner's display name if they chose one, never its name, cover or songs; **Only me** in Share says so. Shared and public playlists name their owner the same way in the web UI and in music apps.
 
 ## Sessions
 
@@ -95,12 +95,11 @@ Things worth knowing:
 
 ## Signing in with Plex or Jellyfin
 
-Turn on **Allow login with Plex** on the Plex page, or both **Use Jellyfin** and **Sign in with Jellyfin** on the Jellyfin page, whose URL must be an http or https address. The login page then shows the matching tab, and the sign-in only works while the switch is on.
+Turn on **Allow login with Plex** on the Plex page (with a valid `http://` or `https://` Plex URL and token saved), or **Sign in with Jellyfin** on the Jellyfin page, whose URL must be an http or https address. Jellyfin sign-in works without **Use Jellyfin**, as Plex sign-in works without the Plex integration, so a Jellyfin server you use only for accounts doesn't need its music shown in DroppedNeedle. The login page then shows the matching tab, and the sign-in only works while the switch is on.
 
 - Jellyfin checks the username and password against your Jellyfin server. A redirect from it to another host or port is not followed, so the password goes nowhere else, and the sign-in fails until the Jellyfin URL is the address the server answers on.
-- Plex sends the user to plex.tv to approve the sign-in. When a Plex server is set up, only accounts that can reach that server get in, and if DroppedNeedle cannot reach the server to check, nobody gets in until it can.
-- The check uses the Plex URL on the Plex settings page even while the Plex integration itself is switched off. Clear the URL if you want Plex login without the server check.
-- Careful: with "Allow login with Plex" on and no Plex server set up, anyone with a plex.tv account can create an account on your DroppedNeedle. Set up the server first, or keep the switch off.
+- Plex sends the user to plex.tv to approve the sign-in, then verifies that the account has access to the configured Plex server. Only accounts that can reach that server get in, and if DroppedNeedle cannot reach the server to check, nobody gets in until it can.
+- Plex login always requires a valid `http://` or `https://` Plex URL (with no credentials, query, or fragment) and a Plex token under Settings > Plex, even when **Enable Plex integration** itself is switched off. Saving **Allow login with Plex** without both is refused, and if an older database already carried the switch without a valid URL and token, Plex sign-in stays off until both are set.
 
 Either way the user's own media account is linked for playback, so plays count for them without extra setup. Admins can also pre-create accounts for everyone on the media server from Settings > Users > Import; those people then sign in with Plex or Jellyfin and land in their account.
 
@@ -124,8 +123,8 @@ Each key is created with one of three scopes:
 | Scope | What it can reach |
 |-|-|
 | **Stats & health** | Read-only allowlist of summary and status endpoints: library stats, system health, version, library activity, download activity summary, active request and approval counts, queue/cache/provider stats, active problems, current scan run, and cache sync status. |
-| **Read-only** | `GET` and `HEAD` requests across the API, excluding settings, plugins, backups, setup, diagnostics, Spotify/Lidarr import, and user/auth/connection routes. |
-| **Full access** | Full admin API access for automation scripts, except managing API keys, accounts, sessions, passwords, personal connections, auth/security/federated-login settings, plugins, and the live event stream. |
+| **Read-only** | `GET` and `HEAD` requests across the API, excluding settings, plugins, backups, setup, diagnostics, Spotify/Lidarr import, share links, and user/auth/connection routes. |
+| **Full access** | Full admin API access for automation scripts, except managing API keys, accounts, sessions, passwords, personal connections, share links, auth/security/federated-login settings, plugins, and the live event stream. |
 
 Note that `/api/v3/library/stats` includes the creating admin account's favorite counts.
 

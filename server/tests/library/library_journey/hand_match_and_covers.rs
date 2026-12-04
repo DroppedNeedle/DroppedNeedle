@@ -532,6 +532,7 @@ async fn a_translating_profile_writes_english_artist_names() {
                 expected_row_revision: undo_detail.job.row_revision,
                 idempotency_key: "names-undo-apply".to_owned(),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )
@@ -1928,7 +1929,7 @@ async fn a_file_matched_by_hand_counts_as_its_track() {
     fields.remove("settings_revision");
     fields.insert(
         "default_profile_id".to_owned(),
-        json!(droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID),
+        json!(droppedneedle_library::management::settings::TAG_FILES_ONLY_PROFILE_ID),
     );
     let (status, body) = app
         .call(

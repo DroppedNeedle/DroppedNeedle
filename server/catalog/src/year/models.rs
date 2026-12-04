@@ -26,6 +26,10 @@ pub struct YearReviewYears {
     pub zone: String,
     /// The current year, then each earlier year with a play.
     pub years: Vec<YearReviewYear>,
+    /// True when the caller has any imported ListenBrainz listens stored.
+    pub has_imported_listens: bool,
+    /// True when the caller's stored preference includes ListenBrainz listens.
+    pub listens_enabled: bool,
 }
 
 /// One year in the list.
@@ -81,6 +85,33 @@ pub struct YearReview {
     /// Artists first played this year. Null in a person's first year (no
     /// play here and no imported listen before it), and under too few plays.
     pub new_artists: Option<YearReviewNewArtists>,
+    /// Distinct songs played; 0 under too few plays.
+    pub songs: u64,
+    /// Each month's most played artist, January first, its `plays` and
+    /// `listened_ms` that month's; null for a month without a play. Empty
+    /// under too few plays.
+    pub month_artists: Vec<Option<YearReviewArtist>>,
+    /// Up to five genres, most played first. A play counts for each genre
+    /// its track carries, else for the genres learned for its artist.
+    pub top_genres: Vec<YearReviewGenre>,
+    /// Distinct genres played; 0 under too few plays.
+    pub genres: u64,
+    /// True when the caller has any imported ListenBrainz listens stored.
+    pub has_imported_listens: bool,
+    /// True when the caller's stored preference includes ListenBrainz listens.
+    pub listens_enabled: bool,
+    /// True when at least one deduplicated imported ListenBrainz listen counted
+    /// in this year.
+    pub includes_listens: bool,
+}
+
+/// A genre in the list.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct YearReviewGenre {
+    /// Its name.
+    pub name: String,
+    /// Plays that counted for it.
+    pub plays: u64,
 }
 
 /// An album in a list.
@@ -116,6 +147,8 @@ pub struct YearReviewArtist {
     pub name: String,
     /// Plays that year.
     pub plays: u64,
+    /// The lengths of its songs played that year, in milliseconds.
+    pub listened_ms: u64,
     /// True when the library has no picture to show for it.
     pub art_missing: bool,
 }
@@ -213,6 +246,9 @@ pub struct YearReviewFirstArtist {
 pub struct YearReviewQuery {
     /// The IANA time zone to count in.
     pub zone: Option<ZoneName>,
+    /// Count the person's imported ListenBrainz listens beside their plays
+    /// here: their opt-in, for this review only.
+    pub listens: Option<bool>,
 }
 
 /// A time zone name as a request sends it: at most [`ZONE_NAME_MAX`]

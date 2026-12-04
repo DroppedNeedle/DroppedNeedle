@@ -60,13 +60,23 @@ pub fn script_pins(scripts: &[TaggingScript]) -> Vec<ScriptPin> {
         .collect()
 }
 
-/// The tagging scripts each applied job ran with, kept for a whole run so
-/// a job's snapshot is read once. `None` when its snapshot does not say.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ScriptCacheKey {
+    job_id: String,
+    root_id: String,
+    profile_id: Option<String>,
+}
+
+/// The tagging scripts each applied `(job_id, root_id, profile_id)` ran with,
+/// kept for a whole run so a job's snapshot is read once per key. `None` when
+/// its snapshot does not say.
 #[derive(Default)]
-pub struct AppliedScripts(HashMap<String, Option<Vec<ScriptPin>>>);
+pub struct AppliedScripts(HashMap<ScriptCacheKey, Option<Vec<ScriptPin>>>);
 
 /// The release an album's files are written from: its MusicBrainz release,
-/// or for a custom edition the sealed manifest (a new one at every seal).
+/// for a custom edition the sealed manifest (a new one at every seal), or
+/// for an unmatched album the deterministic local-tags token derived from its
+/// indexed tracks' tag revisions.
 /// A match taken off and chosen again starts its revision again at 1, so
 /// the revision alone cannot tell two releases apart.
 pub(super) fn applied_release(
@@ -74,17 +84,19 @@ pub(super) fn applied_release(
     album_id: &str,
     album: Option<&AlbumIdentity>,
 ) -> rusqlite::Result<Option<String>> {
-    let Some(album) = album else {
-        return Ok(None);
-    };
-    if let Some(release) = &album.release_mbid {
-        return Ok(Some(release.clone()));
+    if let Some(album) = album {
+        if let Some(release) = &album.release_mbid {
+            return Ok(Some(release.clone()));
+        }
+        if let Some(release) = custom::active(conn, album_id)? {
+            return Ok(Some(release.id));
+        }
     }
-    Ok(custom::active(conn, album_id)?.map(|release| release.id))
+    custom::local_tags_release_token(conn, album_id)
 }
 
-/// The release track a file is written from. A custom edition's file sits
-/// on its manifest's track, so the manifest stands in for it.
+/// The release track a file is written from. A custom edition's or local-tags
+/// file sits on its synthetic release token, which stands in for it.
 pub(super) fn applied_release_track(
     track: Option<&TrackIdentity>,
     release: Option<&str>,
@@ -93,7 +105,10 @@ pub(super) fn applied_release_track(
         .and_then(|track| track.release_track_mbid.clone())
         .or_else(|| {
             release
-                .filter(|release| release.starts_with(custom::CUSTOM_PREFIX))
+                .filter(|release| {
+                    release.starts_with(custom::CUSTOM_PREFIX)
+                        || release.starts_with(custom::LOCAL_PREFIX)
+                })
                 .map(str::to_owned)
         })
 }
@@ -122,17 +137,25 @@ fn read_identities(
 ) -> rusqlite::Result<Identities> {
     let album = read_album_identity(conn, album_id)?;
     let release = applied_release(conn, album_id, album.as_ref())?;
+    let is_local = release
+        .as_deref()
+        .is_some_and(|release| release.starts_with(custom::LOCAL_PREFIX));
     let mut identities = Vec::with_capacity(files.len());
     for file in files {
         let track = read_track_identity(conn, file.track_id)?;
         identities.push(FileIdentity {
-            track_revision: track.as_ref().map(|track| track.row_revision),
+            track_revision: track
+                .as_ref()
+                .map(|track| track.row_revision)
+                .or_else(|| is_local.then_some(0)),
             release_track: applied_release_track(track.as_ref(), release.as_deref()),
             override_revision: planner::overrides(conn, album_id, file.track_id)?.revision,
         });
     }
     Ok(Identities {
-        album_revision: album.map(|album| album.row_revision),
+        album_revision: album
+            .map(|album| album.row_revision)
+            .or_else(|| is_local.then_some(0)),
         release,
         files: identities,
     })
@@ -193,7 +216,6 @@ fn plans_no_change(item: &PlannedItem, file: &FileAt<'_>) -> bool {
         && item.reason().is_none()
         && item.facts.blockers.is_empty()
         && !item.diff.changes_anything()
-        && !item.fingerprint.is_empty()
         && item.source_root == file.root_id
         && item.source_rel == file.relative_path
         && item
@@ -206,14 +228,18 @@ fn plans_no_change(item: &PlannedItem, file: &FileAt<'_>) -> bool {
             .is_none_or(|rel| rel == file.relative_path)
 }
 
-/// The tagging scripts job `job_id` was pinned with.
+/// The tagging scripts job `job_id` was pinned with for `root_id` (falling back
+/// to matching `profile_id` inside `root_profiles` for cross-root moves, then to
+/// the job's top-level tagging scripts when it did not carry `root_profiles`).
 fn job_tagging_scripts(
     conn: &Connection,
     job_id: &str,
+    root_id: &str,
+    profile_id: Option<&str>,
 ) -> rusqlite::Result<Option<Vec<ScriptPin>>> {
     let text: Option<String> = conn
         .prepare_cached(super::sql::JOB_TAGGING_SCRIPTS.text())?
-        .query_row(params![job_id], |row| row.get(0))
+        .query_row(params![job_id, root_id, profile_id], |row| row.get(0))
         .optional()?
         .flatten();
     Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
@@ -298,7 +324,7 @@ impl Management {
                 // snapshot, so a run committing in between cannot pair one
                 // file's old state with another's new one.
                 let mut states = Vec::with_capacity(files.len());
-                let mut scripts: Vec<(String, Option<Vec<ScriptPin>>)> = Vec::new();
+                let mut scripts = Vec::new();
                 for file in files {
                     let Some(state) = store::track_state(conn, file.track_id)? else {
                         return Ok::<_, ManagementError>(None);
@@ -306,11 +332,21 @@ impl Management {
                     if !written(&state) {
                         return Ok(None);
                     }
-                    if let Some(job) = state.last_operation_job_id.as_deref()
-                        && !known.contains_key(job)
-                        && !scripts.iter().any(|(id, _)| id == job)
-                    {
-                        scripts.push((job.to_owned(), job_tagging_scripts(conn, job)?));
+                    if let Some(job) = state.last_operation_job_id.as_deref() {
+                        let key = ScriptCacheKey {
+                            job_id: job.to_owned(),
+                            root_id: file.root_id.to_owned(),
+                            profile_id: state.profile_id.clone(),
+                        };
+                        if !known.contains_key(&key) && !scripts.iter().any(|(k, _)| k == &key) {
+                            let loaded = job_tagging_scripts(
+                                conn,
+                                job,
+                                file.root_id,
+                                state.profile_id.as_deref(),
+                            )?;
+                            scripts.push((key, loaded));
+                        }
                     }
                     states.push(state);
                 }
@@ -332,7 +368,13 @@ impl Management {
                 applied_scripts: state
                     .last_operation_job_id
                     .as_deref()
-                    .and_then(|job| applied.0.get(job))
+                    .and_then(|job| {
+                        applied.0.get(&ScriptCacheKey {
+                            job_id: job.to_owned(),
+                            root_id: file.root_id.to_owned(),
+                            profile_id: state.profile_id.clone(),
+                        })
+                    })
                     .and_then(Option::as_deref),
                 album_revision: identities.album_revision,
                 release: identities.release.as_deref(),
@@ -399,7 +441,7 @@ impl Management {
         if files.is_empty() || items.len() != files.len() {
             return Ok(false);
         }
-        let mut found = Vec::with_capacity(files.len());
+        let mut matched_items: Vec<&PlannedItem> = Vec::with_capacity(files.len());
         for (file, path) in files.iter().zip(&before.paths) {
             let Some(item) = items
                 .iter()
@@ -411,7 +453,32 @@ impl Management {
             if !plans_no_change(item, file) || path.is_none() || now != *path {
                 return Ok(false);
             }
-            found.push(item.fingerprint.as_str());
+            matched_items.push(item);
+        }
+        // Only once every track in the album qualifies as no-change, resolve
+        // any deferred source hashes so `written_sha256` is recorded cleanly.
+        let mut found: Vec<String> = Vec::with_capacity(files.len());
+        for ((file, path), item) in files.iter().zip(&before.paths).zip(&matched_items) {
+            if !item.fingerprint.is_empty() {
+                found.push(item.fingerprint.clone());
+            } else {
+                let Ok(file_path) = sandbox.resolve_no_symlink(file.root_id, file.relative_path)
+                else {
+                    return Ok(false);
+                };
+                let Ok(hashed) = crate::publish::paths::hash_regular_file(&file_path) else {
+                    return Ok(false);
+                };
+                let after = automatic::path_revision_from_stat(
+                    file.root_id,
+                    file.relative_path,
+                    hashed.stat,
+                );
+                if path.as_deref() != Some(after.as_str()) {
+                    return Ok(false);
+                }
+                found.push(hashed.sha256);
+            }
         }
         let now = self.parts.clock.now_secs();
         self.parts
@@ -451,7 +518,7 @@ impl Management {
                             release_mbid: identities.release.as_deref(),
                             release_track_mbid: identity.release_track.as_deref(),
                             path_revision: path.clone(),
-                            found_sha256: Some(sha),
+                            found_sha256: Some(sha.as_str()),
                             sources_deferred: false,
                         },
                         now,

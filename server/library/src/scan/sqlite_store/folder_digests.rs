@@ -72,3 +72,35 @@ impl SqliteScanStore {
         }
     }
 }
+
+/// Apply targeted folder digest updates for `root_id` ONLY when the folder
+/// watcher has already baselined at least one row for `root_id` in
+/// `library_folder_digests`. Never seeds partial rows for an unbaselined root.
+pub(crate) fn patch_folder_digests_if_baselined(
+    db: &Db,
+    root_id: &str,
+    updates: &[(String, Option<FolderDigest>)],
+) -> Result<bool, droppedneedle_kernel::db::DbError> {
+    if updates.is_empty() {
+        return Ok(false);
+    }
+    db.write_blocking(Lane::Background, "publish.patch_folder_digests", |tx| {
+        let baselined: bool = tx
+            .prepare_cached(crate::scan::sql::HAS_FOLDER_DIGESTS.text())?
+            .query_row(params![root_id], |row| row.get(0))?;
+        if !baselined {
+            return Ok(false);
+        }
+        for (folder, digest) in updates {
+            match digest {
+                Some(digest) => tx
+                    .prepare_cached(crate::scan::sql::WRITE_FOLDER_DIGEST.text())?
+                    .execute(params![root_id, folder, digest.digest, digest.audio_files])?,
+                None => tx
+                    .prepare_cached(crate::scan::sql::DROP_FOLDER_DIGEST.text())?
+                    .execute(params![root_id, folder])?,
+            };
+        }
+        Ok(true)
+    })
+}

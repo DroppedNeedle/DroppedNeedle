@@ -69,7 +69,7 @@ use super::engine::{
     format_for_content_type,
 };
 use super::error::StreamError;
-use super::framing::{FramedBody, frame, range_header};
+use super::framing::{FramedBody, StreamConditions, frame};
 use crate::MediaEngine;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -174,6 +174,7 @@ pub async fn conversion_route(
         (status = 403, description = "Playback refused"),
         (status = 404, description = "Unknown audio id"),
         (status = 409, description = "A format was asked for and the server is not converting"),
+        (status = 412, description = "Precondition failed"),
         (status = 416, description = "Range not satisfiable"),
         (status = 429, description = "Stream capacity exhausted"),
         (status = 502, description = "Remote source failed the read"),
@@ -211,6 +212,7 @@ pub async fn stream_get_route(
         (status = 403, description = "Playback refused"),
         (status = 404, description = "Unknown audio id"),
         (status = 409, description = "A format was asked for and the server is not converting"),
+        (status = 412, description = "Precondition failed"),
         (status = 429, description = "Stream capacity exhausted"),
         (status = 502, description = "Remote source failed the read"),
     ),
@@ -286,7 +288,7 @@ async fn serve<E: StreamEngine>(
 
     let framed = frame(
         media,
-        range_header(headers),
+        StreamConditions::from_headers(headers),
         head_only,
         query.estimate_content_length,
     )?;

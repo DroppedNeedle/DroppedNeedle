@@ -6,16 +6,209 @@
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::sql::{CustomManifest, CustomTrack};
+use super::sql::{
+    CustomManifest, CustomTrack, LocalAlbumFacts, LocalAlbumTrack, LocalTrackTagRevision,
+};
 use crate::matching::{CreditedArtist, Genre, Release, ReleaseMedium, ReleaseTrack};
+use crate::publish::snapshots::sha256_hex;
 
 /// Release ids of custom editions start with this, followed by the
 /// manifest id; they are never written to a file.
 pub const CUSTOM_PREFIX: &str = "custom:";
 
+/// Release ids of synthetic local-tags releases start with this, followed by
+/// the local album id; they are never written to a file.
+pub const LOCAL_PREFIX: &str = "local:";
+
 /// True for a release built from a custom edition manifest.
 pub fn is_custom(release: &Release) -> bool {
     release.id.starts_with(CUSTOM_PREFIX)
+}
+
+/// True for a synthetic release built from an unmatched album's indexed local tags.
+pub fn is_local(release: &Release) -> bool {
+    release.id.starts_with(LOCAL_PREFIX)
+}
+
+/// True for any synthetic release (`custom:` or `local:`) that has no
+/// MusicBrainz release behind it.
+pub fn is_synthetic(release: &Release) -> bool {
+    is_custom(release) || is_local(release)
+}
+
+/// Deterministic release token for an unmatched album managed from local tags:
+/// `"local:<album_id>:<sha256(sorted (track_id, tag_revision))>"`.
+/// Changes automatically whenever any indexed track's tags change or tracks are
+/// added/removed, and differs from any real MusicBrainz release MBID.
+pub fn local_tags_release_token(
+    conn: &Connection,
+    album_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    let mut statement =
+        conn.prepare_cached(crate::management::sql::LOCAL_ALBUM_TAG_REVISIONS.text())?;
+    let rows = statement
+        .query_map(params![album_id], LocalTrackTagRevision::read)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let mut material = String::new();
+    for row in rows {
+        material.push_str(&row.id);
+        material.push('\0');
+        material.push_str(&row.tag_revision);
+        material.push('\n');
+    }
+    Ok(Some(format!(
+        "{LOCAL_PREFIX}{album_id}:{}",
+        sha256_hex(material.as_bytes())
+    )))
+}
+
+/// Build a synthetic `Release` for an unmatched album from its indexed catalog
+/// rows (`local_albums` + `local_tracks`). Tracks are keyed by `local_tracks.id`.
+pub fn local_release(conn: &Connection, album_id: &str) -> rusqlite::Result<Option<Release>> {
+    let album = conn
+        .query_row(
+            crate::management::sql::LOCAL_ALBUM_FACTS.text(),
+            params![album_id],
+            LocalAlbumFacts::read,
+        )
+        .optional()?;
+    let Some(album) = album else {
+        return Ok(None);
+    };
+    let mut statement = conn.prepare_cached(crate::management::sql::LOCAL_ALBUM_TRACKS.text())?;
+    let rows = statement
+        .query_map(params![album_id], LocalAlbumTrack::read)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let album_artist = album
+        .album_artist_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let mut tracks = Vec::with_capacity(rows.len());
+    let mut disc_subtitles: std::collections::BTreeMap<u32, String> =
+        std::collections::BTreeMap::new();
+    for (index, row) in rows.into_iter().enumerate() {
+        let disc = u32::try_from(row.disc_number)
+            .ok()
+            .filter(|d| *d > 0)
+            .unwrap_or(1);
+        let position = u32::try_from(row.track_number)
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or_else(|| u32::try_from(index + 1).unwrap_or(u32::MAX));
+        if let Some(sub) = row
+            .disc_subtitle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            disc_subtitles.entry(disc).or_insert_with(|| sub.to_owned());
+        }
+        let artist = row
+            .artist_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .or_else(|| album_artist.clone())
+            .unwrap_or_default();
+        let artists = if artist.is_empty() {
+            Vec::new()
+        } else {
+            vec![CreditedArtist {
+                id: String::new(),
+                name: artist,
+                sort_name: row.artist_sort.filter(|s| !s.trim().is_empty()),
+                join: String::new(),
+                disambiguation: None,
+            }]
+        };
+        tracks.push(ReleaseTrack {
+            id: row.id,
+            recording_id: String::new(),
+            title: row.title,
+            artists,
+            disc,
+            position,
+            absolute_position: u32::try_from(index + 1).unwrap_or(u32::MAX),
+            length_ms: row
+                .duration_seconds
+                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                .map(|seconds| (seconds * 1000.0).round() as u64),
+            isrcs: Vec::new(),
+            genres: row
+                .genre
+                .as_deref()
+                .map(str::trim)
+                .filter(|genre| !genre.is_empty())
+                .map(|genre| Genre {
+                    name: genre.to_owned(),
+                    count: None,
+                })
+                .into_iter()
+                .collect(),
+        });
+    }
+    let mut discs: Vec<u32> = tracks.iter().map(|track| track.disc).collect();
+    discs.sort_unstable();
+    discs.dedup();
+    let media = discs
+        .iter()
+        .map(|disc| ReleaseMedium {
+            position: *disc,
+            title: disc_subtitles.get(disc).cloned(),
+            track_count: tracks.iter().filter(|track| track.disc == *disc).count() as u32,
+            ..ReleaseMedium::default()
+        })
+        .collect();
+    let artists = match album_artist {
+        Some(name) => vec![CreditedArtist {
+            id: String::new(),
+            name,
+            sort_name: album
+                .album_artist_sort_name
+                .filter(|s| !s.trim().is_empty()),
+            join: String::new(),
+            disambiguation: None,
+        }],
+        None => Vec::new(),
+    };
+    let date = album.year.filter(|y| *y > 0).map(|y| format!("{y:04}"));
+    Ok(Some(Release {
+        id: format!("{LOCAL_PREFIX}{album_id}"),
+        release_group_id: String::new(),
+        title: album.title,
+        artists,
+        date,
+        original_date: album.original_release_date.filter(|s| !s.trim().is_empty()),
+        primary_type: None,
+        media,
+        tracks,
+        genres: album
+            .primary_genre
+            .as_deref()
+            .map(str::trim)
+            .filter(|genre| !genre.is_empty())
+            .map(|genre| Genre {
+                name: genre.to_owned(),
+                count: None,
+            })
+            .into_iter()
+            .collect(),
+        secondary_types: if album.is_compilation {
+            vec!["Compilation".to_owned()]
+        } else {
+            Vec::new()
+        },
+        ..Release::default()
+    }))
 }
 
 /// The active custom edition of an album, as a release whose tracks are

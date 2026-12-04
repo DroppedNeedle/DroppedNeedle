@@ -28,12 +28,14 @@ use super::{planner, profile, store, takeover};
 use crate::edition::status;
 use crate::identify::models::AlbumIdentity;
 use crate::jobs::{ManagementPhase, OperationState};
-use crate::management::settings::{activation_is_current, migration_carry_applies};
+use crate::management::settings::{
+    activation_is_current_for_root, migration_carry_applies_for_root,
+};
 use crate::publish::Sandbox;
 use crate::publish::snapshots::sha256_hex;
 use crate::scan::sqlite_store::{holds_new_files, judge_remembered, remembered};
 use droppedneedle_kernel::runtime_config::sections::{
-    LibraryManagement, LibraryManagementRootAssignment,
+    LibraryManagement, LibraryManagementRootAssignment, UnmatchedAlbumsPolicy,
 };
 
 /// How long after it was last queued automatic management looks at an
@@ -121,7 +123,7 @@ struct Opened {
     assignment: LibraryManagementRootAssignment,
     origin: Origin,
     policy: String,
-    identity: AlbumIdentity,
+    identity: Option<AlbumIdentity>,
     /// Each file and the revision of the track match it is written from.
     mapping: Vec<(String, u64)>,
 }
@@ -194,7 +196,7 @@ pub fn skip_reason(code: &str) -> ItemReason {
         "PREVIEW_BLOCKED" => reason(
             code,
             "The last automatic run for this album has files that can't be managed.",
-            "Open it on the operations page; each file says why. It is tried again when that preview expires.",
+            "Open it on the operations page; each file says why. Automatic management leaves it alone until the album, its match, or its profile changes.",
         ),
         "RELEASE_NOT_SELECTED" => reasons::release_not_selected(),
         "CUSTOM_EDITION" => reason(
@@ -336,6 +338,24 @@ pub fn wake(conn: &Connection, code: Option<&str>, now: f64) -> rusqlite::Result
         droppedneedle_kernel::db::notify_on_commit(crate::jobs::MANAGEMENT_WAKEUP);
     }
     Ok(changed)
+}
+
+/// A file's place and stat signature computed from an already-opened [`FileStat`].
+/// Matches [`path_revision`] identically for all non-negative unix timestamps.
+pub fn path_revision_from_stat(
+    root_id: &str,
+    relative_path: &str,
+    stat: crate::publish::paths::FileStat,
+) -> String {
+    let ctime_sec = stat.ctime_ns.div_euclid(1_000_000_000);
+    let ctime_nsec = stat.ctime_ns.rem_euclid(1_000_000_000);
+    sha256_hex(
+        format!(
+            "{root_id}\u{0}{relative_path}\u{0}{}\u{0}{}\u{0}{ctime_sec}.{ctime_nsec}",
+            stat.size, stat.mtime_ns
+        )
+        .as_bytes(),
+    )
 }
 
 /// A file's place and stat signature: changes when the file is moved,
@@ -752,14 +772,34 @@ impl Management {
         let registry = self.parts.core.live_registry();
         let policy = registry.fingerprint().to_owned();
         let pinned_policy = self.activation_policy_revision()?;
-        if !activation_is_current(&stored, &assignment, &pinned_policy)
-            && !migration_carry_applies(&stored, &assignment, &pinned_policy)
-        {
+        let root_policy = registry
+            .resolve(&first.root_id)
+            .map(crate::policy::scan_root_revision);
+        if !activation_is_current_for_root(
+            &stored,
+            &assignment,
+            root_policy.as_deref(),
+            &pinned_policy,
+        ) && !migration_carry_applies_for_root(
+            &stored,
+            &assignment,
+            root_policy.as_deref(),
+            &pinned_policy,
+        ) {
             return Ok(Gate::Closed(Verdict::Park("ACTIVATION_STALE")));
         }
         let activated_at = assignment.activation_confirmed_at.unwrap_or(0.0);
         let manage_unconfirmed = planner::manage_unconfirmed(&self.parts);
-        let (states, excluded, held, retag_is_followed, custom_active, match_gate) = self
+        let (
+            states,
+            excluded,
+            held,
+            retag_is_followed,
+            custom_active,
+            match_gate,
+            settled_unmatched,
+            identifying,
+        ) = self
             .parts
             .db
             .read_blocking("management.automatic_gate", |conn| {
@@ -780,6 +820,9 @@ impl Management {
                 let retag_is_followed = retag_followed(conn, album_id)?;
                 let custom_active = super::custom::active(conn, album_id)?.is_some();
                 let match_gate = planner::match_gate(conn, album_id, manage_unconfirmed)?;
+                let settled_unmatched = planner::match_gate(conn, album_id, false)?
+                    .is_some_and(|reason| reason.code == "UNMATCHED_ALBUM");
+                let identifying = status::identifying(conn, album_id)?;
                 Ok::<_, ManagementError>((
                     states,
                     excluded,
@@ -787,6 +830,8 @@ impl Management {
                     retag_is_followed,
                     custom_active,
                     match_gate,
+                    settled_unmatched,
+                    identifying,
                 ))
             })?;
         let restored = states
@@ -816,43 +861,67 @@ impl Management {
         if retag_is_followed {
             return Ok(Gate::Follow);
         }
-        let Some(identity) = self.parts.identify_store.album_identity(album_id)? else {
-            return Ok(Gate::NotYet(Verdict::Wait("IDENTITY_NOT_ACCEPTED")));
-        };
-        // A custom edition is managed automatically only where the folder
-        // says so.
-        let custom = identity.release_mbid.is_none()
-            && identity.release_group_mbid.is_some()
-            && custom_active;
-        if custom && !assignment.automatic_custom_editions {
-            return Ok(Gate::Closed(Verdict::Park("CUSTOM_EDITION")));
-        }
-        let identities = &self.parts.identify_store;
-        if !custom && (identity.release_mbid.is_none() || identity.release_group_mbid.is_none()) {
-            return Ok(Gate::Closed(Verdict::Park("RELEASE_NOT_SELECTED")));
-        }
-        let track_ids: Vec<String> = files.iter().map(|file| file.id.clone()).collect();
-        let track_identities = identities.track_identities(&track_ids)?;
-        let mut mapping = Vec::with_capacity(files.len());
-        for (file, track_identity) in files.iter().zip(track_identities) {
-            match track_identity {
-                Some(track)
-                    if track.recording_mbid.is_some() && track.release_track_mbid.is_some() =>
-                {
-                    mapping.push((file.id.clone(), track.row_revision));
+        let pinned_profile = profile::pin_assignment(&stored, &assignment)?;
+        let local_tags_enabled =
+            pinned_profile.profile.identity.unmatched_albums == UnmatchedAlbumsPolicy::LocalTags;
+        let (identity, mapping) = match self.parts.identify_store.album_identity(album_id)? {
+            None => {
+                if !local_tags_enabled {
+                    return Ok(Gate::NotYet(Verdict::Wait("IDENTITY_NOT_ACCEPTED")));
                 }
-                // A custom edition's file may have no recording at all.
-                track if custom => {
-                    mapping.push((file.id.clone(), track.map_or(0, |track| track.row_revision)));
+                if identifying {
+                    return Ok(Gate::NotYet(Verdict::Wait(IDENTIFYING)));
                 }
-                _ => return Ok(Gate::NotYet(Verdict::Wait("TRACK_NOT_MAPPED"))),
+                if !settled_unmatched {
+                    return Ok(Gate::NotYet(Verdict::Wait("IDENTITY_NOT_ACCEPTED")));
+                }
+                let mapping = files.iter().map(|file| (file.id.clone(), 0)).collect();
+                (None, mapping)
             }
-        }
-        if match_gate.is_some() {
-            // Confirming the match, or turning on "Also manage unconfirmed
-            // matches", looks at the album again.
-            return Ok(Gate::Closed(Verdict::Park("UNCONFIRMED_MATCH")));
-        }
+            Some(identity) => {
+                // A custom edition is managed automatically only where the folder
+                // says so.
+                let custom = identity.release_mbid.is_none()
+                    && identity.release_group_mbid.is_some()
+                    && custom_active;
+                if custom && !assignment.automatic_custom_editions {
+                    return Ok(Gate::Closed(Verdict::Park("CUSTOM_EDITION")));
+                }
+                let identities = &self.parts.identify_store;
+                if !custom
+                    && (identity.release_mbid.is_none() || identity.release_group_mbid.is_none())
+                {
+                    return Ok(Gate::Closed(Verdict::Park("RELEASE_NOT_SELECTED")));
+                }
+                let track_ids: Vec<String> = files.iter().map(|file| file.id.clone()).collect();
+                let track_identities = identities.track_identities(&track_ids)?;
+                let mut mapping = Vec::with_capacity(files.len());
+                for (file, track_identity) in files.iter().zip(track_identities) {
+                    match track_identity {
+                        Some(track)
+                            if track.recording_mbid.is_some()
+                                && track.release_track_mbid.is_some() =>
+                        {
+                            mapping.push((file.id.clone(), track.row_revision));
+                        }
+                        // A custom edition's file may have no recording at all.
+                        track if custom => {
+                            mapping.push((
+                                file.id.clone(),
+                                track.map_or(0, |track| track.row_revision),
+                            ));
+                        }
+                        _ => return Ok(Gate::NotYet(Verdict::Wait("TRACK_NOT_MAPPED"))),
+                    }
+                }
+                if match_gate.is_some() {
+                    // Confirming the match, or turning on "Also manage unconfirmed
+                    // matches", looks at the album again.
+                    return Ok(Gate::Closed(Verdict::Park("UNCONFIRMED_MATCH")));
+                }
+                (Some(identity), mapping)
+            }
+        };
         // Last, so it stops only a look that would write: new files in a
         // folder the scan holds back may be a person's retag the takeover
         // checks cannot see yet. The album goes ahead once a scan settles
@@ -1012,7 +1081,9 @@ impl Management {
         }
         let key_material = format!(
             "{album_id}\u{0}{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}",
-            identity.row_revision,
+            identity
+                .as_ref()
+                .map_or(0, |identity| identity.row_revision),
             mapping
                 .iter()
                 .map(|(id, revision)| format!("{id}:{revision}"))
@@ -1090,13 +1161,17 @@ impl Management {
         // album whose credits or names cannot be read now waits and is
         // looked at again by itself, rather than being planned without
         // them.
-        if let Some(release_mbid) = identity.release_mbid.as_deref()
+        if let Some(release_mbid) = identity
+            .as_ref()
+            .and_then(|identity| identity.release_mbid.as_deref())
             && let Some(mut release) = self.parts.identify_store.release(release_mbid, None)?
             && super::enrich::ensure_release_extras(
                 &*self.parts.enrichment,
                 &self.parts.identify_store,
                 &pinned,
                 &mut release,
+                true,
+                super::enrich::PlanEnrichmentMode::LiveFetch,
                 true,
             )
             .unavailable()
@@ -1134,6 +1209,7 @@ impl Management {
                 std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
                 true,
                 true,
+                super::enrich::PlanEnrichmentMode::LiveFetch,
                 &mut super::enrich::AlbumExtras::default(),
             );
             if lookup == planner::AcoustIdLookup::Unavailable {
@@ -1156,14 +1232,21 @@ impl Management {
                 (OperationState::Queued | OperationState::Running | OperationState::Paused, _) => {
                     return Ok(Verdict::Done("ALREADY_QUEUED"));
                 }
-                // A preview nothing blocks is still here only when the
-                // database was too busy to start it: it starts now. A
-                // blocked one waits for review until it expires.
-                (OperationState::Ready, ManagementPhase::Ready) if expires > now => {
-                    if self.apply_automatic(&existing, &snapshot.summary())? {
+                // A preview with blockers parks under this state fingerprint
+                // (even after it expires) so automatic management never loops
+                // every preview expiry; any album/match/file/profile change
+                // produces a new fingerprint key. A ready preview with no
+                // blockers is still here only when the database was too busy
+                // to start it: apply it now while it has not expired.
+                (OperationState::Ready, ManagementPhase::Ready) => {
+                    let summary = snapshot.summary();
+                    if summary.blocked_count > 0 || summary.stale_count > 0 {
+                        return Ok(Verdict::Park("PREVIEW_BLOCKED"));
+                    }
+                    if expires > now && self.apply_automatic(&existing, &summary)? {
                         return Ok(Verdict::Done("ALREADY_QUEUED"));
                     }
-                    return Ok(Verdict::RetryAt("PREVIEW_BLOCKED", expires));
+                    key = format!("{key}:{}", now as i64);
                 }
                 (OperationState::Succeeded, _) => return Ok(Verdict::Done("ALREADY_QUEUED")),
                 // Expired, failed, stopped or discarded: try once more

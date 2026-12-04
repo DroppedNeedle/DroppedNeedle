@@ -14,7 +14,7 @@ use super::document::FieldRead;
 use super::edit::{foreign, supersede};
 use super::id3::{
     Id3, date_parts, existing_txxx, frame_key, id3_pair, id3_read, is_raw_native_id, raw_after,
-    split_v23_date, year_of,
+    raw_after_comm_desc, split_v23_date, year_of,
 };
 use super::id3_bytes::{
     DeepId3, FrameStatus, People, comment_owned, comment_payload, decode_lang_text, decode_people,
@@ -126,7 +126,14 @@ pub(super) fn resolve_fields(
                 let slot = match people.iter().position(|(known, ..)| *known == source) {
                     Some(slot) => slot,
                     None => {
-                        let pairs = held(source)?;
+                        let pairs = match held(source) {
+                            Ok(pairs) => pairs,
+                            // Never let a malformed secondary fallback (e.g.
+                            // odd-count TIPL) block edits to the primary frame
+                            // (TMCL): leave the malformed frame untouched.
+                            Err(_) if index > 0 => continue,
+                            Err(err) => return Err(err),
+                        };
                         // A frame the role holds nothing in is
                         // left as it is.
                         if index > 0 && !pairs.iter().any(|pair| role_owns(source, role, &pair.0)) {
@@ -357,7 +364,9 @@ pub(super) fn resolve_native(
             values,
         });
     }
-    if !is_raw_native_id(rest) {
+    let comm_desc = rest.strip_prefix("COMM:").filter(|desc| !desc.is_empty());
+    let raw_id = if comm_desc.is_some() { "COMM" } else { rest };
+    if comm_desc.is_none() && !is_raw_native_id(raw_id) {
         return Err(foreign(key));
     }
     let payloads = values
@@ -371,7 +380,7 @@ pub(super) fn resolve_native(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let current: Vec<Vec<u8>> = match resolved.iter().find_map(|known| match known {
-        Id3Edit::Raw { id, payloads } if id == rest => Some(payloads),
+        Id3Edit::Raw { id, payloads } if id == raw_id => Some(payloads),
         _ => None,
     }) {
         Some(payloads) => payloads.clone(),
@@ -379,15 +388,19 @@ pub(super) fn resolve_native(
             .map(|tag| {
                 tag.frames
                     .iter()
-                    .filter(|frame| frame.text.is_none() && frame.id == rest)
+                    .filter(|frame| frame.text.is_none() && frame.id == raw_id)
                     .map(|frame| frame.payload.clone())
                     .collect()
             })
             .unwrap_or_default(),
     };
+    let next_payloads = match comm_desc {
+        Some(desc) => raw_after_comm_desc(&current, desc, &payloads),
+        None => raw_after(&current, raw_id, &payloads),
+    };
     Ok(Id3Edit::Raw {
-        id: rest.to_owned(),
-        payloads: raw_after(&current, rest, &payloads),
+        id: raw_id.to_owned(),
+        payloads: next_payloads,
     })
 }
 
@@ -542,7 +555,7 @@ pub(super) fn save_parse_options(tag_at_start: bool, head: &[u8]) -> lofty::conf
 const MAX_PADDING_AFTER_TAG: usize = 64 * 1024;
 
 /// lofty's own window (`ParseOptions::DEFAULT_MAX_JUNK_BYTES`).
-const DEFAULT_JUNK_WINDOW: usize = lofty::config::ParseOptions::DEFAULT_MAX_JUNK_BYTES;
+pub(super) const DEFAULT_JUNK_WINDOW: usize = lofty::config::ParseOptions::DEFAULT_MAX_JUNK_BYTES;
 
 /// Timestamp ids that alias across ID3 versions: the merge emits v2.4
 /// ids that the writer converts on v2.3 saves, so each family is cleared

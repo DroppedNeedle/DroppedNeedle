@@ -104,6 +104,8 @@ pub struct RotationMark {
     pub decade: Option<i32>,
     /// True when its owner keeps it on rotation.
     pub pinned: bool,
+    /// When it was last live, ms; none when never stamped.
+    pub last_live_at: Option<i64>,
 }
 
 /// One row of the full list: a playlist the caller may read, or only the
@@ -313,6 +315,10 @@ fn seed_source_songs<'a>(
             Some(at) => {
                 let named = unclaimed.remove(at);
                 insert_source_song(tx, playlist_id, song, &named.entry_id, now)?;
+                tx.execute(
+                    sql::FILL_ENTRY_ISRC.text(),
+                    params![named.entry_id, song.entry.isrc],
+                )?;
                 seeded += 1;
             }
             None => new.push(song),
@@ -455,6 +461,7 @@ fn playlist_from_row(row: &Row<'_>) -> rusqlite::Result<PlaylistRow> {
                 idea,
                 decade: row.get(17)?,
                 pinned: row.get::<_, Option<bool>>(18)?.unwrap_or(false),
+                last_live_at: row.get(19)?,
             }),
             None => None,
         },
@@ -1274,7 +1281,8 @@ impl PlaylistStore {
     }
 
     /// Move `playlist_id`'s entry `entry_id` (source song `song_id`) from
-    /// release group `from` to the artist's own album `to`, titled `title`,
+    /// release group `from` (none: an entry with no album yet) to the
+    /// artist's own album `to`, titled `title`,
     /// with `recording` when known, and keep that the sync moved it, in one
     /// write. An entry that has meanwhile gained a file or a source, or
     /// another album, is left alone. Answers whether it moved.
@@ -1283,7 +1291,7 @@ impl PlaylistStore {
         playlist_id: &str,
         song_id: &str,
         entry_id: &str,
-        (from, to): (&str, &str),
+        (from, to): (Option<&str>, &str),
         title: &str,
         recording: Option<&str>,
     ) -> Result<bool, StoreError> {
@@ -1292,7 +1300,7 @@ impl PlaylistStore {
             song_id.to_owned(),
             entry_id.to_owned(),
         );
-        let (from, to) = (from.to_ascii_lowercase(), to.to_ascii_lowercase());
+        let (from, to) = (from.map(str::to_ascii_lowercase), to.to_ascii_lowercase());
         let cover = entry_cover(&format!("/api/v3/covers/release-group/{to}?size=250"));
         let (title, recording) = (title.to_owned(), recording.map(str::to_ascii_lowercase));
         let now = self.db.now_ms();
@@ -1699,7 +1707,7 @@ impl VisiblePlaylists<'_> {
                 let mut stmt = conn.prepare(sql::LIST_ALL.text())?;
                 let mut listed = stmt
                     .query_map(params![user_id, with_private_strays], |row| {
-                        if row.get::<_, i64>(19)? != 0 {
+                        if row.get::<_, i64>(20)? != 0 {
                             Ok(Listed::Readable(playlist_from_row(row)?))
                         } else {
                             Ok(Listed::Hidden {
@@ -2231,8 +2239,10 @@ impl OwnedPlaylists<'_> {
     /// a repeated write adds nothing and a song removed by hand is never
     /// added back. A playlist that has taken no song yet (one imported
     /// before its songs were kept) first pairs its entries with the songs
-    /// they already are ([`seed_source_songs`]). The source gives each song
-    /// once.
+    /// they already are ([`seed_source_songs`]). An entry written before
+    /// entries kept ISRCs takes its song's ISRC, when pairing or on a later
+    /// read, and a song that gains one is looked for again at the next
+    /// pass. The source gives each song once.
     pub async fn append_from_source(
         &self,
         playlist_id: &str,
@@ -2267,6 +2277,14 @@ impl OwnedPlaylists<'_> {
                         .optional()?;
                     if seen.is_none() {
                         new.push(song);
+                    } else if tx.execute(
+                        sql::FILL_SOURCE_ISRC.text(),
+                        params![playlist_id, song.song_id, song.entry.isrc],
+                    )? > 0
+                    {
+                        // A song taken before its ISRC was kept: look for
+                        // its album again now that it can be proven.
+                        tx.execute(sql::LOOK_NOW.text(), params![playlist_id, song.song_id])?;
                     }
                 }
                 if new.is_empty() {

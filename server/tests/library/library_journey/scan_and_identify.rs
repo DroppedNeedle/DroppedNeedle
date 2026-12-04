@@ -26,6 +26,11 @@ fn file_edition_review(store: &SqliteIdentifyStore, album_id: &str) -> String {
         reason_code: "EDITION_CLEARED_CONFLICT".to_owned(),
         distance: 0.0,
         penalties: Vec::new(),
+        release_date: None,
+        country: None,
+        media_formats: Vec::new(),
+        disambiguation: None,
+        total_tracks: None,
     };
     let id = format!("rev-{album_id}");
     droppedneedle_library::test_support::file_review(
@@ -742,7 +747,7 @@ async fn undo_written(app: &TestApp, headers: &[(&str, &str)], tags: &str, job: 
 /// still being placed are refused before any job is made.
 #[tokio::test]
 async fn an_editions_tags_are_written_as_the_folders_profile_says() {
-    use droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID as PICARD;
+    use droppedneedle_library::management::settings::EVERYTHING_PROFILE_ID as PICARD;
     use droppedneedle_library::tags::save::read_document;
     use droppedneedle_library::tags::{TagField, read_fields};
     const SCRIPT: &str = "33333333-3333-4333-8333-333333333333";
@@ -1142,7 +1147,7 @@ async fn an_editions_tags_are_written_as_the_folders_profile_says() {
 /// label a person saved.
 #[tokio::test]
 async fn a_tagging_script_reads_the_files_values_and_writes_the_label() {
-    use droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID as PICARD;
+    use droppedneedle_library::management::settings::TAG_FILES_ONLY_PROFILE_ID as PICARD;
     use droppedneedle_library::tags::save::{TagEdit, save_tags};
     use droppedneedle_library::tags::{TagField, read_fields};
 
@@ -1340,6 +1345,7 @@ async fn an_edition_tag_write_planned_after_another_choice_writes_nothing() {
             expected_row_revision: detail.job.row_revision,
             idempotency_key: "apply-pinned".to_owned(),
             confirmation: true,
+            selection: None,
         },
         "admin",
     );
@@ -4217,7 +4223,7 @@ async fn library_journey_undo_automatic_edition() {
         .remove("settings_revision");
     settings["root_assignments"] = json!([{
         "root_id": "music",
-        "profile_id": droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID,
+        "profile_id": droppedneedle_library::management::settings::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID,
         "enabled": true,
     }]);
     let (status, body) = app
@@ -4248,6 +4254,80 @@ async fn library_journey_undo_automatic_edition() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], json!("LOCAL_METADATA_MANAGED"));
     assert_eq!(review_state("rev-chosen"), "pending");
+
+    rig.stop().await;
+}
+
+/// An unconfigured Local metadata folder (absent from `root_assignments`) is
+/// not blocked as `LOCAL_METADATA_MANAGED`: one-off re-identification asks for
+/// confirmation (`LOCAL_METADATA_NEEDS_CONFIRMATION`) and succeeds once confirmed.
+#[tokio::test]
+async fn unconfigured_local_metadata_folder_allows_one_off_reidentification() {
+    let rig = Rig::start("lib-unconfigured-local-reid").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-local/01.flac", "flac_full_01.flac");
+    let _paused_at = rig.pause_identification().await;
+    app.add_library_folder("music", &music).await;
+    let track_id = rig
+        .scan_store
+        .track_at("music", "album-local/01.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = track_album(app, &headers, &track_id).await;
+
+    // Confirm root "music" is absent from stored root_assignments.
+    let (status, saved) = app
+        .call("GET", "/api/v3/settings/library-management", &headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert!(
+        saved["root_assignments"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["root_id"] != json!("music"))),
+        "music root should be unconfigured in stored root_assignments: {saved}"
+    );
+
+    app.seed_with(
+        "UPDATE local_tracks SET applied_policy = 'local_metadata' WHERE local_album_id = ?1",
+        [&album],
+    )
+    .await;
+    app.seed_with(
+        "INSERT INTO library_identify_reviews (id, local_album_id, reason_code, \
+         candidates_json, state, created_at, updated_at) \
+         VALUES ('rev-local-unconf', ?1, 'NO_MATCH', '[]', 'pending', 5, 5)",
+        [&album],
+    )
+    .await;
+
+    let retry = "/api/v3/library/reviews/rev-local-unconf/retry";
+    let (status, body) = app
+        .call(
+            "POST",
+            retry,
+            &headers,
+            Some(json!({"confirm_local_metadata": false, "expected_revision": 1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["error"]["code"],
+        json!("LOCAL_METADATA_NEEDS_CONFIRMATION")
+    );
+
+    let (status, job) = app
+        .call(
+            "POST",
+            retry,
+            &headers,
+            Some(json!({"confirm_local_metadata": true, "expected_revision": 1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(job["kind"], json!("explicit_reidentification"));
 
     rig.stop().await;
 }

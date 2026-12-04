@@ -6,6 +6,8 @@
 	line of its own, for a strip that only says something. `print` runs it
 	out across the rail in steps (0.9s), once, when it first shows. In a
 	narrow place (a phone) the cells go two to a row, the link under them.
+	`flat` sits flush inside a paper card or ticket (no tilt, cut edge or
+	shadow, and labels held at the 0.75rem type floor).
 -->
 <script lang="ts" module>
 	export interface ReceiptCell {
@@ -26,14 +28,16 @@
 		/** A link or button at the strip's end. */
 		link?: Snippet;
 		print?: boolean;
+		/** Flush inside a paper card or ticket: no tilt, shadow or cut end. */
+		flat?: boolean;
 		/** Layout only: margin, width. */
 		class?: string;
 	}
 
-	let { cells, label, link, print = false, class: className = '' }: Props = $props();
+	let { cells, label, link, print = false, flat = false, class: className = '' }: Props = $props();
 </script>
 
-<div class="dn-rstrip {className}" class:is-printing={print}>
+<div class="dn-rstrip {className}" class:is-printing={print} class:is-flat={flat}>
 	<div class="dn-rstrip__paper">
 		<ul class="dn-rstrip__cells" aria-label={label}>
 			{#each cells as cell, i (i)}
@@ -112,6 +116,7 @@
 		font-family: var(--font-mono);
 		font-size: 1.1875rem;
 		font-weight: 700;
+		font-variant-numeric: tabular-nums;
 		line-height: 1;
 		letter-spacing: -0.01em;
 	}
@@ -145,27 +150,61 @@
 	}
 
 	@container (max-width: 30rem) {
-		.dn-rstrip__paper {
+		.dn-rstrip:not(.is-flat) .dn-rstrip__paper {
 			flex-wrap: wrap;
 			padding: 0.625rem 0.75rem 0.25rem 0.375rem;
 		}
-		.dn-rstrip__cells {
+		.dn-rstrip:not(.is-flat) .dn-rstrip__cells {
 			display: grid;
 			flex-basis: 100%;
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 			row-gap: 0.75rem;
 		}
-		.dn-rstrip__cell:nth-child(odd)::before {
+		.dn-rstrip:not(.is-flat) .dn-rstrip__cell:nth-child(odd)::before {
 			content: none;
 		}
-		.dn-rstrip__cell.is-total:nth-child(odd) {
+		.dn-rstrip:not(.is-flat) .dn-rstrip__cell.is-total:nth-child(odd) {
 			grid-column: 1 / -1;
 		}
-		.dn-rstrip__link {
+		.dn-rstrip:not(.is-flat) .dn-rstrip__link {
 			flex-basis: 100%;
 			display: flex;
 			justify-content: flex-end;
 		}
+	}
+
+	.dn-rstrip.is-flat {
+		rotate: none;
+		filter: none;
+	}
+	.dn-rstrip.is-flat .dn-rstrip__paper {
+		min-height: 0;
+		padding: 0.5rem 0.25rem;
+		background-color: transparent;
+		clip-path: none;
+	}
+	.dn-rstrip.is-flat .dn-rstrip__cells {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		row-gap: 0.5rem;
+	}
+	.dn-rstrip.is-flat .dn-rstrip__cell {
+		padding: 0.125rem 0.5rem;
+	}
+	.dn-rstrip.is-flat .dn-rstrip__cell:nth-child(3n + 1)::before {
+		content: none;
+	}
+	.dn-rstrip.is-flat .dn-rstrip__cell b {
+		font-family: var(--font-display);
+		font-size: 1.25rem;
+		font-weight: 400;
+		line-height: 1;
+		font-synthesis: none;
+	}
+	.dn-rstrip.is-flat .dn-rstrip__cell span {
+		font-size: 0.75rem;
+		letter-spacing: 0.08em;
+		color: var(--dn-paper-content);
 	}
 
 	/* printing: the strip comes out left to right; the margin keeps its shadow */

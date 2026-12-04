@@ -24,6 +24,25 @@ use super::PublishError;
 use super::planner::FileFingerprint;
 use super::tags_seam::TagDocument;
 
+/// Snapshot of `library_track_management_state` and
+/// `library_track_management_identity` before an apply so Undo restores
+/// `applied_profile_*` and identity rows accurately.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriorManagementState {
+    pub applied_profile_id: Option<String>,
+    pub applied_profile_revision: Option<String>,
+    pub applied_naming_script_revision: Option<String>,
+    pub applied_override_revision: Option<String>,
+    pub managed_root_id: Option<String>,
+    pub managed_path_revision: Option<String>,
+    pub last_operation_job_id: Option<String>,
+    pub last_outcome: Option<String>,
+    pub applied_album_identity_revision: Option<i64>,
+    pub applied_track_identity_revision: Option<i64>,
+    pub applied_release_mbid: Option<String>,
+    pub applied_release_track_mbid: Option<String>,
+}
+
 /// Exact before state captured by a successful publisher call: the
 /// semantic audio snapshot, the prior management state, and the
 /// source location. Serialized into content-addressed snapshot blobs.
@@ -39,6 +58,14 @@ pub struct BeforeState {
     /// Catalog management state before the operation (`None` when the
     /// track had no prior state, restoring as `undone`).
     pub mgmt_state_before: Option<String>,
+    /// Full prior management state & identity snapshot for Undo restoration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub management_state_before: Option<PriorManagementState>,
+    /// Header-only raw Undo envelope captured before structural healing or
+    /// container upgrades so Undo and Baseline Restore reconstruct exact
+    /// original bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_header_blob: Option<crate::tags::save::RawHeaderSnapshot>,
 }
 
 impl BeforeState {
@@ -120,6 +147,10 @@ pub struct UndoItem {
     /// Catalog management state to restore (`None` records `undone`
     /// with no applied profile).
     pub mgmt_state_before: Option<String>,
+    /// Exact original file SHA-256 captured before the source operation.
+    pub source_sha256: String,
+    /// Optional header-only raw Undo envelope for exact bit-for-bit restore.
+    pub raw_header_blob: Option<crate::tags::save::RawHeaderSnapshot>,
 }
 
 /// Undo plan over one album bundle.
@@ -161,6 +192,8 @@ pub fn plan_undo(
                 restore_rel: input.before.source_rel.clone(),
                 doc: input.before.doc.clone(),
                 mgmt_state_before: input.before.mgmt_state_before.clone(),
+                source_sha256: input.before.source_sha256.clone(),
+                raw_header_blob: input.before.raw_header_blob.clone(),
             }),
         }
     }
@@ -181,7 +214,7 @@ fn check_undo_file(
         return Some(UndoBlock::SnapshotExpired);
     }
     match live.fingerprints.get(&input.track_id) {
-        Some(current) if *current == input.published => {}
+        Some(current) if input.published.matches_live(current) => {}
         _ => return Some(UndoBlock::ExternallyChanged),
     }
     match live.locations.get(&input.track_id) {
@@ -280,7 +313,7 @@ pub fn plan_baseline_restore(
             Some(false) => {
                 if input.format != input.pinned_format {
                     Some(BaselineBlock::FormatMismatch)
-                } else if input.current != input.pinned_current {
+                } else if !input.pinned_current.matches_live(&input.current) {
                     Some(BaselineBlock::CurrentChanged)
                 } else if input.identity != input.pinned_identity {
                     Some(BaselineBlock::IdentityChanged)

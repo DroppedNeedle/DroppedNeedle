@@ -992,7 +992,26 @@ async fn jellyfin_sign_in_links_the_media_account_and_feeds_the_import() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["total_imported"], 1);
 
-    // Switching Jellyfin login off closes the route, not just the tab.
+    // Login and admin user import need only the sign-in switch: with
+    // Use Jellyfin off, both still work.
+    settings.enabled = false;
+    e2e.store
+        .save_secret_blocking(settings.clone())
+        .expect("settings save");
+    assert_eq!(providers(e2e.router()).await["jellyfin"], true);
+    let (status, body, _) = login("right-password").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, _) = call(
+        e2e.router(),
+        "GET",
+        "/api/v3/admin/import/jellyfin",
+        &[("authorization", &bearer(&token))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Switching Jellyfin login off closes sign-in and user import too.
     settings.login_enabled = false;
     e2e.store
         .save_secret_blocking(settings)
@@ -1000,6 +1019,15 @@ async fn jellyfin_sign_in_links_the_media_account_and_feeds_the_import() {
     assert_eq!(providers(e2e.router()).await["jellyfin"], false);
     let (status, _, _) = login("right-password").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body, _) = call(
+        e2e.router(),
+        "GET",
+        "/api/v3/admin/import/jellyfin",
+        &[("authorization", &bearer(&token))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 }
 
 /// While the boot setup code is required, a Jellyfin sign-in is refused
@@ -1522,6 +1550,221 @@ async fn plex_cannot_become_first_admin_while_setup_code_is_required() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["completed"], true, "{body}");
     assert_eq!(body["user"]["role"], "user", "{body}");
+}
+
+/// Stored `plex_settings` rows that enable Plex login without a valid Plex
+/// URL and non-blank token (for example, from an older database) fail closed:
+/// boot logs a warning, `/auth/providers` hides Plex, `/auth/plex/start`
+/// answers 503 without touching plex.tv, and `/auth/plex/poll/login` answers
+/// 503 without creating an account.
+#[tokio::test]
+async fn plex_login_fails_closed_without_valid_url_and_token() {
+    use crate::common::logs::capture_logs;
+    use droppedneedle_kernel::runtime_config::Section as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    let mock = serve(move |_| {
+        let counted = Arc::clone(&counted);
+        Router::new().fallback(move || {
+            let counted = Arc::clone(&counted);
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        })
+    })
+    .await;
+
+    let cases: &[(&str, &str, &str)] = &[
+        ("blank url", "", PLEX_ADMIN_TOKEN),
+        ("invalid url", "ftp://plex:32400", PLEX_ADMIN_TOKEN),
+        ("blank token", &mock, ""),
+        ("whitespace token", &mock, "   "),
+    ];
+
+    for (label, url, token) in cases {
+        let e2e = E2e::open("plex-fail-closed")
+            .await
+            .with_plex_tv(mock.clone());
+        // Seed with login_enabled: false so ConfigStore encrypts `token`, then
+        // rewrite the stored row directly to simulate a pre-fix database row.
+        e2e.store
+            .save_secret_blocking(PlexConnection {
+                plex_url: String::new(),
+                plex_token: Secret::new(*token),
+                enabled: false,
+                login_enabled: false,
+                music_library_ids: Vec::new(),
+            })
+            .expect("seed token");
+        let mut raw: Value = serde_json::from_str(
+            &e2e.store
+                .stored_text(PlexConnection::KEY)
+                .expect("stored plex row"),
+        )
+        .expect("stored json");
+        raw["plex_url"] = json!(url);
+        raw["login_enabled"] = json!(true);
+        e2e.store
+            .replace_stored_for_test(PlexConnection::KEY, &raw.to_string())
+            .expect("write pre-fix row");
+
+        let (app, logs) = capture_logs(|| e2e.router_with_fresh_buckets());
+        assert!(
+            logs.contains("Plex login is enabled without a valid Plex server URL and token"),
+            "{label}: expected boot warning, got logs:\n{logs}"
+        );
+
+        assert_eq!(
+            providers(app.clone()).await["plex"],
+            false,
+            "{label}: providers must hide plex"
+        );
+
+        let before = hits.load(Ordering::SeqCst);
+        let (status, body, _) =
+            call(app.clone(), "POST", "/api/v3/auth/plex/start", &[], None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{label}: {body}");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            before,
+            "{label}: start must not call plex.tv"
+        );
+
+        let (status, body, _) = call(
+            app,
+            "POST",
+            "/api/v3/auth/plex/poll/login",
+            &[],
+            Some(json!({"pin_id": 1, "pin_secret": "any", "transport": "bearer"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{label}: {body}");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            before,
+            "{label}: poll must not call plex.tv"
+        );
+        assert_eq!(
+            row_count(&e2e, "SELECT COUNT(*) FROM auth_users"),
+            0,
+            "{label}: no user created"
+        );
+    }
+}
+
+/// Keeping the Plex media integration switched off (`enabled: false`) while
+/// enabling `login_enabled: true` with a valid server URL and token still
+/// offers Plex login and enforces server membership.
+#[tokio::test]
+async fn plex_login_works_with_media_integration_off_and_enforces_membership() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let pin_seq = Arc::new(AtomicI64::new(2001));
+    let mock = serve(move |_| {
+        let pin_seq = Arc::clone(&pin_seq);
+        let create_pin = move || {
+            let pin_seq = Arc::clone(&pin_seq);
+            async move {
+                let id = pin_seq.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::CREATED, Json(json!({"id": id, "code": "LGIN"})))
+            }
+        };
+        let poll_pin = |Path(id): Path<i64>| async move {
+            Json(match id {
+                2001 => json!({"id": 2001, "authToken": "acct-outsider"}),
+                _ => json!({"id": id, "authToken": "acct-member"}),
+            })
+        };
+        let user = |headers: HeaderMap| async move {
+            match plex_token(&headers) {
+                "acct-member" => Ok(Json(json!({"uuid": "plex-login-only-member", "friendlyName": "Member"}))),
+                "acct-outsider" => Ok(Json(json!({"uuid": "plex-login-only-outsider", "username": "outsider"}))),
+                _ => Err(StatusCode::UNAUTHORIZED),
+            }
+        };
+        let resources = |headers: HeaderMap| async move {
+            Json(match plex_token(&headers) {
+                "acct-member" => json!([
+                    {"clientIdentifier": PLEX_MACHINE, "provides": "server", "accessToken": "srv-token-login-only"},
+                ]),
+                _ => json!([]),
+            })
+        };
+        let identity = |headers: HeaderMap| async move {
+            if plex_token(&headers) != PLEX_ADMIN_TOKEN {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            Ok(Json(json!({"MediaContainer": {"machineIdentifier": PLEX_MACHINE}})))
+        };
+        Router::new()
+            .route("/pins", post(create_pin))
+            .route("/pins/{id}", get(poll_pin))
+            .route("/user", get(user))
+            .route("/resources", get(resources))
+            .route("/identity", get(identity))
+    })
+    .await;
+
+    let e2e = E2e::open("plex-login-only")
+        .await
+        .with_plex_tv(mock.clone());
+    e2e.store
+        .save_secret_blocking(PlexConnection {
+            plex_url: mock,
+            plex_token: Secret::new(PLEX_ADMIN_TOKEN),
+            enabled: false,
+            login_enabled: true,
+            music_library_ids: Vec::new(),
+        })
+        .expect("plex login-only settings save");
+
+    let app = e2e.router_with_fresh_buckets();
+    assert_eq!(providers(app.clone()).await["plex"], true);
+
+    // Outsider is denied 403 and creates no account.
+    let (status, outsider, _) =
+        call(app.clone(), "POST", "/api/v3/auth/plex/start", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{outsider}");
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/poll/login",
+        &[],
+        Some(json!({
+            "pin_id": outsider["pin_id"],
+            "pin_secret": outsider["pin_secret"],
+            "transport": "bearer",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(row_count(&e2e, "SELECT COUNT(*) FROM auth_users"), 0);
+
+    // Server member succeeds 200 and gets a session.
+    let (status, member, _) = call(app.clone(), "POST", "/api/v3/auth/plex/start", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{member}");
+    let (status, body, _) = call(
+        app,
+        "POST",
+        "/api/v3/auth/plex/poll/login",
+        &[],
+        Some(json!({
+            "pin_id": member["pin_id"],
+            "pin_secret": member["pin_secret"],
+            "transport": "bearer",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["completed"], true, "{body}");
+    assert!(
+        body["token"].as_str().is_some_and(|t| !t.is_empty()),
+        "{body}"
+    );
+    assert_eq!(row_count(&e2e, "SELECT COUNT(*) FROM auth_users"), 1);
 }
 
 // ---------------------------------------------------------------------------

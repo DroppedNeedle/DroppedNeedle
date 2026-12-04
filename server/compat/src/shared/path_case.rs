@@ -1,4 +1,5 @@
-//! Case-insensitive path routing for the compat shims.
+//! Case-insensitive path routing for the compat shims (`/subsonic`,
+//! `/jellyfin` and the share links under `/share/`).
 //!
 //! Real Jellyfin
 //! (ASP.NET Core) routes case-insensitively and clients rely on it:
@@ -12,7 +13,7 @@
 //! canonical form.
 
 /// Path prefixes this canonicalization covers.
-pub const PREFIXES: [&str; 2] = ["/subsonic", "/jellyfin"];
+pub const PREFIXES: [&str; 3] = ["/subsonic", "/jellyfin", "/share/"];
 
 /// Whether a path falls under compat case handling (matched
 /// case-insensitively).

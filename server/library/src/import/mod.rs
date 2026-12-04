@@ -97,7 +97,8 @@ use super::publish::planner::{
 use super::publish::publisher::{JoinedAlbum, copy_folder, joined_album};
 use super::publish::remove::{self, Probe, Refusal, Target};
 use super::publish::snapshots::sha256_hex;
-use super::publish::{PublishError, TagUpdates};
+use super::publish::snapshots::{BlobOwner, SnapshotStore};
+use super::publish::{GeneratedOutput, OutputKind, PictureRef, PublishError, TagUpdates};
 use super::removal::TargetFault;
 use super::scan::models::{Availability, EffectivePolicy};
 use super::scan::roots::{LibraryRoot, RootRegistry};
@@ -271,6 +272,9 @@ pub enum ImportError {
     /// A local-only album the library already has a live album of: its
     /// name, its release or its release group. The sentence says which.
     AlreadyInLibrary(String),
+    /// The tag writer refused a downloaded file without risking data loss or
+    /// corruption (corrupt/unparseable frames, verification mismatch, etc.).
+    TagRefused(String),
 }
 
 /// What a source's stream headers say, read through the opener its copy uses.
@@ -297,6 +301,7 @@ fn stream_header(
 fn store_fault(error: PublishError) -> ImportError {
     match error {
         PublishError::Interrupted(cause) => ImportError::Busy(cause),
+        PublishError::TagRefused(detail) => ImportError::TagRefused(detail.message),
         other => ImportError::LocalFault(other.to_string()),
     }
 }
@@ -335,6 +340,27 @@ struct Placement {
     copy_folder: Option<(String, String)>,
     /// See [`ImportSource::set_aside`].
     set_aside: bool,
+    /// Normalize malformed tag headers during staging when requested by an
+    /// active management profile.
+    normalize_tags: bool,
+    /// Picture bytes that must be present in the blob store under the bundle
+    /// id before staging writes embedded pictures.
+    embedded_blobs: Vec<(String, Vec<u8>)>,
+}
+
+/// An external cover file planned for an imported album.
+struct PlannedExternalCover {
+    dest_rel: String,
+    bytes: Vec<u8>,
+}
+
+/// Active automatic management state resolved for a single-pass import.
+struct SinglePassPlan {
+    stored: droppedneedle_kernel::runtime_config::sections::LibraryManagement,
+    pinned: super::management::models::PinnedProfile,
+    origin: super::management::models::Origin,
+    cover: Option<super::management::enrich::Cover>,
+    deferred_sources: bool,
 }
 
 /// Finished downloads brought into the library, and the MusicBrainz and
@@ -355,6 +381,9 @@ pub struct Imports {
     /// AcoustID for files being imported, keyed per call and keeping
     /// nothing; off while no AcoustID key is set.
     pub fingerprints: Arc<dyn super::identify::sources::FingerprintSource>,
+    /// Cover art, genres, credits, and lyrics enrichment used by import
+    /// artwork toggles and single-pass auto-managed imports.
+    pub(crate) enrichment: Arc<dyn super::management::enrich::EnrichmentPort>,
 }
 
 impl Imports {
@@ -441,18 +470,21 @@ impl Imports {
         }
         let registry = self.core.live_registry();
         // Settings that do not read never mean the default layout.
-        let script = self
+        let library_settings = self
             .settings
             .library
             .read()
-            .ok_or_else(|| fault("the library settings cannot be read".to_owned()))?
-            .naming_script
-            .clone();
+            .ok_or_else(|| fault("the library settings cannot be read".to_owned()))?;
+        let script = library_settings.naming_script.clone();
+        let import_write_tags = library_settings.import_write_tags;
+        let import_embed_artwork = library_settings.import_embed_artwork;
+        let import_external_cover = library_settings.import_external_cover;
+        let import_move_sidecars = library_settings.import_move_sidecars;
         let task_dir = staging_rel(import.staging.as_deref().unwrap_or(&import.task_id));
         let named_only = local.map(LocalOnlyAlbum::release);
-        let release = named_only.as_ref().unwrap_or(&import.release);
+        let initial_release = named_only.as_ref().unwrap_or(&import.release);
         let (prepared, replaced_snapshot) =
-            self.collect_import_sources(import, release, &registry, open_source)?;
+            self.collect_import_sources(import, initial_release, &registry, open_source)?;
         // A folder reached through a link into another takes no managed
         // writes.
         let left_out = left_out(
@@ -462,6 +494,46 @@ impl Imports {
                 .map(|root| ResolvedRoot::of(&root.id, &root.path))
                 .collect::<Vec<_>>(),
         );
+        let ctx_initial = ImportPlanContext {
+            import,
+            release: initial_release,
+            registry: &registry,
+            script: &script,
+            task_dir: &task_dir,
+            local,
+            left_out: &left_out,
+            write_tags: import_write_tags,
+        };
+        let (join_lookup, replaced) = JoinLookup::new(join, &ctx_initial, &prepared.sources);
+        // A join's folders are judged by where its files land, beside
+        // their copy; the publish lock reads the copy again and refuses a
+        // plan it no longer holds.
+        let (join, early_joined, early_folders) =
+            join_lookup.read(&self.db, "import.join_folders")?;
+        let (mut root, dests) =
+            self.choose_import_root(&ctx_initial, &prepared, join.is_some(), &early_folders)?;
+        let mut placements = build_placements(&ctx_initial, root.policy, prepared, dests)?;
+
+        // When automatic management is active and current for this root and
+        // import origin, apply the root's pinned profile directly during
+        // import so files are tagged, named, and placed in a single pass.
+        let (enriched_release, mut single_pass) = if local.is_none()
+            && join.is_none()
+            && import.extras.is_empty()
+            && !left_out.contains(&root.id)
+        {
+            self.try_plan_single_pass(
+                import,
+                &root,
+                initial_release,
+                &registry,
+                open_source,
+                &mut placements,
+            )?
+        } else {
+            (None, None)
+        };
+        let release = enriched_release.as_ref().unwrap_or(initial_release);
         let ctx = ImportPlanContext {
             import,
             release,
@@ -470,16 +542,33 @@ impl Imports {
             task_dir: &task_dir,
             local,
             left_out: &left_out,
+            write_tags: import_write_tags,
         };
-        let (join_lookup, replaced) = JoinLookup::new(join, &ctx, &prepared.sources);
-        // A join's folders are judged by where its files land, beside
-        // their copy; the publish lock reads the copy again and refuses a
-        // plan it no longer holds.
-        let (join, early_joined, early_folders) =
-            join_lookup.read(&self.db, "import.join_folders")?;
-        let (mut root, dests) =
-            self.choose_import_root(&ctx, &prepared, join.is_some(), &early_folders)?;
-        let mut placements = build_placements(&ctx, root.policy, prepared, dests)?;
+        let join_lookup = JoinLookup {
+            given: join_lookup.given,
+            keyed: join_lookup.keyed,
+            release,
+            wanted: join_lookup.wanted,
+            discs: join_lookup.discs,
+        };
+
+        // When automatic management is off/stale for this root, honor the
+        // granular import artwork toggles (`import_embed_artwork` and
+        // `import_external_cover`) with a single front-cover fetch.
+        let standard_cover = if single_pass.is_none()
+            && local.is_none()
+            && (import_embed_artwork || import_external_cover)
+        {
+            self.fetch_import_cover(release)
+        } else {
+            None
+        };
+        if single_pass.is_none()
+            && import_embed_artwork
+            && let Some(cover) = standard_cover.as_ref()
+        {
+            apply_standard_embedded_cover(cover, open_source, &mut placements);
+        }
 
         // The commit seals the match against this document and makes no
         // outside call, so it is kept first. A local-only album has none.
@@ -495,91 +584,282 @@ impl Imports {
                 })?;
         }
 
-        let mut cell = self
-            .core
-            .publish
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Read under the lock, so an import that waited out another write
-        // sees the switch as it is now. It waits like a missing folder.
-        if crate::publish::session::switched_off(&self.core.live_registry()) {
-            tracing::info!("a landing waits: the library is switched off");
-            return Err(ImportError::LibraryOff);
-        }
-        cell.refresh(&registry, &self.core.root_dirs)
-            .map_err(store_fault)?;
-        self.ensure_staging_settled(&mut cell, &task_dir)?;
-        let open = cell.open().map_err(store_fault)?;
-        // The album the files join and the folder of each joined file's
-        // copy, in one read.
-        let (lock_join, joined, folders) = join_lookup.read(&self.db, "import.join_state")?;
-        if lock_join != join || joined != early_joined || folders != early_folders {
-            tracing::info!(
-                task_dir,
-                "a landing is planned again: the album it joins changed"
-            );
-            return Err(ImportError::LibraryChanged(
-                "the album these files join changed".to_owned(),
-            ));
-        }
-        // Read under the lock, so two uploads of one album never both go
-        // in as local-only albums.
-        if let Some(local) = local {
-            self.ensure_no_local_twin(&task_dir, local)?;
-        }
-        let staged_dir =
-            finalize_root_and_policies(&ctx, &open.sandbox, &folders, &mut root, &mut placements)?;
-        let bundle_id = self.core.ids.new_id();
-        let resolve_ctx = ResolveContext {
-            import,
-            root: &root,
-            bundle_id: &bundle_id,
-            replaced_snapshot: &replaced_snapshot,
-            join: join.as_ref(),
-            joined: joined.as_ref(),
-            replaced: &replaced,
-        };
-        let mut resolved =
-            self.resolve_placements_and_removals(&resolve_ctx, &open.sandbox, placements)?;
-        if resolved.placements.is_empty() {
-            return Ok(ImportedAlbum {
-                bundle_id: String::new(),
-                album_id: String::new(),
-                paths: Vec::new(),
-                skipped: resolved.skipped,
-                blocked: resolved.blocked,
-                tags_kept: 0,
-            });
-        }
-        let sidecar_dests = self.sidecar_dests(
-            &root,
-            &open.sandbox,
-            &resolved.placements,
-            sidecars,
-            &mut resolved.claimed,
+        self.ensure_staging_settled(&registry, &task_dir)?;
+        let mut initial_roots = vec![root.id.clone()];
+        initial_roots.extend(
+            replaced_snapshot
+                .indexed
+                .iter()
+                .map(|copy| copy.root_id.clone()),
         );
-        let result = self.stage_and_publish_bundle(
-            open,
-            PublishInput {
-                ctx: &ctx,
-                root: &root,
-                bundle_id: &bundle_id,
-                staged_dir: &staged_dir,
-                join: &join,
-                replaced: &replaced,
-                placements: &resolved.placements,
-                removals: resolved.removals,
-                sidecars,
-                sidecar_dests: &sidecar_dests,
-                open_source,
-            },
-        );
+        let _initial_root_guard = self.core.root_activity.enter_publish(initial_roots);
+
+        let (resolved, sidecar_dests, external_cover, staged_dir, bundle_id, result) =
+            if let Some(local) = local {
+                // Hold the exclusive write lock across the local-twin check and
+                // publish so two concurrent uploads of one album never both land
+                // as local-only albums.
+                let mut cell = self
+                    .core
+                    .publish
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if crate::publish::session::switched_off(&self.core.live_registry()) {
+                    tracing::info!("a landing waits: the library is switched off");
+                    return Err(ImportError::LibraryOff);
+                }
+                cell.refresh(&registry, &self.core.root_dirs)
+                    .map_err(store_fault)?;
+                let open = cell.open_ref().map_err(store_fault)?;
+                let (lock_join, joined, folders) =
+                    join_lookup.read(&self.db, "import.join_state")?;
+                if lock_join != join || joined != early_joined || folders != early_folders {
+                    tracing::info!(
+                        task_dir,
+                        "a landing is planned again: the album it joins changed"
+                    );
+                    return Err(ImportError::LibraryChanged(
+                        "the album these files join changed".to_owned(),
+                    ));
+                }
+                self.ensure_no_local_twin(&task_dir, local)?;
+                let staged_dir = finalize_root_and_policies(
+                    &ctx,
+                    &open.sandbox,
+                    &folders,
+                    &mut root,
+                    &mut placements,
+                )?;
+                let _final_root_guard = self.core.root_activity.enter_publish([root.id.clone()]);
+                let bundle_id = self.core.ids.new_id();
+                let resolve_ctx = ResolveContext {
+                    import,
+                    root: &root,
+                    bundle_id: &bundle_id,
+                    replaced_snapshot: &replaced_snapshot,
+                    join: join.as_ref(),
+                    joined: joined.as_ref(),
+                    replaced: &replaced,
+                };
+                let mut resolved =
+                    self.resolve_placements_and_removals(&resolve_ctx, &open.sandbox, placements)?;
+                if resolved.placements.is_empty() {
+                    return Ok(ImportedAlbum {
+                        bundle_id: String::new(),
+                        album_id: String::new(),
+                        paths: Vec::new(),
+                        skipped: resolved.skipped,
+                        blocked: resolved.blocked,
+                        tags_kept: 0,
+                    });
+                }
+                let sidecar_dests = if import_move_sidecars {
+                    self.sidecar_dests(
+                        &root,
+                        &open.sandbox,
+                        &resolved.placements,
+                        sidecars,
+                        None,
+                        &mut resolved.claimed,
+                    )
+                } else {
+                    Vec::new()
+                };
+                let result = self.stage_and_publish_bundle(
+                    open,
+                    PublishInput {
+                        ctx: &ctx,
+                        root: &root,
+                        bundle_id: &bundle_id,
+                        staged_dir: &staged_dir,
+                        join: &join,
+                        replaced: &replaced,
+                        placements: &resolved.placements,
+                        removals: resolved.removals.clone(),
+                        sidecars,
+                        sidecar_dests: &sidecar_dests,
+                        external_cover: None,
+                        open_source,
+                    },
+                );
+                (resolved, sidecar_dests, None, staged_dir, bundle_id, result)
+            } else {
+                let (resolved, sidecar_dests, external_cover, staged_dir, bundle_id) = {
+                    let cell = self
+                        .core
+                        .read_open_publish(&registry)
+                        .map_err(store_fault)?;
+                    if crate::publish::session::switched_off(&self.core.live_registry()) {
+                        tracing::info!("a landing waits: the library is switched off");
+                        return Err(ImportError::LibraryOff);
+                    }
+                    let open = cell.open_ref().map_err(store_fault)?;
+                    let (lock_join, joined, folders) =
+                        join_lookup.read(&self.db, "import.join_state")?;
+                    if lock_join != join || joined != early_joined || folders != early_folders {
+                        tracing::info!(
+                            task_dir,
+                            "a landing is planned again: the album it joins changed"
+                        );
+                        return Err(ImportError::LibraryChanged(
+                            "the album these files join changed".to_owned(),
+                        ));
+                    }
+                    let staged_dir = finalize_root_and_policies(
+                        &ctx,
+                        &open.sandbox,
+                        &folders,
+                        &mut root,
+                        &mut placements,
+                    )?;
+                    let bundle_id = self.core.ids.new_id();
+                    let resolve_ctx = ResolveContext {
+                        import,
+                        root: &root,
+                        bundle_id: &bundle_id,
+                        replaced_snapshot: &replaced_snapshot,
+                        join: join.as_ref(),
+                        joined: joined.as_ref(),
+                        replaced: &replaced,
+                    };
+                    let mut resolved = self.resolve_placements_and_removals(
+                        &resolve_ctx,
+                        &open.sandbox,
+                        placements,
+                    )?;
+                    if resolved.placements.is_empty() {
+                        return Ok(ImportedAlbum {
+                            bundle_id: String::new(),
+                            album_id: String::new(),
+                            paths: Vec::new(),
+                            skipped: resolved.skipped,
+                            blocked: resolved.blocked,
+                            tags_kept: 0,
+                        });
+                    }
+                    let sidecar_dests = match single_pass.as_ref() {
+                        Some(plan) if !plan.pinned.profile.organization.move_sidecars => Vec::new(),
+                        Some(plan) => self.sidecar_dests(
+                            &root,
+                            &open.sandbox,
+                            &resolved.placements,
+                            sidecars,
+                            Some(&plan.pinned.profile.organization.sidecar_patterns),
+                            &mut resolved.claimed,
+                        ),
+                        None if !import_move_sidecars => Vec::new(),
+                        None => self.sidecar_dests(
+                            &root,
+                            &open.sandbox,
+                            &resolved.placements,
+                            sidecars,
+                            None,
+                            &mut resolved.claimed,
+                        ),
+                    };
+                    let (external_cover, defer_single_pass_cover) = self.plan_external_cover(
+                        &root,
+                        &open.sandbox,
+                        &resolved.placements,
+                        &sidecar_dests,
+                        single_pass.as_ref(),
+                        standard_cover.as_ref(),
+                        import_external_cover,
+                        &mut resolved.claimed,
+                    );
+                    if defer_single_pass_cover && let Some(plan) = single_pass.as_mut() {
+                        plan.deferred_sources = true;
+                    }
+                    (
+                        resolved,
+                        sidecar_dests,
+                        external_cover,
+                        staged_dir,
+                        bundle_id,
+                    )
+                };
+                let _final_root_guard = self.core.root_activity.enter_publish([root.id.clone()]);
+                let claimed_tracks: Vec<String> = resolved
+                    .placements
+                    .iter()
+                    .map(|placement| placement.track_id.clone())
+                    .chain(
+                        resolved
+                            .removals
+                            .iter()
+                            .map(|removal| removal.track_id.clone()),
+                    )
+                    .collect();
+                let claimed_dests: Vec<super::publish::CollisionKey> =
+                    resolved
+                        .placements
+                        .iter()
+                        .map(|placement| {
+                            super::publish::paths::collision_key(&root.id, &placement.dest_rel)
+                        })
+                        .chain(sidecar_dests.iter().map(|(_, _, dest)| {
+                            super::publish::paths::collision_key(&root.id, dest)
+                        }))
+                        .chain(external_cover.as_ref().map(|cover| {
+                            super::publish::paths::collision_key(&root.id, &cover.dest_rel)
+                        }))
+                        .chain(resolved.removals.iter().map(|removal| {
+                            super::publish::paths::collision_key(
+                                &removal.seal.root_id,
+                                &removal.seal.relative_path,
+                            )
+                        }))
+                        .collect();
+                let _in_flight = self
+                    .core
+                    .in_flight
+                    .try_claim(claimed_tracks, [], claimed_dests)
+                    .map_err(|error| ImportError::Occupied(error.to_string()))?;
+                let cell = self
+                    .core
+                    .read_open_publish(&registry)
+                    .map_err(store_fault)?;
+                if crate::publish::session::switched_off(&self.core.live_registry()) {
+                    tracing::info!("a landing waits: the library is switched off");
+                    return Err(ImportError::LibraryOff);
+                }
+                let open = cell.open_ref().map_err(store_fault)?;
+                let result = self.stage_and_publish_bundle(
+                    open,
+                    PublishInput {
+                        ctx: &ctx,
+                        root: &root,
+                        bundle_id: &bundle_id,
+                        staged_dir: &staged_dir,
+                        join: &join,
+                        replaced: &replaced,
+                        placements: &resolved.placements,
+                        removals: resolved.removals.clone(),
+                        sidecars,
+                        sidecar_dests: &sidecar_dests,
+                        external_cover: external_cover.as_ref(),
+                        open_source,
+                    },
+                );
+                (
+                    resolved,
+                    sidecar_dests,
+                    external_cover,
+                    staged_dir,
+                    bundle_id,
+                    result,
+                )
+            };
+        let _ = (&sidecar_dests, &external_cover);
         // A publish that did not settle waits for recovery, which reads the
         // provenance record: the folder stays until the leftover sweep.
         match self.db.read_blocking("import.staging_settled", |conn| {
             Ok::<_, PublishError>(staging_settled(conn, &task_dir)?)
         }) {
-            Ok(true) => remove_staging(&staged_dir),
+            Ok(true) => {
+                remove_staging(&staged_dir);
+                self.drop_import_blob_refs(&bundle_id);
+            }
             Ok(false) => tracing::warn!(
                 dir = %staged_dir.display(),
                 "import staging folder kept: its publish waits for recovery"
@@ -592,7 +872,6 @@ impl Imports {
         }
         let bundle = result?;
         self.core.sweep_soon();
-        drop(cell);
 
         // The commit sealed the match on this album and queued it for
         // automatic management.
@@ -608,6 +887,21 @@ impl Imports {
             })
             .map_err(|error| fault(format!("the catalog could not be read: {error}")))?
             .ok_or_else(|| fault("imported track is not in the catalog".to_owned()))?;
+        // When single-pass auto-management completed cleanly with zero
+        // deferred sources, record the completed job and managed track state
+        // so the automatic queue immediately settles with ALREADY_MANAGED and
+        // never performs a second write or move.
+        if let Some(plan) = single_pass
+            && !plan.deferred_sources
+            && resolved.skipped.is_empty()
+            && resolved.blocked.is_empty()
+            && resolved
+                .placements
+                .iter()
+                .all(|placement| placement.policy == EffectivePolicy::Automatic)
+        {
+            self.record_single_pass_managed(&registry, &plan, &album_id, &release.id, &bundle);
+        }
         // The commit sealed the match; its artist proofs and links follow
         // in their own write, so they can never fail the publish.
         if local.is_none() {
@@ -810,7 +1104,7 @@ impl Imports {
     /// the next pass plans afresh and finds the files owned.
     fn ensure_staging_settled(
         &self,
-        cell: &mut crate::publish::session::PublishCell,
+        registry: &RootRegistry,
         task_dir: &str,
     ) -> Result<(), ImportError> {
         let settled = self
@@ -822,7 +1116,16 @@ impl Imports {
         if settled {
             return Ok(());
         }
-        cell.retry_held().map_err(store_fault)?;
+        {
+            let mut cell = self
+                .core
+                .publish
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cell.refresh(registry, &self.core.root_dirs)
+                .map_err(store_fault)?;
+            cell.retry_held().map_err(store_fault)?;
+        }
         let attention = self
             .db
             .read_blocking("import.staging_needs_attention", |conn| {
@@ -1061,7 +1364,7 @@ impl Imports {
     /// bundle and publish it atomically.
     fn stage_and_publish_bundle(
         &self,
-        open: &mut crate::publish::session::OpenPublish,
+        open: &crate::publish::session::OpenPublish,
         input: PublishInput<'_>,
     ) -> Result<PlanBundle, ImportError> {
         let fault = |message: String| ImportError::LocalFault(message);
@@ -1076,8 +1379,41 @@ impl Imports {
             removals,
             sidecars,
             sidecar_dests,
+            external_cover,
             open_source,
         } = input;
+        // Persist any planned picture and external cover blobs under this
+        // bundle before staging writes embedded art or generated outputs.
+        let mut blobs_to_keep: BTreeMap<String, &[u8]> = BTreeMap::new();
+        for placement in placements {
+            if placement.policy == EffectivePolicy::LocalMetadata {
+                continue;
+            }
+            for (sha, bytes) in &placement.embedded_blobs {
+                blobs_to_keep.entry(sha.clone()).or_insert(bytes.as_slice());
+            }
+        }
+        let external_cover_output = if let Some(cover) = external_cover {
+            let sha = sha256_hex(&cover.bytes);
+            blobs_to_keep
+                .entry(sha.clone())
+                .or_insert(cover.bytes.as_slice());
+            Some(GeneratedOutput {
+                dest_root: root.id.clone(),
+                dest_rel: cover.dest_rel.clone(),
+                sha256: sha,
+                size: cover.bytes.len() as u64,
+                kind: OutputKind::Artwork,
+                replaces: None,
+                put_back: false,
+            })
+        } else {
+            None
+        };
+        if !blobs_to_keep.is_empty() {
+            let slices: Vec<&[u8]> = blobs_to_keep.values().copied().collect();
+            self.keep_import_blobs(bundle_id, &slices)?;
+        }
         // Where a file sits on the join's release, when the import matched
         // that release (an extra file has no place).
         let joined_track = |track: &super::matching::ReleaseTrack| {
@@ -1108,6 +1444,7 @@ impl Imports {
         };
         let mut items = Vec::with_capacity(placements.len());
         let mut next_sidecar = 0usize;
+        let mut pending_cover = external_cover_output;
         for placement in placements {
             let staged = open
                 .sandbox
@@ -1138,12 +1475,21 @@ impl Imports {
                         dest_root: root.id.clone(),
                         dest_rel: dest_rel.clone(),
                         fingerprint,
+                        rewritten: None,
                     }),
                     Err(error) => tracing::info!(
                         %error,
                         "an import leaves a sidecar it could not copy where it was"
                     ),
                 }
+            }
+            let outputs: Vec<GeneratedOutput> = pending_cover.take().into_iter().collect();
+            let mut capabilities = vec![Capability::SameRootMove];
+            if !placement.tags.is_empty() {
+                capabilities.push(Capability::Metadata);
+            }
+            if placement.tags.pictures().is_some() || !outputs.is_empty() {
+                capabilities.push(Capability::Artwork);
             }
             items.push(PlanItem {
                 track_id: placement.track_id.clone(),
@@ -1163,11 +1509,7 @@ impl Imports {
                     mapping_revision: 0,
                 },
                 override_revision: 0,
-                capabilities: if placement.tags.is_empty() {
-                    vec![Capability::SameRootMove]
-                } else {
-                    vec![Capability::Metadata, Capability::SameRootMove]
-                },
+                capabilities,
                 format: placement.format,
                 managed_updates: placement.tags.clone(),
                 sidecars: carried,
@@ -1182,9 +1524,11 @@ impl Imports {
                     ..dest_policy(placement.policy)
                 }),
                 replaces: None,
-                outputs: Vec::new(),
+                outputs,
                 removals: Vec::new(),
                 sealed: None,
+                normalize_tags: placement.normalize_tags,
+                raw_header_restore: None,
             });
         }
         write_provenance(staged_dir, ctx.import, bundle_id, &items)
@@ -1207,6 +1551,7 @@ impl Imports {
                 guard: None,
             }),
             from_match: false,
+            commit_as_undone: false,
         };
         let token_hash = sha256_hex(bundle.id.as_bytes());
         let live = SealRecheck {
@@ -1261,16 +1606,28 @@ impl Imports {
         sandbox: &super::publish::Sandbox,
         placements: &[Placement],
         sidecars: &[SidecarSource],
+        explicit_patterns: Option<&[String]>,
         claimed: &mut std::collections::HashSet<super::publish::CollisionKey>,
     ) -> Vec<(usize, usize, String)> {
         if sidecars.is_empty() {
             return Vec::new();
         }
-        let patterns =
-            super::management::profile::sidecar_patterns(&self.settings.management, &root.id);
+        let patterns: Vec<Vec<char>> = match explicit_patterns {
+            Some(patterns) => patterns
+                .iter()
+                .map(|pattern| {
+                    crate::publish::paths::fold_component(pattern)
+                        .chars()
+                        .collect()
+                })
+                .collect(),
+            None => {
+                super::management::profile::sidecar_patterns(&self.settings.management, &root.id)
+            }
+        };
         let mut dests = Vec::new();
         for (ordinal, sidecar) in sidecars.iter().enumerate() {
-            let folded = caseless::default_case_fold_str(&sidecar.rel);
+            let folded = crate::publish::paths::fold_component(&sidecar.rel);
             if !super::management::planner::sidecar_match(&patterns, &folded) {
                 continue;
             }
@@ -1400,6 +1757,867 @@ impl Imports {
             })
             .map_err(store_fault)
     }
+
+    /// When automatic management is active and current for `root` and
+    /// `import.origin`, plan tags, embedded artwork, and paths directly from
+    /// that root's pinned management profile so the album lands in a single
+    /// write and move. Returns `(None, None)` when automatic management is
+    /// off, stale, or falls back to standard import.
+    #[allow(clippy::type_complexity)]
+    fn try_plan_single_pass(
+        &self,
+        import: &DownloadImport,
+        root: &LibraryRoot,
+        release: &Release,
+        registry: &RootRegistry,
+        open_source: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
+        placements: &mut [Placement],
+    ) -> Result<(Option<Release>, Option<SinglePassPlan>), ImportError> {
+        use super::management::enrich::{
+            Credits, LyricsAnswer, PlanEnrichmentMode, gather, lyrics as fetch_lyrics,
+        };
+        use super::management::models::Origin;
+        use super::management::planner::Overrides;
+        use super::management::profile::{self, CompiledScripts, FileInput};
+        use super::management::settings::{
+            activation_is_current_for_root, migration_carry_applies_for_root,
+        };
+
+        if root.policy != EffectivePolicy::Automatic {
+            return Ok((None, None));
+        }
+        let Some(stored) = self.settings.management.read() else {
+            return Ok((None, None));
+        };
+        let Some(assignment) = stored
+            .root_assignments
+            .iter()
+            .find(|assignment| assignment.root_id == root.id)
+        else {
+            return Ok((None, None));
+        };
+        if !assignment.enabled {
+            return Ok((None, None));
+        }
+        let (trigger_on, origin) = match import.origin {
+            ImportOrigin::Download => (assignment.automatic_acquisitions, Origin::Acquisition),
+            ImportOrigin::Drop | ImportOrigin::Folder => {
+                (assignment.automatic_drop_imports, Origin::DropImport)
+            }
+        };
+        if !trigger_on {
+            return Ok((None, None));
+        }
+        let root_policy_rev = crate::policy::scan_root_revision(root);
+        let global_policy_rev = self
+            .core
+            .policy_revision()
+            .unwrap_or_else(|_| registry.fingerprint().to_owned());
+        let active = activation_is_current_for_root(
+            &stored,
+            assignment,
+            Some(&root_policy_rev),
+            &global_policy_rev,
+        ) || migration_carry_applies_for_root(
+            &stored,
+            assignment,
+            Some(&root_policy_rev),
+            &global_policy_rev,
+        );
+        if !active {
+            return Ok((None, None));
+        }
+        let Ok(pinned) = profile::pin_assignment(&stored, assignment) else {
+            return Ok((None, None));
+        };
+        let scripts = CompiledScripts::new(&pinned);
+        let mut effective_release = release.clone();
+        let extras = gather(
+            &*self.enrichment,
+            &self.identify_store,
+            &pinned,
+            &mut effective_release,
+            true,
+            true,
+            PlanEnrichmentMode::LiveFetch,
+            true,
+        );
+        let has_acoustid_key = self
+            .settings
+            .library
+            .read()
+            .is_some_and(|lib| !lib.acoustid_api_key.expose().trim().is_empty());
+        let wants_acoustid = has_acoustid_key
+            && pinned.profile.metadata.enabled
+            && pinned.profile.metadata.fields.iter().any(|field| {
+                matches!(field.field.as_str(), "acoustid_id" | "acoustid_fingerprint")
+                    && !matches!(
+                        field.mode,
+                        droppedneedle_kernel::runtime_config::sections::FieldMode::Disabled
+                            | droppedneedle_kernel::runtime_config::sections::FieldMode::Preserve
+                    )
+                    && !pinned
+                        .profile
+                        .metadata
+                        .preserve_fields
+                        .iter()
+                        .any(|preserved| preserved == &field.field)
+            });
+        let mut deferred_sources = extras.cover_deferred
+            || extras.credits == Credits::Unavailable
+            || extras.names == Credits::Unavailable
+            || pinned.profile.enrichment.replaygain.enabled
+            || wants_acoustid
+            || (pinned.profile.enrichment.lyrics.enabled
+                && pinned.profile.enrichment.lyrics.write_synced);
+
+        let overrides = Overrides::default();
+        let organization = &pinned.profile.organization;
+        let names_path = organization.rename_enabled || organization.move_enabled;
+        if names_path
+            && extras.names == Credits::Unavailable
+            && super::management::enrich::script_names_wanted(&pinned)
+        {
+            return Ok((None, None));
+        }
+
+        let mut planned_updates: Vec<(String, TagUpdates, bool, Vec<(String, Vec<u8>)>)> =
+            Vec::with_capacity(placements.len());
+
+        for placement in placements.iter() {
+            let format = placement.format;
+            let format_name = format.as_str().to_owned();
+            let writable = super::tags::save::writable(format);
+            let bytes = match read_source_bytes(&placement.source, open_source) {
+                Ok(bytes) => bytes,
+                Err(_) => return Ok((None, None)),
+            };
+            let normalize_file = writable
+                && pinned.profile.metadata.enabled
+                && pinned.profile.metadata.normalize_tags
+                && super::tags::save::raw_header::needs_structural_healing(format, &bytes);
+            let doc = match super::tags::save::read_document_bytes(&placement.source, &bytes) {
+                Ok(fields) => super::publish::staging::document_from_fields(fields),
+                Err(_) if normalize_file => super::publish::TagDocument::empty(),
+                Err(_) => return Ok((None, None)),
+            };
+            let id3v23 = if normalize_file {
+                super::tags::save::id3_lands_as_v23_bytes(&placement.source, &bytes)
+                    .unwrap_or(false)
+            } else {
+                match super::tags::save::id3_lands_as_v23_bytes(&placement.source, &bytes) {
+                    Ok(flag) => flag,
+                    Err(_) => return Ok((None, None)),
+                }
+            };
+            let track_lyrics = fetch_lyrics(
+                &*self.enrichment,
+                &pinned.profile.enrichment.lyrics,
+                &effective_release,
+                &placement.track,
+                true,
+                PlanEnrichmentMode::LiveFetch,
+            );
+            if pinned.profile.enrichment.lyrics.enabled && track_lyrics == LyricsAnswer::Deferred {
+                deferred_sources = true;
+            }
+            let Ok(mut tag_plan) = profile::plan_tags(
+                &pinned,
+                &scripts,
+                &FileInput {
+                    release: &effective_release,
+                    track: &placement.track,
+                    doc: &doc,
+                    format: &format_name,
+                    id3v23,
+                    writable,
+                    overrides: &overrides,
+                    extras: &extras,
+                    track_id: "",
+                    lyrics: &track_lyrics,
+                },
+            ) else {
+                return Ok((None, None));
+            };
+            if !tag_plan.deferred.is_empty() {
+                deferred_sources = true;
+            }
+            let mut embedded_blobs = Vec::new();
+            if writable {
+                let Ok(blobs) =
+                    plan_single_pass_pictures(&pinned, &extras, &doc, &mut tag_plan.updates)
+                else {
+                    return Ok((None, None));
+                };
+                embedded_blobs = blobs;
+            }
+            let dest_rel = if names_path {
+                match render_profile_dest(
+                    &pinned,
+                    &effective_release,
+                    root,
+                    &placement.track,
+                    &placement.dest_rel,
+                    placement.format,
+                    &placement.header,
+                    &tag_plan.desired,
+                ) {
+                    Ok(rendered) => rendered,
+                    Err(_) => return Ok((None, None)),
+                }
+            } else {
+                placement.dest_rel.clone()
+            };
+            match root.policy_for(&root.path.join(&dest_rel)) {
+                EffectivePolicy::Excluded => return Err(excluded_refusal(root, &dest_rel)),
+                EffectivePolicy::LocalMetadata => return Ok((None, None)),
+                EffectivePolicy::Automatic => {}
+            }
+            planned_updates.push((dest_rel, tag_plan.updates, normalize_file, embedded_blobs));
+        }
+
+        for (placement, (dest_rel, updates, normalize_file, embedded_blobs)) in
+            placements.iter_mut().zip(planned_updates)
+        {
+            placement.dest_rel = dest_rel;
+            placement.tags = updates;
+            placement.normalize_tags = normalize_file;
+            placement.embedded_blobs = embedded_blobs;
+        }
+
+        Ok((
+            Some(effective_release),
+            Some(SinglePassPlan {
+                stored: (**stored).clone(),
+                pinned,
+                origin,
+                cover: extras.cover,
+                deferred_sources,
+            }),
+        ))
+    }
+
+    /// Fetch the album front cover once for standard (non-auto-managed)
+    /// imports when `import_embed_artwork` or `import_external_cover` is on.
+    fn fetch_import_cover(&self, release: &Release) -> Option<super::management::enrich::Cover> {
+        if release.release_group_id.is_empty() && release.id.is_empty() {
+            return None;
+        }
+        super::management::enrich::wait(self.enrichment.front_cover(
+            &release.release_group_id,
+            &release.id,
+            true,
+        ))
+        .flatten()
+    }
+
+    /// Plan an external `cover.<ext>` output beside the imported album's
+    /// tracks when enabled either by the active single-pass management profile
+    /// or by `TypedLibrary.import_external_cover`. Respects the non-shared
+    /// folder guard, skips folders that already hold a cover file or received
+    /// a cover sidecar, and claims the collision key so `in_flight` tracks it.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_external_cover(
+        &self,
+        root: &LibraryRoot,
+        sandbox: &super::publish::Sandbox,
+        placements: &[Placement],
+        sidecar_dests: &[(usize, usize, String)],
+        single_pass: Option<&SinglePassPlan>,
+        standard_cover: Option<&super::management::enrich::Cover>,
+        import_external_cover: bool,
+        claimed: &mut std::collections::HashSet<super::publish::CollisionKey>,
+    ) -> (Option<PlannedExternalCover>, bool) {
+        use droppedneedle_kernel::runtime_config::sections::ArtworkOutputFormat;
+
+        if placements.is_empty()
+            || placements
+                .iter()
+                .any(|placement| placement.policy == EffectivePolicy::LocalMetadata)
+        {
+            return (None, false);
+        }
+        let (cover, max_size, format, local_patterns, defer_on_existing_cover): (
+            &super::management::enrich::Cover,
+            i64,
+            ArtworkOutputFormat,
+            &[String],
+            bool,
+        ) = match single_pass {
+            Some(plan) => {
+                let art = &plan.pinned.profile.artwork;
+                if !art.external_enabled {
+                    return (None, false);
+                }
+                let Some(cover) = plan.cover.as_ref() else {
+                    return (None, false);
+                };
+                (
+                    cover,
+                    art.external_maximum_size,
+                    art.external_format,
+                    art.local_file_patterns.as_slice(),
+                    art.use_edition_cover,
+                )
+            }
+            None => {
+                if !import_external_cover {
+                    return (None, false);
+                }
+                let Some(cover) = standard_cover else {
+                    return (None, false);
+                };
+                (cover, 0, ArtworkOutputFormat::Original, &[], false)
+            }
+        };
+        let Some(rendered) =
+            super::management::enrich::render_cover(&cover.bytes, max_size, format)
+        else {
+            return (None, false);
+        };
+        let Some(folder) = shared_folder(placements.iter().map(|p| p.dest_rel.as_str())) else {
+            return (None, false);
+        };
+        let extension = cover_extension(&rendered.mime);
+        let dest_rel = format!("{folder}/cover.{extension}");
+        if root.policy_for(&root.path.join(&dest_rel)) != EffectivePolicy::Automatic {
+            return (None, false);
+        }
+        // Skip if a moved sidecar already placed a cover image in this folder.
+        // When the single-pass profile requests replacing existing artwork with
+        // the edition cover, defer to the automatic follow-up pass so it can
+        // replace the moved sidecar cleanly.
+        let sidecar_has_cover = sidecar_dests.iter().any(|(_, _, rel)| {
+            let parent = Path::new(rel)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let file_name = Path::new(rel)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            parent == folder
+                && (file_name.starts_with("cover.")
+                    || local_patterns
+                        .iter()
+                        .any(|pat| glob_match_ci(pat, &file_name)))
+        });
+        if sidecar_has_cover {
+            return (None, defer_on_existing_cover);
+        }
+        // Skip if a cover file already exists on disk in the destination folder.
+        let disk_has_cover = sandbox
+            .resolve_no_symlink(&root.id, &folder)
+            .ok()
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .is_some_and(|entries| {
+                entries.flatten().any(|entry| {
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    name.starts_with("cover.")
+                        || local_patterns.iter().any(|pat| glob_match_ci(pat, &name))
+                })
+            });
+        if disk_has_cover {
+            return (None, defer_on_existing_cover);
+        }
+        // Non-shared folder guard: never write cover.* into a folder that
+        // already holds indexed tracks of another album.
+        let prefix = format!("{folder}/");
+        let shared = self
+            .db
+            .read_blocking("import.cover_folder_shared", |conn| {
+                conn.query_row(
+                    sql::FOLDER_HAS_OTHER_ALBUM.text(),
+                    rusqlite::params![&root.id, &prefix],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(PublishError::from)
+            })
+            .unwrap_or(true);
+        if shared {
+            return (None, false);
+        }
+        let occupied = sandbox
+            .resolve_no_symlink(&root.id, &dest_rel)
+            .map(|dest| taken(&root.id, &dest, &[]))
+            .unwrap_or(true);
+        if occupied || !claimed.insert(super::publish::collision_key(&root.id, &dest_rel)) {
+            return (None, defer_on_existing_cover);
+        }
+        (
+            Some(PlannedExternalCover {
+                dest_rel,
+                bytes: rendered.bytes,
+            }),
+            false,
+        )
+    }
+
+    /// Persist temporary picture and external-cover blobs under `bundle_id`
+    /// so staging can read them by SHA-256 during publish.
+    fn keep_import_blobs(&self, bundle_id: &str, slices: &[&[u8]]) -> Result<(), ImportError> {
+        self.core
+            .blobs
+            .keep(
+                &self.db,
+                Lane::Background,
+                "import.keep_blobs",
+                slices,
+                |tx, shas| {
+                    let store = SnapshotStore::new(tx);
+                    for sha in shas {
+                        store.add_ref(sha, BlobOwner::Operation, bundle_id)?;
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(store_fault)
+    }
+
+    /// Release temporary operation blob references held for `bundle_id` once
+    /// the import publish has settled.
+    fn drop_import_blob_refs(&self, bundle_id: &str) {
+        if let Err(error) =
+            self.db
+                .write_blocking(Lane::Background, "import.drop_blob_refs", |tx| {
+                    tx.execute(sql::DROP_IMPORT_BLOB_REFS.text(), [bundle_id])?;
+                    Ok::<_, PublishError>(())
+                })
+        {
+            tracing::warn!(%error, bundle_id, "temporary import blob references not released");
+        }
+    }
+
+    /// Record the completed management job and managed track states for a
+    /// single-pass auto-managed import so the automatic worker sees the album
+    /// as already organized and performs zero second write or move.
+    fn record_single_pass_managed(
+        &self,
+        registry: &RootRegistry,
+        plan: &SinglePassPlan,
+        album_id: &str,
+        release_mbid: &str,
+        bundle: &PlanBundle,
+    ) {
+        use super::management::automatic::path_revision;
+        use super::management::models::{JobIntent, JobMode, Selection, SelectionKind};
+        use super::management::profile;
+        use super::management::store::{ManagedMark, NewJob, insert_completed_job, mark_managed};
+
+        let path_revisions: Vec<Option<String>> = match self.core.read_open_publish(registry) {
+            Ok(cell) => match cell.open_ref() {
+                Ok(open) => bundle
+                    .items
+                    .iter()
+                    .map(|item| path_revision(&open.sandbox, &item.dest_root, &item.dest_rel))
+                    .collect(),
+                Err(_) => return,
+            },
+            Err(_) => return,
+        };
+        let revisions = profile::revisions(&plan.stored, &plan.pinned, registry.fingerprint());
+        let selection = Selection {
+            kind: SelectionKind::Albums,
+            ids: vec![album_id.to_owned()],
+            catalog_filter: None,
+        };
+        let Ok(selection_json) = serde_json::to_string(&selection) else {
+            return;
+        };
+        let Ok(profile_snapshot_json) = serde_json::to_string(&plan.pinned) else {
+            return;
+        };
+        let intent = JobIntent::default();
+        let summary = super::management::models::Summary {
+            bundle_count: 1,
+            selected_item_count: Some(bundle.items.len() as i64),
+            item_count: bundle.items.len() as i64,
+            eligible_count: bundle.items.len() as i64,
+            ..super::management::models::Summary::default()
+        };
+        let job_id = self.core.ids.new_id();
+        let now = self.core.clock.now_secs();
+        let outcome = self.db.write_blocking(
+            Lane::Background,
+            "import.record_single_pass_managed",
+            |tx| {
+                let album_identity = crate::identify::sqlite::read_album_identity(tx, album_id)?;
+                let Some(album_identity) = album_identity else {
+                    return Ok::<_, super::management::models::ManagementError>(());
+                };
+                if album_identity.release_mbid.as_deref() != Some(release_mbid) {
+                    return Ok(());
+                }
+                insert_completed_job(
+                    tx,
+                    &NewJob {
+                        id: &job_id,
+                        mode: JobMode::AutomaticApply.as_str(),
+                        origin: plan.origin,
+                        requested_by: None,
+                        idempotency_key: None,
+                        selection_json: &selection_json,
+                        profile_snapshot_json: &profile_snapshot_json,
+                        revisions: &revisions,
+                        catalog_revision: 0,
+                        now,
+                        expires_at: now,
+                        target_root_id: None,
+                        linked_job_id: None,
+                        summary: &summary,
+                        intent: &intent,
+                        proposed_settings_revision: None,
+                    },
+                    "SUCCEEDED",
+                    bundle.items.len() as i64,
+                )?;
+                for (item, path_rev) in bundle.items.iter().zip(path_revisions) {
+                    let track_identity =
+                        crate::identify::sqlite::read_track_identity(tx, &item.track_id)?;
+                    let Some(track_identity) = track_identity else {
+                        continue;
+                    };
+                    let override_revision =
+                        super::management::planner::overrides(tx, album_id, &item.track_id)?
+                            .revision;
+                    mark_managed(
+                        tx,
+                        &ManagedMark {
+                            track_id: &item.track_id,
+                            root_id: &item.dest_root,
+                            profile_id: &plan.pinned.profile.id,
+                            profile_revision: &revisions.profile,
+                            naming_revision: &revisions.naming,
+                            override_revision,
+                            job_id: &job_id,
+                            album_identity_revision: Some(album_identity.row_revision),
+                            track_identity_revision: Some(track_identity.row_revision),
+                            release_mbid: album_identity.release_mbid.as_deref(),
+                            release_track_mbid: track_identity.release_track_mbid.as_deref(),
+                            path_revision: path_rev,
+                            found_sha256: None,
+                            sources_deferred: false,
+                        },
+                        now,
+                    )?;
+                }
+                Ok(())
+            },
+        );
+        if let Err(error) = outcome {
+            tracing::warn!(
+                %error,
+                album_id,
+                "single-pass managed state not recorded; automatic queue will settle the album"
+            );
+        }
+    }
+}
+
+/// Read an import source file's bytes through the caller's opener seam.
+fn read_source_bytes(
+    path: &Path,
+    open_source: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
+) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut file = open_source(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Apply `import_embed_artwork` to standard (non-auto-managed) placements
+/// without altering text tags when `import_write_tags` is false.
+fn apply_standard_embedded_cover(
+    cover: &super::management::enrich::Cover,
+    open_source: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
+    placements: &mut [Placement],
+) {
+    use droppedneedle_kernel::runtime_config::sections::ArtworkOutputFormat;
+    let Some(rendered) =
+        super::management::enrich::render_cover(&cover.bytes, 0, ArtworkOutputFormat::Original)
+    else {
+        return;
+    };
+    let cover_sha = sha256_hex(&rendered.bytes);
+    let front = PictureRef::new(3, rendered.mime, "", cover_sha.clone(), None);
+    if !front.recordable() {
+        return;
+    }
+    for placement in placements {
+        if !super::tags::save::writable(placement.format) {
+            continue;
+        }
+        let existing_doc = read_source_bytes(&placement.source, open_source)
+            .ok()
+            .and_then(|bytes| {
+                super::tags::save::read_document_bytes(&placement.source, &bytes).ok()
+            })
+            .map(super::publish::staging::document_from_fields);
+        let Some(doc) = existing_doc else {
+            continue;
+        };
+        let Some(existing) = doc.pictures else {
+            continue;
+        };
+        if !existing.iter().all(PictureRef::recordable) {
+            continue;
+        }
+        if existing
+            .iter()
+            .find(|pic| pic.kind == 3)
+            .is_some_and(|pic| pic.sha256 == cover_sha)
+        {
+            continue;
+        }
+        let mut pictures = vec![front.clone()];
+        let front_at = existing.iter().position(|pic| pic.kind == 3);
+        let mut blobs = vec![(cover_sha.clone(), rendered.bytes.clone())];
+        let mut missing_bytes = false;
+        for (idx, pic) in existing.into_iter().enumerate() {
+            if Some(idx) == front_at {
+                continue;
+            }
+            if let Some(bytes) = doc.picture_bytes.get(&pic.sha256) {
+                blobs.push((pic.sha256.clone(), bytes.clone()));
+                pictures.push(pic);
+            } else {
+                missing_bytes = true;
+                break;
+            }
+        }
+        if missing_bytes {
+            continue;
+        }
+        placement.tags.set_pictures(pictures);
+        placement.embedded_blobs = blobs;
+    }
+}
+
+/// Plan embedded pictures for a single-pass auto-managed file, matching
+/// `management::planner::plan_pictures`.
+fn plan_single_pass_pictures(
+    pinned: &super::management::models::PinnedProfile,
+    extras: &super::management::enrich::AlbumExtras,
+    doc: &super::publish::TagDocument,
+    updates: &mut TagUpdates,
+) -> Result<Vec<(String, Vec<u8>)>, ()> {
+    let art = &pinned.profile.artwork;
+    let metadata = &pinned.profile.metadata;
+    let scrub = metadata.enabled
+        && metadata.scrub_unmanaged_tags
+        && !metadata.preserve_embedded_art_during_scrub;
+    if !art.embedded_enabled && !scrub {
+        return Ok(Vec::new());
+    }
+    let Some(existing) = doc.pictures.clone() else {
+        return Ok(Vec::new());
+    };
+    let current_front = existing.iter().find(|picture| picture.kind == 3);
+    let mut new_cover: Option<(PictureRef, Vec<u8>)> = None;
+    if art.embedded_enabled
+        && let Some(cover) = &extras.cover
+        && let Some(rendered) = super::management::enrich::render_cover(
+            &cover.bytes,
+            art.embedded_maximum_size,
+            art.embedded_format,
+        )
+    {
+        let new_sha = sha256_hex(&rendered.bytes);
+        let holds_it = current_front.is_some_and(|front| front.sha256 == new_sha);
+        let larger = art.never_replace_with_smaller
+            && current_front
+                .and_then(|front| doc.picture_bytes.get(&front.sha256))
+                .and_then(|bytes| {
+                    let fmt = image::guess_format(bytes).ok()?;
+                    image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt)
+                        .into_dimensions()
+                        .ok()
+                })
+                .is_some_and(|(w, h)| {
+                    u64::from(w) * u64::from(h)
+                        > u64::from(rendered.width) * u64::from(rendered.height)
+                });
+        if !holds_it && !larger {
+            new_cover = Some((
+                PictureRef::new(3, rendered.mime, "", new_sha, None),
+                rendered.bytes,
+            ));
+        }
+    }
+    let mut pictures: Vec<PictureRef> = Vec::new();
+    match &new_cover {
+        Some((picture, _)) => pictures.push(picture.clone()),
+        None if art.embedded_enabled || !scrub => pictures.extend(current_front.cloned()),
+        None => {}
+    }
+    if !scrub {
+        let front_at = existing.iter().position(|picture| picture.kind == 3);
+        pictures.extend(
+            existing
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| Some(*idx) != front_at)
+                .map(|(_, picture)| picture.clone()),
+        );
+    }
+    let unchanged = pictures.len() == existing.len()
+        && pictures
+            .iter()
+            .zip(&existing)
+            .all(|(planned, held)| planned.same_picture(held));
+    if unchanged {
+        return Ok(Vec::new());
+    }
+    if !existing.iter().chain(&pictures).all(PictureRef::recordable) {
+        return Err(());
+    }
+    let mut blobs = Vec::new();
+    for picture in &pictures {
+        match &new_cover {
+            Some((cover, bytes)) if cover.sha256 == picture.sha256 => {
+                blobs.push((picture.sha256.clone(), bytes.clone()));
+            }
+            _ => {
+                let Some(bytes) = doc.picture_bytes.get(&picture.sha256) else {
+                    return Ok(Vec::new());
+                };
+                blobs.push((picture.sha256.clone(), bytes.clone()));
+            }
+        }
+    }
+    updates.set_pictures(pictures);
+    Ok(blobs)
+}
+
+/// Render a destination relative path from a pinned Management profile's
+/// naming script, multi-disc script, and path rules, matching
+/// `management::planner::destination`.
+#[allow(clippy::too_many_arguments)]
+fn render_profile_dest(
+    pinned: &super::management::models::PinnedProfile,
+    release: &Release,
+    root: &LibraryRoot,
+    track: &super::matching::ReleaseTrack,
+    fallback_dest: &str,
+    format: AudioFormat,
+    header: &HeaderInfo,
+    fields: &BTreeMap<String, Vec<String>>,
+) -> Result<String, ()> {
+    use super::management::{profile, script};
+
+    let organization = &pinned.profile.organization;
+    let naming = match &pinned.multi_disc_naming_script {
+        Some(multi) if release.media.len() > 1 => multi,
+        _ => &pinned.naming_script,
+    };
+    let disc = track.disc.max(1);
+    let medium = release.media.iter().find(|medium| medium.position == disc);
+    let (album_artist_disambiguation, artist_disambiguation) =
+        profile::artist_disambiguations(release, track);
+    let primary_album_artist = match profile::primary_album_artist(
+        release,
+        &profile::main_artist_naming(&pinned.profile, release),
+    ) {
+        Some(name) => name,
+        None if super::management::enrich::naming_scripts_read(
+            pinned,
+            &["primary_album_artist"],
+        ) =>
+        {
+            return Err(());
+        }
+        None => String::new(),
+    };
+    let ext = script::cased_extension(format.as_str(), organization.compatibility.extension_case);
+    let facts = profile::NamingFacts {
+        extension: &ext,
+        codec: format.as_str(),
+        bit_rate: header.bitrate_kbps.map(i64::from),
+        sample_rate: header.sample_rate.map(i64::from),
+        bit_depth: header.bit_depth.map(i64::from),
+        medium_format: medium.and_then(|m| m.format.clone()).unwrap_or_default(),
+        medium_number: i64::from(disc),
+        album_disambiguation: release.disambiguation.clone().unwrap_or_default(),
+        album_artist_disambiguation,
+        artist_disambiguation,
+        primary_album_artist,
+    };
+    let variables = profile::naming_variables(fields, &facts);
+    let mut matched_template: Option<&str> = None;
+    for rule in &organization.path_rules {
+        let expr = script::compile_expression(&rule.condition, 1, 1).map_err(|_| ())?;
+        let truthy = script::evaluate(&expr, &variables, &mut script::Budget::default())
+            .map_err(|_| ())?
+            .truthy();
+        if truthy {
+            matched_template = Some(rule.template.as_str());
+            break;
+        }
+    }
+    let template_source = matched_template.unwrap_or(&naming.source);
+    let rendered = script::render_path(
+        template_source,
+        &variables,
+        &organization.compatibility,
+        &root.path.to_string_lossy(),
+    )
+    .map_err(|_| ())?;
+    let rendered_path = Path::new(&rendered);
+    let fallback_path = Path::new(fallback_dest);
+    let parent = if organization.move_enabled {
+        rendered_path.parent()
+    } else {
+        fallback_path.parent()
+    };
+    let name = if organization.rename_enabled {
+        rendered_path.file_name()
+    } else {
+        fallback_path.file_name()
+    };
+    let Some(name) = name else {
+        return Err(());
+    };
+    let combined = match parent {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+        _ => PathBuf::from(name),
+    };
+    Ok(combined.to_string_lossy().into_owned())
+}
+
+fn cover_extension(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        _ => "jpg",
+    }
+}
+
+fn glob_match_ci(pattern: &str, name_lower: &str) -> bool {
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let s: Vec<char> = name_lower.chars().collect();
+    let (mut pi, mut si) = (0usize, 0usize);
+    let (mut star_pi, mut star_si) = (None, 0usize);
+    while si < s.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_si = si;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_si += 1;
+            si = star_si;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 type ImportSourceEntry<'a> = (&'a PathBuf, super::matching::ReleaseTrack, &'a [String]);
@@ -1412,6 +2630,7 @@ struct ImportPlanContext<'a> {
     task_dir: &'a str,
     local: Option<&'a LocalOnlyAlbum>,
     left_out: &'a [String],
+    write_tags: bool,
 }
 
 struct PreparedSources<'a> {
@@ -1544,6 +2763,7 @@ struct PublishInput<'a> {
     removals: Vec<RemoveItem>,
     sidecars: &'a [SidecarSource],
     sidecar_dests: &'a [(usize, usize, String)],
+    external_cover: Option<&'a PlannedExternalCover>,
     open_source: &'a dyn Fn(&Path) -> std::io::Result<std::fs::File>,
 }
 
@@ -1609,8 +2829,9 @@ fn build_placements(
                 super::tags::save::accepts(&super::tags::TagEdit::new(field, values.clone()))
             })
         });
-        // A local-only album keeps its tags as they came.
-        if ctx.local.is_some() || !super::tags::save::writable(format) {
+        // A local-only album, non-writable formats, or imports with
+        // `import_write_tags` disabled keep their tags as they came.
+        if ctx.local.is_some() || !ctx.write_tags || !super::tags::save::writable(format) {
             tags.clear();
         }
         let tags = TagUpdates::from_fields(tags)
@@ -1633,6 +2854,8 @@ fn build_placements(
                 .files
                 .get(ordinal)
                 .is_some_and(|file| file.set_aside),
+            normalize_tags: false,
+            embedded_blobs: Vec::new(),
         });
     }
     Ok(placements)
@@ -1726,6 +2949,8 @@ fn finalize_root_and_policies(
         }
         if placement.policy == EffectivePolicy::LocalMetadata {
             placement.tags = TagUpdates::new();
+            placement.embedded_blobs.clear();
+            placement.normalize_tags = false;
         }
     }
     Ok(staged_dir)

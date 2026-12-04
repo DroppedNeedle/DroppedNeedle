@@ -8,7 +8,7 @@
 -->
 <script lang="ts">
 	import '$lib/features/player/components/now-playing.css';
-	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { playerStore, REPEAT_LABELS } from '$lib/features/player/state/player.svelte';
 	import { eqStore } from '$lib/features/player/state/eq.svelte';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import EqPanel from '$lib/features/player/components/EqPanel.svelte';
@@ -39,6 +39,8 @@
 		ChevronsLeft,
 		ChevronsRight,
 		Shuffle,
+		Repeat,
+		Repeat1,
 		Sparkles,
 		Dices,
 		ListMusic,
@@ -487,6 +489,15 @@
 									active={playerStore.shuffleEnabled}
 									aria-pressed={playerStore.shuffleEnabled}
 									onclick={() => playerStore.toggleShuffle()}
+								/>
+								<IconButton
+									size="sm"
+									icon={playerStore.repeatMode === 'one' ? Repeat1 : Repeat}
+									label={REPEAT_LABELS[playerStore.repeatMode]}
+									active={playerStore.repeatMode !== 'off'}
+									aria-pressed={playerStore.repeatMode !== 'off'}
+									disabled={!playerStore.canRepeat}
+									onclick={() => playerStore.cycleRepeat()}
 								/>
 								<div class="indicator">
 									{#if playerStore.upcomingQueueLength > 0}

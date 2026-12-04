@@ -181,7 +181,7 @@ impl Rig {
             .remove("settings_revision");
         settings["root_assignments"] = json!([{
             "root_id": "music",
-            "profile_id": droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID,
+            "profile_id": droppedneedle_library::management::settings::TAG_FILES_ONLY_PROFILE_ID,
             "enabled": false,
             "overrides": {"metadata_enabled": true},
         }]);
@@ -414,6 +414,7 @@ pub(super) fn ambiguous_from(facts: &LocalAlbumFacts) -> RecallResult {
         .tracks
         .iter()
         .filter_map(|track| track.release_mbid.clone())
+        .filter(|mbid| mbid != REL_1 && mbid != REL_2)
         .collect();
     let release = |group: &str, id: &str| Release {
         id: id.to_owned(),
@@ -914,7 +915,7 @@ pub(super) async fn activate_automatic_folder(
         }
         None => assignments.push(json!({
             "root_id": "music",
-            "profile_id": droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID,
+            "profile_id": droppedneedle_library::management::settings::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID,
             "enabled": true,
             "automatic_scan_discovered": true,
             "automatic_custom_editions": custom_editions,
@@ -1008,6 +1009,7 @@ pub(super) async fn management_run(
                 expected_row_revision: detail.job.row_revision,
                 idempotency_key: format!("apply-{}", handle.job_id),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )
@@ -1051,6 +1053,7 @@ pub(super) async fn management_apply(
                 expected_row_revision: detail.job.row_revision,
                 idempotency_key: format!("apply-{}", handle.job_id),
                 confirmation: true,
+                selection: None,
             },
             "admin",
         )
@@ -1157,6 +1160,7 @@ impl ManagedLibrary {
             )
             .expect("admin row");
         let mut settings = lm::initial_settings();
+        settings.profiles.push(lm::picard_style_organizer_profile());
         for profile in settings
             .profiles
             .iter_mut()
@@ -1208,10 +1212,42 @@ impl ManagedLibrary {
             .await
     }
 
+    /// Plant `tracks` copies of the fixture as one album in `folder` under a
+    /// chosen library root, scan, identify it and confirm the match.
+    pub(super) async fn add_album_in_root(
+        &self,
+        root_id: &str,
+        root_dir: &Path,
+        folder: &str,
+        tracks: usize,
+    ) -> (String, Vec<String>) {
+        self.add_album_in_root_from(
+            root_id,
+            root_dir,
+            folder,
+            &vec!["management_full.flac"; tracks],
+            |_| {},
+        )
+        .await
+    }
+
     /// [`Self::add_album`] from these fixtures, one track each, with the
     /// editions changed by `edition` before the match is confirmed.
     pub(super) async fn add_album_from(
         &self,
+        folder: &str,
+        fixtures: &[&str],
+        edition: impl Fn(&mut Release),
+    ) -> (String, Vec<String>) {
+        self.add_album_in_root_from("music", &self.music, folder, fixtures, edition)
+            .await
+    }
+
+    /// [`Self::add_album_from`] into an explicit root id and directory.
+    pub(super) async fn add_album_in_root_from(
+        &self,
+        root_id: &str,
+        root_dir: &Path,
         folder: &str,
         fixtures: &[&str],
         edition: impl Fn(&mut Release),
@@ -1227,7 +1263,7 @@ impl ManagedLibrary {
                 .and_then(|extension| extension.to_str())
                 .expect("fixture extension");
             let rel = format!("{folder}/{number:02}.{extension}");
-            let file = plant(&self.music, &rel, fixture);
+            let file = plant(root_dir, &rel, fixture);
             // Its own title, so no two files are named alike.
             let mut edits = vec![TagEdit::verbatim(
                 TagField::Title,
@@ -1252,7 +1288,8 @@ impl ManagedLibrary {
             save_tags(&file, &edits).expect("track retagged");
             relative.push(rel);
         }
-        self.index_album(nth, &relative, edition).await
+        self.index_album_in_root(root_id, nth, &relative, edition)
+            .await
     }
 
     /// The fixture planted byte for byte, never retagged, as the only file
@@ -1281,13 +1318,25 @@ impl ManagedLibrary {
         relative: &[String],
         edition: impl Fn(&mut Release),
     ) -> (String, Vec<String>) {
+        self.index_album_in_root("music", nth, relative, edition)
+            .await
+    }
+
+    /// [`Self::index_album`] for an explicit root id.
+    pub(super) async fn index_album_in_root(
+        &self,
+        root_id: &str,
+        nth: u32,
+        relative: &[String],
+        edition: impl Fn(&mut Release),
+    ) -> (String, Vec<String>) {
         rescan(&self.library).await;
         let ids: Vec<String> = relative
             .iter()
             .map(|rel| {
                 self.library
                     .scan_store
-                    .track_at("music", rel)
+                    .track_at(root_id, rel)
                     .unwrap()
                     .expect("track indexed")
             })
@@ -1329,8 +1378,10 @@ impl ManagedLibrary {
                         job_id: dry_run.job_id,
                         preview_token: dry_run.preview_token,
                     }],
+                    preflight_proofs: Vec::new(),
                     expected_settings_revision: self.settings_revision(),
                     confirmation: true,
+                    organize_existing: false,
                 },
                 "admin",
             )
@@ -1544,9 +1595,10 @@ impl ManagedLibrary {
                         ids: ids.iter().map(|id| (*id).to_owned()).collect(),
                         catalog_filter: None,
                     },
-                    profile_id:
+                    profile_id: Some(
                         droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
                             .to_owned(),
+                    ),
                     expected_settings_revision: self.settings_revision(),
                     expected_policy_revision: self
                         .library
@@ -1557,6 +1609,8 @@ impl ManagedLibrary {
                     target_root_id: None,
                     overrides: None,
                     include_organized,
+                    fetch_online: true,
+                    stale_rules_only: false,
                 },
                 "admin",
             )
@@ -1617,9 +1671,10 @@ impl ManagedLibrary {
                         ids: vec![album.to_owned()],
                         catalog_filter: None,
                     },
-                    profile_id:
+                    profile_id: Some(
                         droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
                             .to_owned(),
+                    ),
                     expected_settings_revision: self.settings_revision(),
                     expected_policy_revision: self
                         .library
@@ -1630,6 +1685,8 @@ impl ManagedLibrary {
                     target_root_id: None,
                     overrides: Some(overrides),
                     include_organized: false,
+                    fetch_online: true,
+                    stale_rules_only: false,
                 },
                 "admin",
             )
@@ -1825,9 +1882,10 @@ impl ManagedLibrary {
                     ids: ids.iter().map(|id| (*id).to_owned()).collect(),
                     catalog_filter: None,
                 },
-                profile_id:
+                profile_id: Some(
                     droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
                         .to_owned(),
+                ),
                 expected_settings_revision: self.settings_revision(),
                 expected_policy_revision: self
                     .library
@@ -1838,6 +1896,8 @@ impl ManagedLibrary {
                 target_root_id: None,
                 overrides: None,
                 include_organized: false,
+                fetch_online: true,
+                stale_rules_only: false,
             },
         )
         .await

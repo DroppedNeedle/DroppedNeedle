@@ -1673,6 +1673,75 @@
         ]
       }
     },
+    "/api/v3/admin/users/{id}/display-name": {
+      "put": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Set one user's display name.",
+        "operationId": "admin_set_display_name",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisplayNameUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is empty or too long (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/admin/users/{id}/quota": {
       "get": {
         "tags": [
@@ -4536,7 +4605,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Start a Plex sign-in: mints a PIN, its browser URL, and the secret\nevery poll must present. 503 while Plex login is switched off.",
+        "summary": "Start a Plex sign-in: mints a PIN, its browser URL, and the secret\nevery poll must present. 503 while Plex login is switched off or no Plex\nserver is set up.",
         "operationId": "plex_start_handler",
         "responses": {
           "200": {
@@ -4560,7 +4629,7 @@
             }
           },
           "503": {
-            "description": "Plex login is off, or Plex is unreachable",
+            "description": "Plex login is off, no Plex server is set up, or Plex is unreachable",
             "content": {
               "application/json": {
                 "schema": {
@@ -7823,6 +7892,16 @@
               }
             }
           },
+          "412": {
+            "description": "Precondition failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "416": {
             "description": "Range not satisfiable",
             "content": {
@@ -9257,6 +9336,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HeldListResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/held/bulk": {
+      "post": {
+        "tags": [
+          "held"
+        ],
+        "summary": "Import or discard many entries (at most 25 a call). Import takes only\nthe files offering Import, Retry or \"Use this file\".\n`POST /api/v3/held/bulk`.",
+        "operationId": "bulk_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeldBulkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldBulkResponse"
                 }
               }
             }
@@ -12425,6 +12542,105 @@
           {
             "session": [
               "curator"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/albums/{album_id}/grouping-lock": {
+      "put": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Set or clear an album's grouping lock.",
+        "operationId": "set_album_grouping_lock",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "description": "Local album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupingLockBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Grouping lock updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupingLockResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown album",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The album changed since the page loaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
             ]
           }
         ]
@@ -18852,6 +19068,105 @@
         ]
       }
     },
+    "/api/v3/library/management/jobs/{job_id}/replan-failed": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Spawn a fresh preview containing only the live albums that failed in a\ncompleted job.",
+        "operationId": "replan_failed_management_job",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Completed management job id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementReplanFailedBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Re-plan preview queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementPreviewCreatedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Job not finished, no failed live albums remain, or library off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/management/operations": {
       "get": {
         "tags": [
@@ -19172,6 +19487,105 @@
         ]
       }
     },
+    "/api/v3/library/management/operations/{job_id}/undo": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Undo an applied operation directly when clean, or return a needs-review\nbreakdown when any bundle is blocked; in `preview` mode, queue a standard\nundo preview.",
+        "operationId": "undo_management_operation",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Management job id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementUndoBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Undo queued, previewed, or needs review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementUndoResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body or invalid bundle selection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not a finished apply, already undone, undo in progress, or the library is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/management/operations/{job_id}/undo-preview": {
       "post": {
         "tags": [
@@ -19271,6 +19685,210 @@
         ]
       }
     },
+    "/api/v3/library/management/organize": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Plan and directly apply up to `limit` clean confirmed albums with full\nsafety gates and undo journals.",
+        "operationId": "direct_organize_management",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementDirectOrganizeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Direct organize job queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementDirectOrganizeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad selection, profile, limit or destination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No clean albums available, conflicting idempotency key, library off, or no managed folders are enabled (NO_MANAGED_FOLDERS)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/overview": {
+      "get": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Live DB-only overview of Library Management pipeline counts, per-root\nsummaries, active job, and recent undoable apply handle.",
+        "operationId": "get_management_overview",
+        "responses": {
+          "200": {
+            "description": "Library management overview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementOverviewResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/preview-sample": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Stateless draft preview of an unsaved profile and optional scripts against\na real matched album (or a built-in example when the library has none).",
+        "operationId": "preview_management_sample",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SamplePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stateless 9-aspect sample receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementSampleReceiptResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid profile or draft script",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested album not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/management/previews": {
       "post": {
         "tags": [
@@ -19330,7 +19948,7 @@
             }
           },
           "409": {
-            "description": "Settings or library policy changed since the page loaded, or the library is off",
+            "description": "Settings or library policy changed since the page loaded, the library is off, or no managed folders are enabled (NO_MANAGED_FOLDERS)",
             "content": {
               "application/json": {
                 "schema": {
@@ -19400,6 +20018,285 @@
           },
           "404": {
             "description": "Unknown job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/previews/{job_id}/albums": {
+      "get": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "A page of a preview's planned files grouped by album bundle.",
+        "operationId": "list_management_preview_albums",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Management job id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` from the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after_bundle_ordinal",
+            "in": "query",
+            "description": "Keyset cursor: return album bundles strictly after this `bundle_ordinal`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Album bundles per page, 1 to 100 (default 25); more is read as 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Bucket classification for an album bundle in a preview.",
+              "enum": [
+                "ready",
+                "needs_call",
+                "organized"
+              ]
+            }
+          },
+          {
+            "name": "risk",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Risk classification for an album bundle in a preview.",
+              "enum": [
+                "worth_a_look",
+                "routine"
+              ]
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "change_kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What a planned file changes, to filter by.",
+              "enum": [
+                "tags",
+                "path",
+                "sidecars",
+                "artwork",
+                "lyrics",
+                "replaygain",
+                "no_change"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Case-insensitive substring filter on album title or album artist name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Album-grouped planned files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ManagementPlanAlbumView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad filter or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/previews/{job_id}/albums/{album_id}/replan": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Re-plan a single album in place inside a ready preview.",
+        "operationId": "replan_management_preview_album",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Management job id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "album_id",
+            "in": "path",
+            "description": "Local album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementReplanAlbumBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Re-planned album bundle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementReplanAlbumResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad action or alternate path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job or album",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision, expired preview, or library off",
             "content": {
               "application/json": {
                 "schema": {
@@ -19714,6 +20611,8 @@
                 "path",
                 "sidecars",
                 "artwork",
+                "lyrics",
+                "replaygain",
                 "no_change"
               ]
             }
@@ -20154,6 +21053,94 @@
           },
           "409": {
             "description": "Settings or library folders changed, or the library is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/tag-edits": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Submit a tag edit: queue a preview or apply immediately through the\nmanagement worker when `apply_immediately` is true.",
+        "operationId": "create_management_tag_edit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementTagEditPreviewBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tag edit queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementTagEditResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid edit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown track",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Settings or library folders changed, edit blocked, or the library is off",
             "content": {
               "application/json": {
                 "schema": {
@@ -26237,6 +27224,173 @@
         ]
       }
     },
+    "/api/v3/me/shares": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Your share links, and whether you may make one.",
+        "operationId": "list_my_shares",
+        "responses": {
+          "200": {
+            "description": "The caller's shares",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyShares"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Make a share link to a song, an album or a playlist.",
+        "operationId": "create_my_share",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewShare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new share",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyShare"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The expiry is past, or more than 500 songs (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sharing is off, or the caller is not an admin or trusted user who may download (FORBIDDEN)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing to share (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/shares/{share_id}": {
+      "delete": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Delete one of your share links: it stops opening at once.",
+        "operationId": "delete_my_share",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "description": "The share",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No share of the caller's has that id (NOT_FOUND)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/username": {
       "put": {
         "tags": [
@@ -26290,6 +27444,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "listens",
+            "in": "query",
+            "description": "Count the caller's imported ListenBrainz listens beside their plays here; defaults to their stored preference",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -26368,6 +27531,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "listens",
+            "in": "query",
+            "description": "Count the caller's imported ListenBrainz listens beside their plays here; defaults to their stored preference",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -36038,7 +37210,7 @@
         "tags": [
           "library management"
         ],
-        "summary": "Save settings that turn automatic management on, with their dry runs.",
+        "summary": "Save settings that turn automatic management on, with their sample checks\nor dry runs.",
         "operationId": "confirm_management_activation",
         "requestBody": {
           "content": {
@@ -36062,7 +37234,7 @@
             }
           },
           "400": {
-            "description": "Missing confirmation or proof, or a dry run token that is not valid",
+            "description": "Missing confirmation or proof, or a token that is not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -36102,7 +37274,7 @@
             }
           },
           "409": {
-            "description": "A dry run is stale or settings changed",
+            "description": "A sample check or dry run is stale or settings changed",
             "content": {
               "application/json": {
                 "schema": {
@@ -36288,6 +37460,84 @@
           },
           "404": {
             "description": "Unknown job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/settings/library-management/activation/preflight": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Stateless sample check for turning on automatic management for one library\nfolder. Strictly read-only: writes no jobs, plan rows, or blobs.",
+        "operationId": "preflight_management_activation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementActivationPreflightBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stratified sample receipt and signed proof token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivationPreflightResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The folder has no automatic trigger, or invalid settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Settings or library folders changed, or the library is off",
             "content": {
               "application/json": {
                 "schema": {
@@ -38156,6 +39406,16 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid Plex URL or missing token while login is enabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -38914,6 +40174,16 @@
               }
             }
           },
+          "412": {
+            "description": "Precondition failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "416": {
             "description": "Range not satisfiable",
             "content": {
@@ -39035,6 +40305,9 @@
           },
           "409": {
             "description": "A format was asked for and the server is not converting"
+          },
+          "412": {
+            "description": "Precondition failed"
           },
           "429": {
             "description": "Stream capacity exhausted"
@@ -40482,6 +41755,171 @@
           }
         }
       },
+      "ActivationPreflightAlbumView": {
+        "type": "object",
+        "description": "One sampled album in a stateless activation preflight response.",
+        "required": [
+          "local_album_id",
+          "album_title",
+          "stratum",
+          "bucket",
+          "risk",
+          "track_count",
+          "tag_change_count",
+          "path_change_count",
+          "sidecar_change_count",
+          "artwork_change_count",
+          "blocked_count",
+          "warning_count",
+          "will_fetch_on_apply",
+          "sample_paths",
+          "sample_tag_changes",
+          "warnings",
+          "blockers"
+        ],
+        "properties": {
+          "album_title": {
+            "type": "string"
+          },
+          "artist_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artwork_change_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blocked_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "bucket": {
+            "$ref": "#/components/schemas/AlbumBucket"
+          },
+          "local_album_id": {
+            "type": "string"
+          },
+          "path_change_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "risk": {
+            "$ref": "#/components/schemas/AlbumRiskTier"
+          },
+          "sample_paths": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SamplePathChangeView"
+            }
+          },
+          "sample_tag_changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SampleTagChangeView"
+            }
+          },
+          "sidecar_change_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stratum": {
+            "$ref": "#/components/schemas/PreflightStratum"
+          },
+          "tag_change_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "track_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warning_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "will_fetch_on_apply": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "ActivationPreflightResponse": {
+        "type": "object",
+        "description": "Stateless activation sample-check response. Nothing is written to the\ndatabase or disk.",
+        "required": [
+          "preflight_token",
+          "root_id",
+          "profile_revision",
+          "naming_revision",
+          "root_policy_revision",
+          "proposed_settings_revision",
+          "expires_at",
+          "total_root_albums",
+          "waiting_unorganized_albums",
+          "sampled_albums"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "number",
+            "format": "double"
+          },
+          "naming_revision": {
+            "type": "string"
+          },
+          "preflight_token": {
+            "type": "string"
+          },
+          "profile_revision": {
+            "type": "string"
+          },
+          "proposed_settings_revision": {
+            "type": "string"
+          },
+          "root_id": {
+            "type": "string"
+          },
+          "root_policy_revision": {
+            "type": "string"
+          },
+          "sampled_albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivationPreflightAlbumView"
+            }
+          },
+          "total_root_albums": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "waiting_unorganized_albums": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "ActiveCountResponse": {
         "type": "object",
         "description": "Bare count shape for badges.",
@@ -41093,6 +42531,15 @@
           }
         }
       },
+      "AlbumBucket": {
+        "type": "string",
+        "description": "Bucket classification for an album bundle in a preview.",
+        "enum": [
+          "ready",
+          "needs_call",
+          "organized"
+        ]
+      },
       "AlbumDetailView": {
         "allOf": [
           {
@@ -41103,12 +42550,17 @@
             "required": [
               "row_revision",
               "listing_revision",
+              "grouping_locked",
               "can_forget"
             ],
             "properties": {
               "can_forget": {
                 "type": "boolean",
                 "description": "True when the album has no files and can be forgotten by an admin."
+              },
+              "grouping_locked": {
+                "type": "boolean",
+                "description": "True when automatic rescans leave this album's track grouping fixed."
               },
               "listing_revision": {
                 "type": "integer",
@@ -41795,6 +43247,14 @@
             "description": "Run state after the request."
           }
         }
+      },
+      "AlbumRiskTier": {
+        "type": "string",
+        "description": "Risk classification for an album bundle in a preview.",
+        "enum": [
+          "worth_a_look",
+          "routine"
+        ]
       },
       "AlbumTrack": {
         "type": "object",
@@ -42774,6 +44234,56 @@
           "EDITION_AUTO_ACCEPTED",
           "STALE_SUBJECT"
         ]
+      },
+      "ApplySelection": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Apply every writable bundle except those listed in `exclude_bundle_ordinals`.",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "exclude_bundle_ordinals": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "all_writable"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Apply only the exact listed writable `bundle_ordinals`.",
+            "required": [
+              "bundle_ordinals",
+              "mode"
+            ],
+            "properties": {
+              "bundle_ordinals": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "selected_bundles"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Which albums of a ready preview to apply."
       },
       "ApprovalBatchItem": {
         "type": "object",
@@ -44443,7 +45953,7 @@
           },
           "use_edition_cover": {
             "type": "boolean",
-            "description": "Replace the album's cover (embedded, and its one `cover.*` file)\nwith the Cover Art Archive's front for an accepted exact release.\nThe replaced file goes to the recycle bin; Undo puts it back. Read\nonly while external artwork is on. Left out while off, so profiles\nand share codes saved before it keep their revisions and hashes.",
+            "description": "Replace the album's cover (embedded, and its one `cover.*` file when\nexternal artwork is on) with the Cover Art Archive's front for an\naccepted exact release. The replaced file goes to the recycle bin;\nUndo puts it back. Read while embedded or external artwork is on.\nLeft out while off, so profiles and share codes saved before it keep\ntheir revisions and hashes.",
             "default": false
           }
         }
@@ -46178,10 +47688,31 @@
             "description": "Contradictory track count.",
             "minimum": 0
           },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate release country code, when known."
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate release disambiguation, when known."
+          },
           "distance": {
             "type": "number",
             "format": "double",
             "description": "Matcher distance, 0 for a perfect match. Albums identify on their\nown at 0.20 or less; reviews show candidates up to 0.35."
+          },
+          "media_formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Candidate medium formats, when known."
           },
           "penalties": {
             "type": "array",
@@ -46193,6 +47724,13 @@
           "reason_code": {
             "type": "string",
             "description": "Reason code."
+          },
+          "release_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate release date, when known."
           },
           "release_group_mbid": {
             "type": "string",
@@ -46213,6 +47751,14 @@
           "supported_tracks": {
             "type": "integer",
             "description": "Supported track count.",
+            "minimum": 0
+          },
+          "total_tracks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Total tracks on the candidate release, when known.",
             "minimum": 0
           },
           "track_evidence": {
@@ -47049,6 +48595,17 @@
           "jellyfin_enabled": {
             "type": "boolean",
             "description": "Serve the Jellyfin API.",
+            "default": false
+          },
+          "share_max_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The longest a share link lasts, in days (1-3650).",
+            "default": 365
+          },
+          "shares_enabled": {
+            "type": "boolean",
+            "description": "Let admins and trusted users make share links that anyone can open.",
             "default": false
           },
           "subsonic_enabled": {
@@ -50943,6 +52500,20 @@
           "album_title": {
             "type": "string"
           },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate country code, when known."
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate release disambiguation, when known."
+          },
           "distance": {
             "type": "number",
             "format": "double",
@@ -50953,12 +52524,26 @@
             "description": "Files the release accounts for.",
             "minimum": 0
           },
+          "media_formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Candidate medium formats, when known."
+          },
           "penalties": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PenaltyView"
             },
             "description": "What the distance is made of, largest share first."
+          },
+          "release_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Candidate release date, when known."
           },
           "release_group_mbid": {
             "type": "string"
@@ -50973,6 +52558,21 @@
             "type": "number",
             "format": "double",
             "description": "One minus the distance."
+          },
+          "total_tracks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Total tracks on the candidate release, when known.",
+            "minimum": 0
+          },
+          "track_diffs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackDiffView"
+            },
+            "description": "Per-track local-vs-candidate diffs, when recorded."
           }
         }
       },
@@ -53834,6 +55434,51 @@
           }
         }
       },
+      "GroupingLockBody": {
+        "type": "object",
+        "description": "Request body for toggling an album's grouping lock.",
+        "required": [
+          "locked",
+          "expected_album_revision"
+        ],
+        "properties": {
+          "expected_album_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Album revision as last seen by the caller."
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "Whether automatic rescans are prevented from regrouping this album's tracks."
+          }
+        }
+      },
+      "GroupingLockResponse": {
+        "type": "object",
+        "description": "Result of toggling an album's grouping lock.",
+        "required": [
+          "local_album_id",
+          "grouping_locked",
+          "album_revision",
+          "catalog_revision"
+        ],
+        "properties": {
+          "album_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "catalog_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "grouping_locked": {
+            "type": "boolean"
+          },
+          "local_album_id": {
+            "type": "string"
+          }
+        }
+      },
       "HandBackAllResponse": {
         "type": "object",
         "description": "Answer to handing every album back.",
@@ -53925,6 +55570,92 @@
             "minimum": 0
           }
         }
+      },
+      "HeldBulkAction": {
+        "type": "string",
+        "description": "What a bulk action does to each entry.",
+        "enum": [
+          "import",
+          "discard"
+        ]
+      },
+      "HeldBulkItem": {
+        "type": "object",
+        "description": "One entry of a bulk action: what it did, or why it did nothing.",
+        "required": [
+          "entry_id",
+          "status"
+        ],
+        "properties": {
+          "done": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HeldActionResponse"
+              }
+            ],
+            "description": "What the action did, when it ran."
+          },
+          "entry_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed."
+          },
+          "status": {
+            "$ref": "#/components/schemas/HeldBulkStatus"
+          }
+        }
+      },
+      "HeldBulkRequest": {
+        "type": "object",
+        "description": "Bulk import or discard: these entries, at most 25.",
+        "required": [
+          "entry_ids",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/HeldBulkAction"
+          },
+          "entry_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "HeldBulkResponse": {
+        "type": "object",
+        "description": "A bulk action's results, in the order asked.",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldBulkItem"
+            }
+          }
+        }
+      },
+      "HeldBulkStatus": {
+        "type": "string",
+        "description": "How one entry of a bulk action went.",
+        "enum": [
+          "done",
+          "failed"
+        ]
       },
       "HeldEntryResponse": {
         "type": "object",
@@ -54785,6 +56516,15 @@
             "type": "boolean",
             "description": "Automatic edition acceptance.",
             "default": false
+          },
+          "unmatched_albums": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnmatchedAlbumsPolicy"
+              }
+            ],
+            "description": "How unmatched albums are handled by this profile.",
+            "default": "skip"
           }
         }
       },
@@ -56908,6 +58648,13 @@
                 },
                 "description": "Every tag field a profile can manage, in the editor's order, with\nthe genre row last."
               },
+              "organize_job_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Direct organize job queued when `organize_existing` was requested\nduring activation confirmation."
+              },
               "recycle_bin_warning": {
                 "oneOf": [
                   {
@@ -57479,6 +59226,26 @@
           "enabled": {
             "type": "boolean",
             "description": "Master switch: when false the app claims no new library work.",
+            "default": true
+          },
+          "import_embed_artwork": {
+            "type": "boolean",
+            "description": "Whether imports embed album cover art into audio files when automatic\nmanagement is off for the destination folder.",
+            "default": false
+          },
+          "import_external_cover": {
+            "type": "boolean",
+            "description": "Whether imports write an external `cover.*` file beside imported tracks\nwhen automatic management is off for the destination folder.",
+            "default": false
+          },
+          "import_move_sidecars": {
+            "type": "boolean",
+            "description": "Whether imports move recognized sidecar files alongside imported tracks\nwhen automatic management is off for the destination folder.",
+            "default": true
+          },
+          "import_write_tags": {
+            "type": "boolean",
+            "description": "Whether imports write release tags to audio files when automatic\nmanagement is off for the destination folder.",
             "default": true
           },
           "library_roots": {
@@ -58376,10 +60143,9 @@
       },
       "ManagementActivationConfirmBody": {
         "type": "object",
-        "description": "Save settings with the dry runs that confirm them.",
+        "description": "Save settings with the preflight sample checks and/or dry runs that confirm\nthem.",
         "required": [
           "settings",
-          "proofs",
           "expected_settings_revision"
         ],
         "properties": {
@@ -58389,6 +60155,26 @@
           "expected_settings_revision": {
             "type": "string"
           },
+          "organize_existing": {
+            "type": "boolean",
+            "description": "When true, immediately queue a Direct Organize run for existing clean\nalbums in the confirmed library folders."
+          },
+          "preflight_proof": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ManagementActivationPreflightProofBody"
+              }
+            ]
+          },
+          "preflight_proofs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagementActivationPreflightProofBody"
+            }
+          },
           "proofs": {
             "type": "array",
             "items": {
@@ -58397,6 +60183,76 @@
           },
           "settings": {
             "$ref": "#/components/schemas/LibraryManagementSettings"
+          }
+        }
+      },
+      "ManagementActivationPreflightBody": {
+        "type": "object",
+        "description": "Run a stateless sample check for turning on automatic management for one\nlibrary folder.",
+        "required": [
+          "root_id",
+          "settings",
+          "expected_settings_revision",
+          "expected_policy_revision"
+        ],
+        "properties": {
+          "expected_policy_revision": {
+            "type": "string"
+          },
+          "expected_settings_revision": {
+            "type": "string"
+          },
+          "root_id": {
+            "type": "string"
+          },
+          "sample_size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "settings": {
+            "$ref": "#/components/schemas/LibraryManagementSettings"
+          }
+        }
+      },
+      "ManagementActivationPreflightProofBody": {
+        "type": "object",
+        "description": "One stateless preflight sample check offered as proof.",
+        "required": [
+          "root_id",
+          "preflight_token",
+          "proposed_settings_revision",
+          "profile_revision",
+          "naming_revision",
+          "root_policy_revision"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "naming_revision": {
+            "type": "string"
+          },
+          "preflight_token": {
+            "type": "string"
+          },
+          "profile_revision": {
+            "type": "string"
+          },
+          "proposed_settings_revision": {
+            "type": "string"
+          },
+          "root_id": {
+            "type": "string"
+          },
+          "root_policy_revision": {
+            "type": "string"
           }
         }
       },
@@ -58472,6 +60328,17 @@
           },
           "preview_token": {
             "type": "string"
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ApplySelection"
+              }
+            ],
+            "description": "Optional selective bundle selection (defaults to all writable bundles)."
           }
         }
       },
@@ -58559,6 +60426,82 @@
           "sidecar_collision",
           "destination_created_after_preview"
         ]
+      },
+      "ManagementDirectOrganizeBody": {
+        "type": "object",
+        "description": "Plan and apply up to `limit` clean confirmed albums directly with automatic safety gates.",
+        "required": [
+          "selection",
+          "idempotency_key"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": "string"
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Optional cap on how many clean confirmed albums to include in this run.",
+            "minimum": 0
+          },
+          "overrides": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryManagementRootOverrides"
+              }
+            ]
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selection": {
+            "$ref": "#/components/schemas/ManagementSelectionBody"
+          },
+          "target_root_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ManagementDirectOrganizeResponse": {
+        "type": "object",
+        "description": "Handle returned when a direct-organize run is queued.",
+        "required": [
+          "job_id",
+          "selected_album_count",
+          "created_at",
+          "existing",
+          "operation"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "number",
+            "format": "double"
+          },
+          "existing": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/OperationView"
+          },
+          "selected_album_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
       },
       "ManagementDiscardBody": {
         "type": "object",
@@ -58659,15 +60602,21 @@
           "profile_revision",
           "activation_preview",
           "selection",
+          "bundle_count",
           "eligible_count",
           "warning_count",
-          "blocked_count"
+          "blocked_count",
+          "undo_available_count"
         ],
         "properties": {
           "activation_preview": {
             "type": "boolean"
           },
           "blocked_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bundle_count": {
             "type": "integer",
             "format": "int64"
           },
@@ -58711,6 +60660,17 @@
               "string",
               "null"
             ]
+          },
+          "undo_available_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "undo_expires_at": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
           },
           "warning_count": {
             "type": "integer",
@@ -59018,6 +60978,81 @@
           "clear"
         ]
       },
+      "ManagementOverviewResponse": {
+        "type": "object",
+        "description": "Pipeline counts, per-root breakdown, active job, and recent undoable apply.",
+        "required": [
+          "total_albums",
+          "matched_albums",
+          "needs_identification_albums",
+          "organized_albums",
+          "stale_rules_albums",
+          "waiting_clean_albums",
+          "needs_call_albums",
+          "excluded_albums",
+          "roots"
+        ],
+        "properties": {
+          "active_job": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OverviewActiveJob"
+              }
+            ]
+          },
+          "excluded_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "matched_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "needs_call_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "needs_identification_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organized_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "recent_undoable_apply": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OverviewUndoableApply"
+              }
+            ]
+          },
+          "roots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OverviewRootSummary"
+            }
+          },
+          "stale_rules_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waiting_clean_albums": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ManagementPhase": {
         "type": "string",
         "description": "Where a management job is: planning its files, a preview waiting to be\napplied, writing (applying, undoing or restoring originals), or done.\nThe worker takes a queued job in any phase but `ready` and `complete`.",
@@ -59077,6 +61112,68 @@
           }
         }
       },
+      "ManagementPlanAlbumView": {
+        "type": "object",
+        "description": "One album bundle in a preview, with display metadata and all of its planned files.",
+        "required": [
+          "bundle_ordinal",
+          "title",
+          "has_cover",
+          "bucket",
+          "risk",
+          "will_fetch_on_apply",
+          "items"
+        ],
+        "properties": {
+          "album_artist_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bucket": {
+            "$ref": "#/components/schemas/AlbumBucket"
+          },
+          "bundle_ordinal": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "has_cover": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagementPlanItemView"
+            }
+          },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "risk": {
+            "$ref": "#/components/schemas/AlbumRiskTier"
+          },
+          "title": {
+            "type": "string"
+          },
+          "will_fetch_on_apply": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "ManagementPlanItemView": {
         "type": "object",
         "description": "One planned file.",
@@ -59089,7 +61186,8 @@
           "artwork_choices",
           "diff",
           "capability",
-          "collisions"
+          "collisions",
+          "will_fetch_on_apply"
         ],
         "properties": {
           "artwork_choices": {
@@ -59190,6 +61288,13 @@
               "string",
               "null"
             ]
+          },
+          "will_fetch_on_apply": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Uncached enrichment sources deferred during fast local-cache-only preview."
           }
         }
       },
@@ -59198,7 +61303,6 @@
         "description": "Make a preview.",
         "required": [
           "selection",
-          "profile_id",
           "expected_settings_revision",
           "expected_policy_revision"
         ],
@@ -59210,6 +61314,10 @@
           "expected_settings_revision": {
             "type": "string",
             "description": "The settings revision the page loaded; refused when it moved."
+          },
+          "fetch_online": {
+            "type": "boolean",
+            "description": "Fetch uncached online metadata, artwork, lyrics, ReplayGain, and AcoustID\nduring preview planning. Defaults to false (fast local-cache-only preview)."
           },
           "idempotency_key": {
             "type": [
@@ -59234,10 +61342,18 @@
             "description": "Switches for this run only, on top of the profile."
           },
           "profile_id": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit profile override. When omitted or null, each folder\nuses its own assigned rule set and folder overrides."
           },
           "selection": {
             "$ref": "#/components/schemas/ManagementSelectionBody"
+          },
+          "stale_rules_only": {
+            "type": "boolean",
+            "description": "Plan only albums previously organized under older rules (excluding\nexcluded and taken-over albums)."
           },
           "target_root_id": {
             "type": [
@@ -59489,6 +61605,56 @@
           }
         }
       },
+      "ManagementReplanAlbumBody": {
+        "type": "object",
+        "description": "Re-plan a single album inline inside a ready preview.",
+        "required": [
+          "expected_operation_row_revision",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ReplanAction"
+          },
+          "expected_operation_row_revision": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ManagementReplanAlbumResponse": {
+        "type": "object",
+        "description": "Outcome of an inline single-album re-plan.",
+        "required": [
+          "album",
+          "summary",
+          "operation_row_revision"
+        ],
+        "properties": {
+          "album": {
+            "$ref": "#/components/schemas/ManagementPlanAlbumView"
+          },
+          "operation_row_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ManagementSummaryView"
+          }
+        }
+      },
+      "ManagementReplanFailedBody": {
+        "type": "object",
+        "description": "Spawn a fresh preview containing only the failed live albums of a completed job.",
+        "required": [
+          "idempotency_key"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
       "ManagementResolveView": {
         "type": "object",
         "description": "A closed write.",
@@ -59604,6 +61770,107 @@
           }
         }
       },
+      "ManagementSampleReceiptResponse": {
+        "type": "object",
+        "description": "9-aspect stateless draft profile receipt.",
+        "required": [
+          "album_title",
+          "album_has_cover",
+          "track_count",
+          "is_synthetic",
+          "will_fetch_on_apply",
+          "warnings",
+          "blockers",
+          "tags",
+          "genres",
+          "embedded_artwork",
+          "external_cover",
+          "naming_and_paths",
+          "sidecars",
+          "lyrics",
+          "replaygain",
+          "identity_and_credits"
+        ],
+        "properties": {
+          "album_has_cover": {
+            "type": "boolean"
+          },
+          "album_title": {
+            "type": "string"
+          },
+          "artist_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "embedded_artwork": {
+            "$ref": "#/components/schemas/SampleEmbeddedArtworkAspect"
+          },
+          "external_cover": {
+            "$ref": "#/components/schemas/SampleExternalCoverAspect"
+          },
+          "genres": {
+            "$ref": "#/components/schemas/SampleGenresAspect"
+          },
+          "identity_and_credits": {
+            "$ref": "#/components/schemas/SampleIdentityCreditsAspect"
+          },
+          "is_synthetic": {
+            "type": "boolean"
+          },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lyrics": {
+            "$ref": "#/components/schemas/SampleLyricsAspect"
+          },
+          "naming_and_paths": {
+            "$ref": "#/components/schemas/SampleNamingAspect"
+          },
+          "replaygain": {
+            "$ref": "#/components/schemas/SampleReplayGainAspect"
+          },
+          "sidecars": {
+            "$ref": "#/components/schemas/SampleSidecarsAspect"
+          },
+          "tags": {
+            "$ref": "#/components/schemas/SampleTagsAspect"
+          },
+          "track_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "will_fetch_on_apply": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "ManagementSelectionBody": {
         "type": "object",
         "description": "A preview's scope: library folders, artists, albums, files, or a\ncatalog filter.",
@@ -59701,6 +61968,9 @@
         "required": [
           "item_count",
           "bundle_count",
+          "ready_bundle_count",
+          "needs_call_bundle_count",
+          "organized_bundle_count",
           "eligible_count",
           "warning_count",
           "blocked_count",
@@ -59776,6 +62046,11 @@
               "type": "string"
             }
           },
+          "needs_call_bundle_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unfiltered album bundles with at least one blocked or stale item."
+          },
           "no_change_count": {
             "type": "integer",
             "format": "int64"
@@ -59785,6 +62060,11 @@
             "format": "int64",
             "description": "Albums left out because they are already organized."
           },
+          "organized_bundle_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unfiltered album bundles in the plan that already match rules (no changes)."
+          },
           "organized_file_count": {
             "type": "integer",
             "format": "int64",
@@ -59793,6 +62073,11 @@
           "path_change_count": {
             "type": "integer",
             "format": "int64"
+          },
+          "ready_bundle_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unfiltered album bundles ready to apply (no blocked/stale items, at least one change)."
           },
           "reasons": {
             "type": "object",
@@ -59877,7 +62162,7 @@
       },
       "ManagementTagEditPreviewBody": {
         "type": "object",
-        "description": "Preview a tag edit.",
+        "description": "Preview or immediately apply a tag edit.",
         "required": [
           "local_track_id",
           "mode",
@@ -59886,6 +62171,10 @@
           "fields"
         ],
         "properties": {
+          "apply_immediately": {
+            "type": "boolean",
+            "description": "Plan synchronously and immediately queue apply without a separate\nconfirmation round-trip."
+          },
           "expected_policy_revision": {
             "type": "string"
           },
@@ -59909,6 +62198,45 @@
           },
           "mode": {
             "$ref": "#/components/schemas/ManagementTagEditMode"
+          }
+        }
+      },
+      "ManagementTagEditResponse": {
+        "type": "object",
+        "description": "Response for submitting a tag edit (preview or immediate apply).",
+        "required": [
+          "job_id",
+          "operation_row_revision",
+          "state",
+          "preview_token",
+          "created_at",
+          "expires_at",
+          "existing"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "number",
+            "format": "double"
+          },
+          "existing": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "number",
+            "format": "double"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "operation_row_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "preview_token": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OperationState"
           }
         }
       },
@@ -59974,6 +62302,7 @@
           "track_revision",
           "album_revision",
           "accepted_identity",
+          "local_tags",
           "fields"
         ],
         "properties": {
@@ -59999,6 +62328,10 @@
           },
           "local_album_id": {
             "type": "string"
+          },
+          "local_tags": {
+            "type": "boolean",
+            "description": "True when the track is edited directly from local tags without an\naccepted MusicBrainz identity."
           },
           "local_track_id": {
             "type": "string"
@@ -60109,6 +62442,98 @@
           }
         }
       },
+      "ManagementUndoBlockedBundleView": {
+        "type": "object",
+        "description": "One blocked album bundle preventing a clean direct undo.",
+        "required": [
+          "bundle_ordinal",
+          "local_album_id",
+          "album_title",
+          "reason_code",
+          "reason_detail"
+        ],
+        "properties": {
+          "album_title": {
+            "type": "string"
+          },
+          "artist_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bundle_ordinal": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "local_album_id": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
+          "reason_detail": {
+            "type": "string"
+          }
+        }
+      },
+      "ManagementUndoBody": {
+        "type": "object",
+        "description": "Undo an applied job directly when clean, or create an undo preview.",
+        "required": [
+          "expected_operation_row_revision",
+          "idempotency_key"
+        ],
+        "properties": {
+          "bundle_ordinals": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "expected_operation_row_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/UndoMode"
+          }
+        }
+      },
+      "ManagementUndoCleanBundleView": {
+        "type": "object",
+        "description": "One clean album bundle that can be undone directly.",
+        "required": [
+          "bundle_ordinal",
+          "local_album_id",
+          "album_title"
+        ],
+        "properties": {
+          "album_title": {
+            "type": "string"
+          },
+          "artist_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bundle_ordinal": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "local_album_id": {
+            "type": "string"
+          }
+        }
+      },
       "ManagementUndoPreviewBody": {
         "type": "object",
         "description": "Preview undoing an applied job.",
@@ -60125,6 +62550,120 @@
             "type": "string"
           }
         }
+      },
+      "ManagementUndoResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "All requested remaining bundles were clean and undo execution was queued.",
+            "required": [
+              "job_id",
+              "operation_row_revision",
+              "bundle_count",
+              "existing",
+              "status"
+            ],
+            "properties": {
+              "bundle_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "existing": {
+                "type": "boolean"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "operation_row_revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "queued"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Standard undo preview job was queued for manual review and apply.",
+            "required": [
+              "job_id",
+              "operation_row_revision",
+              "bundle_count",
+              "preview_token",
+              "created_at",
+              "expires_at",
+              "existing",
+              "status"
+            ],
+            "properties": {
+              "bundle_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "created_at": {
+                "type": "number",
+                "format": "double"
+              },
+              "existing": {
+                "type": "boolean"
+              },
+              "expires_at": {
+                "type": "number",
+                "format": "double"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "operation_row_revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "preview_token": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "preview"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One or more requested bundles are blocked; no undo job was created and\n`idempotency_key` was not consumed.",
+            "required": [
+              "clean_bundles",
+              "blocked_bundles",
+              "status"
+            ],
+            "properties": {
+              "blocked_bundles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ManagementUndoBlockedBundleView"
+                }
+              },
+              "clean_bundles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ManagementUndoCleanBundleView"
+                }
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "needs_review"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Result of an undo request."
       },
       "MatchFileBody": {
         "type": "object",
@@ -60427,6 +62966,11 @@
             },
             "description": "Managed fields.",
             "default": []
+          },
+          "normalize_tags": {
+            "type": "boolean",
+            "description": "Heal structural tag issues (leading ID3 on FLAC, legacy or mixed ID3\nheaders, duplicate comment blocks) while capturing header-only raw undo\nblobs. Left out while off so existing profile revisions stay unchanged.",
+            "default": false
           },
           "preserve_embedded_art_during_scrub": {
             "type": "boolean",
@@ -60965,6 +63509,96 @@
           }
         }
       },
+      "MyShare": {
+        "type": "object",
+        "description": "One of the caller's shares.",
+        "required": [
+          "id",
+          "path",
+          "title",
+          "song_count",
+          "created_at",
+          "expires_at",
+          "visit_count"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was made, unix milliseconds."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it stops opening, unix milliseconds."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The share."
+          },
+          "last_visited_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its page's last visit, unix milliseconds."
+          },
+          "path": {
+            "type": "string",
+            "description": "The link below the server's address: `/share/<id>?sig=<signature>`."
+          },
+          "song_count": {
+            "type": "integer",
+            "description": "Its songs still in the library.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "What it shows first: the name of the song, album or playlist it was\nmade from, else its first song's title."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The full link on the server's stated `https` public address; null\nwhen none is stated, and the web UI builds it from `path`."
+          },
+          "visit_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its page's visits."
+          }
+        }
+      },
+      "MyShares": {
+        "type": "object",
+        "description": "The caller's shares, and whether they may make one.",
+        "required": [
+          "can_share",
+          "max_days",
+          "shares"
+        ],
+        "properties": {
+          "can_share": {
+            "type": "boolean",
+            "description": "True when the caller may make a share now: shares are on, and they\nare an admin or trusted user who may download."
+          },
+          "max_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The longest a share lasts, in days."
+          },
+          "shares": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyShare"
+            },
+            "description": "Their shares, newest first."
+          }
+        }
+      },
       "NamingScript": {
         "type": "object",
         "description": "One naming script.",
@@ -61182,6 +63816,32 @@
             ],
             "format": "int64",
             "description": "When ListenBrainz's list of new releases was read (unix seconds);\nnone when none is kept, and the list holds only what the person's\nfollows found."
+          }
+        }
+      },
+      "NewShare": {
+        "type": "object",
+        "description": "A new share.",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it stops opening, unix milliseconds; the longest the admin\nallows when missing or later."
+          },
+          "id": {
+            "type": "string",
+            "description": "The song, album or playlist."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ShareKind",
+            "description": "What it shares."
           }
         }
       },
@@ -62024,6 +64684,14 @@
             "description": "Naming script id.",
             "default": "69202666-cb88-52b0-bac2-0afc62b1e909"
           },
+          "path_rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PathRule"
+            },
+            "description": "Conditional path rules evaluated in order before default naming scripts.",
+            "default": []
+          },
           "rename_enabled": {
             "type": "boolean",
             "description": "Rename files.",
@@ -62065,6 +64733,159 @@
               "*.m3u8",
               "*.pls"
             ]
+          }
+        }
+      },
+      "OverviewActiveJob": {
+        "type": "object",
+        "description": "Currently active or running management job summary.",
+        "required": [
+          "job_id",
+          "mode",
+          "phase",
+          "state",
+          "expected_work_count",
+          "completed_count",
+          "succeeded_count",
+          "failed_count",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "completed_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "number",
+            "format": "double"
+          },
+          "expected_work_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/ManagementPhase"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OperationState"
+          },
+          "succeeded_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "OverviewRootSummary": {
+        "type": "object",
+        "description": "Per-root summary in the Library Management overview.",
+        "required": [
+          "root_id",
+          "name",
+          "policy",
+          "enabled",
+          "assigned_profile_id",
+          "activation_state",
+          "waiting_clean_albums",
+          "organized_albums",
+          "stale_rules_albums",
+          "needs_call_albums"
+        ],
+        "properties": {
+          "activation_state": {
+            "$ref": "#/components/schemas/RootActivationState"
+          },
+          "assigned_profile_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "needs_call_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "organized_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/IdentificationPolicy"
+          },
+          "root_id": {
+            "type": "string"
+          },
+          "stale_rules_albums": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waiting_clean_albums": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OverviewUndoableApply": {
+        "type": "object",
+        "description": "Most recent completed apply handle that still has unexpired before-states to undo.",
+        "required": [
+          "job_id",
+          "mode",
+          "profile_name",
+          "succeeded_count",
+          "operation_row_revision",
+          "undo_available_count",
+          "completed_at"
+        ],
+        "properties": {
+          "completed_at": {
+            "type": "number",
+            "format": "double"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "operation_row_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "profile_name": {
+            "type": "string"
+          },
+          "succeeded_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "undo_available_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "undo_expires_at": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
           }
         }
       },
@@ -62740,15 +65561,21 @@
                 "profile_revision",
                 "activation_preview",
                 "selection",
+                "bundle_count",
                 "eligible_count",
                 "warning_count",
-                "blocked_count"
+                "blocked_count",
+                "undo_available_count"
               ],
               "properties": {
                 "activation_preview": {
                   "type": "boolean"
                 },
                 "blocked_count": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "bundle_count": {
                   "type": "integer",
                   "format": "int64"
                 },
@@ -62793,8 +65620,111 @@
                     "null"
                   ]
                 },
+                "undo_available_count": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "undo_expires_at": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
                 "warning_count": {
                   "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` for the next page; null on the last."
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Rows in the whole list, for lists that count them.",
+            "minimum": 0
+          }
+        }
+      },
+      "Page_ManagementPlanAlbumView": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items",
+          "next_cursor",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One album bundle in a preview, with display metadata and all of its planned files.",
+              "required": [
+                "bundle_ordinal",
+                "title",
+                "has_cover",
+                "bucket",
+                "risk",
+                "will_fetch_on_apply",
+                "items"
+              ],
+              "properties": {
+                "album_artist_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "bucket": {
+                  "$ref": "#/components/schemas/AlbumBucket"
+                },
+                "bundle_ordinal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "has_cover": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ManagementPlanItemView"
+                  }
+                },
+                "local_album_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "risk": {
+                  "$ref": "#/components/schemas/AlbumRiskTier"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "will_fetch_on_apply": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "year": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
                   "format": "int64"
                 }
               }
@@ -62841,7 +65771,8 @@
                 "artwork_choices",
                 "diff",
                 "capability",
-                "collisions"
+                "collisions",
+                "will_fetch_on_apply"
               ],
               "properties": {
                 "artwork_choices": {
@@ -62942,6 +65873,13 @@
                     "string",
                     "null"
                   ]
+                },
+                "will_fetch_on_apply": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Uncached enrichment sources deferred during fast local-cache-only preview."
                 }
               }
             }
@@ -64316,6 +67254,32 @@
             "type": "boolean",
             "description": "Honor the legacy Windows path limit.",
             "default": false
+          }
+        }
+      },
+      "PathRule": {
+        "type": "object",
+        "description": "One conditional naming rule evaluated before the profile's default scripts.",
+        "properties": {
+          "condition": {
+            "type": "string",
+            "description": "Naming-language condition expression.",
+            "default": ""
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable identifier within the profile.",
+            "default": ""
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable label shown in diagnostics and settings.",
+            "default": ""
+          },
+          "template": {
+            "type": "string",
+            "description": "Naming-language destination template used when `condition` is truthy.",
+            "default": ""
           }
         }
       },
@@ -66948,6 +69912,19 @@
             "description": "`started`."
           }
         }
+      },
+      "PreflightStratum": {
+        "type": "string",
+        "description": "Sampling bucket that placed an album into a stateless activation preflight\nreceipt.",
+        "enum": [
+          "multi_disc",
+          "compilation",
+          "with_artwork",
+          "unmatched",
+          "unconfirmed",
+          "standard",
+          "fill"
+        ]
       },
       "PreparationCreateBody": {
         "type": "object",
@@ -70099,6 +73076,111 @@
           }
         }
       },
+      "ReplanAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Re-read live DB identity and files and replan with the pinned profile.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "replan_current_identity"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Replan using the album's local file tags (`local:<album_id>`).",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "use_local_tags"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Replan this single bundle allowing overwrite of external edits (emits warning).",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "override_external_edit"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Enable tag-only structural normalization without moving or renaming files.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "normalize_tags"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Resolve destination path collisions inline on this bundle.",
+            "required": [
+              "action",
+              "kind"
+            ],
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/ManagementDuplicateAction"
+              },
+              "alternate_relative_path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "collision_resolution"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Exclude this album from apply without marking it blocked.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "skip_album"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Inline single-album replan action on a ready preview."
+      },
       "ReplayGainManagementSettings": {
         "type": "object",
         "description": "ReplayGain enrichment block.",
@@ -71630,6 +74712,16 @@
           }
         }
       },
+      "RootActivationState": {
+        "type": "string",
+        "description": "DB-only automatic management activation state for a library root.",
+        "enum": [
+          "off",
+          "active",
+          "stale",
+          "blocked"
+        ]
+      },
       "RotationIdea": {
         "type": "string",
         "description": "One rule a list on rotation is made from: the values of\n`catalog_rotation_lists.idea`.",
@@ -71644,7 +74736,8 @@
           "lossless",
           "a_year_ago",
           "decade",
-          "long_ones"
+          "long_ones",
+          "needle_drop"
         ]
       },
       "RotationInfo": {
@@ -71682,6 +74775,14 @@
           "pinned": {
             "type": "boolean",
             "description": "True when the owner keeps it on rotation past Monday."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The calendar year it counts, for Needle Drop: 2026 for Needle Drop 2026."
           }
         }
       },
@@ -71816,6 +74917,340 @@
       "SafeToken": {
         "type": "string",
         "description": "A short plain token: letters, digits, `_`, `.`, `:` and `-`, at most 64.\nIts one constructor checks the shape, so no path, host, address, name,\nsentence or secret is ever one."
+      },
+      "SampleEmbeddedArtworkAspect": {
+        "type": "object",
+        "description": "Embedded artwork aspect of the sample receipt.",
+        "required": [
+          "enabled",
+          "changed_track_count",
+          "deferred"
+        ],
+        "properties": {
+          "changed_track_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deferred": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SampleExternalCoverAspect": {
+        "type": "object",
+        "description": "External cover aspect of the sample receipt.",
+        "required": [
+          "enabled",
+          "generated_paths",
+          "deferred"
+        ],
+        "properties": {
+          "deferred": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generated_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SampleGenresAspect": {
+        "type": "object",
+        "description": "Genres aspect of the sample receipt.",
+        "required": [
+          "enabled",
+          "sources",
+          "sample_values",
+          "deferred"
+        ],
+        "properties": {
+          "deferred": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "sample_values": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SampleIdentityCreditsAspect": {
+        "type": "object",
+        "description": "Identity, AcoustID, and relationship credits aspect of the sample receipt.",
+        "required": [
+          "acoustid_enabled",
+          "credits_enabled",
+          "changed_fields",
+          "deferred"
+        ],
+        "properties": {
+          "acoustid_enabled": {
+            "type": "boolean"
+          },
+          "changed_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "credits_enabled": {
+            "type": "boolean"
+          },
+          "deferred": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SampleLyricsAspect": {
+        "type": "object",
+        "description": "Lyrics aspect of the sample receipt.",
+        "required": [
+          "enabled",
+          "changed_track_count",
+          "generated_paths",
+          "deferred"
+        ],
+        "properties": {
+          "changed_track_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deferred": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generated_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SampleNamingAspect": {
+        "type": "object",
+        "description": "Naming and paths aspect of the sample receipt.",
+        "required": [
+          "rename_enabled",
+          "move_enabled",
+          "changed_track_count",
+          "samples"
+        ],
+        "properties": {
+          "changed_track_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "move_enabled": {
+            "type": "boolean"
+          },
+          "rename_enabled": {
+            "type": "boolean"
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SamplePathChangeView"
+            }
+          }
+        }
+      },
+      "SamplePathChangeView": {
+        "type": "object",
+        "description": "One before/after relative path pair shown in the sample receipt.",
+        "required": [
+          "before_relative_path",
+          "after_relative_path",
+          "changed"
+        ],
+        "properties": {
+          "after_relative_path": {
+            "type": "string"
+          },
+          "before_relative_path": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SamplePreviewRequest": {
+        "type": "object",
+        "description": "Request body for stateless draft profile preview.",
+        "required": [
+          "profile"
+        ],
+        "properties": {
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "naming_scripts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/NamingScript"
+            }
+          },
+          "profile": {
+            "$ref": "#/components/schemas/LibraryManagementProfile"
+          },
+          "root_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tagging_scripts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TaggingScript"
+            }
+          }
+        }
+      },
+      "SampleReplayGainAspect": {
+        "type": "object",
+        "description": "ReplayGain aspect of the sample receipt.",
+        "required": [
+          "enabled",
+          "changed_track_count",
+          "deferred"
+        ],
+        "properties": {
+          "changed_track_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deferred": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SampleSidecarMoveView": {
+        "type": "object",
+        "description": "One sidecar file move shown in the sample receipt.",
+        "required": [
+          "source_relative_path",
+          "destination_relative_path"
+        ],
+        "properties": {
+          "destination_relative_path": {
+            "type": "string"
+          },
+          "source_relative_path": {
+            "type": "string"
+          }
+        }
+      },
+      "SampleSidecarsAspect": {
+        "type": "object",
+        "description": "Sidecars aspect of the sample receipt.",
+        "required": [
+          "enabled",
+          "moves"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "moves": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SampleSidecarMoveView"
+            }
+          }
+        }
+      },
+      "SampleTagChangeView": {
+        "type": "object",
+        "description": "One tag field change shown in the sample receipt.",
+        "required": [
+          "field",
+          "before",
+          "after"
+        ],
+        "properties": {
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "before": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "field": {
+            "type": "string"
+          }
+        }
+      },
+      "SampleTagsAspect": {
+        "type": "object",
+        "description": "Tags aspect of the sample receipt.",
+        "required": [
+          "enabled",
+          "normalize_tags",
+          "changed_track_count",
+          "scrubbed_tag_count",
+          "sample_changes"
+        ],
+        "properties": {
+          "changed_track_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "normalize_tags": {
+            "type": "boolean"
+          },
+          "sample_changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SampleTagChangeView"
+            }
+          },
+          "scrubbed_tag_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
       },
       "ScanControlBody": {
         "type": "object",
@@ -72619,6 +76054,10 @@
           "scrobble_to_listenbrainz": {
             "type": "boolean",
             "description": "Forward plays to ListenBrainz."
+          },
+          "year_review_include_listens": {
+            "type": "boolean",
+            "description": "Opt-in to count imported ListenBrainz listens in Your year."
           }
         }
       },
@@ -72668,6 +76107,14 @@
               "null"
             ],
             "description": "New ListenBrainz forwarding switch.",
+            "default": null
+          },
+          "year_review_include_listens": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "New Your year ListenBrainz opt-in switch.",
             "default": null
           }
         }
@@ -73800,7 +77247,8 @@
           "gaps_in_your_artists",
           "from_your_shelves",
           "sound_bench",
-          "anniversaries"
+          "anniversaries",
+          "latest_releases"
         ]
       },
       "SectionKind": {
@@ -74668,6 +78116,15 @@
             "description": "True when no users exist yet and setup must run."
           }
         }
+      },
+      "ShareKind": {
+        "type": "string",
+        "description": "What a share is made of.",
+        "enum": [
+          "track",
+          "album",
+          "playlist"
+        ]
       },
       "SharedCandidateView": {
         "type": "object",
@@ -77112,6 +80569,84 @@
           }
         }
       },
+      "TrackDiffView": {
+        "type": "object",
+        "description": "Track-level local-vs-candidate diff for transparent match inspection.",
+        "required": [
+          "local_track_id",
+          "local_title",
+          "local_disc_number",
+          "local_track_number"
+        ],
+        "properties": {
+          "candidate_disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "candidate_duration_secs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "candidate_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "candidate_track_position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "duration_delta_secs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "local_disc_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "local_duration_secs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "local_title": {
+            "type": "string"
+          },
+          "local_track_id": {
+            "type": "string"
+          },
+          "local_track_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "pair_distance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
       "TrackEvidenceView": {
         "type": "object",
         "description": "How one file fits a candidate release.",
@@ -77124,6 +80659,17 @@
         "properties": {
           "classification": {
             "$ref": "#/components/schemas/EvidenceClass"
+          },
+          "diff": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TrackDiffView"
+              }
+            ],
+            "description": "Local-vs-candidate diff for this track, when available."
           },
           "evidence_kinds": {
             "type": "array",
@@ -77902,6 +81448,14 @@
           "not_this_source"
         ]
       },
+      "UndoMode": {
+        "type": "string",
+        "description": "Mode for undoing an applied management operation.",
+        "enum": [
+          "direct",
+          "preview"
+        ]
+      },
       "UnicodeNormalization": {
         "type": "string",
         "description": "Unicode normalization for paths.",
@@ -77957,6 +81511,14 @@
             "minimum": 0
           }
         }
+      },
+      "UnmatchedAlbumsPolicy": {
+        "type": "string",
+        "description": "How Library Management handles albums with no accepted MusicBrainz identity.",
+        "enum": [
+          "skip",
+          "local_tags"
+        ]
       },
       "UnseenCountResponse": {
         "type": "object",
@@ -80394,7 +83956,14 @@
           "top_albums",
           "top_artists",
           "top_songs",
-          "months"
+          "months",
+          "songs",
+          "month_artists",
+          "top_genres",
+          "genres",
+          "has_imported_listens",
+          "listens_enabled",
+          "includes_listens"
         ],
         "properties": {
           "artists": {
@@ -80446,6 +84015,20 @@
             ],
             "description": "The year's first play; null under too few plays."
           },
+          "genres": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct genres played; 0 under too few plays.",
+            "minimum": 0
+          },
+          "has_imported_listens": {
+            "type": "boolean",
+            "description": "True when the caller has any imported ListenBrainz listens stored."
+          },
+          "includes_listens": {
+            "type": "boolean",
+            "description": "True when at least one deduplicated imported ListenBrainz listen counted\nin this year."
+          },
           "last_day": {
             "type": "string",
             "description": "31 December, or today while the year is in progress, as an ISO date."
@@ -80455,6 +84038,10 @@
             "format": "int64",
             "description": "The lengths of the songs played, in milliseconds.",
             "minimum": 0
+          },
+          "listens_enabled": {
+            "type": "boolean",
+            "description": "True when the caller's stored preference includes ListenBrainz listens."
           },
           "longest_streak": {
             "oneOf": [
@@ -80466,6 +84053,20 @@
               }
             ],
             "description": "The most days in a row with a play; null under too few plays."
+          },
+          "month_artists": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/YearReviewArtist"
+                }
+              ]
+            },
+            "description": "Each month's most played artist, January first, its `plays` and\n`listened_ms` that month's; null for a month without a play. Empty\nunder too few plays."
           },
           "months": {
             "type": "array",
@@ -80499,6 +84100,12 @@
             "description": "Plays with no known length, left out of `listened_ms`.",
             "minimum": 0
           },
+          "songs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct songs played; 0 under too few plays.",
+            "minimum": 0
+          },
           "state": {
             "$ref": "#/components/schemas/YearReviewState",
             "description": "How far the review has come."
@@ -80516,6 +84123,13 @@
               "$ref": "#/components/schemas/YearReviewArtist"
             },
             "description": "Up to ten artists, most played first."
+          },
+          "top_genres": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/YearReviewGenre"
+            },
+            "description": "Up to five genres, most played first. A play counts for each genre\nits track carries, else for the genres learned for its artist."
           },
           "top_songs": {
             "type": "array",
@@ -80588,6 +84202,7 @@
         "required": [
           "name",
           "plays",
+          "listened_ms",
           "art_missing"
         ],
         "properties": {
@@ -80601,6 +84216,12 @@
               "null"
             ],
             "description": "The library artist; null for plays filed by name alone."
+          },
+          "listened_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The lengths of its songs played that year, in milliseconds.",
+            "minimum": 0
           },
           "mbid": {
             "type": [
@@ -80680,6 +84301,26 @@
           "song": {
             "type": "string",
             "description": "The song's title."
+          }
+        }
+      },
+      "YearReviewGenre": {
+        "type": "object",
+        "description": "A genre in the list.",
+        "required": [
+          "name",
+          "plays"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Plays that counted for it.",
+            "minimum": 0
           }
         }
       },
@@ -80878,9 +84519,19 @@
         "description": "The years a person can look back on, newest first.",
         "required": [
           "zone",
-          "years"
+          "years",
+          "has_imported_listens",
+          "listens_enabled"
         ],
         "properties": {
+          "has_imported_listens": {
+            "type": "boolean",
+            "description": "True when the caller has any imported ListenBrainz listens stored."
+          },
+          "listens_enabled": {
+            "type": "boolean",
+            "description": "True when the caller's stored preference includes ListenBrainz listens."
+          },
           "years": {
             "type": "array",
             "items": {

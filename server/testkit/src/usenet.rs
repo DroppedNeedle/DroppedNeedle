@@ -121,6 +121,9 @@ pub struct SabnzbdState {
     pub categories: Vec<String>,
     /// `complete_dir` served by `mode=get_config`.
     pub complete_dir: String,
+    /// Folder (`dir`) of a category in `mode=get_config`, by category
+    /// name; a category absent here has no folder of its own.
+    pub category_dirs: HashMap<String, String>,
     /// `nzo_ids` served by add calls.
     pub add_nzo_ids: Vec<String>,
     /// Recorded addfile calls.
@@ -147,6 +150,8 @@ pub struct SabnzbdState {
     pub addfile_redirect_308: usize,
     /// Forced error form for every `/api` call, until cleared.
     pub api_error: Option<SabErrorForm>,
+    /// Forced error form for `mode=get_config` only, until cleared.
+    pub get_config_error: Option<SabErrorForm>,
     /// When true, addurl rejects echoing the submitted URL (redaction test).
     pub addurl_echo_url: bool,
 }
@@ -334,6 +339,29 @@ async fn sab_api_post(
     sab_api(mock, raw.unwrap_or_default(), headers, body.to_vec()).await
 }
 
+fn sab_error_response(form: SabErrorForm) -> Response {
+    match form {
+        SabErrorForm::JsonFalse(message) => {
+            json_response(json!({"status": false, "error": message}))
+        }
+        SabErrorForm::JsonFalseString(message) => {
+            json_response(json!({"status": "False", "error": message}))
+        }
+        SabErrorForm::PlainText(message) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/plain")],
+            format!("error: {message}"),
+        )
+            .into_response(),
+        SabErrorForm::HostNotWhitelisted => (
+            StatusCode::FORBIDDEN,
+            "Access denied - Hostname verification failed: \
+             https://sabnzbd.org/hostname-check",
+        )
+            .into_response(),
+    }
+}
+
 async fn sab_api(
     mock: SabnzbdMock,
     raw_query: String,
@@ -353,36 +381,25 @@ async fn sab_api(
         body: body.clone(),
     });
     if let Some(form) = state.api_error.clone() {
-        return match form {
-            SabErrorForm::JsonFalse(message) => {
-                json_response(json!({"status": false, "error": message}))
-            }
-            SabErrorForm::JsonFalseString(message) => {
-                json_response(json!({"status": "False", "error": message}))
-            }
-            SabErrorForm::PlainText(message) => (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, "text/plain")],
-                format!("error: {message}"),
-            )
-                .into_response(),
-            SabErrorForm::HostNotWhitelisted => (
-                StatusCode::FORBIDDEN,
-                "Access denied - Hostname verification failed: \
-                 https://sabnzbd.org/hostname-check",
-            )
-                .into_response(),
-        };
+        return sab_error_response(form);
     }
     match mode.as_str() {
         "version" => json_response(json!({"version": "5.0.4"})),
         "get_cats" => json_response(json!({"categories": state.categories})),
-        "get_config" => json_response(json!({
-            "config": {
-                "misc": {"complete_dir": state.complete_dir},
-                "categories": state.categories.iter().map(|name| json!({"name": name})).collect::<Vec<_>>(),
+        "get_config" => {
+            if let Some(form) = state.get_config_error.clone() {
+                return sab_error_response(form);
             }
-        })),
+            json_response(json!({
+                "config": {
+                    "misc": {"complete_dir": state.complete_dir},
+                    "categories": state.categories.iter().map(|name| json!({
+                        "name": name,
+                        "dir": state.category_dirs.get(name).cloned().unwrap_or_default(),
+                    })).collect::<Vec<_>>(),
+                }
+            }))
+        }
         "queue" => {
             if param(&params, "name").as_deref() == Some("delete") {
                 let value = param(&params, "value").unwrap_or_default();

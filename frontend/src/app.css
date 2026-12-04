@@ -219,6 +219,8 @@
 	--ms-bottom-nav-height: 4.75rem;
 	--ms-bottom-nav-offset: calc(var(--ms-bottom-nav-height) + var(--ms-safe-bottom));
 	--ms-player-height: 5.75rem;
+	--ms-player-tabs-height: 1.5rem;
+	--ms-player-clearance: calc(var(--ms-player-height) + var(--ms-player-tabs-height));
 	--ms-page-bottom-gap: 1rem;
 }
 
@@ -303,7 +305,7 @@ textarea {
 }
 
 .droppedneedle-toast.droppedneedle-toast--player {
-	bottom: calc(var(--ms-bottom-nav-offset) + var(--ms-player-height) + 0.75rem);
+	bottom: calc(var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + 0.5rem);
 }
 
 @media (max-width: 420px) {
@@ -325,7 +327,7 @@ textarea {
 	}
 
 	.droppedneedle-toast.droppedneedle-toast--player {
-		bottom: calc(var(--ms-player-height) + 0.5rem);
+		bottom: calc(var(--ms-player-clearance) + 0.5rem);
 	}
 }
 

@@ -80,31 +80,48 @@ fn nothing_to_place() -> ItemReason {
     }
 }
 
-/// A recycle-bin refusal as a management one, in its own words.
-fn recycle_refused(error: MutationError) -> ManagementError {
+/// A recycle-bin refusal during apply as a worker refusal, keeping busy
+/// and unknown-bin conditions retryable.
+fn apply_recycle_refused(error: MutationError) -> Refused {
     match error {
         MutationError::Conflict(reason) if reason.code == REMOVAL_CHANGED.code => {
-            ManagementError::Conflict(format!(
-                "{} {}",
-                duplicate_changed().message,
-                duplicate_changed().action
-            ))
+            Refused::Reason(duplicate_changed())
+        }
+        MutationError::Conflict(reason) if reason.code == RECYCLE_BIN_UNKNOWN => {
+            Refused::Busy(ManagementError::BinsUnknown(reason))
         }
         MutationError::Conflict(reason) | MutationError::Files(reason) => {
-            ManagementError::Conflict(format!("{} {}", reason.message, reason.action))
+            Refused::Reason(ItemReason {
+                code: reason.code.to_owned(),
+                message: reason.message.to_owned(),
+                action: reason.action.to_owned(),
+            })
         }
-        MutationError::NotFound(_) => ManagementError::Conflict(format!(
-            "{} {}",
-            duplicate_changed().message,
-            duplicate_changed().action
-        )),
-        MutationError::Store(cause) => ManagementError::Store(cause),
-        MutationError::Busy(cause) => ManagementError::Busy(cause),
+        MutationError::NotFound(_) => Refused::Reason(duplicate_changed()),
+        MutationError::Busy(cause) => Refused::Busy(ManagementError::Busy(cause)),
+        MutationError::Store(cause) => {
+            tracing::error!(%cause, "duplicate recycle failed");
+            Refused::Reason(ItemReason {
+                code: "RECYCLE_FAILED".to_owned(),
+                message: "The file could not be moved to the recycle bin.".to_owned(),
+                action: "Try again later.".to_owned(),
+            })
+        }
+    }
+}
+
+fn no_recycle_bin_reason(root_id: &str) -> ItemReason {
+    ItemReason {
+        code: NO_RECYCLE_BIN.code.to_owned(),
+        message: format!(
+            "Library folder '{root_id}' has no usable recycle bin, so files cannot be moved to the bin."
+        ),
+        action: NO_RECYCLE_BIN.action.to_owned(),
     }
 }
 
 /// A plain relative path inside a library folder, or why not.
-fn safe_relative(raw: &str) -> Result<String, ManagementError> {
+pub(super) fn safe_relative(raw: &str) -> Result<String, ManagementError> {
     let trimmed = raw.trim().trim_start_matches('/');
     let bad = trimmed.is_empty()
         || trimmed.contains('\\')
@@ -197,49 +214,86 @@ impl Management {
         })
     }
 
-    /// When a duplicate resolution is applied: move the file its action
-    /// sends to the recycle bin, after checking it is still the file the
-    /// preview showed. True when that was the whole job. The recycle bin
-    /// keeps the file in a dated folder, so it can be put back from the
-    /// Recycle Bin page.
-    pub(super) fn recycle_for_duplicate(
+    /// Apply `RecycleIncomingKeepExisting` inside the management worker by
+    /// publishing a removal bundle under `bundle_id` (with full scan
+    /// exclusion, durable journal, crash recovery, and idempotency).
+    pub(super) fn apply_recycle_incoming(
         &self,
         snapshot: &Snapshot,
-    ) -> Result<bool, ManagementError> {
-        let Some(intent) = snapshot.intent().duplicate else {
-            return Ok(false);
+        items: &[super::models::PlannedItem],
+        bundle_id: &str,
+    ) -> Result<crate::publish::session::AppliedBundle, Refused> {
+        let [item] = items else {
+            return Err(super::reasons::not_scheduled().into());
+        };
+        if !item.desired.recycle_incoming {
+            return Err(super::reasons::not_scheduled().into());
+        }
+        let Some(track_id) = item.track_id.as_deref() else {
+            return Err(duplicate_changed().into());
         };
         let actor = snapshot
             .job
             .requested_by_user_id
             .clone()
             .unwrap_or_default();
-        let mutations = &self.parts.mutations;
-        let changed = || {
-            ManagementError::Conflict(format!(
-                "{} {}",
-                duplicate_changed().message,
-                duplicate_changed().action
-            ))
-        };
-        match intent.action {
-            DuplicateAction::RecycleIncomingKeepExisting => {
-                let item = self.source_item(snapshot, 0)?;
-                let track_id = item.track_id.clone().ok_or_else(changed)?;
-                // The removal itself checks the track is still at that path
-                // and its file still holds the bytes the preview read.
-                mutations
-                    .recycle_duplicate(
-                        &track_id,
-                        (&item.source_root, &item.source_rel),
-                        &item.fingerprint,
-                        &actor,
-                    )
-                    .map_err(recycle_refused)?;
-                Ok(true)
+        self.parts
+            .mutations
+            .recycle_duplicate_bundle(
+                track_id,
+                (&item.source_root, &item.source_rel),
+                &item.fingerprint,
+                &actor,
+                bundle_id,
+            )
+            .map_err(apply_recycle_refused)?;
+        Ok(crate::publish::session::AppliedBundle {
+            bundle_id: bundle_id.to_owned(),
+            outcome: crate::publish::PublishOutcome::Committed,
+            files: Vec::new(),
+        })
+    }
+
+    /// Verify that `root_id` has a usable recycle bin with enough free space
+    /// (including 64 MiB headroom) for `bytes_needed`. Walks ancestors without
+    /// stepping past broken symlinks or non-directory blockers.
+    pub(super) fn preflight_recycle_bin(
+        &self,
+        root_id: &str,
+        bytes_needed: u64,
+    ) -> Result<std::path::PathBuf, ItemReason> {
+        let bin = self
+            .parts
+            .mutations
+            .bin_for(root_id)
+            .ok_or_else(|| no_recycle_bin_reason(root_id))?;
+        let mut probe_dir = None;
+        for ancestor in bin.ancestors() {
+            match std::fs::symlink_metadata(ancestor) {
+                Ok(meta) if meta.file_type().is_dir() => {
+                    probe_dir = Some(ancestor.to_path_buf());
+                    break;
+                }
+                Ok(meta)
+                    if meta.file_type().is_symlink()
+                        && std::fs::metadata(ancestor).is_ok_and(|target| target.is_dir()) =>
+                {
+                    probe_dir = Some(ancestor.to_path_buf());
+                    break;
+                }
+                Ok(_) => return Err(no_recycle_bin_reason(root_id)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(no_recycle_bin_reason(root_id)),
             }
-            _ => Ok(false),
         }
+        let probe_dir = probe_dir.ok_or_else(|| no_recycle_bin_reason(root_id))?;
+        let free = crate::adapters::free_bytes_for(&probe_dir)
+            .map_err(|_| no_recycle_bin_reason(root_id))?;
+        let required = bytes_needed.saturating_add(droppedneedle_kernel::disk::DISK_FULL_BELOW);
+        if free < required {
+            return Err(super::reasons::insufficient_space());
+        }
+        Ok(bin)
     }
 
     /// Give the publisher the file a duplicate resolution replaces: it
@@ -374,6 +428,13 @@ impl Management {
             job_id: &snapshot.job.id,
             analysis_until: std::time::Instant::now() + planner::RUN_ANALYSIS_BUDGET,
             wide: false,
+            activation_dry_run: false,
+            enrichment_mode: super::enrich::PlanEnrichmentMode::LiveFetch,
+            persist_side_effects: true,
+            hash_source_files: true,
+            defer_unmanaged_hash: false,
+            force_local_tags: false,
+            persisted_blobs: std::sync::Mutex::default(),
         };
         let albums = self
             .parts
@@ -468,17 +529,27 @@ impl Management {
                     }
                 }
                 DuplicateAction::RecycleIncomingKeepExisting => {
-                    // Nothing is published: applying moves this file to
-                    // the recycle bin.
-                    item.desired.plan = None;
-                    item.dest_root = None;
-                    item.dest_rel = None;
-                    item.diff = Default::default();
-                    item.diff.path_changed = true;
-                    item.facts.warnings.push(
-                        "This file moves to the recycle bin; the file in its way stays.".to_owned(),
-                    );
-                    item.eligibility = Eligibility::Warning;
+                    let bytes_needed = item
+                        .desired
+                        .plan
+                        .as_ref()
+                        .map_or(item.estimated_bytes, |plan| plan.fingerprint.size);
+                    match self.preflight_recycle_bin(&item.source_root, bytes_needed) {
+                        Ok(bin) => {
+                            item.desired.plan = None;
+                            item.desired.recycle_incoming = true;
+                            item.dest_root = None;
+                            item.dest_rel = None;
+                            item.diff = Default::default();
+                            item.diff.path_changed = true;
+                            item.facts.warnings.push(format!(
+                                "This file moves to the recycle bin at {}; the file in its way stays.",
+                                bin.display()
+                            ));
+                            item.eligibility = Eligibility::Warning;
+                        }
+                        Err(reason) => item.block(reason),
+                    }
                 }
                 DuplicateAction::RecycleExistingKeepIncoming => {
                     // The file in the way goes to the recycle bin first;
@@ -489,8 +560,7 @@ impl Management {
                             &intent.existing_relative_path,
                         )
                         .ok()
-                        .and_then(|path| crate::publish::paths::hash_regular_file(&path).ok())
-                        .map(|hashed| hashed.sha256);
+                        .and_then(|path| crate::publish::paths::hash_regular_file(&path).ok());
                     let tracked: Option<String> =
                         self.parts
                             .db
@@ -516,26 +586,27 @@ impl Management {
                     // is two files, settled by hand.
                     let same_name =
                         item.dest_rel.as_deref() == Some(intent.existing_relative_path.as_str());
-                    let bin = self
-                        .parts
-                        .mutations
-                        .bin_for(&intent.existing_root_id)
-                        .map(|bin| bin.display().to_string())
-                        .unwrap_or_else(|| "the recycle bin".to_owned());
                     match (item.desired.plan.is_some(), existing) {
                         (true, Some(_)) if !same_name => item.block(case_only_clash()),
-                        (true, Some(sha256)) if !named_other => {
-                            item.desired.recycle_first = Some(RecycleFirst {
-                                root_id: intent.existing_root_id.clone(),
-                                relative_path: intent.existing_relative_path.clone(),
-                                sha256,
-                                local_track_id: tracked,
-                            });
-                            item.facts.warnings.push(format!(
-                                "This file takes the place of {}, which moves to the recycle bin at {bin} once this file is in place.",
-                                intent.existing_relative_path
-                            ));
-                            item.eligibility = Eligibility::Warning;
+                        (true, Some(hashed)) if !named_other => {
+                            match self.preflight_recycle_bin(&intent.existing_root_id, hashed.size)
+                            {
+                                Ok(bin) => {
+                                    item.desired.recycle_first = Some(RecycleFirst {
+                                        root_id: intent.existing_root_id.clone(),
+                                        relative_path: intent.existing_relative_path.clone(),
+                                        sha256: hashed.sha256,
+                                        local_track_id: tracked,
+                                    });
+                                    item.facts.warnings.push(format!(
+                                        "This file takes the place of {}, which moves to the recycle bin at {} once this file is in place.",
+                                        intent.existing_relative_path,
+                                        bin.display()
+                                    ));
+                                    item.eligibility = Eligibility::Warning;
+                                }
+                                Err(reason) => item.block(reason),
+                            }
                         }
                         (false, _) => item.block(nothing_to_place()),
                         _ => item.block(duplicate_changed()),

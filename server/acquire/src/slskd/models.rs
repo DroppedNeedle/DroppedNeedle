@@ -198,3 +198,97 @@ pub struct SlskdDirectories {
 pub struct SlskdOptions {
     pub directories: SlskdDirectories,
 }
+
+/// The `state` field of `SlskdServerState`: string flags on current slskd
+/// releases, or another JSON shape (such as a numeric bitmask) that must not
+/// keep `isLoggedIn` from decoding.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum StateField {
+    Flags(String),
+    Other(serde::de::IgnoredAny),
+}
+
+/// The `server` block of `GET /api/v0/application`: whether slskd is
+/// logged in to the Soulseek network. Read against slskd 0.26.2
+/// (`Core/State.cs`, `ServerState`): `state` holds the client's flags
+/// ("Connected, LoggedIn"), `isLoggedIn` is worked out from them.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SlskdServerState {
+    /// The client's state flags.
+    #[serde(default)]
+    state: Option<StateField>,
+    /// Whether it is logged in.
+    #[serde(default, rename = "isLoggedIn")]
+    pub is_logged_in: Option<bool>,
+}
+
+impl SlskdServerState {
+    /// Whether slskd says it is logged in; none when it does not say.
+    #[must_use]
+    pub fn logged_in(&self) -> Option<bool> {
+        self.is_logged_in.or_else(|| match self.state.as_ref() {
+            Some(StateField::Flags(state)) if !state.trim().is_empty() => Some(
+                state
+                    .split(',')
+                    .any(|flag| flag.trim().eq_ignore_ascii_case("LoggedIn")),
+            ),
+            Some(StateField::Other(ignored)) => {
+                let _ = ignored;
+                None
+            }
+            Some(StateField::Flags(_)) | None => None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SlskdServerState;
+
+    #[test]
+    fn slskd_server_state_logged_in_handles_wire_variants() {
+        let decode = |value: serde_json::Value| {
+            serde_json::from_value::<SlskdServerState>(value)
+                .expect("server state decodes")
+                .logged_in()
+        };
+
+        assert_eq!(decode(serde_json::json!({})), None, "omitted fields");
+        assert_eq!(
+            decode(serde_json::json!({"state": ""})),
+            None,
+            "empty state is unknown, not logged out"
+        );
+        assert_eq!(
+            decode(serde_json::json!({"state": "   "})),
+            None,
+            "blank state is unknown, not logged out"
+        );
+        assert_eq!(
+            decode(serde_json::json!({"state": "Connected"})),
+            Some(false),
+            "connected without LoggedIn"
+        );
+        assert_eq!(
+            decode(serde_json::json!({"state": "Connected, loggedIn"})),
+            Some(true),
+            "case-insensitive LoggedIn flag"
+        );
+        assert_eq!(
+            decode(serde_json::json!({"state": 3, "isLoggedIn": false})),
+            Some(false),
+            "numeric state does not break isLoggedIn"
+        );
+        assert_eq!(
+            decode(serde_json::json!({"state": 3})),
+            None,
+            "numeric state without isLoggedIn is unknown"
+        );
+        assert_eq!(
+            decode(serde_json::json!({"state": "Connected, LoggedIn", "isLoggedIn": false})),
+            Some(false),
+            "explicit isLoggedIn wins over state flags"
+        );
+    }
+}

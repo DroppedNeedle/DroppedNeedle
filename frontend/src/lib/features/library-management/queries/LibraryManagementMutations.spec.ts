@@ -27,15 +27,21 @@ vi.mock('$lib/queries/effects', async (importOriginal) => ({
 import { api } from '$lib/api/client';
 import type { Effect } from '$lib/queries/effects';
 import {
+	createDirectOrganizeMutation,
 	createLibraryManagementDuplicateResolutionMutation,
+	createLibraryManagementTagEditMutation,
 	createLibraryManagementTagEditPreviewMutation,
 	createDeleteLibraryManagementProfileMutation,
 	createDiscardLibraryManagementPreviewMutation,
 	createExportLibraryManagementProfileMutation,
 	createImportLibraryManagementProfileMutation,
+	createPreflightManagementActivationMutation,
 	createPreviewLibraryManagementProfileImportMutation,
 	createReissueLibraryManagementPreviewMutation,
+	createReplanFailedManagementJobMutation,
+	createReplanLibraryManagementAlbumMutation,
 	createResolveLibraryManagementImportBundleMutation,
+	createUndoLibraryManagementOperationMutation,
 	createUpdateLibraryManagementSettingsMutation
 } from './LibraryManagementMutations.svelte';
 
@@ -185,6 +191,114 @@ describe('Library Management mutations', () => {
 				args: ['/api/v3/library/management/recovery/import-bundles/bundle-1/resolve'],
 				answer: { bundle_id: 'bundle-1', state: 'resolved', verified_files: 4, total_files: 4 },
 				returns: { verified_files: 4, total_files: 4 }
+			},
+			{
+				create: createReplanLibraryManagementAlbumMutation,
+				input: {
+					jobId: 'job-1',
+					albumId: 'album-1',
+					request: { expected_operation_row_revision: 3, action: { kind: 'use_local_tags' } }
+				},
+				method: 'POST',
+				args: [
+					'/api/v3/library/management/previews/job-1/albums/album-1/replan',
+					{ expected_operation_row_revision: 3, action: { kind: 'use_local_tags' } }
+				],
+				answer: {
+					album: {
+						bundle_ordinal: 1,
+						title: 'Discovery',
+						has_cover: false,
+						bucket: 'ready',
+						risk: 'routine',
+						will_fetch_on_apply: [],
+						items: []
+					},
+					summary: {},
+					operation_row_revision: 4
+				},
+				effects: ['catalogChanged']
+			},
+			{
+				create: createReplanFailedManagementJobMutation,
+				input: { jobId: 'job-2', request: { idempotency_key: 'retry-1' } },
+				method: 'POST',
+				args: [
+					'/api/v3/library/management/jobs/job-2/replan-failed',
+					{ idempotency_key: 'retry-1' }
+				],
+				effects: ['catalogChanged']
+			},
+			{
+				create: createDirectOrganizeMutation,
+				input: {
+					selection: { kind: 'roots', ids: ['root-1'] },
+					limit: 5,
+					idempotency_key: 'org-5'
+				},
+				method: 'POST',
+				args: [
+					'/api/v3/library/management/organize',
+					{ selection: { kind: 'roots', ids: ['root-1'] }, limit: 5, idempotency_key: 'org-5' }
+				],
+				effects: ['catalogChanged']
+			},
+			{
+				create: createLibraryManagementTagEditMutation,
+				input: {
+					local_track_id: 'track-1',
+					mode: 'save_override',
+					apply_immediately: true,
+					expected_settings_revision: 's1',
+					expected_policy_revision: 'p1',
+					fields: [{ field_name: 'title', value: 'Airbag' }]
+				},
+				method: 'POST',
+				args: [
+					'/api/v3/library/management/tag-edits',
+					{
+						local_track_id: 'track-1',
+						mode: 'save_override',
+						apply_immediately: true,
+						expected_settings_revision: 's1',
+						expected_policy_revision: 'p1',
+						fields: [{ field_name: 'title', value: 'Airbag' }]
+					}
+				],
+				effects: ['catalogChanged']
+			},
+			{
+				create: createUndoLibraryManagementOperationMutation,
+				input: {
+					jobId: 'op-1',
+					request: { expected_operation_row_revision: 5, idempotency_key: 'undo-1', mode: 'direct' }
+				},
+				method: 'POST',
+				args: [
+					'/api/v3/library/management/operations/op-1/undo',
+					{ expected_operation_row_revision: 5, idempotency_key: 'undo-1', mode: 'direct' }
+				],
+				effects: ['catalogChanged']
+			},
+			{
+				create: createPreflightManagementActivationMutation,
+				input: {
+					root_id: 'root-1',
+					settings: { schema_version: 1 },
+					expected_settings_revision: 's1',
+					expected_policy_revision: 'p1'
+				},
+				method: 'POST',
+				args: [
+					'/api/v3/settings/library-management/activation/preflight',
+					{
+						root_id: 'root-1',
+						settings: { schema_version: 1 },
+						expected_settings_revision: 's1',
+						expected_policy_revision: 'p1'
+					}
+				],
+				effects: []
 			}
 		];
 		for (const { create, input, method, args, effects, answer, returns } of cases) {

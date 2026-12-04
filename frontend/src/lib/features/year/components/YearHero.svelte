@@ -1,32 +1,51 @@
 <!--
 	The top of a year's page: the year in the display face, "SO FAR" while
-	it is open, the days it covers, its counts, the year switch, and the
-	No. 1 album on its sleeve.
+	it is open, the days it covers, its counts, Play your year (opened at
+	once by `?story`), the year switch, and the No. 1 album on its sleeve.
 -->
 <script lang="ts">
 	import type { YearReview } from '$lib/features/year/queries/year.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import StatRow, { type Stat } from '$lib/ui/StatRow.svelte';
 	import Tape from '$lib/ui/Tape.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import VinylSleeve from '$lib/ui/VinylSleeve.svelte';
 	import { albumHref } from '$lib/utils/entityRoutes';
+	import { page } from '$app/state';
 	import SaveImageButton from './SaveImageButton.svelte';
+	import StoryButton from './StoryButton.svelte';
 	import YearSwitch from './YearSwitch.svelte';
-	import { count, day, hours, plays } from './yearFormat';
+	import { count, day, plays, wholeHours } from './yearFormat';
 
 	interface Props {
 		review: YearReview;
 		years: number[];
+		listensEnabled?: boolean;
+		togglingListens?: boolean;
+		onToggleListens?: (enabled: boolean) => void;
 	}
 
-	let { review, years }: Props = $props();
+	let { review, years, listensEnabled, togglingListens = false, onToggleListens }: Props = $props();
+	const checkedListens = $derived(listensEnabled ?? review.listens_enabled);
 
-	const stats = $derived<Stat[]>([
-		{ label: 'Hours', value: count(hours(review.listened_ms)) },
-		{ label: 'Plays', value: count(review.plays) },
-		{ label: 'Artists', value: count(review.artists) },
-		...(review.new_artists ? [{ label: 'New to you', value: count(review.new_artists.count) }] : [])
-	]);
+	const stats = $derived.by<Stat[]>(() => {
+		const hrs = wholeHours(review.listened_ms);
+		return [
+			...(hrs !== null
+				? [
+						{
+							label: review.includes_listens ? 'Library hours' : 'Hours',
+							value: count(hrs)
+						}
+					]
+				: []),
+			{ label: 'Plays', value: count(review.plays) },
+			{ label: 'Artists', value: count(review.artists) },
+			...(review.new_artists
+				? [{ label: 'New to you', value: count(review.new_artists.count) }]
+				: [])
+		];
+	});
 	const top = $derived(review.top_albums[0] ?? null);
 </script>
 
@@ -38,11 +57,24 @@
 			{#if review.state === 'in_progress'}<Tape look="ink" class="yr-hero__tape">So far</Tape>{/if}
 		</div>
 		<p class="yr-hero__span">
-			{day(review.first_day)} - {day(review.last_day)} · Plays made here
+			{day(review.first_day)} - {day(review.last_day)} · {review.includes_listens
+				? 'Plays here and ListenBrainz listens'
+				: 'Plays made here'}
 		</p>
+		{#if review.has_imported_listens && onToggleListens}
+			<div class="yr-hero__listens">
+				<ToggleRow
+					leading
+					label="Include my ListenBrainz listens"
+					disabled={togglingListens}
+					bind:checked={() => checkedListens, (on) => onToggleListens(on)}
+				/>
+			</div>
+		{/if}
 		<StatRow {stats} label="Your year in numbers" class="yr-hero__stats" />
 		<div class="yr-hero__actions">
-			<SaveImageButton {review} look="primary" />
+			<StoryButton {review} autoOpen={page.url.searchParams.has('story')} />
+			<SaveImageButton {review} look="outline" size="display" />
 			<YearSwitch {years} year={review.year} />
 		</div>
 	</div>
@@ -113,6 +145,9 @@
 	}
 	.yr-hero__eyebrow {
 		color: var(--dn-muted);
+	}
+	.yr-hero__listens {
+		margin-top: -0.5rem;
 	}
 
 	.yr-hero__line {

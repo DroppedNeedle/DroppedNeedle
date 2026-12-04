@@ -39,6 +39,7 @@ pub fn apply_album(
     album_id: &str,
     actor: Option<&str>,
     now: f64,
+    retargeter: &dyn crate::corrections::continuation::TrackRetargeter,
 ) -> Result<Option<String>, OperationError> {
     let finding = match store::open_finding(tx, job_id, album_id)? {
         Some(Ok(finding)) => Some(finding),
@@ -60,7 +61,7 @@ pub fn apply_album(
     };
     let outcome = match &finding {
         Some(finding) if store::guard_holds(tx, album_id, finding.payload.guard.as_ref())? => {
-            apply_finding(tx, job_id, album_id, finding, actor, now)?
+            apply_finding(tx, job_id, album_id, finding, actor, now, retargeter)?
         }
         _ => None,
     };
@@ -111,6 +112,7 @@ fn apply_finding(
     finding: &OpenFinding,
     actor: Option<&str>,
     now: f64,
+    retargeter: &dyn crate::corrections::continuation::TrackRetargeter,
 ) -> Result<Option<(ApplyResult, Option<String>)>, OperationError> {
     match finding.finding_code {
         FindingCode::SafeDetach => {
@@ -138,7 +140,8 @@ fn apply_finding(
             let Some(candidate) = finding.payload.candidate.as_ref() else {
                 return Ok(None);
             };
-            match choice::choose(tx, album_id, candidate, actor, false, now) {
+            match choice::choose_retargeting(tx, album_id, candidate, actor, false, now, retargeter)
+            {
                 Ok(chosen) => Ok(Some((
                     ApplyResult::EditionAccepted,
                     Some(chosen.local_album_id),

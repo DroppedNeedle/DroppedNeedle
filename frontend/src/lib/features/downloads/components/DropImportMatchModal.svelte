@@ -5,6 +5,9 @@
 	import { createMatchHeldMutation } from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import { getAlbumSearchQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import type { Album } from '$lib/features/album/queries/types';
+	import SearchNotice from '$lib/features/search/components/SearchNotice.svelte';
+	import { getSearchStatusNotice } from '$lib/features/search/components/searchStatus';
+	import type { SearchRemoteStatus } from '$lib/features/search/queries/types';
 	import Input from '$lib/ui/Input.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 
@@ -26,9 +29,31 @@
 	// initial value only, by design - the modal is keyed to one entry
 	let searchTerm = $state(untrack(() => search.replace(/[-_]/g, ' ').trim()));
 
-	const searchQuery = getAlbumSearchQuery(() => searchTerm);
+	const DEBOUNCE_MS = 300;
+	// The term the search runs on: it follows the input after a pause, so typing a
+	// title does not send a MusicBrainz request per key.
+	let searched = $state(untrack(() => searchTerm));
+	$effect(() => {
+		const typed = searchTerm;
+		const timer = setTimeout(() => (searched = typed), DEBOUNCE_MS);
+		return () => clearTimeout(timer);
+	});
+
+	const searchQuery = getAlbumSearchQuery(() => searched);
 	const match = createMatchHeldMutation();
-	const results = $derived(searchQuery.data ?? []);
+	const results = $derived(searchQuery.data?.albums ?? []);
+	const settled = $derived(
+		searchTerm.trim() === searched.trim() && !searchQuery.isPending && !searchQuery.isFetching
+	);
+	// A failed search answers only library albums, or none; say so instead of "No albums found".
+	const remoteStatus: SearchRemoteStatus = $derived(
+		searchQuery.isError ? 'error' : (searchQuery.data?.status ?? 'ok')
+	);
+	const statusNotice = $derived(
+		settled && searched.trim().length >= 2
+			? getSearchStatusNotice(remoteStatus, 'albums', false)
+			: null
+	);
 	const label = $derived(`${name || search} · ${fileCount} file${fileCount === 1 ? '' : 's'}`);
 	const matchError = $derived(
 		match.error instanceof Error && match.error.message ? match.error.message : 'Match failed'
@@ -74,6 +99,12 @@
 		{/if}
 	</div>
 
+	{#if statusNotice}
+		<div class="mt-3">
+			<SearchNotice notice={statusNotice} onretry={() => void searchQuery.refetch()} />
+		</div>
+	{/if}
+
 	<div class="mt-3 max-h-72 space-y-1 overflow-y-auto">
 		{#each results as album (album.musicbrainz_id)}
 			<button
@@ -96,7 +127,7 @@
 				</div>
 			</button>
 		{:else}
-			{#if searchTerm.trim().length >= 2 && !searchQuery.isFetching}
+			{#if settled && searched.trim().length >= 2 && remoteStatus === 'ok'}
 				<p class="p-2 text-sm text-muted">No albums found - try another search.</p>
 			{/if}
 		{/each}

@@ -1,69 +1,112 @@
 import type { QueueItem } from '$lib/features/player/playback/types';
 
-export function computeNextIndex(
+/**
+ * A move to another track: the queue index it lands on, and, when it went
+ * past the end of a repeating queue, the order of the lap it starts.
+ */
+export interface Step {
+	index: number;
+	lap: readonly number[] | null;
+}
+
+const range = (from: number, to: number): number[] =>
+	Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i);
+
+/** The indexes after the current one in this lap, in play order. */
+function restOfLap(
 	currentIndex: number,
 	queueLength: number,
 	shuffleEnabled: boolean,
 	shuffleOrder: number[]
-): number | null {
-	if (queueLength <= 1) return null;
-	if (shuffleEnabled) {
-		const shuffleIdx = shuffleOrder.indexOf(currentIndex);
-		if (shuffleIdx < shuffleOrder.length - 1) return shuffleOrder[shuffleIdx + 1];
-		return null;
-	}
-	if (currentIndex < queueLength - 1) return currentIndex + 1;
-	return null;
+): number[] {
+	if (shuffleEnabled) return shuffleOrder.slice(shuffleOrder.indexOf(currentIndex) + 1);
+	return range(currentIndex + 1, queueLength);
 }
 
-export function computePreviousIndex(
+/**
+ * The tracks Next and a track's end may land on, nearest first. `nextLap` is
+ * the order the queue plays in again once it runs out, or null when it stops
+ * at its end. Never more than the rest of this lap and one more.
+ */
+function stepsAfter(
 	currentIndex: number,
 	queueLength: number,
 	shuffleEnabled: boolean,
-	shuffleOrder: number[]
-): number | null {
-	if (queueLength <= 1) return null;
-	if (shuffleEnabled) {
-		const shuffleIdx = shuffleOrder.indexOf(currentIndex);
-		if (shuffleIdx > 0) return shuffleOrder[shuffleIdx - 1];
-		return null;
-	}
-	if (currentIndex > 0) return currentIndex - 1;
-	return null;
+	shuffleOrder: number[],
+	nextLap: readonly number[] | null
+): Step[] {
+	if (queueLength === 0 || (queueLength === 1 && !nextLap)) return [];
+	const steps: Step[] = restOfLap(currentIndex, queueLength, shuffleEnabled, shuffleOrder).map(
+		(index) => ({ index, lap: null })
+	);
+	for (const index of nextLap ?? []) steps.push({ index, lap: nextLap });
+	return steps;
 }
 
-export function computeUpcomingLength(
-	queueLength: number,
+/** The tracks Previous may land on, nearest first; a repeating queue goes round to its end. */
+function stepsBefore(
 	currentIndex: number,
+	queueLength: number,
 	shuffleEnabled: boolean,
-	shuffleOrder: number[]
-): number {
-	if (queueLength === 0) return 0;
-	if (shuffleEnabled) {
-		const shuffleIdx = shuffleOrder.indexOf(currentIndex);
-		if (shuffleIdx < 0) return Math.max(0, queueLength - 1);
-		return Math.max(0, shuffleOrder.length - shuffleIdx - 1);
-	}
-	return Math.max(0, queueLength - currentIndex - 1);
+	shuffleOrder: number[],
+	repeats: boolean
+): Step[] {
+	if (queueLength === 0 || (queueLength === 1 && !repeats)) return [];
+	const lap = shuffleEnabled ? shuffleOrder : range(0, queueLength);
+	const position = shuffleEnabled ? shuffleOrder.indexOf(currentIndex) : currentIndex;
+	const before = position > 0 ? lap.slice(0, Math.min(position, lap.length)).reverse() : [];
+	const round = repeats ? [...lap].reverse() : [];
+	return [...before, ...round].map((index) => ({ index, lap: null }));
 }
 
-/** The queue indexes still to play after the current one, in play order. */
+const always = () => true;
+
+/** The next track whose index `allows` keeps, or null when none is left. */
+export function nextStep(
+	currentIndex: number,
+	queueLength: number,
+	shuffleEnabled: boolean,
+	shuffleOrder: number[],
+	nextLap: readonly number[] | null = null,
+	allows: (index: number) => boolean = always
+): Step | null {
+	const steps = stepsAfter(currentIndex, queueLength, shuffleEnabled, shuffleOrder, nextLap);
+	return steps.find((step) => allows(step.index)) ?? null;
+}
+
+/** The previous track whose index `allows` keeps, or null when none is left. */
+export function previousStep(
+	currentIndex: number,
+	queueLength: number,
+	shuffleEnabled: boolean,
+	shuffleOrder: number[],
+	repeats = false,
+	allows: (index: number) => boolean = always
+): Step | null {
+	const steps = stepsBefore(currentIndex, queueLength, shuffleEnabled, shuffleOrder, repeats);
+	return steps.find((step) => allows(step.index)) ?? null;
+}
+
+/**
+ * The queue indexes still to play after the current one, in play order. In
+ * a repeating queue, every other track once: the rest of this lap, then
+ * those the next lap plays before the current one comes round.
+ */
 export function upcomingIndexes(
 	queueLength: number,
 	currentIndex: number,
 	shuffleEnabled: boolean,
-	shuffleOrder: number[]
+	shuffleOrder: number[],
+	nextLap: readonly number[] | null = null
 ): number[] {
-	if (shuffleEnabled) {
-		const shuffleIdx = shuffleOrder.indexOf(currentIndex);
-		return shuffleIdx < 0
+	const rest =
+		shuffleEnabled && !shuffleOrder.includes(currentIndex)
 			? shuffleOrder.filter((index) => index !== currentIndex)
-			: shuffleOrder.slice(shuffleIdx + 1);
-	}
-	return Array.from(
-		{ length: Math.max(0, queueLength - currentIndex - 1) },
-		(_, i) => currentIndex + 1 + i
-	);
+			: restOfLap(currentIndex, queueLength, shuffleEnabled, shuffleOrder);
+	if (!nextLap) return rest;
+	const seen = new Set(rest);
+	const again = nextLap.slice(0, Math.max(0, nextLap.indexOf(currentIndex)));
+	return [...rest, ...again.filter((index) => !seen.has(index))];
 }
 
 // Album tracks sit in consecutive runs sharing a non-empty albumId; no albumId means a solo block.
@@ -177,25 +220,4 @@ export function reorderShuffleItems(
 	const [moved] = newOrder.splice(fromPos, 1);
 	newOrder.splice(toPos, 0, moved);
 	return newOrder;
-}
-
-/**
- * The next (or previous) index from `currentIndex` whose item `allows`
- * keeps, stepping with `step` (computeNextIndex or computePreviousIndex);
- * null when none is left.
- */
-export function computeAllowedIndex(
-	step: typeof computeNextIndex,
-	currentIndex: number,
-	queueLength: number,
-	shuffleEnabled: boolean,
-	shuffleOrder: number[],
-	allows: (index: number) => boolean
-): number | null {
-	let index = step(currentIndex, queueLength, shuffleEnabled, shuffleOrder);
-	for (let seen = 0; index !== null && seen < queueLength; seen++) {
-		if (allows(index)) return index;
-		index = step(index, queueLength, shuffleEnabled, shuffleOrder);
-	}
-	return null;
 }

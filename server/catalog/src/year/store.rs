@@ -7,7 +7,7 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::review::{self, ArtistKey, Lists, NEW_TOP, PlayedArtist, Worked, order};
-use super::sql::{self, AlbumDetail, FirstPlay, PlayArtist, YearPlay};
+use super::sql::{self, AlbumDetail, FirstPlay, PlayArtist, YearGenre, YearPlay};
 
 /// A span of time, unix milliseconds: from `start` up to `end`.
 #[derive(Debug, Clone, Copy)]
@@ -38,10 +38,44 @@ pub struct YearRead {
     pub new_artists: Option<NewArtists>,
     /// The albums its lists show, by id.
     pub albums: HashMap<String, AlbumDetail>,
+    /// Every genre it played, most played first; empty under too few plays.
+    pub genres: Vec<YearGenre>,
+    /// True when the person has any imported ListenBrainz listens stored.
+    pub has_imported_listens: bool,
+    /// True when the person's account preference includes ListenBrainz listens.
+    pub listens_enabled: bool,
+    /// True when at least one deduplicated imported listen counted in this year.
+    pub includes_listens: bool,
 }
 
 /// One year in the list: the year, its plays and its distinct artists.
 pub type YearCount = (i32, u64, u64);
+
+/// What the year list read found.
+pub struct YearsRead {
+    /// The years with at least one play, newest first.
+    pub years: Vec<YearCount>,
+    /// True when the person has any imported ListenBrainz listens stored.
+    pub has_imported_listens: bool,
+    /// True when the person's account preference includes ListenBrainz listens.
+    pub listens_enabled: bool,
+}
+
+/// Read whether `user_id` has imported listens and whether their stored
+/// preference counts them in Your year.
+fn listens_status(conn: &Connection, user_id: &str) -> rusqlite::Result<(bool, bool)> {
+    let has_imported: bool =
+        conn.query_row(sql::HAS_IMPORTED_LISTENS.text(), params![user_id], |row| {
+            row.get(0)
+        })?;
+    let enabled: bool = conn
+        .query_row(sql::YEAR_LISTENS_PREF.text(), params![user_id], |row| {
+            Ok(row.get::<_, i64>(0)? != 0)
+        })
+        .optional()?
+        .unwrap_or(false);
+    Ok((has_imported, enabled))
+}
 
 /// `user_id`'s year in `span`, worked out in `zone`; `current` says it is
 /// the year in progress. Run in one closure on the long read pool.
@@ -55,21 +89,57 @@ pub fn read_year(
     span: Span,
     zone: &TimeZone,
     current: bool,
+    listens: Option<bool>,
 ) -> rusqlite::Result<YearRead> {
-    let worked = review::work_out(&year_plays(conn, user_id, span)?, zone, current);
+    let (has_imported_listens, listens_enabled) = listens_status(conn, user_id)?;
+    let use_listens = listens.unwrap_or(listens_enabled);
+    let mut plays = year_plays(conn, user_id, span)?;
+    let mut listen_genre_refs: Vec<(Option<String>, Option<String>)> = Vec::new();
+    if use_listens && has_imported_listens {
+        let raw_listens = year_listens(conn, user_id, span)?;
+        let kept = review::dedupe_listens(&plays, raw_listens);
+        listen_genre_refs = kept
+            .iter()
+            .map(|listen| (listen.track_id.clone(), listen.artist_mbid.clone()))
+            .collect();
+        if !kept.is_empty() {
+            plays.extend(kept);
+            plays.sort_by_key(|play| play.played_at.0);
+        }
+    }
+    let includes_listens = !listen_genre_refs.is_empty();
+    let worked = review::work_out(&plays, zone, current);
     let Some(lists) = &worked.lists else {
         return Ok(YearRead {
             worked,
             new_artists: None,
             albums: HashMap::new(),
+            genres: Vec::new(),
+            has_imported_listens,
+            listens_enabled,
+            includes_listens,
         });
     };
     let new_artists = new_artists(conn, user_id, span, lists)?;
     let albums = album_details(conn, lists)?;
+    let mut genres: Vec<YearGenre> = conn
+        .prepare(sql::YEAR_GENRES.text())?
+        .query_map(
+            params![user_id, Millis(span.start), Millis(span.end)],
+            YearGenre::read,
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    if !listen_genre_refs.is_empty() {
+        append_listen_genres(conn, &listen_genre_refs, &mut genres)?;
+    }
     Ok(YearRead {
         worked,
         new_artists,
         albums,
+        genres,
+        has_imported_listens,
+        listens_enabled,
+        includes_listens,
     })
 }
 
@@ -82,6 +152,71 @@ fn year_plays(conn: &Connection, user_id: &str, span: Span) -> rusqlite::Result<
             YearPlay::read,
         )?
         .collect()
+}
+
+/// The person's imported listens in `span`, oldest first, matched against
+/// live library tracks and non-retired library artists.
+fn year_listens(conn: &Connection, user_id: &str, span: Span) -> rusqlite::Result<Vec<YearPlay>> {
+    conn.prepare(sql::YEAR_LISTENS.text())?
+        .query_map(
+            params![user_id, Millis(span.start), Millis(span.end)],
+            YearPlay::read,
+        )?
+        .collect()
+}
+
+/// Count genres for deduplicated imported listens: a listen counts once for
+/// every genre its matched track carries, else for the learned genres of its
+/// artist MBID. Appends raw `(genre, plays)` rows for `review::fold_genres`.
+fn append_listen_genres(
+    conn: &Connection,
+    listens: &[(Option<String>, Option<String>)],
+    out: &mut Vec<YearGenre>,
+) -> rusqlite::Result<()> {
+    let mut track_stmt = conn.prepare(sql::TRACK_GENRES.text())?;
+    let mut artist_stmt = conn.prepare(sql::ARTIST_GENRES.text())?;
+    let mut track_cache: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut artist_cache: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut counts: HashMap<String, i64> = HashMap::new();
+
+    for (track_id, artist_mbid) in listens {
+        let mut matched_track = false;
+        if let Some(tid) = track_id.as_deref() {
+            let names = match track_cache.get(tid) {
+                Some(cached) => cached,
+                None => {
+                    let loaded: Vec<String> = track_stmt
+                        .query_map(params![tid], |row| row.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    track_cache.entry(tid).or_insert(loaded)
+                }
+            };
+            if !names.is_empty() {
+                matched_track = true;
+                for name in names {
+                    *counts.entry(name.clone()).or_default() += 1;
+                }
+            }
+        }
+        if !matched_track && let Some(mbid) = artist_mbid.as_deref().filter(|s| !s.is_empty()) {
+            let names = match artist_cache.get(mbid) {
+                Some(cached) => cached,
+                None => {
+                    let loaded: Vec<String> = artist_stmt
+                        .query_map(params![mbid], |row| row.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    artist_cache.entry(mbid).or_insert(loaded)
+                }
+            };
+            for name in names {
+                *counts.entry(name.clone()).or_default() += 1;
+            }
+        }
+    }
+    for (genre, plays) in counts {
+        out.push(YearGenre { genre, plays });
+    }
+    Ok(())
 }
 
 /// The library artists `lists` played whose first play by `user_id` is in
@@ -174,50 +309,93 @@ fn album_details(
 
 /// `user_id`'s plays and distinct artists per year in `zone`, newest
 /// first, for the years before `end` (the end of the current year) that
-/// have a play. `year_start` gives a year's first millisecond. Run on the
-/// long read pool.
+/// have a play (or a deduplicated imported listen when `listens` / the
+/// stored preference is on). `year_start` gives a year's first millisecond.
+/// Run on the long read pool.
 pub fn read_years(
     conn: &Connection,
     user_id: &str,
     end: i64,
     current: i32,
+    listens: Option<bool>,
     year_start: impl Fn(i32) -> Option<i64>,
-) -> rusqlite::Result<Vec<YearCount>> {
-    let mut statement = conn.prepare(sql::PLAY_ARTISTS.text())?;
-    let rows = statement.query_map(
-        params![user_id, Millis(i64::MIN), Millis(end)],
-        PlayArtist::read,
-    )?;
+) -> rusqlite::Result<YearsRead> {
+    let (has_imported_listens, listens_enabled) = listens_status(conn, user_id)?;
+    let use_listens = listens.unwrap_or(listens_enabled);
     let mut years: Vec<YearCount> = Vec::new();
     let mut year = current;
     let mut start = year_start(year);
     let mut plays = 0;
     let mut artists: BTreeSet<ArtistKey> = BTreeSet::new();
-    for row in rows {
-        let row = row?;
-        while start.is_some_and(|start| row.played_at.0 < start) {
-            if plays > 0 {
-                years.push((year, plays, artists.len() as u64));
+
+    if use_listens && has_imported_listens {
+        let span = Span {
+            start: i64::MIN,
+            end,
+        };
+        let mut combined = year_plays(conn, user_id, span)?;
+        let raw_listens = year_listens(conn, user_id, span)?;
+        let kept = review::dedupe_listens(&combined, raw_listens);
+        combined.extend(kept);
+        // Walk newest first so year bucketing matches the plays-only loop.
+        combined.sort_by(|a, b| b.played_at.0.cmp(&a.played_at.0));
+        for row in combined {
+            while start.is_some_and(|start| row.played_at.0 < start) {
+                if plays > 0 {
+                    years.push((year, plays, artists.len() as u64));
+                }
+                (plays, artists) = (0, BTreeSet::new());
+                year -= 1;
+                start = (year >= 1).then(|| year_start(year)).flatten();
             }
-            (plays, artists) = (0, BTreeSet::new());
-            year -= 1;
-            start = (year >= 1).then(|| year_start(year)).flatten();
+            if start.is_none() {
+                break;
+            }
+            plays += 1;
+            if let Some(key) = review::artist_key(
+                row.artist_id.as_deref(),
+                row.artist_placeholder,
+                &row.artist_name,
+            ) {
+                artists.insert(key);
+            }
         }
-        // A play from before year 1 has no year to count in.
-        if start.is_none() {
-            break;
-        }
-        plays += 1;
-        if let Some(key) = review::artist_key(
-            row.artist_id.as_deref(),
-            row.artist_placeholder,
-            row.artist_name.as_deref().unwrap_or_default(),
-        ) {
-            artists.insert(key);
+    } else {
+        let mut statement = conn.prepare(sql::PLAY_ARTISTS.text())?;
+        let rows = statement.query_map(
+            params![user_id, Millis(i64::MIN), Millis(end)],
+            PlayArtist::read,
+        )?;
+        for row in rows {
+            let row = row?;
+            while start.is_some_and(|start| row.played_at.0 < start) {
+                if plays > 0 {
+                    years.push((year, plays, artists.len() as u64));
+                }
+                (plays, artists) = (0, BTreeSet::new());
+                year -= 1;
+                start = (year >= 1).then(|| year_start(year)).flatten();
+            }
+            // A play from before year 1 has no year to count in.
+            if start.is_none() {
+                break;
+            }
+            plays += 1;
+            if let Some(key) = review::artist_key(
+                row.artist_id.as_deref(),
+                row.artist_placeholder,
+                row.artist_name.as_deref().unwrap_or_default(),
+            ) {
+                artists.insert(key);
+            }
         }
     }
     if plays > 0 {
         years.push((year, plays, artists.len() as u64));
     }
-    Ok(years)
+    Ok(YearsRead {
+        years,
+        has_imported_listens,
+        listens_enabled,
+    })
 }

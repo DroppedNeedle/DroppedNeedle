@@ -578,8 +578,9 @@ async fn lrclib_candidate(body: &str) -> lrclib::LyricsCandidate {
 
 /// A record's lyricsfile gives word timing only when LRCLIB marks it
 /// word-synced, it is version 1.0, some line has words, and it reads under
-/// the YAML budget: no alias or anchor, not too deep, no duplicate key.
-/// Otherwise the record is still found with its synced text.
+/// the YAML budget: no alias or anchor, not too deep, no duplicate key,
+/// strict indentation. Otherwise the record is still found with its synced
+/// text.
 #[tokio::test]
 async fn lrclib_word_timing_comes_only_from_a_safe_lyricsfile() {
     let candidate = lrclib_candidate(LRCLIB_WORDS).await;
@@ -643,6 +644,24 @@ async fn lrclib_word_timing_comes_only_from_a_safe_lyricsfile() {
             "duplicate key",
             true,
             format!("version: '1.0'\nlines:\n{line}  note: a\n  note: b\n"),
+            false,
+        ),
+        (
+            "under-indented quoted continuation",
+            true,
+            format!(
+                "version: '1.0'\nlines:\n{}",
+                line.replacen("la la", "\"la\nla\"", 1)
+            ),
+            false,
+        ),
+        (
+            "tab before quoted continuation",
+            true,
+            format!(
+                "version: '1.0'\nlines:\n{}",
+                line.replacen("la la", "\"la\n\tla\"", 1)
+            ),
             false,
         ),
         (

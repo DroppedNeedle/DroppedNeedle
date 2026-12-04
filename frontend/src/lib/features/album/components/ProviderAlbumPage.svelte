@@ -4,6 +4,8 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { GitMerge } from 'lucide-svelte';
+	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
+	import ShareLinkModal from '$lib/features/profile/components/ShareLinkModal.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import BackButton from '$lib/ui/BackButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -36,7 +38,7 @@
 	import { trackCountLabel } from '$lib/utils/trackCount';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import { formatCopyLabel } from '$lib/features/library/components/edition/editionCopy';
-	import AlbumOrganizationDialog from '$lib/features/library-management/components/AlbumOrganizationDialog.svelte';
+	import AlbumGroupingDialog from '$lib/features/library-management/components/AlbumGroupingDialog.svelte';
 	import SingleAlbumOrganizeModal from '$lib/features/library-management/components/SingleAlbumOrganizeModal.svelte';
 	import ManagementHoldSection from '$lib/features/library-management/components/ManagementHoldSection.svelte';
 	import RecycledRemovals from '$lib/features/library-management/components/RecycledRemovals.svelte';
@@ -126,6 +128,24 @@
 	const openCopyEmpty = $derived(
 		Boolean(localAlbumQuery.data && localAlbumQuery.data.track_count === 0)
 	);
+	const shareLink = createShareLink();
+	const trackMenuItems: typeof albumState.getTrackContextMenuItems = (
+		track,
+		resolvedLocal,
+		resolvedJellyfin,
+		resolvedNavidrome = null,
+		resolvedPlex = null
+	) =>
+		albumState.getTrackContextMenuItems(
+			track,
+			resolvedLocal,
+			resolvedJellyfin,
+			resolvedNavidrome,
+			resolvedPlex,
+			shareLink.can && resolvedLocal
+				? () => void shareLink.share('track', resolvedLocal.track_file_id)
+				: undefined
+		);
 	const canForgetEmpty = $derived(
 		Boolean(authStore.isAdmin && openCopyEmpty && localAlbumQuery.data?.can_forget)
 	);
@@ -372,6 +392,9 @@
 			{localAlbumId}
 			{localCopies}
 			noLocalFiles={openCopyEmpty}
+			onshare={shareLink.can && localAlbumId && localAlbumQuery.data && !openCopyEmpty
+				? () => void shareLink.share('album', localAlbumId)
+				: undefined}
 			onforget={canForgetEmpty ? () => (forgetDialogOpen = true) : undefined}
 			onorganize={authStore.isAdmin && localAlbumQuery.data && !openCopyEmpty
 				? (action) => void startOrganization(action)
@@ -606,7 +629,7 @@
 							onPlaySourceTrack={albumState.playSourceTrack}
 							onTrackGenerated={albumState.handleTrackGenerated}
 							onQuotaUpdate={albumState.handleQuotaUpdate}
-							getTrackContextMenuItems={albumState.getTrackContextMenuItems}
+							getTrackContextMenuItems={trackMenuItems}
 						/>
 					</PaperPanel>
 					<AddToPlaylistModal bind:this={albumState.playlistModalRef} />
@@ -702,6 +725,8 @@
 	/>
 {/if}
 
+<ShareLinkModal link={shareLink} />
+
 {#if albumState.showDeleteModal && albumState.album}
 	<DeleteAlbumModal
 		albumTitle={albumState.album.title}
@@ -717,7 +742,7 @@
 {/if}
 
 {#if organizationMounted && authStore.isAdmin && localAlbumQuery.data}
-	<AlbumOrganizationDialog
+	<AlbumGroupingDialog
 		bind:this={organization}
 		album={localAlbumQuery.data}
 		tracks={activeCopyTracks}

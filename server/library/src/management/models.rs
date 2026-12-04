@@ -197,6 +197,23 @@ pub struct TagEditIntent {
     pub fields: Vec<TagEditField>,
 }
 
+impl TagEditIntent {
+    /// True when two tag-edit intents carry the exact same caller-supplied
+    /// parameters (excluding mutable DB snapshot fields such as `override_id`,
+    /// `expected_override_row_revision`, and `previous`).
+    pub(crate) fn same_caller_edit(&self, other: &Self) -> bool {
+        self.local_track_id == other.local_track_id
+            && self.local_album_id == other.local_album_id
+            && self.mode == other.mode
+            && self.fields.len() == other.fields.len()
+            && self.fields.iter().zip(&other.fields).all(|(a, b)| {
+                a.field_name == b.field_name
+                    && a.subject_kind == b.subject_kind
+                    && a.values == b.values
+            })
+    }
+}
+
 /// What to do with a file whose destination is taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -239,6 +256,125 @@ pub struct DuplicateIntent {
     pub alternate_relative_path: Option<String>,
 }
 
+/// Which albums of a ready preview to apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ApplySelection {
+    /// Apply every writable bundle except those listed in `exclude_bundle_ordinals`.
+    AllWritable {
+        #[serde(default)]
+        exclude_bundle_ordinals: Vec<i64>,
+    },
+    /// Apply only the exact listed writable `bundle_ordinals`.
+    SelectedBundles { bundle_ordinals: Vec<i64> },
+}
+
+impl Default for ApplySelection {
+    fn default() -> Self {
+        Self::AllWritable {
+            exclude_bundle_ordinals: Vec::new(),
+        }
+    }
+}
+
+impl ApplySelection {
+    /// Sort, deduplicate, and enforce [`MAX_SELECTION_IDS`] and non-empty
+    /// constraints.
+    pub fn normalize(self) -> Result<Self, ManagementError> {
+        match self {
+            Self::AllWritable {
+                mut exclude_bundle_ordinals,
+            } => {
+                exclude_bundle_ordinals.sort_unstable();
+                exclude_bundle_ordinals.dedup();
+                if exclude_bundle_ordinals.len() > MAX_SELECTION_IDS {
+                    return Err(ManagementError::Invalid(format!(
+                        "At most {MAX_SELECTION_IDS} albums can be excluded in one apply."
+                    )));
+                }
+                Ok(Self::AllWritable {
+                    exclude_bundle_ordinals,
+                })
+            }
+            Self::SelectedBundles {
+                mut bundle_ordinals,
+            } => {
+                bundle_ordinals.sort_unstable();
+                bundle_ordinals.dedup();
+                if bundle_ordinals.is_empty() {
+                    return Err(ManagementError::Invalid(
+                        "Pick at least one album to apply.".to_owned(),
+                    ));
+                }
+                if bundle_ordinals.len() > MAX_SELECTION_IDS {
+                    return Err(ManagementError::Invalid(format!(
+                        "At most {MAX_SELECTION_IDS} albums can be selected explicitly; use all_writable with exclusions instead."
+                    )));
+                }
+                Ok(Self::SelectedBundles { bundle_ordinals })
+            }
+        }
+    }
+}
+
+/// Bucket classification for an album bundle in a preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumBucket {
+    Ready,
+    NeedsCall,
+    Organized,
+}
+
+impl AlbumBucket {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::NeedsCall => "needs_call",
+            Self::Organized => "organized",
+        }
+    }
+}
+
+/// Risk classification for an album bundle in a preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumRiskTier {
+    WorthALook,
+    Routine,
+}
+
+impl AlbumRiskTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WorthALook => "worth_a_look",
+            Self::Routine => "routine",
+        }
+    }
+}
+
+/// Inline single-album replan action on a ready preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReplanAction {
+    /// Re-read live DB identity and files and replan with the pinned profile.
+    ReplanCurrentIdentity,
+    /// Replan using the album's local file tags (`local:<album_id>`).
+    UseLocalTags,
+    /// Replan this single bundle allowing overwrite of external edits (emits warning).
+    OverrideExternalEdit,
+    /// Enable tag-only structural normalization without moving or renaming files.
+    NormalizeTags,
+    /// Resolve destination path collisions inline on this bundle.
+    CollisionResolution {
+        action: DuplicateAction,
+        #[serde(default)]
+        alternate_relative_path: Option<String>,
+    },
+    /// Exclude this album from apply without marking it blocked.
+    SkipAlbum,
+}
+
 /// What a job carries besides its selection and profile, stored as the
 /// snapshot's `intent_json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +391,106 @@ pub struct JobIntent {
     /// A preview of more than one album leaves out the albums already
     /// organized under its pins (see [`super::organized`]).
     pub skip_organized: bool,
+    /// True when the preview was asked to fetch uncached online enrichments live.
+    pub fetch_online: bool,
+    /// Plan only albums previously organized under older rules (excluding
+    /// excluded and taken-over albums).
+    #[serde(default)]
+    pub stale_rules_only: bool,
+    /// Per-root policy revisions (`root_id -> policy::root_revision`) for only
+    /// the source and destination roots touched by this job.
+    pub touched_root_policy_revisions: BTreeMap<String, String>,
+    /// Content revision of the pinned tagging scripts in execution order.
+    pub tagging_revision: String,
+    /// Normalized apply selection recorded when apply began (for idempotency replay).
+    pub applied_selection: Option<ApplySelection>,
+    /// True for a Direct Organize job that transitions clean bundles directly into apply.
+    pub direct_apply: bool,
+    /// Optional cap on candidate albums for Direct Organize.
+    pub album_limit: Option<usize>,
+    /// Optional subset of bundle ordinals requested for an undo job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_bundle_ordinals: Option<Vec<i64>>,
+    /// True when the job was created with `profile_id: None` so each folder uses
+    /// its own assigned rule set and folder overrides (even when all touched roots
+    /// resolved to the same effective profile at creation time).
+    #[serde(default)]
+    pub use_root_assignments: bool,
+    /// Request-level overrides supplied alongside `profile_id: None`, kept so
+    /// staleness checks and re-plans re-derive each root's effective profile accurately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_overrides: Option<LibraryManagementRootOverrides>,
+    /// True when the original request targeted library folders (`SelectionKind::Roots`),
+    /// even after `direct_organize` narrows `selection_json` to `SelectionKind::Albums`,
+    /// so post-queue `enabled: false` checks still apply during planning and staleness checks.
+    #[serde(default)]
+    pub enforce_enabled_roots: bool,
+}
+
+/// Mode for undoing an applied management operation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UndoMode {
+    /// Plan synchronously and start undo immediately when every requested
+    /// bundle is clean; otherwise return a needs-review breakdown without
+    /// creating a job or consuming the idempotency key.
+    #[default]
+    Direct,
+    /// Create a standard undo preview job awaiting manual confirmation.
+    Preview,
+}
+
+/// Request to undo an applied management operation.
+#[derive(Debug, Clone)]
+pub struct UndoRequest {
+    pub expected_row_revision: i64,
+    pub idempotency_key: String,
+    pub mode: UndoMode,
+    pub bundle_ordinals: Option<Vec<i64>>,
+}
+
+/// One clean album bundle that can be undone directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoCleanBundle {
+    pub bundle_ordinal: i64,
+    pub local_album_id: String,
+    pub album_title: String,
+    pub artist_name: Option<String>,
+}
+
+/// One blocked album bundle that prevented a clean direct undo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoBlockedBundle {
+    pub bundle_ordinal: i64,
+    pub local_album_id: String,
+    pub album_title: String,
+    pub artist_name: Option<String>,
+    pub reason_code: String,
+    pub reason_detail: String,
+}
+
+/// Outcome of an undo request.
+#[derive(Debug, Clone)]
+pub enum UndoOutcome {
+    /// Direct undo was queued and is ready for the management worker.
+    Queued {
+        job_id: String,
+        operation_row_revision: i64,
+        bundle_count: usize,
+        existing: bool,
+    },
+    /// Standard undo preview job was created.
+    Preview {
+        handle: PreviewHandle,
+        operation_row_revision: i64,
+        bundle_count: usize,
+    },
+    /// At least one requested bundle is blocked; no job was created and
+    /// `idempotency_key` was not consumed.
+    NeedsReview {
+        clean_bundles: Vec<UndoCleanBundle>,
+        blocked_bundles: Vec<UndoBlockedBundle>,
+    },
 }
 
 /// The edition a tag write was asked for, with the identity revision the
@@ -302,6 +538,57 @@ pub struct PinnedProfile {
     /// The manual overrides the preview was asked with.
     #[serde(default)]
     pub overrides: Option<LibraryManagementRootOverrides>,
+    /// Per-root effective pinned profiles when a multi-root run resolves to
+    /// different rule sets or folder overrides across roots. Empty when one
+    /// effective profile governs the entire run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub root_profiles: BTreeMap<String, PinnedProfile>,
+}
+
+impl PinnedProfile {
+    /// The effective pinned profile for `root_id`, falling back to `self`
+    /// when one profile governs the whole run or `root_id` is not separately mapped.
+    pub fn for_root(&self, root_id: &str) -> &Self {
+        self.root_profiles.get(root_id).unwrap_or(self)
+    }
+
+    /// True when this snapshot carries per-root effective profiles.
+    pub fn has_root_profiles(&self) -> bool {
+        !self.root_profiles.is_empty()
+    }
+
+    /// Every effective pinned profile represented by this snapshot.
+    pub fn all_effective(&self) -> Vec<&Self> {
+        if self.root_profiles.is_empty() {
+            vec![self]
+        } else {
+            self.root_profiles.values().collect()
+        }
+    }
+
+    /// True when two single-root pinned profiles resolve to the same effective
+    /// profile, naming scripts, tagging scripts, and overrides.
+    pub fn same_effective(&self, other: &Self) -> bool {
+        self.profile.id == other.profile.id
+            && self.profile.revision == other.profile.revision
+            && self.naming_script.id == other.naming_script.id
+            && self.naming_script.revision == other.naming_script.revision
+            && self
+                .multi_disc_naming_script
+                .as_ref()
+                .map(|script| (&script.id, &script.revision))
+                == other
+                    .multi_disc_naming_script
+                    .as_ref()
+                    .map(|script| (&script.id, &script.revision))
+            && self.tagging_scripts.len() == other.tagging_scripts.len()
+            && self
+                .tagging_scripts
+                .iter()
+                .zip(&other.tagging_scripts)
+                .all(|(a, b)| a.id == b.id && a.revision == b.revision)
+            && self.overrides == other.overrides
+    }
 }
 
 /// Revisions a preview is pinned to; apply refuses when any moved.
@@ -344,6 +631,9 @@ pub struct ItemDiff {
     pub sidecars: Vec<SidecarMove>,
     /// Files written next to the audio from no source file.
     pub generated: Vec<GeneratedFile>,
+    /// Generated files removed by an undo or baseline restore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_generated: Vec<GeneratedFile>,
     /// The embedded pictures change.
     pub artwork_changed: bool,
     /// Native tags outside the managed fields a scrub removes.
@@ -381,6 +671,7 @@ impl ItemDiff {
             || self.path_changed
             || !self.sidecars.is_empty()
             || !self.generated.is_empty()
+            || !self.removed_generated.is_empty()
             || self.artwork_changed
     }
 }
@@ -419,6 +710,10 @@ pub struct DesiredDocument {
     /// A file to move to the recycle bin just before this one is
     /// published (a duplicate resolution that keeps the new file).
     pub recycle_first: Option<RecycleFirst>,
+    /// True when applying this item moves the incoming file itself to the
+    /// recycle bin through a publisher removal bundle.
+    #[serde(default)]
+    pub recycle_incoming: bool,
     /// The cover art the plan embeds or writes, as the pages show it.
     pub artwork: Vec<ArtworkChoice>,
 }
@@ -500,6 +795,18 @@ pub struct Summary {
     #[schema(required = true)]
     #[serde(default)]
     pub bundle_count: i64,
+    /// Unfiltered album bundles ready to apply (no blocked/stale items, at least one change).
+    #[schema(required = true)]
+    #[serde(default)]
+    pub ready_bundle_count: i64,
+    /// Unfiltered album bundles with at least one blocked or stale item.
+    #[schema(required = true)]
+    #[serde(default)]
+    pub needs_call_bundle_count: i64,
+    /// Unfiltered album bundles in the plan that already match rules (no changes).
+    #[schema(required = true)]
+    #[serde(default)]
+    pub organized_bundle_count: i64,
     #[schema(required = true)]
     #[serde(default)]
     pub eligible_count: i64,
@@ -563,25 +870,33 @@ pub struct Summary {
 
 impl Summary {
     pub fn count(&mut self, item: &PlannedItem) {
-        self.item_count += 1;
+        self.apply_delta(item, 1);
+    }
+
+    pub fn uncount(&mut self, item: &PlannedItem) {
+        self.apply_delta(item, -1);
+    }
+
+    fn apply_delta(&mut self, item: &PlannedItem, delta: i64) {
+        self.item_count = (self.item_count + delta).max(0);
         match item.eligibility {
-            Eligibility::Eligible => self.eligible_count += 1,
-            Eligibility::Warning => self.warning_count += 1,
-            Eligibility::Blocked => self.blocked_count += 1,
-            Eligibility::Stale => self.stale_count += 1,
+            Eligibility::Eligible => self.eligible_count = (self.eligible_count + delta).max(0),
+            Eligibility::Warning => self.warning_count = (self.warning_count + delta).max(0),
+            Eligibility::Blocked => self.blocked_count = (self.blocked_count + delta).max(0),
+            Eligibility::Stale => self.stale_count = (self.stale_count + delta).max(0),
         }
         if item.eligibility.writes() {
             if !item.diff.changes_anything() {
-                self.no_change_count += 1;
+                self.no_change_count = (self.no_change_count + delta).max(0);
             }
             if item.diff.tags_changed {
-                self.tag_change_count += 1;
+                self.tag_change_count = (self.tag_change_count + delta).max(0);
             }
             if item.diff.path_changed {
-                self.path_change_count += 1;
+                self.path_change_count = (self.path_change_count + delta).max(0);
             }
             if !item.diff.sidecars.is_empty() {
-                self.sidecar_change_count += 1;
+                self.sidecar_change_count = (self.sidecar_change_count + delta).max(0);
             }
             if item.diff.artwork_changed
                 || item
@@ -589,19 +904,35 @@ impl Summary {
                     .generated
                     .iter()
                     .any(|file| file.kind == "artwork")
+                || item
+                    .diff
+                    .removed_generated
+                    .iter()
+                    .any(|file| file.kind == "artwork")
             {
-                self.artwork_change_count += 1;
+                self.artwork_change_count = (self.artwork_change_count + delta).max(0);
             }
-            self.estimated_temporary_bytes += i64::try_from(item.estimated_bytes).unwrap_or(0);
+            let bytes = i64::try_from(item.estimated_bytes).unwrap_or(0);
+            self.estimated_temporary_bytes =
+                (self.estimated_temporary_bytes + bytes * delta).max(0);
         }
         if let Some(reason) = item.reason() {
-            *self.reasons.entry(reason.code.clone()).or_default() += 1;
+            adjust_map_count(&mut self.reasons, &reason.code, delta);
         }
-        *self.roots.entry(item.source_root.clone()).or_default() += 1;
-        *self
-            .formats
-            .entry(item.facts.audio_format.clone())
-            .or_default() += 1;
+        adjust_map_count(&mut self.roots, &item.source_root, delta);
+        adjust_map_count(&mut self.formats, &item.facts.audio_format, delta);
+        for source in &item.diff.deferred_sources {
+            adjust_map_count(&mut self.deferred_sources, source, delta);
+        }
+    }
+}
+
+fn adjust_map_count(map: &mut BTreeMap<String, i64>, key: &str, delta: i64) {
+    let next = map.get(key).copied().unwrap_or(0) + delta;
+    if next <= 0 {
+        map.remove(key);
+    } else {
+        map.insert(key.to_owned(), next);
     }
 }
 
@@ -628,6 +959,8 @@ pub struct JobDetail {
     pub expires_at: Option<f64>,
     pub expired: bool,
     pub stale_reasons: Vec<String>,
+    pub stale_input_count: i64,
+    pub stale_sample_relative_paths: Vec<String>,
     pub ready_for_confirmation: bool,
     pub lease_expires_at: Option<f64>,
     pub heartbeat_at: Option<f64>,
@@ -652,6 +985,97 @@ pub struct ItemPage {
     pub items: Vec<PlannedItem>,
     pub next_after_ordinal: Option<i64>,
     pub has_more: bool,
+}
+
+/// Filters for the album-grouped preview page.
+#[derive(Debug, Clone, Default)]
+pub struct AlbumFilter {
+    pub bucket: Option<AlbumBucket>,
+    pub risk: Option<AlbumRiskTier>,
+    pub root_id: Option<String>,
+    pub change_kind: Option<String>,
+    pub search: Option<String>,
+}
+
+/// One album bundle in a preview, with display metadata and all of its planned files.
+#[derive(Debug, Clone)]
+pub struct PlannedAlbum {
+    pub bundle_ordinal: i64,
+    pub local_album_id: Option<String>,
+    pub title: String,
+    pub album_artist_name: Option<String>,
+    pub year: Option<i64>,
+    pub has_cover: bool,
+    pub bucket: AlbumBucket,
+    pub risk: AlbumRiskTier,
+    pub will_fetch_on_apply: Vec<String>,
+    pub items: Vec<PlannedItem>,
+}
+
+/// One page of album-grouped preview bundles.
+#[derive(Debug, Clone)]
+pub struct AlbumPage {
+    pub albums: Vec<PlannedAlbum>,
+    pub next_after_bundle_ordinal: Option<i64>,
+    pub has_more: bool,
+}
+
+/// Classify a bundle's bucket from its planned items.
+pub fn classify_album_bucket(items: &[PlannedItem]) -> AlbumBucket {
+    if items
+        .iter()
+        .any(|item| matches!(item.eligibility, Eligibility::Blocked | Eligibility::Stale))
+    {
+        return AlbumBucket::NeedsCall;
+    }
+    let has_writing = items.iter().any(|item| {
+        item.eligibility.writes() && (item.diff.changes_anything() || item.desired.recycle_incoming)
+    });
+    if has_writing {
+        AlbumBucket::Ready
+    } else {
+        AlbumBucket::Organized
+    }
+}
+
+/// Classify a bundle's risk tier from its planned items (mirrors `ITEM_WORTH_A_LOOK` in SQL).
+pub fn classify_album_risk(items: &[PlannedItem]) -> AlbumRiskTier {
+    let worth_a_look = items.iter().any(|item| {
+        matches!(
+            item.eligibility,
+            Eligibility::Blocked | Eligibility::Stale | Eligibility::Warning
+        ) || item
+            .dest_root
+            .as_deref()
+            .is_some_and(|dest| dest != item.source_root)
+            || !item.diff.scrubbed_raw_tags.is_empty()
+            || item
+                .desired
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.outputs.iter().any(|out| out.replaces.is_some()))
+            || item
+                .diff
+                .field_mutations
+                .iter()
+                .any(|m| matches!(m.name.as_str(), "artist" | "album_artist" | "album"))
+    });
+    if worth_a_look {
+        AlbumRiskTier::WorthALook
+    } else {
+        AlbumRiskTier::Routine
+    }
+}
+
+/// Deduplicated sorted union of `deferred_sources` across all items in a bundle.
+pub fn album_will_fetch_on_apply(items: &[PlannedItem]) -> Vec<String> {
+    let mut sources: Vec<String> = items
+        .iter()
+        .flat_map(|item| item.diff.deferred_sources.iter().cloned())
+        .collect();
+    sources.sort();
+    sources.dedup();
+    sources
 }
 
 /// Filters for the planned-file page.
@@ -721,6 +1145,7 @@ pub struct ResultItem {
     pub work_state: ResultState,
     pub failure: Option<ItemReason>,
     pub result: serde_json::Value,
+    pub journal_states: Vec<String>,
 }
 
 /// One page of results.
@@ -742,9 +1167,12 @@ pub struct HistoryItem {
     pub profile_name: String,
     pub profile_revision: String,
     pub target_root_id: Option<String>,
+    pub activation_preview: bool,
     pub selection: serde_json::Value,
     pub summary: Summary,
     pub expires_at: Option<f64>,
+    pub undo_available_count: i64,
+    pub undo_expires_at: Option<f64>,
 }
 
 /// History filters.

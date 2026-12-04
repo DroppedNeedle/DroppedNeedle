@@ -7,7 +7,7 @@
 	import type { YearReview } from '$lib/features/year/queries/year.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import Receipt, { type ReceiptSection } from '$lib/ui/Receipt.svelte';
-	import { count, hours, moment, weekday } from './yearFormat';
+	import { count, moment, weekday, wholeHours } from './yearFormat';
 
 	interface Props {
 		review: YearReview;
@@ -41,12 +41,23 @@
 			});
 		}
 		habits.push({ label: 'Days with music', values: [count(review.days_played)] });
+		const hrs = wholeHours(review.listened_ms);
 		return [
 			{
 				head: 'Made from',
 				rows: [
-					{ label: 'Plays here', values: [count(review.plays)] },
-					{ label: 'Hours', values: [count(hours(review.listened_ms))] }
+					{
+						label: review.includes_listens ? 'Plays here and ListenBrainz listens' : 'Plays here',
+						values: [count(review.plays)]
+					},
+					...(hrs !== null
+						? [
+								{
+									label: review.includes_listens ? 'Library hours' : 'Hours',
+									values: [count(hrs)]
+								}
+							]
+						: [])
 				]
 			},
 			...(firsts.length > 0 ? [{ head: 'Firsts', rows: firsts }] : []),
@@ -65,7 +76,14 @@
 		class="yr-till__receipt"
 	/>
 	<Card variant="index" title="How it's counted" class="yr-till__card">
-		<p>Plays made in DroppedNeedle and the apps you connect. Only you see this page.</p>
+		<p>
+			{#if review.includes_listens}
+				Plays made in DroppedNeedle and the apps you connect, plus your imported ListenBrainz
+				listens. Hours count library tracks with known lengths. Only you see this page.
+			{:else}
+				Plays made in DroppedNeedle and the apps you connect. Only you see this page.
+			{/if}
+		</p>
 	</Card>
 </div>
 

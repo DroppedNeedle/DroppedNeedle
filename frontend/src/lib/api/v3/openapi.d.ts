@@ -715,6 +715,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/admin/users/{id}/display-name": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set one user's display name. */
+        put: operations["admin_set_display_name"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/admin/users/{id}/quota": {
         parameters: {
             query?: never;
@@ -1509,7 +1526,8 @@ export interface paths {
         put?: never;
         /**
          * Start a Plex sign-in: mints a PIN, its browser URL, and the secret
-         *     every poll must present. 503 while Plex login is switched off.
+         *     every poll must present. 503 while Plex login is switched off or no Plex
+         *     server is set up.
          */
         post: operations["plex_start_handler"];
         delete?: never;
@@ -3059,6 +3077,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/held/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import or discard many entries (at most 25 a call). Import takes only
+         *     the files offering Import, Retry or "Use this file".
+         *     `POST /api/v3/held/bulk`.
+         */
+        post: operations["bulk_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/held/files/{file_id}/audio": {
         parameters: {
             query?: never;
@@ -3739,6 +3778,23 @@ export interface paths {
         put?: never;
         /** Take back the album's last edition change. */
         post: operations["undo_edition"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/albums/{album_id}/grouping-lock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set or clear an album's grouping lock. */
+        put: operations["set_album_grouping_lock"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5028,6 +5084,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/management/jobs/{job_id}/replan-failed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Spawn a fresh preview containing only the live albums that failed in a
+         *     completed job.
+         */
+        post: operations["replan_failed_management_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/management/operations": {
         parameters: {
             query?: never;
@@ -5079,6 +5155,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/management/operations/{job_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo an applied operation directly when clean, or return a needs-review
+         *     breakdown when any bundle is blocked; in `preview` mode, queue a standard
+         *     undo preview.
+         */
+        post: operations["undo_management_operation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/management/operations/{job_id}/undo-preview": {
         parameters: {
             query?: never;
@@ -5093,6 +5190,66 @@ export interface paths {
          *     other.
          */
         post: operations["create_management_undo_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/organize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan and directly apply up to `limit` clean confirmed albums with full
+         *     safety gates and undo journals.
+         */
+        post: operations["direct_organize_management"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live DB-only overview of Library Management pipeline counts, per-root
+         *     summaries, active job, and recent undoable apply handle.
+         */
+        get: operations["get_management_overview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/preview-sample": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stateless draft preview of an unsaved profile and optional scripts against
+         *     a real matched album (or a built-in example when the library has none).
+         */
+        post: operations["preview_management_sample"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5130,6 +5287,40 @@ export interface paths {
         get: operations["get_management_preview"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/previews/{job_id}/albums": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A page of a preview's planned files grouped by album bundle. */
+        get: operations["list_management_preview_albums"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/previews/{job_id}/albums/{album_id}/replan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-plan a single album in place inside a ready preview. */
+        post: operations["replan_management_preview_album"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5275,6 +5466,26 @@ export interface paths {
         put?: never;
         /** Preview a tag edit; apply it like any preview. */
         post: operations["create_management_tag_edit_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/tag-edits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit a tag edit: queue a preview or apply immediately through the
+         *     management worker when `apply_immediately` is true.
+         */
+        post: operations["create_management_tag_edit"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6756,6 +6967,41 @@ export interface paths {
         put: operations["put_section_prefs"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Your share links, and whether you may make one. */
+        get: operations["list_my_shares"];
+        put?: never;
+        /** Make a share link to a song, an album or a playlist. */
+        post: operations["create_my_share"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/shares/{share_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete one of your share links: it stops opening at once. */
+        delete: operations["delete_my_share"];
         options?: never;
         head?: never;
         patch?: never;
@@ -9590,7 +9836,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Save settings that turn automatic management on, with their dry runs. */
+        /**
+         * Save settings that turn automatic management on, with their sample checks
+         *     or dry runs.
+         */
         post: operations["confirm_management_activation"];
         delete?: never;
         options?: never;
@@ -9643,6 +9892,26 @@ export interface paths {
         get: operations["get_management_activation_preview"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/settings/library-management/activation/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stateless sample check for turning on automatic management for one library
+         *     folder. Strictly read-only: writes no jobs, plan rows, or blobs.
+         */
+        post: operations["preflight_management_activation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11102,6 +11371,46 @@ export interface components {
             /** @description Whether the action applied. */
             success: boolean;
         };
+        /** @description One sampled album in a stateless activation preflight response. */
+        ActivationPreflightAlbumView: {
+            album_title: string;
+            artist_name?: string | null;
+            artwork_change_count: number;
+            blocked_count: number;
+            blockers: string[];
+            bucket: components["schemas"]["AlbumBucket"];
+            local_album_id: string;
+            path_change_count: number;
+            risk: components["schemas"]["AlbumRiskTier"];
+            sample_paths: components["schemas"]["SamplePathChangeView"][];
+            sample_tag_changes: components["schemas"]["SampleTagChangeView"][];
+            sidecar_change_count: number;
+            stratum: components["schemas"]["PreflightStratum"];
+            tag_change_count: number;
+            track_count: number;
+            warning_count: number;
+            warnings: string[];
+            will_fetch_on_apply: string[];
+            /** Format: int64 */
+            year?: number | null;
+        };
+        /**
+         * @description Stateless activation sample-check response. Nothing is written to the
+         *     database or disk.
+         */
+        ActivationPreflightResponse: {
+            /** Format: double */
+            expires_at: number;
+            naming_revision: string;
+            preflight_token: string;
+            profile_revision: string;
+            proposed_settings_revision: string;
+            root_id: string;
+            root_policy_revision: string;
+            sampled_albums: components["schemas"]["ActivationPreflightAlbumView"][];
+            total_root_albums: number;
+            waiting_unorganized_albums: number;
+        };
         /** @description Bare count shape for badges. */
         ActiveCountResponse: {
             /**
@@ -11363,10 +11672,17 @@ export interface components {
              */
             year?: number | null;
         };
+        /**
+         * @description Bucket classification for an album bundle in a preview.
+         * @enum {string}
+         */
+        AlbumBucket: "ready" | "needs_call" | "organized";
         /** @description One catalog album with what its own page shows. */
         AlbumDetailView: components["schemas"]["AlbumView"] & {
             /** @description True when the album has no files and can be forgotten by an admin. */
             can_forget: boolean;
+            /** @description True when automatic rescans leave this album's track grouping fixed. */
+            grouping_locked: boolean;
             /**
              * Format: int64
              * @description Moves when the album is renamed or a track joins or leaves it. A
@@ -11659,6 +11975,11 @@ export interface components {
             /** @description Run state after the request. */
             state: components["schemas"]["ScanState"];
         };
+        /**
+         * @description Risk classification for an album bundle in a preview.
+         * @enum {string}
+         */
+        AlbumRiskTier: "worth_a_look" | "routine";
         /** @description One track on an album page. */
         AlbumTrack: {
             /**
@@ -12160,6 +12481,16 @@ export interface components {
          * @enum {string}
          */
         ApplyResult: "DETACHED" | "MAPPINGS_ACCEPTED" | "EDITION_ACCEPTED" | "EDITION_AUTO_ACCEPTED" | "STALE_SUBJECT";
+        /** @description Which albums of a ready preview to apply. */
+        ApplySelection: {
+            exclude_bundle_ordinals?: number[];
+            /** @enum {string} */
+            mode: "all_writable";
+        } | {
+            bundle_ordinals: number[];
+            /** @enum {string} */
+            mode: "selected_bundles";
+        };
         /** @description One grouped approval card: a user's pending requests as a batch. */
         ApprovalBatchItem: {
             /** @description Pending artist count. */
@@ -12858,11 +13189,12 @@ export interface components {
              */
             never_replace_with_smaller: boolean;
             /**
-             * @description Replace the album's cover (embedded, and its one `cover.*` file)
-             *     with the Cover Art Archive's front for an accepted exact release.
-             *     The replaced file goes to the recycle bin; Undo puts it back. Read
-             *     only while external artwork is on. Left out while off, so profiles
-             *     and share codes saved before it keep their revisions and hashes.
+             * @description Replace the album's cover (embedded, and its one `cover.*` file when
+             *     external artwork is on) with the Cover Art Archive's front for an
+             *     accepted exact release. The replaced file goes to the recycle bin;
+             *     Undo puts it back. Read while embedded or external artwork is on.
+             *     Left out while off, so profiles and share codes saved before it keep
+             *     their revisions and hashes.
              * @default false
              */
             use_edition_cover: boolean;
@@ -13751,12 +14083,18 @@ export interface components {
             candidate_key: string;
             /** @description Contradictory track count. */
             contradictory_tracks: number;
+            /** @description Candidate release country code, when known. */
+            country?: string | null;
+            /** @description Candidate release disambiguation, when known. */
+            disambiguation?: string | null;
             /**
              * Format: double
              * @description Matcher distance, 0 for a perfect match. Albums identify on their
              *     own at 0.20 or less; reviews show candidates up to 0.35.
              */
             distance: number;
+            /** @description Candidate medium formats, when known. */
+            media_formats?: string[];
             /**
              * @description What the distance is made of (`album`, `artist`, `tracks`,
              *     `missing_tracks`, `unmatched_tracks`, `album_id`, `year`,
@@ -13765,6 +14103,8 @@ export interface components {
             penalties: components["schemas"]["PenaltyView"][];
             /** @description Reason code. */
             reason_code: string;
+            /** @description Candidate release date, when known. */
+            release_date?: string | null;
             /** @description Release-group MBID. */
             release_group_mbid: string;
             /** @description Release MBID, when the candidate names an exact edition. */
@@ -13776,6 +14116,8 @@ export interface components {
             score: number;
             /** @description Supported track count. */
             supported_tracks: number;
+            /** @description Total tracks on the candidate release, when known. */
+            total_tracks?: number | null;
             /** @description How each of the album's files fits this release. */
             track_evidence: components["schemas"]["TrackEvidenceView"][];
         };
@@ -14133,6 +14475,17 @@ export interface components {
              * @default false
              */
             jellyfin_enabled: boolean;
+            /**
+             * Format: int64
+             * @description The longest a share link lasts, in days (1-3650).
+             * @default 365
+             */
+            share_max_days: number;
+            /**
+             * @description Let admins and trusted users make share links that anyone can open.
+             * @default false
+             */
+            shares_enabled: boolean;
             /**
              * @description Serve the Subsonic API.
              * @default false
@@ -15886,6 +16239,10 @@ export interface components {
         EditionCandidateView: {
             album_artist_name: string;
             album_title: string;
+            /** @description Candidate country code, when known. */
+            country?: string | null;
+            /** @description Candidate release disambiguation, when known. */
+            disambiguation?: string | null;
             /**
              * Format: double
              * @description Matcher distance, 0 for a perfect match.
@@ -15893,8 +16250,12 @@ export interface components {
             distance: number;
             /** @description Files the release accounts for. */
             matched_files: number;
+            /** @description Candidate medium formats, when known. */
+            media_formats?: string[];
             /** @description What the distance is made of, largest share first. */
             penalties: components["schemas"]["PenaltyView"][];
+            /** @description Candidate release date, when known. */
+            release_date?: string | null;
             release_group_mbid: string;
             release_mbid?: string | null;
             /**
@@ -15902,6 +16263,10 @@ export interface components {
              * @description One minus the distance.
              */
             score: number;
+            /** @description Total tracks on the candidate release, when known. */
+            total_tracks?: number | null;
+            /** @description Per-track local-vs-candidate diffs, when recorded. */
+            track_diffs?: components["schemas"]["TrackDiffView"][];
         };
         /**
          * @description What happens to one album's edition.
@@ -17270,6 +17635,25 @@ export interface components {
             /** @description Release tag. */
             tag_name: string;
         };
+        /** @description Request body for toggling an album's grouping lock. */
+        GroupingLockBody: {
+            /**
+             * Format: int64
+             * @description Album revision as last seen by the caller.
+             */
+            expected_album_revision: number;
+            /** @description Whether automatic rescans are prevented from regrouping this album's tracks. */
+            locked: boolean;
+        };
+        /** @description Result of toggling an album's grouping lock. */
+        GroupingLockResponse: {
+            /** Format: int64 */
+            album_revision: number;
+            /** Format: int64 */
+            catalog_revision: number;
+            grouping_locked: boolean;
+            local_album_id: string;
+        };
         /** @description Answer to handing every album back. */
         HandBackAllResponse: {
             /** @description Albums that now wait for their turn to be handed back. */
@@ -17308,6 +17692,35 @@ export interface components {
             /** @description Files still held. */
             still_held: number;
         };
+        /**
+         * @description What a bulk action does to each entry.
+         * @enum {string}
+         */
+        HeldBulkAction: "import" | "discard";
+        /** @description One entry of a bulk action: what it did, or why it did nothing. */
+        HeldBulkItem: {
+            /** @description What the action did, when it ran. */
+            done?: null | components["schemas"]["HeldActionResponse"];
+            /** Format: int64 */
+            entry_id: number;
+            /** @description Why it failed. */
+            message?: string | null;
+            status: components["schemas"]["HeldBulkStatus"];
+        };
+        /** @description Bulk import or discard: these entries, at most 25. */
+        HeldBulkRequest: {
+            action: components["schemas"]["HeldBulkAction"];
+            entry_ids: number[];
+        };
+        /** @description A bulk action's results, in the order asked. */
+        HeldBulkResponse: {
+            results: components["schemas"]["HeldBulkItem"][];
+        };
+        /**
+         * @description How one entry of a bulk action went.
+         * @enum {string}
+         */
+        HeldBulkStatus: "done" | "failed";
         /** @description One entry of the held list: one download or upload, with its files. */
         HeldEntryResponse: {
             album_title?: string | null;
@@ -17664,6 +18077,11 @@ export interface components {
              * @default false
              */
             automatic_edition_acceptance_enabled: boolean;
+            /**
+             * @description How unmatched albums are handled by this profile.
+             * @default skip
+             */
+            unmatched_albums: components["schemas"]["UnmatchedAlbumsPolicy"];
         };
         /** @description Sealed identity after a review resolves. */
         IdentityView: {
@@ -18773,6 +19191,11 @@ export interface components {
              */
             managed_fields: components["schemas"]["ManagedFieldInfo"][];
             /**
+             * @description Direct organize job queued when `organize_existing` was requested
+             *     during activation confirmation.
+             */
+            organize_job_id?: string | null;
+            /**
              * @description Why the recycle bin path is not used, when it is not: each library
              *     folder's `.recycle` takes its place, or files wait for a folder
              *     that can't be reached. Set on the settings read and save only.
@@ -19058,6 +19481,30 @@ export interface components {
              * @default true
              */
             enabled: boolean;
+            /**
+             * @description Whether imports embed album cover art into audio files when automatic
+             *     management is off for the destination folder.
+             * @default false
+             */
+            import_embed_artwork: boolean;
+            /**
+             * @description Whether imports write an external `cover.*` file beside imported tracks
+             *     when automatic management is off for the destination folder.
+             * @default false
+             */
+            import_external_cover: boolean;
+            /**
+             * @description Whether imports move recognized sidecar files alongside imported tracks
+             *     when automatic management is off for the destination folder.
+             * @default true
+             */
+            import_move_sidecars: boolean;
+            /**
+             * @description Whether imports write release tags to audio files when automatic
+             *     management is off for the destination folder.
+             * @default true
+             */
+            import_write_tags: boolean;
             /**
              * @description Library roots.
              * @default []
@@ -19489,12 +19936,44 @@ export interface components {
              */
             source?: string | null;
         };
-        /** @description Save settings with the dry runs that confirm them. */
+        /**
+         * @description Save settings with the preflight sample checks and/or dry runs that confirm
+         *     them.
+         */
         ManagementActivationConfirmBody: {
             confirmation?: boolean;
             expected_settings_revision: string;
-            proofs: components["schemas"]["ManagementActivationProofBody"][];
+            /**
+             * @description When true, immediately queue a Direct Organize run for existing clean
+             *     albums in the confirmed library folders.
+             */
+            organize_existing?: boolean;
+            preflight_proof?: null | components["schemas"]["ManagementActivationPreflightProofBody"];
+            preflight_proofs?: components["schemas"]["ManagementActivationPreflightProofBody"][];
+            proofs?: components["schemas"]["ManagementActivationProofBody"][];
             settings: components["schemas"]["LibraryManagementSettings"];
+        };
+        /**
+         * @description Run a stateless sample check for turning on automatic management for one
+         *     library folder.
+         */
+        ManagementActivationPreflightBody: {
+            expected_policy_revision: string;
+            expected_settings_revision: string;
+            root_id: string;
+            sample_size?: number | null;
+            settings: components["schemas"]["LibraryManagementSettings"];
+        };
+        /** @description One stateless preflight sample check offered as proof. */
+        ManagementActivationPreflightProofBody: {
+            /** Format: double */
+            expires_at?: number | null;
+            naming_revision: string;
+            preflight_token: string;
+            profile_revision: string;
+            proposed_settings_revision: string;
+            root_id: string;
+            root_policy_revision: string;
         };
         /** @description Dry-run one library folder under proposed settings. */
         ManagementActivationPreviewBody: {
@@ -19518,6 +19997,8 @@ export interface components {
             expected_operation_row_revision: number;
             idempotency_key: string;
             preview_token: string;
+            /** @description Optional selective bundle selection (defaults to all writable bundles). */
+            selection?: null | components["schemas"]["ApplySelection"];
         };
         /** @description A write that needs an administrator. */
         ManagementAttentionBundleView: {
@@ -19548,6 +20029,25 @@ export interface components {
          * @enum {string}
          */
         ManagementCollisionKind: "same_path_same_content" | "same_path_different_content" | "same_release_position_different_content" | "normalized_path_collision" | "sidecar_collision" | "destination_created_after_preview";
+        /** @description Plan and apply up to `limit` clean confirmed albums directly with automatic safety gates. */
+        ManagementDirectOrganizeBody: {
+            idempotency_key: string;
+            /** @description Optional cap on how many clean confirmed albums to include in this run. */
+            limit?: number | null;
+            overrides?: null | components["schemas"]["LibraryManagementRootOverrides"];
+            profile_id?: string | null;
+            selection: components["schemas"]["ManagementSelectionBody"];
+            target_root_id?: string | null;
+        };
+        /** @description Handle returned when a direct-organize run is queued. */
+        ManagementDirectOrganizeResponse: {
+            /** Format: double */
+            created_at: number;
+            existing: boolean;
+            job_id: string;
+            operation: components["schemas"]["OperationView"];
+            selected_album_count: number;
+        };
         /** @description Discard a preview. */
         ManagementDiscardBody: {
             /** Format: int64 */
@@ -19582,6 +20082,8 @@ export interface components {
             /** Format: int64 */
             blocked_count: number;
             /** Format: int64 */
+            bundle_count: number;
+            /** Format: int64 */
             eligible_count: number;
             /** Format: double */
             expires_at?: number | null;
@@ -19594,6 +20096,10 @@ export interface components {
             profile_revision: string;
             selection: Record<string, never>;
             target_root_id?: string | null;
+            /** Format: int64 */
+            undo_available_count: number;
+            /** Format: double */
+            undo_expires_at?: number | null;
             /** Format: int64 */
             warning_count: number;
         };
@@ -19718,6 +20224,28 @@ export interface components {
          * @enum {string}
          */
         ManagementOverrideMode: "replace" | "preserve" | "clear";
+        /** @description Pipeline counts, per-root breakdown, active job, and recent undoable apply. */
+        ManagementOverviewResponse: {
+            active_job?: null | components["schemas"]["OverviewActiveJob"];
+            /** Format: int64 */
+            excluded_albums: number;
+            /** Format: int64 */
+            matched_albums: number;
+            /** Format: int64 */
+            needs_call_albums: number;
+            /** Format: int64 */
+            needs_identification_albums: number;
+            /** Format: int64 */
+            organized_albums: number;
+            recent_undoable_apply?: null | components["schemas"]["OverviewUndoableApply"];
+            roots: components["schemas"]["OverviewRootSummary"][];
+            /** Format: int64 */
+            stale_rules_albums: number;
+            /** Format: int64 */
+            total_albums: number;
+            /** Format: int64 */
+            waiting_clean_albums: number;
+        };
         /**
          * @description Where a management job is: planning its files, a preview waiting to be
          *     applied, writing (applying, undoing or restoring originals), or done.
@@ -19747,6 +20275,21 @@ export interface components {
          */
         ManagementPlacementView: {
             roots: components["schemas"]["ManagementRootPlacementView"][];
+        };
+        /** @description One album bundle in a preview, with display metadata and all of its planned files. */
+        ManagementPlanAlbumView: {
+            album_artist_name?: string | null;
+            bucket: components["schemas"]["AlbumBucket"];
+            /** Format: int64 */
+            bundle_ordinal: number;
+            has_cover: boolean;
+            items: components["schemas"]["ManagementPlanItemView"][];
+            local_album_id?: string | null;
+            risk: components["schemas"]["AlbumRiskTier"];
+            title: string;
+            will_fetch_on_apply: string[];
+            /** Format: int64 */
+            year?: number | null;
         };
         /** @description One planned file. */
         ManagementPlanItemView: {
@@ -19781,6 +20324,8 @@ export interface components {
             reason_code?: string | null;
             source_relative_path?: string | null;
             source_root_id?: string | null;
+            /** @description Uncached enrichment sources deferred during fast local-cache-only preview. */
+            will_fetch_on_apply: string[];
         };
         /** @description Make a preview. */
         ManagementPreviewCreateBody: {
@@ -19788,6 +20333,11 @@ export interface components {
             expected_policy_revision: string;
             /** @description The settings revision the page loaded; refused when it moved. */
             expected_settings_revision: string;
+            /**
+             * @description Fetch uncached online metadata, artwork, lyrics, ReplayGain, and AcoustID
+             *     during preview planning. Defaults to false (fast local-cache-only preview).
+             */
+            fetch_online?: boolean;
             /** @description Makes a retried request return the same preview. */
             idempotency_key?: string | null;
             /**
@@ -19797,8 +20347,17 @@ export interface components {
             include_organized?: boolean;
             /** @description Switches for this run only, on top of the profile. */
             overrides?: null | components["schemas"]["LibraryManagementRootOverrides"];
-            profile_id: string;
+            /**
+             * @description Optional explicit profile override. When omitted or null, each folder
+             *     uses its own assigned rule set and folder overrides.
+             */
+            profile_id?: string | null;
             selection: components["schemas"]["ManagementSelectionBody"];
+            /**
+             * @description Plan only albums previously organized under older rules (excluding
+             *     excluded and taken-over albums).
+             */
+            stale_rules_only?: boolean;
             /** @description Move the files into this library folder instead of their own. */
             target_root_id?: string | null;
         };
@@ -19904,6 +20463,23 @@ export interface components {
                 [key: string]: number;
             };
         };
+        /** @description Re-plan a single album inline inside a ready preview. */
+        ManagementReplanAlbumBody: {
+            action: components["schemas"]["ReplanAction"];
+            /** Format: int64 */
+            expected_operation_row_revision: number;
+        };
+        /** @description Outcome of an inline single-album re-plan. */
+        ManagementReplanAlbumResponse: {
+            album: components["schemas"]["ManagementPlanAlbumView"];
+            /** Format: int64 */
+            operation_row_revision: number;
+            summary: components["schemas"]["ManagementSummaryView"];
+        };
+        /** @description Spawn a fresh preview containing only the failed live albums of a completed job. */
+        ManagementReplanFailedBody: {
+            idempotency_key: string;
+        };
         /** @description A closed write. */
         ManagementResolveView: {
             bundle_id: string;
@@ -19936,6 +20512,29 @@ export interface components {
         ManagementRootPlacementView: {
             mode: components["schemas"]["ManagementPlacementMode"];
             root_id: string;
+        };
+        /** @description 9-aspect stateless draft profile receipt. */
+        ManagementSampleReceiptResponse: {
+            album_has_cover: boolean;
+            album_title: string;
+            artist_name?: string | null;
+            blockers: string[];
+            embedded_artwork: components["schemas"]["SampleEmbeddedArtworkAspect"];
+            external_cover: components["schemas"]["SampleExternalCoverAspect"];
+            genres: components["schemas"]["SampleGenresAspect"];
+            identity_and_credits: components["schemas"]["SampleIdentityCreditsAspect"];
+            is_synthetic: boolean;
+            local_album_id?: string | null;
+            lyrics: components["schemas"]["SampleLyricsAspect"];
+            naming_and_paths: components["schemas"]["SampleNamingAspect"];
+            replaygain: components["schemas"]["SampleReplayGainAspect"];
+            sidecars: components["schemas"]["SampleSidecarsAspect"];
+            tags: components["schemas"]["SampleTagsAspect"];
+            track_count: number;
+            warnings: string[];
+            will_fetch_on_apply: string[];
+            /** Format: int64 */
+            year?: number | null;
         };
         /**
          * @description A preview's scope: library folders, artists, albums, files, or a
@@ -19991,6 +20590,11 @@ export interface components {
             /** Format: int64 */
             item_count: number;
             metadata_snapshot_ids: string[];
+            /**
+             * Format: int64
+             * @description Unfiltered album bundles with at least one blocked or stale item.
+             */
+            needs_call_bundle_count: number;
             /** Format: int64 */
             no_change_count: number;
             /**
@@ -20000,11 +20604,21 @@ export interface components {
             organized_album_count: number;
             /**
              * Format: int64
+             * @description Unfiltered album bundles in the plan that already match rules (no changes).
+             */
+            organized_bundle_count: number;
+            /**
+             * Format: int64
              * @description Files of the albums left out as already organized.
              */
             organized_file_count: number;
             /** Format: int64 */
             path_change_count: number;
+            /**
+             * Format: int64
+             * @description Unfiltered album bundles ready to apply (no blocked/stale items, at least one change).
+             */
+            ready_bundle_count: number;
             /** @description Files per reason code. */
             reasons: {
                 [key: string]: number;
@@ -20043,14 +20657,32 @@ export interface components {
          * @enum {string}
          */
         ManagementTagEditMode: "save_override" | "write_once" | "reset_canonical";
-        /** @description Preview a tag edit. */
+        /** @description Preview or immediately apply a tag edit. */
         ManagementTagEditPreviewBody: {
+            /**
+             * @description Plan synchronously and immediately queue apply without a separate
+             *     confirmation round-trip.
+             */
+            apply_immediately?: boolean;
             expected_policy_revision: string;
             expected_settings_revision: string;
             fields: components["schemas"]["ManagementTagEditFieldBody"][];
             idempotency_key?: string | null;
             local_track_id: string;
             mode: components["schemas"]["ManagementTagEditMode"];
+        };
+        /** @description Response for submitting a tag edit (preview or immediate apply). */
+        ManagementTagEditResponse: {
+            /** Format: double */
+            created_at: number;
+            existing: boolean;
+            /** Format: double */
+            expires_at: number;
+            job_id: string;
+            /** Format: int64 */
+            operation_row_revision: number;
+            preview_token: string;
+            state: components["schemas"]["OperationState"];
         };
         /** @description One tag in the editor. */
         ManagementTagEditorFieldView: {
@@ -20073,6 +20705,11 @@ export interface components {
             /** @description Why the file has no accepted match, as a reason code. */
             identity_reason?: string | null;
             local_album_id: string;
+            /**
+             * @description True when the track is edited directly from local tags without an
+             *     accepted MusicBrainz identity.
+             */
+            local_tags: boolean;
             local_track_id: string;
             /** @description Echo on the edit preview. */
             policy_revision: string;
@@ -20126,11 +20763,65 @@ export interface components {
              */
             noticed_at: number;
         };
+        /** @description One blocked album bundle preventing a clean direct undo. */
+        ManagementUndoBlockedBundleView: {
+            album_title: string;
+            artist_name?: string | null;
+            /** Format: int64 */
+            bundle_ordinal: number;
+            local_album_id: string;
+            reason_code: string;
+            reason_detail: string;
+        };
+        /** @description Undo an applied job directly when clean, or create an undo preview. */
+        ManagementUndoBody: {
+            bundle_ordinals?: number[] | null;
+            /** Format: int64 */
+            expected_operation_row_revision: number;
+            idempotency_key: string;
+            mode?: components["schemas"]["UndoMode"];
+        };
+        /** @description One clean album bundle that can be undone directly. */
+        ManagementUndoCleanBundleView: {
+            album_title: string;
+            artist_name?: string | null;
+            /** Format: int64 */
+            bundle_ordinal: number;
+            local_album_id: string;
+        };
         /** @description Preview undoing an applied job. */
         ManagementUndoPreviewBody: {
             /** Format: int64 */
             expected_operation_row_revision: number;
             idempotency_key: string;
+        };
+        /** @description Result of an undo request. */
+        ManagementUndoResponse: {
+            bundle_count: number;
+            existing: boolean;
+            job_id: string;
+            /** Format: int64 */
+            operation_row_revision: number;
+            /** @enum {string} */
+            status: "queued";
+        } | {
+            bundle_count: number;
+            /** Format: double */
+            created_at: number;
+            existing: boolean;
+            /** Format: double */
+            expires_at: number;
+            job_id: string;
+            /** Format: int64 */
+            operation_row_revision: number;
+            preview_token: string;
+            /** @enum {string} */
+            status: "preview";
+        } | {
+            blocked_bundles: components["schemas"]["ManagementUndoBlockedBundleView"][];
+            clean_bundles: components["schemas"]["ManagementUndoCleanBundleView"][];
+            /** @enum {string} */
+            status: "needs_review";
         };
         /** @description Match a file by hand. */
         MatchFileBody: {
@@ -20254,6 +20945,13 @@ export interface components {
              * @default []
              */
             fields: components["schemas"]["ManagedField"][];
+            /**
+             * @description Heal structural tag issues (leading ID3 on FLAC, legacy or mixed ID3
+             *     headers, duplicate comment blocks) while capturing header-only raw undo
+             *     blobs. Left out while off so existing profile revisions stay unchanged.
+             * @default false
+             */
+            normalize_tags: boolean;
             /**
              * @description Keep embedded art during a scrub.
              * @default true
@@ -20524,6 +21222,63 @@ export interface components {
             /** @description The sheet, empty when there is none. */
             text: string;
         };
+        /** @description One of the caller's shares. */
+        MyShare: {
+            /**
+             * Format: int64
+             * @description When it was made, unix milliseconds.
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description When it stops opening, unix milliseconds.
+             */
+            expires_at: number;
+            /**
+             * Format: int64
+             * @description The share.
+             */
+            id: number;
+            /**
+             * Format: int64
+             * @description Its page's last visit, unix milliseconds.
+             */
+            last_visited_at?: number | null;
+            /** @description The link below the server's address: `/share/<id>?sig=<signature>`. */
+            path: string;
+            /** @description Its songs still in the library. */
+            song_count: number;
+            /**
+             * @description What it shows first: the name of the song, album or playlist it was
+             *     made from, else its first song's title.
+             */
+            title: string;
+            /**
+             * @description The full link on the server's stated `https` public address; null
+             *     when none is stated, and the web UI builds it from `path`.
+             */
+            url?: string | null;
+            /**
+             * Format: int64
+             * @description Its page's visits.
+             */
+            visit_count: number;
+        };
+        /** @description The caller's shares, and whether they may make one. */
+        MyShares: {
+            /**
+             * @description True when the caller may make a share now: shares are on, and they
+             *     are an admin or trusted user who may download.
+             */
+            can_share: boolean;
+            /**
+             * Format: int64
+             * @description The longest a share lasts, in days.
+             */
+            max_days: number;
+            /** @description Their shares, newest first. */
+            shares: components["schemas"]["MyShare"][];
+        };
         /** @description One naming script. */
         NamingScript: {
             /**
@@ -20659,6 +21414,19 @@ export interface components {
              *     follows found.
              */
             updated_at?: number | null;
+        };
+        /** @description A new share. */
+        NewShare: {
+            /**
+             * Format: int64
+             * @description When it stops opening, unix milliseconds; the longest the admin
+             *     allows when missing or later.
+             */
+            expires_at?: number | null;
+            /** @description The song, album or playlist. */
+            id: string;
+            /** @description What it shares. */
+            kind: components["schemas"]["ShareKind"];
         };
         /** @description Whether a pick's artist is new to the person. */
         NewToYou: {
@@ -21088,6 +21856,11 @@ export interface components {
              */
             naming_script_id: string;
             /**
+             * @description Conditional path rules evaluated in order before default naming scripts.
+             * @default []
+             */
+            path_rules: components["schemas"]["PathRule"][];
+            /**
              * @description Rename files.
              * @default true
              */
@@ -21126,6 +21899,58 @@ export interface components {
              *     ]
              */
             sidecar_patterns: string[];
+        };
+        /** @description Currently active or running management job summary. */
+        OverviewActiveJob: {
+            /** Format: int64 */
+            completed_count: number;
+            /** Format: double */
+            created_at: number;
+            /** Format: int64 */
+            expected_work_count: number;
+            /** Format: int64 */
+            failed_count: number;
+            job_id: string;
+            mode: string;
+            phase: components["schemas"]["ManagementPhase"];
+            state: components["schemas"]["OperationState"];
+            /** Format: int64 */
+            succeeded_count: number;
+            /** Format: double */
+            updated_at: number;
+        };
+        /** @description Per-root summary in the Library Management overview. */
+        OverviewRootSummary: {
+            activation_state: components["schemas"]["RootActivationState"];
+            assigned_profile_id: string;
+            enabled: boolean;
+            name: string;
+            /** Format: int64 */
+            needs_call_albums: number;
+            /** Format: int64 */
+            organized_albums: number;
+            policy: components["schemas"]["IdentificationPolicy"];
+            root_id: string;
+            /** Format: int64 */
+            stale_rules_albums: number;
+            /** Format: int64 */
+            waiting_clean_albums: number;
+        };
+        /** @description Most recent completed apply handle that still has unexpired before-states to undo. */
+        OverviewUndoableApply: {
+            /** Format: double */
+            completed_at: number;
+            job_id: string;
+            mode: string;
+            /** Format: int64 */
+            operation_row_revision: number;
+            profile_name: string;
+            /** Format: int64 */
+            succeeded_count: number;
+            /** Format: int64 */
+            undo_available_count: number;
+            /** Format: double */
+            undo_expires_at?: number | null;
         };
         /** @description One of the person's own albums on their shelves. */
         OwnShelfAlbum: {
@@ -21403,6 +22228,8 @@ export interface components {
                 /** Format: int64 */
                 blocked_count: number;
                 /** Format: int64 */
+                bundle_count: number;
+                /** Format: int64 */
                 eligible_count: number;
                 /** Format: double */
                 expires_at?: number | null;
@@ -21416,7 +22243,35 @@ export interface components {
                 selection: Record<string, never>;
                 target_root_id?: string | null;
                 /** Format: int64 */
+                undo_available_count: number;
+                /** Format: double */
+                undo_expires_at?: number | null;
+                /** Format: int64 */
                 warning_count: number;
+            }[];
+            /** @description Pass back as `cursor` for the next page; null on the last. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Rows in the whole list, for lists that count them.
+             */
+            total: number | null;
+        };
+        /** @description One page of a list. */
+        Page_ManagementPlanAlbumView: {
+            items: {
+                album_artist_name?: string | null;
+                bucket: components["schemas"]["AlbumBucket"];
+                /** Format: int64 */
+                bundle_ordinal: number;
+                has_cover: boolean;
+                items: components["schemas"]["ManagementPlanItemView"][];
+                local_album_id?: string | null;
+                risk: components["schemas"]["AlbumRiskTier"];
+                title: string;
+                will_fetch_on_apply: string[];
+                /** Format: int64 */
+                year?: number | null;
             }[];
             /** @description Pass back as `cursor` for the next page; null on the last. */
             next_cursor: string | null;
@@ -21459,6 +22314,8 @@ export interface components {
                 reason_code?: string | null;
                 source_relative_path?: string | null;
                 source_root_id?: string | null;
+                /** @description Uncached enrichment sources deferred during fast local-cache-only preview. */
+                will_fetch_on_apply: string[];
             }[];
             /** @description Pass back as `cursor` for the next page; null on the last. */
             next_cursor: string | null;
@@ -21993,6 +22850,29 @@ export interface components {
              * @default false
              */
             windows_legacy_path_limit: boolean;
+        };
+        /** @description One conditional naming rule evaluated before the profile's default scripts. */
+        PathRule: {
+            /**
+             * @description Naming-language condition expression.
+             * @default
+             */
+            condition: string;
+            /**
+             * @description Stable identifier within the profile.
+             * @default
+             */
+            id: string;
+            /**
+             * @description Human-readable label shown in diagnostics and settings.
+             * @default
+             */
+            label: string;
+            /**
+             * @description Naming-language destination template used when `condition` is truthy.
+             * @default
+             */
+            template: string;
         };
         /** @description One penalty's share of a candidate's distance. */
         PenaltyView: {
@@ -23234,6 +24114,12 @@ export interface components {
             /** @description `started`. */
             status: string;
         };
+        /**
+         * @description Sampling bucket that placed an album into a stateless activation preflight
+         *     receipt.
+         * @enum {string}
+         */
+        PreflightStratum: "multi_disc" | "compilation" | "with_artwork" | "unmatched" | "unconfirmed" | "standard" | "fill";
         /** @description Start an identity preparation. */
         PreparationCreateBody: {
             /** @description Makes a retried request return the same job. */
@@ -24650,6 +25536,28 @@ export interface components {
              */
             total_identities: number;
         };
+        /** @description Inline single-album replan action on a ready preview. */
+        ReplanAction: {
+            /** @enum {string} */
+            kind: "replan_current_identity";
+        } | {
+            /** @enum {string} */
+            kind: "use_local_tags";
+        } | {
+            /** @enum {string} */
+            kind: "override_external_edit";
+        } | {
+            /** @enum {string} */
+            kind: "normalize_tags";
+        } | {
+            action: components["schemas"]["ManagementDuplicateAction"];
+            alternate_relative_path?: string | null;
+            /** @enum {string} */
+            kind: "collision_resolution";
+        } | {
+            /** @enum {string} */
+            kind: "skip_album";
+        };
         /** @description ReplayGain enrichment block. */
         ReplayGainManagementSettings: {
             /**
@@ -25369,11 +26277,16 @@ export interface components {
             role: components["schemas"]["Role"];
         };
         /**
+         * @description DB-only automatic management activation state for a library root.
+         * @enum {string}
+         */
+        RootActivationState: "off" | "active" | "stale" | "blocked";
+        /**
          * @description One rule a list on rotation is made from: the values of
          *     `catalog_rotation_lists.idea`.
          * @enum {string}
          */
-        RotationIdea: "added_recently" | "on_repeat" | "forgotten_favourites" | "deep_cuts" | "five_stars" | "never_played" | "followed_artists" | "lossless" | "a_year_ago" | "decade" | "long_ones";
+        RotationIdea: "added_recently" | "on_repeat" | "forgotten_favourites" | "deep_cuts" | "five_stars" | "never_played" | "followed_artists" | "lossless" | "a_year_ago" | "decade" | "long_ones" | "needle_drop";
         /** @description A list on rotation, as its owner reads it. */
         RotationInfo: {
             /** @description True for the ideas that stay on whenever they have songs. */
@@ -25393,6 +26306,11 @@ export interface components {
             next_change_at: number;
             /** @description True when the owner keeps it on rotation past Monday. */
             pinned: boolean;
+            /**
+             * Format: int32
+             * @description The calendar year it counts, for Needle Drop: 2026 for Needle Drop 2026.
+             */
+            year?: number | null;
         };
         /** @description Body that keeps a list on rotation past Monday, or lets it go. */
         RotationPinBody: {
@@ -25470,6 +26388,90 @@ export interface components {
          *     sentence or secret is ever one.
          */
         SafeToken: string;
+        /** @description Embedded artwork aspect of the sample receipt. */
+        SampleEmbeddedArtworkAspect: {
+            changed_track_count: number;
+            deferred: boolean;
+            enabled: boolean;
+        };
+        /** @description External cover aspect of the sample receipt. */
+        SampleExternalCoverAspect: {
+            deferred: boolean;
+            enabled: boolean;
+            generated_paths: string[];
+        };
+        /** @description Genres aspect of the sample receipt. */
+        SampleGenresAspect: {
+            deferred: boolean;
+            enabled: boolean;
+            sample_values: string[];
+            sources: string[];
+        };
+        /** @description Identity, AcoustID, and relationship credits aspect of the sample receipt. */
+        SampleIdentityCreditsAspect: {
+            acoustid_enabled: boolean;
+            changed_fields: string[];
+            credits_enabled: boolean;
+            deferred: boolean;
+        };
+        /** @description Lyrics aspect of the sample receipt. */
+        SampleLyricsAspect: {
+            changed_track_count: number;
+            deferred: boolean;
+            enabled: boolean;
+            generated_paths: string[];
+        };
+        /** @description Naming and paths aspect of the sample receipt. */
+        SampleNamingAspect: {
+            changed_track_count: number;
+            move_enabled: boolean;
+            rename_enabled: boolean;
+            samples: components["schemas"]["SamplePathChangeView"][];
+        };
+        /** @description One before/after relative path pair shown in the sample receipt. */
+        SamplePathChangeView: {
+            after_relative_path: string;
+            before_relative_path: string;
+            changed: boolean;
+        };
+        /** @description Request body for stateless draft profile preview. */
+        SamplePreviewRequest: {
+            local_album_id?: string | null;
+            naming_scripts?: components["schemas"]["NamingScript"][] | null;
+            profile: components["schemas"]["LibraryManagementProfile"];
+            root_id?: string | null;
+            tagging_scripts?: components["schemas"]["TaggingScript"][] | null;
+        };
+        /** @description ReplayGain aspect of the sample receipt. */
+        SampleReplayGainAspect: {
+            changed_track_count: number;
+            deferred: boolean;
+            enabled: boolean;
+        };
+        /** @description One sidecar file move shown in the sample receipt. */
+        SampleSidecarMoveView: {
+            destination_relative_path: string;
+            source_relative_path: string;
+        };
+        /** @description Sidecars aspect of the sample receipt. */
+        SampleSidecarsAspect: {
+            enabled: boolean;
+            moves: components["schemas"]["SampleSidecarMoveView"][];
+        };
+        /** @description One tag field change shown in the sample receipt. */
+        SampleTagChangeView: {
+            after: string[];
+            before: string[];
+            field: string;
+        };
+        /** @description Tags aspect of the sample receipt. */
+        SampleTagsAspect: {
+            changed_track_count: number;
+            enabled: boolean;
+            normalize_tags: boolean;
+            sample_changes: components["schemas"]["SampleTagChangeView"][];
+            scrubbed_tag_count: number;
+        };
         /** @description A pause, resume or stop request. */
         ScanControlBody: {
             /**
@@ -25783,6 +26785,8 @@ export interface components {
             scrobble_to_lastfm?: boolean;
             /** @description Forward plays to ListenBrainz. */
             scrobble_to_listenbrainz?: boolean;
+            /** @description Opt-in to count imported ListenBrainz listens in Your year. */
+            year_review_include_listens?: boolean;
         };
         /** @description Partial prefs update: absent fields keep their stored values. */
         ScrobblePreferencesUpdate: {
@@ -25811,6 +26815,11 @@ export interface components {
              * @default null
              */
             scrobble_to_listenbrainz: boolean | null;
+            /**
+             * @description New Your year ListenBrainz opt-in switch.
+             * @default null
+             */
+            year_review_include_listens: boolean | null;
         };
         /** @description Answer to a scrobble or now-playing forward. */
         ScrobbleResponse: {
@@ -26254,7 +27263,7 @@ export interface components {
          * @description One section of the home or discover page.
          * @enum {string}
          */
-        SectionKey: "popular_albums" | "trending_artists" | "weekly_exploration" | "your_top_albums" | "recently_played" | "recently_added" | "genre_list" | "favorite_artists" | "library_artists" | "library_albums" | "weekly_set" | "playlist_discovery" | "daily_mixes" | "radio_sections" | "new_from_your_artists" | "gaps_in_your_artists" | "from_your_shelves" | "sound_bench" | "anniversaries";
+        SectionKey: "popular_albums" | "trending_artists" | "weekly_exploration" | "your_top_albums" | "recently_played" | "recently_added" | "genre_list" | "favorite_artists" | "library_artists" | "library_albums" | "weekly_set" | "playlist_discovery" | "daily_mixes" | "radio_sections" | "new_from_your_artists" | "gaps_in_your_artists" | "from_your_shelves" | "sound_bench" | "anniversaries" | "latest_releases";
         /**
          * @description What a section's rows are.
          * @enum {string}
@@ -26688,6 +27697,11 @@ export interface components {
             /** @description True when no users exist yet and setup must run. */
             setup_required: boolean;
         };
+        /**
+         * @description What a share is made of.
+         * @enum {string}
+         */
+        ShareKind: "track" | "album" | "playlist";
         /** @description A release every selected review lists. */
         SharedCandidateView: {
             album_artist_name: string;
@@ -27753,9 +28767,33 @@ export interface components {
             local_track_id: string;
             provider_position: string | null;
         };
+        /** @description Track-level local-vs-candidate diff for transparent match inspection. */
+        TrackDiffView: {
+            /** Format: int32 */
+            candidate_disc_number?: number | null;
+            /** Format: double */
+            candidate_duration_secs?: number | null;
+            candidate_title?: string | null;
+            /** Format: int32 */
+            candidate_track_position?: number | null;
+            /** Format: double */
+            duration_delta_secs?: number | null;
+            /** Format: int32 */
+            local_disc_number: number;
+            /** Format: double */
+            local_duration_secs?: number | null;
+            local_title: string;
+            local_track_id: string;
+            /** Format: int32 */
+            local_track_number: number;
+            /** Format: double */
+            pair_distance?: number | null;
+        };
         /** @description How one file fits a candidate release. */
         TrackEvidenceView: {
             classification: components["schemas"]["EvidenceClass"];
+            /** @description Local-vs-candidate diff for this track, when available. */
+            diff?: null | components["schemas"]["TrackDiffView"];
             /** @description What the verdict rests on (`recording_id`, `title`, `length`, ...). */
             evidence_kinds: string[];
             local_track_id: string;
@@ -28131,6 +29169,11 @@ export interface components {
          */
         TuningKind: "less_from_seed" | "more_from_seed" | "phase" | "less_of_kind" | "not_this_source";
         /**
+         * @description Mode for undoing an applied management operation.
+         * @enum {string}
+         */
+        UndoMode: "direct" | "preview";
+        /**
          * @description Unicode normalization for paths.
          * @enum {string}
          */
@@ -28157,6 +29200,11 @@ export interface components {
              */
             track_count: number;
         };
+        /**
+         * @description How Library Management handles albums with no accepted MusicBrainz identity.
+         * @enum {string}
+         */
+        UnmatchedAlbumsPolicy: "skip" | "local_tags";
         /** @description Unseen-count answer. */
         UnseenCountResponse: {
             /** @description Sightings newer than the caller's seen watermark. */
@@ -29195,6 +30243,18 @@ export interface components {
             first_day: string;
             /** @description The year's first play; null under too few plays. */
             first_play?: null | components["schemas"]["YearReviewFirstPlay"];
+            /**
+             * Format: int64
+             * @description Distinct genres played; 0 under too few plays.
+             */
+            genres: number;
+            /** @description True when the caller has any imported ListenBrainz listens stored. */
+            has_imported_listens: boolean;
+            /**
+             * @description True when at least one deduplicated imported ListenBrainz listen counted
+             *     in this year.
+             */
+            includes_listens: boolean;
             /** @description 31 December, or today while the year is in progress, as an ISO date. */
             last_day: string;
             /**
@@ -29202,8 +30262,16 @@ export interface components {
              * @description The lengths of the songs played, in milliseconds.
              */
             listened_ms: number;
+            /** @description True when the caller's stored preference includes ListenBrainz listens. */
+            listens_enabled: boolean;
             /** @description The most days in a row with a play; null under too few plays. */
             longest_streak?: null | components["schemas"]["YearReviewStreak"];
+            /**
+             * @description Each month's most played artist, January first, its `plays` and
+             *     `listened_ms` that month's; null for a month without a play. Empty
+             *     under too few plays.
+             */
+            month_artists: (null | components["schemas"]["YearReviewArtist"])[];
             /** @description Plays in each month, January first. */
             months: number[];
             /**
@@ -29221,12 +30289,22 @@ export interface components {
              * @description Plays with no known length, left out of `listened_ms`.
              */
             plays_without_length: number;
+            /**
+             * Format: int64
+             * @description Distinct songs played; 0 under too few plays.
+             */
+            songs: number;
             /** @description How far the review has come. */
             state: components["schemas"]["YearReviewState"];
             /** @description Up to ten albums, most played first. */
             top_albums: components["schemas"]["YearReviewAlbum"][];
             /** @description Up to ten artists, most played first. */
             top_artists: components["schemas"]["YearReviewArtist"][];
+            /**
+             * @description Up to five genres, most played first. A play counts for each genre
+             *     its track carries, else for the genres learned for its artist.
+             */
+            top_genres: components["schemas"]["YearReviewGenre"][];
             /** @description Up to ten songs, most played first. */
             top_songs: components["schemas"]["YearReviewSong"][];
             /**
@@ -29270,6 +30348,11 @@ export interface components {
             /** @description The library artist; null for plays filed by name alone. */
             id?: string | null;
             /**
+             * Format: int64
+             * @description The lengths of its songs played that year, in milliseconds.
+             */
+            listened_ms: number;
+            /**
              * @description Its MusicBrainz id, for the artist's photo; null when it has none
              *     or for plays filed by name alone.
              */
@@ -29310,6 +30393,16 @@ export interface components {
             played_at_ms: number;
             /** @description The song's title. */
             song: string;
+        };
+        /** @description A genre in the list. */
+        YearReviewGenre: {
+            /** @description Its name. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Plays that counted for it.
+             */
+            plays: number;
         };
         /** @description The month with most plays. */
         YearReviewMonth: {
@@ -29405,6 +30498,10 @@ export interface components {
         };
         /** @description The years a person can look back on, newest first. */
         YearReviewYears: {
+            /** @description True when the caller has any imported ListenBrainz listens stored. */
+            has_imported_listens: boolean;
+            /** @description True when the caller's stored preference includes ListenBrainz listens. */
+            listens_enabled: boolean;
             /** @description The current year, then each earlier year with a play. */
             years: components["schemas"]["YearReviewYear"][];
             /** @description The IANA name of the time zone the years were counted in. */
@@ -30858,6 +31955,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CustomCssSummary"];
+                };
+            };
+        };
+    };
+    admin_set_display_name: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DisplayNameUpdate"];
+            };
+        };
+        responses: {
+            /** @description Updated account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserResponse"];
+                };
+            };
+            /** @description The name is empty or too long (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such user (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
@@ -32834,7 +33976,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Plex login is off, or Plex is unreachable */
+            /** @description Plex login is off, no Plex server is set up, or Plex is unreachable */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -35271,6 +36413,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Range not satisfiable */
             416: {
                 headers: {
@@ -36170,6 +37321,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HeldListResponse"];
+                };
+            };
+        };
+    };
+    bulk_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HeldBulkRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldBulkResponse"];
                 };
             };
         };
@@ -38239,6 +39413,78 @@ export interface operations {
                 };
             };
             /** @description The edition changed since it was read, or again since the change (STALE_REVISION) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_album_grouping_lock: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local album id */
+                album_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupingLockBody"];
+            };
+        };
+        responses: {
+            /** @description Grouping lock updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupingLockResponse"];
+                };
+            };
+            /** @description Invalid request body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown album */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The album changed since the page loaded */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -42802,6 +44048,78 @@ export interface operations {
             };
         };
     };
+    replan_failed_management_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Completed management job id */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementReplanFailedBody"];
+            };
+        };
+        responses: {
+            /** @description Re-plan preview queued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementPreviewCreatedResponse"];
+                };
+            };
+            /** @description Bad body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown job */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Job not finished, no failed live albums remain, or library off */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_management_operations: {
         parameters: {
             query?: {
@@ -42977,6 +44295,78 @@ export interface operations {
             };
         };
     };
+    undo_management_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Management job id */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementUndoBody"];
+            };
+        };
+        responses: {
+            /** @description Undo queued, previewed, or needs review */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementUndoResponse"];
+                };
+            };
+            /** @description Bad body or invalid bundle selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown job */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not a finished apply, already undone, undo in progress, or the library is off */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     create_management_undo_preview: {
         parameters: {
             query?: never;
@@ -43049,6 +44439,164 @@ export interface operations {
             };
         };
     };
+    direct_organize_management: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementDirectOrganizeBody"];
+            };
+        };
+        responses: {
+            /** @description Direct organize job queued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementDirectOrganizeResponse"];
+                };
+            };
+            /** @description Bad selection, profile, limit or destination */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No clean albums available, conflicting idempotency key, library off, or no managed folders are enabled (NO_MANAGED_FOLDERS) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_management_overview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Library management overview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementOverviewResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_management_sample: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SamplePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Stateless 9-aspect sample receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementSampleReceiptResponse"];
+                };
+            };
+            /** @description Invalid profile or draft script */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Requested album not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     create_management_preview: {
         parameters: {
             query?: never;
@@ -43098,7 +44646,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Settings or library policy changed since the page loaded, or the library is off */
+            /** @description Settings or library policy changed since the page loaded, the library is off, or no managed folders are enabled (NO_MANAGED_FOLDERS) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -43150,6 +44698,152 @@ export interface operations {
             };
             /** @description Unknown job */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_management_preview_albums: {
+        parameters: {
+            query?: {
+                /** @description `next_cursor` from the previous page. */
+                cursor?: string;
+                /** @description Keyset cursor: return album bundles strictly after this `bundle_ordinal`. */
+                after_bundle_ordinal?: number;
+                /** @description Album bundles per page, 1 to 100 (default 25); more is read as 100. */
+                limit?: number;
+                bucket?: "ready" | "needs_call" | "organized";
+                risk?: "worth_a_look" | "routine";
+                root_id?: string;
+                change_kind?: "tags" | "path" | "sidecars" | "artwork" | "lyrics" | "replaygain" | "no_change";
+                /** @description Case-insensitive substring filter on album title or album artist name. */
+                search?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Management job id */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Album-grouped planned files */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ManagementPlanAlbumView"];
+                };
+            };
+            /** @description Bad filter or cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown job */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    replan_management_preview_album: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Management job id */
+                job_id: string;
+                /** @description Local album id */
+                album_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementReplanAlbumBody"];
+            };
+        };
+        responses: {
+            /** @description Re-planned album bundle */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementReplanAlbumResponse"];
+                };
+            };
+            /** @description Bad action or alternate path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown job or album */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Stale revision, expired preview, or library off */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -43317,7 +45011,7 @@ export interface operations {
                 /** @description Files on albums by or credited to this local artist. */
                 artist_id?: string;
                 audio_format?: string;
-                change_kind?: "tags" | "path" | "sidecars" | "artwork" | "no_change";
+                change_kind?: "tags" | "path" | "sidecars" | "artwork" | "lyrics" | "replaygain" | "no_change";
                 /** @description Only the files that change, or only the others; all when absent. */
                 scope?: "changing" | "not_changing";
             };
@@ -43646,6 +45340,75 @@ export interface operations {
                 };
             };
             /** @description Settings or library folders changed, or the library is off */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_management_tag_edit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementTagEditPreviewBody"];
+            };
+        };
+        responses: {
+            /** @description Tag edit queued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementTagEditResponse"];
+                };
+            };
+            /** @description Invalid edit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown track */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Settings or library folders changed, edit blocked, or the library is off */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -47882,6 +49645,134 @@ export interface operations {
             };
         };
     };
+    list_my_shares: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's shares */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyShares"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_my_share: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewShare"];
+            };
+        };
+        responses: {
+            /** @description The new share */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyShare"];
+                };
+            };
+            /** @description The expiry is past, or more than 500 songs (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sharing is off, or the caller is not an admin or trusted user who may download (FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Nothing to share (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_my_share: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The share */
+                share_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No share of the caller's has that id (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     put_username: {
         parameters: {
             query?: never;
@@ -47911,6 +49802,8 @@ export interface operations {
             query?: {
                 /** @description IANA time zone to count in; the server's when missing or unknown */
                 zone?: string;
+                /** @description Count the caller's imported ListenBrainz listens beside their plays here; defaults to their stored preference */
+                listens?: boolean;
             };
             header?: never;
             path?: never;
@@ -47961,6 +49854,8 @@ export interface operations {
             query?: {
                 /** @description IANA time zone to count in; the server's when missing or unknown */
                 zone?: string;
+                /** @description Count the caller's imported ListenBrainz listens beside their plays here; defaults to their stored preference */
+                listens?: boolean;
             };
             header?: never;
             path: {
@@ -54251,7 +56146,7 @@ export interface operations {
                     "application/json": components["schemas"]["LibraryManagementSettingsResponse"];
                 };
             };
-            /** @description Missing confirmation or proof, or a dry run token that is not valid */
+            /** @description Missing confirmation or proof, or a token that is not valid */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -54287,7 +56182,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description A dry run is stale or settings changed */
+            /** @description A sample check or dry run is stale or settings changed */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -54428,6 +56323,66 @@ export interface operations {
             };
             /** @description Unknown job */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preflight_management_activation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagementActivationPreflightBody"];
+            };
+        };
+        responses: {
+            /** @description Stratified sample receipt and signed proof token */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivationPreflightResponse"];
+                };
+            };
+            /** @description The folder has no automatic trigger, or invalid settings */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Settings or library folders changed, or the library is off */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -55713,6 +57668,15 @@ export interface operations {
                     "application/json": components["schemas"]["PlexConnection"];
                 };
             };
+            /** @description Invalid Plex URL or missing token while login is enabled */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     get_plex_libraries: {
@@ -56224,6 +58188,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Range not satisfiable */
             416: {
                 headers: {
@@ -56313,6 +58286,13 @@ export interface operations {
             };
             /** @description A format was asked for and the server is not converting */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Precondition failed */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };

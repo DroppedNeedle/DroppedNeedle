@@ -9,6 +9,7 @@
 	import Card from '$lib/ui/Card.svelte';
 	import HalftoneArt from '$lib/ui/HalftoneArt.svelte';
 	import StatRow from '$lib/ui/StatRow.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { docsUrl } from '$lib/ui/docsUrl';
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import YearSwitch from './YearSwitch.svelte';
@@ -19,9 +20,20 @@
 		years: number[];
 		/** Whether this is the year still running. */
 		current: boolean;
+		listensEnabled?: boolean;
+		togglingListens?: boolean;
+		onToggleListens?: (enabled: boolean) => void;
 	}
 
-	let { review, years, current }: Props = $props();
+	let {
+		review,
+		years,
+		current,
+		listensEnabled,
+		togglingListens = false,
+		onToggleListens
+	}: Props = $props();
+	const checkedListens = $derived(listensEnabled ?? review.listens_enabled);
 
 	const stats = $derived([
 		{ label: current ? 'Plays so far' : 'Plays', value: count(review.plays) }
@@ -31,13 +43,23 @@
 <section class="yr-few" aria-label="Your year">
 	<p class="yr-few__eyebrow">Your year</p>
 	<h1 class="yr-few__year">{review.year}</h1>
+	{#if review.has_imported_listens && onToggleListens}
+		<ToggleRow
+			leading
+			label="Include my ListenBrainz listens"
+			disabled={togglingListens}
+			bind:checked={() => checkedListens, (on) => onToggleListens(on)}
+		/>
+	{/if}
 	<StatRow {stats} label="Your year in numbers" class="yr-few__stats" />
 	<Card variant="torn" class="yr-few__card">
 		<HalftoneArt name="record" fade="left" class="yr-few__art" />
 		<h2 class="yr-few__head">Not enough plays yet</h2>
 		<p class="yr-few__body">
 			Your year fills in from 30 plays and 5 artists. Play a few records here, or in an app you
-			connect.
+			connect.{review.has_imported_listens && !review.listens_enabled
+				? ' Or turn on ListenBrainz listens above to count your imported history.'
+				: ''}
 		</p>
 		<a
 			href={outsideLink(docsUrl('connect-your-app'))}

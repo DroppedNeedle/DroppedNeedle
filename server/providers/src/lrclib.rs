@@ -314,8 +314,8 @@ fn capped(text: &str, chars: usize) -> String {
 }
 
 /// How a lyricsfile is read: one document, shallow, no aliases or anchors,
-/// a node and scalar budget, no includes, duplicate keys refused, and no
-/// source snippet in errors.
+/// a node and scalar budget, no includes, duplicate keys refused, strict
+/// indentation, and no source snippet in errors.
 fn lyricsfile_options() -> serde_saphyr::Options {
     serde_saphyr::options! {
         budget: serde_saphyr::budget! {
@@ -328,6 +328,7 @@ fn lyricsfile_options() -> serde_saphyr::Options {
             max_inclusion_depth: 0,
         },
         duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+        strict_indentation: true,
         with_snippet: false,
     }
 }

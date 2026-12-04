@@ -8,7 +8,7 @@
 
 use crate::identity::ReleaseIdentity;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -173,6 +173,126 @@ pub struct PlanContext<'a> {
     /// rewrites an album the app stepped back from: a folder, an artist
     /// or a "select all" in a list did not name that album.
     pub wide: bool,
+    /// True for an activation dry run previewing proposed automatic folder
+    /// settings: obeys `profile.identity.unmatched_albums` instead of treating
+    /// the preview as an explicit manual local-tags run.
+    pub activation_dry_run: bool,
+    /// Whether planning uses local caches only or fetches uncached enrichments live.
+    pub enrichment_mode: super::enrich::PlanEnrichmentMode,
+    /// When `false`, planning performs zero DB or blob writes (skips
+    /// `link_album_artists`, `blobs.keep`, and `graft_extras`).
+    pub persist_side_effects: bool,
+    /// When `false` (stateless `activation_preflight` and `preview_sample`),
+    /// skips full-file SHA-256 hashing of source audio and sidecar files while
+    /// still proving regular symlink-free files and reading their byte sizes.
+    pub hash_source_files: bool,
+    /// When `true` alongside `hash_source_files`, reuses cached `written_sha256`
+    /// for unchanged managed tracks and pins exact [`FileStat`] instead of
+    /// reading audio bytes for never-managed tracks (deferring full hashing to
+    /// apply, no-change recording, or collision checks).
+    pub defer_unmanaged_hash: bool,
+    /// When `true`, plan directly from the album's local tags (`local:<album_id>`)
+    /// even if a match or match flag exists (used by inline `UseLocalTags` replan).
+    pub force_local_tags: bool,
+    /// Blob SHAs already persisted and ref-counted for `job_id`, so identical
+    /// cover blobs across tracks/albums open at most one write transaction per job.
+    pub persisted_blobs: std::sync::Mutex<HashSet<String>>,
+}
+
+/// Per-album cache holding one header-only [`tags::save::InspectedFile`] and
+/// its parsed [`crate::publish::TagDocument`] per track so ReplayGain,
+/// AcoustID, tag planning, `tags_kept`, and `check_file_writable` never read
+/// a track more than once.
+#[derive(Default)]
+pub(crate) struct TrackInspectionCache {
+    entries: HashMap<String, CachedTrack>,
+}
+
+struct CachedTrack {
+    inspected: Result<tags::save::InspectedFile, String>,
+    document: Option<Result<crate::publish::TagDocument, String>>,
+}
+
+impl TrackInspectionCache {
+    fn ensure(
+        &mut self,
+        track_id: &str,
+        file: TrackFile<'_>,
+        check_healing: bool,
+    ) -> &mut CachedTrack {
+        self.entries
+            .entry(track_id.to_owned())
+            .or_insert_with(|| CachedTrack {
+                inspected: tags::save::inspect_file(file, check_healing)
+                    .map_err(|error| error.to_string()),
+                document: None,
+            })
+    }
+
+    fn inspected(
+        &mut self,
+        track_id: &str,
+        file: TrackFile<'_>,
+        check_healing: bool,
+    ) -> Result<&tags::save::InspectedFile, &str> {
+        self.ensure(track_id, file, check_healing)
+            .inspected
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
+    fn document(
+        &mut self,
+        track_id: &str,
+        file: TrackFile<'_>,
+        check_healing: bool,
+    ) -> Result<&crate::publish::TagDocument, &str> {
+        let entry = self.ensure(track_id, file, check_healing);
+        let inspected = &entry.inspected;
+        entry
+            .document
+            .get_or_insert_with(|| match inspected {
+                Ok(inspected) => inspected
+                    .field_document()
+                    .map(crate::publish::staging::document_from_fields)
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error.clone()),
+            })
+            .as_ref()
+            .map_err(String::as_str)
+    }
+}
+
+/// Embedded front cover rendered once per album so every track shares the
+/// resized image bytes and SHA-256 instead of re-encoding per track.
+enum PreparedCover {
+    None,
+    Unreadable,
+    Ready {
+        rendered: super::enrich::RenderedCover,
+        sha256: String,
+    },
+}
+
+fn prepare_embedded_cover(
+    ctx: &PlanContext<'_>,
+    extras: &super::enrich::AlbumExtras,
+) -> PreparedCover {
+    let art = &ctx.pinned.profile.artwork;
+    if !art.embedded_enabled {
+        return PreparedCover::None;
+    }
+    let Some(cover) = &extras.cover else {
+        return PreparedCover::None;
+    };
+    match super::enrich::render_cover(&cover.bytes, art.embedded_maximum_size, art.embedded_format)
+    {
+        Some(rendered) => {
+            let sha256 = sha256_hex(&rendered.bytes);
+            PreparedCover::Ready { rendered, sha256 }
+        }
+        None => PreparedCover::Unreadable,
+    }
 }
 
 /// Most time one run spends measuring loudness, over all its albums.
@@ -250,11 +370,12 @@ pub(crate) fn edition_gate(conn: &Connection, album_id: &str) -> rusqlite::Resul
 }
 
 /// Whether the profile replaces covers with the edition's archive cover:
-/// only while it writes cover files.
+/// whenever embedded or external artwork is on and the profile opts in.
 pub(crate) fn uses_edition_cover(
     profile: &droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile,
 ) -> bool {
-    profile.artwork.external_enabled && profile.artwork.use_edition_cover
+    (profile.artwork.embedded_enabled || profile.artwork.external_enabled)
+        && profile.artwork.use_edition_cover
 }
 
 /// Why an edition's tag write leaves the album alone: its identity is no
@@ -326,8 +447,43 @@ fn album_state(
             automatic::SCAN_HELD_BACK,
         )));
     }
+    let is_reset_canonical = ctx
+        .tag_edit
+        .is_some_and(|edit| edit.mode == TagEditMode::ResetCanonical);
+    let allow_local_tag_edit = ctx.tag_edit.is_some() && !is_reset_canonical;
+    let allow_local = !is_reset_canonical
+        && edition.is_none()
+        && (allow_local_tag_edit
+            || (person && !ctx.activation_dry_run)
+            || ctx.pinned.profile.identity.unmatched_albums
+                == droppedneedle_kernel::runtime_config::sections::UnmatchedAlbumsPolicy::LocalTags);
+    let local_state =
+        |identity_rev: u64, fallback_reason: ItemReason| -> Result<AlbumState, ManagementError> {
+            if !allow_local && !ctx.force_local_tags {
+                return Ok(AlbumState::Blocked(fallback_reason));
+            }
+            let release = db.read_blocking("management.local_release", |conn| {
+                Ok::<_, ManagementError>(super::custom::local_release(conn, album_id)?)
+            })?;
+            Ok(match release {
+                Some(release) => AlbumState::Ready {
+                    release_mbid: release.id.clone(),
+                    release: Box::new(release),
+                    release_group_mbid: String::new(),
+                    album_identity_revision: identity_rev,
+                    exact: false,
+                },
+                None => AlbumState::Blocked(fallback_reason),
+            })
+        };
+    if ctx.force_local_tags {
+        let rev = store
+            .album_identity(album_id)?
+            .map_or(0, |id| id.row_revision);
+        return local_state(rev, reasons::identity_not_accepted());
+    }
     let Some(identity) = store.album_identity(album_id)? else {
-        return Ok(AlbumState::Blocked(reasons::identity_not_accepted()));
+        return local_state(0, reasons::identity_not_accepted());
     };
     if let Some(pin) = edition
         && (pin.local_album_id != album_id
@@ -352,7 +508,12 @@ fn album_state(
             error
         })?;
     if let Some(reason) = gate {
-        return Ok(AlbumState::Blocked(reason));
+        if reason.code == "UNMATCHED_ALBUM" && allow_local {
+            return local_state(identity.row_revision, reason);
+        }
+        if !allow_local_tag_edit {
+            return Ok(AlbumState::Blocked(reason));
+        }
     }
     if identity.release_mbid.is_none()
         && let Some(release_group_mbid) = identity.release_group_mbid.clone()
@@ -361,24 +522,44 @@ fn album_state(
         let custom = db.read_blocking("management.custom_edition", |conn| {
             Ok::<_, ManagementError>(super::custom::active(conn, album_id)?)
         })?;
-        return Ok(match custom {
-            Some(release) => AlbumState::Ready {
+        return match custom {
+            Some(release) => Ok(AlbumState::Ready {
                 release_mbid: release.id.clone(),
                 release: Box::new(release),
                 release_group_mbid,
                 album_identity_revision: identity.row_revision,
                 exact: false,
-            },
-            None => AlbumState::Blocked(reasons::release_not_selected()),
-        });
+            }),
+            None if allow_local_tag_edit => {
+                local_state(identity.row_revision, reasons::release_not_selected())
+            }
+            None => Ok(AlbumState::Blocked(reasons::release_not_selected())),
+        };
     }
     let (Some(release_mbid), Some(release_group_mbid)) = (
         identity.release_mbid.clone(),
         identity.release_group_mbid.clone(),
     ) else {
-        return Ok(AlbumState::Blocked(reasons::release_not_selected()));
+        return local_state(identity.row_revision, reasons::release_not_selected());
     };
     let Some(release) = store.release(&release_mbid, None)? else {
+        if allow_local_tag_edit {
+            // Use the synthetic `local:` Release for tag/naming data while
+            // keeping the album's real MBIDs so `plan_file` emits the exact
+            // `ReleaseIdentity` that `resolve_identity_or_local` expects.
+            let local = db.read_blocking("management.local_release", |conn| {
+                Ok::<_, ManagementError>(super::custom::local_release(conn, album_id)?)
+            })?;
+            if let Some(release) = local {
+                return Ok(AlbumState::Ready {
+                    release: Box::new(release),
+                    release_mbid,
+                    release_group_mbid,
+                    album_identity_revision: identity.row_revision,
+                    exact: false,
+                });
+            }
+        }
         return Ok(AlbumState::Blocked(reasons::release_unavailable()));
     };
     let exact = uses_edition_cover(&ctx.pinned.profile)
@@ -506,8 +687,31 @@ fn destination(
         primary_album_artist,
     };
     let variables = profile::naming_variables(fields, &facts);
-    let rendered = script::render_path(
-        &naming.source,
+    let mut matched_rule: Option<(&str, &Result<Vec<script::Segment>, script::ScriptFault>)> = None;
+    for rule in &ctx.scripts.path_rules {
+        let expr = rule
+            .condition
+            .as_ref()
+            .map_err(|fault| reasons::script_failed(&rule.name, &fault.to_string()))?;
+        let truthy = script::evaluate(expr, &variables, &mut script::Budget::default())
+            .map_err(|fault| reasons::script_failed(&rule.name, &fault.to_string()))?
+            .truthy();
+        if truthy {
+            matched_rule = Some((rule.name.as_str(), &rule.template));
+            break;
+        }
+    }
+    let default_compiled = match &ctx.scripts.multi_disc_naming {
+        Some(multi) if release.media.len() > 1 => multi,
+        _ => &ctx.scripts.naming,
+    };
+    let (template_name, compiled_template) =
+        matched_rule.unwrap_or((naming.name.as_str(), default_compiled));
+    let segments = compiled_template
+        .as_ref()
+        .map_err(|fault| reasons::script_failed(template_name, &fault.to_string()))?;
+    let rendered = script::render_compiled_path(
+        segments,
         &variables,
         &organization.compatibility,
         &root.path.to_string_lossy(),
@@ -516,7 +720,7 @@ fn destination(
         if fault.path_too_long {
             reasons::path_too_long()
         } else {
-            reasons::script_failed(&naming.name, &fault.to_string())
+            reasons::script_failed(template_name, &fault.to_string())
         }
     })?;
     let rendered = Path::new(&rendered);
@@ -532,7 +736,7 @@ fn destination(
     };
     let Some(name) = name else {
         return Err(reasons::script_failed(
-            &naming.name,
+            template_name,
             "it made an empty file name",
         ));
     };
@@ -540,7 +744,14 @@ fn destination(
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
         _ => Path::new(name).to_path_buf(),
     };
-    Ok(Some((dest_root, dest.to_string_lossy().into_owned())))
+    let dest_rel = dest.to_string_lossy().into_owned();
+    script::check_path_limits(
+        &dest_rel,
+        &organization.compatibility,
+        &root.path.to_string_lossy(),
+    )
+    .map_err(|_| reasons::path_too_long())?;
+    Ok(Some((dest_root, dest_rel)))
 }
 
 /// The folder part of a relative path, as sidecar planning names it.
@@ -551,25 +762,19 @@ fn parent_folder(rel: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The file that carries each moving folder's sidecars, by source
-/// `(root, folder)`: where they go, as `(root, folder)`. The first file
-/// planned to move out of a folder carries them, as [`plan_sidecars`]
-/// chooses.
-type SidecarCarriers = HashMap<(String, String), (String, String)>;
-
 /// Whether a `.ttml` holding synced lyrics will sit beside the file once
-/// it is placed: one already named like its destination, or, when the
-/// file keeps its name, its own `.ttml` travelling with the album's
-/// sidecars into the file's own new folder. Lyrics are read from the
-/// `.ttml` first, so an `.lrc` beside it would never be read. Without
-/// `carriers` (a file planned by itself, whose sidecars are not planned)
-/// only one already there counts.
+/// it is placed: one already named like its destination, or its own
+/// track-stem `.ttml` travelling (and renaming) with the album's
+/// sidecars. Lyrics are read from the `.ttml` first, so an `.lrc` beside
+/// it would never be read. When `plan_sidecars` is `false` (a file planned
+/// by itself, whose sidecars are not planned) only one already at the
+/// destination counts.
 fn ttml_at_destination(
     ctx: &PlanContext<'_>,
     track: &CatalogTrack,
     dest_root: &str,
     dest_rel: &str,
-    carriers: Option<&SidecarCarriers>,
+    plan_sidecars: bool,
 ) -> bool {
     // The `.ttml` named like the file at `rel` (its extension in any
     // case, as lyrics are read), when it holds synced lyrics: its name.
@@ -592,39 +797,100 @@ fn ttml_at_destination(
     if usable(dest_root, dest_rel).is_some() {
         return true;
     }
-    let Some(carriers) = carriers else {
-        return false;
-    };
-    let (source, dest) = (Path::new(&track.relative_path), Path::new(dest_rel));
-    if source.file_stem() != dest.file_stem() {
-        return false;
-    }
-    let (source_dir, dest_dir) = (parent_folder(&track.relative_path), parent_folder(dest_rel));
-    // A file that keeps its folder and name keeps its `.ttml` path,
-    // checked above.
-    if track.root_id == dest_root && source_dir == dest_dir {
+    if !plan_sidecars {
         return false;
     }
     let organization = &ctx.pinned.profile.organization;
-    let travels_here = carriers
-        .get(&(track.root_id.clone(), source_dir.clone()))
-        .is_some_and(|(root, folder)| root == dest_root && *folder == dest_dir);
-    if !organization.move_sidecars || source_dir.is_empty() || !travels_here {
+    let source_dir = parent_folder(&track.relative_path);
+    if !organization.move_sidecars || source_dir.is_empty() {
+        return false;
+    }
+    // Track-stem `.ttml` renames with its track (even in-place when
+    // `source_dir == dest_dir`), unless another audio file in `source_dir`
+    // shares the same stem.
+    let src_stem = folded_file_stem(&track.relative_path);
+    let self_source: HashSet<_> = [collision_key(&track.root_id, &track.relative_path)]
+        .into_iter()
+        .collect();
+    if src_stem.is_empty()
+        || staying_audio_stems(ctx, &track.root_id, &source_dir, &self_source).contains(&src_stem)
+    {
         return false;
     }
     let patterns: Vec<Vec<char>> = organization
         .sidecar_patterns
         .iter()
-        .map(|pattern| caseless::default_case_fold_str(pattern).chars().collect())
+        .map(|pattern| {
+            crate::publish::paths::fold_component(pattern)
+                .chars()
+                .collect()
+        })
         .collect();
     usable(&track.root_id, &track.relative_path)
-        .is_some_and(|name| sidecar_match(&patterns, &caseless::default_case_fold_str(&name)))
+        .is_some_and(|name| sidecar_match(&patterns, &crate::publish::paths::fold_component(&name)))
 }
 
-/// Plan one file. Errors are the file's reason to be left alone. A file
-/// that moves registers as its folder's sidecar carrier in `carriers` when
-/// it is the first; `None` is a file planned by itself, without its
-/// album's sidecars.
+/// True when a track-stem `.lrc` in `source_dir` will travel and rename to
+/// `dest_rel`'s stem alongside this track (so LRCLIB must not generate a
+/// duplicate `.lrc` at destination).
+fn lrc_travels_to_destination(
+    ctx: &PlanContext<'_>,
+    track: &CatalogTrack,
+    plan_sidecars: bool,
+) -> bool {
+    if !plan_sidecars {
+        return false;
+    }
+    let organization = &ctx.pinned.profile.organization;
+    let source_dir = parent_folder(&track.relative_path);
+    if !organization.move_sidecars || source_dir.is_empty() {
+        return false;
+    }
+    let src_stem = folded_file_stem(&track.relative_path);
+    let self_source: HashSet<_> = [collision_key(&track.root_id, &track.relative_path)]
+        .into_iter()
+        .collect();
+    if src_stem.is_empty()
+        || staying_audio_stems(ctx, &track.root_id, &source_dir, &self_source).contains(&src_stem)
+    {
+        return false;
+    }
+    let patterns: Vec<Vec<char>> = organization
+        .sidecar_patterns
+        .iter()
+        .map(|pattern| {
+            crate::publish::paths::fold_component(pattern)
+                .chars()
+                .collect()
+        })
+        .collect();
+    let Ok(dir_abs) = ctx.sandbox.resolve_no_symlink(&track.root_id, &source_dir) else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir_abs) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let Ok(ft) = entry.file_type() else {
+            return false;
+        };
+        if !ft.is_file() {
+            return false;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            return false;
+        };
+        let ext_is_lrc = Path::new(&name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lrc"));
+        ext_is_lrc
+            && folded_file_stem(&name) == src_stem
+            && sidecar_match(&patterns, &crate::publish::paths::fold_component(&name))
+    })
+}
+
+/// Plan one file. Errors are the file's reason to be left alone.
 #[allow(clippy::too_many_arguments)]
 fn plan_file(
     ctx: &PlanContext<'_>,
@@ -636,52 +902,154 @@ fn plan_file(
     album_identity_revision: u64,
     overrides: &Overrides,
     extras: &super::enrich::AlbumExtras,
-    mut carriers: Option<&mut SidecarCarriers>,
+    prepared_cover: &PreparedCover,
+    inspections: &mut TrackInspectionCache,
+    plan_sidecars: bool,
+    defer_cover: bool,
 ) -> Result<(), ItemReason> {
     let store = &ctx.parts.identify_store;
-    let (recording_mbid, release_track_mbid, mapping_revision, release_track) =
-        if super::custom::is_custom(release) {
-            // A custom edition's tracks are the album's own files.
-            let mapping = store
-                .track_identity(&track.id)
-                .map_err(|error| match_unreadable(&track.id, &error))?;
+    let mut local_fallback_release: Option<Release> = None;
+    let (
+        eff_release_mbid,
+        eff_release_group_mbid,
+        recording_mbid,
+        release_track_mbid,
+        mapping_revision,
+        effective_release,
+        release_track,
+    ) = if super::custom::is_local(release) {
+        let mapping = store
+            .track_identity(&track.id)
+            .map_err(|error| match_unreadable(&track.id, &error))?;
+        let mapping_revision = mapping.as_ref().map_or(0, |mapping| mapping.row_revision);
+        let release_track = release
+            .tracks
+            .iter()
+            .find(|candidate| candidate.id == track.id)
+            .ok_or_else(reasons::track_not_mapped)?;
+        // When both album and track identities exist (for example a tag edit on
+        // a matched album whose cached release row is absent), `resolve_identity`
+        // succeeds with the real MBIDs; otherwise `resolve_identity_or_local`
+        // uses the synthetic `local:<album_id>` identity.
+        if !release_mbid.starts_with(super::custom::LOCAL_PREFIX)
+            && !release_group_mbid.is_empty()
+            && let Some(mapping) = mapping
+            && let (Some(rec), Some(rt)) = (mapping.recording_mbid, mapping.release_track_mbid)
+        {
+            (
+                release_mbid.to_owned(),
+                release_group_mbid.to_owned(),
+                rec,
+                rt,
+                mapping_revision,
+                release,
+                release_track,
+            )
+        } else {
+            (
+                format!("{}{}", super::custom::LOCAL_PREFIX, item.album_id),
+                String::new(),
+                String::new(),
+                String::new(),
+                mapping_revision,
+                release,
+                release_track,
+            )
+        }
+    } else if super::custom::is_custom(release) {
+        // A custom edition's tracks are the album's own files.
+        let mapping = store
+            .track_identity(&track.id)
+            .map_err(|error| match_unreadable(&track.id, &error))?;
+        let release_track = release
+            .tracks
+            .iter()
+            .find(|candidate| candidate.id == track.id)
+            .ok_or_else(reasons::track_not_mapped)?;
+        (
+            release_mbid.to_owned(),
+            release_group_mbid.to_owned(),
+            mapping
+                .as_ref()
+                .and_then(|mapping| mapping.recording_mbid.clone())
+                .unwrap_or_default(),
+            String::new(),
+            mapping.map_or(0, |mapping| mapping.row_revision),
+            release,
+            release_track,
+        )
+    } else {
+        let mapping = store
+            .track_identity(&track.id)
+            .map_err(|error| match_unreadable(&track.id, &error))?;
+        let matched = mapping.as_ref().and_then(|mapping| {
+            let rec = mapping.recording_mbid.as_ref()?;
+            let rt = mapping.release_track_mbid.as_ref()?;
             let release_track = release
+                .tracks
+                .iter()
+                .find(|candidate| candidate.id.eq_ignore_ascii_case(rt))?;
+            Some((rec.clone(), rt.clone(), mapping.row_revision, release_track))
+        });
+        if let Some((rec, rt, rev, release_track)) = matched {
+            (
+                release_mbid.to_owned(),
+                release_group_mbid.to_owned(),
+                rec,
+                rt,
+                rev,
+                release,
+                release_track,
+            )
+        } else if ctx
+            .tag_edit
+            .is_some_and(|edit| edit.mode != TagEditMode::ResetCanonical)
+        {
+            // An unmapped track on a matched album can still be edited via its
+            // local tags while keeping `ReleaseIdentity` aligned with
+            // `resolve_identity_or_local`.
+            let local = ctx
+                .parts
+                .db
+                .read_blocking("management.local_release", |conn| {
+                    Ok::<_, ManagementError>(super::custom::local_release(conn, &item.album_id)?)
+                })
+                .map_err(|_| reasons::track_not_mapped())?
+                .ok_or_else(reasons::track_not_mapped)?;
+            let local_ref: &Release = local_fallback_release.insert(local);
+            let release_track = local_ref
                 .tracks
                 .iter()
                 .find(|candidate| candidate.id == track.id)
                 .ok_or_else(reasons::track_not_mapped)?;
-            (
-                mapping
-                    .as_ref()
-                    .and_then(|mapping| mapping.recording_mbid.clone())
-                    .unwrap_or_default(),
-                String::new(),
-                mapping.map_or(0, |mapping| mapping.row_revision),
-                release_track,
-            )
+            let mapping_revision = mapping.as_ref().map_or(0, |m| m.row_revision);
+            if let Some(mapping) = mapping
+                && let (Some(rec), Some(rt)) = (mapping.recording_mbid, mapping.release_track_mbid)
+            {
+                (
+                    release_mbid.to_owned(),
+                    release_group_mbid.to_owned(),
+                    rec,
+                    rt,
+                    mapping_revision,
+                    local_ref,
+                    release_track,
+                )
+            } else {
+                (
+                    format!("{}{}", super::custom::LOCAL_PREFIX, item.album_id),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    mapping_revision,
+                    local_ref,
+                    release_track,
+                )
+            }
         } else {
-            let mapping = store
-                .track_identity(&track.id)
-                .map_err(|error| match_unreadable(&track.id, &error))?
-                .ok_or_else(reasons::track_not_mapped)?;
-            let (Some(recording_mbid), Some(release_track_mbid)) = (
-                mapping.recording_mbid.clone(),
-                mapping.release_track_mbid.clone(),
-            ) else {
-                return Err(reasons::track_not_mapped());
-            };
-            let release_track = release
-                .tracks
-                .iter()
-                .find(|candidate| candidate.id.eq_ignore_ascii_case(&release_track_mbid))
-                .ok_or_else(reasons::track_not_mapped)?;
-            (
-                recording_mbid,
-                release_track_mbid,
-                mapping.row_revision,
-                release_track,
-            )
-        };
+            return Err(reasons::track_not_mapped());
+        }
+    };
     let format = tags::format_for_path(Path::new(&track.relative_path))
         .map_err(|_| reasons::format_unsupported(&track.file_format))?;
     let format_name = format.as_str().to_owned();
@@ -704,32 +1072,153 @@ fn plan_file(
         ctx.sandbox.root_dir(&track.root_id).map_err(unreadable)?,
         &path,
     );
-    let hashed = crate::publish::paths::hash_regular_file(&path).map_err(unreadable)?;
-    let fingerprint = FileFingerprint {
-        size: hashed.size,
-        sha256: hashed.sha256,
+    let fingerprint = if !ctx.hash_source_files {
+        let size = crate::publish::paths::stat_regular_file(&path).map_err(unreadable)?;
+        FileFingerprint {
+            size,
+            sha256: String::new(),
+            stat: None,
+        }
+    } else if ctx.defer_unmanaged_hash {
+        let (_, stat) = crate::publish::paths::open_regular(&path).map_err(unreadable)?;
+        let hint = match ctx
+            .parts
+            .db
+            .read_blocking("management.track_hash_hint", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(crate::publish::record::hash_hint(
+                    conn, &track.id,
+                )?)
+            }) {
+            Ok(hint) => Some(hint),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    track = track.id,
+                    "hash hint read failed; hashing source file"
+                );
+                None
+            }
+        };
+        if let Some(hint) = hint {
+            let live_stat_rev = crate::scan::exact_stat_revision(stat.size, stat.mtime_ns);
+            let stat_matches = stat.mtime_ns >= 0
+                && hint.managed_path_revision.as_deref().is_some_and(|stored| {
+                    stored
+                        == super::automatic::path_revision_from_stat(
+                            &track.root_id,
+                            &track.relative_path,
+                            stat,
+                        )
+                })
+                && hint
+                    .written_stat_revision
+                    .as_deref()
+                    .is_none_or(|ws| ws == live_stat_rev);
+            if let Some(sha) = hint.written_sha256.as_deref().filter(|sha| {
+                !sha.is_empty()
+                    && stat_matches
+                    && hint
+                        .applied_projection_hash
+                        .as_deref()
+                        .is_none_or(|applied| applied == *sha)
+            }) {
+                // Layer 1: already-managed track whose on-disk stat matches our
+                // recorded state; reuse stored hash without reading audio bytes.
+                FileFingerprint {
+                    size: stat.size,
+                    sha256: sha.to_owned(),
+                    stat: Some(stat),
+                }
+            } else if hint.written_sha256.is_some() || hint.has_v2_record || hint.stands_in {
+                // Existing record whose stat no longer matches, v2 record, or
+                // missing-sibling stand-in: hash now for takeover detection.
+                let hashed = crate::publish::paths::hash_regular_file(&path).map_err(unreadable)?;
+                FileFingerprint {
+                    size: hashed.size,
+                    sha256: hashed.sha256,
+                    stat: Some(hashed.stat),
+                }
+            } else {
+                // Layer 2: never-managed track; pin exact FileStat and defer
+                // SHA-256 hashing until apply, no-change recording, or collision.
+                FileFingerprint {
+                    size: stat.size,
+                    sha256: String::new(),
+                    stat: Some(stat),
+                }
+            }
+        } else {
+            let hashed = crate::publish::paths::hash_regular_file(&path).map_err(unreadable)?;
+            FileFingerprint {
+                size: hashed.size,
+                sha256: hashed.sha256,
+                stat: Some(hashed.stat),
+            }
+        }
+    } else {
+        let hashed = crate::publish::paths::hash_regular_file(&path).map_err(unreadable)?;
+        FileFingerprint {
+            size: hashed.size,
+            sha256: hashed.sha256,
+            stat: Some(hashed.stat),
+        }
     };
-    let doc = crate::publish::staging::document_from_file(file).map_err(|error| {
-        tracing::info!(%error, track = track.id, "tags unreadable at preview");
-        reasons::file_unreadable()
-    })?;
     let writable = tags::save::writable(format);
-    let id3v23 = tags::save::id3_lands_as_v23(file).map_err(|error| {
-        tracing::info!(%error, track = track.id, "tags unreadable at preview");
-        reasons::file_unreadable()
-    })?;
+    let check_healing = writable
+        && ctx.pinned.profile.metadata.enabled
+        && ctx.pinned.profile.metadata.normalize_tags;
+    let inspected_ok = inspections
+        .inspected(&track.id, file, check_healing)
+        .is_ok();
+    let normalize_file = check_healing
+        && inspections
+            .inspected(&track.id, file, check_healing)
+            .is_ok_and(tags::save::InspectedFile::needs_structural_healing);
+    let doc = match inspections.document(&track.id, file, check_healing) {
+        Ok(doc) => doc.clone(),
+        Err(_) if normalize_file => crate::publish::TagDocument::empty(),
+        Err(error) => {
+            tracing::info!(%error, track = track.id, "tags unreadable at preview");
+            return Err(reasons::file_unreadable());
+        }
+    };
+    let id3v23 = if !inspected_ok {
+        if normalize_file {
+            false
+        } else {
+            return Err(reasons::file_unreadable());
+        }
+    } else if normalize_file {
+        inspections
+            .inspected(&track.id, file, check_healing)
+            .ok()
+            .and_then(|inspected| inspected.id3_lands_as_v23().ok())
+            .unwrap_or(false)
+    } else {
+        match inspections.inspected(&track.id, file, check_healing) {
+            Ok(inspected) => inspected.id3_lands_as_v23().map_err(|error| {
+                tracing::info!(%error, track = track.id, "tags unreadable at preview");
+                reasons::file_unreadable()
+            })?,
+            Err(error) => {
+                tracing::info!(%error, track = track.id, "tags unreadable at preview");
+                return Err(reasons::file_unreadable());
+            }
+        }
+    };
     let lyrics = super::enrich::lyrics(
         &*ctx.parts.enrichment,
         &ctx.pinned.profile.enrichment.lyrics,
-        release,
+        effective_release,
         release_track,
         extras.automatic,
+        ctx.enrichment_mode,
     );
     let tag_plan = profile::plan_tags(
         ctx.pinned,
         ctx.scripts,
         &profile::FileInput {
-            release,
+            release: effective_release,
             track: release_track,
             doc: &doc,
             format: &format_name,
@@ -743,7 +1232,7 @@ fn plan_file(
     )?;
     let mut tag_plan = tag_plan;
     if writable {
-        plan_pictures(ctx, item, extras, &doc, &mut tag_plan)?;
+        plan_pictures(ctx, item, extras, prepared_cover, &doc, &mut tag_plan)?;
     }
     item.facts
         .warnings
@@ -770,13 +1259,6 @@ fn plan_file(
     let (dest_root, dest_rel) =
         destination.unwrap_or_else(|| (track.root_id.clone(), track.relative_path.clone()));
     let moves = dest_root != track.root_id || dest_rel != track.relative_path;
-    // A file planned past here either moves as planned or blocks its
-    // album, so the carrier matches the one `plan_sidecars` picks.
-    if moves && let Some(carriers) = carriers.as_deref_mut() {
-        carriers
-            .entry((track.root_id.clone(), parent_folder(&track.relative_path)))
-            .or_insert_with(|| (dest_root.clone(), parent_folder(&dest_rel)));
-    }
     item.dest_root = Some(dest_root.clone());
     item.dest_rel = Some(dest_rel.clone());
     item.fingerprint = fingerprint.sha256.clone();
@@ -820,6 +1302,7 @@ fn plan_file(
         item.diff.deferred_sources.push("cover".to_owned());
     }
     if extras.acoustid_waiting.contains(&track.id)
+        || extras.acoustid_deferred.contains(&track.id)
         || extras
             .acoustid_notes
             .iter()
@@ -827,20 +1310,54 @@ fn plan_file(
     {
         item.diff.deferred_sources.push("acoustid".to_owned());
     }
+    if extras.replaygain_deferred.contains(&track.id) {
+        item.diff.deferred_sources.push("replaygain".to_owned());
+    }
+    if ctx.enrichment_mode == super::enrich::PlanEnrichmentMode::LocalCacheOnly
+        && (extras.credits == super::enrich::Credits::Unavailable
+            || extras.names == super::enrich::Credits::Unavailable)
+    {
+        item.diff.deferred_sources.push("musicbrainz".to_owned());
+    }
+    item.diff.deferred_sources.sort();
+    item.diff.deferred_sources.dedup();
     item.diff.field_mutations = tag_plan.mutations;
-    item.diff.tags_changed = !tag_plan.updates.is_empty();
-    if item.diff.tags_changed {
+    item.diff.tags_changed = !tag_plan.updates.is_empty() || normalize_file;
+    if (item.diff.tags_changed || item.diff.artwork_changed) && !normalize_file {
         let pictures = if tag_plan.updates.pictures().is_some() {
             tags::save::PicturesPlan::Written
         } else {
             tags::save::PicturesPlan::Untouched
         };
-        let kept = tags::save::tags_kept(file, pictures).map_err(|error| {
+        let inspected = inspections
+            .inspected(&track.id, file, check_healing)
+            .map_err(|error| {
+                tracing::info!(%error, track = track.id, "tags unreadable at preview");
+                reasons::file_unreadable()
+            })?;
+        let kept = inspected.tags_kept(pictures).map_err(|error| {
             tracing::info!(%error, track = track.id, "tags unreadable at preview");
             reasons::file_unreadable()
         })?;
         if let Some(message) = kept.refusal {
             return Err(reasons::tags_not_kept(&message));
+        }
+        let edits = crate::publish::staging::tag_edits(&tag_plan.updates);
+        let check_pictures = tag_plan.updates.pictures().map(|_| &[][..]);
+        if let Err(error) = inspected.check_writable(&edits, check_pictures) {
+            return Err(match error {
+                crate::tags::TagsError::SaveRefused {
+                    refusal: crate::tags::Refusal::ReadOnlyFormat { .. },
+                    ..
+                } => reasons::format_unsupported(&format_name),
+                crate::tags::TagsError::SaveRefused { refusal, .. } => {
+                    reasons::tags_not_kept(&refusal.to_string())
+                }
+                other => {
+                    tracing::info!(%other, track = track.id, "file not writable at preview");
+                    reasons::file_unreadable()
+                }
+            });
         }
         // A tag write that also changes the file's ID3 version says so.
         item.facts.warnings.extend(kept.upgrade_notes);
@@ -859,28 +1376,31 @@ fn plan_file(
     }
     item.diff.path_changed = moves;
     let mut outputs = Vec::new();
+    let mut wrote_lyrics = false;
     let lyrics_settings = &ctx.pinned.profile.enrichment.lyrics;
     let lrc_rel = std::path::Path::new(&dest_rel)
         .with_extension("lrc")
         .to_string_lossy()
         .replace('\\', "/");
-    let lrc_there = ctx
+    let lrc_at_dest = ctx
         .sandbox
         .resolve_no_symlink(&dest_root, &lrc_rel)
         .is_ok_and(|path| path.symlink_metadata().is_ok());
+    let lrc_travels = moves && lrc_travels_to_destination(ctx, track, plan_sidecars);
+    let lrc_there = lrc_at_dest || lrc_travels;
     let found_synced = match &lyrics {
         super::enrich::LyricsAnswer::Found(found) => found.synced.as_ref(),
         _ => None,
     };
     let ttml_there = lyrics_settings.enabled
         && ((lyrics_settings.write_synced && found_synced.is_some()) || lyrics_settings.required)
-        && ttml_at_destination(ctx, track, &dest_root, &dest_rel, carriers.as_deref());
+        && ttml_at_destination(ctx, track, &dest_root, &dest_rel, plan_sidecars);
     if lyrics_settings.enabled
         && lyrics_settings.write_synced
         && !ttml_there
         && let Some(synced) = found_synced
     {
-        if lrc_there {
+        if lrc_at_dest && !lrc_travels {
             let same = ctx
                 .sandbox
                 .resolve_no_symlink(&dest_root, &lrc_rel)
@@ -892,7 +1412,7 @@ fn plan_file(
                     .warnings
                     .push(format!("{lrc_rel} already exists, so its lyrics are kept."));
             }
-        } else {
+        } else if !lrc_at_dest && !lrc_travels {
             let output = generated_output(
                 ctx,
                 &dest_root,
@@ -901,10 +1421,12 @@ fn plan_file(
                 synced.as_bytes(),
             )?;
             outputs.push(output);
+            wrote_lyrics = true;
         }
     }
-    if extras.cover_owner.as_deref() == Some(track.id.as_str())
-        && let Some(output) = cover_file(ctx, item, extras, &dest_root, &dest_rel, track)?
+    if !defer_cover
+        && extras.cover_owner.as_deref() == Some(track.id.as_str())
+        && let Some(output) = cover_file(ctx, item, extras, &dest_root, &dest_rel, track, None)?
     {
         outputs.push(output);
     }
@@ -913,7 +1435,7 @@ fn plan_file(
             .desired
             .get(TagField::Lyrics.name())
             .is_some_and(|values| values.iter().any(|value| !value.trim().is_empty()));
-        if !embedded && outputs.is_empty() && !lrc_there && !ttml_there {
+        if !embedded && !wrote_lyrics && !lrc_there && !ttml_there {
             return Err(reasons::metadata_unavailable("lyrics"));
         }
     }
@@ -932,7 +1454,11 @@ fn plan_file(
     if !item.facts.warnings.is_empty() {
         item.eligibility = Eligibility::Warning;
     }
-    if !item.diff.changes_anything() {
+    let may_receive_album_cover = defer_cover
+        && extras.cover_owner.as_deref() == Some(track.id.as_str())
+        && ctx.pinned.profile.artwork.external_enabled
+        && extras.cover.is_some();
+    if !item.diff.changes_anything() && !may_receive_album_cover {
         return Ok(());
     }
     let mut capabilities = Vec::new();
@@ -965,8 +1491,8 @@ fn plan_file(
         },
         fingerprint,
         identity: ReleaseIdentity {
-            release_mbid: release_mbid.to_owned(),
-            release_group_mbid: release_group_mbid.to_owned(),
+            release_mbid: eff_release_mbid,
+            release_group_mbid: eff_release_group_mbid,
             recording_mbid,
             release_track_mbid,
             album_identity_revision,
@@ -983,6 +1509,8 @@ fn plan_file(
         outputs,
         removals: Vec::new(),
         sealed: None,
+        normalize_tags: normalize_file,
+        raw_header_restore: None,
     });
     Ok(())
 }
@@ -1011,23 +1539,55 @@ fn generated_output(
     })
 }
 
-/// Keep bytes in the blob store under the planning job.
-fn keep_blob(ctx: &PlanContext<'_>, bytes: &[u8]) -> Result<String, ItemReason> {
-    keep_bytes(ctx, "management.keep_blob", bytes).map_err(|error| {
+/// Keep bytes in the blob store under the planning job, reusing `known_sha`
+/// when already computed so identical cover blobs across tracks do not re-hash
+/// or open redundant SQLite write transactions.
+fn keep_blob_with_sha(
+    ctx: &PlanContext<'_>,
+    bytes: &[u8],
+    known_sha: Option<&str>,
+) -> Result<String, ItemReason> {
+    keep_bytes_with_sha(ctx, "management.keep_blob", bytes, known_sha).map_err(|error| {
         tracing::error!(%error, "planned artwork not stored");
         reasons::write_failed()
     })
 }
 
 /// Store `bytes` in the blob store with a reference held by the planning
-/// job: the file first, then the reference.
+/// job: the file first, then the reference. When `persist_side_effects` is
+/// false (stateless draft preview), computes the hash in memory without
+/// writing to disk or SQLite. Deduplicates already-persisted SHAs per job.
 fn keep_bytes(
     ctx: &PlanContext<'_>,
     name: &'static str,
     bytes: &[u8],
 ) -> Result<String, ManagementError> {
+    keep_bytes_with_sha(ctx, name, bytes, None)
+}
+
+fn keep_bytes_with_sha(
+    ctx: &PlanContext<'_>,
+    name: &'static str,
+    bytes: &[u8],
+    known_sha: Option<&str>,
+) -> Result<String, ManagementError> {
+    let sha = match known_sha {
+        Some(existing) => existing.to_owned(),
+        None => sha256_hex(bytes),
+    };
+    if !ctx.persist_side_effects {
+        return Ok(sha);
+    }
+    if ctx
+        .persisted_blobs
+        .lock()
+        .is_ok_and(|seen| seen.contains(&sha))
+    {
+        return Ok(sha);
+    }
     use crate::publish::snapshots::{BlobOwner, SnapshotStore};
-    ctx.parts
+    let stored = ctx
+        .parts
         .core
         .blobs
         .keep(
@@ -1041,7 +1601,11 @@ fn keep_bytes(
                 Ok(sha)
             },
         )
-        .map_err(|error| ManagementError::Store(error.to_string()))
+        .map_err(|error| ManagementError::Store(error.to_string()))?;
+    if let Ok(mut seen) = ctx.persisted_blobs.lock() {
+        seen.insert(stored.clone());
+    }
+    Ok(stored)
 }
 
 fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -1111,6 +1675,7 @@ fn plan_pictures(
     ctx: &PlanContext<'_>,
     item: &mut PlannedItem,
     extras: &super::enrich::AlbumExtras,
+    prepared_cover: &PreparedCover,
     doc: &crate::publish::TagDocument,
     tag_plan: &mut profile::TagPlan,
 ) -> Result<(), ItemReason> {
@@ -1127,42 +1692,35 @@ fn plan_pictures(
         return Ok(());
     };
     let current_front = existing.iter().find(|picture| picture.kind == 3);
-    let mut new_cover: Option<(PictureRef, super::enrich::RenderedCover)> = None;
+    let mut new_cover: Option<(PictureRef, &super::enrich::RenderedCover)> = None;
     if art.embedded_enabled {
-        match &extras.cover {
-            None if extras.cover_deferred => item.facts.warnings.push(
+        match prepared_cover {
+            PreparedCover::None if extras.cover_deferred => item.facts.warnings.push(
                 "The cover could not be fetched right now, so the embedded art is left as it is."
                     .to_owned(),
             ),
-            None => {}
-            Some(cover) => match super::enrich::render_cover(
-                &cover.bytes,
-                art.embedded_maximum_size,
-                art.embedded_format,
-            ) {
-                None => item
-                    .facts
-                    .warnings
-                    .push("The cover image could not be read, so no art is embedded.".to_owned()),
-                Some(rendered) => {
-                    let new_sha = sha256_hex(&rendered.bytes);
-                    let holds_it = current_front.is_some_and(|front| front.sha256 == new_sha);
-                    let larger = art.never_replace_with_smaller
-                        && current_front
-                            .and_then(|front| doc.picture_bytes.get(&front.sha256))
-                            .and_then(|bytes| image_size(bytes))
-                            .is_some_and(|(width, height)| {
-                                u64::from(width) * u64::from(height)
-                                    > u64::from(rendered.width) * u64::from(rendered.height)
-                            });
-                    if !holds_it && !larger {
-                        new_cover = Some((
-                            PictureRef::new(3, rendered.mime.clone(), "", new_sha, None),
-                            rendered,
-                        ));
-                    }
+            PreparedCover::None => {}
+            PreparedCover::Unreadable => item
+                .facts
+                .warnings
+                .push("The cover image could not be read, so no art is embedded.".to_owned()),
+            PreparedCover::Ready { rendered, sha256 } => {
+                let holds_it = current_front.is_some_and(|front| front.sha256 == *sha256);
+                let larger = art.never_replace_with_smaller
+                    && current_front
+                        .and_then(|front| doc.picture_bytes.get(&front.sha256))
+                        .and_then(|bytes| image_size(bytes))
+                        .is_some_and(|(width, height)| {
+                            u64::from(width) * u64::from(height)
+                                > u64::from(rendered.width) * u64::from(rendered.height)
+                        });
+                if !holds_it && !larger {
+                    new_cover = Some((
+                        PictureRef::new(3, rendered.mime.clone(), "", sha256.clone(), None),
+                        rendered,
+                    ));
                 }
-            },
+            }
         }
     }
     let mut pictures: Vec<PictureRef> = Vec::new();
@@ -1202,14 +1760,14 @@ fn plan_pictures(
     for picture in &pictures {
         match &new_cover {
             Some((cover, rendered)) if cover.sha256 == picture.sha256 => {
-                keep_blob(ctx, &rendered.bytes)?;
+                keep_blob_with_sha(ctx, &rendered.bytes, Some(&cover.sha256))?;
             }
             _ => {
                 let Some(bytes) = doc.picture_bytes.get(&picture.sha256) else {
                     // Without its bytes a picture cannot be written back.
                     return Ok(());
                 };
-                keep_blob(ctx, bytes)?;
+                keep_blob_with_sha(ctx, bytes, Some(&picture.sha256))?;
             }
         }
     }
@@ -1293,11 +1851,32 @@ fn folder_shared(
         })
 }
 
+/// Whether another live or missing album has a track anywhere below `folder`
+/// under `root`. Fails closed (`true`) when the catalog cannot be read.
+fn folder_subtree_shared(ctx: &PlanContext<'_>, root: &str, folder: &str, album_id: &str) -> bool {
+    if folder.is_empty() {
+        return true;
+    }
+    let start = format!("{folder}/");
+    let end = format!("{folder}0");
+    ctx.parts
+        .db
+        .read_blocking("management.folder_subtree_shared", |conn| {
+            conn.query_row(
+                crate::management::sql::FOLDER_SUBTREE_SHARED.text(),
+                params![root, start, end, album_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(ManagementError::from)
+        })
+        .unwrap_or(true)
+}
+
 /// The album's cover file next to its tracks (external artwork):
 /// written only where no cover file the profile recognises already sits,
-/// in the folder the album ends up in or the one it comes from. With the
-/// archive's cover for the album's exact edition in hand, an album that
-/// stays in its folder has that folder's one `cover.*` replaced instead
+/// in `target_folder` (for multi-disc album roots) or the track's folder.
+/// With the archive's cover for the album's exact edition in hand, an album
+/// that stays in its folder has that folder's one `cover.*` replaced instead
 /// (see [`replace_cover`]).
 fn cover_file(
     ctx: &PlanContext<'_>,
@@ -1306,6 +1885,7 @@ fn cover_file(
     dest_root: &str,
     dest_rel: &str,
     track: &CatalogTrack,
+    target_folder: Option<(&str, &str)>,
 ) -> Result<Option<crate::publish::GeneratedOutput>, ItemReason> {
     let art = &ctx.pinned.profile.artwork;
     if !art.external_enabled {
@@ -1314,18 +1894,21 @@ fn cover_file(
     let Some(cover) = &extras.cover else {
         return Ok(None);
     };
-    let dest_folder = normalized_parent(dest_rel);
+    let (cover_root, dest_folder) = match target_folder {
+        Some((root, folder)) => (root, folder.to_owned()),
+        None => (dest_root, normalized_parent(dest_rel)),
+    };
     let source_folder = normalized_parent(&track.relative_path);
-    let stays = dest_root == track.root_id && dest_folder == source_folder;
+    let stays = cover_root == track.root_id && dest_folder == source_folder;
     let covers = if extras.edition_cover && stays {
-        cover_names(ctx, dest_root, &dest_folder)
+        cover_names(ctx, cover_root, &dest_folder)
     } else {
         Vec::new()
     };
     if let [name] = covers.as_slice()
         && let Some(format) = cover_format(name)
     {
-        return replace_cover(ctx, item, cover, dest_root, &dest_folder, name, format);
+        return replace_cover(ctx, item, cover, cover_root, &dest_folder, name, format);
     }
     let Some(rendered) =
         super::enrich::render_cover(&cover.bytes, art.external_maximum_size, art.external_format)
@@ -1357,7 +1940,7 @@ fn cover_file(
                 })
             })
     };
-    if has_cover(dest_root, &dest_folder) || has_cover(&track.root_id, &source_folder) {
+    if has_cover(cover_root, &dest_folder) || has_cover(&track.root_id, &source_folder) {
         return Ok(None);
     }
     let extension = cover_extension(&rendered.mime);
@@ -1366,13 +1949,13 @@ fn cover_file(
     } else {
         format!("{dest_folder}/cover.{extension}")
     };
-    if folder_shared(ctx, dest_root, &dest_folder, &item.album_id, &rel) {
+    if folder_shared(ctx, cover_root, &dest_folder, &item.album_id, &rel) {
         item.facts.warnings.push(format!(
             "{rel} sits in a folder shared with another album, so no cover is written."
         ));
         return Ok(None);
     }
-    let output = generated_output(ctx, dest_root, &rel, OutputKind::Artwork, &rendered.bytes)?;
+    let output = generated_output(ctx, cover_root, &rel, OutputKind::Artwork, &rendered.bytes)?;
     item.desired.artwork.push(ArtworkChoice {
         output_kind: "external_art".to_owned(),
         image_type: "front".to_owned(),
@@ -1605,6 +2188,26 @@ fn drop_shadowed_outputs(items: &mut [PlannedItem]) {
 pub(super) struct ClaimedDestinations {
     paths: HashSet<crate::publish::CollisionKey>,
     cover_folders: HashSet<crate::publish::CollisionKey>,
+    claimed_album_roots: HashMap<crate::publish::CollisionKey, String>,
+}
+
+impl ClaimedDestinations {
+    /// Seed claimed destinations from already-planned writable bundles
+    /// (for example, every other bundle in a preview during inline single-album replan).
+    pub(super) fn seed_bundle(&mut self, local_file_patterns: &[String], items: &[PlannedItem]) {
+        if items.iter().any(|item| !item.eligibility.writes()) {
+            return;
+        }
+        let cover_patterns: Vec<Vec<char>> = local_file_patterns
+            .iter()
+            .map(|pattern| {
+                crate::publish::paths::fold_component(pattern)
+                    .chars()
+                    .collect()
+            })
+            .collect();
+        commit_claimed_bundle(self, &cover_patterns, items);
+    }
 }
 
 /// True when a sidecar filename is a cover file (`cover.*` or matching one of
@@ -1614,7 +2217,9 @@ fn sidecar_is_cover(dest_rel: &str, cover_patterns: &[Vec<char>]) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    let folded: Vec<char> = caseless::default_case_fold_str(filename).chars().collect();
+    let folded: Vec<char> = crate::publish::paths::fold_component(filename)
+        .chars()
+        .collect();
     folded.starts_with(&['c', 'o', 'v', 'e', 'r', '.'])
         || cover_patterns.iter().any(|pattern| glob(pattern, &folded))
 }
@@ -1630,7 +2235,20 @@ pub(super) fn resolve_preview_collisions(
     if items.iter().any(|item| !item.eligibility.writes()) {
         return;
     }
-    // Check audio and moved sidecars against already-claimed paths first.
+    let cover_patterns: Vec<Vec<char>> = local_file_patterns
+        .iter()
+        .map(|pattern| {
+            crate::publish::paths::fold_component(pattern)
+                .chars()
+                .collect()
+        })
+        .collect();
+    let album_id = items
+        .first()
+        .map(|item| item.album_id.clone())
+        .unwrap_or_default();
+    // Check audio and moved sidecars against already-claimed paths and
+    // already-claimed cover / album-root folders first.
     let mut blocked = false;
     for item in items.iter_mut() {
         let Some(plan) = item.desired.plan.as_ref() else {
@@ -1648,6 +2266,14 @@ pub(super) fn resolve_preview_collisions(
             claimed
                 .paths
                 .contains(&collision_key(&sidecar.dest_root, &sidecar.dest_rel))
+                || (sidecar_is_cover(&sidecar.dest_rel, &cover_patterns) && {
+                    let folder_key = folder_collision_key(&sidecar.dest_root, &sidecar.dest_rel);
+                    claimed.cover_folders.contains(&folder_key)
+                        || claimed
+                            .claimed_album_roots
+                            .get(&folder_key)
+                            .is_some_and(|owner| *owner != album_id)
+                })
         }) {
             item.block(reasons::sidecar_collision());
             blocked = true;
@@ -1662,11 +2288,6 @@ pub(super) fn resolve_preview_collisions(
         }
         return;
     }
-
-    let cover_patterns: Vec<Vec<char>> = local_file_patterns
-        .iter()
-        .map(|pattern| caseless::default_case_fold_str(pattern).chars().collect())
-        .collect();
 
     // Drop cross-album and intra-album duplicate generated outputs.
     let mut bundle_output_paths = HashSet::new();
@@ -1685,7 +2306,12 @@ pub(super) fn resolve_preview_collisions(
             let path_taken =
                 claimed.paths.contains(&path_key) || bundle_output_paths.contains(&path_key);
             let cover_folder_taken = folder_key.as_ref().is_some_and(|key| {
-                claimed.cover_folders.contains(key) || bundle_cover_folders.contains(key)
+                claimed.cover_folders.contains(key)
+                    || bundle_cover_folders.contains(key)
+                    || claimed
+                        .claimed_album_roots
+                        .get(key)
+                        .is_some_and(|owner| *owner != album_id)
             });
             if path_taken || cover_folder_taken {
                 let warning = match output.kind {
@@ -1708,7 +2334,24 @@ pub(super) fn resolve_preview_collisions(
         });
     }
 
-    // Commit surviving claims so later albums in this preview see them.
+    commit_claimed_bundle(claimed, &cover_patterns, items);
+}
+
+fn commit_claimed_bundle(
+    claimed: &mut ClaimedDestinations,
+    cover_patterns: &[Vec<char>],
+    items: &[PlannedItem],
+) {
+    let album_id = items
+        .first()
+        .map(|item| item.album_id.clone())
+        .unwrap_or_default();
+    // Commit surviving claims so later albums in this preview see them,
+    // including every writable album's destination track folders and common
+    // multi-disc parent folder regardless of whether it writes a cover.
+    let mut album_dest_root: Option<String> = None;
+    let mut album_dest_folders: Vec<String> = Vec::new();
+    let mut same_dest_root = true;
     for item in items.iter() {
         let Some(plan) = item.desired.plan.as_ref() else {
             continue;
@@ -1716,14 +2359,34 @@ pub(super) fn resolve_preview_collisions(
         claimed
             .paths
             .insert(collision_key(&plan.dest_root, &plan.dest_rel));
+        let folder = parent_folder(&plan.dest_rel);
+        if !folder.is_empty() && !album_id.is_empty() {
+            claimed
+                .claimed_album_roots
+                .entry(collision_key(&plan.dest_root, &folder))
+                .or_insert_with(|| album_id.clone());
+            match album_dest_root.as_deref() {
+                None => {
+                    album_dest_root = Some(plan.dest_root.clone());
+                    album_dest_folders.push(folder);
+                }
+                Some(root) if root == plan.dest_root => album_dest_folders.push(folder),
+                Some(_) => same_dest_root = false,
+            }
+        }
         for sidecar in &plan.sidecars {
             claimed
                 .paths
                 .insert(collision_key(&sidecar.dest_root, &sidecar.dest_rel));
-            if sidecar_is_cover(&sidecar.dest_rel, &cover_patterns) {
-                claimed
-                    .cover_folders
-                    .insert(folder_collision_key(&sidecar.dest_root, &sidecar.dest_rel));
+            if sidecar_is_cover(&sidecar.dest_rel, cover_patterns) {
+                let key = folder_collision_key(&sidecar.dest_root, &sidecar.dest_rel);
+                claimed.cover_folders.insert(key.clone());
+                if !item.album_id.is_empty() {
+                    claimed
+                        .claimed_album_roots
+                        .entry(key)
+                        .or_insert_with(|| item.album_id.clone());
+                }
             }
         }
         for output in &plan.outputs {
@@ -1731,10 +2394,38 @@ pub(super) fn resolve_preview_collisions(
                 .paths
                 .insert(collision_key(&output.dest_root, &output.dest_rel));
             if output.kind == OutputKind::Artwork {
-                claimed
-                    .cover_folders
-                    .insert(folder_collision_key(&output.dest_root, &output.dest_rel));
+                let key = folder_collision_key(&output.dest_root, &output.dest_rel);
+                claimed.cover_folders.insert(key.clone());
+                if !item.album_id.is_empty() {
+                    claimed
+                        .claimed_album_roots
+                        .entry(key)
+                        .or_insert_with(|| item.album_id.clone());
+                }
             }
+        }
+    }
+    if same_dest_root
+        && !album_id.is_empty()
+        && let Some(root) = album_dest_root.as_deref()
+        && !album_dest_folders.is_empty()
+        && album_dest_folders.iter().all(|f| {
+            Path::new(f)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_disc_folder_name)
+        })
+    {
+        let common_parent = parent_folder(&album_dest_folders[0]);
+        if !common_parent.is_empty()
+            && album_dest_folders
+                .iter()
+                .all(|f| parent_folder(f) == common_parent)
+        {
+            claimed
+                .claimed_album_roots
+                .entry(collision_key(root, &common_parent))
+                .or_insert_with(|| album_id.clone());
         }
     }
 }
@@ -1750,9 +2441,11 @@ const MAX_REPLAYGAIN_TRACKS: usize = 500;
 /// they are.
 fn measure_replaygain(
     ctx: &PlanContext<'_>,
+    album_id: &str,
     tracks: &[CatalogTrack],
     whole_album: bool,
     extras: &mut super::enrich::AlbumExtras,
+    inspections: &mut TrackInspectionCache,
 ) {
     use crate::tags::loudness::{self, Unanalysed};
     use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
@@ -1779,10 +2472,14 @@ fn measure_replaygain(
         if settings.album_aware && whole_album {
             needed.extend([TagField::ReplayGainAlbumGain, TagField::ReplayGainAlbumPeak]);
         }
-        let complete = paths.iter().all(|(_, path)| {
+        let check_healing =
+            ctx.pinned.profile.metadata.enabled && ctx.pinned.profile.metadata.normalize_tags;
+        let complete = paths.iter().all(|(track_id, path)| {
             path.as_ref()
                 .and_then(|(root, path)| {
-                    crate::publish::staging::document_from_file(TrackFile::new(root, path)).ok()
+                    inspections
+                        .document(track_id, TrackFile::new(root, path), check_healing)
+                        .ok()
                 })
                 .is_some_and(|doc| {
                     needed
@@ -1794,6 +2491,81 @@ fn measure_replaygain(
             return;
         }
     }
+    if ctx.enrichment_mode == super::enrich::PlanEnrichmentMode::LocalCacheOnly {
+        // Local-only preview never decodes audio: use stored loudness rows from
+        // SQLite if every track already has one for its current stat revision,
+        // otherwise mark ReplayGain as deferred for apply.
+        let stored: HashMap<String, (f64, loudness::BlockSummary)> = ctx
+            .parts
+            .db
+            .read_blocking("management.stored_loudness", |conn| {
+                let mut stmt =
+                    conn.prepare_cached(crate::management::sql::ALBUM_STORED_LOUDNESS.text())?;
+                let rows = stmt.query_map(
+                    params![album_id],
+                    crate::management::sql::StoredLoudnessRow::read,
+                )?;
+                let mut out = HashMap::new();
+                for row in rows {
+                    let row = row?;
+                    if let Ok(summary) = loudness::BlockSummary::decode(&row.blocks) {
+                        out.insert(row.id, (row.peak, summary));
+                    }
+                }
+                Ok::<_, ManagementError>(out)
+            })
+            .unwrap_or_default();
+        let album_mode = settings.album_aware && whole_album;
+        if album_mode {
+            if tracks.iter().all(|track| stored.contains_key(&track.id)) {
+                let mut merged = loudness::BlockSummary::default();
+                let mut peak = 0.0f64;
+                for track in tracks {
+                    if let Some((track_peak, summary)) = stored.get(&track.id) {
+                        merged.merge(summary);
+                        peak = peak.max(*track_peak);
+                    }
+                }
+                let album = merged
+                    .loudness()
+                    .map(|value| (loudness::gain_text(value), loudness::peak_text(peak)));
+                for track in tracks {
+                    if let Some((peak, summary)) = stored.get(&track.id)
+                        && let Some(value) = summary.loudness()
+                    {
+                        extras.files.entry(track.id.clone()).or_default().replaygain =
+                            Some(super::enrich::ReplayGainValues {
+                                track_gain: loudness::gain_text(value),
+                                track_peak: loudness::peak_text(*peak),
+                                album_gain: album.as_ref().map(|(gain, _)| gain.clone()),
+                                album_peak: album.as_ref().map(|(_, peak)| peak.clone()),
+                            });
+                    }
+                }
+                return;
+            }
+            for track in tracks {
+                extras.replaygain_deferred.insert(track.id.clone());
+            }
+            return;
+        }
+        for track in tracks {
+            if let Some((peak, summary)) = stored.get(&track.id)
+                && let Some(value) = summary.loudness()
+            {
+                extras.files.entry(track.id.clone()).or_default().replaygain =
+                    Some(super::enrich::ReplayGainValues {
+                        track_gain: loudness::gain_text(value),
+                        track_peak: loudness::peak_text(*peak),
+                        album_gain: None,
+                        album_peak: None,
+                    });
+            } else {
+                extras.replaygain_deferred.insert(track.id.clone());
+            }
+        }
+        return;
+    }
     if tracks.len() > MAX_REPLAYGAIN_TRACKS {
         extras.replaygain_note = Some(format!(
             "The album has more than {MAX_REPLAYGAIN_TRACKS} files, too many to measure."
@@ -1802,6 +2574,9 @@ fn measure_replaygain(
     }
     let now = std::time::Instant::now();
     if now >= ctx.analysis_until {
+        for track in tracks {
+            extras.replaygain_deferred.insert(track.id.clone());
+        }
         extras.replaygain_note = Some(
             "This run's time for measuring loudness ran out, so the next run measures it."
                 .to_owned(),
@@ -1819,11 +2594,20 @@ fn measure_replaygain(
         match result {
             Ok(found) => measured.push((*track_id, found)),
             Err(Unanalysed::OutOfTime | Unanalysed::Stopped) => {
+                for track in tracks {
+                    extras.replaygain_deferred.insert(track.id.clone());
+                }
                 extras.replaygain_note =
                     Some("Measuring the album took too long, so it was stopped.".to_owned());
                 return;
             }
-            Err(Unanalysed::Undecodable | Unanalysed::Unreadable) => whole = false,
+            Err(Unanalysed::Undecodable | Unanalysed::Unreadable) => {
+                whole = false;
+                extras.replaygain_track_notes.insert(
+                    (*track_id).to_owned(),
+                    "Track could not be decoded for ReplayGain.".to_owned(),
+                );
+            }
         }
     }
     let album = (settings.album_aware && whole && whole_album)
@@ -1837,10 +2621,12 @@ fn measure_replaygain(
         })
         .flatten();
     if !whole {
-        extras.replaygain_note = Some(
-            "Not every file of the album could be decoded, so no album gain was written."
-                .to_owned(),
-        );
+        if settings.album_aware {
+            extras.replaygain_note = Some(
+                "Not every file of the album could be decoded, so no album gain was written."
+                    .to_owned(),
+            );
+        }
     } else if measured.iter().all(|(_, found)| found.loudness().is_none()) {
         extras.replaygain_note =
             Some("The album is silent, so there is no loudness to measure.".to_owned());
@@ -1978,11 +2764,31 @@ pub(crate) fn acoustid_values(
     until: std::time::Instant,
     ids_only: bool,
     background: bool,
+    mode: super::enrich::PlanEnrichmentMode,
     extras: &mut super::enrich::AlbumExtras,
 ) -> AcoustIdLookup {
-    use super::enrich::{AcoustIdAnswer, AcoustIdPrint};
+    acoustid_values_cached(
+        parts, sandbox, profile, subjects, until, ids_only, background, mode, extras, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn acoustid_values_cached(
+    parts: &ManagementParts,
+    sandbox: &Sandbox,
+    profile: &droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile,
+    subjects: &[AcoustIdSubject<'_>],
+    until: std::time::Instant,
+    ids_only: bool,
+    background: bool,
+    mode: super::enrich::PlanEnrichmentMode,
+    extras: &mut super::enrich::AlbumExtras,
+    mut inspections: Option<&mut TrackInspectionCache>,
+) -> AcoustIdLookup {
+    use super::enrich::{AcoustIdAnswer, AcoustIdPrint, PlanEnrichmentMode};
     use droppedneedle_providers::acoustid::{MAX_BATCH, Unanswered};
 
+    let check_healing = profile.metadata.enabled && profile.metadata.normalize_tags;
     let port = &*parts.enrichment;
     // Without a key no id is looked up, so a file that wants only an id
     // is not decoded.
@@ -2016,8 +2822,18 @@ pub(crate) fn acoustid_values(
         if !tags::format_for_path(&path).is_ok_and(tags::save::writable) {
             continue;
         }
-        let Ok(doc) = crate::publish::staging::document_from_file(file) else {
-            continue;
+        let doc_owned;
+        let doc = if let Some(cache) = inspections.as_deref_mut() {
+            let Ok(doc) = cache.document(subject.track_id, file, check_healing) else {
+                continue;
+            };
+            doc
+        } else {
+            let Ok(doc) = crate::publish::staging::document_from_file(file) else {
+                continue;
+            };
+            doc_owned = doc;
+            &doc_owned
         };
         let held = |field: TagField| {
             doc.managed
@@ -2064,6 +2880,34 @@ pub(crate) fn acoustid_values(
             }
         }
         if !want_print && !want_id {
+            continue;
+        }
+        if mode == PlanEnrichmentMode::LocalCacheOnly {
+            let stored = path.symlink_metadata().ok().and_then(|meta| {
+                let revision = crate::scan::exact_stat_revision(
+                    meta.len(),
+                    crate::scan::mtime_ns_from_metadata(&meta),
+                );
+                parts
+                    .identify_store
+                    .fingerprint(subject.track_id, &revision)
+                    .ok()
+                    .flatten()
+            });
+            if want_print {
+                if let Some((print, _)) = &stored {
+                    extras
+                        .files
+                        .entry(subject.track_id.to_owned())
+                        .or_default()
+                        .acoustid_print = Some(print.clone());
+                } else {
+                    extras.acoustid_deferred.insert(subject.track_id.to_owned());
+                }
+            }
+            if want_id {
+                extras.acoustid_deferred.insert(subject.track_id.to_owned());
+            }
             continue;
         }
         let Ok(meta) = path.symlink_metadata() else {
@@ -2227,17 +3071,33 @@ pub(crate) fn acoustid_values(
 const MAX_SIDECARS: usize = 1_000;
 const MAX_SIDECAR_ENTRIES: usize = 10_000;
 
-/// Shell-style match with `*` and `?`, on already case-folded text.
+/// Shell-style match with `*` and `?`, on already NFC + case-folded text.
+/// Iterative two-pointer matching avoids exponential backtracking on patterns
+/// with many `*` wildcards (O(N*M) worst case, O(1) extra space).
 pub(crate) fn glob(pattern: &[char], text: &[char]) -> bool {
-    match (pattern.first(), text.first()) {
-        (None, None) => true,
-        (Some('*'), _) => {
-            glob(&pattern[1..], text) || (!text.is_empty() && glob(pattern, &text[1..]))
+    let (mut p, mut t) = (0, 0);
+    let mut star_p: Option<usize> = None;
+    let mut star_t: usize = 0;
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star_p = Some(p);
+            star_t = t;
+            p += 1;
+        } else if let Some(sp) = star_p {
+            p = sp + 1;
+            star_t += 1;
+            t = star_t;
+        } else {
+            return false;
         }
-        (Some('?'), Some(_)) => glob(&pattern[1..], &text[1..]),
-        (Some(p), Some(t)) if p == t => glob(&pattern[1..], &text[1..]),
-        _ => false,
     }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 /// True when a sidecar pattern matches `relative` (folded). Patterns with
@@ -2283,7 +3143,7 @@ pub(crate) fn sidecar_candidates(
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            let folded = caseless::default_case_fold_str(&relative);
+            let folded = crate::publish::paths::fold_component(&relative);
             if kind.is_dir() {
                 if deep {
                     pending.push(relative);
@@ -2308,69 +3168,667 @@ pub(crate) fn sidecar_candidates(
     Some(found)
 }
 
-/// Sidecars (cover art, cue sheets, logs) travel with the album when its
-/// folder moves: the files in the first moving file's folder
-/// that match the profile's patterns go to its new folder. A sidecar
-/// that would land on an existing file blocks the album instead.
-fn plan_sidecars(ctx: &PlanContext<'_>, items: &mut [PlannedItem]) {
+/// Folded filename stem of a relative path (empty if none).
+fn folded_file_stem(rel: &str) -> String {
+    Path::new(rel)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(crate::publish::paths::fold_component)
+        .unwrap_or_default()
+}
+
+/// Folded stems of audio files staying in `(root, dir)` (audio files on disk
+/// inside `dir` that are NOT moving out as part of this album bundle).
+fn staying_audio_stems(
+    ctx: &PlanContext<'_>,
+    root: &str,
+    dir: &str,
+    moving_audio_sources: &HashSet<crate::publish::CollisionKey>,
+) -> HashSet<String> {
+    let mut stems = HashSet::new();
+    let Ok(dir_abs) = ctx
+        .sandbox
+        .resolve_no_symlink(root, if dir.is_empty() { "." } else { dir })
+    else {
+        return stems;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir_abs) else {
+        return stems;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with(crate::publish::HIDDEN_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !(meta.file_type().is_file() || meta.file_type().is_symlink()) {
+            continue;
+        }
+        if tags::format_for_path(Path::new(&name)).is_err() {
+            continue;
+        }
+        let rel = if dir.is_empty() {
+            name.clone()
+        } else {
+            format!("{dir}/{name}")
+        };
+        if !moving_audio_sources.contains(&collision_key(root, &rel)) {
+            let stem = folded_file_stem(&name);
+            if !stem.is_empty() {
+                stems.insert(stem);
+            }
+        }
+    }
+    stems
+}
+
+/// True when `source_dir` holds audio from another catalog album OR any
+/// untracked/excluded audio file on disk outside this album's moving audio
+/// items.
+fn folder_is_shared_on_disk_or_catalog(
+    ctx: &PlanContext<'_>,
+    source_root: &str,
+    source_dir: &str,
+    album_id: &str,
+    bundle_audio_sources: &HashSet<crate::publish::CollisionKey>,
+) -> bool {
+    if folder_shared(ctx, source_root, source_dir, album_id, source_dir) {
+        return true;
+    }
+    !staying_audio_stems(ctx, source_root, source_dir, bundle_audio_sources).is_empty()
+}
+
+/// True when `segment` looks like a disc/medium subfolder (e.g. `Disc 1`,
+/// `CD2`, `Disk 01`, `Medium 1`, `Side A`, `Vinyl 1`), never an album folder
+/// like `Album (Disc 1)`.
+fn is_disc_folder_name(segment: &str) -> bool {
+    let lower = segment.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    for prefix in [
+        "disc", "disk", "cd", "medium", "media", "side", "vol", "volume", "part", "vinyl", "lp",
+        "tape", "cassette", "sacd", "dvd", "bluray", "blu-ray",
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix)
+            && (rest.is_empty()
+                || rest.starts_with(|c: char| {
+                    c.is_ascii_whitespace() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.')
+                }))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Compute the multi-disc album root directory `(dest_root, common_dir)` if
+/// the album's planned track folders share a safe album-root ancestor.
+/// Returns `None` when the album spans roots or fails any safety guard
+/// (never climbs into the library root or an artist folder like
+/// `Artist/Album (Disc 1)` + `Artist/Album (Disc 2)`).
+fn compute_album_root(
+    ctx: &PlanContext<'_>,
+    album_id: &str,
+    tracks: &[CatalogTrack],
+    items: &[PlannedItem],
+) -> Option<(String, String)> {
+    let mut dest_roots: HashSet<&str> = HashSet::new();
+    let mut dest_folders: Vec<String> = Vec::new();
+    let mut seen_folders: HashSet<String> = HashSet::new();
+    for item in items {
+        let root = item.dest_root.as_deref().unwrap_or(&item.source_root);
+        let rel = item.dest_rel.as_deref().unwrap_or(&item.source_rel);
+        dest_roots.insert(root);
+        let folder = parent_folder(rel);
+        if seen_folders.insert(folder.clone()) {
+            dest_folders.push(folder);
+        }
+    }
+    if dest_roots.len() != 1 || dest_folders.is_empty() {
+        return None;
+    }
+    let dest_root = (*dest_roots.iter().next()?).to_owned();
+    if dest_folders.len() == 1 {
+        return Some((dest_root, dest_folders.into_iter().next()?));
+    }
+    // Longest common path-component prefix of all destination folders.
+    let split: Vec<Vec<&str>> = dest_folders
+        .iter()
+        .map(|f| {
+            if f.is_empty() {
+                Vec::new()
+            } else {
+                f.split('/').collect()
+            }
+        })
+        .collect();
+    let min_len = split.iter().map(Vec::len).min().unwrap_or(0);
+    let mut common_parts: Vec<&str> = Vec::new();
+    for i in 0..min_len {
+        let candidate = split[0][i];
+        if split.iter().all(|parts| parts[i] == candidate) {
+            common_parts.push(candidate);
+        } else {
+            break;
+        }
+    }
+    // Guard 1: never the library root "".
+    if common_parts.is_empty() {
+        return None;
+    }
+    let common_dir = common_parts.join("/");
+    let prefix = format!("{common_dir}/");
+    // Guard 2: depth / disc-parent guard. Every destination folder must be
+    // a direct disc/medium child of `common_dir`, OR `common_dir` is the
+    // album's sole existing source folder (flat `Album/` -> `Album/Disc 1/`).
+    let source_dirs: HashSet<(&str, String)> = tracks
+        .iter()
+        .map(|t| (t.root_id.as_str(), parent_folder(&t.relative_path)))
+        .collect();
+    let sole_source =
+        source_dirs.len() == 1 && source_dirs.contains(&(dest_root.as_str(), common_dir.clone()));
+    let all_disc_children = dest_folders.iter().all(|f| {
+        f.strip_prefix(&prefix)
+            .is_some_and(|rest| !rest.contains('/') && is_disc_folder_name(rest))
+    });
+    if !all_disc_children && !sole_source {
+        return None;
+    }
+    // Guard 3: catalog subtree guard (no other album anywhere under common_dir/).
+    if folder_subtree_shared(ctx, &dest_root, &common_dir, album_id) {
+        return None;
+    }
+    // Guard 4: disk sibling guard (if common_dir exists on disk, no untracked
+    // audio or unrelated subdirectories live directly inside common_dir).
+    if let Ok(common_abs) = ctx.sandbox.resolve_no_symlink(&dest_root, &common_dir)
+        && common_abs.symlink_metadata().is_ok_and(|m| m.is_dir())
+    {
+        let bundle_audio: HashSet<_> = tracks
+            .iter()
+            .map(|t| collision_key(&t.root_id, &t.relative_path))
+            .collect();
+        if !staying_audio_stems(ctx, &dest_root, &common_dir, &bundle_audio).is_empty() {
+            return None;
+        }
+        let mut allowed_child_dirs: HashSet<String> = HashSet::new();
+        for f in &dest_folders {
+            if let Some(child) = f.strip_prefix(&prefix).and_then(|r| r.split('/').next()) {
+                allowed_child_dirs.insert(crate::publish::paths::fold_component(child));
+            }
+        }
+        for (src_root, src_dir) in &source_dirs {
+            if src_root != &dest_root {
+                continue;
+            }
+            if let Some(child) = src_dir
+                .strip_prefix(&prefix)
+                .and_then(|r| r.split('/').next())
+            {
+                allowed_child_dirs.insert(crate::publish::paths::fold_component(child));
+            }
+        }
+        let Ok(entries) = std::fs::read_dir(&common_abs) else {
+            return None;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return None;
+            };
+            let Ok(ft) = entry.file_type() else {
+                return None;
+            };
+            if ft.is_symlink() {
+                return None;
+            }
+            let name = entry.file_name().to_str().map(str::to_owned)?;
+            if !ft.is_dir() {
+                continue;
+            }
+            if name.starts_with(crate::publish::HIDDEN_PREFIX) {
+                continue;
+            }
+            let folded = crate::publish::paths::fold_component(&name);
+            if !allowed_child_dirs.contains(&folded) {
+                return None;
+            }
+        }
+    }
+    Some((dest_root, common_dir))
+}
+
+/// Place the album's generated external cover after all track destinations
+/// are known, using `album_root` for multi-disc albums so `cover.jpg` lands
+/// at `Artist/Album/cover.jpg` rather than `Artist/Album/Disc 1/cover.jpg`.
+fn plan_album_cover(
+    ctx: &PlanContext<'_>,
+    extras: &super::enrich::AlbumExtras,
+    tracks: &[CatalogTrack],
+    items: &mut [PlannedItem],
+    album_root: Option<&(String, String)>,
+) {
+    let Some(owner_id) = extras.cover_owner.as_deref() else {
+        return;
+    };
+    let Some((index, track)) = tracks
+        .iter()
+        .enumerate()
+        .find(|(_, track)| track.id == owner_id)
+    else {
+        return;
+    };
+    let item = &mut items[index];
+    if !item.eligibility.writes() {
+        return;
+    }
+    let dest_root = item
+        .dest_root
+        .clone()
+        .unwrap_or_else(|| track.root_id.clone());
+    let dest_rel = item
+        .dest_rel
+        .clone()
+        .unwrap_or_else(|| track.relative_path.clone());
+    let target = album_root.map(|(r, d)| (r.as_str(), d.as_str()));
+    match cover_file(ctx, item, extras, &dest_root, &dest_rel, track, target) {
+        Ok(Some(output)) => {
+            item.diff.generated.push(super::models::GeneratedFile {
+                kind: output.kind.as_str().to_owned(),
+                destination_relative_path: output.dest_rel.clone(),
+            });
+            item.estimated_bytes += output.size;
+            if let Some(plan) = item.desired.plan.as_mut() {
+                plan.staged_bytes_estimate += output.size;
+                plan.outputs.push(output);
+            }
+        }
+        Ok(None) => {
+            if !item.diff.changes_anything() {
+                item.desired.plan = None;
+                item.estimated_bytes = 0;
+            }
+        }
+        Err(reason) => item.block(reason),
+    }
+    if !item.facts.warnings.is_empty() && item.eligibility == Eligibility::Eligible {
+        item.eligibility = Eligibility::Warning;
+    }
+}
+
+/// Sidecars (track-stem `.lrc`/`.ttml`, cover art, cue sheets, logs, `.m3u`/`.m3u8`)
+/// travel with the album. Track-stem lyrics rename alongside their track even
+/// in-place (`source_dir == dest_dir`), shared folders keep folder-level
+/// sidecars in place with a warning, and `.m3u`/`.m3u8` playlists rewrite
+/// relative entries for moved tracks.
+fn plan_sidecars(
+    ctx: &PlanContext<'_>,
+    album_id: &str,
+    items: &mut [PlannedItem],
+    album_root: Option<&(String, String)>,
+) {
     let organization = &ctx.pinned.profile.organization;
     if !organization.move_sidecars || organization.sidecar_patterns.is_empty() {
         return;
     }
-    // Every folder the album's files move out of (one per disc for an
-    // album kept in disc subfolders) takes its own sidecars along, carried
-    // by its first moving file: the same choice `plan_file` records in its
-    // sidecar carriers, so keep the two in step.
-    let mut folders = HashSet::new();
+    let patterns: Vec<Vec<char>> = organization
+        .sidecar_patterns
+        .iter()
+        .map(|pattern| {
+            crate::publish::paths::fold_component(pattern)
+                .chars()
+                .collect()
+        })
+        .collect();
+    let audio_dests: HashSet<_> = items
+        .iter()
+        .filter_map(|item| item.desired.plan.as_ref())
+        .map(|plan| collision_key(&plan.dest_root, &plan.dest_rel))
+        .collect();
+    let bundle_audio_sources: HashSet<_> = items
+        .iter()
+        .map(|item| collision_key(&item.source_root, &item.source_rel))
+        .collect();
+    let moving_audio_sources: HashSet<_> = items
+        .iter()
+        .filter_map(|item| item.desired.plan.as_ref())
+        .filter(|plan| plan.kind == PlanKind::Move)
+        .map(|plan| collision_key(&plan.source_root, &plan.source_rel))
+        .collect();
+    let audio_moves: Vec<crate::publish::playlist::AudioMove> = items
+        .iter()
+        .filter_map(|item| item.desired.plan.as_ref())
+        .filter(|plan| plan.kind == PlanKind::Move)
+        .map(|plan| crate::publish::playlist::AudioMove {
+            source_root: plan.source_root.clone(),
+            source_rel: plan.source_rel.clone(),
+            dest_root: plan.dest_root.clone(),
+            dest_rel: plan.dest_rel.clone(),
+        })
+        .collect();
+
+    let mut seen: HashSet<crate::publish::CollisionKey> = HashSet::new();
+    let mut consumed_sources: HashSet<crate::publish::CollisionKey> = HashSet::new();
+
+    // Part A: Track-stem `.lrc`/`.ttml` rename for EVERY moving track,
+    // including in-place renames (`source_dir == dest_dir`).
+    plan_track_stem_sidecars(
+        ctx,
+        items,
+        &patterns,
+        &audio_dests,
+        &moving_audio_sources,
+        &mut seen,
+        &mut consumed_sources,
+    );
+
+    // Part B: Folder-level sidecars (exclusive source folders only) and
+    // companion `.m3u`/`.m3u8` rewriting (both moved and in-place).
+    let mut source_folders: HashSet<(String, String)> = HashSet::new();
     let firsts: Vec<usize> = items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
             let plan = item.desired.plan.as_ref()?;
             let folder = parent_folder(&plan.source_rel);
-            (plan.kind == PlanKind::Move && folders.insert((plan.source_root.clone(), folder)))
-                .then_some(index)
+            (plan.kind == PlanKind::Move
+                && source_folders.insert((plan.source_root.clone(), folder)))
+            .then_some(index)
         })
         .collect();
-    let mut seen = HashSet::new();
+    let single_source_folder = source_folders.len() == 1;
     for index in firsts {
-        plan_folder_sidecars(ctx, items, index, &mut seen);
+        plan_folder_sidecars(
+            ctx,
+            album_id,
+            items,
+            index,
+            &patterns,
+            &audio_dests,
+            &bundle_audio_sources,
+            &audio_moves,
+            single_source_folder.then_some(album_root).flatten(),
+            &consumed_sources,
+            &mut seen,
+        );
+    }
+}
+
+/// Rename track-stem `.lrc` / `.ttml` sidecars for every `PlanKind::Move`
+/// track (including `source_dir == dest_dir`), unless another staying audio
+/// file in `source_dir` shares the same stem.
+fn plan_track_stem_sidecars(
+    ctx: &PlanContext<'_>,
+    items: &mut [PlannedItem],
+    patterns: &[Vec<char>],
+    audio_dests: &HashSet<crate::publish::CollisionKey>,
+    moving_audio_sources: &HashSet<crate::publish::CollisionKey>,
+    seen: &mut HashSet<crate::publish::CollisionKey>,
+    consumed_sources: &mut HashSet<crate::publish::CollisionKey>,
+) {
+    // Cache direct `.lrc`/`.ttml` entries and staying audio stems per source folder.
+    type LyricEntries = Vec<(String, String, String)>;
+    let mut dir_lyrics: HashMap<(String, String), LyricEntries> = HashMap::new();
+    let mut dir_staying: HashMap<(String, String), HashSet<String>> = HashMap::new();
+
+    // First pass: identify all moving track-stem sidecars so swaps
+    // (`01.lrc <-> 02.lrc`) see each other's source as freed.
+    struct StemCandidate {
+        item_index: usize,
+        source_root: String,
+        source_rel: String,
+        dest_root: String,
+        dest_rel: String,
+    }
+    let mut candidates: Vec<StemCandidate> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let Some(plan) = item.desired.plan.as_ref() else {
+            continue;
+        };
+        if plan.kind != PlanKind::Move {
+            continue;
+        }
+        let source_dir = parent_folder(&plan.source_rel);
+        if source_dir.is_empty() {
+            continue;
+        }
+        let src_stem = folded_file_stem(&plan.source_rel);
+        let Some(dst_stem_raw) = Path::new(&plan.dest_rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+        else {
+            continue;
+        };
+        if src_stem.is_empty() || dst_stem_raw.is_empty() {
+            continue;
+        }
+        let dir_key = (plan.source_root.clone(), source_dir.clone());
+        let staying = dir_staying.entry(dir_key.clone()).or_insert_with(|| {
+            staying_audio_stems(ctx, &plan.source_root, &source_dir, moving_audio_sources)
+        });
+        if staying.contains(&src_stem) {
+            continue;
+        }
+        let entries = dir_lyrics.entry(dir_key).or_insert_with(|| {
+            let Ok(dir_abs) = ctx
+                .sandbox
+                .resolve_no_symlink(&plan.source_root, &source_dir)
+            else {
+                return Vec::new();
+            };
+            let Ok(read) = std::fs::read_dir(&dir_abs) else {
+                return Vec::new();
+            };
+            let mut found: Vec<(String, String, String)> = Vec::new();
+            for entry in read.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if !ft.is_file() {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Some(ext) = Path::new(&name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                if !(ext.eq_ignore_ascii_case("lrc") || ext.eq_ignore_ascii_case("ttml")) {
+                    continue;
+                }
+                if !sidecar_match(patterns, &crate::publish::paths::fold_component(&name)) {
+                    continue;
+                }
+                let stem = folded_file_stem(&name);
+                if !stem.is_empty() {
+                    found.push((name, stem, ext));
+                }
+            }
+            found.sort();
+            found
+        });
+        let dest_dir = parent_folder(&plan.dest_rel);
+        for (name, stem, ext) in entries.iter() {
+            if *stem != src_stem {
+                continue;
+            }
+            let source_rel = format!("{source_dir}/{name}");
+            let dest_rel = if dest_dir.is_empty() {
+                format!("{dst_stem_raw}.{ext}")
+            } else {
+                format!("{dest_dir}/{dst_stem_raw}.{ext}")
+            };
+            let src_key = collision_key(&plan.source_root, &source_rel);
+            consumed_sources.insert(src_key);
+            if plan.source_root == plan.dest_root && source_rel == dest_rel {
+                continue;
+            }
+            candidates.push(StemCandidate {
+                item_index: index,
+                source_root: plan.source_root.clone(),
+                source_rel,
+                dest_root: plan.dest_root.clone(),
+                dest_rel,
+            });
+        }
+    }
+
+    let freed_paths: HashSet<_> = candidates
+        .iter()
+        .filter_map(|c| {
+            ctx.sandbox
+                .resolve_no_symlink(&c.source_root, &c.source_rel)
+                .ok()
+        })
+        .collect();
+
+    for cand in candidates {
+        let excluded = ctx.registry.resolve(&cand.dest_root).is_none_or(|root| {
+            root.policy_for(&root.path.join(&cand.dest_rel)) == EffectivePolicy::Excluded
+        });
+        if excluded {
+            items[cand.item_index].block(reasons::root_read_only());
+            continue;
+        }
+        let key = collision_key(&cand.dest_root, &cand.dest_rel);
+        let src_abs = ctx
+            .sandbox
+            .resolve_no_symlink(&cand.source_root, &cand.source_rel)
+            .ok();
+        let disk_occupied = ctx
+            .sandbox
+            .resolve_no_symlink(&cand.dest_root, &cand.dest_rel)
+            .map_or(true, |path| {
+                let occupied_on_disk = path.symlink_metadata().is_ok()
+                    && !src_abs.as_ref().is_some_and(|src| {
+                        src == &path || crate::publish::paths::same_file(src, &path)
+                    })
+                    && !freed_paths
+                        .iter()
+                        .any(|f| f == &path || crate::publish::paths::same_file(f, &path));
+                occupied_on_disk || folded_sibling_exists(&path, &freed_paths, src_abs.as_deref())
+            });
+        let occupied = audio_dests.contains(&key) || !seen.insert(key) || disk_occupied;
+        if occupied {
+            items[cand.item_index].block(reasons::sidecar_collision());
+            continue;
+        }
+        let fingerprint = ctx
+            .sandbox
+            .resolve_no_symlink(&cand.source_root, &cand.source_rel)
+            .and_then(|path| {
+                if ctx.hash_source_files {
+                    crate::publish::paths::hash_regular_file(&path).map(|hashed| FileFingerprint {
+                        size: hashed.size,
+                        sha256: hashed.sha256,
+                        stat: Some(hashed.stat),
+                    })
+                } else {
+                    crate::publish::paths::stat_regular_file(&path).map(|size| FileFingerprint {
+                        size,
+                        sha256: String::new(),
+                        stat: None,
+                    })
+                }
+            });
+        let Ok(fingerprint) = fingerprint else {
+            items[cand.item_index].block(reasons::sidecar_unreadable());
+            continue;
+        };
+        let sidecar = crate::publish::planner::SidecarPlan {
+            source_root: cand.source_root,
+            source_rel: cand.source_rel.clone(),
+            dest_root: cand.dest_root,
+            dest_rel: cand.dest_rel.clone(),
+            fingerprint,
+            rewritten: None,
+        };
+        let item = &mut items[cand.item_index];
+        item.diff.sidecars.push(SidecarMove {
+            source_relative_path: cand.source_rel,
+            destination_relative_path: cand.dest_rel,
+        });
+        if let Some(plan) = item.desired.plan.as_mut() {
+            plan.staged_bytes_estimate += sidecar.fingerprint.size;
+            item.estimated_bytes += sidecar.fingerprint.size;
+            if !plan.capabilities.contains(&Capability::Sidecars) {
+                plan.capabilities.push(Capability::Sidecars);
+            }
+            plan.sidecars.push(sidecar);
+        }
     }
 }
 
 /// Sidecars of one moving folder, carried by the item at `index`.
+#[allow(clippy::too_many_arguments)]
 fn plan_folder_sidecars(
     ctx: &PlanContext<'_>,
+    album_id: &str,
     items: &mut [PlannedItem],
     index: usize,
+    patterns: &[Vec<char>],
+    audio: &HashSet<crate::publish::CollisionKey>,
+    bundle_audio_sources: &HashSet<crate::publish::CollisionKey>,
+    audio_moves: &[crate::publish::playlist::AudioMove],
+    album_root: Option<&(String, String)>,
+    consumed_sources: &HashSet<crate::publish::CollisionKey>,
     seen: &mut HashSet<crate::publish::CollisionKey>,
 ) {
-    let organization = &ctx.pinned.profile.organization;
     let Some(plan) = items[index].desired.plan.clone() else {
         return;
     };
-    let (source_dir, dest_dir) = (
-        parent_folder(&plan.source_rel),
-        parent_folder(&plan.dest_rel),
-    );
-    if source_dir == dest_dir && plan.source_root == plan.dest_root {
+    let source_dir = parent_folder(&plan.source_rel);
+    let (dest_root, dest_dir) = match album_root {
+        Some((root, common_dir)) if root == &plan.dest_root => (root.clone(), common_dir.clone()),
+        _ => (plan.dest_root.clone(), parent_folder(&plan.dest_rel)),
+    };
+    let in_same_dir = source_dir == dest_dir && plan.source_root == dest_root;
+    if in_same_dir && audio_moves.is_empty() {
         return;
     }
     if source_dir.is_empty() {
-        items[index].facts.warnings.push(
-            "Files that travel with albums (cover.jpg, .cue sheets) are not moved for an album              at the top of a library folder."
-                .to_owned(),
-        );
-        if items[index].eligibility == Eligibility::Eligible {
-            items[index].eligibility = Eligibility::Warning;
+        if !in_same_dir {
+            items[index].facts.warnings.push(
+                "Files that travel with albums (cover.jpg, .cue sheets) are not moved for an album at the top of a library folder."
+                    .to_owned(),
+            );
+            if items[index].eligibility == Eligibility::Eligible {
+                items[index].eligibility = Eligibility::Warning;
+            }
         }
         return;
     }
-    let patterns: Vec<Vec<char>> = organization
-        .sidecar_patterns
-        .iter()
-        .map(|pattern| caseless::default_case_fold_str(pattern).chars().collect())
-        .collect();
+    // Never steal folder-level sidecars out of a folder shared with
+    // another catalog album or untracked audio on disk.
+    if folder_is_shared_on_disk_or_catalog(
+        ctx,
+        &plan.source_root,
+        &source_dir,
+        album_id,
+        bundle_audio_sources,
+    ) {
+        if !in_same_dir {
+            items[index]
+                .facts
+                .warnings
+                .push("Shared folder: album sidecars left in place.".to_owned());
+            if items[index].eligibility == Eligibility::Eligible {
+                items[index].eligibility = Eligibility::Warning;
+            }
+        }
+        return;
+    }
     let deep = patterns.iter().any(|pattern| pattern.contains(&'/'));
     let Ok(source_path) = ctx
         .sandbox
@@ -2379,97 +3837,214 @@ fn plan_folder_sidecars(
         items[index].block(reasons::sidecar_unreadable());
         return;
     };
-    let Some(found) = sidecar_candidates(&source_path, deep, &patterns) else {
+    let Some(found) = sidecar_candidates(&source_path, deep, patterns) else {
         items[index].block(reasons::sidecar_unreadable());
         return;
     };
-    let audio: HashSet<_> = items
-        .iter()
-        .filter_map(|item| item.desired.plan.as_ref())
-        .map(|plan| collision_key(&plan.dest_root, &plan.dest_rel))
-        .collect();
     let mut sidecars = Vec::new();
+    let empty_freed: HashSet<PathBuf> = HashSet::new();
     for relative in found {
         let source_rel = format!("{source_dir}/{relative}");
+        if consumed_sources.contains(&collision_key(&plan.source_root, &source_rel)) {
+            continue;
+        }
+        let is_playlist = crate::publish::playlist::is_playlist_path(&relative);
+        // When `source_dir == dest_dir`, skip non-playlist sidecars (no-op);
+        // `.m3u`/`.m3u8` may still need an in-place rewrite if track names changed.
+        if in_same_dir && !is_playlist {
+            continue;
+        }
         let dest_rel = if dest_dir.is_empty() {
             relative.clone()
         } else {
             format!("{dest_dir}/{relative}")
         };
-        let key = collision_key(&plan.dest_root, &dest_rel);
-        let occupied = audio.contains(&key)
-            || !seen.insert(key)
-            || ctx
+        let mut rewritten: Option<FileFingerprint> = None;
+        if is_playlist && !audio_moves.is_empty() {
+            let Ok(src_abs) = ctx
                 .sandbox
-                .resolve_no_symlink(&plan.dest_root, &dest_rel)
-                .map_or(true, |path| {
-                    path.symlink_metadata().is_ok() || folded_sibling_exists(&path)
-                });
+                .resolve_no_symlink(&plan.source_root, &source_rel)
+            else {
+                items[index].block(reasons::sidecar_unreadable());
+                return;
+            };
+            let Ok(raw_bytes) = std::fs::read(&src_abs) else {
+                items[index].block(reasons::sidecar_unreadable());
+                return;
+            };
+            let playlist_src_dir = parent_folder(&source_rel);
+            let playlist_dst_dir = parent_folder(&dest_rel);
+            match crate::publish::playlist::rewrite_playlist(
+                &raw_bytes,
+                &plan.source_root,
+                &playlist_src_dir,
+                &dest_root,
+                &playlist_dst_dir,
+                audio_moves,
+            ) {
+                crate::publish::playlist::PlaylistRewrite::Rewritten(new_bytes) => {
+                    match keep_bytes(ctx, "management.rewritten_playlist", &new_bytes) {
+                        Ok(sha256) => {
+                            rewritten = Some(FileFingerprint {
+                                size: new_bytes.len() as u64,
+                                sha256,
+                                stat: None,
+                            });
+                        }
+                        Err(error) => {
+                            tracing::error!(%error, "rewritten playlist not stored");
+                            items[index].block(reasons::write_failed());
+                            return;
+                        }
+                    }
+                }
+                crate::publish::playlist::PlaylistRewrite::Unchanged => {
+                    if in_same_dir {
+                        continue;
+                    }
+                }
+                crate::publish::playlist::PlaylistRewrite::TooLarge => {
+                    items[index].facts.warnings.push(format!(
+                        "{relative} is larger than 2 MiB, so its playlist entries were not rewritten."
+                    ));
+                    if items[index].eligibility == Eligibility::Eligible {
+                        items[index].eligibility = Eligibility::Warning;
+                    }
+                    if in_same_dir {
+                        continue;
+                    }
+                }
+                crate::publish::playlist::PlaylistRewrite::NonUtf8 => {
+                    items[index].facts.warnings.push(format!(
+                        "{relative} is not UTF-8, so its playlist entries were not rewritten."
+                    ));
+                    if items[index].eligibility == Eligibility::Eligible {
+                        items[index].eligibility = Eligibility::Warning;
+                    }
+                    if in_same_dir {
+                        continue;
+                    }
+                }
+            }
+        }
+        let key = collision_key(&dest_root, &dest_rel);
+        let src_abs_opt = ctx
+            .sandbox
+            .resolve_no_symlink(&plan.source_root, &source_rel)
+            .ok();
+        let disk_occupied = ctx
+            .sandbox
+            .resolve_no_symlink(&dest_root, &dest_rel)
+            .map_or(true, |path| {
+                let occupied_on_disk = path.symlink_metadata().is_ok()
+                    && !src_abs_opt.as_ref().is_some_and(|src| {
+                        src == &path || crate::publish::paths::same_file(src, &path)
+                    });
+                occupied_on_disk
+                    || folded_sibling_exists(&path, &empty_freed, src_abs_opt.as_deref())
+            });
+        let occupied = audio.contains(&key) || !seen.insert(key) || disk_occupied;
         if occupied {
             items[index].block(reasons::sidecar_collision());
             return;
         }
-        let hashed = ctx
+        let fingerprint = ctx
             .sandbox
             .resolve_no_symlink(&plan.source_root, &source_rel)
-            .and_then(|path| crate::publish::paths::hash_regular_file(&path));
-        let Ok(hashed) = hashed else {
+            .and_then(|path| {
+                if ctx.hash_source_files {
+                    crate::publish::paths::hash_regular_file(&path).map(|hashed| FileFingerprint {
+                        size: hashed.size,
+                        sha256: hashed.sha256,
+                        stat: Some(hashed.stat),
+                    })
+                } else {
+                    crate::publish::paths::stat_regular_file(&path).map(|size| FileFingerprint {
+                        size,
+                        sha256: String::new(),
+                        stat: None,
+                    })
+                }
+            });
+        let Ok(fingerprint) = fingerprint else {
             items[index].block(reasons::sidecar_unreadable());
             return;
         };
         sidecars.push(crate::publish::planner::SidecarPlan {
             source_root: plan.source_root.clone(),
             source_rel: source_rel.clone(),
-            dest_root: plan.dest_root.clone(),
+            dest_root: dest_root.clone(),
             dest_rel: dest_rel.clone(),
-            fingerprint: FileFingerprint {
-                size: hashed.size,
-                sha256: hashed.sha256,
-            },
+            fingerprint,
+            rewritten,
         });
     }
     if sidecars.is_empty() {
         return;
     }
     let item = &mut items[index];
-    item.diff.sidecars = sidecars
-        .iter()
-        .map(|sidecar| SidecarMove {
+    item.diff
+        .sidecars
+        .extend(sidecars.iter().map(|sidecar| SidecarMove {
             source_relative_path: sidecar.source_rel.clone(),
             destination_relative_path: sidecar.dest_rel.clone(),
-        })
-        .collect();
+        }));
     if let Some(plan) = item.desired.plan.as_mut() {
         let bytes: u64 = sidecars
             .iter()
-            .map(|sidecar| sidecar.fingerprint.size)
+            .map(|sidecar| {
+                sidecar
+                    .rewritten
+                    .as_ref()
+                    .map_or(sidecar.fingerprint.size, |r| r.size)
+            })
             .sum();
         plan.staged_bytes_estimate += bytes;
         item.estimated_bytes += bytes;
-        plan.capabilities.push(Capability::Sidecars);
-        plan.sidecars = sidecars;
+        if !plan.capabilities.contains(&Capability::Sidecars) {
+            plan.capabilities.push(Capability::Sidecars);
+        }
+        plan.sidecars.extend(sidecars);
     }
 }
 
-/// True when another name in the folder folds to the same name.
-fn folded_sibling_exists(path: &Path) -> bool {
+/// True when another name in the folder folds to the same name under
+/// Unicode NFC + case-folding (matching [`CollisionGate`]), ignoring
+/// `own_source` and any path in `freed`.
+fn folded_sibling_exists(path: &Path, freed: &HashSet<PathBuf>, own_source: Option<&Path>) -> bool {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
     else {
         return false;
     };
-    let wanted = caseless::default_case_fold_str(name);
+    let wanted = crate::publish::paths::fold_component(name);
     std::fs::read_dir(parent).is_ok_and(|entries| {
         entries.filter_map(Result::ok).any(|entry| {
+            let entry_path = entry.path();
+            if freed
+                .iter()
+                .any(|f| f == &entry_path || crate::publish::paths::same_file(f, &entry_path))
+                || own_source.is_some_and(|src| {
+                    src == entry_path || crate::publish::paths::same_file(src, &entry_path)
+                })
+            {
+                return false;
+            }
             entry.file_name().to_str().is_some_and(|other| {
-                other != name && caseless::default_case_fold_str(other) == wanted
+                other != name && crate::publish::paths::fold_component(other) == wanted
             })
         })
     })
 }
 
 /// Block files whose destination is taken (by another file of this run
-/// or by a file on disk that is not the file itself) or excluded.
+/// or by a file on disk that is not the file itself or a sibling moving
+/// out in this bundle) or excluded.
 fn check_collisions(ctx: &PlanContext<'_>, items: &mut [PlannedItem]) {
+    let all_plans: Vec<PlanItem> = items
+        .iter()
+        .filter_map(|item| item.desired.plan.clone())
+        .collect();
+    let freed = CollisionGate::collect_freed(ctx.sandbox, &all_plans, None);
     let mut seen = HashSet::new();
     for item in items.iter_mut() {
         let Some(plan) = item.desired.plan.clone() else {
@@ -2482,7 +4057,7 @@ fn check_collisions(ctx: &PlanContext<'_>, items: &mut [PlannedItem]) {
             item.block(reasons::position_collision());
             continue;
         }
-        if plan.kind == PlanKind::SamePath && plan.outputs.is_empty() {
+        if plan.kind == PlanKind::SamePath && plan.outputs.is_empty() && plan.sidecars.is_empty() {
             continue;
         }
         // Nothing is placed where a folder or path rule leaves files out.
@@ -2495,27 +4070,25 @@ fn check_collisions(ctx: &PlanContext<'_>, items: &mut [PlannedItem]) {
                 continue;
             }
         }
-        let single = PlanBundle {
-            id: String::new(),
-            items: vec![plan.clone()],
-            profile_revision: 0,
-            naming_revision: 0,
-            policy_revision: 0,
-            put_back: None,
-            added: None,
-            removal: None,
-            from_match: false,
-        };
-        match CollisionGate::check_bundle(ctx.sandbox, &single) {
+        match CollisionGate::check_item_with_freed(ctx.sandbox, &plan, &freed) {
             Ok(()) => {}
             Err(PublishError::Collision(_)) => {
-                let identical = plan.kind != PlanKind::SamePath
-                    && ctx
-                        .sandbox
-                        .resolve_no_symlink(&plan.dest_root, &plan.dest_rel)
-                        .is_ok_and(|path| {
-                            crate::publish::paths::holds(&path, &plan.fingerprint.sha256)
-                        });
+                let identical = plan.kind != PlanKind::SamePath && {
+                    let src_sha = if plan.fingerprint.sha256.is_empty() {
+                        ctx.sandbox
+                            .resolve_no_symlink(&plan.source_root, &plan.source_rel)
+                            .ok()
+                            .and_then(|src| crate::publish::paths::hash_regular_file(&src).ok())
+                            .map(|hashed| hashed.sha256)
+                    } else {
+                        Some(plan.fingerprint.sha256.clone())
+                    };
+                    src_sha.is_some_and(|sha| {
+                        ctx.sandbox
+                            .resolve_no_symlink(&plan.dest_root, &plan.dest_rel)
+                            .is_ok_and(|path| crate::publish::paths::holds(&path, &sha))
+                    })
+                };
                 item.block(reasons::path_collision(identical));
             }
             Err(error) => item.block(path_reason(&error)),
@@ -2528,6 +4101,40 @@ fn check_collisions(ctx: &PlanContext<'_>, items: &mut [PlannedItem]) {
 /// holds back an album whose chosen edition is still being placed.
 /// `edition` blocks the album unless its identity is still that edition.
 pub fn plan_album(
+    ctx: &PlanContext<'_>,
+    scope: &AlbumScope,
+    tracks: &[CatalogTrack],
+    bundle_ordinal: i64,
+    first_ordinal: i64,
+    person: bool,
+    edition: Option<&EditionPin>,
+) -> Result<Vec<PlannedItem>, ManagementError> {
+    let mut items = plan_album_raw(
+        ctx,
+        scope,
+        tracks,
+        bundle_ordinal,
+        first_ordinal,
+        person,
+        edition,
+    )?;
+    if !items.is_empty()
+        && items
+            .iter()
+            .all(|item| item.eligibility == Eligibility::Blocked)
+    {
+        return Ok(items);
+    }
+    check_collisions(ctx, &mut items);
+    finalize_album_plan(ctx, &scope.album_id, &mut items)?;
+    Ok(items)
+}
+
+/// Plan one album's files, album cover, and sidecars without running
+/// collision checks, disk preflight, or bundle-wide blocking. Inline
+/// collision resolution uses this so colliding items still retain their
+/// planned `PlanItem` before a resolution is applied.
+pub(super) fn plan_album_raw(
     ctx: &PlanContext<'_>,
     scope: &AlbumScope,
     tracks: &[CatalogTrack],
@@ -2585,12 +4192,17 @@ pub fn plan_album(
         &mut release,
         !person,
         exact,
+        ctx.enrichment_mode,
+        ctx.persist_side_effects,
     );
     // Link the album's artists from its match, with any names the lookup
     // just stored, so a run that writes their ids and new names keeps
     // them. No merge here: it would move the album's revision under the
-    // plan.
-    if let Err(error) = ctx.parts.identify_store.link_album_artists(&scope.album_id) {
+    // plan. Skip for unmatched local-tags releases and stateless previews.
+    if ctx.persist_side_effects
+        && !super::custom::is_local(&release)
+        && let Err(error) = ctx.parts.identify_store.link_album_artists(&scope.album_id)
+    {
         tracing::warn!(
             %error,
             album_id = scope.album_id,
@@ -2598,8 +4210,17 @@ pub fn plan_album(
         );
     }
     extras.cover_owner = tracks.first().map(|track| track.id.clone());
+    let mut inspections = TrackInspectionCache::default();
+    let prepared_cover = prepare_embedded_cover(ctx, &extras);
     // A selection of single files is not the whole album.
-    measure_replaygain(ctx, tracks, scope.track_ids.is_none(), &mut extras);
+    measure_replaygain(
+        ctx,
+        &scope.album_id,
+        tracks,
+        scope.track_ids.is_none(),
+        &mut extras,
+        &mut inspections,
+    );
     let mut saved = ctx.parts.db.read_blocking("management.overrides", |conn| {
         let mut all = Vec::with_capacity(tracks.len());
         for track in tracks {
@@ -2622,7 +4243,7 @@ pub fn plan_album(
             overrides,
         })
         .collect();
-    acoustid_values(
+    acoustid_values_cached(
         ctx.parts,
         ctx.sandbox,
         &ctx.pinned.profile,
@@ -2630,9 +4251,10 @@ pub fn plan_album(
         ctx.analysis_until,
         false,
         !person,
+        ctx.enrichment_mode,
         &mut extras,
+        Some(&mut inspections),
     );
-    let mut carriers = SidecarCarriers::new();
     for ((item, track), overrides) in items.iter_mut().zip(tracks).zip(&saved) {
         // An automatic run never writes a file without the AcoustID id it
         // would have had: it waits for AcoustID.
@@ -2650,22 +4272,36 @@ pub fn plan_album(
             album_identity_revision,
             overrides,
             &extras,
-            Some(&mut carriers),
+            &prepared_cover,
+            &mut inspections,
+            true,
+            true,
         ) {
             item.block(reason);
         }
     }
-    plan_sidecars(ctx, &mut items);
+    let album_root = compute_album_root(ctx, &scope.album_id, tracks, &items);
+    plan_album_cover(ctx, &extras, tracks, &mut items, album_root.as_ref());
+    plan_sidecars(ctx, &scope.album_id, &mut items, album_root.as_ref());
     drop_shadowed_outputs(&mut items);
-    check_collisions(ctx, &mut items);
+    Ok(items)
+}
+
+/// Apply takeover warnings, disk preflight, and bundle-wide blocking to a
+/// planned album's items.
+pub(super) fn finalize_album_plan(
+    ctx: &PlanContext<'_>,
+    album_id: &str,
+    items: &mut [PlannedItem],
+) -> Result<(), ManagementError> {
     // A person's preview of the album itself still plans, and says what
     // applying it does.
     if ctx.tag_edit.is_none()
         && ctx.parts.db.read_blocking("management.is_marked", |conn| {
-            Ok::<_, ManagementError>(takeover::is_marked(conn, &scope.album_id)?)
+            Ok::<_, ManagementError>(takeover::is_marked(conn, album_id)?)
         })?
     {
-        for item in &mut items {
+        for item in items.iter_mut() {
             item.facts
                 .warnings
                 .push(reasons::TAKEN_OVER_WARNING.to_owned());
@@ -2689,8 +4325,12 @@ pub fn plan_album(
             added: None,
             removal: None,
             from_match: false,
+            commit_as_undone: false,
         };
-        let probe = crate::adapters::FsSpaceProbe::new(ctx.parts.root_dirs.clone());
+        let probe = crate::adapters::FsSpaceProbe::for_library(
+            ctx.parts.root_dirs.clone(),
+            ctx.parts.core.blobs.dir().path().to_path_buf(),
+        );
         if DiskPreflight::check(&bundle, &probe).is_err() {
             for item in items.iter_mut().filter(|item| item.desired.plan.is_some()) {
                 item.block(reasons::insufficient_space());
@@ -2708,7 +4348,11 @@ pub fn plan_album(
             item.block(reasons::bundle_blocked());
         }
     }
-    Ok(items)
+    Ok(())
+}
+
+pub(super) fn path_reason_for(error: &PublishError) -> ItemReason {
+    path_reason(error)
 }
 
 /// Plan one file of an album on its own, without the album-wide checks
@@ -2745,9 +4389,20 @@ pub fn plan_one(
                 &mut release,
                 false,
                 false,
+                ctx.enrichment_mode,
+                ctx.persist_side_effects,
             );
-            measure_replaygain(ctx, std::slice::from_ref(track), false, &mut extras);
-            acoustid_values(
+            let mut inspections = TrackInspectionCache::default();
+            let prepared_cover = prepare_embedded_cover(ctx, &extras);
+            measure_replaygain(
+                ctx,
+                &scope.album_id,
+                std::slice::from_ref(track),
+                false,
+                &mut extras,
+                &mut inspections,
+            );
+            acoustid_values_cached(
                 ctx.parts,
                 ctx.sandbox,
                 &ctx.pinned.profile,
@@ -2762,7 +4417,9 @@ pub fn plan_one(
                 // Duplicate resolution is a person's: their priority, as
                 // the gather above.
                 false,
+                ctx.enrichment_mode,
                 &mut extras,
+                Some(&mut inspections),
             );
             if let Err(reason) = plan_file(
                 ctx,
@@ -2774,7 +4431,10 @@ pub fn plan_one(
                 album_identity_revision,
                 &overrides,
                 &extras,
-                None,
+                &prepared_cover,
+                &mut inspections,
+                false,
+                false,
             ) {
                 item.block(reason);
             }
@@ -2796,4 +4456,33 @@ pub fn bundle_plans(items: &[PlannedItem]) -> Vec<PlanItem> {
         .filter(|item| item.eligibility.writes())
         .filter_map(|item| item.desired.plan.clone())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_linear_time_on_pathological_pattern() {
+        // Basic correctness cases first.
+        let chars = |s: &str| s.chars().collect::<Vec<char>>();
+        assert!(glob(&chars("*.cue"), &chars("album.cue")));
+        assert!(glob(&chars("a?c*e"), &chars("abczzzze")));
+        assert!(!glob(&chars("a?c*e"), &chars("abczzzzf")));
+        assert!(glob(&chars("***"), &chars("")));
+        assert!(glob(&chars(""), &chars("")));
+        assert!(!glob(&chars(""), &chars("a")));
+
+        // Pathological backtracking case: exponential on recursive glob,
+        // sub-millisecond on iterative two-pointer glob.
+        let pattern: Vec<char> = format!("{}*b", "*a".repeat(11)).chars().collect();
+        let text: Vec<char> = "a".repeat(30).chars().collect();
+        let start = std::time::Instant::now();
+        assert!(!glob(&pattern, &text));
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(50),
+            "glob took {elapsed:?} on pathological pattern"
+        );
+    }
 }

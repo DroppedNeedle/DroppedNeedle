@@ -28,7 +28,8 @@ use droppedneedle_providers::RequestPriority;
 
 use super::HeldFolders;
 use super::store::{
-    Entry, EntryOrigin, FileState, HeldFile, HeldRoot, HeldRows, Pairing, local_only_reason,
+    Entry, EntryOrigin, EntryState, FileState, HeldFile, HeldRoot, HeldRows, Pairing,
+    local_only_reason,
 };
 use crate::db::AcquireDb;
 use crate::dispatch::DispatchOrigin;
@@ -56,6 +57,9 @@ pub const PRUNE_JOB: &str = "acquire-held-prune";
 /// Fingerprint checks one bulk re-check runs at most. Skipped files do
 /// not count.
 pub const BULK_RECHECK_LIMIT: usize = 25;
+
+/// Entries one bulk import or discard takes at most.
+pub const BULK_ACTION_LIMIT: usize = 25;
 
 /// Entries one prune pass expires at most; the rest wait for the next.
 const PRUNE_BATCH: i64 = 200;
@@ -161,6 +165,13 @@ pub struct Acted {
     /// What went wrong with the files still held, when it was not their
     /// hold reason (a copy Discard could not delete).
     pub message: Option<String>,
+}
+
+/// What a bulk action does to each entry: the same as its own button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkAction {
+    Import,
+    Discard,
 }
 
 /// One file of a bulk re-check.
@@ -565,6 +576,65 @@ impl HeldService {
             }));
         }
         Ok(results)
+    }
+
+    /// Import or discard entries, in the order named; one entry's failure
+    /// never stops the rest. Import takes only the files
+    /// [`imports_in_bulk`] allows and leaves an entry with none of them as
+    /// it is; Discard deletes every held file. The answer holds what each
+    /// did, or why it did nothing.
+    pub async fn bulk(
+        &self,
+        viewer: &Viewer,
+        entry_ids: Vec<i64>,
+        action: BulkAction,
+        actor: &str,
+    ) -> Result<Vec<(i64, Result<Acted, String>)>, HeldError> {
+        if entry_ids.is_empty() || entry_ids.len() > BULK_ACTION_LIMIT {
+            return Err(HeldError::Invalid(format!(
+                "Pick between 1 and {BULK_ACTION_LIMIT} entries."
+            )));
+        }
+        let mut seen = HashSet::new();
+        let mut results = Vec::new();
+        for entry_id in entry_ids.into_iter().filter(|id| seen.insert(*id)) {
+            let done = match action {
+                BulkAction::Import => self.import_in_bulk(viewer, entry_id, actor).await,
+                BulkAction::Discard => self.discard(viewer, entry_id, None).await,
+            };
+            let done = done.map_err(|error| match error {
+                HeldError::Unavailable(cause) => {
+                    tracing::warn!(entry_id, %cause, "held bulk action failed");
+                    "This entry could not be handled.".to_owned()
+                }
+                HeldError::Busy(_) => "The server was busy. Try this entry again.".to_owned(),
+                other => other.to_string(),
+            });
+            results.push((entry_id, done));
+        }
+        Ok(results)
+    }
+
+    /// One entry of a bulk import: the files [`imports_in_bulk`] allows.
+    async fn import_in_bulk(
+        &self,
+        viewer: &Viewer,
+        entry_id: i64,
+        actor: &str,
+    ) -> Result<Acted, HeldError> {
+        let entry = self.get(viewer, entry_id).await?;
+        let ids: Vec<i64> = entry
+            .files
+            .iter()
+            .filter(|file| imports_in_bulk(file))
+            .map(|file| file.id)
+            .collect();
+        if ids.is_empty() {
+            return Err(HeldError::Refused(
+                "Nothing here can be imported in bulk. Use the entry's own buttons.".to_owned(),
+            ));
+        }
+        self.import(viewer, entry_id, Some(ids), actor).await
     }
 
     async fn recheck_files(
@@ -1690,14 +1760,108 @@ impl HeldService {
     }
 
     /// One pass of the prune loop: finish actions a restart cut off,
-    /// remove the held copies of entries past their expiry, then retry the
-    /// files our side could not take where their next try is due. Answers
-    /// how many entries expired.
+    /// remove the held copies of entries past their expiry, drop
+    /// import-folder files that left the folder, then retry the files our
+    /// side could not take where their next try is due. Answers how many
+    /// entries expired.
     pub async fn tend(&self) -> usize {
         self.finish_cut_off().await;
         let expired = self.expire_due().await;
+        self.forget_vanished().await;
         self.retry_due().await;
         expired
+    }
+
+    /// Import-folder files a person moved away or deleted leave the list,
+    /// as an action on them would: each held file of an entry waiting for a
+    /// person is looked for beneath the import folder without following
+    /// links, and one the filesystem says is absent is resolved as
+    /// discarded. A folder that cannot be used, a file that cannot be
+    /// checked or an entry a person is acting on is left as it is.
+    async fn forget_vanished(&self) {
+        let entries = match self
+            .read("held.import_folder_entries", |rows| {
+                rows.list(None, true, None, None)
+            })
+            .await
+        {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(%error, "held import-folder entries unreadable; the check waits");
+                return;
+            }
+        };
+        for entry in entries.into_iter().filter(|entry| {
+            entry.origin == EntryOrigin::ImportFolder && entry.state == EntryState::Held
+        }) {
+            let folder = match self.import_folder_now(&entry).await {
+                Ok(Ok(folder)) => folder,
+                // No longer the import folder, or not usable now: its
+                // leftovers stay as they are.
+                Ok(Err(_)) => continue,
+                Err(error) => {
+                    tracing::warn!(entry_id = entry.id, %error, "held entry's import folder unreadable");
+                    continue;
+                }
+            };
+            let candidates: Vec<(i64, PathBuf)> = entry
+                .files
+                .iter()
+                .filter(|file| file.root == HeldRoot::Import)
+                .filter_map(|file| Some((file.id, super::below(&folder, &file.path)?)))
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let gone = match tokio::task::spawn_blocking(move || {
+                let mut gone = Vec::new();
+                for (file_id, path) in candidates {
+                    match confine::exists_beneath(std::slice::from_ref(&folder), &path) {
+                        Ok(true) => {}
+                        Ok(false) => gone.push(file_id),
+                        Err(error) => {
+                            tracing::warn!(file_id, %error, "held file could not be checked");
+                        }
+                    }
+                }
+                gone
+            })
+            .await
+            {
+                Ok(gone) => gone,
+                Err(error) => {
+                    tracing::warn!(entry_id = entry.id, %error, "held file check did not run");
+                    continue;
+                }
+            };
+            if gone.is_empty() {
+                continue;
+            }
+            let (entry_id, now) = (entry.id, self.now());
+            match self
+                .write("held.vanished", move |rows, _| {
+                    if !rows.claim(entry_id)? {
+                        return Ok(0);
+                    }
+                    let moved = rows.resolve(entry_id, &gone, FileState::Discarded, now)?;
+                    rows.release(entry_id, now)?;
+                    Ok(moved)
+                })
+                .await
+            {
+                Ok(0) => {}
+                Ok(moved) => {
+                    tracing::info!(
+                        entry_id,
+                        files = moved,
+                        "vanished import-folder files taken off the held list"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(entry_id, %error, "vanished import-folder files stay listed");
+                }
+            }
+        }
     }
 
     /// Retry each due entry's files held for a library reason, exactly as
@@ -2175,6 +2339,17 @@ fn track_on(release: &Release, pairing: &Pairing) -> Option<usize> {
         })
 }
 
+/// Whether bulk Import takes a file: one its entry offers Import, Retry or
+/// "Use this file" for. A lower-quality version, a single found only on its
+/// album and a file paired with no track wait for their own button.
+pub fn imports_in_bulk(file: &HeldFile) -> bool {
+    match file.reason {
+        Reason::AlbumVersionOnly | Reason::VersionLowerQuality => false,
+        Reason::NoBetterThanYours => true,
+        _ => file.is_paired(),
+    }
+}
+
 /// Whether a reason's hold is retried as it is ("Retry") rather than
 /// imported past the check that held it.
 pub fn is_retry(reason: Reason) -> bool {
@@ -2204,8 +2379,9 @@ const HELD_PRUNE_DELAY: Duration = Duration::from_secs(60);
 
 /// The held list's loop: a minute after start, then every five
 /// minutes, it finishes actions a restart cut off, removes the held
-/// copies of entries past their expiry and retries the files our side
-/// could not take whose next try is due.
+/// copies of entries past their expiry, drops import-folder files that
+/// left the folder and retries the files our side could not take whose
+/// next try is due.
 pub(crate) fn spawn_held_prune(
     supervisor: &Supervisor,
     held: Arc<HeldService>,

@@ -120,7 +120,7 @@ impl PlexTv {
         self.ids.plex_client_id()
     }
 
-    /// The admin's Plex login switch, read live.
+    /// Whether Plex login is on and a Plex server is configured, read live.
     pub fn login_enabled(&self) -> bool {
         self.sign_in.plex_login_enabled()
     }
@@ -187,8 +187,9 @@ impl PlexTv {
     }
 
     /// The configured server's machine id. `Ok(None)` only when no Plex
-    /// server URL is set; a configured server that cannot be read is an
-    /// error, so the membership gate never fails open.
+    /// server URL is saved (so link start can answer 400); a configured
+    /// server that cannot be read is an error, and login and link both
+    /// require a machine id.
     pub async fn server_machine_id(&self) -> Result<Option<String>, FederatedError> {
         self.server.machine_id().await
     }

@@ -549,6 +549,69 @@ async fn similar_songs_take_a_song_or_album_id() {
     rig.stop().await;
 }
 
+/// An album's release types in every list that names it, not only in
+/// `getAlbum`: the type most of its tracks carry, lowercased, plus
+/// "compilation" for a compilation, and "album" when no track names one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn album_lists_name_the_release_type_of_their_tracks() {
+    let rig = CompatApp::start("compat-sub-release-types").await;
+    rig.app
+        .seed(
+            "UPDATE local_tracks SET release_type = ' EP ' WHERE title = 'Airbag'; \
+             UPDATE local_tracks SET release_type = 'ep' WHERE title = 'Paranoid Android'; \
+             UPDATE local_tracks SET release_type = 'Single' WHERE title = 'Teardrop'; \
+             UPDATE local_tracks SET release_type = 'Soundtrack' WHERE title = 'Song A'; \
+             UPDATE local_tracks SET release_type = '  ' WHERE title = 'One'",
+        )
+        .await;
+    let client = Client::player(&rig);
+    let ids = Ids::read(&client).await;
+    let expected = [
+        ("OK Computer", json!(["ep"])),
+        ("Mezzanine", json!(["single"])),
+        ("Now Thats Music", json!(["soundtrack", "compilation"])),
+        ("Achtung Baby", json!(["album"])),
+        ("望厚", json!(["album"])),
+    ];
+    let types_in = |albums: &Value, name: &str| named(albums, "name", name)["releaseTypes"].clone();
+
+    let listed = client
+        .ok(
+            "getAlbumList2",
+            &[("type", "alphabeticalByName"), ("size", "50")],
+        )
+        .await;
+    let searched = client
+        .ok(
+            "search3",
+            &[("query", ""), ("albumCount", "50"), ("songCount", "0")],
+        )
+        .await;
+    for (name, types) in &expected {
+        assert_eq!(
+            &types_in(&listed["albumList2"]["album"], name),
+            types,
+            "list {name}"
+        );
+        assert_eq!(
+            &types_in(&searched["searchResult3"]["album"], name),
+            types,
+            "search {name}"
+        );
+        let album = client.ok("getAlbum", &[("id", &ids.album(name))]).await;
+        assert_eq!(&album["album"]["releaseTypes"], types, "getAlbum {name}");
+    }
+    let artist = client
+        .ok("getArtist", &[("id", &ids.artist("Radiohead"))])
+        .await;
+    assert_eq!(
+        types_in(&artist["artist"]["album"], "OK Computer"),
+        json!(["ep"]),
+        "getArtist"
+    );
+    rig.stop().await;
+}
+
 /// The library's six tracks planted around Airbag, at these angles: their
 /// distances from it are 0.0038, 0.0055, 0.0152 and 0.0219, and Paranoid
 /// Android, at 60 degrees, is past the cut-off. 桃源へ is left out of
@@ -2223,10 +2286,54 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
         .await;
     assert_eq!(stream.body, rig.file("airbag"));
 
+    // Symfonium sends empty audioCodecs/protocols and maxAudioChannels: 0 for
+    // "no limit", and protocol matching is case-insensitive.
+    let symfonium_direct = br#"{"name":"Symfonium","platform":"Android","maxAudioBitrate":0,
+        "directPlayProfiles":[{"containers":["flac"],"audioCodecs":[],"protocols":[],"maxAudioChannels":0}]}"#;
+    let text = client
+        .post(
+            "getTranscodeDecision",
+            &song,
+            "application/json",
+            symfonium_direct,
+        )
+        .await
+        .text();
+    assert!(text.contains("canDirectPlay=\"true\""), "{text}");
+    let params = regex::Regex::new("transcodeParams=\"([^\"]+)\"")
+        .expect("pattern")
+        .captures(&text)
+        .unwrap_or_else(|| panic!("no transcodeParams: {text}"))[1]
+        .to_owned();
+    let stream = client
+        .get(
+            "getTranscodeStream",
+            &[
+                ("mediaId", &airbag),
+                ("mediaType", "song"),
+                ("transcodeParams", &params),
+            ],
+        )
+        .await;
+    assert_eq!(stream.body, rig.file("airbag"));
+
+    let upper_http = br#"{"name":"Symfonium","platform":"Android","maxAudioBitrate":0,
+        "directPlayProfiles":[{"containers":["flac"],"audioCodecs":[],"protocols":["HTTP"],"maxAudioChannels":0}]}"#;
+    let text = client
+        .post(
+            "getTranscodeDecision",
+            &song,
+            "application/json",
+            upper_http,
+        )
+        .await
+        .text();
+    assert!(text.contains("canDirectPlay=\"true\""), "{text}");
+
     /// Query pairs, content type, body and a needle the answer carries.
     type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a [u8], &'a str);
     let minimal = br#"{"name":"x","platform":"y"}"#;
-    let cases: [Case; 4] = [
+    let cases: [Case; 7] = [
         (
             &song,
             "application/x-www-form-urlencoded",
@@ -2238,6 +2345,24 @@ async fn transcode_decision_needs_a_json_post_for_an_existing_song() {
             "application/json",
             br#"{"name":"x","platform":"y","bogus":1}"#,
             "code=\"10\"",
+        ),
+        (
+            &song,
+            "application/json",
+            br#"{"name":"x","platform":"y","directPlayProfiles":[{"containers":["flac"],"maxAudioChannels":-1}]}"#,
+            "Invalid direct-play profile",
+        ),
+        (
+            &song,
+            "application/json",
+            br#"{"name":"x","platform":"y","transcodingProfiles":[{"container":"mp3","audioCodec":"mp3","protocol":"http","maxAudioChannels":129}]}"#,
+            "Invalid transcoding profile",
+        ),
+        (
+            &song,
+            "application/json",
+            br#"{"name":"x","platform":"y","directPlayProfiles":[{"containers":["flac"],"protocols":["ftp"]}]}"#,
+            "Invalid direct-play profile",
         ),
         (
             &[("mediaId", airbag.as_str()), ("mediaType", "podcast")],
@@ -2398,7 +2523,22 @@ async fn mutations_persist() {
     let admin = Client::admin(&rig).await;
     let user = admin.get("getUser", &[("username", "x")]).await;
     assert!(
-        user.text().contains("adminRole=\"true\""),
+        user.text().contains("adminRole=\"true\"") && user.text().contains("shareRole=\"false\""),
+        "{}",
+        user.text()
+    );
+    // shareRole says whether the caller may share: on once shares are on,
+    // and never for a plain user.
+    rig.set_connect_apps(json!({"shares_enabled": true})).await;
+    let user = admin.get("getUser", &[("username", "x")]).await;
+    assert!(
+        user.text().contains("shareRole=\"true\""),
+        "{}",
+        user.text()
+    );
+    let user = client.get("getUser", &[("username", "x")]).await;
+    assert!(
+        user.text().contains("shareRole=\"false\""),
         "{}",
         user.text()
     );
@@ -2526,6 +2666,101 @@ async fn transcoding_streams() {
     ];
     let stream = client.get("getTranscodeStream", &signed).await;
     assert_eq!(stream.text(), "ffmpeg stand-in: mp3 320k\n");
+
+    // Give the synthetic FLAC fixture a realistic bitrate so Symfonium's
+    // bitrate cap triggers transcoding while uncapped direct-plays it.
+    rig.app
+        .seed_with(
+            "UPDATE local_tracks SET bit_rate = 900 WHERE relative_path = ?1",
+            ["Radiohead/OK Computer/01 Airbag.flac"],
+        )
+        .await;
+
+    let symfonium_opus = br#"{"name":"Symfonium","platform":"Android","maxAudioBitrate":128000,
+        "directPlayProfiles":[{"containers":["flac","mp3","ogg","opus"],"audioCodecs":[],"protocols":[],"maxAudioChannels":0}],
+        "transcodingProfiles":[{"container":"ogg","audioCodec":"opus","protocol":"http","maxAudioChannels":0}]}"#;
+    let text = client
+        .post(
+            "getTranscodeDecision",
+            &song,
+            "application/json",
+            symfonium_opus,
+        )
+        .await
+        .text();
+    for needle in [
+        "canDirectPlay=\"false\"",
+        "canTranscode=\"true\"",
+        "container=\"ogg\"",
+        "codec=\"opus\"",
+        "audioChannels=\"2\"",
+        "audioBitrate=\"128000\"",
+    ] {
+        assert!(text.contains(needle), "{needle}: {text}");
+    }
+    let opus_params = regex::Regex::new("transcodeParams=\"([^\"]+)\"")
+        .expect("pattern")
+        .captures(&text)
+        .unwrap_or_else(|| panic!("no transcodeParams: {text}"))[1]
+        .to_owned();
+    let opus_stream = client
+        .get(
+            "getTranscodeStream",
+            &[
+                ("mediaId", airbag.as_str()),
+                ("mediaType", "song"),
+                ("transcodeParams", opus_params.as_str()),
+            ],
+        )
+        .await;
+    assert_eq!(
+        (opus_stream.status, opus_stream.content_type()),
+        (StatusCode::OK, "audio/ogg")
+    );
+    assert_eq!(opus_stream.text(), "ffmpeg stand-in: ogg 128k\n");
+
+    let symfonium_mp3 = br#"{"name":"Symfonium","platform":"Android","maxAudioBitrate":192000,
+        "directPlayProfiles":[{"containers":["flac","mp3"],"audioCodecs":[],"protocols":[],"maxAudioChannels":0}],
+        "transcodingProfiles":[{"container":"mp3","audioCodec":"mp3","protocol":"HTTP","maxAudioChannels":0}]}"#;
+    let text = client
+        .post(
+            "getTranscodeDecision",
+            &song,
+            "application/json",
+            symfonium_mp3,
+        )
+        .await
+        .text();
+    for needle in [
+        "canDirectPlay=\"false\"",
+        "canTranscode=\"true\"",
+        "container=\"mp3\"",
+        "codec=\"mp3\"",
+        "audioChannels=\"2\"",
+        "audioBitrate=\"192000\"",
+    ] {
+        assert!(text.contains(needle), "{needle}: {text}");
+    }
+    let mp3_params = regex::Regex::new("transcodeParams=\"([^\"]+)\"")
+        .expect("pattern")
+        .captures(&text)
+        .unwrap_or_else(|| panic!("no transcodeParams: {text}"))[1]
+        .to_owned();
+    let mp3_stream = client
+        .get(
+            "getTranscodeStream",
+            &[
+                ("mediaId", airbag.as_str()),
+                ("mediaType", "song"),
+                ("transcodeParams", mp3_params.as_str()),
+            ],
+        )
+        .await;
+    assert_eq!(
+        (mp3_stream.status, mp3_stream.content_type()),
+        (StatusCode::OK, "audio/mpeg")
+    );
+    assert_eq!(mp3_stream.text(), "ffmpeg stand-in: mp3 192k\n");
 
     rig.set_connect_apps(json!({"transcoding_enabled": false}))
         .await;
@@ -2968,4 +3203,194 @@ async fn a_busy_playlist_create_writes_nothing_and_asking_again_makes_one() {
     assert_eq!(rows(), (1, 1), "asking again made one playlist");
     drop(router);
     scope.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_and_download_honour_etag_if_match_if_range_and_non_ascii() {
+    use axum::body::Body;
+    use axum::http::{HeaderValue, Request, header};
+
+    let rig = CompatApp::transcoding("compat-sub-etag").await;
+    let client = Client::player(&rig);
+    let ids = Ids::read(&client).await;
+    let one = ids.song("One");
+    let file = rig.file("one");
+
+    let sub_uri = |endpoint: &str, extra: &[(&str, &str)]| {
+        let mut pairs = vec![("id", one.as_str())];
+        pairs.extend_from_slice(extra);
+        uri(endpoint, &client.signed(&pairs))
+    };
+    let send_req = |req: Request<Body>| {
+        let app = &rig.app;
+        async move {
+            let response = app.request(req).await;
+            let status = response.status();
+            let headers = response.headers().clone();
+            let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .expect("body reads")
+                .to_vec();
+            (status, headers, bytes)
+        }
+    };
+
+    // 1) Direct stream and download both return strong ETag.
+    let direct_uri = sub_uri("stream", &[("format", "raw")]);
+    let download_uri = sub_uri("download", &[]);
+    let (status, headers, body) = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&direct_uri)
+            .header("host", "test.local")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, file);
+    let etag = headers
+        .get(header::ETAG)
+        .expect("ETag present on Subsonic stream")
+        .to_str()
+        .expect("ascii etag")
+        .to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+
+    // 2) Matching If-Match -> 200; mismatched -> 412; multi-header -> 200; non-ASCII -> 412 (fail closed!).
+    for uri in [&direct_uri, &download_uri] {
+        let ok = send_req(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "test.local")
+                .header(header::IF_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(ok.0, StatusCode::OK, "{uri}");
+
+        let stale = send_req(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "test.local")
+                .header(header::IF_MATCH, "\"stale\"")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(stale.0, StatusCode::PRECONDITION_FAILED, "{uri}");
+
+        let multi = send_req(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "test.local")
+                .header(header::IF_MATCH, "\"other\"")
+                .header(header::IF_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(multi.0, StatusCode::OK, "multi If-Match on {uri}");
+
+        let non_ascii = send_req(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "test.local")
+                .header(
+                    header::IF_MATCH,
+                    HeaderValue::from_bytes(b"\"\xff\"").unwrap(),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            non_ascii.0,
+            StatusCode::PRECONDITION_FAILED,
+            "non-ASCII If-Match must fail closed (412) on {uri}"
+        );
+    }
+
+    // 3) Matching If-Range + Range -> 206; mismatched or non-ASCII If-Range + Range -> 200 full body.
+    let ranged = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&direct_uri)
+            .header("host", "test.local")
+            .header(header::RANGE, "bytes=0-3")
+            .header(header::IF_RANGE, &etag)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(ranged.0, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(ranged.2, &file[..4]);
+
+    let mismatch_range = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&direct_uri)
+            .header("host", "test.local")
+            .header(header::RANGE, "bytes=0-3")
+            .header(header::IF_RANGE, "\"stale\"")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(mismatch_range.0, StatusCode::OK);
+    assert_eq!(mismatch_range.2, file);
+
+    let non_ascii_range = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&direct_uri)
+            .header("host", "test.local")
+            .header(header::RANGE, "bytes=0-3")
+            .header(
+                header::IF_RANGE,
+                HeaderValue::from_bytes(b"\"\xff\"").unwrap(),
+            )
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        non_ascii_range.0,
+        StatusCode::OK,
+        "non-ASCII If-Range must fail closed to 200 full body"
+    );
+    assert_eq!(non_ascii_range.2, file);
+
+    // 4) Transcoded Subsonic stream: If-Match: * -> 200; specific tag -> 412.
+    let transcode_uri = sub_uri("stream", &[("format", "opus")]);
+    let star = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&transcode_uri)
+            .header("host", "test.local")
+            .header(header::IF_MATCH, "*")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(star.0, StatusCode::OK);
+
+    let tagged = send_req(
+        Request::builder()
+            .method("GET")
+            .uri(&transcode_uri)
+            .header("host", "test.local")
+            .header(header::IF_MATCH, "\"any-tag\"")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(tagged.0, StatusCode::PRECONDITION_FAILED);
+
+    rig.stop().await;
 }

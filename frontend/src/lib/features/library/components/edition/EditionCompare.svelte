@@ -11,10 +11,13 @@
 	import { tick } from 'svelte';
 	import { Check, Undo2 } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
+	import type { components } from '$lib/api/v3/openapi';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import type { EditionPlan } from '$lib/features/library/queries/EditionQueries.svelte';
+
+	type TrackDiffView = components['schemas']['TrackDiffView'];
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { formatDuration } from '$lib/utils/formatting';
@@ -41,6 +44,8 @@
 
 	interface Props {
 		plan: EditionPlan;
+		/** Optional per-track diff detail from candidate scoring. */
+		trackDiffs?: TrackDiffView[];
 		/** A curator on the album's own MusicBrainz edition: files can be matched by hand. */
 		canMatch?: boolean;
 		/** The app picked the edition, so a match makes it the person's. */
@@ -57,7 +62,14 @@
 		onunmatch?: (trackId: string) => Promise<void>;
 	}
 
-	let { plan, canMatch = false, appPicked = false, onmatch, onunmatch }: Props = $props();
+	let {
+		plan,
+		trackDiffs = [],
+		canMatch = false,
+		appPicked = false,
+		onmatch,
+		onunmatch
+	}: Props = $props();
 
 	const lineId = $props.id();
 
@@ -200,6 +212,7 @@
 
 	let picking = $state<string | null>(null);
 	let pick = $state('');
+	let showAllTracks = $state(false);
 	let errors = $state<Record<string, string>>({});
 	// What "Match as suggested" did, when it stopped part way.
 	let batch = $state<string | null>(null);
@@ -212,12 +225,68 @@
 	// Where focus goes once the plan read after a match or an undo shows it.
 	let focusAfter = $state<{ fileId: string; placed: boolean } | null>(null);
 
+	const diffByTrackId = $derived(new Map(trackDiffs.map((diff) => [diff.local_track_id, diff])));
+
+	function isCleanMatch(row: CompareRow): boolean {
+		if (row.state !== 'fits' || row.byHand) return false;
+		if (row.edition && row.file) {
+			if (row.edition.title.trim().toLowerCase() !== row.file.title.trim().toLowerCase()) {
+				return false;
+			}
+			if (
+				row.edition.length != null &&
+				row.file.length != null &&
+				Math.abs(row.edition.length - row.file.length) > 2000
+			) {
+				return false;
+			}
+		}
+		if (row.fileId) {
+			const diff = diffByTrackId.get(row.fileId);
+			if (diff) {
+				if (diff.duration_delta_secs != null && Math.abs(diff.duration_delta_secs) > 2) {
+					return false;
+				}
+				if (diff.pair_distance != null && diff.pair_distance > 0.05) return false;
+			}
+		}
+		return true;
+	}
+
+	const cleanMatchCount = $derived(rows.filter(isCleanMatch).length);
+	const minorDiffCount = $derived(
+		rows.filter((row) => row.state === 'fits' && !isCleanMatch(row)).length
+	);
+	const unmatchedDiffCount = $derived(rows.filter((row) => row.state !== 'fits').length);
+	const diffRowCount = $derived(rows.length - cleanMatchCount);
+	const canCollapseClean = $derived(cleanMatchCount > 0 && diffRowCount > 0);
+	const visibleRows = $derived(
+		canCollapseClean && !showAllTracks ? rows.filter((row) => !isCleanMatch(row)) : rows
+	);
+	const collapseSummary = $derived.by(() => {
+		const exactLabel = `${cleanMatchCount} ${cleanMatchCount === 1 ? 'track matches' : 'tracks match'} exactly`;
+		if (unmatchedDiffCount === 0) {
+			return showAllTracks
+				? `${exactLabel} · ${minorDiffCount} with minor title or length differences`
+				: `${exactLabel} · showing ${minorDiffCount} with minor title or length differences`;
+		}
+		if (minorDiffCount === 0) {
+			return showAllTracks
+				? `${exactLabel} · ${unmatchedDiffCount} unmatched`
+				: `${exactLabel} · showing ${unmatchedDiffCount} unmatched`;
+		}
+		return showAllTracks
+			? `${exactLabel} · ${minorDiffCount} with minor differences · ${unmatchedDiffCount} unmatched`
+			: `${exactLabel} · showing ${diffRowCount} with differences or unmatched`;
+	});
+
 	// Another edition starts clean. A plan read again for the same edition
 	// keeps the open picker and each row's message.
 	const release = $derived(plan.release_mbid);
 	$effect(() => {
 		void release;
 		picking = null;
+		showAllTracks = false;
 		errors = {};
 		batch = null;
 		focusAfter = null;
@@ -349,6 +418,14 @@
 		{#if batch}<p class="text-sm text-error" role="alert">{batch}</p>{/if}
 	</div>
 {/if}
+{#if canCollapseClean}
+	<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+		<span>{collapseSummary}</span>
+		<Button variant="ghost" size="xs" onclick={() => (showAllTracks = !showAllTracks)}>
+			{showAllTracks ? 'Show differences only' : `Show all ${rows.length} tracks`}
+		</Button>
+	</div>
+{/if}
 <div
 	class="rounded-box border border-base-content/10"
 	role="table"
@@ -363,8 +440,9 @@
 		<span role="columnheader">Your file</span>
 		<span role="columnheader"><span class="sr-only">How it fits</span></span>
 	</div>
-	{#each rows as row (row.key)}
+	{#each visibleRows as row (row.key)}
 		{@const title = row.file?.title ?? ''}
+		{@const differs = !isCleanMatch(row)}
 		<div
 			bind:this={rowEls[row.key]}
 			tabindex="-1"
@@ -383,8 +461,10 @@
 			</span>
 			<span class="col-start-2 min-w-0 md:col-start-auto" role="cell">
 				{#if row.file}
-					<span class="text-muted md:hidden">Your file:</span>
-					<span class="break-words">{row.file.title}</span>
+					<span class="mr-1 font-mono text-xs text-muted md:hidden">Your file:</span>
+					<span class="break-words {differs ? 'font-mono text-xs text-base-content/80' : ''}">
+						{row.file.title}
+					</span>
 					<span class="ml-1 text-muted tabular-nums">{formatDuration(row.file.length)}</span>
 					{#if canMatch}
 						{@const suggestion = freeTrack(row.suggested)}
@@ -419,7 +499,7 @@
 							<p class="text-xs text-muted">
 								{#if authStore.isAdmin}{MATCH_WRITTEN_PARTS[0]}<a
 										class="link"
-										href={withBasePath('/library/management/history')}
+										href={withBasePath('/library/management?tab=activity')}
 									>
 										{MATCH_WRITTEN_PARTS[1]}
 									</a>{MATCH_WRITTEN_PARTS[2]}{:else}{MATCH_WRITTEN}{/if}

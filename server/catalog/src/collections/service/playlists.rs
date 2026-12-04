@@ -164,6 +164,8 @@ fn rotation_info(row: &PlaylistRow, now_ms: i64) -> Option<RotationInfo> {
     row.rotation.map(|mark| RotationInfo {
         idea: mark.idea,
         decade: mark.decade,
+        year: (mark.idea == rotation::RotationIdea::NeedleDrop)
+            .then(|| i32::from(rotation::year_of(mark.last_live_at.unwrap_or(now_ms)))),
         pinned: mark.pinned,
         always_on: mark.idea.always_on(),
         next_change_at: rotation::next_change_at(now_ms),

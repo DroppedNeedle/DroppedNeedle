@@ -355,7 +355,9 @@ Run from the repo root. `make help` lists every target.
   export API (`export.rs`), then kept current by `listens.sync`, each listen
   once by its time and names. An imported listen is never a play: nothing
   writes `library_play_history` from it, no play count, scrobble or statistic
-  reads it, and a listen in the same second as one of their plays here is not
+  reads it (except Your year, only while the person turns on "Include my
+  ListenBrainz listens"), and a listen in the same second as one of their
+  plays here is not
   kept. Every import write checks the person's `media_history_imports` row
   still reads the same file, so a forget stops an import already under way.
 - "Forget my history" (`catalog/src/discover/forget.rs`) deletes a person's
@@ -632,6 +634,25 @@ Run from the repo root. `make help` lists every target.
   `server/scripts/library-file-gate.sh` (in `make check` and CI) refuses a
   rename, copy, link or remove in `library/src` outside `publish/`, except
   the lines it lists with their reasons.
+- Single-write import coordination: `TypedLibrary` keeps independent per-aspect
+  import switches (`import_write_tags`, `import_embed_artwork`,
+  `import_external_cover`, `import_move_sidecars`) separate from the import
+  naming script and decoupled from `LocalMetadata`, and coordinates with
+  automatic Library Management so imports write once.
+- Unmatched local-tag management: manual organization and the tag editor
+  operate on unmatched albums through the synthetic `local:<album_id>` manifest
+  in `library/src/management/custom.rs` without minting fake MusicBrainz IDs;
+  automatic runs skip unmatched albums unless `unmatched_albums` is
+  `local_tags`.
+- Inline publish freshness and cache carry-forward: `commit_bundle` refreshes
+  `local_tracks` inline, updates `library_folder_digests` and live
+  `WatcherState` after cleanup, and carries forward
+  `library_loudness_measurements` and `library_sound_analyses` across pure
+  moves and `AudioDigest`-verified tag writes.
+- Safe tag healing and swap placement: intra-album track swaps and shifts stage
+  through `.swap-bak` / `SwapSource` before `RENAME_NOREPLACE`; opt-in
+  `normalize_tags` requires `AudioDigest` verification and stores header-only
+  raw bytes in `UndoDir`.
 - Manual Apply uses the exact sealed preview and rejects stale state.
 - A preview that was never applied loses its plan items a day after it
   expires; its job, snapshot and History stay.
@@ -1098,6 +1119,11 @@ Run from the repo root. `make help` lists every target.
 - Which Jellyfin routes are public is the one route table in
   `compat/src/jellyfin/router.rs`; every other row is signed in by its
   layer before the handler runs, and the limiter reads the same table.
+- `/share/` is the public compat prefix for signed share links
+  (`compat/src/shares.rs`, `compat/src/subsonic/share.rs`), open while
+  share links are on, whether or not the OpenSubsonic API is. The link's
+  HMAC is checked in constant time before any database read, and every
+  refusal is the same empty 404.
 - The apps' similar songs and instant mix (Subsonic `getSimilarSongs`,
   `sonicSimilarity`, Jellyfin `Similar` and `InstantMix`) answer from the
   library's sound search, library tracks only, with no provider call and
@@ -1201,47 +1227,70 @@ Run from the repo root. `make help` lists every target.
 - UI: Tailwind v4 with the daisyUI themes and the named colours (muted,
   title, action, paper, focus, edge, line) in `src/theme.css`, no new hex
   colors elsewhere. Build on `src/lib/ui` (`Button`, `IconButton`, `Card`,
-  `Input`, `Modal`, `CardTitle`, `CardActions`, `ConfirmDialog`, `Field`,
+  `Input`, `Modal` (a `text-xs`, `text-sm` or `text-base` heading inside
+  it reads as a plain Inter label, not an Anton title; `size="story"` fills
+  the viewport borderless with no chrome or `data-part`), `CardTitle`,
+  `CardActions`, `ConfirmDialog` (`phrase` for
+  typed confirmation, `paper` stock for file-write confirms), `Field`,
   `TextField`, `NumberField`, `SecretField`, `PasswordField`, `SelectField`,
   `TextAreaField`, `CodeField` (a CSS editor, CodeMirror loaded on first
   use), `ToggleRow` (`leading` puts the switch before its label, for a slim
-  row), `RadioCards`, `SegmentedChoice` (two or three short options side by
-  side, one radio group; `look="caps"` in mono capitals, for a page header),
-  `StatusChip`, `SectionHead` (a shelf's title row), `ListPageHeader` (a
-  browse page's title, count, lede or a hub's tagline, ticket and record,
-  with an optional brush stroke after the title; `backStyle="link"` puts a
-  mono caps back link over the title, `compact` suits a working page,
-  `facts` puts a figure and two lines on the ticket, which a phone leaves
-  out), `SaveBar`, `AsyncButton`, `QueryBoundary`, `RatingStars` (`quiet`
+  row; `control` and `reserveControl` place a dependent control under the
+  label without shifting vertical rhythm), `ToggleSection` (a bordered
+  section with its switch in the header and its body mounted only while on,
+  for one saved switch that gates three or more controls, with `fix`
+  linking a disabled reason to where it is put right; one or two use
+  `ToggleRow`'s `control`, and never a setup-first connection card or a
+  preset-linked group), `RadioCards`, `SegmentedChoice`
+  (two or three short options side by side, one radio group, 44px tall on
+  a phone or touch screen; `look="caps"` in mono capitals, for a page
+  header; `size="sm"` as tall as a small button beside it),
+  `SelectionBar` (a flat bar for bulk actions on a ticked list: the count,
+  Clear and right-aligned actions, a working state with progress; sticky
+  under the list's toolbar on a desktop and docked at the foot of a phone,
+  clear of the bottom bar and the player), `StatusChip`,
+  `SectionHead` (a shelf's title row), `ListPageHeader` (a browse page's
+  title, count, lede or a hub's tagline, ticket and record, with an optional
+  brush stroke after the title; `backStyle="link"` puts a mono caps back
+  link over the title, `compact` suits a working page, `facts` puts a figure
+  and two lines on the ticket, which a phone leaves out), `SaveBar` (`tone`
+  for primary or warning actions, `sticky` pin to the foot of the scroll
+  view while dirty), `AsyncButton`, `QueryBoundary`, `RatingStars` (`quiet`
   in list rows), `StatRow` (counts split by rules, an `accent` one in the
-  title colour), `JumpTabs` (a page's sticky section strip; `look="pills"`
-  fills the current link, `actions` sit at its end, `look="rail"` stands it
-  in a left column with icons, `onjump` opens a folded section first),
+  title colour, an `href` one a link to where those items are listed),
+  `JumpTabs` (a page's sticky section strip; `look="pills"` fills the
+  current link, `actions` sit at its end, `look="rail"` stands it in a left
+  column with icons, `onjump` opens a folded section first),
   `PageTabs` (a strip of links between sibling pages, the current one
   filled, scrolling sideways on a narrow screen), `HalftonePhoto` (a photo
-  printed as a fading halftone), `FillText` (text that fills its flex
+  printed as a fading halftone; `fade="vertical"` fades both top and bottom
+  into stock when placed below a top bar), `FillText` (text that fills its flex
   parent's height and fades where it is cut), `Knob` (a rotary slider: a
   dial over a dotted scale), `SideDrawer` (a panel from the right over a
   dimmed page, with `Tabs`' `caps` look for its tabs), `PageShell`,
   `Toaster`, `CoverPlaceholder`, `UnsavedChangesGuard`, `Logo`,
-  `PaperPanel` (the light island), `Card`'s `torn` paper, `acid` torn sheet
+  `PaperPanel` (the light island; `foot` keeps a closing line in view
+  under a scrolling body), `Card`'s `torn` paper, `acid` torn sheet
   and `note` callout (a hint beside a page's main actions), `Modal`'s and
-  `ConfirmDialog`'s `paper` stock (a confirm that starts a write),
+  `ConfirmDialog`'s `paper` stock (a confirm that starts a write; a `Modal`
+  sheet takes it too, for a decision that ends in one),
   `Button`'s condensed caps sizes (`display`, `display-sm`), `paper` outline
-  (a button on a paper card, filled while `active`, a pressed toggle) and
+  (a button on a paper card, filled while `active`, a pressed toggle),
   `danger-outline` (a red outline beside outline buttons), `AuthFrame` and
   `AuthCard` (a signed-out page's frame and its torn paper card with folder
   tabs), the `dn-toolbar` and `dn-list-grid` classes for a list's controls
   and grid, and the decoration `FritFrame` (the page's dot frame, mounted
   once by the shell and once by `AuthFrame`), `FritEdge`, `VinylSleeve`,
-  `VinylRecord`, `BarcodeOrnament`, `BarcodeTicket`, `Illustration`
+  `VinylRecord`, `BarcodeOrnament` (`keepOnPhone` keeps it under 480px on a
+  ticket), `BarcodeTicket`, `Illustration`
   (turntable, dripping heart, folder sticker, and the halftone prints record
   crate, tag boxes and fingerprint),
   `HalftoneArt` (a record, crowd or map printed in dots, for an empty card's
   corner), the Counter's pieces `Tape` (a torn tape label: `acid`, `ink`,
   `warn` with its warning sign, `embossed` for a pick found by sound),
   `Panel` (hardware with an edge: `metal` plate with screws, `mat` counter,
-  `tray` inset tray), `ReceiptStrip` and `Receipt` (a till strip of figures;
+  `tray` inset tray), `ReceiptStrip` (`flat` sits flush inside a paper card
+  or ticket) and `Receipt` (a till strip of figures;
   the full till sheet as a table), `Bin` with `DividerTab` (a record bin
   filed under name-only tabs, the current row a paper slip pulled forward),
   `Sticker` (a pick's state on a sleeve's corner, in `StatusChip`'s words),
@@ -1277,6 +1326,12 @@ Run from the repo root. `make help` lists every target.
   from `$lib/ui/motion`.
 - Never mark something as selected, current or highlighted with a coloured
   stripe on its left edge (a `border-left` accent or an inset left shadow).
+- Library Management containers and confirms: read-only inspection uses
+  `SideDrawer`; resolving editions, customizing rules, activation sample
+  checks, mixed undo and restore use `Modal size="sheet"`; file-write confirms
+  use `ConfirmDialog` with `paper` and `tone="warning"`; typed `CONFIRM` is
+  reserved strictly for irreversible deletions (`Purge original backups` and
+  `Empty Recycle Bin`).
 - In-app links and `goto` go through `withBasePath`; lint refuses a bare root
   path.
 - A library view says `art_missing` when the server knows the cover routes

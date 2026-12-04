@@ -8,9 +8,9 @@ use lofty::file::TaggedFile;
 
 use super::document::{FieldDocument, FieldRead, collect_reads, values_or_absent};
 use super::id3_bytes::{
-    DeepId3, FrameStatus, Id3FrameTruth, Id3TextTruth, comment_owned, decode_lang_text,
-    decode_uslt, parse_id3_deep, people_pairs, people_sources, performer_pair, performer_text,
-    role_owns,
+    DeepId3, FrameStatus, Id3FrameTruth, Id3TextTruth, comment_description, comment_owned,
+    decode_lang_text, decode_uslt, parse_id3_deep, people_pairs, people_sources, performer_pair,
+    performer_text, role_owns,
 };
 use super::id3_edit::{self, Id3Edit};
 use super::id3_upgrade::{as_saved, frames_kept_once, unmovable_frames, upgrade_notes};
@@ -30,7 +30,8 @@ impl TagFormat for Id3 {
         parse_id3_deep(bytes)
     }
 
-    fn list(tag: DeepId3, document: &mut FieldDocument) -> Result<(), Refusal> {
+    fn list(mut tag: DeepId3, document: &mut FieldDocument) -> Result<(), Refusal> {
+        dedup_identical_frames(&mut tag);
         let tag = as_saved(tag)?;
         document.native = id3_native(&tag);
         let reads = TagField::ALL
@@ -43,13 +44,51 @@ impl TagFormat for Id3 {
 
     /// A mixed v2.3 tag's truth becomes the ID3v2.4 tag it is saved as:
     /// edits resolve to v2.4 homes, and the verify expects version 2.4.
-    fn prepare(tag: DeepId3) -> Result<DeepId3, Refusal> {
+    /// Exact-identical duplicate text frames and exact byte-identical non-APIC
+    /// raw frames are deduplicated losslessly before upgrade so upgrade,
+    /// apply, and verify all see the single surviving frame.
+    fn prepare(mut tag: DeepId3) -> Result<DeepId3, Refusal> {
+        dedup_identical_frames(&mut tag);
         as_saved(tag)
+    }
+
+    fn check_edits(
+        truth: Option<&DeepId3>,
+        edits: &[Id3Edit],
+        pictures_edited: bool,
+    ) -> Result<(), Refusal> {
+        let Some(tag) = truth else {
+            return Ok(());
+        };
+        let pictures = if pictures_edited {
+            PicturesPlan::Written
+        } else {
+            PicturesPlan::Untouched
+        };
+        if let Some(detail) = frames_kept_once(tag, pictures) {
+            return Err(Refusal::NoByteInventory { detail });
+        }
+        let edited_keys: Vec<String> = edits.iter().map(Id3Edit::key).collect();
+        for key in &tag.conflicting_text_keys {
+            let covered = edited_keys.iter().any(|edited| {
+                edited == key
+                    || (key.starts_with("TXXX:")
+                        && edited.starts_with("TXXX:")
+                        && edited[5..].eq_ignore_ascii_case(&key[5..]))
+            });
+            if !covered {
+                return Err(Refusal::NoByteInventory {
+                    detail: format!("duplicate conflicting {key} frames cannot be preserved"),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// A tag the save cannot keep whole is refused; otherwise raw frames
     /// over [`MAX_RAW_NATIVE_BYTES`] are left as they are.
-    fn kept(tag: DeepId3, pictures: PicturesPlan) -> Result<TagsKept, Refusal> {
+    fn kept(mut tag: DeepId3, pictures: PicturesPlan) -> Result<TagsKept, Refusal> {
+        dedup_identical_frames(&mut tag);
         if let Some(reason) = unmovable_frames(&tag) {
             return Ok(TagsKept::refused(reason));
         }
@@ -64,7 +103,17 @@ impl TagFormat for Id3 {
             .filter(|frame| frame.text.is_none() && is_raw_native_id(&frame.id))
             .filter(|frame| frame.id != "COMM" || !comment_owned(&frame.payload))
             .filter(|frame| frame.payload.len() > MAX_RAW_NATIVE_BYTES)
-            .map(|frame| (format!("id3:{}", frame.id), LeftAlone::OverSizeLimit))
+            .map(|frame| {
+                let key = if frame.id == "COMM" {
+                    match comment_description(&frame.payload) {
+                        Some(desc) => format!("id3:COMM:{desc}"),
+                        None => "id3:COMM".to_owned(),
+                    }
+                } else {
+                    format!("id3:{}", frame.id)
+                };
+                (key, LeftAlone::OverSizeLimit)
+            })
             .collect();
         Ok(TagsKept {
             refusal: None,
@@ -184,14 +233,39 @@ impl TagFormat for Id3 {
     }
 }
 
+/// Deduplicate exact-identical text frames (non-conflicting, matching status)
+/// and exact byte-identical non-APIC raw frames (matching status) so lossless
+/// deduplication matches what lofty writes and `verify_id3` proves zero
+/// information loss.
+fn dedup_identical_frames(tag: &mut DeepId3) {
+    let mut seen_text: std::collections::HashSet<(String, FrameStatus)> =
+        std::collections::HashSet::new();
+    let mut seen_raw: std::collections::HashSet<(String, Vec<u8>, FrameStatus)> =
+        std::collections::HashSet::new();
+    tag.frames.retain(|frame| {
+        if frame.text.is_some() {
+            let key = frame_key(frame);
+            if tag.conflicting_text_keys.contains(&key) {
+                return true;
+            }
+            seen_text.insert((key, frame.status))
+        } else if frame.id == "APIC" {
+            true
+        } else {
+            seen_raw.insert((frame.id.clone(), frame.payload.clone(), frame.status))
+        }
+    });
+}
+
 /// The date the tag editor reads from an ID3v2.3 tag that also holds the
 /// v2.4 `TDRC` frame (`tag_bytes` from the start of the file). `None` for
 /// any other tag, or one the editor cannot read.
 pub(crate) fn mixed_v23_date(tag_bytes: &[u8]) -> Option<String> {
-    let tag = parse_id3_deep(tag_bytes).ok()??;
+    let mut tag = parse_id3_deep(tag_bytes).ok()??;
     if tag.major != 3 || id3_text(&tag, "TDRC").is_none() {
         return None;
     }
+    dedup_identical_frames(&mut tag);
     match id3_read(&as_saved(tag).ok()?, TagField::Date) {
         FieldRead::Values(values) => values.into_iter().next(),
         FieldRead::Absent | FieldRead::Opaque => None,
@@ -253,6 +327,50 @@ fn id3_native(tag: &DeepId3) -> BTreeMap<String, Vec<String>> {
     ids.sort_unstable();
     ids.dedup();
     for id in ids {
+        if id == "COMM" {
+            let mut described: BTreeMap<String, Vec<&[u8]>> = BTreeMap::new();
+            let mut undecodable: Vec<&[u8]> = Vec::new();
+            for payload in native_pool(&tag.frames, id) {
+                match comment_description(payload) {
+                    Some(desc) => described.entry(desc).or_default().push(payload),
+                    None => undecodable.push(payload),
+                }
+            }
+            for (desc, payloads) in described {
+                let (listed, _) = raw_listing(&payloads);
+                if listed.is_empty() {
+                    continue;
+                }
+                out.insert(
+                    format!("id3:COMM:{desc}"),
+                    listed
+                        .into_iter()
+                        .map(|payload| {
+                            base64::Engine::encode(
+                                &base64::engine::general_purpose::STANDARD,
+                                payload,
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            let (listed, _) = raw_listing(&undecodable);
+            if !listed.is_empty() {
+                out.insert(
+                    "id3:COMM".to_owned(),
+                    listed
+                        .into_iter()
+                        .map(|payload| {
+                            base64::Engine::encode(
+                                &base64::engine::general_purpose::STANDARD,
+                                payload,
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            continue;
+        }
         let (listed, _) = raw_listing(&native_pool(&tag.frames, id));
         if listed.is_empty() {
             continue;
@@ -303,12 +421,71 @@ fn native_pool<'a>(frames: &'a [Id3FrameTruth], id: &str) -> Vec<&'a [u8]> {
         .collect()
 }
 
+/// Every `COMM` frame after a description-scoped `id3:COMM:<desc>` edit:
+/// replaces only `COMM` frames matching `desc` (exact case-sensitive match,
+/// matching the key emitted by `id3_native`), leaving owned empty-description
+/// comments, other described `COMM` frames, and undecodable `COMM` frames
+/// untouched.
+pub(super) fn raw_after_comm_desc(
+    current: &[Vec<u8>],
+    desc: &str,
+    payloads: &[Vec<u8>],
+) -> Vec<Vec<u8>> {
+    let mut matching: Vec<&[u8]> = Vec::new();
+    let mut kept: Vec<Vec<u8>> = Vec::new();
+    for frame in current {
+        if comment_description(frame)
+            .as_deref()
+            .is_some_and(|held| held == desc)
+        {
+            matching.push(frame.as_slice());
+        } else {
+            kept.push(frame.clone());
+        }
+    }
+    let (_, left) = raw_listing(&matching);
+    kept.extend(left.into_iter().map(<[u8]>::to_vec));
+    kept.extend(payloads.iter().cloned());
+    kept
+}
+
 /// Every frame of a raw id after a native edit of it, starting from
 /// `current`: the listed frames give way to `payloads`, the rest stay.
 /// A `COMM` edit leaves the comment field's frames alone unless it
 /// carries one itself: a native item recorded before the comment was a
 /// field listed those frames too, and replaying it puts them back.
+/// For undecodable `COMM` payloads (emitted under `"id3:COMM"`), only the
+/// undecodable pool is replaced when described `COMM` frames exist alongside
+/// them (both during scrubbing and when restoring undecodable frames), while
+/// legacy `"id3:COMM"` snapshots carrying described frames still replay cleanly.
 pub(super) fn raw_after(current: &[Vec<u8>], id: &str, payloads: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    if id == "COMM" {
+        let replaces_owned = payloads.iter().any(|payload| comment_owned(payload));
+        let carries_described = payloads
+            .iter()
+            .any(|payload| comment_description(payload).is_some());
+        let has_undecodable = current
+            .iter()
+            .any(|payload| !comment_owned(payload) && comment_description(payload).is_none());
+        let carries_undecodable = payloads
+            .iter()
+            .any(|payload| !comment_owned(payload) && comment_description(payload).is_none());
+        if !replaces_owned && !carries_described && (has_undecodable || carries_undecodable) {
+            let mut pool: Vec<&[u8]> = Vec::new();
+            let mut kept: Vec<Vec<u8>> = Vec::new();
+            for frame in current {
+                if !comment_owned(frame) && comment_description(frame).is_none() {
+                    pool.push(frame.as_slice());
+                } else {
+                    kept.push(frame.clone());
+                }
+            }
+            let (_, left) = raw_listing(&pool);
+            kept.extend(left.into_iter().map(<[u8]>::to_vec));
+            kept.extend(payloads.iter().cloned());
+            return kept;
+        }
+    }
     let replaces_owned = id == "COMM" && payloads.iter().any(|payload| comment_owned(payload));
     let (pool, mut kept): (Vec<&[u8]>, Vec<Vec<u8>>) = if id == "COMM" && !replaces_owned {
         let (owned, rest): (Vec<&Vec<u8>>, Vec<&Vec<u8>>) =
@@ -533,14 +710,18 @@ pub(super) fn id3_read_as(tag: &DeepId3, field: TagField, v23: bool) -> FieldRea
         }
         Id3Target::People(id, role) => {
             let mut owned: Vec<(String, String)> = Vec::new();
-            for source in people_sources(id, role) {
+            for (index, source) in people_sources(id, role).into_iter().enumerate() {
                 match people_pairs(tag, source) {
                     Ok(pairs) => owned.extend(
                         pairs
                             .into_iter()
                             .filter(|(pair_role, _)| role_owns(source, role, pair_role)),
                     ),
-                    Err(_) => return FieldRead::Opaque,
+                    // Only the primary frame being read poisons this field as
+                    // opaque; a malformed secondary fallback (e.g. odd-count
+                    // TIPL when reading TMCL performers) is left untouched.
+                    Err(_) if index == 0 => return FieldRead::Opaque,
+                    Err(_) => {}
                 }
             }
             let values: Vec<String> = owned
@@ -657,26 +838,20 @@ fn verify_id3(
                 ));
             }
             let strip = |mut map: BTreeMap<String, Vec<Vec<u8>>>| {
-                for key in &edited {
-                    map.remove(key);
-                }
+                map.retain(|key, _| !is_edited_key(key, &edited));
                 map
             };
             let mut before_ids = key_multiset(&before.frames);
             let mut after_ids = key_multiset(&after.frames);
-            for key in &edited {
-                before_ids.remove(key);
-                after_ids.remove(key);
-            }
+            before_ids.retain(|key, _| !is_edited_key(key, &edited));
+            after_ids.retain(|key, _| !is_edited_key(key, &edited));
             if before_ids != after_ids {
                 return mismatch(format!("frames changed outside {edited:?}"));
             }
             let mut before_text = text_map(&before.frames);
             let mut after_text = text_map(&after.frames);
-            for key in &edited {
-                before_text.remove(key);
-                after_text.remove(key);
-            }
+            before_text.retain(|key, _| !is_edited_key(key, &edited));
+            after_text.retain(|key, _| !is_edited_key(key, &edited));
             if before_text != after_text {
                 return mismatch("untouched text changed".to_owned());
             }
@@ -771,7 +946,9 @@ fn verify_id3(
 }
 
 pub(super) fn text_map(frames: &[Id3FrameTruth]) -> BTreeMap<String, Vec<String>> {
-    // The deep parse refuses duplicate text keys, so each key is unique.
+    // Untouched duplicate text keys are either deduplicated in `prepare`
+    // (exact duplicates) or refused before save (conflicting duplicates);
+    // edited keys are stripped before comparing maps in `verify_id3`.
     frames
         .iter()
         .filter_map(|frame| {
@@ -818,13 +995,22 @@ fn status_map(frames: &[Id3FrameTruth]) -> BTreeMap<String, Vec<(Vec<u8>, FrameS
     map
 }
 
+/// Matches `id3_edit::apply` and `Id3::check_edits`: `TXXX:` edits replace
+/// every `TXXX` frame whose description matches ASCII-case-insensitively.
+fn is_edited_key(candidate: &str, edited: &[String]) -> bool {
+    edited.iter().any(|key| {
+        key == candidate
+            || (candidate.starts_with("TXXX:")
+                && key.starts_with("TXXX:")
+                && key[5..].eq_ignore_ascii_case(&candidate[5..]))
+    })
+}
+
 fn strip_status(
     mut map: BTreeMap<String, Vec<(Vec<u8>, FrameStatus)>>,
     edited: &[String],
 ) -> BTreeMap<String, Vec<(Vec<u8>, FrameStatus)>> {
-    for key in edited {
-        map.remove(key);
-    }
+    map.retain(|key, _| !is_edited_key(key, edited));
     map
 }
 

@@ -39,7 +39,8 @@ use super::decide::COMPLETE_TRACK;
 use super::distance::Distance;
 use super::model::{LocalAlbum, LocalTrack, Release, ReleaseTrack, credit_text};
 use super::strings::{
-    artist_dist, artist_subset, basic_dist, isrc_key, string_dist, strip_edition_words, undecorated,
+    artist_dist, artist_subset, basic_dist, extract_live_date, isrc_key, string_dist,
+    strip_edition_words, strip_featuring_boundary, undecorated,
 };
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 
@@ -243,12 +244,45 @@ fn score(
                     .any(|candidate| candidate.id.eq_ignore_ascii_case(id))
         })
     };
-    let set_aside: Vec<bool> = local
+    // A track id the release the file names does not carry: a veto, unless
+    // the file's recording is on the release, OR the file has no recording id
+    // and its title + duration closely match a unique track on this release
+    // (waived only for that specific track column).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TrackIdWaiver {
+        None,
+        AnyColumn,
+        OnlyColumn(usize),
+    }
+    let unique_title_length_match = |track: &LocalTrack| -> Option<usize> {
+        let mut matches = release.tracks.iter().enumerate().filter(|(_, candidate)| {
+            let length_fits = match (track.duration_secs, candidate.length_ms) {
+                (Some(seconds), Some(length_ms)) => {
+                    (seconds - length_ms as f64 / 1000.0).abs() <= LENGTH_GRACE_SECS
+                }
+                _ => false,
+            };
+            title_fits(&track.title, &candidate.title) && length_fits
+        });
+        let (column, _) = matches.next()?;
+        matches.next().is_none().then_some(column)
+    };
+    let set_aside: Vec<TrackIdWaiver> = local
         .tracks
         .iter()
         .zip(&recordings)
         .map(|(track, recording)| {
-            foreign_track_id(track) && recording.as_ref().is_some_and(on_release)
+            if !foreign_track_id(track) {
+                TrackIdWaiver::None
+            } else if recording.as_ref().is_some_and(on_release) {
+                TrackIdWaiver::AnyColumn
+            } else if recording.is_none()
+                && let Some(column) = unique_title_length_match(track)
+            {
+                TrackIdWaiver::OnlyColumn(column)
+            } else {
+                TrackIdWaiver::None
+            }
         })
         .collect();
     // The tracks each file's ISRC places it on, where its ids are
@@ -296,7 +330,12 @@ fn score(
                     None => RecordingId::Absent,
                 }
             };
-            let track_id = if set_aside[row] || !isrc_tracks[row].is_empty() {
+            let waived_here = match set_aside[row] {
+                TrackIdWaiver::None => false,
+                TrackIdWaiver::AnyColumn => true,
+                TrackIdWaiver::OnlyColumn(target) => target == column,
+            };
+            let track_id = if waived_here || !isrc_tracks[row].is_empty() {
                 TrackId::SetAside
             } else if claims_release(track) {
                 TrackId::Binding
@@ -359,11 +398,20 @@ fn score(
                 local: row,
                 kind: ConflictKind::Recording,
             });
-        } else if !set_aside[row] && foreign_track_id(track) {
-            conflicts.push(Conflict {
-                local: row,
-                kind: ConflictKind::ReleaseTrack,
-            });
+        } else if foreign_track_id(track) {
+            let waived = match set_aside[row] {
+                TrackIdWaiver::None => false,
+                TrackIdWaiver::AnyColumn => true,
+                TrackIdWaiver::OnlyColumn(target) => pairs
+                    .iter()
+                    .any(|pair| pair.local == row && pair.track == target),
+            };
+            if !waived {
+                conflicts.push(Conflict {
+                    local: row,
+                    kind: ConflictKind::ReleaseTrack,
+                });
+            }
         }
     }
 
@@ -377,14 +425,39 @@ fn score(
     if let Some(year) = local.year
         && release.year().is_some()
     {
-        let matches = Some(year) == release.year() || Some(year) == release.original_year();
-        distance.add_bool("year", !matches);
+        let min_delta = [release.year(), release.original_year()]
+            .into_iter()
+            .flatten()
+            .map(|candidate| year.abs_diff(candidate))
+            .min();
+        if let Some(delta) = min_delta {
+            distance.add("year", (delta as f64 / 2.0).min(1.0));
+        }
     }
-    // The catalog keeps no disc total, so a partial set of a multi-disc
-    // release cannot be told from a single disc: only a disc number the
-    // release does not have counts against it.
+    let local_live_date = extract_live_date(&local.title).or_else(|| {
+        local.folder.as_deref().and_then(|folder| {
+            let leaf = folder.rsplit(['/', '\\']).next().unwrap_or(folder);
+            extract_live_date(leaf)
+        })
+    });
+    let release_live_date = extract_live_date(&release.title).or_else(|| {
+        release
+            .disambiguation
+            .as_deref()
+            .and_then(extract_live_date)
+    });
+    if let (Some(local_date), Some(release_date)) = (local_live_date, release_live_date)
+        && local_date != release_date
+    {
+        distance.add_bool("live_date", true);
+    }
     if !release.media.is_empty() {
-        distance.add_bool("media_count", local.max_disc() > release.media.len());
+        let mismatch = local.max_disc() > release.media.len()
+            || local
+                .hints
+                .total_discs
+                .is_some_and(|total| total as usize != release.media.len());
+        distance.add_bool("media_count", mismatch);
     }
     if let Some(tagged) = local.tagged_release() {
         distance.add_bool("album_id", !release.answers_to(&tagged));
@@ -749,25 +822,51 @@ fn track_distance(
             distance.add_bool("recording_id", !heard);
             if heard && support == Support::Description {
                 support = Support::Fingerprint;
+            } else if track_id == TrackId::SetAside && support == Support::Description {
+                support = Support::TrackIdElsewhere;
             }
         }
-        RecordingId::Absent => {}
+        RecordingId::Absent => {
+            if track_id == TrackId::SetAside {
+                support = Support::TrackIdElsewhere;
+            }
+        }
     }
     distance.add("track_title", title_dist(&local.title, &candidate.title));
-    if various && !local.artist.trim().is_empty() {
-        distance.add(
-            "track_artist",
-            artist_dist(&local.artist, &credit_text(&candidate.artists)),
-        );
+    if !local.artist.trim().is_empty() {
+        let release_artist = credit_text(&candidate.artists);
+        if various {
+            distance.add("track_artist", artist_dist(&local.artist, &release_artist));
+        } else if !release_artist.is_empty() {
+            fn strip_the(name: &str) -> &str {
+                let trimmed = name.trim();
+                if trimmed
+                    .as_bytes()
+                    .get(..4)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"the "))
+                {
+                    trimmed[4..].trim()
+                } else {
+                    trimmed
+                }
+            }
+            let solo_artist_dist = artist_dist(
+                strip_the(strip_featuring_boundary(&local.artist)),
+                strip_the(strip_featuring_boundary(&release_artist)),
+            );
+            if solo_artist_dist > 0.0 {
+                distance.add("track_artist_solo", solo_artist_dist);
+            }
+        }
     }
     if let Some(fits) = index_fits(local, candidate) {
         distance.add_bool("track_index", !fits);
     }
     if let (Some(seconds), Some(length_ms)) = (local.duration_secs, candidate.length_ms) {
         let gap = (seconds - length_ms as f64 / 1000.0).abs();
-        if matches!(support, Support::Description | Support::Isrc)
-            && gap > LENGTH_GRACE_SECS + LENGTH_MAX_SECS
-        {
+        let enforce_length_veto = matches!(support, Support::Description | Support::Isrc)
+            || (support == Support::TrackIdElsewhere && matches!(recording, RecordingId::Absent));
+        if enforce_length_veto && gap > LENGTH_GRACE_SECS + LENGTH_MAX_SECS {
             return None;
         }
         distance.add_ratio(
@@ -934,5 +1033,257 @@ mod tests {
         };
         assert!(!match_release(&album(None), &release, &HashMap::new()).names_agree);
         assert!(match_release(&album(Some("recording-1")), &release, &HashMap::new()).names_agree);
+    }
+
+    #[test]
+    fn live_date_graded_year_symmetric_media_count_and_solo_track_artist() {
+        use crate::matching::{CreditedArtist, EditionHints, ReleaseMedium};
+
+        // 1. Live-show date disagreement adds heavy live_date penalty (weight 5.0).
+        let mut live_release = release_of(&[("Opening", 240)]);
+        live_release.title = "Live at Brixton 1995-03-15".to_owned();
+        live_release.date = Some("1995-03-15".to_owned());
+        live_release.media = vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 1,
+        }];
+        let mut live_local = LocalAlbum {
+            title: "Live at Brixton".to_owned(),
+            folder: Some("Band/1995-03-14 Brixton".to_owned()),
+            tracks: vec![LocalTrack {
+                id: "t1".to_owned(),
+                title: "Opening".to_owned(),
+                track_number: 1,
+                disc_number: 1,
+                duration_secs: Some(240.0),
+                ..LocalTrack::default()
+            }],
+            ..LocalAlbum::default()
+        };
+        let mismatched = match_release(&live_local, &live_release, &HashMap::new());
+        assert!(
+            mismatched
+                .distance
+                .shares_excluding(&[])
+                .iter()
+                .any(|s| s.name == "live_date"),
+            "disagreeing live dates must trigger live_date penalty"
+        );
+        assert!(mismatched.library_distance() > 0.35);
+
+        live_local.folder = Some("Band/1995-03-15 Brixton".to_owned());
+        let matching_live = match_release(&live_local, &live_release, &HashMap::new());
+        assert!(
+            !matching_live
+                .distance
+                .shares_excluding(&[])
+                .iter()
+                .any(|s| s.name == "live_date"),
+            "matching live dates must not penalize"
+        );
+
+        // 2. Graded year penalty softens 1-year release-date drift (0 -> 0.0,
+        // 1 -> 0.5, >=2 -> 1.0) on dated releases while skipping undated ones.
+        let mut dated = release_of(&[("Opening", 240)]);
+        dated.date = Some("1990-01-01".to_owned());
+        dated.original_date = Some("1990-01-01".to_owned());
+        let year_local = |year: i32| LocalAlbum {
+            title: "Night Shift".to_owned(),
+            year: Some(year),
+            tracks: vec![LocalTrack {
+                id: "t1".to_owned(),
+                title: "Opening".to_owned(),
+                track_number: 1,
+                disc_number: 1,
+                duration_secs: Some(240.0),
+                ..LocalTrack::default()
+            }],
+            ..LocalAlbum::default()
+        };
+        let d0 = match_release(&year_local(1990), &dated, &HashMap::new()).library_distance();
+        let d1 = match_release(&year_local(1991), &dated, &HashMap::new()).library_distance();
+        let d2 = match_release(&year_local(1992), &dated, &HashMap::new()).library_distance();
+        let d10 = match_release(&year_local(2000), &dated, &HashMap::new()).library_distance();
+        assert_eq!(d0, 0.0);
+        assert!(d1 > d0 && d1 < d2, "d0={d0} d1={d1} d2={d2}");
+        assert!(
+            (d2 - d10).abs() < 1e-9,
+            "capped at 1.0 from 2 years onward: d2={d2} d10={d10}"
+        );
+
+        // 3. Symmetric media_count: penalizes 1-disc vs 2-disc ONLY when total_discs is Some.
+        let mut two_disc = release_of(&[("Opening", 240)]);
+        two_disc.media = vec![
+            ReleaseMedium {
+                position: 1,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: 1,
+            },
+            ReleaseMedium {
+                position: 2,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: 0,
+            },
+        ];
+        let mut unknown_total = year_local(1990);
+        unknown_total.year = None;
+        let mut one_disc_tagged = unknown_total.clone();
+        one_disc_tagged.hints = EditionHints::of_file(None, None, None, None, Some(1), 1);
+        assert_eq!(one_disc_tagged.hints.total_discs, Some(1));
+        assert!(
+            !match_release(&unknown_total, &two_disc, &HashMap::new())
+                .distance
+                .shares_excluding(&[])
+                .iter()
+                .any(|s| s.name == "media_count")
+        );
+        assert!(
+            match_release(&one_disc_tagged, &two_disc, &HashMap::new())
+                .distance
+                .shares_excluding(&[])
+                .iter()
+                .any(|s| s.name == "media_count")
+        );
+
+        // 4. Non-VA track_artist_solo strips featuring and lightly penalizes wrong artist.
+        let mut solo_rel = release_of(&[("Opening", 240)]);
+        solo_rel.artists = vec![CreditedArtist {
+            id: "a1".to_owned(),
+            name: "Alice".to_owned(),
+            ..CreditedArtist::default()
+        }];
+        solo_rel.tracks[0].artists = solo_rel.artists.clone();
+        let solo_local = |track_artist: &str| LocalAlbum {
+            title: "Night Shift".to_owned(),
+            artist: "Alice".to_owned(),
+            tracks: vec![LocalTrack {
+                id: "t1".to_owned(),
+                title: "Opening".to_owned(),
+                artist: track_artist.to_owned(),
+                track_number: 1,
+                disc_number: 1,
+                duration_secs: Some(240.0),
+                ..LocalTrack::default()
+            }],
+            ..LocalAlbum::default()
+        };
+        let feat_pair = match_release(&solo_local("Alice feat. Guest"), &solo_rel, &HashMap::new())
+            .pair_for(0)
+            .expect("paired")
+            .distance;
+        let wrong_pair = match_release(&solo_local("Different Band"), &solo_rel, &HashMap::new())
+            .pair_for(0)
+            .expect("paired")
+            .distance;
+        assert_eq!(
+            feat_pair, 0.0,
+            "featuring variation must not penalize solo track"
+        );
+        let the_pair = match_release(&solo_local("The Alice"), &solo_rel, &HashMap::new())
+            .pair_for(0)
+            .expect("paired")
+            .distance;
+        assert_eq!(
+            the_pair, 0.0,
+            "leading 'The ' variation must not penalize solo track"
+        );
+        // Non-ASCII artist names whose byte offset 4 falls mid-character must not panic.
+        let mut hangul_rel = solo_rel.clone();
+        hangul_rel.tracks[0].artists[0].name = "볼빨간사춘기".to_owned();
+        let hangul_pair = match_release(&solo_local("볼빨간사춘기"), &hangul_rel, &HashMap::new())
+            .pair_for(0)
+            .expect("paired")
+            .distance;
+        assert_eq!(hangul_pair, 0.0, "multi-byte UTF-8 artist matches cleanly");
+        assert!(
+            wrong_pair > 0.0 && wrong_pair < 0.2,
+            "wrong track artist gets gentle solo penalty: {wrong_pair}"
+        );
+    }
+
+    #[test]
+    fn live_date_ignores_release_publication_date_and_dated_ancestor_folders() {
+        use crate::matching::ReleaseMedium;
+
+        // (a) Official live album published years after the concert date must
+        // NOT trigger live_date when only release.date carries a later date.
+        let mut official_live = release_of(&[("Opening", 240)]);
+        official_live.title = "Live at Brixton".to_owned();
+        official_live.disambiguation = None;
+        official_live.date = Some("2005-11-01".to_owned());
+        official_live.media = vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 1,
+        }];
+        let local_concert = LocalAlbum {
+            title: "Live at Brixton 1995-03-14".to_owned(),
+            tracks: vec![LocalTrack {
+                id: "t1".to_owned(),
+                title: "Opening".to_owned(),
+                track_number: 1,
+                disc_number: 1,
+                duration_secs: Some(240.0),
+                ..LocalTrack::default()
+            }],
+            ..LocalAlbum::default()
+        };
+        let official_match = match_release(&local_concert, &official_live, &HashMap::new());
+        assert!(
+            !official_match
+                .distance
+                .shares_excluding(&[])
+                .iter()
+                .any(|s| s.name == "live_date"),
+            "release.date must not be treated as a concert live_date"
+        );
+
+        // (b) A dated ancestor folder (e.g. 2024-01-15/Artist/Album) must NOT
+        // inject a live date when the leaf album folder has no date.
+        let mut show_release = release_of(&[("Opening", 240)]);
+        show_release.title = "Live at Brixton 1995-03-15".to_owned();
+        let dated_ancestor = LocalAlbum {
+            title: "Live at Brixton".to_owned(),
+            folder: Some("2024-01-15/Artist/Live at Brixton".to_owned()),
+            tracks: vec![LocalTrack {
+                id: "t1".to_owned(),
+                title: "Opening".to_owned(),
+                track_number: 1,
+                disc_number: 1,
+                duration_secs: Some(240.0),
+                ..LocalTrack::default()
+            }],
+            ..LocalAlbum::default()
+        };
+        let ancestor_match = match_release(&dated_ancestor, &show_release, &HashMap::new());
+        assert!(
+            !ancestor_match
+                .distance
+                .shares_excluding(&[])
+                .iter()
+                .any(|s| s.name == "live_date"),
+            "dated ancestor folder must not trigger live_date"
+        );
+
+        // And evidence::local_album stores only the leaf folder name.
+        let facts = crate::identify::models::LocalAlbumFacts {
+            local_album_id: "a-leaf".to_owned(),
+            title: "Live at Brixton".to_owned(),
+            album_artist_name: "Artist".to_owned(),
+            tracks: vec![crate::identify::models::LocalTrackFacts {
+                local_track_id: "t1".to_owned(),
+                title: "Opening".to_owned(),
+                relative_path: "2024-01-15/Artist/Live at Brixton/01.flac".to_owned(),
+                ..crate::identify::models::LocalTrackFacts::default()
+            }],
+            ..crate::identify::models::LocalAlbumFacts::default()
+        };
+        let built = crate::identify::evidence::local_album(&facts, &HashMap::new());
+        assert_eq!(built.folder.as_deref(), Some("Live at Brixton"));
     }
 }

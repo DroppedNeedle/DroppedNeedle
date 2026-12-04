@@ -25,7 +25,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::activation::{
-    ActivationHealth, activation_health, activation_is_current, validate_root_assignments,
+    ActivationHealth, activation_health, activation_is_current_for_root, validate_root_assignments,
 };
 use super::bundle::{
     PROFILE_BUNDLE_MIME_TYPE, PortableScript, export_profile_bundle, materialize_profile_bundle,
@@ -35,7 +35,8 @@ use super::bundle::{
 use super::impact::{ChangeImpact, active_automatic, classify};
 use super::invalid;
 use super::normalize::{
-    is_field_name, migration_carry, normalize_changes, normalize_stored, validate_preset_provenance,
+    is_field_name, migration_carry_with_roots, normalize_changes, normalize_stored,
+    validate_preset_provenance,
 };
 use super::presets::{MANAGED_FIELDS, PresetDiff, initial_settings, migrate_presets, preset_diff};
 use super::retired::carry_removed_options;
@@ -72,12 +73,26 @@ const STALE_SETTINGS: &str =
 /// Library Management operations over the config store.
 pub struct LibraryManagementService {
     store: Arc<ConfigStore>,
+    db: droppedneedle_kernel::db::Db,
+    clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
 }
 
 impl LibraryManagementService {
-    /// Build over the shared store.
+    /// Build over the shared store, using the store's own database and clock.
     pub fn new(store: Arc<ConfigStore>) -> Self {
-        Self { store }
+        let db = store.db().clone();
+        let clock = store.clock().clone();
+        Self { store, db, clock }
+    }
+
+    /// Build over `store`, targeting `db` and `clock` for automatic-management
+    /// wakeups after settings saves.
+    pub fn with_library(
+        store: Arc<ConfigStore>,
+        db: droppedneedle_kernel::db::Db,
+        clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
+    ) -> Self {
+        Self { store, db, clock }
     }
 
     fn config(&self, error: droppedneedle_kernel::runtime_config::ConfigError) -> SettingsError {
@@ -158,6 +173,7 @@ impl LibraryManagementService {
             managed_fields: managed_field_catalog(),
             recycle_bin_warning: None,
             settings_unreadable: false,
+            organize_job_id: None,
         }
     }
 
@@ -197,8 +213,8 @@ impl LibraryManagementService {
     }
 
     /// Normalize a candidate against the current settings: recompute
-    /// revisions, carry or clear activation pins (never trusted from the
-    /// client), then validate.
+    /// revisions, carry, auto-repin (on Harmless/Narrowing drift), or clear
+    /// activation pins (never trusted from the client), then validate.
     fn normalized_candidate(
         &self,
         current: &LibraryManagement,
@@ -206,7 +222,27 @@ impl LibraryManagementService {
     ) -> Result<LibraryManagement, SettingsError> {
         let mut candidate = proposed;
         candidate.preset_catalog_version = current.preset_catalog_version;
-        migration_carry(current, &mut candidate, &current.default_profile_id)?;
+        let normalized_lib = self
+            .library()
+            .ok()
+            .and_then(|lib| crate::policy::normalize(&lib).ok());
+        let root_policy_revisions: Option<BTreeMap<String, String>> =
+            normalized_lib.as_ref().map(|normalized| {
+                normalized
+                    .library_roots
+                    .iter()
+                    .map(|root| (root.id.clone(), crate::policy::root_revision(root)))
+                    .collect()
+            });
+        let global_policy_revision: Option<String> =
+            normalized_lib.as_ref().map(crate::policy::revision);
+        migration_carry_with_roots(
+            current,
+            &mut candidate,
+            &current.default_profile_id,
+            root_policy_revisions.as_ref(),
+            global_policy_revision.as_deref(),
+        )?;
         normalize_changes(&mut candidate, current)?;
         validate_preset_provenance(current, &candidate)?;
         Ok(candidate)
@@ -265,6 +301,7 @@ impl LibraryManagementService {
         self.store
             .save_blocking(candidate.clone())
             .map_err(|error| self.config(error))?;
+        self.wake_blocked_previews();
         tracing::info!("the unreadable Library Management settings were replaced by a save");
         Ok(Self::response(candidate))
     }
@@ -347,7 +384,37 @@ impl LibraryManagementService {
     ) -> Result<LibraryManagementSettingsResponse, SettingsError> {
         self.check_candidate(current, current_revision, &candidate)?;
         self.commit(current_revision, candidate.clone())?;
+        self.wake_blocked_previews();
         Ok(Self::response(candidate))
+    }
+
+    /// Wake any automatic albums parked on `PREVIEW_BLOCKED` after a settings
+    /// save commits so fixed profile or folder settings take effect promptly.
+    fn wake_blocked_previews(&self) {
+        let now = self.clock.now_secs();
+        let woken = self.db.write_blocking(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "management.wake_blocked_previews",
+            |tx| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(crate::management::automatic::wake(
+                    tx,
+                    Some("PREVIEW_BLOCKED"),
+                    now,
+                )?)
+            },
+        );
+        match woken {
+            Ok(count) if count > 0 => {
+                crate::jobs::wake(
+                    &crate::scan::watcher::WorkWakeups::from_shared(self.db.topic_wakeups()),
+                    crate::jobs::OperationKind::LibraryManagement,
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "blocked automatic previews not woken after settings save");
+            }
+        }
     }
 
     /// Refuse a candidate whose folders do not validate, or that gives an
@@ -358,7 +425,17 @@ impl LibraryManagementService {
         current_revision: &str,
         candidate: &LibraryManagement,
     ) -> Result<(), SettingsError> {
-        let policy_revision = validate_root_assignments(candidate, &self.library()?)?;
+        let library = self.library()?;
+        let policy_revision = validate_root_assignments(candidate, &library)?;
+        let root_revisions: BTreeMap<String, String> = crate::policy::normalize(&library)
+            .map(|normalized| {
+                normalized
+                    .library_roots
+                    .iter()
+                    .map(|root| (root.id.clone(), crate::policy::root_revision(root)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let impact = classify(current, candidate, Some(current_revision));
         if impact.preview_required {
             for root_id in &impact.affected_root_ids {
@@ -372,13 +449,21 @@ impl LibraryManagementService {
                 if !active_automatic(Some(assignment)) {
                     continue;
                 }
-                let confirmed = activation_is_current(candidate, assignment, &policy_revision)
-                    && assignment.activation_settings_revision.as_deref() == Some(current_revision);
+                let root_rev = root_revisions.get(&assignment.root_id).map(String::as_str);
+                let confirmed = activation_is_current_for_root(
+                    candidate,
+                    assignment,
+                    root_rev,
+                    &policy_revision,
+                ) && assignment.activation_settings_revision.as_deref()
+                    == Some(current_revision);
                 if !confirmed {
-                    return Err(invalid(
-                        "A current Library Management dry run must be confirmed before this \
-                         automatic change can be enabled.",
-                    ));
+                    return Err(SettingsError::ActivationConfirmationRequired {
+                        message:
+                            "A current Library Management dry run must be confirmed before this \
+                                  automatic change can be enabled."
+                                .to_owned(),
+                    });
                 }
             }
         }

@@ -47,7 +47,7 @@
 		<EmptyState
 			icon={Music}
 			title="Your library is empty"
-			description="Add a library path in Settings, then open Controls to start a scan."
+			description="Add a library path in Settings, then open Manage library to start a scan."
 		/>
 	{:else}
 		<EmptyState

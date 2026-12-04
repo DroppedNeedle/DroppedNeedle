@@ -18,6 +18,7 @@
 //!   cookie mutations against the effective origin (forwarded host and scheme
 //!   only from trusted proxies) and the addresses saved in the
 //!   `public_address` setting (-> 403).
+//!
 //! Success puts one [`Principal`] in the request extensions, which the
 //! `User`, `Curator` and `Admin` extractors read; role gating itself is
 //! handler-level, as is the per-resource 403-or-404 choice. Only this gate

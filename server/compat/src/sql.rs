@@ -1,4 +1,4 @@
-//! The statements of compat's own tables and reads: saved play queues, bookmarks and
+//! The statements of compat's own tables and reads: saved play queues, bookmarks, shares and
 //! the read of which artists have album art to draw a picture from.
 
 droppedneedle_kernel::sql! {
@@ -43,6 +43,57 @@ droppedneedle_kernel::sql! {
         changed_at = excluded.changed_at";
     /// Delete one bookmark.
     pub(super) DELETE_BOOKMARK = "DELETE FROM compat_bookmarks WHERE user_id = ?1 AND file_id = ?2";
+    /// Make a share.
+    pub(super) PUT_SHARE = "INSERT INTO compat_shares (user_id, description, created_at, expires_at) \
+        VALUES (?1, ?2, ?3, ?4)";
+    /// Add one song to a share.
+    pub(super) PUT_SHARE_TRACK = "INSERT INTO compat_share_tracks (share_id, position, file_id) \
+        VALUES (?1, ?2, ?3)";
+    /// One share, with its owner's role.
+    pub(super) SHARE = "SELECT share.id, share.user_id, share.description, share.created_at, \
+        share.expires_at, share.last_visited_at, share.visit_count, owner.role \
+        FROM compat_shares share JOIN auth_users owner ON owner.id = share.user_id \
+        WHERE share.id = ?1";
+    /// A user's shares, newest first, with their role.
+    pub(super) SHARES_OF = "SELECT share.id, share.user_id, share.description, share.created_at, \
+        share.expires_at, share.last_visited_at, share.visit_count, owner.role \
+        FROM compat_shares share JOIN auth_users owner ON owner.id = share.user_id \
+        WHERE share.user_id = ?1 ORDER BY share.created_at DESC, share.id DESC";
+    pub(super) row ShareColumns for [SHARE, SHARES_OF] {
+        id: i64,
+        user_id: String,
+        description: String,
+        created_at: i64,
+        expires_at: i64,
+        last_visited_at: Option<i64>,
+        visit_count: i64,
+        role: String,
+    }
+    /// The songs of all of a user's shares, by share and in order.
+    pub(super) SHARE_TRACKS_OF = "SELECT track.share_id, track.file_id \
+        FROM compat_share_tracks track JOIN compat_shares share ON share.id = track.share_id \
+        WHERE share.user_id = ?1 ORDER BY track.share_id, track.position";
+    pub(super) row ShareTrackColumns for [SHARE_TRACKS_OF] {
+        share_id: i64,
+        file_id: String,
+    }
+    /// A share's songs in order.
+    pub(super) SHARE_TRACKS = "SELECT file_id FROM compat_share_tracks WHERE share_id = ?1 \
+        ORDER BY position";
+    /// One song of a share, by its position.
+    pub(super) SHARE_TRACK_AT = "SELECT file_id FROM compat_share_tracks \
+        WHERE share_id = ?1 AND position = ?2";
+    /// Change a share's description and expiry, when ?4 may: its owner, or
+    /// any share when ?5 is 1 (an admin).
+    pub(super) UPDATE_SHARE = "UPDATE compat_shares SET description = ?2, expires_at = ?3 \
+        WHERE id = ?1 AND (user_id = ?4 OR ?5 = 1)";
+    /// Delete a share, when ?2 may: its owner, or any share when ?3 is 1.
+    pub(super) DELETE_SHARE = "DELETE FROM compat_shares WHERE id = ?1 AND (user_id = ?2 OR ?3 = 1)";
+    /// Count a visit to a share's page at ?2, unless one was counted less
+    /// than ?3 milliseconds before, so two opens at once count once.
+    pub(super) VISIT_SHARE = "UPDATE compat_shares SET last_visited_at = ?2, \
+        visit_count = visit_count + 1 WHERE id = ?1 \
+        AND (last_visited_at IS NULL OR last_visited_at <= ?2 - ?3)";
     /// Which of some artists (?1, a JSON array) lead or are credited on a
     /// live album with its own art, folder or embedded in an indexed track.
     pub(super) ARTISTS_WITH_LOCAL_ART = "SELECT DISTINCT credit.artist_id FROM ( \

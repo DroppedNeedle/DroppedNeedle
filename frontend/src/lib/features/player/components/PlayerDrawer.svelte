@@ -55,7 +55,7 @@
 	const barShowing = $derived(playerStore.isPlayerVisible && !deckFocus.inView);
 	const bottom = $derived(
 		barShowing
-			? 'calc(var(--ms-bottom-nav-offset) + var(--ms-player-height) + 0.5rem)'
+			? 'calc(var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + 0.5rem)'
 			: 'calc(var(--ms-bottom-nav-offset) + 0.75rem)'
 	);
 

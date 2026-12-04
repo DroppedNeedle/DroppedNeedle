@@ -247,6 +247,8 @@ droppedneedle_kernel::sql! {
              WHERE track_id IN (SELECT value FROM json_each(?1))";
     pub(super) DELETE_PUBLISH_COVER_BASELINES = "DELETE FROM library_publish_cover_baselines \
              WHERE track_id IN (SELECT value FROM json_each(?1))";
+    pub(super) DELETE_PUBLISH_SIDECAR_BASELINES = "DELETE FROM library_publish_sidecar_baselines \
+             WHERE track_id IN (SELECT value FROM json_each(?1))";
     pub(super) DELETE_MGMT_BASELINES = "DELETE FROM library_management_baselines \
              WHERE local_track_id IN (SELECT value FROM json_each(?1))";
     pub(super) DELETE_MGMT_EXCLUSIONS = "DELETE FROM library_management_exclusions \

@@ -52,17 +52,21 @@ mod id3;
 mod id3_bytes;
 mod id3_edit;
 mod id3_upgrade;
+mod inspect;
 mod kept;
 mod mp4;
 mod mp4_edit;
+pub mod raw_header;
 mod v2_captured;
 mod vorbis;
 
-pub use document::{FieldDocument, read_document, read_fields};
+pub use document::{FieldDocument, read_document, read_document_bytes, read_fields};
 pub use edit::accepts;
 pub use id3_bytes::{Id3ByteReport, inspect_id3_bytes, mixed_v23_detail};
-pub use id3_upgrade::id3_lands_as_v23;
+pub use id3_upgrade::{id3_lands_as_v23, id3_lands_as_v23_bytes};
+pub use inspect::{InspectedFile, inspect_file};
 pub use kept::{LeftAlone, PicturesPlan, TagsKept, tags_kept};
+pub use raw_header::{RawHeaderKind, RawHeaderSnapshot};
 pub use v2_captured::{CapturedAtom, CapturedTags, CapturedValue, document_from_captured};
 
 pub(crate) use id3::mixed_v23_date;
@@ -204,8 +208,13 @@ fn error_chain(error: &impl std::error::Error) -> String {
     parts.join(": caused by: ")
 }
 
-type SaveFn =
-    fn(&Path, AudioFormat, &[TagEdit], Option<&[PictureSpec]>) -> Result<SavedInPlace, TagsError>;
+type SaveFn = fn(
+    &Path,
+    AudioFormat,
+    &[TagEdit],
+    Option<&[PictureSpec]>,
+    Option<Vec<u8>>,
+) -> Result<SavedInPlace, TagsError>;
 
 /// The save for this container's tag format, or why it is read-only.
 fn writer(format: AudioFormat) -> Result<SaveFn, Refusal> {
@@ -233,6 +242,25 @@ pub fn writable(format: AudioFormat) -> bool {
 /// Why the save wrapper cannot write this container, if it cannot.
 pub fn check_writable(format: AudioFormat) -> Result<(), Refusal> {
     writer(format).map(|_| ())
+}
+
+/// Read-only preflight proving `at` can be saved with `edits` and `pictures`
+/// without risking data loss or corruption. Performs zero disk writes: checks
+/// container writability, parses the tag header, verifies container bounds,
+/// validates edits, and runs format edit checks (such as conflicting duplicate
+/// ID3 frames and picture preservation) without hashing audio payloads.
+pub fn check_file_writable(
+    at: crate::tags::TrackFile<'_>,
+    edits: &[TagEdit],
+    pictures: Option<&[PictureSpec]>,
+) -> Result<(), TagsError> {
+    let path = at.path();
+    let format = format_for_path(path)?;
+    check_writable(format).map_err(|refusal| refused(path, refusal))?;
+    if edits.is_empty() && pictures.is_none() {
+        return Ok(());
+    }
+    inspect::inspect_file(at, false)?.check_writable(edits, pictures)
 }
 
 /// Apply `edits` to `path` through the full wrapper pipeline, on a copy
@@ -274,7 +302,7 @@ pub fn save_tags_with_pictures(
         });
     }
     let temp = sibling_copy(path)?;
-    let saved = save(&temp, format, edits, pictures).and_then(|saved| {
+    let saved = save(&temp, format, edits, pictures, None).and_then(|saved| {
         fs::rename(&temp, path).map_err(|source| TagsError::Io {
             path: path.display().to_string(),
             source,
@@ -292,28 +320,34 @@ pub fn save_tags_with_pictures(
     saved
 }
 
-/// What a save in place left in the file: the report, and the SHA-256
-/// and size of the bytes saved, from the read that verified them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a save in place left in the file: the report, the SHA-256 and size
+/// of the bytes saved, the post-edit scan metadata parsed from the same
+/// verify buffer, and whether the audio payload was verified byte-identical.
+#[derive(Debug, Clone, PartialEq)]
 pub struct SavedInPlace {
     pub report: SaveReport,
     pub sha256: String,
     pub size: u64,
+    pub tag: super::AudioTag,
+    pub header: super::HeaderInfo,
+    pub audio_verified_unchanged: bool,
 }
 
 /// Apply `edits` (and `pictures`, as [`save_tags_with_pictures`] takes
 /// them) to `path` itself, through the full wrapper pipeline: for a file
 /// that is already a private copy, such as the publisher's journal temp.
-/// A refusal may leave `path` part written. Its extension names the
-/// container.
-pub fn save_in_place(
+/// Reuses `original_bytes` when the caller already read the file during
+/// staging so the pre-edit parse avoids an extra disk read. A refusal may
+/// leave `path` part written. Its extension names the container.
+pub fn save_in_place_with_bytes(
     path: &Path,
     edits: &[TagEdit],
     pictures: Option<&[PictureSpec]>,
+    original_bytes: Option<Vec<u8>>,
 ) -> Result<SavedInPlace, TagsError> {
     let format = format_for_path(path)?;
     let save = writer(format).map_err(|refusal| refused(path, refusal))?;
-    save(path, format, edits, pictures)
+    save(path, format, edits, pictures, original_bytes)
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -428,6 +462,16 @@ trait TagFormat {
         false
     }
 
+    /// Format-specific pre-save edit checks (for example refusing unedited
+    /// conflicting duplicate frames or non-deduplicable frames kept once).
+    fn check_edits(
+        _truth: Option<&Self::Truth>,
+        _edits: &[Self::Edit],
+        _pictures_edited: bool,
+    ) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     /// Write the edits, and the pictures when given, to `temp`.
     fn apply(
         truth: Option<&Self::Truth>,
@@ -457,16 +501,22 @@ fn save_as<F: TagFormat>(
     format: AudioFormat,
     edits: &[TagEdit],
     pictures: Option<&[PictureSpec]>,
+    original_bytes: Option<Vec<u8>>,
 ) -> Result<SavedInPlace, TagsError> {
     // The file's bytes are held only while they are parsed, never across
     // the save.
-    let original_bytes = fs::read(path).map_err(|source| TagsError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
-    let tagged = lofty::read_from_path(path).map_err(|error| TagsError::TagRead {
-        path: path.display().to_string(),
-        reason: error.to_string(),
+    let original_bytes = match original_bytes {
+        Some(bytes) => bytes,
+        None => fs::read(path).map_err(|source| TagsError::Io {
+            path: path.display().to_string(),
+            source,
+        })?,
+    };
+    let tagged = super::read::read_tagged_from_bytes(&original_bytes, path).map_err(|error| {
+        TagsError::TagRead {
+            path: path.display().to_string(),
+            reason: error.to_string(),
+        }
     })?;
     let mut snapshot = Snapshot::<F>::capture(format, &original_bytes)
         .map_err(|refusal| refused(path, refusal))?;
@@ -483,25 +533,34 @@ fn save_as<F: TagFormat>(
     }
     let native = resolve_edits::<F>(snapshot.truth.as_ref(), edits)
         .map_err(|refusal| refused(path, refusal))?;
+    F::check_edits(snapshot.truth.as_ref(), &native, pictures.is_some())
+        .map_err(|refusal| refused(path, refusal))?;
 
     F::apply(snapshot.truth.as_ref(), &tagged, &native, pictures, path)
         .map_err(|refusal| refused(path, refusal))?;
     drop(tagged);
-    // The verify read: its hash is the saved file's.
-    let (after, sha256, size) = {
+    // The verify read: its hash, snapshot, and scan metadata all come from
+    // this one read of the saved file.
+    let (after, sha256, size, tag, header) = {
         let (saved_bytes, sha256) = read_hashed(path)?;
         let after = Snapshot::<F>::capture_saved(format, &saved_bytes)
             .map_err(|refusal| refused(path, refusal))?;
-        (after, sha256, saved_bytes.len() as u64)
+        // The written file must still read as a whole.
+        let after_tagged =
+            super::read::read_tagged_from_bytes(&saved_bytes, path).map_err(|error| {
+                TagsError::TagRead {
+                    path: path.display().to_string(),
+                    reason: error.to_string(),
+                }
+            })?;
+        let (tag, header) =
+            super::read::scan_metadata_from_bytes(&saved_bytes, format, &after_tagged);
+        (after, sha256, saved_bytes.len() as u64, tag, header)
     };
-    // The written file must still read as a whole.
-    lofty::read_from_path(path).map_err(|error| TagsError::TagRead {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    })?;
     snapshot
         .verify_against(&after, &native, pictures)
         .map_err(|refusal| refused(path, refusal))?;
+    let audio_verified_unchanged = snapshot.audio == after.audio;
     File::open(path)
         .and_then(|file| file.sync_all())
         .map_err(|source| TagsError::Io {
@@ -516,6 +575,9 @@ fn save_as<F: TagFormat>(
         },
         sha256,
         size,
+        tag,
+        header,
+        audio_verified_unchanged,
     })
 }
 

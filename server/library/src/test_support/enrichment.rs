@@ -13,6 +13,13 @@ pub struct ScriptedEnrichment {
     pub listenbrainz: Option<Vec<Candidate>>,
     pub lyrics: Option<LyricsFound>,
     pub cover: Option<Cover>,
+    /// Cache-only peek answers for `LocalCacheOnly` tests (`None` = uncached).
+    pub cached_listenbrainz: Option<CachePeek<Vec<Candidate>>>,
+    pub cached_lyrics: Option<CachePeek<Option<LyricsFound>>>,
+    pub cached_cover: Option<CachePeek<Option<Cover>>>,
+    pub cached_edition: Option<CachePeek<Option<Cover>>>,
+    /// Names of live (non-peek) provider calls made on this port.
+    pub live_calls: std::sync::Mutex<Vec<String>>,
     /// What the archive answers for the edition's own cover; `None`
     /// answers that it has none.
     pub edition: std::sync::Mutex<Option<Result<Option<Cover>, String>>>,
@@ -50,10 +57,24 @@ impl EnrichmentPort for ScriptedEnrichment {
         _release_group_mbid: &'a str,
         _background: bool,
     ) -> BoxFuture<'a, Result<GenreAnswer, String>> {
+        if let Ok(mut calls) = self.live_calls.lock() {
+            calls.push("listenbrainz_genres".to_owned());
+        }
         let answer = Ok(self
             .listenbrainz
             .clone()
             .map_or(GenreAnswer::Off, GenreAnswer::Genres));
+        Box::pin(async move { answer })
+    }
+
+    fn peek_listenbrainz_genres<'a>(
+        &'a self,
+        _release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Vec<Candidate>>> {
+        let answer = self
+            .cached_listenbrainz
+            .clone()
+            .unwrap_or(CachePeek::Uncached);
         Box::pin(async move { answer })
     }
 
@@ -62,7 +83,18 @@ impl EnrichmentPort for ScriptedEnrichment {
         _query: &'a LyricsQuery,
         _background: bool,
     ) -> BoxFuture<'a, Result<Option<LyricsFound>, String>> {
+        if let Ok(mut calls) = self.live_calls.lock() {
+            calls.push("lyrics".to_owned());
+        }
         let answer = Ok(self.lyrics.clone());
+        Box::pin(async move { answer })
+    }
+
+    fn peek_lyrics<'a>(
+        &'a self,
+        _query: &'a LyricsQuery,
+    ) -> BoxFuture<'a, CachePeek<Option<LyricsFound>>> {
+        let answer = self.cached_lyrics.clone().unwrap_or(CachePeek::Uncached);
         Box::pin(async move { answer })
     }
 
@@ -72,7 +104,19 @@ impl EnrichmentPort for ScriptedEnrichment {
         _release_group_mbid: &'a str,
         _background: bool,
     ) -> BoxFuture<'a, Result<Option<Cover>, String>> {
+        if let Ok(mut calls) = self.live_calls.lock() {
+            calls.push("front_cover".to_owned());
+        }
         let answer = Ok(self.cover.clone());
+        Box::pin(async move { answer })
+    }
+
+    fn peek_front_cover<'a>(
+        &'a self,
+        _release_mbid: &'a str,
+        _release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Option<Cover>>> {
+        let answer = self.cached_cover.clone().unwrap_or(CachePeek::Uncached);
         Box::pin(async move { answer })
     }
 
@@ -81,6 +125,9 @@ impl EnrichmentPort for ScriptedEnrichment {
         release_mbid: &'a str,
         _background: bool,
     ) -> BoxFuture<'a, Result<Option<Cover>, String>> {
+        if let Ok(mut calls) = self.live_calls.lock() {
+            calls.push("edition_cover".to_owned());
+        }
         if let Ok(mut asked) = self.edition_asks.lock() {
             asked.push(release_mbid.to_owned());
         }
@@ -93,12 +140,23 @@ impl EnrichmentPort for ScriptedEnrichment {
         Box::pin(async move { answer })
     }
 
+    fn peek_edition_cover<'a>(
+        &'a self,
+        _release_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Option<Cover>>> {
+        let answer = self.cached_edition.clone().unwrap_or(CachePeek::Uncached);
+        Box::pin(async move { answer })
+    }
+
     fn release_extras<'a>(
         &'a self,
         _release_mbid: &'a str,
         wants: ExtrasWanted,
         background: bool,
     ) -> BoxFuture<'a, Result<ReleaseExtras, String>> {
+        if let Ok(mut calls) = self.live_calls.lock() {
+            calls.push("release_extras".to_owned());
+        }
         if let Ok(mut lookups) = self.lookups.lock() {
             lookups.push((wants, background));
         }
@@ -124,10 +182,13 @@ impl EnrichmentPort for ScriptedEnrichment {
     ) -> BoxFuture<'a, AcoustIdAnswer> {
         use droppedneedle_providers::acoustid::Unanswered;
         let script = self.acoustid.lock().ok().and_then(|script| script.clone());
-        if !prints.is_empty()
-            && let Ok(mut calls) = self.acoustid_calls.lock()
-        {
-            calls.push(prints.to_vec());
+        if !prints.is_empty() {
+            if let Ok(mut calls) = self.live_calls.lock() {
+                calls.push("acoustid_lookup".to_owned());
+            }
+            if let Ok(mut calls) = self.acoustid_calls.lock() {
+                calls.push(prints.to_vec());
+            }
         }
         let answer = match script {
             None => AcoustIdAnswer::NoKey,

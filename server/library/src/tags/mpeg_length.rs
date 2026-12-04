@@ -69,6 +69,13 @@ pub fn length_measured(at: super::TrackFile<'_>) -> std::io::Result<bool> {
     }
 }
 
+/// Same as [`length_measured`], reading from an in-memory byte slice without
+/// touching disk.
+pub fn length_measured_bytes(bytes: &[u8]) -> bool {
+    let mut reader = std::io::Cursor::new(bytes);
+    matches!(first_frame_counts_frames(&mut reader), Ok(true))
+}
+
 /// One MPEG audio frame header.
 struct FrameHeader {
     /// 0 for MPEG 1, 1 for MPEG 2 and 2.5.

@@ -90,13 +90,13 @@ impl SignInSettings {
         }
     }
 
-    /// True when the admin turned Plex login on. Plex login works without
-    /// a configured server (anyone with access to the shared server gets
-    /// in when there is one; v2 parity), so only the switch counts.
+    /// True when the admin turned Plex login on and saved a valid Plex server
+    /// URL and non-blank token. Keeps `enabled` (media integration)
+    /// independent so Plex login can run without enabling Plex media browsing.
     #[must_use]
     pub fn plex_login_enabled(&self) -> bool {
         match self.plex.get() {
-            Ok(section) => section.login_enabled,
+            Ok(section) => section.login_ready(),
             Err(error) => {
                 tracing::warn!(%error, "cannot read plex settings; plex login is off");
                 false
@@ -104,12 +104,25 @@ impl SignInSettings {
         }
     }
 
+    /// True when stored settings have Plex login switched on without a valid
+    /// Plex server URL and non-blank token (for example, from an older
+    /// database). Plex sign-in stays off until both are set.
+    #[must_use]
+    pub fn plex_login_incomplete(&self) -> bool {
+        matches!(
+            self.plex.get(),
+            Ok(section) if section.login_enabled && !section.login_ready()
+        )
+    }
+
     /// The Jellyfin server's address when Jellyfin login is on and the
-    /// server is set up with a web address, else `None`.
+    /// server is set up with a web address, else `None`. Like Plex login,
+    /// it does not need the media integration: a server used only to sign
+    /// in leaves Use Jellyfin off, so nothing reads music from it.
     #[must_use]
     pub fn jellyfin_login_server(&self) -> Option<Url> {
         match self.jellyfin.get() {
-            Ok(section) if section.enabled && section.login_enabled => {
+            Ok(section) if section.login_enabled => {
                 if section.jellyfin_url.trim().is_empty() {
                     return None;
                 }

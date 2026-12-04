@@ -19,7 +19,11 @@ function toForm(data: TargetLibrarySettingsResponse): TypedLibrarySettings {
 		staging_path: data.staging_path,
 		naming_script: data.naming_script,
 		acoustid_api_key: data.acoustid_api_key,
-		enabled: data.enabled ?? true
+		enabled: data.enabled ?? true,
+		import_write_tags: data.import_write_tags ?? true,
+		import_embed_artwork: data.import_embed_artwork ?? false,
+		import_external_cover: data.import_external_cover ?? false,
+		import_move_sidecars: data.import_move_sidecars ?? true
 	};
 }
 

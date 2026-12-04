@@ -68,6 +68,10 @@ export interface SettingsSectionOptions<T> {
 	refreshIntegration?: boolean;
 	/** Replaces "Saved." after a save. */
 	savedMessage?: string;
+	/** Additional dirty signal coordinated with this section's SaveBar and leave guard. */
+	extraDirty?: () => boolean;
+	/** Called alongside `discard()` when the leave guard or caller discards unsaved edits. */
+	onDiscardExtra?: () => void;
 }
 
 const SAVED_CLEARS_AFTER_MS = 5000;
@@ -111,7 +115,7 @@ export const unsavedLeave = {
 	}
 };
 
-function same(a: unknown, b: unknown): boolean {
+export function same(a: unknown, b: unknown): boolean {
 	if (Object.is(a, b)) return true;
 	if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
 	if (Array.isArray(a) !== Array.isArray(b)) return false;
@@ -168,6 +172,7 @@ export function createSettingsSection<T extends object>(
 	let draft = $state<T | undefined>(undefined);
 	let status = $state<SettingsStatus | null>(null);
 	let refused = $state<RefusedField | null>(null);
+	let lastError = $state<unknown>(null);
 	// The on-screen names the form passed to `fieldError`, for the save line.
 	const fieldLabels: Record<string, string> = {};
 	let testing = $state(false);
@@ -204,9 +209,12 @@ export function createSettingsSection<T extends object>(
 
 	const entry: Guarded = {
 		get dirty() {
-			return dirty;
+			return dirty || Boolean(options.extraDirty?.());
 		},
-		discard
+		discard() {
+			discard();
+			options.onDiscardExtra?.();
+		}
 	};
 	$effect(() => {
 		mounted.add(entry);
@@ -218,11 +226,21 @@ export function createSettingsSection<T extends object>(
 
 	function discard() {
 		if (saved !== undefined) draft = structuredClone(saved);
+		lastError = null;
+		setStatus(null);
+	}
+
+	/** Replace both `saved` and `draft` atomically after an out-of-band server write. */
+	function adoptSaved(next: T) {
+		saved = next;
+		draft = structuredClone(next);
+		lastError = null;
 		setStatus(null);
 	}
 
 	async function save() {
 		if (draft === undefined) return;
+		lastError = null;
 		setStatus(null);
 		try {
 			const stored = await mutation.mutateAsync(tidy($state.snapshot(draft) as T));
@@ -231,6 +249,7 @@ export function createSettingsSection<T extends object>(
 			setStatus({ tone: 'success', message: options.savedMessage ?? 'Saved.' }, true);
 			if (options.refreshIntegration) await refreshIntegration();
 		} catch (error) {
+			lastError = error;
 			const field = refusedField(error);
 			const explained = error instanceof ApiError ? options.explain?.(error) : undefined;
 			setStatus({
@@ -285,6 +304,10 @@ export function createSettingsSection<T extends object>(
 		get status() {
 			return status;
 		},
+		get lastError() {
+			return lastError;
+		},
+		adoptSaved,
 		/** Why the last save refused this field, or null. `label` names it on the save line. */
 		fieldError(field: string, label?: string): string | null {
 			if (label) fieldLabels[field] = label;

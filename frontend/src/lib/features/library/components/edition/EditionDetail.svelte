@@ -8,7 +8,10 @@
 	import type { Snippet } from 'svelte';
 	import { ExternalLink, EyeOff, Trash2, Undo2 } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
+	import type { components } from '$lib/api/v3/openapi';
 	import { coverPath } from '$lib/api/covers';
+
+	type TrackDiffView = components['schemas']['TrackDiffView'];
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
@@ -29,6 +32,7 @@
 		NO_SOURCE_SENTENCE,
 		REPLACE_NEEDS_MISSING_HELP,
 		REPLACE_VERSIONS_HELP,
+		catalogNumberLabel,
 		countryLabel,
 		editionName,
 		editionYear,
@@ -85,6 +89,8 @@
 			identityRevision: number
 		) => Promise<number>;
 		onunmatch: (trackId: string) => Promise<void>;
+		/** Optional candidate per-track diffs for differences-only comparison. */
+		trackDiffs?: TrackDiffView[];
 	}
 
 	let {
@@ -108,7 +114,8 @@
 		editionKind,
 		appPicked,
 		onmatch,
-		onunmatch
+		onunmatch,
+		trackDiffs = []
 	}: Props = $props();
 
 	const canMatch = $derived(isCurrent && canEdit && editionKind === 'release');
@@ -171,6 +178,11 @@
 		{#snippet children(plan)}
 			{@const missing = trulyMissing(plan)}
 			{@const versions = plan.other_version_count}
+			{@const editionFacts = [
+				plan.edition.label,
+				catalogNumberLabel(plan.edition.catalog_number),
+				plan.edition.barcode
+			].filter((fact): fact is string => Boolean(fact))}
 			<header class="flex items-start gap-4">
 				<AlbumImage
 					customUrl={coverPath('release', plan.release_mbid, 250)}
@@ -194,9 +206,11 @@
 							.join(' · ')}
 					</p>
 					<p class="text-xs text-muted">
-						{#each [plan.edition.label, plan.edition.catalog_number, plan.edition.barcode].filter(Boolean) as fact (fact)}
-							<span>{fact} · </span>
-						{/each}
+						{#if editionFacts.length > 0}
+							<span>
+								{musicBrainzLink ? `${editionFacts.join(' · ')} · ` : editionFacts.join(' · ')}
+							</span>
+						{/if}
 						{#if musicBrainzLink}
 							<a
 								class="link inline-flex items-center gap-1"
@@ -215,7 +229,7 @@
 				{isCurrent && fitsNoFile(plan) ? NONE_MATCHED_YET : summarySentence(plan)}
 			</p>
 
-			<EditionCompare {plan} {canMatch} {appPicked} {onmatch} {onunmatch} />
+			<EditionCompare {plan} {trackDiffs} {canMatch} {appPicked} {onmatch} {onunmatch} />
 
 			{#if !plan.same_album && albumHasGroup && !isCurrent}
 				<p class="text-sm text-base-content/75">

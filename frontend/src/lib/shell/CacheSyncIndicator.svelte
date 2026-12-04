@@ -51,9 +51,8 @@
 
 {#if syncStatus.showIndicator}
 	<div
-		class="fixed right-4 z-40 w-80 max-w-[calc(100vw-2rem)]"
-		class:bottom-24={playerStore.isPlayerVisible}
-		class:bottom-4={!playerStore.isPlayerVisible}
+		class="dn-float-indicator fixed right-4 z-40 w-80 max-w-[calc(100vw-2rem)]"
+		class:dn-float-indicator--player={playerStore.isPlayerVisible}
 		role="status"
 		aria-live="polite"
 		aria-label="Library sync progress"
@@ -177,6 +176,12 @@
 {/if}
 
 <style>
+	.dn-float-indicator {
+		bottom: calc(var(--ms-bottom-nav-offset) + 0.75rem);
+	}
+	.dn-float-indicator--player {
+		bottom: calc(var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + 0.5rem);
+	}
 	@keyframes slide-in-right {
 		from {
 			opacity: 0;

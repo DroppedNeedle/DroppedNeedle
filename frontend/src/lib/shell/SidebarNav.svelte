@@ -1,13 +1,12 @@
 <!--
 	The desktop sidebar: the destinations from `navItems`, the connected
-	services, and the icon row at the bottom (settings, collapse, log out).
+	services, and the footer entries (settings, collapse, log out).
 	Closed it is a tight icon rail with tooltips; the current destination
 	sits on the action fill.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
 	import { LogOut, PanelLeft } from 'lucide-svelte';
-	import IconButton from '$lib/ui/IconButton.svelte';
 	import { part } from '$lib/ui/parts';
 	import SidebarServices from '$lib/shell/SidebarServices.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
@@ -29,9 +28,10 @@
 		viewer: NavViewer;
 		updateAvailable: boolean;
 		onsearch: () => void;
+		ontoggle: () => void;
 	}
 
-	let { currentPath, viewer, updateAvailable, onsearch }: Props = $props();
+	let { currentPath, viewer, updateAvailable, onsearch, ontoggle }: Props = $props();
 
 	function inGroup(group: SidebarGroup): NavItem[] {
 		return navItems.filter((item) => item.sidebar?.group === group && canSee(item, viewer));
@@ -42,6 +42,7 @@
 	const requestItems = $derived(inGroup('requests'));
 	const adminItems = $derived(inGroup('admin'));
 	const footerItems = $derived(inGroup('footer'));
+	const collapseLabel = $derived(sidebarStore.expanded ? 'Collapse sidebar' : 'Expand sidebar');
 
 	function footerLabel(item: NavItem): string {
 		return item.badge === 'update' && updateAvailable
@@ -87,7 +88,7 @@
 <div class="drawer-side hidden md:block is-drawer-close:overflow-visible">
 	<label for="main-drawer" aria-label="close sidebar" class="drawer-overlay"></label>
 	<div
-		class="dn-rail is-drawer-close:w-14 is-drawer-open:w-60 flex h-dvh min-h-0 flex-col items-start overflow-hidden border-r border-base-300 bg-base-100"
+		class="dn-rail is-drawer-close:w-14 is-drawer-open:w-60 is-drawer-close:overflow-visible flex h-dvh min-h-0 flex-col items-start overflow-hidden border-r border-base-300 bg-base-100"
 		data-part={part('sidebar')}
 	>
 		<ul
@@ -125,32 +126,58 @@
 				{/each}
 			{/if}
 		</ul>
-		<div
-			class="flex w-full shrink-0 flex-col gap-1 border-t border-base-300 p-2"
-			class:pb-24={playerStore.isPlayerVisible}
+		<ul
+			class="menu dn-rail__footer w-full shrink-0 flex-nowrap gap-0.5 border-t border-base-300 px-2 py-2"
+			class:dn-rail__footer--player={playerStore.isPlayerVisible}
 		>
-			<!-- IconButton's own tooltip names these, so they skip the collapsed-sidebar tooltip. -->
 			{#each footerItems as item (item.id)}
-				<span class="relative inline-flex self-start">
-					<IconButton
+				{@const active =
+					item.sidebar?.active?.(currentPath, page.url.searchParams.get('tab')) ?? false}
+				{@const accessibleLabel = footerLabel(item)}
+				<li>
+					<a
 						href={navHref(item, updateAvailable)}
-						icon={item.icon}
-						label={footerLabel(item)}
-					/>
-					{#if item.badge}
-						<NavItemBadge badge={item.badge} place="sidebar" {updateAvailable} />
-					{/if}
-				</span>
+						class="is-drawer-close:tooltip is-drawer-close:tooltip-right"
+						class:menu-active={active}
+						aria-current={active ? 'page' : undefined}
+						aria-label={accessibleLabel}
+						data-tip={accessibleLabel}
+					>
+						<NavIcon {item}>
+							{#if item.badge}
+								<NavItemBadge badge={item.badge} place="sidebar" {updateAvailable} />
+							{/if}
+						</NavIcon>
+						<span class="is-drawer-close:hidden">{item.label}</span>
+					</a>
+				</li>
 			{/each}
-			<IconButton
-				as="label"
-				for="main-drawer"
-				icon={PanelLeft}
-				label={sidebarStore.expanded ? 'Collapse sidebar' : 'Expand sidebar'}
-				class="drawer-button is-drawer-open:rotate-y-180"
-			/>
-			<IconButton icon={LogOut} label="Log out" onclick={() => void logout()} />
-		</div>
+			<li>
+				<button
+					type="button"
+					onclick={ontoggle}
+					class="is-drawer-close:tooltip is-drawer-close:tooltip-right"
+					aria-expanded={sidebarStore.expanded}
+					aria-label={collapseLabel}
+					data-tip={collapseLabel}
+				>
+					<PanelLeft class="h-5 w-5 shrink-0 is-drawer-open:rotate-y-180" aria-hidden="true" />
+					<span class="is-drawer-close:hidden">{collapseLabel}</span>
+				</button>
+			</li>
+			<li>
+				<button
+					type="button"
+					onclick={() => void logout()}
+					class="is-drawer-close:tooltip is-drawer-close:tooltip-right"
+					aria-label="Log out"
+					data-tip="Log out"
+				>
+					<LogOut class="h-5 w-5 shrink-0" aria-hidden="true" />
+					<span class="is-drawer-close:hidden">Log out</span>
+				</button>
+			</li>
+		</ul>
 	</div>
 </div>
 
@@ -180,5 +207,8 @@
 		height: 1px;
 		margin: 0.375rem 0.5rem;
 		background-color: var(--color-base-300);
+	}
+	.dn-rail__footer--player {
+		padding-bottom: var(--ms-player-clearance);
 	}
 </style>

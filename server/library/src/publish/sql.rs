@@ -86,8 +86,8 @@ macro_rules! album_removal_offered {
 droppedneedle_kernel::sql! {
     /// One journal row with the file it replaces, if any.
     pub(super) fragment JOURNAL_ROWS = "SELECT j.id, j.bundle_id, j.kind, j.source_root, \
-             j.source_rel, j.dest_root, j.dest_rel, j.staged, j.backup, j.source_sha256, \
-             j.staged_sha256, j.track_id, j.commit_as, j.state, j.seq, \
+             j.source_rel, j.dest_root, j.dest_rel, j.staged, j.backup, j.source_backup, \
+             j.source_sha256, j.staged_sha256, j.track_id, j.commit_as, j.state, j.seq, \
              r.replaced_rel, r.replaced_sha256, r.replaced_track_id, r.recycle_to \
              FROM library_publish_journal j \
              LEFT JOIN library_publish_replacements r ON r.journal_id = j.id";
@@ -100,8 +100,8 @@ droppedneedle_kernel::sql! {
     /// A fresh intent.
     pub(super) JOURNAL_INSERT = "INSERT INTO library_publish_journal \
              (id, bundle_id, kind, source_root, source_rel, dest_root, dest_rel, staged, backup, \
-             source_sha256, staged_sha256, track_id, commit_as, state, seq) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0)";
+             source_backup, source_sha256, staged_sha256, track_id, commit_as, state, seq) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0)";
     /// The file a fresh intent replaces.
     pub(super) REPLACEMENT_INSERT = "INSERT INTO library_publish_replacements \
              (journal_id, replaced_rel, replaced_sha256, replaced_track_id, recycle_to) \
@@ -120,6 +120,9 @@ droppedneedle_kernel::sql! {
     /// Record a row's (`?2`) backup path (`?1`), unless it names another.
     pub(super) JOURNAL_SET_BACKUP = "UPDATE library_publish_journal SET backup = ?1 \
              WHERE id = ?2 AND (backup IS NULL OR backup = ?1)";
+    /// Record a row's (`?2`) swap source backup path (`?1`), unless it names another.
+    pub(super) JOURNAL_SET_SOURCE_BACKUP = "UPDATE library_publish_journal SET source_backup = ?1 \
+             WHERE id = ?2 AND (source_backup IS NULL OR source_backup = ?1)";
     /// When a replaced file reached the recycle bin (`?2`), with its
     /// copy's identity there (`?3`, JSON, or NULL when it could not be read).
     pub(super) JOURNAL_SET_RECYCLED = "UPDATE library_publish_replacements SET recycled_at = ?2, \
@@ -393,8 +396,9 @@ droppedneedle_kernel::sql! {
              WHERE state NOT IN (?1, ?2, ?3)) \
              OR EXISTS (SELECT 1 FROM library_publish_created_folders)";
     /// Every hidden name the journal records, with the root and path of
-    /// the destination it sits beside.
-    pub(super) JOURNAL_NAMES = "SELECT dest_root, dest_rel, staged, backup \
+    /// the destination (and source, for swap backups) it sits beside.
+    pub(super) JOURNAL_NAMES = "SELECT source_root, source_rel, dest_root, dest_rel, \
+             staged, backup, source_backup \
              FROM library_publish_journal";
     /// Every root's last leftover check.
     pub(crate) LEFTOVER_CHECKS = "SELECT root_id, checked_at, file_count, files_json \
@@ -548,8 +552,32 @@ droppedneedle_kernel::sql! {
          WHERE local_track_id = ?1";
     pub(super) GIVE_UP_DESTINATION = "SELECT id, availability FROM local_tracks \
              WHERE root_id = ?1 AND relative_path = ?2 AND id <> ?3";
-    pub(super) WRITE_TRACK_PLACE = "UPDATE local_tracks SET root_id = ?2, relative_path = ?3, file_path = ?4, \
-         path_hash = ?5, row_revision = row_revision + 1 WHERE id = ?1";
+    /// Temporarily park a moving track on a hidden path inside the commit
+    /// transaction so intra-bundle swaps and shift chains never hit
+    /// `UNIQUE(root_id, relative_path)` before Pass 2 writes the final path.
+    pub(super) PARK_TRACK_PLACE = "UPDATE local_tracks SET relative_path = ?2, file_path = ?3, \
+         path_hash = ?4 WHERE id = ?1";
+    /// Read a track's pre-commit `stat_revision` before updating its row, so
+    /// audio-unchanged publishes can carry loudness and sound caches forward.
+    pub(super) TRACK_STAT_REVISION = "SELECT stat_revision FROM local_tracks WHERE id = ?1";
+    /// Pure-move placement refresh: updates only path and stat columns so no
+    /// genre, artwork, format, FTS, or artist-count triggers fire.
+    pub(super) WRITE_TRACK_PLACE = "UPDATE local_tracks SET root_id = ?2, relative_path = ?3, \
+         file_path = ?4, path_hash = ?5, file_size_bytes = ?6, file_mtime_ns = ?7, \
+         stat_revision = ?8, stat_revision_kind = 'exact', row_revision = row_revision + 1 \
+         WHERE id = ?1";
+    /// Fallback pure-move placement when the placed file's stat could not be read.
+    pub(super) WRITE_TRACK_PLACE_NO_STAT = "UPDATE local_tracks SET root_id = ?2, \
+         relative_path = ?3, file_path = ?4, path_hash = ?5, row_revision = row_revision + 1 \
+         WHERE id = ?1";
+    /// Whether any non-retired track (`indexed`, `excluded`, or `missing`)
+    /// outside the JSON array of track ids (`?3`) sits under folder prefix `?2`
+    /// in root `?1` (case-insensitively).
+    pub(super) SUBTREE_OUTSIDE_TRACKS = "SELECT EXISTS (SELECT 1 FROM local_tracks \
+             WHERE root_id = ?1 \
+             AND substr(lower(relative_path), 1, length(?2)) = lower(?2) \
+             AND availability IN ('indexed', 'excluded', 'missing') \
+             AND id NOT IN (SELECT value FROM json_each(?3)))";
     pub(super) MOVE_ALBUM_ROOT = "UPDATE local_albums SET root_id = ?2, row_revision = row_revision + 1 \
          WHERE id = (SELECT local_album_id FROM local_tracks WHERE id = ?1) \
          AND root_id <> ?2 AND NOT EXISTS (SELECT 1 FROM local_tracks t \
@@ -598,6 +626,40 @@ droppedneedle_kernel::sql! {
     /// The cover files kept as track `?1`'s originals.
     pub(super) COVER_BASELINES = "SELECT root_id, rel, blob_sha256 \
              FROM library_publish_cover_baselines WHERE track_id = ?1 ORDER BY root_id, rel";
+    /// Record a sidecar's original path/bytes the first time a track moves or
+    /// rewrites it.
+    pub(super) WRITE_SIDECAR_BASELINE = "INSERT OR IGNORE INTO library_publish_sidecar_baselines \
+             (track_id, original_root, original_rel, current_root, current_rel, \
+              original_sha256, original_size_bytes, blob_sha256, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+    /// Snapshot existing sidecar baselines currently located at `(current_root, current_rel)`
+    /// before issuing any updates in a commit, so intra-bundle swaps and shift chains never
+    /// clobber sibling rows.
+    pub(super) FIND_SIDECAR_BASELINES_BY_CURRENT = "SELECT track_id, original_root, original_rel, \
+             original_sha256, blob_sha256 \
+             FROM library_publish_sidecar_baselines \
+             WHERE current_root = ?1 AND current_rel = ?2 \
+             ORDER BY track_id, original_root, original_rel";
+    /// Update one sidecar baseline row by primary key `(track_id, original_root, original_rel)`,
+    /// advancing `(current_root, current_rel)` and optionally backfilling `blob_sha256`.
+    pub(super) ADVANCE_SIDECAR_BASELINE_BY_PK = "UPDATE library_publish_sidecar_baselines \
+             SET current_root = ?4, current_rel = ?5, blob_sha256 = COALESCE(blob_sha256, ?6) \
+             WHERE track_id = ?1 AND original_root = ?2 AND original_rel = ?3";
+    /// The sidecar baselines kept for track `?1`.
+    pub(super) SIDECAR_BASELINES = "SELECT original_root, original_rel, current_root, current_rel, \
+             original_sha256, original_size_bytes, blob_sha256 \
+             FROM library_publish_sidecar_baselines WHERE track_id = ?1 \
+             ORDER BY original_root, original_rel";
+    /// Snapshot of a track's prior management state and identity before an
+    /// apply, so Undo can restore `applied_profile_*` and identity rows.
+    pub(super) PRIOR_MANAGEMENT_STATE = "SELECT s.applied_profile_id, s.applied_profile_revision, \
+             s.applied_naming_script_revision, s.applied_override_revision, \
+             s.managed_root_id, s.managed_path_revision, s.last_operation_job_id, s.last_outcome, \
+             i.applied_album_identity_revision, i.applied_track_identity_revision, \
+             i.applied_release_mbid, i.applied_release_track_mbid \
+             FROM library_track_management_state s \
+             LEFT JOIN library_track_management_identity i ON i.local_track_id = s.local_track_id \
+             WHERE s.local_track_id = ?1";
     /// Whether bytes `?2` are a file a publish generated for track `?1` or
     /// another track of its album, at any path.
     pub(super) GENERATED_BEFORE = "SELECT EXISTS (SELECT 1 FROM library_publish_outputs \
@@ -621,6 +683,21 @@ droppedneedle_kernel::sql! {
     pub(crate) fragment HAS_BYTES_RECORD = "(s.written_sha256 IS NOT NULL OR (" + V2_ROW_SQL + "))";
     pub(super) TRACK_WRITTEN_STATE = "SELECT s.written_sha256, CASE WHEN " + V2_ROW_SQL + " THEN s.managed_path_revision END AS v2_path_revision \
              FROM library_track_management_state s WHERE s.local_track_id = ?1";
+    /// Cached hash and stat hint for a track during preview planning, plus
+    /// whether a v2 record or missing-sibling stand-in requires full hashing.
+    pub(super) TRACK_HASH_HINT = "SELECT s.written_sha256, s.applied_projection_hash, \
+             s.managed_path_revision, s.written_stat_revision, \
+             CASE WHEN " + V2_ROW_SQL + " THEN 1 ELSE 0 END AS has_v2_record, \
+             EXISTS ( \
+                 SELECT 1 FROM local_tracks t \
+                 JOIN local_tracks o ON o.local_album_id = t.local_album_id AND o.id <> t.id \
+                 AND +o.availability = 'missing' \
+                 JOIN library_track_management_state s ON s.local_track_id = o.id \
+                 WHERE t.id = ?1 AND " + HAS_BYTES_RECORD + " \
+             ) AS stands_in \
+             FROM local_tracks lt \
+             LEFT JOIN library_track_management_state s ON s.local_track_id = lt.id \
+             WHERE lt.id = ?1";
     /// Forget the record of track `?1`'s file. `managed_path_revision` goes only where no job wrote it: such a value is v2's.
     pub(super) FORGET_RECORD = "UPDATE library_track_management_state AS s SET written_sha256 = NULL, \
              written_stat_revision = NULL, managed_path_revision = CASE WHEN s.last_operation_job_id IS NULL THEN NULL \
@@ -643,6 +720,7 @@ droppedneedle_kernel::sql! {
         dest_rel: String,
         staged: String,
         backup: Option<String>,
+        source_backup: Option<String>,
         source_sha256: Option<String>,
         staged_sha256: String,
         track_id: Option<String>,
@@ -739,10 +817,13 @@ droppedneedle_kernel::sql! {
         availability: Availability,
     }
     pub(super) row JournalName for [JOURNAL_NAMES] {
+        source_root: Option<String>,
+        source_rel: Option<String>,
         dest_root: String,
         dest_rel: String,
         staged: String,
         backup: Option<String>,
+        source_backup: Option<String>,
     }
     pub(crate) row LeftoverCheck for [LEFTOVER_CHECKS] {
         root_id: String,
@@ -823,6 +904,36 @@ droppedneedle_kernel::sql! {
         rel: String,
         blob_sha256: String,
     }
+    pub(super) row SidecarBaselineRow for [SIDECAR_BASELINES] {
+        original_root: String,
+        original_rel: String,
+        current_root: String,
+        current_rel: String,
+        original_sha256: String,
+        original_size_bytes: i64,
+        blob_sha256: Option<String>,
+    }
+    pub(super) row PriorManagementRow for [PRIOR_MANAGEMENT_STATE] {
+        applied_profile_id: Option<String>,
+        applied_profile_revision: Option<String>,
+        applied_naming_script_revision: Option<String>,
+        applied_override_revision: Option<String>,
+        managed_root_id: Option<String>,
+        managed_path_revision: Option<String>,
+        last_operation_job_id: Option<String>,
+        last_outcome: Option<String>,
+        applied_album_identity_revision: Option<i64>,
+        applied_track_identity_revision: Option<i64>,
+        applied_release_mbid: Option<String>,
+        applied_release_track_mbid: Option<String>,
+    }
+    pub(super) row SidecarBaselineMatch for [FIND_SIDECAR_BASELINES_BY_CURRENT] {
+        track_id: String,
+        original_root: String,
+        original_rel: String,
+        original_sha256: String,
+        blob_sha256: Option<String>,
+    }
     pub(super) row BaselineRow for [BASELINE_ROW] {
         blob_sha256: String,
         original_root: String,
@@ -831,6 +942,14 @@ droppedneedle_kernel::sql! {
     pub(super) row WrittenState for [TRACK_WRITTEN_STATE] {
         written_sha256: Option<String>,
         v2_path_revision: Option<String>,
+    }
+    pub(super) row TrackHashHintRow for [TRACK_HASH_HINT] {
+        written_sha256: Option<String>,
+        applied_projection_hash: Option<String>,
+        managed_path_revision: Option<String>,
+        written_stat_revision: Option<String>,
+        has_v2_record: bool,
+        stands_in: bool,
     }
 }
 

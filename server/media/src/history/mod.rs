@@ -21,9 +21,10 @@
 //!
 //! An imported listen is history for taste and for "have you heard this":
 //! it is never a play. Nothing here writes `library_play_history`, and no
-//! play count, scrobble or statistic reads the imported table. A listen in
-//! the same second as one of the person's plays here is that play coming
-//! back from ListenBrainz, and is not kept.
+//! play count, scrobble or statistic reads the imported table (except Your
+//! year, only while the person turns on "Include my ListenBrainz listens").
+//! A listen in the same second as one of the person's plays here is that
+//! play coming back from ListenBrainz, and is not kept.
 //!
 //! Every write of an import checks, inside its own transaction, that the
 //! person's row still reads the same file, export and account at the same

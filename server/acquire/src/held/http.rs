@@ -17,7 +17,10 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::service::{Acted, HeldError, HeldService, is_retry, rechecks, retries_by_itself};
+use super::service::{
+    Acted, BulkAction, HeldError, HeldService, imports_in_bulk, is_retry, rechecks,
+    retries_by_itself,
+};
 use super::store::{Entry, EntryOrigin, EntryState, HeldFile, HeldRoot};
 use crate::downloads::queue_rows::Viewer;
 use crate::reason::{Reason, ReasonKind};
@@ -54,14 +57,15 @@ pub enum HeldFileAction {
 }
 
 /// The actions one held file offers. A file paired with no track offers
-/// no import: picking the album (Match) is the way forward.
+/// no import: picking the album (Match) is the way forward. Import, Retry
+/// and "Use this file" are offered exactly for the files bulk Import takes.
 fn actions_for(file: &HeldFile) -> Vec<HeldFileAction> {
     let mut actions = Vec::new();
     match file.reason {
         Reason::AlbumVersionOnly => actions.push(HeldFileAction::GetFromAlbum),
         Reason::VersionLowerQuality => actions.push(HeldFileAction::UseThisVersion),
+        _ if !imports_in_bulk(file) => {}
         Reason::NoBetterThanYours => actions.push(HeldFileAction::UseThisFile),
-        _ if !file.is_paired() => {}
         reason if is_retry(reason) => actions.push(HeldFileAction::Retry),
         _ => actions.push(HeldFileAction::Import),
     }
@@ -242,6 +246,51 @@ pub struct HeldMatchRequest {
 pub struct HeldRecheckAllRequest {
     #[serde(default)]
     pub entry_ids: Option<Vec<i64>>,
+}
+
+/// What a bulk action does to each entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldBulkAction {
+    /// Import the files offering Import, Retry or "Use this file"; the rest
+    /// stay held.
+    Import,
+    /// Delete every held file.
+    Discard,
+}
+
+/// Bulk import or discard: these entries, at most 25.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct HeldBulkRequest {
+    pub entry_ids: Vec<i64>,
+    pub action: HeldBulkAction,
+}
+
+/// How one entry of a bulk action went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldBulkStatus {
+    /// The action ran; `done` says what it did.
+    Done,
+    /// Nothing was done; `message` says why.
+    Failed,
+}
+
+/// One entry of a bulk action: what it did, or why it did nothing.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HeldBulkItem {
+    pub entry_id: i64,
+    pub status: HeldBulkStatus,
+    /// What the action did, when it ran.
+    pub done: Option<HeldActionResponse>,
+    /// Why it failed.
+    pub message: Option<String>,
+}
+
+/// A bulk action's results, in the order asked.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HeldBulkResponse {
+    pub results: Vec<HeldBulkItem>,
 }
 
 /// What an action did.
@@ -525,6 +574,57 @@ pub async fn recheck_all_handler(
     }))
 }
 
+/// Import or discard many entries (at most 25 a call). Import takes only
+/// the files offering Import, Retry or "Use this file".
+/// `POST /api/v3/held/bulk`.
+#[utoipa::path(
+    post,
+    tag = "held",
+    path = "/api/v3/held/bulk",
+    request_body = HeldBulkRequest,
+    responses((status = 200, body = HeldBulkResponse))
+)]
+pub async fn bulk_handler(
+    State(service): State<Arc<HeldService>>,
+    User(principal): User,
+    ValidJson(body): ValidJson<HeldBulkRequest>,
+) -> Result<Json<HeldBulkResponse>, ApiError> {
+    let action = match body.action {
+        HeldBulkAction::Import => BulkAction::Import,
+        HeldBulkAction::Discard => BulkAction::Discard,
+    };
+    let results = run_to_end(async move {
+        service
+            .bulk(
+                &viewer(&principal),
+                body.entry_ids,
+                action,
+                principal.user_id(),
+            )
+            .await
+    })
+    .await?;
+    Ok(Json(HeldBulkResponse {
+        results: results
+            .into_iter()
+            .map(|(entry_id, done)| match done {
+                Ok(acted) => HeldBulkItem {
+                    entry_id,
+                    status: HeldBulkStatus::Done,
+                    done: Some(acted.into()),
+                    message: None,
+                },
+                Err(message) => HeldBulkItem {
+                    entry_id,
+                    status: HeldBulkStatus::Failed,
+                    done: None,
+                    message: Some(message),
+                },
+            })
+            .collect(),
+    }))
+}
+
 /// Delete an entry's held files (all, or those named). For a download, the
 /// album's automatic retry resumes. `POST /api/v3/held/{entry_id}/discard`.
 #[utoipa::path(
@@ -614,6 +714,7 @@ pub fn routes() -> Routes<Arc<HeldService>> {
     Routes::new()
         .user(routes!(list_handler))
         .user(routes!(recheck_all_handler))
+        .user(routes!(bulk_handler))
         .user(routes!(import_handler))
         .curator(routes!(match_handler))
         .user(routes!(recheck_handler))

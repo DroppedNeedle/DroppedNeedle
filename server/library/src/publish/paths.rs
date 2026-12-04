@@ -537,6 +537,25 @@ impl Sandbox {
         hidden_path(dest, journal_id, "bak")
     }
 
+    /// Hidden same-directory backup beside `source` when another sibling in
+    /// the same bundle targets `source` (swaps and shift chains).
+    pub fn swap_backup_path_for(
+        &self,
+        source: &Path,
+        journal_id: &str,
+    ) -> Result<PathBuf, PublishError> {
+        hidden_path(source, journal_id, "swap-bak")
+    }
+
+    /// Hidden sibling directory name for a two-hop case-only directory rename.
+    pub fn dir_case_temp_path_for(
+        &self,
+        dir: &Path,
+        journal_id: &str,
+    ) -> Result<PathBuf, PublishError> {
+        hidden_path(dir, journal_id, "dircase")
+    }
+
     /// Prove that an absolute path is under one of the library roots and
     /// not inside a recycle bin. Used as a final guard before any write
     /// lands.
@@ -732,7 +751,7 @@ const CHUNK: usize = 1 << 17;
 
 /// Open a symlink-free regular file for reading, never through a link. A
 /// FIFO swapped in at the name does not block the open.
-fn open_regular(path: &Path) -> Result<(std::fs::File, FileStat), PublishError> {
+pub(crate) fn open_regular(path: &Path) -> Result<(std::fs::File, FileStat), PublishError> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let unsafe_path = || {
         PublishError::UnsafePath(
@@ -796,6 +815,12 @@ fn stream(
     })
 }
 
+/// Prove a path names a symlink-free regular file and return its byte size
+/// without reading or hashing its contents.
+pub fn stat_regular_file(path: &Path) -> Result<u64, PublishError> {
+    open_regular(path).map(|(_, stat)| stat.size)
+}
+
 /// Prove a path names a symlink-free regular file and hash it, reading it
 /// in pieces: no file is ever held whole in memory.
 pub fn hash_regular_file(path: &Path) -> Result<Hashed, PublishError> {
@@ -827,6 +852,55 @@ pub fn read_regular_capped(path: &Path, cap: u64) -> Result<(Vec<u8>, Hashed), P
 /// Whether the symlink-free regular file at `path` holds `sha256`.
 pub fn holds(path: &Path, sha256: &str) -> bool {
     hash_regular_file(path).is_ok_and(|hashed| hashed.sha256 == sha256)
+}
+
+/// Maximum source file size captured in memory during staging for a tag edit,
+/// so the save wrapper can parse the pre-edit bytes without re-reading disk.
+pub const TAG_EDIT_BUFFER_CAP: u64 = 64 * 1024 * 1024;
+
+/// Copy the symlink-free regular file `source` into the new hidden file
+/// `temp` for an immediate tag edit, hashing the bytes as they pass in one
+/// read. Skips the pre-tag `fsync` because the tag writer will immediately
+/// rewrite and sync `temp`. When the file is at most `buffer_cap` bytes,
+/// also returns the captured bytes so the save wrapper skips a redundant
+/// read from disk. A copy that fails part way is removed.
+pub fn copy_hashed_for_tag_edit(
+    source: &Path,
+    temp: &Path,
+    mode: Option<u32>,
+    buffer_cap: u64,
+) -> Result<(Hashed, Option<Vec<u8>>), PublishError> {
+    let (mut file, stat) = open_regular(source)?;
+    let copied = (|| {
+        let mut out = create_hidden(temp).map_err(PublishError::from)?;
+        let mut captured = if stat.size <= buffer_cap {
+            Some(Vec::with_capacity(
+                usize::try_from(stat.size).unwrap_or_default(),
+            ))
+        } else {
+            None
+        };
+        let hashed = stream(source, &mut file, stat, |piece| {
+            out.write_all(piece).map_err(PublishError::from)?;
+            if let Some(buf) = captured.as_mut() {
+                if (buf.len() as u64).saturating_add(piece.len() as u64) <= buffer_cap {
+                    buf.extend_from_slice(piece);
+                } else {
+                    captured = None;
+                }
+            }
+            Ok(())
+        })?;
+        lend_mode(&out, mode, temp);
+        Ok((hashed, captured))
+    })();
+    if copied.is_err()
+        && let Err(error) = std::fs::remove_file(temp)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(temp = %temp.display(), %error, "partial copy not removed");
+    }
+    copied
 }
 
 /// Copy the symlink-free regular file `source` into the new hidden file
@@ -1296,6 +1370,15 @@ fn sync_made(made: &[PathBuf]) -> Result<(), PublishError> {
     Ok(())
 }
 
+/// Fold a path component or relative path with Unicode NFC normalization
+/// followed by full Unicode case-folding, so canonically equivalent or
+/// differently cased names always compare equal across preview and apply.
+pub fn fold_component(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let normalized: String = name.nfc().collect();
+    caseless::default_case_fold_str(&normalized)
+}
+
 /// Unicode/case-fold collision key: NFC normalization plus full
 /// casefold, so names that differ only by case or by canonically
 /// equivalent sequences can never publish side by side.
@@ -1304,20 +1387,40 @@ pub struct CollisionKey(String);
 
 /// Build the collision key for one root-relative destination.
 pub fn collision_key(root_id: &str, relative: &str) -> CollisionKey {
-    use unicode_normalization::UnicodeNormalization;
-    let normalized: String = relative.nfc().collect();
-    let folded = caseless::default_case_fold_str(&normalized);
+    let folded = fold_component(relative);
     CollisionKey(format!("{root_id}\u{1f}{folded}"))
 }
 
 /// Bytes of a file's own name a hidden name carries.
 const KEPT_NAME_MAX: usize = 64;
 
+/// Worst-case UTF-8 byte length of a hidden staging temp filename created
+/// beside `leaf` by `hidden_path` (`{HIDDEN_PREFIX}{hash}.{kept}.tmp.<ext>`),
+/// always clamped to `<= 255` bytes.
+pub fn worst_case_hidden_leaf_len(leaf: &str) -> usize {
+    let ext_len = Path::new(leaf)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty())
+        .map_or(3, |ext| 4 + ext.len());
+    let max_ending = 255usize.saturating_sub(HIDDEN_PREFIX.len() + 16 + 1);
+    let ending_len = ext_len.min(max_ending);
+    let fixed = HIDDEN_PREFIX.len() + 16 + 2 + ending_len;
+    let room = 255usize.saturating_sub(fixed);
+    let kept = leaf.len().min(KEPT_NAME_MAX).min(room);
+    if kept == 0 {
+        HIDDEN_PREFIX.len() + 16 + 1 + ending_len
+    } else {
+        fixed + kept
+    }
+}
+
 /// A hidden name beside `dest` for one journal: the reserved prefix, 16
 /// hex characters hashed from the journal id, the start of the file's own
 /// name, and the ending. The kept part lets a person tell which file a
-/// leftover belongs to; it is cut at [`KEPT_NAME_MAX`] bytes, so a file
-/// name near the 255-byte limit still has room. A name that is not UTF-8
+/// leftover belongs to; it is cut at [`KEPT_NAME_MAX`] bytes and further
+/// shortened (along with `ending` if unusually long) so the hidden filename
+/// never exceeds the 255-byte component ceiling. A name that is not UTF-8
 /// is carried lossily. A retry of the same journal finds the same name.
 fn hidden_path(dest: &Path, journal_id: &str, ending: &str) -> Result<PathBuf, PublishError> {
     let parent = dest
@@ -1327,15 +1430,26 @@ fn hidden_path(dest: &Path, journal_id: &str, ending: &str) -> Result<PathBuf, P
         .file_name()
         .map(|name| name.to_string_lossy())
         .unwrap_or_default();
-    let mut cut = name.len().min(KEPT_NAME_MAX);
+    let hash = short_hash(journal_id);
+    let max_ending = 255usize.saturating_sub(HIDDEN_PREFIX.len() + hash.len() + 1);
+    let mut ending_cut = ending.len().min(max_ending);
+    while !ending.is_char_boundary(ending_cut) {
+        ending_cut -= 1;
+    }
+    let ending = &ending[..ending_cut];
+    // "{HIDDEN_PREFIX}{hash}.{kept}.{ending}" (or without kept if ending fills the budget).
+    let fixed = HIDDEN_PREFIX.len() + hash.len() + 2 + ending.len();
+    let room = 255usize.saturating_sub(fixed);
+    let mut cut = name.len().min(KEPT_NAME_MAX).min(room);
     while !name.is_char_boundary(cut) {
         cut -= 1;
     }
-    Ok(parent.join(format!(
-        "{HIDDEN_PREFIX}{}.{}.{ending}",
-        short_hash(journal_id),
-        &name[..cut]
-    )))
+    let filename = if cut == 0 {
+        format!("{HIDDEN_PREFIX}{hash}.{ending}")
+    } else {
+        format!("{HIDDEN_PREFIX}{hash}.{}.{ending}", &name[..cut])
+    };
+    Ok(parent.join(filename))
 }
 
 /// The first 16 hex characters of a SHA-256, for a hidden name.

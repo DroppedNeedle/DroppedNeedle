@@ -129,14 +129,40 @@
 
 					<div class="divider my-0"></div>
 
-					<section class="space-y-2">
+					<section class="space-y-4">
 						<ScriptWorkbench
 							kind="import_naming"
 							label="Import naming script"
-							help="Where downloads and dropped files are filed."
+							help="Where new downloads and dropped files land. Folders with automatic Library Management use your Rules instead."
 							bind:value={draft.naming_script}
 							error={section.fieldError('naming_script', 'Import naming script')}
 						/>
+						<div class="space-y-3 pt-1">
+							<p class="text-xs text-muted">
+								These import options apply when automatic Library Management is off for the
+								destination folder.
+							</p>
+							<ToggleRow
+								label="Write tags on import"
+								description="Write matched tags to newly imported tracks before filing them."
+								bind:checked={draft.import_write_tags}
+							/>
+							<ToggleRow
+								label="Embed cover art on import"
+								description="Embed album cover artwork inside newly imported audio files."
+								bind:checked={draft.import_embed_artwork}
+							/>
+							<ToggleRow
+								label="Save cover image beside tracks"
+								description="Save a cover image file in the album folder on import."
+								bind:checked={draft.import_external_cover}
+							/>
+							<ToggleRow
+								label="Move sidecar files on import"
+								description="Bring lyrics, booklets, and cue files along with imported tracks."
+								bind:checked={draft.import_move_sidecars}
+							/>
+						</div>
 					</section>
 
 					<div class="divider my-0"></div>

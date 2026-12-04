@@ -82,6 +82,7 @@ async fn plant_and_confirm_single_track(
             TagEdit::verbatim(TagField::Title, vec![track_title.to_owned()]),
             TagEdit::verbatim(TagField::TrackNumber, vec![track_number.to_string()]),
             TagEdit::verbatim(TagField::DiscNumber, vec!["1".to_owned()]),
+            TagEdit::verbatim(TagField::DiscTotal, vec!["1".to_owned()]),
             TagEdit::verbatim(TagField::MusicBrainzReleaseId, Vec::new()),
             TagEdit::verbatim(TagField::MusicBrainzReleaseGroupId, Vec::new()),
             TagEdit::verbatim(TagField::MusicBrainzRecordingId, Vec::new()),
@@ -455,6 +456,7 @@ async fn cross_album_dropped_only_output_clears_plan_and_zeroes_estimated_bytes(
                 TagEdit::verbatim(TagField::Title, vec![title.to_owned()]),
                 TagEdit::verbatim(TagField::TrackNumber, vec![num.to_owned()]),
                 TagEdit::verbatim(TagField::DiscNumber, vec!["1".to_owned()]),
+                TagEdit::verbatim(TagField::DiscTotal, vec!["1".to_owned()]),
                 TagEdit::verbatim(TagField::MusicBrainzReleaseId, Vec::new()),
                 TagEdit::verbatim(TagField::MusicBrainzReleaseGroupId, Vec::new()),
                 TagEdit::verbatim(TagField::MusicBrainzRecordingId, Vec::new()),
@@ -671,6 +673,7 @@ async fn cross_album_audio_sidecar_collisions_and_held_album_no_ghost_claims() {
                 TagEdit::verbatim(TagField::Title, vec![title.to_owned()]),
                 TagEdit::verbatim(TagField::TrackNumber, vec![num.to_owned()]),
                 TagEdit::verbatim(TagField::DiscNumber, vec!["1".to_owned()]),
+                TagEdit::verbatim(TagField::DiscTotal, vec!["1".to_owned()]),
                 TagEdit::verbatim(TagField::MusicBrainzReleaseId, Vec::new()),
                 TagEdit::verbatim(TagField::MusicBrainzReleaseGroupId, Vec::new()),
                 TagEdit::verbatim(TagField::MusicBrainzRecordingId, Vec::new()),
@@ -1083,6 +1086,7 @@ fn plant_trilogy_track_with_album(
             TagEdit::verbatim(TagField::Title, vec![format!("Part {track_number}")]),
             TagEdit::verbatim(TagField::TrackNumber, vec![track_number.to_string()]),
             TagEdit::verbatim(TagField::DiscNumber, vec!["1".to_owned()]),
+            TagEdit::verbatim(TagField::DiscTotal, vec!["1".to_owned()]),
             TagEdit::verbatim(TagField::MusicBrainzReleaseId, Vec::new()),
             TagEdit::verbatim(TagField::MusicBrainzReleaseGroupId, Vec::new()),
             TagEdit::verbatim(TagField::MusicBrainzRecordingId, Vec::new()),
@@ -1440,4 +1444,1003 @@ async fn manual_merge_preserves_manual_split_and_split_move_block_copy_join() {
         "Move destination must still block copy_join with GroupedByHand: {choice_d:?}"
     );
     assert_eq!(choice_d.joined_into_album_id, None);
+}
+
+/// Shared-folder sidecar guards (untracked `.mp3` on disk + staying same-stem audio),
+/// in-place track-stem `.lrc` rename (suppressing duplicate LRCLIB `.lrc`),
+/// multi-disc `Artist/Album/cover.jpg` positive placement, and negative safety
+/// guards ensuring `Artist/Album (Disc 1)` + `Artist/Album (Disc 2)` never climbs
+/// into `Artist/cover.jpg` and a symlink inside the album root fails closed.
+#[tokio::test]
+async fn shared_folder_sidecars_and_multidisc_album_root_cover() {
+    use droppedneedle_kernel::runtime_config::sections::NamingScript;
+
+    let managed = ManagedLibrary::scripted(
+        "lm-sidecars-multidisc",
+        |profile| {
+            profile.organization.rename_enabled = true;
+            profile.organization.move_enabled = true;
+            profile.organization.move_sidecars = true;
+            profile.enrichment.lyrics.enabled = true;
+            profile.enrichment.lyrics.write_synced = true;
+            profile.enrichment.lyrics.write_plain = false;
+            profile.artwork.external_enabled = false;
+            profile.artwork.embedded_enabled = false;
+        },
+        lyrics_enrichment("[00:01.00]From LRCLIB"),
+    )
+    .await;
+
+    // 1. Shared folder with an untracked audio file on disk (`stray.mp3`).
+    //    Album cover.jpg MUST stay with warning; track-stem `01.lrc` moves with track 1!
+    let (shared_album, _) = plant_and_confirm_single_track(
+        &managed,
+        "shared-disk",
+        "01.flac",
+        "Shared Disk Album",
+        "77777777-0001-4111-8111-111111111111",
+        "rg-shared-disk",
+        "Shared Disk Album",
+        "Shared Artist",
+        "Clean Track",
+        1,
+    )
+    .await;
+    std::fs::write(
+        managed.music.join("shared-disk/stray.mp3"),
+        b"untracked-mp3",
+    )
+    .unwrap();
+    std::fs::write(
+        managed.music.join("shared-disk/cover.jpg"),
+        solid_png([10, 20, 30]),
+    )
+    .unwrap();
+    std::fs::write(
+        managed.music.join("shared-disk/01.lrc"),
+        "[00:00.50]Local lyrics\n",
+    )
+    .unwrap();
+
+    let (_, items) = managed
+        .preview(SelectionKind::Albums, &[&shared_album], "shared-disk-prev")
+        .await;
+    assert_eq!(items.len(), 1);
+    let shared_item = &items[0];
+    assert!(
+        shared_item
+            .facts
+            .warnings
+            .iter()
+            .any(|w| w.contains("Shared folder: album sidecars left in place.")),
+        "expected shared-folder warning, got {:?}",
+        shared_item.facts.warnings
+    );
+    assert!(
+        shared_item
+            .diff
+            .sidecars
+            .iter()
+            .all(|s| !s.source_relative_path.ends_with("cover.jpg")),
+        "cover.jpg must stay in shared folder: {:?}",
+        shared_item.diff.sidecars
+    );
+    assert!(
+        shared_item
+            .diff
+            .sidecars
+            .iter()
+            .any(|s| s.source_relative_path == "shared-disk/01.lrc"
+                && s.destination_relative_path
+                    .ends_with("01 - Clean Track.lrc")),
+        "track-stem 01.lrc should move and rename with track 1: {:?}",
+        shared_item.diff.sidecars
+    );
+    assert!(
+        shared_item
+            .diff
+            .generated
+            .iter()
+            .all(|g| g.kind != "lyrics"),
+        "travelling 01.lrc must suppress duplicate LRCLIB .lrc: {:?}",
+        shared_item.diff.generated
+    );
+
+    // 1b. If a staying audio file shares the SAME stem (`01.mp3`), `01.lrc` stays too!
+    std::fs::write(managed.music.join("shared-disk/01.mp3"), b"same-stem-mp3").unwrap();
+    let (_, items_same_stem) = managed
+        .preview(SelectionKind::Albums, &[&shared_album], "shared-same-stem")
+        .await;
+    assert!(
+        items_same_stem[0]
+            .diff
+            .sidecars
+            .iter()
+            .all(|s| s.source_relative_path != "shared-disk/01.lrc"),
+        "01.lrc must stay when staying 01.mp3 shares its stem: {:?}",
+        items_same_stem[0].diff.sidecars
+    );
+
+    // 2. In-place track-stem rename (`source_dir == dest_dir`):
+    //    `Shared Artist/InPlace Album (2020)/01 Old.flac` -> `Shared Artist/InPlace Album (2020)/01 - Renamed Song.flac`
+    //    renames `01 Old.lrc` -> `01 - Renamed Song.lrc` and suppresses LRCLIB `.lrc`!
+    let (inplace_album, _) = plant_and_confirm_single_track(
+        &managed,
+        "Shared Artist/InPlace Album (2020)",
+        "01 Old.flac",
+        "InPlace Album",
+        "77777777-0002-4111-8111-111111111111",
+        "rg-inplace",
+        "InPlace Album",
+        "Shared Artist",
+        "Renamed Song",
+        1,
+    )
+    .await;
+    std::fs::write(
+        managed
+            .music
+            .join("Shared Artist/InPlace Album (2020)/01 Old.lrc"),
+        "[00:02.00]Kept In Place\n",
+    )
+    .unwrap();
+    let (_, inplace_items) = managed
+        .preview(SelectionKind::Albums, &[&inplace_album], "inplace-lrc")
+        .await;
+    assert!(
+        inplace_items[0].diff.sidecars.iter().any(|s| {
+            s.source_relative_path == "Shared Artist/InPlace Album (2020)/01 Old.lrc"
+                && s.destination_relative_path
+                    == "Shared Artist/InPlace Album (2020)/01 - Renamed Song.lrc"
+        }),
+        "same-dir rename must rename track-stem .lrc: {:?}",
+        inplace_items[0].diff.sidecars
+    );
+    assert!(
+        inplace_items[0]
+            .diff
+            .generated
+            .iter()
+            .all(|g| g.kind != "lyrics"),
+        "same-dir renamed .lrc must suppress duplicate LRCLIB .lrc: {:?}",
+        inplace_items[0].diff.generated
+    );
+
+    // 3. Multi-disc positive: flat source `md-flat/1-01.flac` + `md-flat/2-01.flac` + `md-flat/cover.jpg`
+    //    organized into `MD Artist/MD Album/Disc 1/` and `MD Artist/MD Album/Disc 2/` places cover at `MD Artist/MD Album/cover.jpg`.
+    let plant_disc = |folder: &str, name: &str, album_tag: &str, disc: u32, track_no: u32| {
+        let p = plant(
+            &managed.music,
+            &format!("{folder}/{name}"),
+            "management_full.flac",
+        );
+        save_tags(
+            &p,
+            &[
+                TagEdit::verbatim(TagField::AlbumArtist, vec!["MD Artist".to_owned()]),
+                TagEdit::verbatim(TagField::Artist, vec!["MD Artist".to_owned()]),
+                TagEdit::verbatim(TagField::Album, vec![album_tag.to_owned()]),
+                TagEdit::verbatim(
+                    TagField::Title,
+                    vec![format!("Disc {disc} Track {track_no}")],
+                ),
+                TagEdit::verbatim(TagField::TrackNumber, vec![track_no.to_string()]),
+                TagEdit::verbatim(TagField::DiscNumber, vec![disc.to_string()]),
+                TagEdit::verbatim(TagField::MusicBrainzReleaseId, Vec::new()),
+                TagEdit::verbatim(TagField::MusicBrainzReleaseGroupId, Vec::new()),
+                TagEdit::verbatim(TagField::MusicBrainzRecordingId, Vec::new()),
+                TagEdit::verbatim(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+                TagEdit::verbatim(TagField::MusicBrainzAlbumArtistId, Vec::new()),
+                TagEdit::verbatim(TagField::MusicBrainzArtistId, Vec::new()),
+            ],
+        )
+        .expect("retag md");
+    };
+    plant_disc("md-flat", "1-01.flac", "MD Album", 1, 1);
+    plant_disc("md-flat", "2-01.flac", "MD Album", 2, 1);
+    std::fs::write(
+        managed.music.join("md-flat/cover.jpg"),
+        solid_png([90, 90, 90]),
+    )
+    .unwrap();
+    rescan(&managed.library).await;
+    let md_album: String = managed
+        .db()
+        .query_row(
+            "SELECT local_album_id FROM local_tracks WHERE relative_path = 'md-flat/1-01.flac'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("md album");
+    let md_facts = managed
+        .library
+        .identify_store
+        .album_facts(&md_album)
+        .unwrap()
+        .expect("md facts");
+    let md_len = md_facts.tracks[0]
+        .duration_exact
+        .or_else(|| md_facts.tracks[0].duration_secs.map(|s| s as f64))
+        .map(|s| (s * 1000.0).round() as u64);
+    let md_release = Release {
+        id: "77777777-0003-4111-8111-111111111111".to_owned(),
+        release_group_id: "rg-md-flat".to_owned(),
+        title: "MD Album".to_owned(),
+        artists: vec![CreditedArtist {
+            id: "a74b1b7f-71a5-4011-9441-d0b5e4122712".to_owned(),
+            name: "MD Artist".to_owned(),
+            sort_name: Some("MD Artist".to_owned()),
+            join: String::new(),
+            disambiguation: None,
+        }],
+        date: Some("2021-01-01".to_owned()),
+        country: Some("US".to_owned()),
+        status: Some("Official".to_owned()),
+        media: vec![
+            ReleaseMedium {
+                position: 1,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: 1,
+            },
+            ReleaseMedium {
+                position: 2,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: 1,
+            },
+        ],
+        tracks: vec![
+            ReleaseTrack {
+                id: "77777777-0003-4111-8111-111111111111-d1t1".to_owned(),
+                recording_id: "77777777-0003-4111-8111-111111111111-rec1".to_owned(),
+                title: "Disc 1 Track 1".to_owned(),
+                artists: Vec::new(),
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: md_len,
+                isrcs: Vec::new(),
+                genres: Vec::new(),
+            },
+            ReleaseTrack {
+                id: "77777777-0003-4111-8111-111111111111-d2t1".to_owned(),
+                recording_id: "77777777-0003-4111-8111-111111111111-rec2".to_owned(),
+                title: "Disc 2 Track 1".to_owned(),
+                artists: Vec::new(),
+                disc: 2,
+                position: 1,
+                absolute_position: 2,
+                length_ms: md_len,
+                isrcs: Vec::new(),
+                genres: Vec::new(),
+            },
+        ],
+        ..Release::default()
+    };
+    managed.scratch.identify.set_recall(RecallResult {
+        releases: vec![md_release],
+        ..RecallResult::default()
+    });
+    assert_eq!(managed.library.identification.identify_tick().await, 1);
+    let md_rev = shown_revision(&managed.library, &md_album);
+    let _ = crate::common::library::operations(&managed.library)
+        .confirm_match(&md_album, md_rev, "admin");
+
+    let (_, md_items) = managed
+        .preview(SelectionKind::Albums, &[&md_album], "md-positive")
+        .await;
+    let cover_moves: Vec<_> = md_items
+        .iter()
+        .flat_map(|i| i.diff.sidecars.iter())
+        .filter(|s| s.source_relative_path == "md-flat/cover.jpg")
+        .collect();
+    assert_eq!(
+        cover_moves.len(),
+        1,
+        "expected 1 cover move: {cover_moves:?}"
+    );
+    assert_eq!(
+        cover_moves[0].destination_relative_path, "MD Artist/MD Album (2021)/cover.jpg",
+        "multi-disc cover must land at album root above Disc 1/Disc 2"
+    );
+
+    // 3b. Symlink inside candidate album root causes Guard 4 to fail closed
+    //     so cover does NOT climb into the album root.
+    #[cfg(unix)]
+    {
+        let md_root = managed.music.join("MD Artist/MD Album (2021)");
+        std::fs::create_dir_all(&md_root).unwrap();
+        std::os::unix::fs::symlink("/tmp", md_root.join("stray-link")).unwrap();
+        let (_, sym_items) = managed
+            .preview(SelectionKind::Albums, &[&md_album], "md-symlink-guard")
+            .await;
+        let sym_covers: Vec<_> = sym_items
+            .iter()
+            .flat_map(|i| i.diff.sidecars.iter())
+            .filter(|s| s.source_relative_path == "md-flat/cover.jpg")
+            .collect();
+        assert!(
+            sym_covers
+                .iter()
+                .all(|s| s.destination_relative_path != "MD Artist/MD Album (2021)/cover.jpg"),
+            "symlink inside album root must fail closed: {sym_covers:?}"
+        );
+        std::fs::remove_file(md_root.join("stray-link")).unwrap();
+    }
+
+    // 4. Multi-disc negative safety test: naming script `Artist/Album (Disc N)/...`
+    //    has common parent `Artist` whose children are NOT `Disc N` subfolders -> MUST NOT climb into `Artist/cover.jpg`!
+    let mut settings = managed
+        .library
+        .settings
+        .store()
+        .get::<droppedneedle_kernel::runtime_config::sections::LibraryManagement>()
+        .unwrap();
+    let script_id = "paren-disc-script".to_owned();
+    settings.naming_scripts.push(NamingScript {
+        id: script_id.clone(),
+        name: "Paren Disc".to_owned(),
+        source: "{albumartist}/{album} (Disc {discnumber})/{tracknumber:02} - {title}".to_owned(),
+        revision: "1".to_owned(),
+        preset_origin: None,
+        preset_version: None,
+    });
+    for p in &mut settings.profiles {
+        p.organization.multi_disc_naming_script_id = Some(script_id.clone());
+    }
+    managed
+        .library
+        .settings
+        .store()
+        .save_blocking(settings)
+        .unwrap();
+
+    let (_, neg_items) = managed
+        .preview(SelectionKind::Albums, &[&md_album], "md-negative")
+        .await;
+    let neg_covers: Vec<_> = neg_items
+        .iter()
+        .flat_map(|i| i.diff.sidecars.iter())
+        .filter(|s| s.source_relative_path == "md-flat/cover.jpg")
+        .collect();
+    assert!(
+        neg_covers
+            .iter()
+            .all(|s| s.destination_relative_path != "MD Artist/cover.jpg"),
+        "cover must NEVER climb into artist directory: {neg_covers:?}"
+    );
+}
+
+/// Companion `.m3u8` BOM+CRLF playlist rewriting + Undo + Baseline Restore exact bytes,
+/// Undo `commit_as = 'undone'` & prior management state restore/clear,
+/// `ItemDiff.removed_generated` on generated-only cover removal,
+/// and corrupt baseline snapshot blob isolated as `CopyMissing`.
+#[tokio::test]
+async fn m3u8_rewrite_undo_state_and_baseline_restore_parity() {
+    use droppedneedle_library::management::models::Selection;
+    use droppedneedle_library::management::restore::RestoreRequest;
+
+    let managed = ManagedLibrary::scripted(
+        "lm-m3u8-undo-restore",
+        |profile| {
+            profile.organization.rename_enabled = true;
+            profile.organization.move_enabled = true;
+            profile.organization.move_sidecars = true;
+            profile.artwork.external_enabled = true;
+            profile.artwork.external_format = ArtworkOutputFormat::Png;
+            profile.artwork.embedded_enabled = false;
+        },
+        cover_enrichment([220, 40, 120]),
+    )
+    .await;
+
+    let (album_id, track_ids) = managed.add_album("raw-playlist", 2).await;
+    let track1 = &track_ids[0];
+    let track2 = &track_ids[1];
+    let orig_m3u8 = "\u{FEFF}#EXTM3U\r\n#EXTINF:123,Track 1\r\n01.flac\r\n02.flac\r\nhttps://example.com/live.m3u8\r\n../../escape.flac\r\n";
+    let orig_m3u8_bytes = orig_m3u8.as_bytes().to_vec();
+    std::fs::write(
+        managed.music.join("raw-playlist/album.m3u8"),
+        &orig_m3u8_bytes,
+    )
+    .unwrap();
+    std::fs::write(
+        managed.music.join("raw-playlist/01.lrc"),
+        "[00:01.00]Line 1\n",
+    )
+    .unwrap();
+
+    // 1. Apply the organization run.
+    let (handle, preview_items) = managed
+        .preview(SelectionKind::Albums, &[&album_id], "m3u8-apply-1")
+        .await;
+    assert!(
+        preview_items.iter().all(|i| i.eligibility.writes()),
+        "{preview_items:?}"
+    );
+    let apply_detail = management_apply(&managed.library, &handle).await;
+    assert_eq!(apply_detail.job.state.as_str(), "succeeded");
+
+    let new_p1 = managed.path(track1);
+    let new_dir = new_p1.parent().unwrap().to_path_buf();
+    let rewritten_m3u8 = std::fs::read(new_dir.join("album.m3u8")).expect("rewritten album.m3u8");
+    let rewritten_str = std::str::from_utf8(&rewritten_m3u8).expect("utf8");
+    assert!(rewritten_str.starts_with('\u{FEFF}'), "UTF-8 BOM preserved");
+    assert!(rewritten_str.contains("\r\n"), "CRLF preserved");
+    assert!(rewritten_str.contains("#EXTM3U\r\n"), "#EXTM3U preserved");
+    assert!(
+        rewritten_str.contains("https://example.com/live.m3u8\r\n"),
+        "URL untouched"
+    );
+    assert!(
+        rewritten_str.contains("../../escape.flac\r\n"),
+        "root-escape path untouched"
+    );
+    let p1_name = new_p1.file_name().unwrap().to_str().unwrap();
+    assert!(
+        rewritten_str.contains(&format!("{p1_name}\r\n")),
+        "relative track 1 rewritten to {p1_name}: {rewritten_str}"
+    );
+    assert!(
+        new_dir.join("cover.png").exists(),
+        "generated cover.png landed"
+    );
+
+    // 2. Undo preview & apply (removed_generated + undo state + .m3u8 restore):
+    let management = managed.management();
+    let undo_handle = management
+        .undo_preview(
+            &handle.job_id,
+            apply_detail.job.row_revision,
+            "undo-m3u8-1",
+            "admin",
+        )
+        .expect("undo preview");
+    assert!(management_step(&managed.library).await);
+    let undo_items = management
+        .items(&undo_handle.job_id, -1, 50, &Default::default())
+        .expect("undo items")
+        .items;
+    assert!(
+        undo_items
+            .iter()
+            .any(|i| i.diff.removed_generated.iter().any(|g| g.kind == "artwork")),
+        "undo preview must populate removed_generated for cover.png: {:?}",
+        undo_items.iter().map(|i| &i.diff).collect::<Vec<_>>()
+    );
+    let undo_detail = management_apply(&managed.library, &undo_handle).await;
+    assert_eq!(undo_detail.job.state.as_str(), "succeeded");
+
+    // Verify exact original `.m3u8` bytes restored & generated cover.png removed!
+    assert_eq!(
+        std::fs::read(managed.music.join("raw-playlist/album.m3u8")).unwrap(),
+        orig_m3u8_bytes,
+        "Undo must restore exact original .m3u8 bytes (BOM + CRLF + original paths)"
+    );
+    assert!(managed.music.join("raw-playlist/01.lrc").exists());
+    assert!(
+        !new_dir.join("cover.png").exists(),
+        "Undo removed generated cover.png"
+    );
+
+    // Verify undo state: `commit_as = 'undone'`, `last_outcome = 'undone'`, `applied_profile_id IS NULL`,
+    // `last_operation_job_id IS NOT NULL`, and `library_track_management_identity` dropped.
+    let (outcome, profile_id, op_job_id): (Option<String>, Option<String>, Option<String>) =
+        managed
+            .db()
+            .query_row(
+                "SELECT last_outcome, applied_profile_id, last_operation_job_id \
+             FROM library_track_management_state WHERE local_track_id = ?1",
+                [track1],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("track management state after undo");
+    assert_eq!(outcome.as_deref(), Some("undone"));
+    assert_eq!(
+        profile_id, None,
+        "first-apply undo clears applied_profile_id"
+    );
+    assert_eq!(
+        op_job_id.as_deref(),
+        Some(undo_handle.job_id.as_str()),
+        "last_operation_job_id stays non-NULL"
+    );
+    let id_count: i64 = managed
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM library_track_management_identity WHERE local_track_id = ?1",
+            [track1],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(id_count, 0, "first-apply undo drops identity row");
+    let undone_journals: i64 = managed
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM library_publish_journal WHERE commit_as = 'undone'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        undone_journals >= 2,
+        "undo committed with commit_as = 'undone'"
+    );
+
+    // 3. Re-apply and run Baseline Restore:
+    rescan(&managed.library).await;
+    let (handle2, _) = managed
+        .preview(SelectionKind::Albums, &[&album_id], "m3u8-apply-2")
+        .await;
+    let apply2 = management_apply(&managed.library, &handle2).await;
+    assert_eq!(apply2.job.state.as_str(), "succeeded");
+    assert!(new_dir.join("album.m3u8").exists());
+    assert!(new_dir.join("cover.png").exists());
+
+    let restore_handle = management
+        .create_restore_preview(
+            RestoreRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![album_id.clone()],
+                    catalog_filter: None,
+                },
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: managed.library.core.policy_revision().unwrap(),
+                idempotency_key: "restore-m3u8-1".to_owned(),
+            },
+            "admin",
+        )
+        .expect("restore preview");
+    assert!(management_step(&managed.library).await);
+    let restore_items = management
+        .items(&restore_handle.job_id, -1, 50, &Default::default())
+        .expect("restore items")
+        .items;
+    assert!(
+        restore_items
+            .iter()
+            .any(|i| i.diff.removed_generated.iter().any(|g| g.kind == "artwork")),
+        "baseline restore preview must populate removed_generated"
+    );
+    assert!(
+        restore_items.iter().any(|i| i
+            .diff
+            .sidecars
+            .iter()
+            .any(|s| s.destination_relative_path == "raw-playlist/album.m3u8")),
+        "baseline restore preview must list album.m3u8 sidecar restore"
+    );
+    let restore_detail = management_apply(&managed.library, &restore_handle).await;
+    assert_eq!(restore_detail.job.state.as_str(), "succeeded");
+    assert_eq!(
+        std::fs::read(managed.music.join("raw-playlist/album.m3u8")).unwrap(),
+        orig_m3u8_bytes,
+        "Baseline restore must restore exact original .m3u8 bytes"
+    );
+    assert!(
+        !new_dir.join("cover.png").exists(),
+        "Baseline restore removed cover.png"
+    );
+
+    // 4. Corrupt one track's baseline payload (valid blob SHA containing
+    //    unparseable BeforeState bytes) -> isolated as UNDO_COPY_MISSING without
+    //    failing or blocking the sibling track in the restore preview!
+    rescan(&managed.library).await;
+    let bad_bytes = b"not-valid-before-state-json";
+    let bad_sha = droppedneedle_library::publish::snapshots::sha256_hex(bad_bytes);
+    managed
+        .db()
+        .execute(
+            "INSERT OR IGNORE INTO library_publish_blobs (sha256, bytes) \
+             VALUES (?1, ?2)",
+            params![&bad_sha, &bad_bytes[..]],
+        )
+        .expect("insert corrupt baseline blob");
+    managed
+        .db()
+        .execute(
+            "UPDATE library_publish_baselines SET blob_sha256 = ?1 WHERE track_id = ?2",
+            params![&bad_sha, track1],
+        )
+        .expect("point baseline to corrupt blob");
+    let corrupt_restore = management
+        .create_restore_preview(
+            RestoreRequest {
+                selection: Selection {
+                    kind: SelectionKind::Albums,
+                    ids: vec![album_id.clone()],
+                    catalog_filter: None,
+                },
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: managed.library.core.policy_revision().unwrap(),
+                idempotency_key: "restore-corrupt-1".to_owned(),
+            },
+            "admin",
+        )
+        .expect("corrupt baseline restore preview");
+    assert!(management_step(&managed.library).await);
+    let corrupt_items = management
+        .items(&corrupt_restore.job_id, -1, 50, &Default::default())
+        .expect("corrupt restore items")
+        .items;
+    let t1_item = corrupt_items
+        .iter()
+        .find(|i| i.track_id.as_deref() == Some(track1.as_str()))
+        .expect("track 1 item");
+    let t2_item = corrupt_items
+        .iter()
+        .find(|i| i.track_id.as_deref() == Some(track2.as_str()))
+        .expect("track 2 item");
+    assert_eq!(t1_item.eligibility, Eligibility::Blocked);
+    assert_eq!(
+        t1_item.reason().map(|r| r.code.as_str()),
+        Some("UNDO_COPY_MISSING"),
+        "corrupt baseline isolated as UNDO_COPY_MISSING: {:?}",
+        t1_item.facts
+    );
+    assert!(
+        t2_item.eligibility.writes(),
+        "sibling track stays eligible when one snapshot is corrupt: {:?}",
+        t2_item.facts
+    );
+}
+
+/// ReplayGain `Replace` warning + applied work result warnings, AND
+/// HTTP view serialization proving real `stale_input_count` /
+/// `stale_sample_relative_paths`, `collisions`, `journal_states`, and
+/// `activation_preview`.
+#[tokio::test]
+async fn replaygain_replace_warning_and_api_view_fields() {
+    use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
+    use droppedneedle_library::http::management::{
+        ManagementHistoryItemView, ManagementJobView, ManagementPlanItemView,
+        ManagementResultItemView,
+    };
+    use droppedneedle_library::management::models::HistoryFilter;
+
+    let managed = ManagedLibrary::start("lm-rg-api-views", |profile| {
+        profile.organization.rename_enabled = true;
+        profile.organization.move_enabled = true;
+        profile.artwork.external_enabled = false;
+        profile.artwork.embedded_enabled = false;
+        profile.enrichment.replaygain.enabled = true;
+        profile.enrichment.replaygain.mode = ReplayGainMode::Replace;
+        profile.enrichment.replaygain.album_aware = true;
+    })
+    .await;
+
+    // 1. `activation_preview == true` in ManagementHistoryItemView:
+    let (dry_run_handle, _) = managed.dry_run("act-dryrun", |_| {}).await;
+    let management = managed.management();
+    let (history, _) = management
+        .history(HistoryFilter::default())
+        .expect("history");
+    let act_row = history
+        .into_iter()
+        .find(|row| row.job.id == dry_run_handle.job_id)
+        .expect("activation dry run in history");
+    let act_view = ManagementHistoryItemView::from(act_row);
+    assert!(
+        act_view.activation_preview,
+        "activation_preview must be true"
+    );
+
+    // 2. ReplayGain Replace warning on a track that already holds ReplayGain tags
+    //    when its audio cannot be measured (silent/unmeasurable or undecodable):
+    //    Use a valid FLAC whose tags already contain REPLAYGAIN_TRACK_GAIN, and also verify
+    //    applied result carries warnings + real `journal_states`.
+    let (album_a, tracks_a) = managed.add_album("rg-album", 1).await;
+    let track_path = managed.path(&tracks_a[0]);
+    save_tags(
+        &track_path,
+        &[
+            TagEdit::verbatim(TagField::ReplayGainTrackGain, vec!["-5.00 dB".to_owned()]),
+            TagEdit::verbatim(TagField::ReplayGainTrackPeak, vec!["0.500000".to_owned()]),
+            TagEdit::verbatim(TagField::ReplayGainAlbumGain, vec!["-5.00 dB".to_owned()]),
+            TagEdit::verbatim(TagField::ReplayGainAlbumPeak, vec!["0.500000".to_owned()]),
+        ],
+    )
+    .expect("seed existing RG tags");
+    rescan(&managed.library).await;
+
+    let (rg_handle, rg_items) = managed
+        .preview(SelectionKind::Albums, &[&album_a], "rg-replace-prev")
+        .await;
+    assert_eq!(rg_items.len(), 1);
+    // The test fixture `management_full.flac` is digital silence, so in Replace mode
+    // even though RG tags are ALREADY present on the file, Replace mode MUST emit a warning!
+    assert!(
+        rg_items[0]
+            .facts
+            .warnings
+            .iter()
+            .any(|w| w.contains("ReplayGain was not written")),
+        "Replace mode must warn even when existing RG tags are present: {:?}",
+        rg_items[0].facts.warnings
+    );
+
+    let rg_applied = management_apply(&managed.library, &rg_handle).await;
+    assert_eq!(rg_applied.job.state.as_str(), "succeeded");
+    let results = management
+        .results(&rg_handle.job_id, -1, 50, None)
+        .expect("results");
+    assert_eq!(results.items.len(), 1);
+    let result_view = ManagementResultItemView::from(results.items[0].clone());
+    assert!(
+        result_view
+            .result
+            .get("warning_count")
+            .and_then(|v| v.as_u64())
+            .is_some_and(|n| n >= 1),
+        "applied work result must carry warning_count: {}",
+        result_view.result
+    );
+    assert!(
+        result_view.journal_states.iter().any(|s| s == "cleaned"),
+        "ManagementResultItemView.journal_states must report real journal states: {:?}",
+        result_view.journal_states
+    );
+
+    // 3. `collisions` on ManagementPlanItemView (two albums targeting the same path):
+    while managed.library.identification.identify_tick().await > 0 {}
+    let (col_a, _) = plant_and_confirm_single_track(
+        &managed,
+        "col-a",
+        "01.flac",
+        "Clash Album A",
+        "88888888-0001-4111-8111-111111111111",
+        "rg-col-a",
+        "Clash Album",
+        "Clash Artist",
+        "Same Song",
+        1,
+    )
+    .await;
+    let (col_b, _) = plant_and_confirm_single_track(
+        &managed,
+        "col-b",
+        "01.flac",
+        "Clash Album B",
+        "88888888-0002-4111-8111-111111111111",
+        "rg-col-b",
+        "Clash Album",
+        "Clash Artist",
+        "Same Song",
+        1,
+    )
+    .await;
+    let (col_handle, col_items) = managed
+        .preview(SelectionKind::Albums, &[&col_a, &col_b], "col-prev")
+        .await;
+    let blocked = col_items
+        .iter()
+        .find(|i| i.album_id == col_b)
+        .expect("col_b blocked");
+    let plan_view = ManagementPlanItemView::from(blocked.clone());
+    assert_eq!(
+        plan_view.collisions.len(),
+        1,
+        "collisions populated (col_items={col_items:?})"
+    );
+    assert_eq!(
+        plan_view.collisions[0]["classification"],
+        serde_json::json!("same_release_position_different_content")
+    );
+
+    // 4. `stale_input_count` & `stale_sample_relative_paths` on ManagementJobView:
+    managed
+        .db()
+        .execute(
+            "UPDATE library_management_plan_items SET eligibility = 'stale' \
+             WHERE job_id = ?1 AND local_album_id = ?2",
+            params![col_handle.job_id, col_a],
+        )
+        .expect("mark plan item stale");
+    let detail = management.detail(&col_handle.job_id).expect("detail");
+    let job_view = ManagementJobView::from(detail);
+    assert_eq!(job_view.stale_input_count, 1);
+    assert_eq!(job_view.stale_sample_relative_paths, vec!["col-a/01.flac"]);
+}
+
+#[tokio::test]
+async fn grouping_lock_compilation_prepass_and_detach_sticky_rescan() {
+    use droppedneedle_library::corrections::models::CorrectionError;
+
+    let managed = ManagedLibrary::start("lm-group-lock-comp", |_| {}).await;
+    let plant = |folder: &str, name: &str, title: &str, artist: &str, album: &str| {
+        let dir = managed.music.join(folder);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join(name);
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library/flac_no_tags.flac"),
+            &path,
+        )
+        .expect("copy fixture");
+        save_tags(
+            &path,
+            &[
+                TagEdit::new(TagField::Title, vec![title.to_owned()]),
+                TagEdit::new(TagField::Artist, vec![artist.to_owned()]),
+                TagEdit::new(TagField::Album, vec![album.to_owned()]),
+                TagEdit::new(TagField::AlbumArtist, Vec::new()),
+                TagEdit::new(TagField::Compilation, Vec::new()),
+                TagEdit::new(TagField::DiscNumber, Vec::new()),
+                TagEdit::new(TagField::DiscTotal, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseGroupId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzRecordingId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+            ],
+        )
+        .expect("tag fixture");
+        format!("{folder}/{name}")
+    };
+
+    // 1. Directory compilation pre-pass groups 3 distinct base artists (no
+    // ALBUMARTIST, no compilation flag) into one Various Artists album.
+    let c1 = plant(
+        "comp-one",
+        "01.flac",
+        "One",
+        "Alice feat. Guest",
+        "Late Night Mix",
+    );
+    let c2 = plant("comp-one", "02.flac", "Two", "Bob", "Late Night Mix");
+    let c3 = plant("comp-one", "03.flac", "Three", "Charlie", "Late Night Mix");
+
+    // 2. Folder disc number fallback works even when all text tags are set.
+    let d2 = plant(
+        "disc-album/Disc 2",
+        "01.flac",
+        "Disc Two Opener",
+        "Solo Artist",
+        "Double Set",
+    );
+
+    // 3. Incremental compilation: first scan sees 2 tracks.
+    let i1 = plant("inc-comp", "01.flac", "Inc 1", "Delta", "Incremental Mix");
+    let i2 = plant("inc-comp", "02.flac", "Inc 2", "Echo", "Incremental Mix");
+
+    // 4. Separate album for grouping-lock & detach-sticky checks.
+    let lock_rel = plant(
+        "lock-album",
+        "01.flac",
+        "Stay Put",
+        "Keeper",
+        "Locked Record",
+    );
+
+    rescan(&managed.library).await;
+
+    let store = &managed.library.scan_store;
+    let db = managed.db();
+    let tc1 = store.track_at("music", &c1).unwrap().expect("c1");
+    let tc2 = store.track_at("music", &c2).unwrap().expect("c2");
+    let tc3 = store.track_at("music", &c3).unwrap().expect("c3");
+    let comp_album = managed.album_of(&tc1);
+    assert_eq!(managed.album_of(&tc2), comp_album);
+    assert_eq!(managed.album_of(&tc3), comp_album);
+    let comp_aa: String = db
+        .query_row(
+            "SELECT album_artist_name FROM local_albums WHERE id = ?1",
+            params![comp_album],
+            |row| row.get(0),
+        )
+        .expect("comp album artist");
+    assert_eq!(comp_aa, "Various Artists");
+
+    // Folder disc number extracted as 2 despite present tags and no DISCNUMBER.
+    let td2 = store.track_at("music", &d2).unwrap().expect("d2");
+    let disc_num: i64 = db
+        .query_row(
+            "SELECT disc_number FROM local_tracks WHERE id = ?1",
+            params![td2],
+            |row| row.get(0),
+        )
+        .expect("disc_number");
+    assert_eq!(disc_num, 2);
+
+    // Add 3rd track to inc-comp on Scan 2: DB-aware pre-pass combines DB tracks
+    // with incoming track and infers Various Artists.
+    let _ = (i1, i2);
+    let i3 = plant("inc-comp", "03.flac", "Inc 3", "Foxtrot", "Incremental Mix");
+    rescan(&managed.library).await;
+    let ti3 = store.track_at("music", &i3).unwrap().expect("i3");
+    let inc_aa: String = db
+        .query_row(
+            "SELECT album_artist_name FROM local_albums WHERE id = ?1",
+            params![managed.album_of(&ti3)],
+            |row| row.get(0),
+        )
+        .expect("inc album artist");
+    assert_eq!(inc_aa, "Various Artists");
+
+    // 4a. Grouping lock: stale revision -> Conflict (STALE_REVISION), valid -> locked.
+    let t_lock = store
+        .track_at("music", &lock_rel)
+        .unwrap()
+        .expect("lock track");
+    let lock_album = managed.album_of(&t_lock);
+    let initial_rev: i64 = db
+        .query_row(
+            "SELECT row_revision FROM local_albums WHERE id = ?1",
+            params![lock_album],
+            |row| row.get(0),
+        )
+        .expect("initial rev");
+    let corrections = crate::common::library::services(&managed.library).corrections;
+    let stale_err = corrections
+        .set_album_grouping_lock(&lock_album, true, initial_rev + 99, "admin")
+        .expect_err("stale revision must conflict");
+    assert!(
+        matches!(stale_err, CorrectionError::Conflict(reason) if reason.code == "STALE_REVISION"),
+        "got {stale_err:?}"
+    );
+    let locked_resp = corrections
+        .set_album_grouping_lock(&lock_album, true, initial_rev, "admin")
+        .expect("set grouping lock");
+    assert!(locked_resp.grouping_locked);
+    assert_eq!(locked_resp.album_revision, initial_rev + 1);
+    let action_reason: String = db
+        .query_row(
+            "SELECT reason_code FROM library_catalog_actions \
+             WHERE local_album_id = ?1 ORDER BY created_at DESC LIMIT 1",
+            params![lock_album],
+            |row| row.get(0),
+        )
+        .expect("catalog action recorded");
+    assert_eq!(action_reason, "GROUPING_LOCK_SET");
+
+    // 4b. Mark album DETACHED_BY_PERSON, retag the file's album title on disk,
+    // and rescan: track must stay on the grouping_locked album AND detach must
+    // stay sticky without clearing the reason_code.
+    db.execute(
+        "INSERT INTO library_album_match_state \
+         (local_album_id, state, reason_code, release_mbid, candidates_json, updated_at) \
+         VALUES (?1, 'unmatched', 'DETACHED_BY_PERSON', NULL, '[]', 1) \
+         ON CONFLICT(local_album_id) DO UPDATE SET state = 'unmatched', \
+         reason_code = 'DETACHED_BY_PERSON', release_mbid = NULL",
+        params![lock_album],
+    )
+    .expect("seed detached state");
+    save_tags(
+        &managed.music.join(&lock_rel),
+        &[TagEdit::new(
+            TagField::Album,
+            vec!["Completely Different Album".to_owned()],
+        )],
+    )
+    .expect("retag locked track");
+    rescan(&managed.library).await;
+
+    assert_eq!(
+        managed.album_of(&t_lock),
+        lock_album,
+        "rescan must never regroup a track on a grouping_locked = 1 album"
+    );
+    let detached_reason: String = db
+        .query_row(
+            "SELECT reason_code FROM library_album_match_state WHERE local_album_id = ?1",
+            params![lock_album],
+            |row| row.get(0),
+        )
+        .expect("match state still present");
+    assert_eq!(
+        detached_reason, "DETACHED_BY_PERSON",
+        "rescan must keep DETACHED_BY_PERSON sticky"
+    );
+    while managed.library.identification.identify_tick().await > 0 {}
+    let still_detached: String = db
+        .query_row(
+            "SELECT reason_code FROM library_album_match_state WHERE local_album_id = ?1",
+            params![lock_album],
+            |row| row.get(0),
+        )
+        .expect("match state after identify_tick");
+    assert_eq!(
+        still_detached, "DETACHED_BY_PERSON",
+        "automatic identify must not overwrite DETACHED_BY_PERSON"
+    );
 }

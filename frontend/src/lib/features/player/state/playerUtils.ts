@@ -25,6 +25,13 @@ export function shuffleArray(length: number): number[] {
 	return arr;
 }
 
+/** A fresh shuffle for a repeating queue's next lap, never starting on `lastPlayed`. */
+export function dealLap(length: number, lastPlayed: number | undefined): number[] {
+	const order = shuffleArray(length);
+	if (length > 1 && order[0] === lastPlayed) [order[0], order[1]] = [order[1], order[0]];
+	return order;
+}
+
 export function stampOrigin(items: QueueItem[], origin: QueueOrigin): QueueItem[] {
 	return items.map((item) => ({ ...item, queueOrigin: origin }));
 }

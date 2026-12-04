@@ -930,6 +930,388 @@ async fn sab_materialization_and_mount() {
     std::fs::remove_dir_all(&mount).ok();
 }
 
+/// A category with an absolute folder outside SABnzbd's complete folder:
+/// the job's `storage` lies under that folder, and the downloads mount is
+/// set to it. The job's own category supplies the root, so the folder is
+/// found; another category's folder, a relative folder, and the category
+/// folder itself map to nothing.
+#[tokio::test]
+async fn sab_job_in_a_category_folder_outside_the_complete_folder() {
+    let mount = temp_dir("category-folder");
+    write_file(&mount.join("droppedneedle-t1-0/track.flac"), b"FLAC");
+    let mock = SabnzbdMock::new();
+    mock.state()
+        .category_dirs
+        .insert("audio".to_owned(), "/media/music/complete".to_owned());
+    mock.state()
+        .category_dirs
+        .insert("movies".to_owned(), "/media/films".to_owned());
+    mock.history_job(
+        "nzo-cat",
+        "droppedneedle-t1-0",
+        "Completed",
+        "/media/music/complete/droppedneedle-t1-0",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-other",
+        "droppedneedle-t2-0",
+        "Completed",
+        "/media/films/droppedneedle-t2-0",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-root",
+        "droppedneedle-t3-0",
+        "Completed",
+        "/media/music/complete",
+        4,
+        "",
+    );
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let queue = queue_for(&mock, &base, mount.to_path_buf());
+
+    let material = queue
+        .inspect_materialization(&handle("droppedneedle-t1-0", "nzo-cat"))
+        .await
+        .expect("done");
+    assert_eq!(material.state, "completed");
+    assert_eq!(
+        material.remote_storage,
+        "/media/music/complete/droppedneedle-t1-0"
+    );
+    assert_eq!(
+        material.workspace_path,
+        mount.join("droppedneedle-t1-0").display().to_string(),
+        "the job's category folder is its root"
+    );
+
+    for (job, nzo, why) in [
+        (
+            "droppedneedle-t2-0",
+            "nzo-other",
+            "another category's folder",
+        ),
+        (
+            "droppedneedle-t3-0",
+            "nzo-root",
+            "the category folder itself",
+        ),
+    ] {
+        let material = queue
+            .inspect_materialization(&handle(job, nzo))
+            .await
+            .expect("done");
+        assert_eq!(material.workspace_path, "", "{why}");
+    }
+
+    // A relative category folder lies below the complete folder, so it
+    // adds no root of its own.
+    mock.state()
+        .category_dirs
+        .insert("audio".to_owned(), "music".to_owned());
+    let material = queue
+        .inspect_materialization(&handle("droppedneedle-t1-0", "nzo-cat"))
+        .await
+        .expect("done");
+    assert_eq!(material.workspace_path, "", "a relative category folder");
+
+    std::fs::remove_dir_all(&mount).ok();
+}
+
+/// Hardening on category folder mapping: root-only, traversal, flat-unpack
+/// `*`, sibling-prefix, and Windows drive-relative paths map to nothing,
+/// while trailing slashes, Windows drive paths, UNC paths, and
+/// case-insensitive (with exact preference) category lookups resolve.
+#[tokio::test]
+async fn sab_category_folder_hardening_and_windows_unc_paths() {
+    let mount = temp_dir("category-folder-hardening");
+    let expected = mount.join("droppedneedle-t1-0").display().to_string();
+    let mock = SabnzbdMock::new();
+    mock.history_job(
+        "nzo-posix",
+        "droppedneedle-t1-0",
+        "Completed",
+        "/media/music/complete/droppedneedle-t1-0",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-sibling",
+        "droppedneedle-t2-0",
+        "Completed",
+        "/media/music/complete-2/droppedneedle-t1-0",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-win",
+        "droppedneedle-t3-0",
+        "Completed",
+        "D:\\Music\\Complete\\droppedneedle-t1-0",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-unc",
+        "droppedneedle-t4-0",
+        "Completed",
+        "\\\\nas\\music\\droppedneedle-t1-0",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-drive-rel",
+        "droppedneedle-t5-0",
+        "Completed",
+        "D:music\\droppedneedle-t1-0",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-bs-rel",
+        "droppedneedle-t6-0",
+        "Completed",
+        "\\music\\droppedneedle-t1-0",
+        4,
+        "",
+    );
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let queue = queue_for(&mock, &base, mount.to_path_buf());
+
+    for (dir, job, nzo, why) in [
+        ("/", "droppedneedle-t1-0", "nzo-posix", "root-only /"),
+        ("\\", "droppedneedle-t1-0", "nzo-posix", "root-only \\"),
+        ("/.", "droppedneedle-t1-0", "nzo-posix", "root-only /."),
+        ("/..", "droppedneedle-t1-0", "nzo-posix", "traversal /.."),
+        (
+            "/media/music/..",
+            "droppedneedle-t1-0",
+            "nzo-posix",
+            "traversal /media/music/..",
+        ),
+        (
+            "/media/music/complete*",
+            "droppedneedle-t1-0",
+            "nzo-posix",
+            "trailing * flat-unpack",
+        ),
+        (
+            "/media/music/complete/*",
+            "droppedneedle-t1-0",
+            "nzo-posix",
+            "trailing /* flat-unpack",
+        ),
+        (
+            "/media/music/complete",
+            "droppedneedle-t2-0",
+            "nzo-sibling",
+            "sibling prefix complete-2",
+        ),
+        (
+            "D:music",
+            "droppedneedle-t5-0",
+            "nzo-drive-rel",
+            "Windows drive-relative D:music",
+        ),
+        (
+            "\\music",
+            "droppedneedle-t6-0",
+            "nzo-bs-rel",
+            "Windows drive-relative \\music",
+        ),
+    ] {
+        mock.state()
+            .category_dirs
+            .insert("audio".to_owned(), dir.to_owned());
+        let material = queue
+            .inspect_materialization(&handle(job, nzo))
+            .await
+            .expect("done");
+        assert_eq!(material.workspace_path, "", "{why}");
+    }
+
+    for (dir, job, nzo, why) in [
+        (
+            "/media/music/complete/",
+            "droppedneedle-t1-0",
+            "nzo-posix",
+            "trailing slash",
+        ),
+        (
+            "D:\\Music\\Complete",
+            "droppedneedle-t3-0",
+            "nzo-win",
+            "Windows absolute path",
+        ),
+        (
+            "\\\\nas\\music",
+            "droppedneedle-t4-0",
+            "nzo-unc",
+            "UNC path",
+        ),
+    ] {
+        mock.state()
+            .category_dirs
+            .insert("audio".to_owned(), dir.to_owned());
+        let material = queue
+            .inspect_materialization(&handle(job, nzo))
+            .await
+            .expect("done");
+        assert_eq!(material.workspace_path, expected, "{why}");
+    }
+
+    // Case-insensitive category match when exact case is absent.
+    {
+        let mut state = mock.state();
+        state.categories = vec!["AUDIO".to_owned()];
+        state.category_dirs.clear();
+        state
+            .category_dirs
+            .insert("AUDIO".to_owned(), "/media/music/complete".to_owned());
+    }
+    let material = queue
+        .inspect_materialization(&handle("droppedneedle-t1-0", "nzo-posix"))
+        .await
+        .expect("done");
+    assert_eq!(
+        material.workspace_path, expected,
+        "case-insensitive category match"
+    );
+
+    // Exact-case category match takes precedence over an earlier case-folded row.
+    {
+        let mut state = mock.state();
+        state.categories = vec!["AUDIO".to_owned(), "audio".to_owned()];
+        state.category_dirs.clear();
+        state
+            .category_dirs
+            .insert("AUDIO".to_owned(), "/media/other".to_owned());
+        state
+            .category_dirs
+            .insert("audio".to_owned(), "/media/music/complete".to_owned());
+    }
+    let material = queue
+        .inspect_materialization(&handle("droppedneedle-t1-0", "nzo-posix"))
+        .await
+        .expect("done");
+    assert_eq!(
+        material.workspace_path, expected,
+        "exact category name wins over earlier case-insensitive match"
+    );
+
+    std::fs::remove_dir_all(&mount).ok();
+}
+
+/// Cold-cache lookup for a job in a category folder calls `get_config` once
+/// and populates `complete_dir_cache` so subsequent jobs under `complete_dir`
+/// make no further `get_config` requests.
+#[tokio::test]
+async fn sab_category_folder_fetches_get_config_once_and_caches_complete_dir() {
+    let mount = temp_dir("category-folder-cache");
+    let mock = SabnzbdMock::new();
+    mock.state()
+        .category_dirs
+        .insert("audio".to_owned(), "/media/music/complete".to_owned());
+    mock.history_job(
+        "nzo-cat",
+        "droppedneedle-t1-0",
+        "Completed",
+        "/media/music/complete/droppedneedle-t1-0",
+        4,
+        "",
+    );
+    mock.history_job(
+        "nzo-complete",
+        "droppedneedle-t2-0",
+        "Completed",
+        "/data/Downloads/complete/droppedneedle-t2-0",
+        4,
+        "",
+    );
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let queue = queue_for(&mock, &base, mount.to_path_buf());
+
+    let get_config_calls = || {
+        mock.state()
+            .api_calls
+            .iter()
+            .filter(|call| {
+                call.params
+                    .iter()
+                    .any(|(key, value)| key == "mode" && value == "get_config")
+            })
+            .count()
+    };
+
+    let material = queue
+        .inspect_materialization(&handle("droppedneedle-t1-0", "nzo-cat"))
+        .await
+        .expect("category lookup");
+    assert_eq!(
+        material.workspace_path,
+        mount.join("droppedneedle-t1-0").display().to_string()
+    );
+    assert_eq!(
+        get_config_calls(),
+        1,
+        "cold-cache category lookup fetches get_config once"
+    );
+
+    let material = queue
+        .inspect_materialization(&handle("droppedneedle-t2-0", "nzo-complete"))
+        .await
+        .expect("cached complete_dir lookup");
+    assert_eq!(
+        material.workspace_path,
+        mount.join("droppedneedle-t2-0").display().to_string()
+    );
+    assert_eq!(
+        get_config_calls(),
+        1,
+        "complete_dir_cache serves subsequent jobs under complete_dir"
+    );
+
+    std::fs::remove_dir_all(&mount).ok();
+}
+
+/// A `get_config` failure during materialization propagates as an error
+/// instead of returning `Ok` with an empty `workspace_path`.
+#[tokio::test]
+async fn sab_category_folder_propagates_get_config_errors() {
+    use droppedneedle_testkit::usenet::SabErrorForm;
+
+    let mount = temp_dir("category-folder-errors");
+    let mock = SabnzbdMock::new();
+    mock.state()
+        .category_dirs
+        .insert("audio".to_owned(), "/media/music/complete".to_owned());
+    mock.history_job(
+        "nzo-cat",
+        "droppedneedle-t1-0",
+        "Completed",
+        "/media/music/complete/droppedneedle-t1-0",
+        4,
+        "",
+    );
+    mock.state().get_config_error = Some(SabErrorForm::JsonFalse("config unavailable".to_owned()));
+    let (base, _server) = serve_loopback(mock.router()).await.expect("mock serves");
+    let queue = queue_for(&mock, &base, mount.to_path_buf());
+
+    let err = queue
+        .inspect_materialization(&handle("droppedneedle-t1-0", "nzo-cat"))
+        .await
+        .expect_err("get_config error must propagate");
+    assert!(
+        matches!(err, SabnzbdError::Api(ref msg) if msg.contains("config unavailable")),
+        "unexpected error: {err:?}"
+    );
+
+    std::fs::remove_dir_all(&mount).ok();
+}
+
 /// Every key form is scrubbed like a plain `apikey=`: echoed enclosure
 /// credentials (`apikey=`, `api_key=`, DrunkenSlug `r=`, Prowlarr `link=`),
 /// a key in a URL path, percent-encoded inside another URL's query, as a

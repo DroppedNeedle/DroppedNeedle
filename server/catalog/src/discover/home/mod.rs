@@ -3,9 +3,9 @@
 //! while people use it.
 //!
 //! A visit never waits on a provider. The local shelves (recently added,
-//! your albums and artists, recently played, your top albums when you
-//! played enough in the app, milestone anniversaries, the discover teaser)
-//! come straight from SQLite on every visit. The provider shelves come from
+//! your albums and artists, latest releases, recently played, your top
+//! albums when you played enough in the app, milestone anniversaries, the
+//! discover teaser) come straight from SQLite on every visit. The provider shelves come from
 //! the user's row in the page cache, however old, which survives a
 //! restart; when it is missing or more than five minutes old a rebuild
 //! starts behind the visit (`refreshing`, which the page polls). A build
@@ -428,8 +428,20 @@ impl LiveHome {
                 .await
             }
         };
-        let (recent, artists, plays, top_albums, anniversaries, teaser) = tokio::join!(
+        let latest_releases = async {
+            if off.contains(&SectionKey::LatestReleases) {
+                Vec::new()
+            } else {
+                bounded(
+                    "latest release albums",
+                    library.latest_release_albums(LIBRARY_ROWS),
+                )
+                .await
+            }
+        };
+        let (recent, latest_releases, artists, plays, top_albums, anniversaries, teaser) = tokio::join!(
             bounded("recent albums", library.recent_albums(LIBRARY_ROWS)),
+            latest_releases,
             bounded("library artists", library.top_artists(LIBRARY_ROWS)),
             bounded("play history", library.recent_plays(user_id, LIBRARY_ROWS)),
             top_albums,
@@ -448,6 +460,7 @@ impl LiveHome {
                 let content = match def.key {
                     SectionKey::RecentlyAdded => one(shelves::recently_added(&recent)),
                     SectionKey::LibraryAlbums => one(shelves::your_albums(&recent)),
+                    SectionKey::LatestReleases => one(shelves::latest_releases(&latest_releases)),
                     SectionKey::LibraryArtists => one(shelves::your_artists(&artists)),
                     SectionKey::RecentlyPlayed => one(shelves::recently_played(&plays)),
                     SectionKey::YourTopAlbums => {

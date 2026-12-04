@@ -1,7 +1,9 @@
 import type {
 	DuplicateCollisionKind,
 	LibraryManagementPlanItem,
+	LibraryManagementProfile,
 	LibraryManagementPreviewDetailResponse,
+	LibraryManagementRootOverrides,
 	ManagementListScope,
 	ManagementSummary
 } from '$lib/features/library-management/queries/types';
@@ -473,7 +475,7 @@ export const MANAGEMENT_REASON_LABELS: Record<string, string> = {
 	FIELD_UNSUPPORTED_BY_FORMAT: 'Some fields cannot be stored in this format',
 	FILE_UNREADABLE: 'File metadata could not be read',
 	FILE_CHANGED: 'File changed after this preview was planned',
-	PROFILE_CHANGED: 'Profile changed after this preview was planned',
+	PROFILE_CHANGED: 'Rule set changed after this preview was planned',
 	POLICY_CHANGED: 'Library policy changed after this preview was planned',
 	OVERRIDE_CHANGED: 'Root override changed after this preview was planned',
 	ROOT_UNAVAILABLE: 'Source root unavailable',
@@ -486,7 +488,7 @@ export const MANAGEMENT_REASON_LABELS: Record<string, string> = {
 	POSITION_COLLISION: 'Two files claim the same release position',
 	SIDECAR_COLLISION: 'Sidecar file already at the destination',
 	PATH_TOO_LONG: 'Planned path exceeds the configured length limit',
-	SCRIPT_VALIDATION_FAILED: 'Profile script could not safely process this file',
+	SCRIPT_VALIDATION_FAILED: 'Rule set script could not safely process this file',
 	INSUFFICIENT_SPACE: 'Not enough temporary disk space',
 	BASELINE_UNAVAILABLE: 'Original baseline unavailable',
 	BASELINE_SNAPSHOT_MISSING: 'Before-state snapshot missing',
@@ -683,4 +685,107 @@ export function managementApplyCopy(
 				confirmButton: 'Apply exact preview'
 			};
 	}
+}
+
+/** The kinds of file change a rule set's switches allow, in reading order. */
+export function profileChangeKinds(
+	profile: LibraryManagementProfile | null | undefined,
+	plan?: ManagementSummary | null
+): string[] {
+	if (!profile) return [];
+	const paths = !plan || plan.path_change_count > 0;
+	const tags = !plan || plan.tag_change_count > 0;
+	const artwork = !plan || plan.artwork_change_count > 0;
+	const kinds: string[] = [];
+	if (paths && profile.organization.move_enabled) kinds.push('moves');
+	if (paths && profile.organization.rename_enabled) kinds.push('renames');
+	if (
+		tags &&
+		(profile.metadata.enabled ||
+			profile.genres.enabled ||
+			profile.enrichment.lyrics.enabled ||
+			profile.enrichment.replaygain.enabled)
+	) {
+		kinds.push('tags');
+	}
+	if (artwork && (profile.artwork.embedded_enabled || profile.artwork.external_enabled)) {
+		kinds.push('cover art');
+	}
+	return kinds;
+}
+
+/**
+ * The kinds of change a folder's run makes: its rule set with the folder's own
+ * overrides laid on top, as the server pins a run that follows each folder's rules.
+ */
+export function effectiveChangeKinds(
+	profile: LibraryManagementProfile | null | undefined,
+	overrides: LibraryManagementRootOverrides | null | undefined
+): string[] {
+	if (!profile || !overrides) return profileChangeKinds(profile);
+	return profileChangeKinds({
+		...profile,
+		organization: {
+			...profile.organization,
+			move_enabled: overrides.move_enabled ?? profile.organization.move_enabled,
+			rename_enabled: overrides.rename_enabled ?? profile.organization.rename_enabled
+		},
+		metadata: {
+			...profile.metadata,
+			enabled: overrides.metadata_enabled ?? profile.metadata.enabled
+		},
+		genres: { ...profile.genres, enabled: overrides.genres_enabled ?? profile.genres.enabled },
+		artwork: {
+			...profile.artwork,
+			embedded_enabled: overrides.embedded_artwork_enabled ?? profile.artwork.embedded_enabled,
+			external_enabled: overrides.external_artwork_enabled ?? profile.artwork.external_enabled
+		}
+	});
+}
+
+/** Every kind of change any of several rule sets allows, in reading order. */
+export function unionChangeKinds(lists: string[][]): string[] {
+	return ['moves', 'renames', 'tags', 'cover art'].filter((kind) =>
+		lists.some((kinds) => kinds.includes(kind))
+	);
+}
+
+/** "Moves, renames, tags, and cover art." or null when there is nothing to list. */
+export function changeKindsSentence(kinds: string[]): string | null {
+	if (kinds.length === 0) return null;
+	const list =
+		kinds.length === 1
+			? kinds[0]
+			: kinds.length === 2
+				? `${kinds[0]} and ${kinds[1]}`
+				: `${kinds.slice(0, -1).join(', ')}, and ${kinds[kinds.length - 1]}`;
+	return `${list.charAt(0).toUpperCase()}${list.slice(1)}.`;
+}
+
+/** A day and short month kept on one line ("3\u00a0Mar"), the one form undo dates use. */
+export function shortDate(epochMs: number): string {
+	return new Date(epochMs)
+		.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+		.replace(/\s/g, '\u00a0');
+}
+
+/** The last day an undo is offered, kept on one line ("3\u00a0Mar"). */
+export function undoUntilDate(retentionDays: number, now = Date.now()): string {
+	return shortDate(now + retentionDays * 86_400_000);
+}
+
+/** Each distinct warning on an album's files, once. */
+export function albumWarnings(items: LibraryManagementPlanItem[]): string[] {
+	const seen = new Set<string>();
+	for (const item of items) {
+		for (const warning of managementStringList(item.capability?.warnings)) seen.add(warning);
+	}
+	return [...seen];
+}
+
+/** Warnings every album in a list of two or more carries, said once above the list. */
+export function sharedWarnings(perAlbum: string[][]): string[] {
+	if (perAlbum.length < 2) return [];
+	const [first, ...rest] = perAlbum;
+	return first.filter((warning) => rest.every((list) => list.includes(warning)));
 }

@@ -1250,3 +1250,158 @@ async fn soulseek_counts_only_readable_files_as_audio() {
     let offered = source.search(&target).await.expect("search runs");
     assert!(offered.is_empty(), "an APE-only folder is never offered");
 }
+
+/// A slskd logged out of the Soulseek network answers, but every search
+/// finds nothing. That is slskd being away, not the music missing: a
+/// search that finds nothing answers unavailable, so the task waits
+/// instead of failing as "no source", and the status says why. Logged in,
+/// a search that finds nothing is just empty.
+#[tokio::test]
+async fn a_logged_out_slskd_is_away_not_empty() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let repo = repository(&mock);
+    mock.script_responses(Vec::new());
+    let found = repo
+        .search_album("Radiohead", "OK Computer", Some(1997))
+        .await
+        .expect("logged in, nothing found is an answer");
+    assert!(found.is_empty());
+    assert!(repo.health_check().await.ok);
+
+    mock.log_out(true);
+    let err = repo
+        .search_album("Radiohead", "OK Computer", Some(1997))
+        .await
+        .expect_err("logged out");
+    assert!(matches!(err, ClientError::Unavailable { .. }), "{err:?}");
+    let err = repo
+        .search_track("Radiohead", "Airbag", None)
+        .await
+        .expect_err("logged out");
+    assert!(matches!(err, ClientError::Unavailable { .. }), "{err:?}");
+    let health = repo.health_check().await;
+    assert!(!health.ok, "a logged-out slskd is not ready");
+    assert!(
+        health
+            .message
+            .contains("not logged in to the Soulseek network"),
+        "{}",
+        health.message
+    );
+}
+
+/// While its Soulseek server connection is down, slskd refuses searches
+/// and enqueues with 409 "must be connected and logged in", even while
+/// `/application` still says it is logged in. That is slskd being away:
+/// both answer unavailable, so the task waits instead of failing as "no
+/// source".
+#[tokio::test]
+async fn a_slskd_refusing_while_disconnected_is_away() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let repo = repository(&mock);
+    let files = [EnqueueFile {
+        username: "alice".to_owned(),
+        filename: "a.flac".to_owned(),
+        size: 10,
+    }];
+    for state in ["Disconnected", "Disconnecting", "Connected, LoggingIn"] {
+        mock.refuse_while(Some(state));
+        let err = repo
+            .search_album("Radiohead", "OK Computer", Some(1997))
+            .await
+            .expect_err("search refused");
+        assert!(
+            matches!(err, ClientError::Unavailable { .. }),
+            "{state}: {err:?}"
+        );
+        let err = repo.enqueue(&files).await.expect_err("enqueue refused");
+        assert!(
+            matches!(err, ClientError::Unavailable { .. }),
+            "{state}: {err:?}"
+        );
+    }
+    mock.refuse_while(None);
+    repo.enqueue(&files)
+        .await
+        .expect("connected again, it enqueues");
+}
+
+/// If `/api/v0/application` fails or omits `server` after an empty search,
+/// the search still answers empty instead of failing or looping in backoff.
+#[tokio::test]
+async fn empty_search_degrades_to_empty_when_application_check_fails() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct OverrideApplication {
+        inner: ReqwestSlskdHttp,
+        reply: HttpReply,
+        application_calls: Arc<AtomicUsize>,
+    }
+
+    impl SlskdHttp for OverrideApplication {
+        async fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<HttpReply, HttpFault> {
+            if path == ["application"] {
+                self.application_calls.fetch_add(1, Ordering::SeqCst);
+                return Ok(self.reply.clone());
+            }
+            self.inner.get(path, query).await
+        }
+
+        async fn post(&self, path: &[&str], body: Vec<u8>) -> Result<HttpReply, HttpFault> {
+            self.inner.post(path, body).await
+        }
+
+        async fn delete(
+            &self,
+            path: &[&str],
+            query: &[(&str, &str)],
+        ) -> Result<HttpReply, HttpFault> {
+            self.inner.delete(path, query).await
+        }
+    }
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(Vec::new());
+    let mount = std::env::temp_dir().join(format!("slskd-unused-{}", std::process::id()));
+
+    for (label, status, body) in [
+        ("404", 404, b"not found".as_slice()),
+        ("500", 500, b"internal error".as_slice()),
+        (
+            "missing server",
+            200,
+            br#"{"version": {"current": "0.25.1.0"}}"#.as_slice(),
+        ),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let transport = OverrideApplication {
+            inner: ReqwestSlskdHttp::new(reqwest::Client::new(), &mock.base_url(), MOCK_API_KEY),
+            reply: HttpReply {
+                status,
+                retry_after: None,
+                body: body.to_vec(),
+            },
+            application_calls: calls.clone(),
+        };
+        let repo = SlskdRepository::new(
+            SlskdClient::new(transport),
+            &mock.base_url(),
+            MOCK_API_KEY,
+            mount.clone(),
+            test_policy(),
+        );
+        let found = repo
+            .search_album("Radiohead", "OK Computer", Some(1997))
+            .await
+            .unwrap_or_else(|err| panic!("{label}: expected Ok(empty), got {err:?}"));
+        assert!(found.is_empty(), "{label}: search should be empty");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "{label}: login check ran once"
+        );
+        if status == 200 {
+            assert!(repo.health_check().await.ok, "{label}: health stays ok");
+        }
+    }
+}

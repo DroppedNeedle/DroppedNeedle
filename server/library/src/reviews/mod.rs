@@ -1098,6 +1098,7 @@ mod tests {
             reason_code: "CLOSE".to_owned(),
             distance: 1.0 - score,
             penalties: Vec::new(),
+            ..CandidateEvidence::default()
         }
     }
 

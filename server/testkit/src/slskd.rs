@@ -114,6 +114,11 @@ struct MockState {
     queue_enqueued: bool,
     /// Removing a transfer answers 500.
     fail_removals: bool,
+    /// Logged out of the Soulseek network: every search finds nothing.
+    logged_out: bool,
+    /// The server connection's state while slskd refuses searches and
+    /// enqueues with its 409, or `None` to take them.
+    refusing: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -266,9 +271,21 @@ async fn application(State(state): State<AppState>, headers: HeaderMap) -> Respo
     if let Err(rejection) = require_api_key(&headers, &state) {
         return *rejection;
     }
+    let logged_out = state
+        .inner
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .logged_out;
+    // slskd 0.26.2 (Core/State.cs ServerState): the state flags, and
+    // `isLoggedIn` worked out from them.
+    let server = if logged_out {
+        json!({"state": "Connected", "address": "vps.slsknet.org", "isLoggedIn": false})
+    } else {
+        json!({"state": "Connected, LoggedIn", "address": "vps.slsknet.org", "isLoggedIn": true})
+    };
     Json(json!({
         "version": {"current": "0.25.1.0", "latest": "0.25.1.0", "isUpdateAvailable": false},
-        "server": {"state": "Connected, LoggedIn", "address": "vps.slsknet.org"},
+        "server": server,
         "shares": {"directories": 277},
     }))
     .into_response()
@@ -300,6 +317,9 @@ async fn start_search(
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(state) = &guard.refusing {
+            return refused(&format!("perform a search (currently: {state})"));
+        }
         if guard.fail_next_search {
             guard.fail_next_search = false;
             return (
@@ -412,8 +432,20 @@ async fn search_responses(
             Json(json!({"detail": "search not found"})),
         )
             .into_response(),
+        Some(_) if guard.logged_out => Json(json!([])).into_response(),
         Some(responses) => Json(responses.clone()).into_response(),
     }
+}
+
+/// slskd's 409 while its Soulseek server connection is not connected and
+/// logged in. The search text is the one a live slskd answered (#533); the
+/// enqueue text follows the same pattern and was not captured.
+fn refused(what: &str) -> Response {
+    (
+        StatusCode::CONFLICT,
+        format!("The server connection must be connected and logged in to {what}"),
+    )
+        .into_response()
 }
 
 /// Plain array body `[{filename, size}]` -> 201 `{Enqueued, Failed}` (v2).
@@ -431,6 +463,9 @@ async fn enqueue(
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(state) = &guard.refusing {
+            return refused(&format!("download files (currently: {state})"));
+        }
         if guard.fail_next_enqueue {
             guard.fail_next_enqueue = false;
             return (
@@ -701,6 +736,28 @@ impl MockSlskd {
         &self.statuses
     }
 
+    /// Log slskd out of the Soulseek network, or back in: logged out, it
+    /// still answers, and every search finds nothing.
+    pub fn log_out(&self, logged_out: bool) {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .logged_out = logged_out;
+    }
+
+    /// Refuse searches and enqueues with slskd's 409 while the server
+    /// connection is in `state` (such as `Disconnected`), or take them
+    /// again with `None`. `/application` is left as it is: slskd can still
+    /// say it is logged in while it drops the connection.
+    pub fn refuse_while(&self, state: Option<&str>) {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .refusing = state.map(str::to_owned);
+    }
+
     /// The next search answers 429 once (slskd single-op limit).
     pub fn fail_next_search(&self) {
         self.state
@@ -855,6 +912,8 @@ impl MockSlskd {
         guard.handler_delay_ms = 0;
         guard.queue_enqueued = false;
         guard.fail_removals = false;
+        guard.logged_out = false;
+        guard.refusing = None;
         self.statuses.reset();
     }
 }

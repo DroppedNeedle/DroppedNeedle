@@ -12,8 +12,8 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
-	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 
 	const section = createSettingsSection(
 		getEditionPreferencesQuery(),
@@ -38,12 +38,45 @@
 		{
 			key: 'countries',
 			title: 'Countries',
-			hint: 'Two-letter codes; XW is worldwide. Leave empty to use your store region, then worldwide.',
+			hint: 'Two-letter codes (XW is worldwide).',
 			placeholder: 'e.g. GB'
 		}
 	];
 
-	const avoidable = ['live', 'compilation', 'remix', 'soundtrack', 'demo', 'dj-mix'];
+	const STATUS_LABELS: Record<string, string> = {
+		official: 'Official',
+		promotion: 'Promotion',
+		bootleg: 'Bootleg',
+		'pseudo-release': 'Pseudo-release'
+	};
+
+	const FORMAT_LABELS: Record<string, string> = {
+		cd: 'CD',
+		vinyl: 'Vinyl',
+		'digital media': 'Digital Media',
+		cassette: 'Cassette',
+		sacd: 'SACD',
+		dvd: 'DVD',
+		'blu-ray': 'Blu-ray'
+	};
+
+	function formatEntryLabel(key: ListKey, entry: string): string {
+		if (key === 'countries') return entry.toUpperCase();
+		const lower = entry.trim().toLowerCase();
+		if (key === 'status_order') {
+			return STATUS_LABELS[lower] ?? (entry ? entry.charAt(0).toUpperCase() + entry.slice(1) : '');
+		}
+		return FORMAT_LABELS[lower] ?? (entry ? entry.charAt(0).toUpperCase() + entry.slice(1) : '');
+	}
+
+	const avoidable: Array<{ value: string; label: string }> = [
+		{ value: 'live', label: 'Live' },
+		{ value: 'compilation', label: 'Compilation' },
+		{ value: 'remix', label: 'Remix' },
+		{ value: 'soundtrack', label: 'Soundtrack' },
+		{ value: 'demo', label: 'Demo' },
+		{ value: 'dj-mix', label: 'DJ-mix' }
+	];
 
 	const dateOptions: { value: EditionPreferences['date']; label: string }[] = [
 		{ value: 'earliest', label: 'Earliest (usually the original)' },
@@ -105,14 +138,15 @@
 								<p class="grow-0 text-xs text-muted">{list.hint}</p>
 								<ol class="mt-3 space-y-1">
 									{#each draft[list.key] as entry, index (entry)}
+										{@const displayLabel = formatEntryLabel(list.key, entry)}
 										<li class="flex items-center gap-2 rounded-lg bg-base-200/60 px-2 py-1 text-sm">
 											<span class="w-5 text-xs text-muted">{index + 1}.</span>
-											<span class="min-w-0 flex-1 truncate">{entry}</span>
+											<span class="min-w-0 flex-1 truncate">{displayLabel}</span>
 											<IconButton
 												size="xs"
 												shape="square"
 												icon={ArrowUp}
-												label={`Move ${entry} up`}
+												label={`Move ${displayLabel} up`}
 												disabled={index === 0}
 												onclick={() => move(draft, list.key, index, -1)}
 											/>
@@ -120,7 +154,7 @@
 												size="xs"
 												shape="square"
 												icon={ArrowDown}
-												label={`Move ${entry} down`}
+												label={`Move ${displayLabel} down`}
 												disabled={index === draft[list.key].length - 1}
 												onclick={() => move(draft, list.key, index, 1)}
 											/>
@@ -128,14 +162,14 @@
 												size="xs"
 												shape="square"
 												icon={X}
-												label={`Remove ${entry}`}
+												label={`Remove ${displayLabel}`}
 												onclick={() => remove(draft, list.key, index)}
 											/>
 										</li>
 									{:else}
 										<li class="text-xs text-muted">
 											{list.key === 'countries'
-												? 'Store region, then worldwide.'
+												? 'Using store region, then worldwide.'
 												: 'No preference.'}
 										</li>
 									{/each}
@@ -189,15 +223,16 @@
 					<fieldset>
 						<legend class="text-sm font-medium">Avoid unless nothing else fits</legend>
 						<div class="mt-2 flex flex-wrap gap-3">
-							{#each avoidable as kind (kind)}
+							{#each avoidable as item (item.value)}
 								<label class="label cursor-pointer gap-2">
 									<input
 										type="checkbox"
 										class="checkbox checkbox-sm"
-										checked={draft.avoid_types.includes(kind)}
-										onchange={(event) => toggleAvoid(draft, kind, event.currentTarget.checked)}
+										checked={draft.avoid_types.includes(item.value)}
+										onchange={(event) =>
+											toggleAvoid(draft, item.value, event.currentTarget.checked)}
 									/>
-									<span class="capitalize">{kind}</span>
+									<span>{item.label}</span>
 								</label>
 							{/each}
 						</div>
@@ -208,13 +243,12 @@
 						{/if}
 					</fieldset>
 
-					<Card variant="bordered" padding="md">
-						<ToggleRow
-							label="Also manage unconfirmed matches"
-							description="When DroppedNeedle isn't sure of an album's edition, it still uses its best guess for pages, playback and downloads, but leaves the files alone until you confirm it. Turn this on to let tagging and organizing work on those albums too."
-							bind:checked={draft.manage_unconfirmed}
-						/>
-					</Card>
+					<p class="text-xs text-muted">
+						Best-guess file organization is configured in
+						<a class="link link-primary" href={withBasePath('/library/management?tab=rules')}>
+							Library Management &gt; Rules
+						</a>.
+					</p>
 
 					<SaveBar {...section.bar} />
 				{/snippet}

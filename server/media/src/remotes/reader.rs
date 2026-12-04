@@ -128,6 +128,7 @@ impl RemoteReader for RemotesRemoteReader {
                 total_len: total,
                 transcoded: false,
                 estimated_len: None,
+                etag: None,
                 body: if head_only {
                     MediaBody::Empty
                 } else {
@@ -145,6 +146,7 @@ impl RemoteReader for RemotesRemoteReader {
                 total_len: 0,
                 transcoded: true,
                 estimated_len: None,
+                etag: None,
                 body: if head_only {
                     MediaBody::Empty
                 } else {

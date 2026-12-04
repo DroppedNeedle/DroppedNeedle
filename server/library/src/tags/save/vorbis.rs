@@ -213,9 +213,25 @@ impl TagFormat for Vorbis {
                     .map_err(save_failed)?;
             }
         }
-        native
-            .save_to_path(temp, WriteOptions::new())
-            .map_err(save_failed)
+        if matches!(
+            tagged.file_type(),
+            lofty::file::FileType::Opus | lofty::file::FileType::Vorbis
+        ) {
+            // Save through an open file so lofty sniffs the actual Ogg codec
+            // (`OpusHead` vs Vorbis) rather than trusting the `.ogg` extension.
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(temp)
+                .map_err(save_failed)?;
+            native
+                .save_to(&mut file, WriteOptions::new())
+                .map_err(save_failed)
+        } else {
+            native
+                .save_to_path(temp, WriteOptions::new())
+                .map_err(save_failed)
+        }
     }
 
     fn verify(
@@ -230,7 +246,7 @@ impl TagFormat for Vorbis {
 
 /// The tag without its empty comments (`LYRICS=`, `BAND=`), which lofty
 /// drops on save.
-fn without_empty_values(mut truth: VorbisTruth) -> VorbisTruth {
+pub(super) fn without_empty_values(mut truth: VorbisTruth) -> VorbisTruth {
     truth.pairs.retain(|(_, value)| !value.is_empty());
     truth
 }
@@ -285,6 +301,7 @@ fn vorbis_native(truth: &VorbisTruth) -> BTreeMap<String, Vec<String>> {
 // Vorbis raw inventory: the comment payload lofty will not show us.
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(super) struct VorbisTruth {
     pub(super) vendor: String,
     pub(super) pairs: Vec<(String, String)>,
@@ -315,10 +332,9 @@ fn parse_vorbis_truth(format: AudioFormat, bytes: &[u8]) -> Result<Option<Vorbis
             let mut blocks = flac_comment_blocks(bytes).map_err(no_inventory)?;
             (blocks.pop(), blocks)
         }
-        AudioFormat::Ogg | AudioFormat::Opus => (
-            ogg_comment_packet(format, bytes).map_err(no_inventory)?,
-            Vec::new(),
-        ),
+        AudioFormat::Ogg | AudioFormat::Opus => {
+            (ogg_comment_packet(bytes).map_err(no_inventory)?, Vec::new())
+        }
         _ => {
             return Err(no_inventory("not a Vorbis container".to_owned()));
         }
@@ -407,8 +423,24 @@ fn flac_metadata(bytes: &[u8], mut block: impl FnMut(u8, &[u8])) -> Result<(usiz
     }
 }
 
+/// True when the first OGG stream's identification packet starts with `OpusHead`.
+pub(super) fn ogg_is_opus(bytes: &[u8]) -> Result<bool, String> {
+    let mut is_opus = false;
+    ogg_packets(bytes, |stream, index, data| {
+        if stream == 0 && index == 0 {
+            is_opus = data.starts_with(b"OpusHead");
+        }
+        false
+    })?;
+    Ok(is_opus)
+}
+
 /// The comment packet (index 1) of the first OGG stream.
-fn ogg_comment_packet(format: AudioFormat, bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+///
+/// Sniffs the packet's own magic prefix (`OpusTags` vs `\x03vorbis`) rather
+/// than relying on the extension, since `.ogg` containers can carry Opus
+/// streams as well as Vorbis.
+fn ogg_comment_packet(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let mut comment = None;
     ogg_packets(bytes, |stream, index, data| {
         if stream == 0 && index == 1 {
@@ -419,19 +451,12 @@ fn ogg_comment_packet(format: AudioFormat, bytes: &[u8]) -> Result<Option<Vec<u8
     let Some(packet) = comment else {
         return Err("comment packet missing".to_owned());
     };
-    let magic_len = match format {
-        AudioFormat::Opus => {
-            if packet.len() < 8 || &packet[..8] != b"OpusTags" {
-                return Err("second Opus packet is not OpusTags".to_owned());
-            }
-            8
-        }
-        _ => {
-            if packet.len() < 7 || &packet[..7] != b"\x03vorbis" {
-                return Err("second Vorbis packet is not the comments".to_owned());
-            }
-            7
-        }
+    let magic_len = if packet.starts_with(b"OpusTags") {
+        8
+    } else if packet.starts_with(b"\x03vorbis") {
+        7
+    } else {
+        return Err("second OGG packet is neither OpusTags nor Vorbis comments".to_owned());
     };
     Ok(Some(packet[magic_len..].to_vec()))
 }
@@ -526,7 +551,7 @@ pub(super) fn ogg_packets(
     Ok(())
 }
 
-fn parse_vorbis_payload(payload: &[u8]) -> Result<VorbisTruth, String> {
+pub(super) fn parse_vorbis_payload(payload: &[u8]) -> Result<VorbisTruth, String> {
     let mut cursor = 0;
     let take = |cursor: &mut usize, len: usize| -> Result<&[u8], String> {
         if *cursor + len > payload.len() {

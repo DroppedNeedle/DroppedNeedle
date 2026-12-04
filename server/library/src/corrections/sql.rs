@@ -193,6 +193,15 @@ droppedneedle_kernel::sql! {
              updated_at = ?2, row_revision = row_revision + 1 WHERE id = ?1";
     pub(super) TOUCH_ALBUM = "UPDATE local_albums SET updated_at = ?2, \
              row_revision = row_revision + 1 WHERE id = ?1";
+    pub(super) READ_ALBUM_GROUPING_LOCK = "SELECT grouping_locked = 1 AS grouping_locked, \
+             row_revision FROM local_albums WHERE id = ?1 AND retired_into_album_id IS NULL";
+    pub(super) row AlbumGroupingLockRow for [READ_ALBUM_GROUPING_LOCK] {
+        grouping_locked: bool,
+        row_revision: i64,
+    }
+    pub(super) SET_ALBUM_GROUPING_LOCK = "UPDATE local_albums SET grouping_locked = ?2, \
+             updated_at = ?3, row_revision = row_revision + 1 \
+             WHERE id = ?1 AND retired_into_album_id IS NULL AND row_revision = ?4";
     pub(super) ADD_SPLIT_ALBUM = "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
          album_artist_name, album_artist_name_folded, album_artist_id, album_artist_sort_name, \
          year, original_release_date, primary_genre, is_compilation, grouping_source, \
@@ -286,6 +295,13 @@ droppedneedle_kernel::sql! {
     pub(super) DROP_AUTOMATIC_QUEUE_ROW = "DELETE FROM library_management_automatic_queue WHERE local_album_id = ?1";
     pub(super) MOVE_ALBUM_TRACKS = "UPDATE local_tracks SET local_album_id = ?2 WHERE local_album_id = ?1";
     pub(super) MOVE_ALBUM_PLAYLIST_ROWS = "UPDATE catalog_playlist_tracks SET album_id = ?2 WHERE album_id = ?1";
+    /// Rewrite playlist rows for specific tracks (`?3`, JSON array of
+    /// `library_file_id`s) moving off live album `?1` onto `?2`, only when
+    /// `album_id` still equals `?1` (never overwriting MBID `album_id`s).
+    pub(super) MOVE_TRACK_PLAYLIST_ALBUM_ROWS = "UPDATE catalog_playlist_tracks \
+             SET album_id = ?2 \
+             WHERE album_id = ?1 \
+               AND library_file_id IN (SELECT value FROM json_each(?3))";
     /// Whether a curator grouped album `?1` by hand.
     pub(super) GROUPED_BY_HAND = "SELECT EXISTS(SELECT 1 FROM local_albums \
              WHERE id = ?1 AND grouping_source = 'manual')";

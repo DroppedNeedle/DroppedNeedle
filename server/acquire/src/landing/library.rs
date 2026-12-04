@@ -248,6 +248,7 @@ impl LibraryLanding {
             Err(ImportError::AlreadyInLibrary(detail)) => {
                 Err(ImportFailure::AlreadyInLibrary(detail))
             }
+            Err(ImportError::TagRefused(detail)) => Err(ImportFailure::TagRefused(detail)),
         }
     }
 }
@@ -286,6 +287,15 @@ impl LandingLibrary for LibraryLanding {
             let chosen =
                 crate::edition::chosen_edition(&self.library.db, release_group_mbid).await?;
             Ok(chosen.map(|chosen| chosen.release_mbid))
+        })
+    }
+
+    fn chosen_edition_with_basis<'a>(
+        &'a self,
+        release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Option<crate::edition::ChosenEdition>, DbError>> {
+        Box::pin(async move {
+            crate::edition::chosen_edition(&self.library.db, release_group_mbid).await
         })
     }
 

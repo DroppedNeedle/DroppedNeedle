@@ -1,7 +1,7 @@
 import { page } from 'vitest/browser';
 import '../../../app.css';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { fakeApi, textReply, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -27,6 +27,7 @@ const artists = Array.from({ length: 10 }, (_, i) => ({
 	mbid: null,
 	name: `Artist ${i + 1}`,
 	plays: 300 - i * 10,
+	listened_ms: 0,
 	art_missing: true
 }));
 const songs = Array.from({ length: 10 }, (_, i) => ({
@@ -53,6 +54,13 @@ function fullYear(): Review {
 		days_played: 291,
 		listened_ms: 118 * 3_600_000 + 1_000,
 		plays_without_length: 0,
+		songs: 0,
+		month_artists: [],
+		top_genres: [],
+		genres: 0,
+		has_imported_listens: false,
+		listens_enabled: false,
+		includes_listens: false,
 		top_albums: albums,
 		top_artists: artists,
 		top_songs: songs,
@@ -71,16 +79,35 @@ function fullYear(): Review {
 
 const years: Years = {
 	zone: 'Europe/London',
+	has_imported_listens: false,
+	listens_enabled: false,
 	years: [
 		{ year: 2026, plays: 12, state: 'too_few_plays' },
 		{ year: 2025, plays: 900, state: 'complete' }
 	]
 };
 
-function serve(review: Review) {
-	fakeApi({
-		'GET /api/v3/me/year-in-review': years,
-		'GET /api/v3/me/year-in-review/{year}': review
+function serve(review: Review, hasImportedListens = false) {
+	let listensEnabled = review.listens_enabled;
+	return fakeApi({
+		'GET /api/v3/me/year-in-review': () => ({
+			...years,
+			has_imported_listens: hasImportedListens,
+			listens_enabled: listensEnabled
+		}),
+		'GET /api/v3/me/year-in-review/{year}': () => ({
+			...review,
+			has_imported_listens: hasImportedListens,
+			listens_enabled: listensEnabled,
+			includes_listens: hasImportedListens && listensEnabled
+		}),
+		'PUT /api/v3/me/scrobble-preferences': (request) => {
+			const body = request.body as { year_review_include_listens?: boolean };
+			if (typeof body.year_review_include_listens === 'boolean') {
+				listensEnabled = body.year_review_include_listens;
+			}
+			return { year_review_include_listens: listensEnabled };
+		}
 	});
 }
 
@@ -184,5 +211,83 @@ describe('a year in review', () => {
 		const hero = page.getByRole('region', { name: 'Your year' });
 		await expect.element(hero.getByText('Artists', { exact: true })).toBeVisible();
 		await expect.element(hero.getByText('New to you')).not.toBeInTheDocument();
+	});
+
+	it('saves the ListenBrainz preference and updates hero and receipt labels without jumping', async () => {
+		const api = serve(fullYear(), true);
+		await open('2025');
+
+		const hero = page.getByRole('region', { name: 'Your year' });
+		await expect.element(hero.getByText(/Plays made here/)).toBeVisible();
+		await expect.element(hero.getByText('Hours', { exact: true })).toBeVisible();
+		const toggle = hero.getByRole('checkbox', { name: 'Include my ListenBrainz listens' });
+		await expect.element(toggle).not.toBeChecked();
+
+		await toggle.click();
+		await expect.element(hero.getByText(/Plays here and ListenBrainz listens/)).toBeVisible();
+		await expect.element(hero.getByText('Library hours', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByText('plus your imported ListenBrainz listens'))
+			.toBeInTheDocument();
+		const puts = api.calls('PUT /api/v3/me/scrobble-preferences');
+		expect(puts).toHaveLength(1);
+		expect(puts[0]?.body).toEqual({
+			auto_request_personal_mix: null,
+			navidrome_handles_external_scrobbles: null,
+			now_playing_visibility: null,
+			scrobble_to_lastfm: null,
+			scrobble_to_listenbrainz: null,
+			year_review_include_listens: true
+		});
+
+		// Turned off again, the year returns to plays made here.
+		await toggle.click();
+		await expect.element(hero.getByText(/Plays made here/)).toBeVisible();
+		await expect.element(hero.getByText('Hours', { exact: true })).toBeVisible();
+	});
+
+	it('resets the ListenBrainz switch visually when saving fails', async () => {
+		fakeApi({
+			'GET /api/v3/me/year-in-review': {
+				...years,
+				has_imported_listens: true,
+				listens_enabled: false
+			},
+			'GET /api/v3/me/year-in-review/{year}': {
+				...fullYear(),
+				has_imported_listens: true,
+				listens_enabled: false,
+				includes_listens: false
+			},
+			'PUT /api/v3/me/scrobble-preferences': () => textReply(500, 'Server error')
+		});
+		await open('2025');
+
+		const hero = page.getByRole('region', { name: 'Your year' });
+		const toggle = hero.getByRole('checkbox', { name: 'Include my ListenBrainz listens' });
+		await expect.element(toggle).not.toBeChecked();
+		await toggle.click();
+		await expect.element(toggle).not.toBeChecked();
+		await expect.element(hero.getByText(/Plays made here/)).toBeVisible();
+	});
+
+	it('offers no switch to someone with no listens imported', async () => {
+		serve(fullYear());
+		await open('2025');
+		await expect.element(page.getByRole('region', { name: 'Your year' })).toBeVisible();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Include my ListenBrainz listens' }))
+			.not.toBeInTheDocument();
+	});
+
+	it('omits Hours from hero and receipt when listened time is under one hour', async () => {
+		serve({ ...fullYear(), listened_ms: 40 * 60_000 });
+		await open('2025');
+
+		const hero = page.getByRole('region', { name: 'Your year' });
+		await expect.element(hero.getByText('Plays', { exact: true })).toBeVisible();
+		await expect.element(hero.getByText(/Hours/i)).not.toBeInTheDocument();
+		await expect.element(page.getByText('Hours', { exact: true })).not.toBeInTheDocument();
+		await expect.element(page.getByText('Library hours', { exact: true })).not.toBeInTheDocument();
 	});
 });

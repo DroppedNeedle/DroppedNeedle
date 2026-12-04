@@ -2010,6 +2010,186 @@ async fn held_files_import_as_upgrades_or_discard() {
     assert_eq!(left, vec![seeded[3].1], "{body}");
 }
 
+// Bulk import takes only the files an entry offers Import, Retry or "Use
+// this file" for. A single found only on its album and a file paired with
+// no track stay held, and an entry with nothing it can take is left alone
+// with its reason.
+#[tokio::test]
+async fn bulk_import_takes_only_the_files_it_may() {
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u-ada", "Ada", "user").await.expect("user");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let platform = TestPlatform::on(db.db(), &dir)
+        .settings(config)
+        .build()
+        .await;
+    let (library, _) = library_at(&platform);
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).expect("music root");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            music.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+    let release = release(
+        GOOD_RELEASE,
+        GOOD_GROUP,
+        &["Mysterons", "Sour Times"],
+        &[None, None],
+    );
+    let (first, second) = (release.tracks[0].clone(), release.tracks[1].clone());
+    let releases: Arc<dyn ReleaseSource> = Arc::new(Releases(vec![release]));
+    let (acquire, fixed) = acquire_serving(
+        &platform,
+        &library,
+        Arc::new(LibraryLanding::new(&library, every_priority(releases))),
+    );
+
+    // The library holds an MP3 of the first track.
+    let mp3 = land_file(
+        &dir.join("downloads/mp3"),
+        "01 - Mysterons.mp3",
+        "mp3_full_01.mp3",
+        "Mysterons",
+        1,
+    );
+    acquire
+        .journal
+        .run("test.seed", |store| {
+            store.insert_task(&new_task("t-mp3", GOOD_GROUP), 1.0)
+        })
+        .await
+        .expect("task");
+    fixed.serve(&dir.join("downloads"), &[mp3]);
+    for pass in 1..10 {
+        acquire.worker.run_once(pass).await;
+        acquire.worker.wait_for_landings().await;
+        let task = acquire.journal.read_task("t-mp3").await.unwrap().unwrap();
+        if task.status.is_terminal() {
+            break;
+        }
+    }
+    assert!(music.join("Portishead/Dummy/0101 Mysterons.mp3").is_file());
+
+    // Entry 1, an upload: a better FLAC of the first track (Import), the
+    // second track found only as its album's (Get it from the album) and a
+    // file paired with no track (Match). Entry 2: only a single found on its
+    // album.
+    let held_dir = acquire.held.folders().held.clone();
+    land_file(&held_dir, "up.flac", "flac_full_01.flac", "Mysterons", 1);
+    land_file(
+        &held_dir,
+        "single.flac",
+        "flac_full_02.flac",
+        "Sour Times",
+        2,
+    );
+    land_file(&held_dir, "loose.flac", "flac_full_02.flac", "Roads", 3);
+    land_file(
+        &held_dir,
+        "other.flac",
+        "flac_full_02.flac",
+        "Sour Times",
+        2,
+    );
+    let (one, two) = (
+        (first.id.clone(), first.recording_id.clone()),
+        (second.id.clone(), second.recording_id.clone()),
+    );
+    let files: Vec<i64> = acquire
+        .db
+        .write("test.held", move |tx| {
+            for (entry, origin, key) in [
+                (1, "upload", format!("album:{GOOD_GROUP}")),
+                (2, "download", "track:2".to_owned()),
+            ] {
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
+                     release_group_mbid, state, created_at, expires_at) \
+                     VALUES (?1, 'u-ada', ?2, ?3, ?4, 'held', 1, 2)",
+                    rusqlite::params![entry, origin, key, GOOD_GROUP],
+                )?;
+            }
+            let mut ids = Vec::new();
+            for (entry, path, track, reason) in [
+                (1, "up.flac", Some(&one), "fingerprint_mismatch"),
+                (1, "single.flac", Some(&two), "album_version_only"),
+                (1, "loose.flac", None, "tag_mismatch"),
+                (2, "other.flac", Some(&two), "album_version_only"),
+            ] {
+                tx.execute(
+                    "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
+                     release_mbid, release_track_mbid, recording_mbid, track_number, \
+                     disc_number, reason, source, source_task_id, state, created_at) \
+                     VALUES (?1, 'held', ?2, ?2, ?3, ?4, ?5, ?6, 1, ?7, 'soulseek', 't-up', \
+                     'held', 1)",
+                    rusqlite::params![
+                        entry,
+                        path,
+                        GOOD_RELEASE,
+                        track.map(|t| t.0.clone()),
+                        track.map(|t| t.1.clone()),
+                        track.map(|_| if path == "up.flac" { 1 } else { 2 }),
+                        reason
+                    ],
+                )?;
+                ids.push(tx.last_insert_rowid());
+            }
+            Ok(ids)
+        })
+        .await
+        .expect("held rows");
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/bulk",
+        Some(serde_json::json!({ "entry_ids": [1, 2], "action": "import" })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let results = body["results"].as_array().cloned().unwrap_or_default();
+    assert_eq!(results.len(), 2, "{body}");
+    assert_eq!(results[0]["status"], "done", "{body}");
+    assert_eq!(results[0]["done"]["imported"], 1, "{body}");
+    assert_eq!(results[1]["status"], "failed", "{body}");
+    assert!(
+        results[1]["done"].is_null(),
+        "nothing taken from entry 2: {body}"
+    );
+    assert!(music.join("Portishead/Dummy/0101 Mysterons.flac").is_file());
+    let second_copies: Vec<String> = acquire.db.db().column(
+        "SELECT relative_path FROM local_tracks WHERE availability = 'indexed' \
+         AND relative_path LIKE '%Sour Times%'",
+        [],
+    );
+    assert!(second_copies.is_empty(), "{second_copies:?}");
+
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
+    assert_eq!(status, 200);
+    let mut left: Vec<i64> = body["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| entry["files"].as_array().cloned().unwrap_or_default())
+        .filter_map(|file| file["id"].as_i64())
+        .collect();
+    left.sort_unstable();
+    assert_eq!(left, files[1..].to_vec(), "{body}");
+    for name in ["single.flac", "loose.flac", "other.flac"] {
+        assert!(held_dir.join(name).is_file(), "{name} kept");
+    }
+}
+
 /// An import a restart cut off after the library took the file: once the
 /// library's writes settle, the prune marks that file imported and gives
 /// the entry back with the file that did not go in. Nothing is placed a
@@ -9982,6 +10162,7 @@ impl ReleaseSource for CountingMerged {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tag_file(
     dir: &Path,
     name: &str,

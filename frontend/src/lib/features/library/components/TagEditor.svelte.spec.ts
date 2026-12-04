@@ -5,28 +5,41 @@ import { render } from 'vitest-browser-svelte';
 import type { LibraryManagementTagEditorContext } from '$lib/features/library-management/queries/types';
 import type { TrackView } from '$lib/features/library/queries/types';
 
-const { mockCreate, mockGoto, mockQuery, mockRemember } = vi.hoisted(() => ({
-	mockCreate: vi.fn(),
-	mockGoto: vi.fn(),
-	mockQuery: vi.fn(),
-	mockRemember: vi.fn()
-}));
+const { mockSave, mockUndo, mockFetchOp, mockQuery, mockToast, mockGoto, mockRememberToken } =
+	vi.hoisted(() => ({
+		mockSave: vi.fn(),
+		mockUndo: vi.fn(),
+		mockFetchOp: vi.fn(),
+		mockQuery: vi.fn(),
+		mockToast: vi.fn(),
+		mockGoto: vi.fn(),
+		mockRememberToken: vi.fn()
+	}));
 
 vi.mock('$app/navigation', () => ({ goto: (...args: unknown[]) => mockGoto(...args) }));
 vi.mock('$lib/stores/authStore.svelte', () => ({
-	authStore: { isAdmin: true, user: { id: 'admin-1' } }
+	authStore: { isAdmin: true, user: { id: 'admin-1' } },
+	LAST_USER_ID_KEY: 'msr:last_user_id'
 }));
-vi.mock('$lib/features/library-management/queries/LibraryManagementQueries.svelte', () => ({
-	getLibraryManagementTagEditorQuery: (...args: unknown[]) => mockQuery(...args)
-}));
-vi.mock('$lib/features/library-management/queries/LibraryManagementMutations.svelte', () => ({
-	createLibraryManagementTagEditPreviewMutation: () => ({
-		mutateAsync: mockCreate,
-		isPending: false
-	})
+vi.mock('$lib/stores/toast', () => ({
+	toastStore: { show: (...args: unknown[]) => mockToast(...args) }
 }));
 vi.mock('$lib/features/library-management/queries/LibraryManagementPreviewTokens', () => ({
-	rememberLibraryManagementPreviewToken: (...args: unknown[]) => mockRemember(...args)
+	rememberLibraryManagementPreviewToken: (...args: unknown[]) => mockRememberToken(...args)
+}));
+vi.mock('$lib/features/library-management/queries/LibraryManagementQueries.svelte', () => ({
+	getLibraryManagementTagEditorQuery: (...args: unknown[]) => mockQuery(...args),
+	fetchLibraryManagementOperation: (...args: unknown[]) => mockFetchOp(...args)
+}));
+vi.mock('$lib/features/library-management/queries/LibraryManagementMutations.svelte', () => ({
+	createLibraryManagementTagEditMutation: () => ({
+		mutateAsync: mockSave,
+		isPending: false
+	}),
+	createUndoLibraryManagementOperationMutation: () => ({
+		mutateAsync: mockUndo,
+		isPending: false
+	})
 }));
 vi.mock('$lib/utils/uuid', () => ({ createUuid: () => 'edit-key-1' }));
 
@@ -63,7 +76,10 @@ const track: TrackView = {
 	row_revision: 1
 };
 
-const context = (acceptedIdentity = true): LibraryManagementTagEditorContext => ({
+const context = (
+	acceptedIdentity = true,
+	localTags = !acceptedIdentity
+): LibraryManagementTagEditorContext => ({
 	local_track_id: 'track-1',
 	local_album_id: 'album-1',
 	root_id: 'root-1',
@@ -74,6 +90,7 @@ const context = (acceptedIdentity = true): LibraryManagementTagEditorContext => 
 	track_revision: 3,
 	album_revision: 5,
 	accepted_identity: acceptedIdentity,
+	local_tags: localTags,
 	identity_reason: acceptedIdentity ? null : 'TRACK_NOT_MAPPED',
 	fields: [
 		{
@@ -130,22 +147,33 @@ async function renderEditor() {
 
 describe('TagEditor.svelte', () => {
 	beforeEach(() => {
-		mockCreate.mockReset();
-		mockCreate.mockResolvedValue({
-			job_id: 'preview-1',
+		mockSave.mockReset();
+		mockSave.mockResolvedValue({
+			job_id: 'tag-edit-1',
 			preview_token: 'secret-token',
 			created_at: 1,
 			expires_at: 2,
-			existing: false
+			existing: false,
+			operation_row_revision: 4,
+			state: 'queued'
 		});
+		mockUndo.mockReset();
+		mockUndo.mockResolvedValue({ status: 'applied', bundle_count: 1 });
+		mockFetchOp.mockReset();
+		mockFetchOp.mockResolvedValue({
+			job_id: 'tag-edit-1',
+			state: 'succeeded',
+			operation_row_revision: 11,
+			succeeded_count: 1
+		});
+		mockToast.mockReset();
 		mockGoto.mockReset();
-		mockGoto.mockResolvedValue(undefined);
-		mockRemember.mockReset();
+		mockRememberToken.mockReset();
 		mockQuery.mockReset();
 		mockQuery.mockReturnValue({ data: context(), isPending: false, isError: false });
 	});
 
-	it('defaults to a local override and submits list-valued fields to a durable preview', async () => {
+	it('defaults to a local override and fetches live completed revision before Undo', async () => {
 		await renderEditor();
 		await expect.element(page.getByRole('heading', { name: 'Edit tags for Airbag' })).toHaveFocus();
 		await expect
@@ -157,9 +185,9 @@ describe('TagEditor.svelte', () => {
 
 		await page.getByRole('textbox', { name: /Artist/ }).fill('Radiohead\nThom Yorke');
 		await page.getByRole('textbox', { name: /Genre/ }).fill('Rock\nArt Rock');
-		await page.getByRole('button', { name: 'Preview 2 changes' }).click();
+		await page.getByRole('button', { name: 'Save 2 changes' }).click();
 
-		expect(mockCreate).toHaveBeenCalledWith({
+		expect(mockSave).toHaveBeenCalledWith({
 			local_track_id: 'track-1',
 			mode: 'save_override',
 			expected_settings_revision: 'settings-1',
@@ -168,34 +196,119 @@ describe('TagEditor.svelte', () => {
 				{ field_name: 'artist', value: ['Radiohead', 'Thom Yorke'] },
 				{ field_name: 'genre', value: ['Rock', 'Art Rock'] }
 			],
+			apply_immediately: true,
 			idempotency_key: 'edit-key-1'
 		});
-		expect(mockRemember).toHaveBeenCalledWith('preview-1', 'secret-token');
-		expect(mockGoto).toHaveBeenCalledWith('/library/management/previews/preview-1');
+		expect(mockToast).toHaveBeenCalledWith(
+			expect.objectContaining({
+				message: 'Saving 2 tag changes.',
+				type: 'success',
+				action: expect.objectContaining({ label: 'Undo' })
+			})
+		);
+
+		const toastArg = mockToast.mock.calls[0]?.[0] as { action: { run: () => void } };
+		toastArg.action.run();
+		await vi.waitFor(() => {
+			expect(mockFetchOp).toHaveBeenCalledWith('tag-edit-1');
+			expect(mockUndo).toHaveBeenCalledWith({
+				jobId: 'tag-edit-1',
+				request: {
+					expected_operation_row_revision: 11,
+					idempotency_key: 'edit-key-1',
+					mode: 'direct'
+				}
+			});
+		});
+	});
+
+	it('opens MixedUndoSheet when tag-edit Undo returns needs_review', async () => {
+		mockUndo.mockResolvedValueOnce({
+			status: 'needs_review',
+			blocked_bundles: [
+				{
+					bundle_ordinal: 1,
+					local_album_id: 'album-1',
+					album_title: 'OK Computer',
+					artist_name: 'Radiohead',
+					reason_detail: 'Changed outside DroppedNeedle'
+				}
+			],
+			clean_bundles: []
+		});
+		await renderEditor();
+		await page.getByRole('textbox', { name: /Title/ }).fill('Airbag (Live)');
+		await page.getByRole('button', { name: 'Save 1 change' }).click();
+
+		const toastArg = mockToast.mock.calls[0]?.[0] as { action: { run: () => void } };
+		toastArg.action.run();
+		await expect.element(page.getByText('OK Computer')).toBeVisible();
+	});
+
+	it('reports info toast instead of calling undo when a tag edit wrote no files', async () => {
+		mockFetchOp.mockResolvedValueOnce({
+			job_id: 'tag-edit-1',
+			state: 'succeeded',
+			operation_row_revision: 5,
+			succeeded_count: 0
+		});
+		await renderEditor();
+		await page.getByRole('textbox', { name: /Title/ }).fill('Airbag (Same)');
+		await page.getByRole('button', { name: 'Save 1 change' }).click();
+
+		const toastArg = mockToast.mock.calls[0]?.[0] as { action: { run: () => void } };
+		toastArg.action.run();
+		await vi.waitFor(() => {
+			expect(mockToast).toHaveBeenCalledWith({
+				message: 'No file changes to undo.',
+				type: 'info'
+			});
+		});
+		expect(mockUndo).not.toHaveBeenCalled();
 	});
 
 	it('never preselects override resets and warns when album scope expands', async () => {
 		await renderEditor();
-		await page.getByRole('button', { name: /Reset to canonical/ }).click();
+		await page.getByRole('button', { name: /Reset to MusicBrainz values/ }).click();
 		const albumOverride = page.getByRole('checkbox', { name: /Album/ });
 		await expect.element(albumOverride).not.toBeChecked();
-		await expect.element(page.getByRole('button', { name: /Preview changes/ })).toBeDisabled();
+		await expect.element(page.getByRole('button', { name: /Save changes/ })).toBeDisabled();
 
 		await albumOverride.click();
-		await expect.element(page.getByText(/apply consistently to every mapped track/)).toBeVisible();
-		await page.getByRole('button', { name: 'Preview 1 change' }).click();
-		expect(mockCreate).toHaveBeenCalledWith(
+		await expect.element(page.getByText(/apply to every track in this album/)).toBeVisible();
+		await page.getByRole('button', { name: 'Save 1 change' }).click();
+		expect(mockSave).toHaveBeenCalledWith(
 			expect.objectContaining({
 				mode: 'reset_canonical',
+				apply_immediately: true,
 				fields: [{ field_name: 'album' }]
 			})
 		);
 	});
 
-	it('blocks mutation without an accepted release-track mapping', async () => {
-		mockQuery.mockReturnValue({ data: context(false), isPending: false, isError: false });
+	it('allows editing unmatched local-tag files and hides Reset to MusicBrainz values', async () => {
+		mockQuery.mockReturnValue({ data: context(false, true), isPending: false, isError: false });
 		await renderEditor();
-		await expect.element(page.getByText(/needs an accepted MusicBrainz release/)).toBeVisible();
-		await expect.element(page.getByRole('button', { name: /Preview changes/ })).toBeDisabled();
+		await expect.element(page.getByText(/Editing this file's local tags directly/)).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: /Reset to MusicBrainz values/ }))
+			.not.toBeInTheDocument();
+
+		await page.getByRole('textbox', { name: /Title/ }).fill('Airbag (Demo)');
+		await page.getByRole('button', { name: 'Save 1 change' }).click();
+		expect(mockSave).toHaveBeenCalledWith(
+			expect.objectContaining({
+				mode: 'save_override',
+				apply_immediately: true,
+				fields: [{ field_name: 'title', value: 'Airbag (Demo)' }]
+			})
+		);
+	});
+
+	it('blocks saving when neither accepted identity nor local tags are available', async () => {
+		mockQuery.mockReturnValue({ data: context(false, false), isPending: false, isError: false });
+		await renderEditor();
+		await expect.element(page.getByText(/Tags cannot be edited for this file/)).toBeVisible();
+		await expect.element(page.getByRole('button', { name: /Save changes/ })).toBeDisabled();
 	});
 });

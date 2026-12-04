@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::publish::PublishError;
-use super::publish::planner::SpaceProbe;
+use super::publish::planner::{DeviceSpace, SpaceProbe};
 use super::scan::seams::{ScannedTags, TagReadError, TagReader};
 use super::tags::TrackFile;
 
@@ -65,16 +65,30 @@ fn map_tag_read_error(error: super::tags::TagsError) -> TagReadError {
 // Publish -> filesystem: free-space probe over statvfs.
 // ---------------------------------------------------------------------------
 
-/// Free-space probe over `statvfs` on each root directory. The root
-/// lookup re-reads the shared registry every call, never a captured
-/// snapshot.
+/// Free-space probe over `statvfs` on each root directory, recycle bin target,
+/// and undo directory. The root lookup re-reads the shared registry every
+/// call, never a captured snapshot.
 pub struct FsSpaceProbe {
     root_dirs: Arc<dyn Fn() -> HashMap<String, PathBuf> + Send + Sync>,
+    undo_dir: Option<PathBuf>,
 }
 
 impl FsSpaceProbe {
     pub fn new(root_dirs: Arc<dyn Fn() -> HashMap<String, PathBuf> + Send + Sync>) -> Self {
-        Self { root_dirs }
+        Self {
+            root_dirs,
+            undo_dir: None,
+        }
+    }
+
+    pub fn for_library(
+        root_dirs: Arc<dyn Fn() -> HashMap<String, PathBuf> + Send + Sync>,
+        undo_dir: PathBuf,
+    ) -> Self {
+        Self {
+            root_dirs,
+            undo_dir: Some(undo_dir),
+        }
     }
 }
 
@@ -86,6 +100,57 @@ impl SpaceProbe for FsSpaceProbe {
             .ok_or_else(|| PublishError::UnsafePath(format!("unknown root {root_id}").into()))?;
         free_bytes_for(dir)
     }
+
+    fn root_space(&self, root_id: &str) -> Result<DeviceSpace, PublishError> {
+        let dirs = (self.root_dirs)();
+        let dir = dirs
+            .get(root_id)
+            .ok_or_else(|| PublishError::UnsafePath(format!("unknown root {root_id}").into()))?;
+        space_for(dir)
+    }
+
+    fn path_space(&self, path: &Path) -> Result<Option<DeviceSpace>, PublishError> {
+        let Some(existing) = nearest_existing_dir(path) else {
+            return Ok(None);
+        };
+        space_for(&existing).map(Some)
+    }
+
+    fn undo_dir(&self) -> Option<PathBuf> {
+        self.undo_dir.clone()
+    }
+
+    fn headroom_bytes(&self) -> u64 {
+        droppedneedle_kernel::disk::DISK_FULL_BELOW
+    }
+}
+
+/// Walk up from `path` until an existing directory is found (used for
+/// not-yet-created recycle bins or undo directories).
+pub fn nearest_existing_dir(path: &Path) -> Option<PathBuf> {
+    let mut cursor = Some(path);
+    while let Some(dir) = cursor {
+        if std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+            return Some(dir.to_path_buf());
+        }
+        cursor = dir.parent();
+    }
+    None
+}
+
+/// Device id and free bytes on the filesystem holding `dir`.
+pub fn space_for(dir: &Path) -> Result<DeviceSpace, PublishError> {
+    let space = droppedneedle_kernel::disk::read_space(dir).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidInput {
+            PublishError::UnsafePath("root path holds a NUL byte".into())
+        } else {
+            PublishError::Io(format!("cannot stat free space under {}", dir.display()).into())
+        }
+    })?;
+    Ok(DeviceSpace {
+        device: Some(space.device),
+        free: space.free,
+    })
 }
 
 /// Free bytes on the filesystem holding `dir`, through the kernel's one

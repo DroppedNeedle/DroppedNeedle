@@ -109,6 +109,38 @@ pub(crate) fn validate_naming_language(
     check_naming_language(source).map_err(|fault| settings_error(fault, script_name))
 }
 
+/// Check a path-rule condition expression on save: single expression reading
+/// only known naming variables.
+pub(crate) fn validate_path_rule_condition(
+    source: &str,
+    rule_name: &str,
+) -> Result<(), SettingsError> {
+    check_path_rule_condition(source).map_err(|fault| settings_error(fault, rule_name))
+}
+
+fn check_path_rule_condition(source: &str) -> Result<(), LanguageFault> {
+    if source.contains('\n') || source.contains('\r') {
+        return Err(rule_fault(
+            "Path rule condition must be a single expression.".to_owned(),
+            1,
+            1,
+        ));
+    }
+    let expr = script::compile_expression(source, 1, 1)?;
+    let variables = naming_variables();
+    for (name, line, column) in expr.variables() {
+        if !variables.contains(name) {
+            return Err(unknown(
+                format!("Unknown naming variable: {name}."),
+                name,
+                line,
+                column,
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// [`validate_naming_language`]'s check, answering where and why.
 pub(crate) fn check_naming_language(source: &str) -> Result<(), LanguageFault> {
     if source.contains('\n') || source.contains('\r') {

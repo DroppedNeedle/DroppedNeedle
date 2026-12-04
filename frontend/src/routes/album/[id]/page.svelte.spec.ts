@@ -130,7 +130,8 @@ function localAlbum(): RouteData<'GET /api/v3/library/albums/{id}'> {
 		track_count: 4,
 		row_revision: 1,
 		listing_revision: 1,
-		can_forget: false
+		can_forget: false,
+		grouping_locked: false
 	};
 }
 
@@ -158,6 +159,7 @@ const defaultAppearance: RouteData<'GET /api/v3/me/appearance'> = {
 function routes(): FakeApi {
 	return fakeApi({
 		'GET /api/v3/me/appearance': defaultAppearance,
+		'GET /api/v3/me/shares': { can_share: false, max_days: 365, shares: [] },
 		'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
 		'GET /api/v3/albums/{album_id}/basic': ({ params }) => basic(params.album_id),
 		'GET /api/v3/albums/{album_id}/tracks': {
@@ -511,6 +513,84 @@ describe('album detail page track removal', () => {
 		finishRemoval();
 		await vi.waitFor(() => expect(view.client.isMutating()).toBe(0));
 		expect(oldAlbumReads()).toBe(before);
+	});
+});
+
+describe('share links on a matched album', () => {
+	const shareRoute = 'POST /api/v3/me/shares' as const;
+
+	function mayShare(): void {
+		status = (id) =>
+			id === albumId
+				? { album_id: localAlbumId, in_library: true, track_count: 4, tracks: [] }
+				: notHeld(id);
+		api.use({
+			'GET /api/v3/me/shares': { can_share: true, max_days: 365, shares: [] },
+			[shareRoute]: {
+				id: 7,
+				title: 'Daylight Hours',
+				path: '/share/7?sig=abc',
+				url: 'https://music.example/share/7?sig=abc',
+				song_count: 4,
+				created_at: 0,
+				expires_at: 0,
+				visit_count: 0
+			}
+		});
+	}
+
+	it('shares the copy the release group holds', async () => {
+		mayShare();
+		const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+		await renderPage();
+
+		await page.getByLabelText('More album actions').click();
+		const menuLabels = page
+			.getByRole('menuitem')
+			.elements()
+			.map((el) => el.textContent?.trim());
+		expect(menuLabels.indexOf('Share link')).toBe(menuLabels.indexOf('Start radio') + 1);
+		await page.getByRole('menuitem', { name: 'Share link' }).click();
+
+		const dialog = page.getByRole('dialog', { name: 'Share link' });
+		await expect.element(dialog.getByText('https://music.example/share/7?sig=abc')).toBeVisible();
+		await dialog.getByRole('button', { name: 'Copy' }).click();
+		await expect.element(dialog.getByRole('button', { name: 'Copied' })).toBeVisible();
+		expect(writeText).toHaveBeenCalledWith('https://music.example/share/7?sig=abc');
+		expect(api.calls(shareRoute).map((call) => call.body)).toEqual([
+			{ kind: 'album', id: localAlbumId }
+		]);
+		writeText.mockRestore();
+	});
+
+	it('shares one of its songs by its library track', async () => {
+		mayShare();
+		await renderPage();
+
+		await trackRow('Circumambient').getByLabelText('More actions').click();
+		const menuLabels = page
+			.getByRole('menuitem')
+			.elements()
+			.map((el) => el.textContent?.trim());
+		expect(menuLabels.indexOf('Share link')).toBeGreaterThan(-1);
+		expect(menuLabels.indexOf('Share link')).toBeLessThan(menuLabels.indexOf('Remove file'));
+		await page.getByRole('menuitem', { name: 'Share link' }).click();
+
+		await expect.element(page.getByRole('dialog', { name: 'Share link' })).toBeVisible();
+		expect(api.calls(shareRoute).map((call) => call.body)).toEqual([
+			{ kind: 'track', id: 'file-1' }
+		]);
+	});
+
+	it('offers no Share link to someone who may not share', async () => {
+		signIn('user');
+		await renderPage();
+
+		await trackRow('Circumambient').getByLabelText('More actions').click();
+		await expect.element(page.getByRole('menuitem').first()).toBeVisible();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Share link' }))
+			.not.toBeInTheDocument();
 	});
 });
 

@@ -42,6 +42,26 @@ pub const MEASURE_VERSION: i64 = 2;
 /// catalog, or a publish that rewrote files.
 pub const WAKEUP: &str = "library-loudness";
 
+/// Carry a track's loudness row forward from `old_stat_revision` to
+/// `new_stat_revision` inside the caller's transaction when a publish proved
+/// the track's audio payload remained byte-identical.
+pub(crate) fn carry_forward_stat(
+    conn: &rusqlite::Connection,
+    track_id: &str,
+    old_stat_revision: &str,
+    new_stat_revision: &str,
+) -> rusqlite::Result<usize> {
+    if old_stat_revision == new_stat_revision {
+        return Ok(0);
+    }
+    conn.prepare_cached(sql::CARRY_FORWARD_STAT.text())?
+        .execute(rusqlite::params![
+            track_id,
+            old_stat_revision,
+            new_stat_revision
+        ])
+}
+
 /// What a measurement found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoudnessOutcome {

@@ -14,7 +14,9 @@ import { api } from '$lib/api/client';
 import { LibraryManagementQueryKeyFactory } from './LibraryManagementQueryKeyFactory';
 import {
 	getLibraryManagementActivationPreviewQuery,
-	getLibraryManagementPlanItemsQuery
+	getLibraryManagementOverviewQuery,
+	getLibraryManagementPlanItemsQuery,
+	getLibraryManagementPreviewAlbumsQuery
 } from './LibraryManagementQueries.svelte';
 
 const mockGet = vi.mocked(api.v3.GET) as unknown as Mock;
@@ -103,5 +105,40 @@ describe('Library Management query endpoints', () => {
 		expect(options.refetchInterval({ state: { data: { ...preview, state: 'stopped' } } })).toBe(
 			false
 		);
+	});
+
+	it('polls overview while active_job is non-terminal and stops once terminal', () => {
+		const options = getLibraryManagementOverviewQuery(() => 'admin-a') as unknown as {
+			refetchInterval: (query: {
+				state: { data?: { active_job?: { state: string } | null } };
+			}) => number | false;
+		};
+		expect(options.refetchInterval({ state: {} })).toBe(false);
+		expect(options.refetchInterval({ state: { data: { active_job: null } } })).toBe(false);
+		expect(options.refetchInterval({ state: { data: { active_job: { state: 'running' } } } })).toBe(
+			2000
+		);
+		expect(
+			options.refetchInterval({ state: { data: { active_job: { state: 'succeeded' } } } })
+		).toBe(false);
+	});
+
+	it('sends album-grouped preview filters and search params', async () => {
+		mockGet.mockResolvedValue({ items: [], next_cursor: null, total: 0 });
+		const options = getLibraryManagementPreviewAlbumsQuery(
+			() => 'admin-a',
+			() => 'job-2',
+			() => ({ bucket: 'ready', risk: 'worth_a_look', rootId: 'root-1', search: 'Radiohead' })
+		) as unknown as {
+			queryFn: (context: { pageParam?: string; signal: AbortSignal }) => Promise<unknown>;
+		};
+		await options.queryFn({ signal: new AbortController().signal });
+
+		const url = new URL(String(mockGet.mock.calls[0]?.[0]), 'http://app');
+		expect(url.pathname).toBe('/api/v3/library/management/previews/job-2/albums');
+		expect(url.searchParams.get('bucket')).toBe('ready');
+		expect(url.searchParams.get('risk')).toBe('worth_a_look');
+		expect(url.searchParams.get('root_id')).toBe('root-1');
+		expect(url.searchParams.get('search')).toBe('Radiohead');
 	});
 });

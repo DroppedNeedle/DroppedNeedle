@@ -544,6 +544,11 @@ fn file_edition_review(rig: &Rig, review_id: &str, album: &str) {
         reason_code: "EDITION_FILES_CHANGED".to_owned(),
         distance: 0.0,
         penalties: Vec::new(),
+        release_date: None,
+        country: None,
+        media_formats: Vec::new(),
+        disambiguation: None,
+        total_tracks: None,
     };
     droppedneedle_library::test_support::file_review(
         rig.store.as_ref(),
@@ -3127,11 +3132,17 @@ fn accept_automatic_keeps_a_v2_choice_and_seals_an_automatic_match() {
                 evidence_kinds: Vec::new(),
                 recording_mbid: Some(RECORDING_1.to_owned()),
                 release_track_mbid: Some("rt-1".to_owned()),
+                diff: None,
             }],
             score: 1.0,
             reason_code: "SUPPORTED".to_owned(),
             distance: 0.0,
             penalties: Vec::new(),
+            release_date: None,
+            country: None,
+            media_formats: Vec::new(),
+            disambiguation: None,
+            total_tracks: None,
         },
         artist_mbid: None,
         release_type: None,
@@ -4035,6 +4046,7 @@ fn a_match_by_hand_ends_once_the_album_leaves_its_release() {
                 by_user_id: "curator-1",
                 now: 1.0,
             },
+            &droppedneedle_library::wiring::NoopTrackRetargeter,
         )?)
     });
     assert_eq!(approved, Ok(()));
@@ -4063,6 +4075,7 @@ fn a_match_by_hand_ends_once_the_album_leaves_its_release() {
                 use_anyway: false,
             },
             2.0,
+            &droppedneedle_library::wiring::NoopTrackRetargeter,
         )?)
     });
     assert_eq!(placed, Ok((2, 0)));
@@ -4454,11 +4467,17 @@ fn the_existing_matches_repair_reports_a_v2_choice_as_a_persons() {
                 evidence_kinds: Vec::new(),
                 recording_mbid: None,
                 release_track_mbid: None,
+                diff: None,
             }],
             score: 0.0,
             reason_code: "CONFLICTING_TRACK_EVIDENCE".to_owned(),
             distance: 1.0,
             penalties: Vec::new(),
+            release_date: None,
+            country: None,
+            media_formats: Vec::new(),
+            disambiguation: None,
+            total_tracks: None,
         },
         artist_mbid: None,
         release_type: None,
@@ -4729,6 +4748,7 @@ fn offering(
         evidence_kinds: Vec::new(),
         recording_mbid: Some(RECORDING_1.to_owned()),
         release_track_mbid: Some(format!("rt-{file}")),
+        diff: None,
     };
     ReidentificationCandidate {
         candidate_key: key(GROUP_A, release),
@@ -4752,6 +4772,11 @@ fn offering(
             reason_code: "SUPPORTED".to_owned(),
             distance: 0.0,
             penalties: Vec::new(),
+            release_date: None,
+            country: None,
+            media_formats: Vec::new(),
+            disambiguation: None,
+            total_tracks: None,
         },
         artist_mbid: None,
         release_type: None,
@@ -5298,6 +5323,7 @@ async fn person_commands_leave_what_their_rule_says() {
                 use_anyway: false,
             },
             1.0,
+            &droppedneedle_library::wiring::NoopTrackRetargeter,
         )?)
     });
     check(

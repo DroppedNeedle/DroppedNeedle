@@ -43,6 +43,30 @@ pub struct Cover {
     pub mime: String,
 }
 
+/// Whether planning may call outside providers and decode audio, or must stay
+/// strictly on local DB rows and local caches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlanEnrichmentMode {
+    /// Read only local DB rows and local caches; never make outbound HTTP
+    /// requests or CPU audio decodes. Any uncached enabled enrichment is
+    /// recorded in `ItemDiff.deferred_sources`.
+    LocalCacheOnly,
+    /// Fetch uncached enrichments live and run audio analysis as configured.
+    #[default]
+    LiveFetch,
+}
+
+/// Answer from a cache-only peek (never performs live HTTP).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CachePeek<T> {
+    /// Settled answer already present in local cache.
+    Hit(T),
+    /// Source is switched off or has no key; nothing would be fetched live.
+    Off,
+    /// Not in local cache; a live fetch would be needed.
+    Uncached,
+}
+
 /// What a remote genre source answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GenreAnswer {
@@ -60,12 +84,26 @@ pub trait EnrichmentPort: Send + Sync {
         release_group_mbid: &'a str,
         background: bool,
     ) -> BoxFuture<'a, Result<GenreAnswer, String>>;
+    /// Cache-only peek for ListenBrainz genres (never dials out).
+    fn peek_listenbrainz_genres<'a>(
+        &'a self,
+        _release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Vec<Candidate>>> {
+        Box::pin(async { CachePeek::Uncached })
+    }
     /// `background` asks at background priority (automatic runs).
     fn lyrics<'a>(
         &'a self,
         query: &'a LyricsQuery,
         background: bool,
     ) -> BoxFuture<'a, Result<Option<LyricsFound>, String>>;
+    /// Cache-only peek for LRCLIB lyrics (never dials out).
+    fn peek_lyrics<'a>(
+        &'a self,
+        _query: &'a LyricsQuery,
+    ) -> BoxFuture<'a, CachePeek<Option<LyricsFound>>> {
+        Box::pin(async { CachePeek::Uncached })
+    }
     /// `background` asks at background priority (automatic runs).
     fn front_cover<'a>(
         &'a self,
@@ -73,6 +111,14 @@ pub trait EnrichmentPort: Send + Sync {
         release_group_mbid: &'a str,
         background: bool,
     ) -> BoxFuture<'a, Result<Option<Cover>, String>>;
+    /// Cache-only peek for front cover art (never dials out).
+    fn peek_front_cover<'a>(
+        &'a self,
+        _release_mbid: &'a str,
+        _release_group_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Option<Cover>>> {
+        Box::pin(async { CachePeek::Uncached })
+    }
     /// The archive's front cover for exactly this release: never local
     /// art or another edition's. `Ok(None)` when the archive has none.
     /// `background` asks at background priority (automatic runs).
@@ -81,6 +127,13 @@ pub trait EnrichmentPort: Send + Sync {
         release_mbid: &'a str,
         background: bool,
     ) -> BoxFuture<'a, Result<Option<Cover>, String>>;
+    /// Cache-only peek for edition cover art (never dials out).
+    fn peek_edition_cover<'a>(
+        &'a self,
+        _release_mbid: &'a str,
+    ) -> BoxFuture<'a, CachePeek<Option<Cover>>> {
+        Box::pin(async { CachePeek::Uncached })
+    }
     /// The parts of a release `wants` names, in one MusicBrainz lookup:
     /// its recording and work credits, its credited artists' own names
     /// and aliases. `Err` when MusicBrainz could not answer or no longer
@@ -269,20 +322,36 @@ pub fn script_names_wanted(pinned: &super::models::PinnedProfile) -> bool {
     )
 }
 
-/// Whether the profile's naming scripts read any of `names`.
+/// Whether the profile's naming scripts or conditional path rules read any of `names`.
 pub fn naming_scripts_read(pinned: &super::models::PinnedProfile, names: &[&str]) -> bool {
-    std::iter::once(&pinned.naming_script)
+    let segment_reads = |segment: super::script::Segment| match segment {
+        super::script::Segment::Literal(_) => false,
+        super::script::Segment::Variable { name, .. } => names.contains(&name.as_str()),
+        super::script::Segment::Expression(expr) => expr
+            .variables()
+            .iter()
+            .any(|(name, _, _)| names.contains(name)),
+    };
+    let scripts_read = std::iter::once(&pinned.naming_script)
         .chain(pinned.multi_disc_naming_script.as_ref())
         .filter_map(|script| super::script::compile_naming(&script.source).ok())
         .flatten()
-        .any(|segment| match segment {
-            super::script::Segment::Literal(_) => false,
-            super::script::Segment::Variable { name, .. } => names.contains(&name.as_str()),
-            super::script::Segment::Expression(expr) => expr
-                .variables()
-                .iter()
-                .any(|(name, _, _)| names.contains(name)),
-        })
+        .any(segment_reads);
+    if scripts_read {
+        return true;
+    }
+    pinned.profile.organization.path_rules.iter().any(|rule| {
+        super::script::compile_expression(&rule.condition, 1, 1)
+            .ok()
+            .is_some_and(|expr| {
+                expr.variables()
+                    .iter()
+                    .any(|(name, _, _)| names.contains(name))
+            })
+            || super::script::compile_naming(&rule.template)
+                .ok()
+                .is_some_and(|segments| segments.into_iter().any(segment_reads))
+    })
 }
 
 /// Make sure the stored document for `release` carries the parts the
@@ -291,14 +360,19 @@ pub fn naming_scripts_read(pinned: &super::models::PinnedProfile, names: &[&str]
 /// every wanted part is fetched in one lookup, grafted onto the stored
 /// document and put on `release`. Never inside a transaction. A stored
 /// part is kept and used when its refetch fails.
+///
+/// Under [`PlanEnrichmentMode::LocalCacheOnly`], never calls MusicBrainz or
+/// writes back to the store; reads only already-stored parts on `release`.
 pub fn ensure_release_extras(
     port: &dyn EnrichmentPort,
     store: &SqliteIdentifyStore,
     pinned: &super::models::PinnedProfile,
     release: &mut Release,
     background: bool,
+    mode: PlanEnrichmentMode,
+    persist_side_effects: bool,
 ) -> ReleaseParts {
-    if super::custom::is_custom(release) {
+    if super::custom::is_synthetic(release) {
         return ReleaseParts::default();
     }
     let profile = &pinned.profile;
@@ -329,6 +403,22 @@ pub fn ensure_release_extras(
             names: state(wants.names, true),
         };
     }
+    if mode == PlanEnrichmentMode::LocalCacheOnly {
+        let local_part = |wanted: bool, fresh: bool, stored: bool| match (wanted, fresh, stored) {
+            (false, _, _) => Credits::NotAsked,
+            (true, true, _) => Credits::Ready,
+            (true, false, true) => Credits::Stale,
+            (true, false, false) => Credits::Unavailable,
+        };
+        return ReleaseParts {
+            credits: local_part(
+                wants.relations,
+                relations_fresh,
+                release.recording_relations.is_some(),
+            ),
+            names: local_part(wants.names, names_fresh, release.artist_names.is_some()),
+        };
+    }
     let fetched = wait(port.release_extras(&release.id, wants, background));
     let mut fetched = fetched.unwrap_or_default();
     if !wants.relations {
@@ -346,15 +436,19 @@ pub fn ensure_release_extras(
     let got_relations = fetched.relations.is_some();
     let got_names = fetched.names.is_some();
     if got_relations || got_names {
-        // A stored document that cannot be updated still gets the fetched
-        // parts for this run; the next run fetches them again.
-        match store.graft_extras(&release.id, &fetched) {
-            Ok(Some(grafted)) => *release = grafted,
-            Ok(None) => release.graft_extras(&fetched),
-            Err(error) => {
-                tracing::warn!(%error, release = release.id, "fetched parts not kept on file");
-                release.graft_extras(&fetched);
+        if persist_side_effects {
+            // A stored document that cannot be updated still gets the fetched
+            // parts for this run; the next run fetches them again.
+            match store.graft_extras(&release.id, &fetched) {
+                Ok(Some(grafted)) => *release = grafted,
+                Ok(None) => release.graft_extras(&fetched),
+                Err(error) => {
+                    tracing::warn!(%error, release = release.id, "fetched parts not kept on file");
+                    release.graft_extras(&fetched);
+                }
             }
+        } else {
+            release.graft_extras(&fetched);
         }
     }
     let outcome = |wanted: bool, got: bool, fresh: bool, stored: bool, part: &str| match (
@@ -428,6 +522,11 @@ pub struct AlbumExtras {
     pub files: std::collections::HashMap<String, FileExtras>,
     /// Why ReplayGain was not measured for the album, when it was wanted.
     pub replaygain_note: Option<String>,
+    /// Tracks whose ReplayGain analysis ran out of time or was stopped, so
+    /// automatic management retries them.
+    pub replaygain_deferred: std::collections::HashSet<String>,
+    /// Per-track ReplayGain failure notes (e.g. one undecodable file).
+    pub replaygain_track_notes: std::collections::HashMap<String, String>,
     /// The album's front cover, when the profile writes art and one was
     /// found.
     pub cover: Option<Cover>,
@@ -452,6 +551,9 @@ pub struct AlbumExtras {
     /// Library tracks whose AcoustID id could not be looked up now. An
     /// automatic run does not write them.
     pub acoustid_waiting: Vec<String>,
+    /// Library tracks whose AcoustID lookup/fingerprinting was deferred in
+    /// local-only preview mode (recorded in `deferred_sources` without blocking).
+    pub acoustid_deferred: std::collections::HashSet<String>,
 }
 
 /// What planning gathered for one file.
@@ -480,6 +582,10 @@ pub struct ReplayGainValues {
 /// first; `automatic` runs ask at background priority. `exact_edition`
 /// says the album's match is an accepted exact release nobody marked as
 /// looking wrong: only then is the archive asked for that edition's cover.
+///
+/// Under [`PlanEnrichmentMode::LocalCacheOnly`], only local caches are read and
+/// any uncached enabled source is marked deferred without making network calls.
+#[allow(clippy::too_many_arguments)]
 pub fn gather(
     port: &dyn EnrichmentPort,
     store: &SqliteIdentifyStore,
@@ -487,10 +593,20 @@ pub fn gather(
     release: &mut Release,
     automatic: bool,
     exact_edition: bool,
+    mode: PlanEnrichmentMode,
+    persist_side_effects: bool,
 ) -> AlbumExtras {
     use droppedneedle_kernel::runtime_config::sections::GenreSource;
     let profile = &pinned.profile;
-    let parts = ensure_release_extras(port, store, pinned, release, automatic);
+    let parts = ensure_release_extras(
+        port,
+        store,
+        pinned,
+        release,
+        automatic,
+        mode,
+        persist_side_effects,
+    );
     let mut extras = AlbumExtras {
         credits: parts.credits,
         names: parts.names,
@@ -499,44 +615,100 @@ pub fn gather(
     };
     let release = &*release;
     let artwork = &profile.artwork;
-    if artwork.embedded_enabled || artwork.external_enabled {
-        let release_id = if super::custom::is_custom(release) {
+    if !super::custom::is_local(release) && (artwork.embedded_enabled || artwork.external_enabled) {
+        let release_id = if super::custom::is_synthetic(release) {
             ""
         } else {
             release.id.as_str()
         };
-        // The edition's own cover when the profile uses it.
-        let edition = if artwork.external_enabled
-            && artwork.use_edition_cover
-            && exact_edition
-            && !release_id.is_empty()
-        {
-            wait(port.edition_cover(release_id, automatic))
-        } else {
-            Some(None)
-        };
-        match edition {
-            // The archive could not answer: nothing changes.
-            None => extras.cover_deferred = true,
-            Some(Some(cover)) => {
-                extras.cover = Some(cover);
-                extras.edition_cover = true;
-            }
-            // Not asked, or the archive has none: the cover the pages show.
-            Some(None) => {
-                match wait(port.front_cover(release_id, &release.release_group_id, automatic)) {
-                    Some(cover) => extras.cover = cover,
+        let wants_edition =
+            super::planner::uses_edition_cover(profile) && exact_edition && !release_id.is_empty();
+        match mode {
+            PlanEnrichmentMode::LiveFetch => {
+                // The edition's own cover when the profile uses it.
+                let edition = if wants_edition {
+                    wait(port.edition_cover(release_id, automatic))
+                } else {
+                    Some(None)
+                };
+                match edition {
+                    // The archive could not answer: nothing changes.
                     None => extras.cover_deferred = true,
+                    Some(Some(cover)) => {
+                        extras.cover = Some(cover);
+                        extras.edition_cover = true;
+                    }
+                    // Not asked, or the archive has none: the cover the pages show.
+                    Some(None) => {
+                        match wait(port.front_cover(
+                            release_id,
+                            &release.release_group_id,
+                            automatic,
+                        )) {
+                            Some(cover) => extras.cover = cover,
+                            None => extras.cover_deferred = true,
+                        }
+                    }
+                }
+            }
+            PlanEnrichmentMode::LocalCacheOnly => {
+                let edition = if wants_edition {
+                    wait_peek(port.peek_edition_cover(release_id))
+                } else {
+                    CachePeek::Hit(None)
+                };
+                match edition {
+                    CachePeek::Uncached => extras.cover_deferred = true,
+                    CachePeek::Hit(Some(cover)) => {
+                        extras.cover = Some(cover);
+                        extras.edition_cover = true;
+                    }
+                    CachePeek::Hit(None) | CachePeek::Off => {
+                        match wait_peek(
+                            port.peek_front_cover(release_id, &release.release_group_id),
+                        ) {
+                            CachePeek::Hit(cover) => extras.cover = cover,
+                            CachePeek::Off => {}
+                            CachePeek::Uncached => extras.cover_deferred = true,
+                        }
+                    }
                 }
             }
         }
     }
-    if profile.genres.enabled && profile.genres.sources.contains(&GenreSource::Listenbrainz) {
-        extras.genres.listenbrainz = source_genres(wait(
-            port.listenbrainz_genres(&release.release_group_id, automatic),
-        ));
+    if profile.genres.enabled
+        && profile.genres.sources.contains(&GenreSource::Listenbrainz)
+        && !release.release_group_id.is_empty()
+    {
+        extras.genres.listenbrainz = match mode {
+            PlanEnrichmentMode::LiveFetch => source_genres(wait(
+                port.listenbrainz_genres(&release.release_group_id, automatic),
+            )),
+            PlanEnrichmentMode::LocalCacheOnly => {
+                match wait_peek(port.peek_listenbrainz_genres(&release.release_group_id)) {
+                    CachePeek::Hit(genres) => super::genre::SourceGenres::Answered(genres),
+                    CachePeek::Off => super::genre::SourceGenres::Off,
+                    CachePeek::Uncached => super::genre::SourceGenres::Unanswered,
+                }
+            }
+        };
     }
     extras
+}
+
+/// Drive a cache-only peek future to completion from the blocking planning
+/// thread. Never dials out; falls back to `CachePeek::Uncached` when no
+/// tokio runtime is present.
+fn wait_peek<T>(call: BoxFuture<'_, CachePeek<T>>) -> CachePeek<T> {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return CachePeek::Uncached;
+    };
+    match droppedneedle_kernel::db::block_on(&handle, "management_enrichment_peek", async {
+        tokio::time::timeout(CALL_LIMIT, call).await
+    }) {
+        Ok(Ok(value)) => value,
+        _ => CachePeek::Uncached,
+    }
 }
 
 /// A genre source's answer as the projection reads it.
@@ -563,13 +735,15 @@ pub enum LyricsAnswer {
 
 /// Ask LRCLIB for one track's lyrics by its exact signature (the
 /// accuracy gate: title, artist, album and a length within two seconds),
-/// at background priority for an automatic run.
+/// at background priority for an automatic run. Under
+/// [`PlanEnrichmentMode::LocalCacheOnly`], checks only the local lyrics cache.
 pub fn lyrics(
     port: &dyn EnrichmentPort,
     settings: &droppedneedle_kernel::runtime_config::sections::LyricsManagementSettings,
     release: &crate::matching::Release,
     track: &crate::matching::ReleaseTrack,
     automatic: bool,
+    mode: PlanEnrichmentMode,
 ) -> LyricsAnswer {
     if !settings.enabled || (!settings.write_plain && !settings.write_synced) {
         return LyricsAnswer::Off;
@@ -588,10 +762,17 @@ pub fn lyrics(
         album: release.title.clone(),
         duration_seconds: length as f64 / 1000.0,
     };
-    match wait(port.lyrics(&query, automatic)) {
-        Some(Some(found)) => LyricsAnswer::Found(found),
-        Some(None) => LyricsAnswer::Missing,
-        None => LyricsAnswer::Deferred,
+    match mode {
+        PlanEnrichmentMode::LiveFetch => match wait(port.lyrics(&query, automatic)) {
+            Some(Some(found)) => LyricsAnswer::Found(found),
+            Some(None) => LyricsAnswer::Missing,
+            None => LyricsAnswer::Deferred,
+        },
+        PlanEnrichmentMode::LocalCacheOnly => match wait_peek(port.peek_lyrics(&query)) {
+            CachePeek::Hit(Some(found)) => LyricsAnswer::Found(found),
+            CachePeek::Hit(None) | CachePeek::Off => LyricsAnswer::Missing,
+            CachePeek::Uncached => LyricsAnswer::Deferred,
+        },
     }
 }
 

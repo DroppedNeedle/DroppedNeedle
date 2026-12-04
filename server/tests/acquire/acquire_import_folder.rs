@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, StatusCode};
 use droppedneedle_acquire::db::AcquireDb;
 use droppedneedle_acquire::downloads::queue_rows::Viewer;
 use droppedneedle_acquire::held::http::audio_handler;
-use droppedneedle_acquire::held::store::{EntryOrigin, HeldRoot};
+use droppedneedle_acquire::held::store::{EntryOrigin, EntryState, HeldRoot};
 use droppedneedle_acquire::import_folder::ImportFolderState;
 use droppedneedle_acquire::import_folder::site::ImportFolderOverlap;
 use droppedneedle_acquire::landing::library::LibraryLanding;
@@ -960,4 +960,126 @@ async fn play_never_streams_through_a_folder_swapped_for_a_link() {
 
     let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
     assert!(body.is_err(), "the swapped folder is refused at the read");
+}
+
+/// A leftover a person moves out of the import folder (into another
+/// folder, or away) leaves the held list by itself: the next pass finds
+/// its files absent and resolves them, with nothing pressed.
+#[tokio::test]
+async fn a_leftover_moved_out_of_the_folder_leaves_the_list() {
+    let rig = Rig::new().await;
+    let odd = leftover(&rig.import);
+    rig.pass_after_quiet().await;
+    let held = |rig: &Rig| {
+        let held = rig.acquire.held.clone();
+        async move {
+            held.list(&admin(), None, None, false)
+                .await
+                .expect("held list")
+                .into_iter()
+                .filter(|entry| entry.origin == EntryOrigin::ImportFolder)
+                .count()
+        }
+    };
+    assert_eq!(held(&rig).await, 1, "the leftover is listed");
+
+    let away = ScratchDir::new("moved-away");
+    std::fs::rename(rig.import.join("Odds"), away.join("Odds")).expect("moved away");
+    assert!(!odd.exists());
+
+    rig.pass_after_quiet().await;
+    rig.acquire.held.tend().await;
+    assert_eq!(held(&rig).await, 0, "files no longer there are not listed");
+}
+
+/// Deleting one of two held files drops only that file; swapping the album
+/// folder for a symlink to an empty folder outside fails closed; an entry
+/// being acted on (`placing`) is skipped; and switching the import folder
+/// leaves the old folder's leftover listed even after its files are deleted.
+#[tokio::test]
+async fn vanished_check_keeps_siblings_links_claims_and_old_folders() {
+    let rig = Rig::new().await;
+    let odd = leftover(&rig.import);
+    rig.pass_after_quiet().await;
+    let leftovers = || async {
+        rig.acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list")
+            .into_iter()
+            .filter(|entry| entry.origin == EntryOrigin::ImportFolder)
+            .collect::<Vec<_>>()
+    };
+
+    // 1. Partial vanish: deleting 1 of 2 files removes only that file.
+    std::fs::remove_file(&odd).expect("remove first file");
+    rig.acquire.held.tend().await;
+    let after_partial = leftovers().await;
+    assert_eq!(after_partial.len(), 1, "entry stays open with sibling");
+    let entry_id = after_partial[0].id;
+    let paths: Vec<&str> = after_partial[0]
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(paths, vec!["Odds/10 Roads.flac"]);
+
+    // 2. Symlinked subfolder: swapping `Odds/` for a link to an empty
+    // outside folder fails closed and keeps the entry listed.
+    let moved = ScratchDir::new("moved-odds");
+    let empty_outside = ScratchDir::new("empty-outside");
+    std::fs::rename(rig.import.join("Odds"), moved.join("Odds")).expect("move odds");
+    std::os::unix::fs::symlink(&empty_outside, rig.import.join("Odds")).expect("link odds");
+    rig.acquire.held.tend().await;
+    let after_link = leftovers().await;
+    assert_eq!(
+        after_link.len(),
+        1,
+        "symlinked subfolder must fail closed and keep entry listed"
+    );
+    assert_eq!(after_link[0].files.len(), 1);
+
+    // Remove the symlink so `Odds/` is genuinely gone on disk.
+    std::fs::remove_file(rig.import.join("Odds")).expect("remove symlink");
+    assert!(!rig.import.join("Odds").exists());
+
+    // 3. Claimed entry (`placing`): skipped even when its file is gone.
+    rig.acquire
+        .db
+        .write("test.claim_entry", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET state = 'placing' WHERE id = ?1",
+                [entry_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("claim entry");
+    rig.acquire.held.tend().await;
+    let after_claim = leftovers().await;
+    assert_eq!(after_claim.len(), 1, "placing entry stays listed");
+    assert_eq!(after_claim[0].state, EntryState::Placing);
+    assert_eq!(after_claim[0].files.len(), 1);
+
+    // 4. Old import folder: once switched away, deleting the old folder's
+    // files leaves its leftover listed after `tend()`.
+    rig.acquire
+        .db
+        .write("test.release_entry", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET state = 'held' WHERE id = ?1",
+                [entry_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("release entry");
+    let other = ScratchDir::new("import-folder-other");
+    rig.set_folder(&other);
+    rig.acquire.held.tend().await;
+    let after_switch = leftovers().await;
+    assert_eq!(after_switch.len(), 1, "old folder's leftover stays listed");
+    assert_eq!(after_switch[0].id, entry_id);
+    assert_eq!(after_switch[0].files.len(), 1);
 }

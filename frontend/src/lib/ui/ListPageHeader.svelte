@@ -16,7 +16,8 @@
 	by an acid brush stroke; the ticket then sits on the title's lower right.
 	`mark` sits before the title (a media server's round icon badge). The
 	record, ticket and strokes are decoration. `compact` sets a smaller title
-	on a desktop, for a working page whose panes need the height (Settings).
+	and a smaller record on a desktop, for a working page whose panes need
+	the height (Settings).
 	`facts` prints real facts on the ticket in place of its label (a figure
 	and two lines, as the week's ticket does); a phone leaves that ticket
 	out, so the page says the same in its own words.
@@ -464,6 +465,12 @@
 		.dn-lph--compact .dn-lph__lede {
 			font-size: 1rem;
 		}
+		/* a shorter header takes a smaller record, whose lower curve ends
+		   above the bottom edge instead of being cut flat by it */
+		.dn-lph--compact .dn-lph__deck :global(.dn-lph__record) {
+			--size: min(100cqw - 0.5rem, 15rem);
+			top: calc(-1 * var(--pad-top) - 0.5 * var(--size));
+		}
 	}
 
 	/* Phone: the ticket beside the title, the count or subtitle under it,
@@ -526,6 +533,10 @@
 		.dn-lph__title,
 		.dn-lph:not(.dn-lph--back) .dn-lph__title {
 			font-size: calc(clamp(2.75rem, 15vw, 3.75rem) * var(--dn-lph-scale, 1));
+		}
+		.dn-lph.dn-lph--compact .dn-lph__title,
+		.dn-lph.dn-lph--compact:not(.dn-lph--back) .dn-lph__title {
+			font-size: calc(clamp(2.125rem, 10.5vw, 3rem) * var(--dn-lph-scale, 1));
 		}
 		.dn-lph__backlink {
 			margin-bottom: 0.5rem;

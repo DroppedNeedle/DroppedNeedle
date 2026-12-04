@@ -9,21 +9,30 @@ use utoipa::ToSchema;
 
 use super::revision::{naming_script_revision, profile_revision};
 use droppedneedle_kernel::runtime_config::sections::{
-    DEFAULT_NAMING_TEMPLATE, FieldMode, GenreSource, LibraryManagement, LibraryManagementProfile,
-    ManagedField, MetadataManagementSettings, NamingScript, OrganizationManagementSettings,
+    ArtworkManagementSettings, DEFAULT_NAMING_TEMPLATE, FieldMode, GenreManagementSettings,
+    GenreMode, GenreSource, LibraryManagement, LibraryManagementProfile, ManagedField,
+    MetadataManagementSettings, NamingScript, OrganizationManagementSettings,
     RelationshipCreditSettings, RelationshipType, ReplayGainMode,
 };
 
 /// Management settings schema version.
 pub const MANAGEMENT_SCHEMA_VERSION: i64 = 1;
 /// Preset catalog version.
-pub const PRESET_CATALOG_VERSION: i64 = 2;
+pub const PRESET_CATALOG_VERSION: i64 = 3;
 /// Picard organizer preset version.
 pub const PICARD_ORGANIZER_PRESET_VERSION: i64 = 6;
-/// Picard organizer profile id.
+/// Picard organizer profile id (retained for existing installs).
 pub const PICARD_ORGANIZER_PROFILE_ID: &str = "c2741223-da7c-5231-bcf5-7cead27b07d9";
-/// Complete organizer profile id.
+/// Complete organizer profile id (retained for existing installs).
 pub const COMPLETE_LIBRARY_ORGANIZER_PROFILE_ID: &str = "4c012b0e-509b-5f23-a759-65552c84db85";
+/// "Names and folders" preset profile id.
+pub const NAMES_AND_FOLDERS_PROFILE_ID: &str = "cdff74d1-58a4-5b1d-b1c6-b55f3382fa53";
+/// "Names, folders and missing tags" preset profile id (fresh-install default).
+pub const NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID: &str = "e9ed93a4-5b66-56ed-a475-c4579d1aab49";
+/// "Tag files only" preset profile id.
+pub const TAG_FILES_ONLY_PROFILE_ID: &str = "2fa20ec8-8bca-53e7-992c-56c6bea5e23b";
+/// "Everything" preset profile id.
+pub const EVERYTHING_PROFILE_ID: &str = "dc4589b1-b190-5c8f-86c7-147d31b83ef3";
 /// Picard single-disc naming script id.
 pub const PICARD_NAMING_SCRIPT_ID: &str = "69202666-cb88-52b0-bac2-0afc62b1e909";
 /// Picard multi-disc naming script id.
@@ -411,9 +420,172 @@ pub fn complete_library_organizer_profile() -> LibraryManagementProfile {
     profile
 }
 
+/// "Names and folders" preset: renames and moves files with sidecars, leaving
+/// tags, genres, artwork, and enrichment untouched.
+pub fn names_and_folders_profile() -> LibraryManagementProfile {
+    let fields: Vec<ManagedField> = MANAGED_FIELDS
+        .iter()
+        .map(|field| ManagedField {
+            field: field.name.to_owned(),
+            mode: FieldMode::Disabled,
+            clear_when_canonical_missing: false,
+        })
+        .collect();
+    let mut profile = LibraryManagementProfile {
+        id: NAMES_AND_FOLDERS_PROFILE_ID.to_owned(),
+        name: "Names and folders".to_owned(),
+        description:
+            "Organizes folder and file names along with sidecars while leaving embedded tags, genres, artwork, and enrichment untouched."
+                .to_owned(),
+        preset_origin: Some("names_and_folders".to_owned()),
+        preset_version: Some(1),
+        metadata: MetadataManagementSettings {
+            enabled: false,
+            fields,
+            ..MetadataManagementSettings::default()
+        },
+        genres: GenreManagementSettings {
+            enabled: false,
+            ..GenreManagementSettings::default()
+        },
+        artwork: ArtworkManagementSettings {
+            embedded_enabled: false,
+            external_enabled: false,
+            ..ArtworkManagementSettings::default()
+        },
+        organization: OrganizationManagementSettings {
+            rename_enabled: true,
+            move_enabled: true,
+            move_sidecars: true,
+            naming_script_id: PICARD_NAMING_SCRIPT_ID.to_owned(),
+            multi_disc_naming_script_id: Some(PICARD_MULTI_DISC_NAMING_SCRIPT_ID.to_owned()),
+            ..OrganizationManagementSettings::default()
+        },
+        ..LibraryManagementProfile::default()
+    };
+    profile.revision = profile_revision(&profile);
+    profile
+}
+
+/// "Names, folders and missing tags" preset (fresh-install default): organizes
+/// files and fills missing tags, genres, and artwork without overwriting
+/// existing values.
+pub fn names_folders_and_missing_tags_profile() -> LibraryManagementProfile {
+    let fields: Vec<ManagedField> = MANAGED_FIELDS
+        .iter()
+        .map(|field| ManagedField {
+            field: field.name.to_owned(),
+            mode: FieldMode::FillMissing,
+            clear_when_canonical_missing: false,
+        })
+        .collect();
+    let mut profile = LibraryManagementProfile {
+        id: NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned(),
+        name: "Names, folders and missing tags".to_owned(),
+        description:
+            "Organizes files and fills missing tags, genres, and artwork without overwriting existing values."
+                .to_owned(),
+        preset_origin: Some("names_folders_and_missing_tags".to_owned()),
+        preset_version: Some(1),
+        metadata: MetadataManagementSettings {
+            enabled: true,
+            fields,
+            relationships: RelationshipCreditSettings {
+                types: RelationshipCreditSettings::default()
+                    .types
+                    .into_iter()
+                    .chain([RelationshipType::Other])
+                    .collect(),
+                ..RelationshipCreditSettings::default()
+            },
+            ..MetadataManagementSettings::default()
+        },
+        genres: GenreManagementSettings {
+            enabled: true,
+            mode: GenreMode::FillMissing,
+            sources: vec![GenreSource::Musicbrainz, GenreSource::Listenbrainz],
+            ..GenreManagementSettings::default()
+        },
+        artwork: ArtworkManagementSettings {
+            embedded_enabled: true,
+            external_enabled: true,
+            never_replace_with_smaller: true,
+            use_edition_cover: false,
+            ..ArtworkManagementSettings::default()
+        },
+        organization: OrganizationManagementSettings {
+            rename_enabled: true,
+            move_enabled: true,
+            move_sidecars: true,
+            naming_script_id: PICARD_NAMING_SCRIPT_ID.to_owned(),
+            multi_disc_naming_script_id: Some(PICARD_MULTI_DISC_NAMING_SCRIPT_ID.to_owned()),
+            ..OrganizationManagementSettings::default()
+        },
+        ..LibraryManagementProfile::default()
+    };
+    profile.revision = profile_revision(&profile);
+    profile
+}
+
+/// "Tag files only" preset: writes canonical tags, genres, and embedded cover
+/// art in place without renaming or moving files.
+pub fn tag_files_only_profile() -> LibraryManagementProfile {
+    let mut profile = picard_style_organizer_profile();
+    profile.id = TAG_FILES_ONLY_PROFILE_ID.to_owned();
+    profile.name = "Tag files only".to_owned();
+    profile.description =
+        "Writes canonical MusicBrainz tags, genres, and embedded artwork in place without renaming or moving files."
+            .to_owned();
+    profile.preset_origin = Some("tag_files_only".to_owned());
+    profile.preset_version = Some(1);
+    profile.genres.enabled = true;
+    profile.genres.mode = GenreMode::Replace;
+    profile.genres.sources = vec![GenreSource::Musicbrainz, GenreSource::Listenbrainz];
+    profile.artwork.embedded_enabled = true;
+    profile.artwork.external_enabled = false;
+    profile.artwork.use_edition_cover = false;
+    profile.organization.rename_enabled = false;
+    profile.organization.move_enabled = false;
+    profile.organization.move_sidecars = false;
+    profile.revision = profile_revision(&profile);
+    profile
+}
+
+/// "Everything" preset: full canonical tags, MusicBrainz + ListenBrainz genres,
+/// embedded and external edition artwork, lyrics, ReplayGain, and organization.
+pub fn everything_profile() -> LibraryManagementProfile {
+    let mut profile = picard_style_organizer_profile();
+    profile.id = EVERYTHING_PROFILE_ID.to_owned();
+    profile.name = "Everything".to_owned();
+    profile.description =
+        "Full canonical tags, MusicBrainz and ListenBrainz genres, embedded and external edition covers, lyrics, ReplayGain, and file organization."
+            .to_owned();
+    profile.preset_origin = Some("everything".to_owned());
+    profile.preset_version = Some(1);
+    profile.genres.enabled = true;
+    profile.genres.mode = GenreMode::Replace;
+    profile.genres.sources = vec![GenreSource::Musicbrainz, GenreSource::Listenbrainz];
+    profile.artwork.embedded_enabled = true;
+    profile.artwork.external_enabled = true;
+    profile.artwork.never_replace_with_smaller = true;
+    profile.artwork.use_edition_cover = true;
+    profile.enrichment.lyrics.enabled = true;
+    profile.enrichment.replaygain.enabled = true;
+    profile.enrichment.replaygain.mode = ReplayGainMode::Replace;
+    profile.organization.rename_enabled = true;
+    profile.organization.move_enabled = true;
+    profile.organization.move_sidecars = true;
+    profile.revision = profile_revision(&profile);
+    profile
+}
+
 /// Preset profile for a tracked origin, if known.
 pub fn preset_profile_for_origin(origin: &str) -> Option<LibraryManagementProfile> {
     match origin {
+        "names_and_folders" => Some(names_and_folders_profile()),
+        "names_folders_and_missing_tags" => Some(names_folders_and_missing_tags_profile()),
+        "tag_files_only" => Some(tag_files_only_profile()),
+        "everything" => Some(everything_profile()),
         "picard_style_organizer" => Some(picard_style_organizer_profile()),
         "complete_library_organizer" => Some(complete_library_organizer_profile()),
         _ => None,
@@ -473,9 +645,9 @@ pub fn current_picard_preset_scripts(settings: &LibraryManagement) -> (NamingScr
     (scripts.remove(0), scripts.remove(0))
 }
 
-/// Fresh-tenant initial settings: the Picard-style (default) and complete
-/// organizer presets with their two naming scripts. Nothing is assigned to a
-/// root, so seeding never starts work.
+/// Fresh-tenant initial settings: the four built-in presets with
+/// "Names, folders and missing tags" as default and the two naming scripts.
+/// Nothing is assigned to a root, so seeding never starts work.
 pub fn initial_settings() -> LibraryManagement {
     let mut settings = LibraryManagement {
         schema_version: MANAGEMENT_SCHEMA_VERSION,
@@ -484,9 +656,14 @@ pub fn initial_settings() -> LibraryManagement {
     };
     let (standard, multi_disc) = current_picard_preset_scripts(&settings);
     settings.naming_scripts = vec![standard, multi_disc];
-    let picard = picard_style_organizer_profile();
-    settings.default_profile_id = picard.id.clone();
-    settings.profiles = vec![picard, complete_library_organizer_profile()];
+    let default_profile = names_folders_and_missing_tags_profile();
+    settings.default_profile_id = default_profile.id.clone();
+    settings.profiles = vec![
+        names_and_folders_profile(),
+        default_profile,
+        tag_files_only_profile(),
+        everything_profile(),
+    ];
     settings
 }
 
@@ -571,6 +748,43 @@ pub fn migrate_presets(settings: &mut LibraryManagement) {
             stored.revision = naming_script_revision(stored);
         }
     }
+    // Ensure the built-in naming scripts exist before appending any missing
+    // catalog presets that reference them.
+    for fresh in [&standard, &multi_disc] {
+        if !settings
+            .naming_scripts
+            .iter()
+            .any(|script| script.id == fresh.id)
+        {
+            settings.naming_scripts.push(fresh.clone());
+        }
+    }
+    // Append any new catalog presets without touching existing profiles,
+    // `default_profile_id`, or `root_assignments`.
+    let mut used_names: BTreeSet<String> = settings
+        .profiles
+        .iter()
+        .map(|profile| profile.name.to_lowercase())
+        .collect();
+    for mut preset in [
+        names_and_folders_profile(),
+        names_folders_and_missing_tags_profile(),
+        tag_files_only_profile(),
+        everything_profile(),
+    ] {
+        let already_present = settings.profiles.iter().any(|existing| {
+            existing.id == preset.id
+                || (existing.preset_origin.is_some()
+                    && existing.preset_origin == preset.preset_origin)
+        });
+        if already_present {
+            continue;
+        }
+        preset.name = unique_preset_name(&preset.name, &used_names);
+        used_names.insert(preset.name.to_lowercase());
+        preset.revision = profile_revision(&preset);
+        settings.profiles.push(preset);
+    }
     settings.preset_catalog_version = PRESET_CATALOG_VERSION;
 }
 
@@ -645,12 +859,9 @@ pub fn preset_diff(profile: &LibraryManagementProfile) -> PresetDiff {
     // between the tracked version and the current catalog: the catalog
     // carries one generation, so any tracked-but-drifted group is an
     // upgrade touch.
-    let version_upgrade_groups = if version.is_some_and(|v| v < PICARD_ORGANIZER_PRESET_VERSION)
-        && origin.as_deref() == Some("picard_style_organizer")
-    {
-        changed.clone()
-    } else {
-        Vec::new()
+    let version_upgrade_groups = match (version, preset.preset_version) {
+        (Some(current), Some(target)) if current < target => changed.clone(),
+        _ => Vec::new(),
     };
     PresetDiff {
         profile_id: profile.id.clone(),
@@ -1286,7 +1497,7 @@ mod tests {
             "{albumartist}/{{year}}/{title}",
             [
                 Some("Portishead/{1994}/Sour Times.flac"),
-                None, // D1
+                Some("Portishead/Sour Times.flac"),
                 Some("Portishead/{1991}/Sour Times.flac"),
                 Some("Portishead/{1994}/AC_DC_ Live_.flac"),
                 Some("Portishead/{1994}/Sour Times.flac"),
@@ -1402,5 +1613,81 @@ mod tests {
             DEFAULT_NAMING_SCRIPT,
             "blank template"
         );
+    }
+
+    #[test]
+    fn four_presets_default_backward_compat_and_revision_stability() {
+        let fresh = initial_settings();
+        assert_eq!(fresh.preset_catalog_version, PRESET_CATALOG_VERSION);
+        assert_eq!(
+            fresh.default_profile_id,
+            NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID
+        );
+        assert_eq!(fresh.profiles.len(), 4);
+        assert!(
+            fresh
+                .profiles
+                .iter()
+                .any(|p| p.id == NAMES_AND_FOLDERS_PROFILE_ID
+                    && !p.metadata.enabled
+                    && !p.genres.enabled)
+        );
+        assert!(
+            fresh
+                .profiles
+                .iter()
+                .any(|p| p.id == TAG_FILES_ONLY_PROFILE_ID
+                    && p.artwork.embedded_enabled
+                    && !p.organization.rename_enabled
+                    && !p.organization.move_enabled)
+        );
+        assert!(fresh.profiles.iter().any(|p| p.id == EVERYTHING_PROFILE_ID
+            && p.artwork.use_edition_cover
+            && p.enrichment.lyrics.enabled
+            && p.enrichment.replaygain.enabled));
+
+        // Legacy Picard & Complete origins still diff cleanly.
+        let mut old_picard = picard_style_organizer_profile();
+        old_picard.preset_version = Some(1);
+        old_picard.genres.enabled = false;
+        let diff = preset_diff(&old_picard);
+        assert!(diff.differs);
+        assert!(diff.changed_groups.contains(&"genres".to_owned()));
+        assert!(diff.version_upgrade_groups.contains(&"genres".to_owned()));
+
+        let mut old_complete = complete_library_organizer_profile();
+        old_complete.preset_version = Some(1);
+        old_complete.enrichment.lyrics.enabled = false;
+        let cdiff = preset_diff(&old_complete);
+        assert!(cdiff.differs);
+        assert!(cdiff.changed_groups.contains(&"enrichment".to_owned()));
+        assert!(
+            cdiff
+                .version_upgrade_groups
+                .contains(&"enrichment".to_owned())
+        );
+
+        // Migrating a v2 install keeps existing profiles, default_profile_id, and root_assignments untouched.
+        let mut legacy = LibraryManagement {
+            schema_version: MANAGEMENT_SCHEMA_VERSION,
+            preset_catalog_version: 2,
+            default_profile_id: PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+            profiles: vec![
+                picard_style_organizer_profile(),
+                complete_library_organizer_profile(),
+            ],
+            ..LibraryManagement::default()
+        };
+        migrate_presets(&mut legacy);
+        assert_eq!(legacy.preset_catalog_version, PRESET_CATALOG_VERSION);
+        assert_eq!(legacy.default_profile_id, PICARD_ORGANIZER_PROFILE_ID);
+        assert_eq!(legacy.profiles.len(), 6);
+
+        // Optional fields with skip_serializing_if keep profile_revision byte-identical when default.
+        let base = picard_style_organizer_profile();
+        let json = serde_json::to_value(&base).expect("serialize");
+        assert!(json["identity"].get("unmatched_albums").is_none());
+        assert!(json["organization"].get("path_rules").is_none());
+        assert!(json["metadata"].get("normalize_tags").is_none());
     }
 }

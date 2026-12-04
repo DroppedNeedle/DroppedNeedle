@@ -16,10 +16,13 @@
 //! ones; a stored script the compiler refuses is kept and fails per item.
 
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
-pub use normalize::{complete_fields, migration_carry, normalize, validate_preset_provenance};
+pub use normalize::{
+    complete_fields, migration_carry, migration_carry_with_roots, normalize,
+    validate_preset_provenance,
+};
 pub(crate) use script::{
     LanguageFault, check_naming_language, check_tagging_language, naming_variables,
-    tagging_variables, validate_naming_language,
+    tagging_variables, validate_naming_language, validate_path_rule_condition,
 };
 
 mod activation;
@@ -33,8 +36,8 @@ mod script;
 pub mod service;
 
 pub use activation::{
-    ActivationHealth, activation_health, activation_is_current, migration_carry_applies,
-    pin_naming_scripts, pin_profile, validate_root_assignments,
+    ActivationHealth, activation_health, activation_is_current, activation_is_current_for_root,
+    migration_carry_applies_for_root, pin_naming_scripts, pin_profile, validate_root_assignments,
 };
 pub use bundle::{
     EncodedProfileBundle, MAX_MANAGEMENT_NAME_LENGTH, MAX_PROFILE_BUNDLE_BYTES,
@@ -47,17 +50,21 @@ pub use bundle::{
     unique_import_name,
 };
 pub use impact::{
-    ChangeImpact, active_automatic, classify, is_restrictive_profile_change, scope_payload,
+    ChangeImpact, DriftKind, active_automatic, classify, classify_assignment_drift, classify_drift,
+    classify_overrides_drift, scope_payload,
 };
 pub use presets::{
-    COMPLETE_LIBRARY_ORGANIZER_PROFILE_ID, LEGACY_DEFAULT_SIDECAR_PATTERNS, LegacyConversion,
-    MANAGED_FIELDS, MANAGEMENT_SCHEMA_VERSION, ManagedFieldSpec,
+    COMPLETE_LIBRARY_ORGANIZER_PROFILE_ID, EVERYTHING_PROFILE_ID, LEGACY_DEFAULT_SIDECAR_PATTERNS,
+    LegacyConversion, MANAGED_FIELDS, MANAGEMENT_SCHEMA_VERSION, ManagedFieldSpec,
+    NAMES_AND_FOLDERS_PROFILE_ID, NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID,
     PICARD_MULTI_DISC_NAMING_SCRIPT_ID, PICARD_MULTI_DISC_NAMING_SOURCE, PICARD_NAMING_SCRIPT_ID,
     PICARD_ORGANIZER_PRESET_VERSION, PICARD_ORGANIZER_PROFILE_ID, PICARD_STANDARD_NAMING_SOURCE,
-    PRESET_CATALOG_VERSION, PRESET_DIFF_GROUPS, PresetDiff, complete_library_organizer_profile,
-    current_picard_preset_scripts, initial_settings, legacy_template_to_script, managed_field,
-    migrate_presets, picard_style_organizer_profile, preset_diff, preset_profile_for_origin,
-    sidecar_default_history, unique_preset_name,
+    PRESET_CATALOG_VERSION, PRESET_DIFF_GROUPS, PresetDiff, TAG_FILES_ONLY_PROFILE_ID,
+    complete_library_organizer_profile, current_picard_preset_scripts, everything_profile,
+    initial_settings, legacy_template_to_script, managed_field, migrate_presets,
+    names_and_folders_profile, names_folders_and_missing_tags_profile,
+    picard_style_organizer_profile, preset_diff, preset_profile_for_origin,
+    sidecar_default_history, tag_files_only_profile, unique_preset_name,
 };
 pub use revision::{
     naming_policy_revision, naming_script_revision, profile_revision, settings_revision,

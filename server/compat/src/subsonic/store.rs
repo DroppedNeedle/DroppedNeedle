@@ -13,6 +13,7 @@ use crate::library::{CompatError, CompatLibrary, ImageBytes, SoundSeed, cover_ve
 use crate::playback::{CompatPlayback, Reporter};
 use crate::queues::CompatQueues;
 use crate::settings::LiveSettings;
+use crate::shares::CompatShares;
 use crate::sound::CompatSound;
 use crate::subsonic::advanced;
 use crate::subsonic::ids::{IdKind, without_cover_version};
@@ -21,6 +22,7 @@ use crate::subsonic::records::{
     AlbumSort, BookmarkRecord, ClientInfo, LastScan, NowPlayingRow, PlaylistDetail, PlaylistEntry,
     PlaylistRecord, PlaylistSummary, QueueState, ScanStatusData, TranscodeDecisionData,
 };
+use crate::subsonic::share::ShareSigner;
 use crate::subsonic::views::{ViewAlbum, ViewArtist, ViewGenre, ViewRating, ViewTrack};
 use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_catalog::collections::service::{SavedPlaylist, Visible};
@@ -144,6 +146,13 @@ fn album_musicbrainz_id(ids: Option<&AlbumIds>) -> Option<String> {
 /// the local-art setting `local_first`.
 fn view_album(album: PlayerAlbum, ids: &PlayerIds, local_first: bool) -> ViewAlbum {
     let record = album.record;
+    let release_types = album.release_type.map(|kind| {
+        let mut types = vec![kind];
+        if record.is_compilation && types[0] != "compilation" {
+            types.push("compilation".to_owned());
+        }
+        types
+    });
     let musicbrainz_album_id = album_musicbrainz_id(ids.albums.get(&record.id));
     let version = cover_version(
         record.art_version,
@@ -172,7 +181,7 @@ fn view_album(album: PlayerAlbum, ids: &PlayerIds, local_first: bool) -> ViewAlb
         sort_name: album.sort_name,
         original_release_date: album.original_release_date,
         release_date: album.release_date,
-        release_types: None,
+        release_types,
         disc_titles: Vec::new(),
         cover_version: Some(version),
     }
@@ -224,11 +233,13 @@ fn saved_record(saved: SavedPlaylist) -> PlaylistRecord {
 pub struct SubsonicStore {
     library: CompatLibrary,
     queues: CompatQueues,
+    shares: CompatShares,
     playback: CompatPlayback,
     users: UsersDeps,
     scan: Scans,
     crypto: Arc<Crypto>,
     pictures: PictureSigner,
+    share_links: ShareSigner,
     settings: LiveSettings,
     caller: Option<String>,
 }
@@ -246,15 +257,27 @@ impl SubsonicStore {
     ) -> Self {
         Self {
             library,
+            shares: queues.shares(),
             queues,
             playback,
             users,
             scan,
             pictures: PictureSigner::new(Arc::clone(&crypto)),
+            share_links: ShareSigner::new(Arc::clone(&crypto)),
             crypto,
             settings,
             caller: None,
         }
+    }
+
+    /// Share links.
+    pub fn shares(&self) -> &CompatShares {
+        &self.shares
+    }
+
+    /// Signs and checks share links.
+    pub fn share_links(&self) -> &ShareSigner {
+        &self.share_links
     }
 
     /// The platform clock the users deps carry.
@@ -495,30 +518,9 @@ impl SubsonicStore {
                 disc_titles.push((track.disc_number, title.clone()));
             }
         }
-        let release_type = {
-            let mut counts: HashMap<&str, usize> = HashMap::new();
-            for track in &tracks {
-                if let Some(kind) = track.release_type.as_deref().map(str::trim)
-                    && !kind.is_empty()
-                {
-                    *counts.entry(kind).or_default() += 1;
-                }
-            }
-            counts
-                .into_iter()
-                .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
-                .map(|(kind, _)| kind.to_lowercase())
-        };
         let mut views = self.albums_for_caller(vec![album]).await?;
         Ok(views.pop().map(|mut view| {
             view.disc_titles = disc_titles;
-            if let Some(kind) = release_type {
-                let mut types = vec![kind];
-                if view.is_compilation == Some(true) && !types.iter().any(|t| t == "compilation") {
-                    types.push("compilation".to_owned());
-                }
-                view.release_types = Some(types);
-            }
             view
         }))
     }

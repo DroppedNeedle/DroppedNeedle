@@ -1536,7 +1536,8 @@ impl SabnzbdQueue {
         let local = if slot.storage.is_empty() {
             None
         } else {
-            self.exact_local_storage(&slot.storage).await
+            self.exact_local_storage(&slot.storage, &slot.category)
+                .await?
         };
         Ok(Materialization {
             state: if slot.status.eq_ignore_ascii_case("failed") {
@@ -1735,11 +1736,30 @@ impl SabnzbdQueue {
     }
 
     /// Cleanup-evidence mapping only when SAB's complete root is known
-    /// exactly. The complete folder itself is
-    /// never one job's storage, so an empty remainder maps to nothing.
-    async fn exact_local_storage(&self, storage: &str) -> Option<PathBuf> {
-        let complete_dir = self.complete_dir().await;
-        exact_local_storage(&self.mount, &complete_dir, storage)
+    /// exactly. The complete folder itself is never one job's storage, so an
+    /// empty remainder maps to nothing. A job outside the complete folder is
+    /// mapped from the absolute folder of the category SABnzbd filed it under.
+    async fn exact_local_storage(
+        &self,
+        storage: &str,
+        category: &str,
+    ) -> Result<Option<PathBuf>, SabnzbdError> {
+        if let Some(cached) = self.complete_dir_cache.lock().await.clone()
+            && let Some(local) = exact_local_storage(&self.mount, &cached, storage)
+        {
+            return Ok(Some(local));
+        }
+        let config = self.client.get_config(self.policy.poll_timeout).await?;
+        if !config.misc.complete_dir.is_empty() {
+            *self.complete_dir_cache.lock().await = Some(config.misc.complete_dir.clone());
+        }
+        if let Some(local) = exact_local_storage(&self.mount, &config.misc.complete_dir, storage) {
+            return Ok(Some(local));
+        }
+        let Some(dir) = category_dir(&config.categories, category) else {
+            return Ok(None);
+        };
+        Ok(exact_local_storage(&self.mount, dir, storage))
     }
 }
 
@@ -1818,13 +1838,66 @@ pub(super) fn exact_local_storage(
     complete_dir: &str,
     storage: &str,
 ) -> Option<PathBuf> {
-    if complete_dir.is_empty() {
+    if complete_dir.is_empty() || has_parent_segment(complete_dir) || has_parent_segment(storage) {
+        return None;
+    }
+    let complete = posix_parts(complete_dir);
+    if complete.is_empty() {
         return None;
     }
     let remote = posix_parts(storage);
-    let complete = posix_parts(complete_dir);
     let relative = strip_prefix(&remote, &complete).filter(|rest| !rest.is_empty())?;
     Some(mount.join(relative.join("/")))
+}
+
+/// The absolute folder of one category, when SABnzbd keeps its jobs outside
+/// the complete folder. Prefers an exact name match over ASCII case folding;
+/// a relative folder lies below the complete folder, which `complete_dir`
+/// already covers.
+fn category_dir<'a>(categories: &'a [Category], category: &str) -> Option<&'a str> {
+    if category.is_empty() {
+        return None;
+    }
+    let row = categories
+        .iter()
+        .find(|row| row.name == category)
+        .or_else(|| {
+            categories
+                .iter()
+                .find(|row| row.name.eq_ignore_ascii_case(category))
+        })?;
+    is_absolute_dir(&row.dir).then_some(row.dir.as_str())
+}
+
+fn has_parent_segment(path: &str) -> bool {
+    path.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// Whether a client-side folder is a safe absolute path, POSIX or Windows
+/// (drive or UNC), with at least one real path component.
+fn is_absolute_dir(dir: &str) -> bool {
+    // SABnzbd's trailing `*` unpacks files flat into the category folder
+    // with no per-job subfolder, so the folder can never map to one job.
+    if dir.ends_with('*') || has_parent_segment(dir) {
+        return false;
+    }
+    if let Some(rest) = dir.strip_prefix("\\\\").or_else(|| dir.strip_prefix("//")) {
+        let mut parts = rest.split(['\\', '/']);
+        let Some(host) = parts.next() else {
+            return false;
+        };
+        let Some(share) = parts.next() else {
+            return false;
+        };
+        return !host.is_empty() && host != "." && !share.is_empty() && share != ".";
+    }
+    if dir.starts_with('/') {
+        return !posix_parts(dir).is_empty();
+    }
+    matches!(
+        dir.as_bytes(),
+        [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()
+    )
 }
 
 pub(super) fn non_empty(value: String) -> Option<String> {
@@ -2087,5 +2160,114 @@ mod tests {
         let body = format!("{}https://x/fetch/{key}", "-".repeat(180));
         let snippet = snippet_of(body.as_bytes());
         assert!(!snippet.contains("0123"), "{snippet}");
+    }
+
+    #[test]
+    fn is_absolute_dir_accepts_only_safe_absolute_roots() {
+        for valid in [
+            "/media/music/complete",
+            "/media/music/complete/",
+            "D:\\Music\\Complete",
+            "D:/Music/Complete",
+            "\\\\nas\\music",
+            "//nas/music",
+            "\\\\nas\\music\\sub",
+        ] {
+            assert!(is_absolute_dir(valid), "expected valid: {valid:?}");
+        }
+        for invalid in [
+            "",
+            "music",
+            "/",
+            "\\",
+            "/.",
+            "/..",
+            "/media/music/..",
+            "D:\\Music\\..",
+            "\\\\nas\\music\\..",
+            "/media/music/complete*",
+            "/media/music/complete/*",
+            "D:music",
+            "\\music",
+            "\\\\nas",
+            "\\\\nas\\",
+            "//nas",
+            "//nas/.",
+        ] {
+            assert!(!is_absolute_dir(invalid), "expected invalid: {invalid:?}");
+        }
+    }
+
+    #[test]
+    fn exact_local_storage_rejects_empty_root_parent_segments_and_siblings() {
+        let mount = Path::new("/mount");
+        assert_eq!(
+            exact_local_storage(
+                mount,
+                "/media/music/complete/",
+                "/media/music/complete/droppedneedle-t1-0",
+            ),
+            Some(PathBuf::from("/mount/droppedneedle-t1-0"))
+        );
+        assert_eq!(
+            exact_local_storage(
+                mount,
+                "D:\\Music\\Complete",
+                "D:\\Music\\Complete\\droppedneedle-t1-0",
+            ),
+            Some(PathBuf::from("/mount/droppedneedle-t1-0"))
+        );
+        assert_eq!(
+            exact_local_storage(
+                mount,
+                "\\\\nas\\music",
+                "\\\\nas\\music\\droppedneedle-t1-0",
+            ),
+            Some(PathBuf::from("/mount/droppedneedle-t1-0"))
+        );
+        for (root, storage) in [
+            ("/", "/media/music/complete/droppedneedle-t1-0"),
+            ("\\", "/media/music/complete/droppedneedle-t1-0"),
+            ("/.", "/media/music/complete/droppedneedle-t1-0"),
+            ("/..", "/media/music/complete/droppedneedle-t1-0"),
+            (
+                "/media/music/..",
+                "/media/music/complete/droppedneedle-t1-0",
+            ),
+            (
+                "/media/music/complete",
+                "/media/music/complete/../other/droppedneedle-t1-0",
+            ),
+            (
+                "/media/music/complete",
+                "/media/music/complete-2/droppedneedle-t1-0",
+            ),
+            ("/media/music/complete", "/media/music/complete"),
+        ] {
+            assert_eq!(
+                exact_local_storage(mount, root, storage),
+                None,
+                "expected None for root={root:?}, storage={storage:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn category_dir_prefers_exact_name_before_case_folding() {
+        let categories = vec![
+            Category {
+                name: "AUDIO".to_owned(),
+                dir: "/media/folded".to_owned(),
+                ..Category::default()
+            },
+            Category {
+                name: "audio".to_owned(),
+                dir: "/media/exact".to_owned(),
+                ..Category::default()
+            },
+        ];
+        assert_eq!(category_dir(&categories, "audio"), Some("/media/exact"));
+        assert_eq!(category_dir(&categories, "Audio"), Some("/media/folded"));
+        assert_eq!(category_dir(&categories, ""), None);
     }
 }

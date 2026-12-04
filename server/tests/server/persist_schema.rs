@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 213);
+    assert_eq!(table_names(&connection).len(), 216);
     assert_eq!(
         scalar(
             &connection,
@@ -543,8 +543,24 @@ const SHIPPED: &[(&str, &str)] = &[
         "f96b0c4b1ae116e40c17af4e45d079cc4864e8e80c2cc8936574fdfe056f0349",
     ),
     (
-        "0193_track_popularity_appearance.sql",
-        "20b2a224e7a9dd095a5e7ecc1543b7292bf2809318cde5c04bc5a8316cd38a67",
+        "0193_library_publish_swaps_and_sidecars.sql",
+        "8c8d40ec1ac74a862d3c115c133614b41d9b3a64f04ea5a39d26691f8a70b653",
+    ),
+    (
+        "0194_compat_shares.sql",
+        "0a9905923c6c6a98c3f9e3fdd6f5d5518b8a5d9aa9f676c2cb46ff0f54b83ed4",
+    ),
+    (
+        "0195_needle_drop_list.sql",
+        "7234db8815b3c036a10c665d20e900b81574445e11c66685a1029f563383851d",
+    ),
+    (
+        "0196_year_review_include_listens.sql",
+        "72f4f70d88b621b2f021d43d58c7522098aa4341fd158cfee815ba10b4bd9055",
+    ),
+    (
+        "0197_track_popularity_appearance.sql",
+        "f8eed542443dd1624ca22a5109318de64dd5f96192551bb6c00ee137b8463c38",
     ),
 ];
 
@@ -5793,6 +5809,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("compat_bookmarks", "user_id", "auth_users", "CASCADE"),
     ("compat_play_queue_items", "user_id", "compat_play_queues", "CASCADE"),
     ("compat_play_queues", "user_id", "auth_users", "CASCADE"),
+    ("compat_share_tracks", "share_id", "compat_shares", "CASCADE"),
+    ("compat_shares", "user_id", "auth_users", "CASCADE"),
     ("compat_user_settings", "user_id", "auth_users", "CASCADE"),
     ("download_idempotency_keys", "task_id", "download_tasks", "CASCADE"),
     ("download_import_decisions", "attempt_id", "download_attempts", "SET NULL"),
@@ -7056,6 +7074,8 @@ fn every_registered_statement_prepares() {
 /// once a day for each active person, in the background.
 /// The support bundle's counts, which count every track once when an admin
 /// downloads it.
+/// The library management overview's per-root counts, which scan every
+/// indexed track across configured roots when an admin opens the overview.
 const TRACK_WALKS: &[&str] = &[
     "droppedneedle_catalog::collections::rotation::sql::ADDED_RECENTLY",
     "droppedneedle_catalog::collections::rotation::sql::NEVER_PLAYED",
@@ -7067,6 +7087,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_library::corrections::sql::CANDIDATE_ALBUMS",
     "droppedneedle_library::corrections::sql::CANDIDATES",
     "droppedneedle_library::duplicates::sql::DUPLICATE_ALBUMS",
+    "droppedneedle_library::management::sql::OVERVIEW_ROOT_COUNTS",
     "droppedneedle_library::loudness::sql::DUE",
     "droppedneedle_library::sound::sql::DUE",
     "droppedneedle_library::sound::sql::ANY_DUE",
@@ -8639,11 +8660,432 @@ fn api_keys_upgrade_adds_one_empty_table() {
 }
 
 #[test]
-fn track_popularity_upgrade_defaults_existing_appearance() {
+fn library_publish_swaps_and_sidecars_upgrade_preserves_journal_and_triggers() {
+    let dir = ScratchDir::new("upgrade-0193");
+    let path = dir.join("app.db");
     let at = MIGRATIONS
         .iter()
         .position(|migration| migration.version == 193)
-        .expect("migration 0193 must be registered");
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 192);
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO library_publish_operations (bundle_id, bundle_json, applied_by_user_id, created_at)
+                 VALUES ('b1', '{}', NULL, 1000);
+             INSERT INTO library_publish_journal
+                 (rowid, id, bundle_id, kind, source_root, source_rel, dest_root, dest_rel,
+                  staged, backup, source_sha256, staged_sha256, track_id, state, seq, commit_as)
+             VALUES
+                 (41, 'j-audio', 'b1', 'audio', 'r1', 'a.flac', 'r1', 'b.flac',
+                  '/tmp/s1', NULL, 'sha-src', 'sha-dst', 't1', 'published', 2, 'managed'),
+                 (42, 'j-out', 'b1', 'output', NULL, NULL, 'r1', 'cover.jpg',
+                  '/tmp/s2', NULL, NULL, 'sha-out', 't1', 'published', 1, NULL);
+             INSERT INTO library_publish_outputs
+                 (journal_id, bundle_id, item_index, output_index, track_id, dest_root, dest_rel, sha256, size, kind)
+             VALUES ('j-out', 'b1', 0, 0, 't1', 'r1', 'cover.jpg', 'sha-out', 123, 'artwork');
+             INSERT INTO library_publish_replacements
+                 (journal_id, replaced_rel, replaced_sha256, replaced_track_id, recycle_to)
+             VALUES ('j-audio', 'b.flac', 'sha-old', NULL, '/tmp/bin/b.flac');",
+        )
+        .unwrap();
+    let fence_before = scalar(
+        &connection,
+        "SELECT revision FROM library_scan_fences WHERE singleton = 1",
+    );
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 193);
+
+    // Rowids and columns preserved; source_backup defaults to NULL.
+    let audio_rowid: i64 = connection
+        .query_row(
+            "SELECT rowid FROM library_publish_journal WHERE id = 'j-audio'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audio_rowid, 41);
+    let source_backup: Option<String> = connection
+        .query_row(
+            "SELECT source_backup FROM library_publish_journal WHERE id = 'j-audio'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(source_backup, None);
+
+    // All 5 journal indexes and partial playback events index exist.
+    let journal_indexes = texts(
+        &connection,
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'library_publish_journal' AND sql IS NOT NULL ORDER BY name",
+        [],
+    );
+    assert_eq!(
+        journal_indexes,
+        [
+            "idx_library_publish_journal_bundle",
+            "idx_library_publish_journal_fence",
+            "idx_library_publish_journal_open",
+            "idx_library_publish_journal_state",
+            "idx_library_publish_journal_track",
+        ]
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_media_playback_events_local_track_id'"
+        ),
+        1
+    );
+
+    // All 3 journal triggers exist and fire properly.
+    let journal_triggers = texts(
+        &connection,
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'library_publish_journal' ORDER BY name",
+        [],
+    );
+    assert_eq!(
+        journal_triggers,
+        [
+            "trg_library_publish_journal_fence_insert",
+            "trg_library_publish_journal_fence_state",
+            "trg_library_publish_outputs_landed",
+        ]
+    );
+
+    // New kind='dir_rename', commit_as='undone', and source_backup accepted.
+    connection
+        .execute_batch(
+            "INSERT INTO library_publish_journal
+                 (id, bundle_id, kind, source_root, source_rel, dest_root, dest_rel,
+                  staged, backup, source_backup, source_sha256, staged_sha256, track_id, state, seq, commit_as)
+             VALUES
+                 ('j-dir', 'b1', 'dir_rename', 'r1', 'artist', 'r1', 'Artist',
+                  '/tmp/d1', NULL, NULL, '', '', NULL, 'staged', 0, NULL),
+                 ('j-undo', 'b1', 'audio', 'r1', 'b.flac', 'r1', 'a.flac',
+                  '/tmp/u1', NULL, '/tmp/swap-bak', 'sha-dst', 'sha-src', 't2', 'staged', 0, 'undone');",
+        )
+        .unwrap();
+    let fence_after_insert = scalar(
+        &connection,
+        "SELECT revision FROM library_scan_fences WHERE singleton = 1",
+    );
+    assert!(
+        fence_after_insert > fence_before,
+        "fence insert trigger fired"
+    );
+
+    // Fence state trigger fires on state transition.
+    connection
+        .execute(
+            "UPDATE library_publish_journal SET state = 'committed' WHERE id = 'j-audio'",
+            [],
+        )
+        .unwrap();
+    let fence_after_update = scalar(
+        &connection,
+        "SELECT revision FROM library_scan_fences WHERE singleton = 1",
+    );
+    assert!(
+        fence_after_update > fence_after_insert,
+        "fence state trigger fired"
+    );
+
+    // Child FK cascades remain intact after rebuild.
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM library_publish_replacements WHERE journal_id = 'j-audio'"
+        ),
+        1
+    );
+    connection
+        .execute(
+            "DELETE FROM library_publish_journal WHERE id = 'j-audio'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM library_publish_replacements WHERE journal_id = 'j-audio'"
+        ),
+        0
+    );
+
+    // library_publish_sidecar_baselines is STRICT and indexed.
+    let sidecar_sql: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'library_publish_sidecar_baselines'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(sidecar_sql.ends_with("STRICT"), "{sidecar_sql}");
+    connection
+        .execute(
+            "INSERT INTO library_publish_sidecar_baselines
+                 (track_id, original_root, original_rel, current_root, current_rel,
+                  original_sha256, original_size_bytes, blob_sha256, created_at)
+             VALUES ('t1', 'r1', 'a.lrc', 'r1', 'b.lrc', 'sha1', 42, NULL, 1000)",
+            [],
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO library_publish_sidecar_baselines
+                     (track_id, original_root, original_rel, current_root, current_rel,
+                      original_sha256, original_size_bytes, blob_sha256, created_at)
+                 VALUES ('t1', 'r1', 'bad.lrc', 'r1', 'bad.lrc', 'sha1', -1, NULL, 1000)",
+                [],
+            )
+            .is_err(),
+        "negative size rejected"
+    );
+}
+
+/// 0194 adds `compat_shares` and `compat_share_tracks`, empty and STRICT:
+/// a share goes with its owner's account and its songs with the share.
+#[test]
+fn shares_upgrade_adds_two_empty_tables() {
+    let dir = ScratchDir::new("shares-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 194)
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 193);
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, role, created_at)
+                 VALUES ('u1', 'One', 'trusted', 1), ('u2', 'Two', 'admin', 1);",
+        )
+        .unwrap();
+    let before_schema = schema_rows(&connection);
+    let users = table_rows(&connection, "auth_users", "rowid, *");
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 194);
+    assert_eq!(table_rows(&connection, "auth_users", "rowid, *"), users);
+    let mut after_schema = schema_rows(&connection);
+    for added in ["compat_shares", "compat_share_tracks"] {
+        let table_sql = after_schema
+            .iter()
+            .find(|(_, name, _, _)| name == added)
+            .and_then(|(_, _, _, sql)| sql.clone());
+        assert!(
+            table_sql
+                .as_deref()
+                .is_some_and(|sql| sql.ends_with("STRICT")),
+            "{added}: {table_sql:?}"
+        );
+        assert_eq!(
+            scalar(&connection, &format!("SELECT COUNT(*) FROM {added}")),
+            0,
+            "{added} starts empty"
+        );
+    }
+    after_schema
+        .retain(|(_, _, table, _)| table != "compat_shares" && table != "compat_share_tracks");
+    assert_eq!(after_schema, before_schema, "nothing else changes");
+
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO compat_shares (id, user_id, created_at, expires_at) VALUES
+                 (1, 'u1', 1, 2), (2, 'u2', 1, 2);
+             INSERT INTO compat_share_tracks (share_id, position, file_id) VALUES
+                 (1, 0, 't1'), (1, 1, 't2'), (2, 0, 't1');",
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO compat_shares (user_id, created_at, expires_at) VALUES ('ghost', 1, 2)",
+                [],
+            )
+            .is_err(),
+        "a share needs an account"
+    );
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT share_id || ':' || file_id FROM compat_share_tracks",
+            []
+        ),
+        ["2:t1"],
+        "shares and their songs cascade with their account"
+    );
+}
+
+/// 0195 lets a list on rotation be Needle Drop: the rows, their playlists
+/// and the one-list-a-playlist index come across unchanged, the table is
+/// still STRICT, and an idea outside the list is still refused.
+#[test]
+fn needle_drop_list_upgrade_keeps_the_rows() {
+    let dir = ScratchDir::new("needle-drop-list-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 195)
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);
+             INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id)
+                 VALUES ('p1', 'Lossless', 1, 1, 'u1');
+             INSERT INTO catalog_rotation_lists (user_id, idea, playlist_id, pinned, match_count,
+                 last_live_at, checked_at) VALUES ('u1', 'lossless', 'p1', 1, 30, 5, 6);
+             INSERT INTO catalog_rotation_lists (user_id, idea, decade, match_count)
+                 VALUES ('u1', 'decade', 1990, 25);",
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute_batch(
+                "INSERT INTO catalog_rotation_lists (user_id, idea) VALUES ('u1', 'needle_drop')"
+            )
+            .is_err(),
+        "before 0195 Needle Drop is refused"
+    );
+    let rows = table_rows(&connection, "catalog_rotation_lists", "rowid, *");
+    let before_schema = schema_rows(&connection);
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON")
+        .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 195);
+    assert_eq!(
+        table_rows(&connection, "catalog_rotation_lists", "rowid, *"),
+        rows
+    );
+    let after_schema = schema_rows(&connection);
+    let names = |schema: &[(String, String, String, Option<String>)]| {
+        let mut names: Vec<String> = schema.iter().map(|(_, name, _, _)| name.clone()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        names(&after_schema),
+        names(&before_schema),
+        "the same tables and indexes"
+    );
+    let table_sql = after_schema
+        .iter()
+        .find(|(_, name, _, _)| name == "catalog_rotation_lists")
+        .and_then(|(_, _, _, sql)| sql.clone())
+        .unwrap_or_default();
+    assert!(table_sql.ends_with("STRICT"), "{table_sql}");
+    connection
+        .execute_batch(
+            "INSERT INTO catalog_rotation_lists (user_id, idea) VALUES ('u1', 'needle_drop')",
+        )
+        .expect("Needle Drop is stored");
+    for refused in [
+        "INSERT INTO catalog_rotation_lists (user_id, idea) VALUES ('u1', 'mood')",
+        "INSERT INTO catalog_rotation_lists (user_id, idea, playlist_id)
+             VALUES ('u1', 'five_stars', 'p1')",
+    ] {
+        assert!(connection.execute_batch(refused).is_err(), "{refused}");
+    }
+}
+
+/// 0196 adds `year_review_include_listens` to `user_listening_prefs`,
+/// defaulting existing rows to off (0) and rejecting values outside 0/1.
+#[test]
+fn year_review_include_listens_upgrade_keeps_the_rows() {
+    let dir = ScratchDir::new("year-review-include-listens-upgrade");
+    let path = dir.join("app.db");
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 196)
+        .unwrap();
+    let connection = migrate(
+        Connection::open(&path).unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);
+             INSERT INTO user_listening_prefs (user_id, scrobble_to_lastfm, updated_at)
+                 VALUES ('u1', 1, 42);",
+        )
+        .unwrap();
+    drop(connection);
+
+    migrate_file(&path, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 196);
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT year_review_include_listens FROM user_listening_prefs WHERE user_id = 'u1'"
+        ),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT scrobble_to_lastfm FROM user_listening_prefs WHERE user_id = 'u1'"
+        ),
+        1
+    );
+    connection
+        .execute(
+            "UPDATE user_listening_prefs SET year_review_include_listens = 1 WHERE user_id = 'u1'",
+            [],
+        )
+        .expect("1 is accepted");
+    assert!(
+        connection
+            .execute(
+                "UPDATE user_listening_prefs SET year_review_include_listens = 2 \
+                 WHERE user_id = 'u1'",
+                [],
+            )
+            .is_err(),
+        "values outside 0/1 are refused"
+    );
+}
+
+#[test]
+fn track_popularity_upgrade_defaults_existing_appearance() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 197)
+        .expect("migration 0197 must be registered");
     let connection = migrate(
         Connection::open_in_memory().unwrap(),
         &Chain::new(&MIGRATIONS[..at], None),

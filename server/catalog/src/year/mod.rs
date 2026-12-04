@@ -7,9 +7,10 @@
 //!   person's year, and nothing in it compares them with anyone else.
 //! - **What counts.** Their plays here (`library_play_history`), the web
 //!   player's and every connected app's, in the year: one list of plays,
-//!   [`store`]'s `year_plays`, over one rule, `COUNTED` in [`sql`]. An
-//!   imported ListenBrainz listen, how a playback ended and a play mark
-//!   never add a play, an hour or a place in a list.
+//!   [`store`]'s `year_plays`, over one rule, `COUNTED` in [`sql`]. How a
+//!   playback ended and play marks never count. When the person opts in via
+//!   "Include my ListenBrainz listens", imported listens deduplicated against
+//!   plays within 30 minutes count beside plays here for Your year only.
 //! - **The calendar.** The year runs from the start of 1 January to the
 //!   start of the next in the time zone the request names, else the
 //!   server's `TZ`, else UTC. The bounds, months, days and streak are
@@ -49,8 +50,8 @@ use crate::local::services::{LibraryFailure, albums_without_art, artists_missing
 use crate::local::stores::{ArtistRecord, StoreError};
 use models::{
     YearReview, YearReviewAlbum, YearReviewArtist, YearReviewDay, YearReviewFirstArtist,
-    YearReviewFirstPlay, YearReviewMonth, YearReviewNewArtists, YearReviewSong, YearReviewState,
-    YearReviewStreak, YearReviewYear, YearReviewYears, ZoneName,
+    YearReviewFirstPlay, YearReviewGenre, YearReviewMonth, YearReviewNewArtists, YearReviewSong,
+    YearReviewState, YearReviewStreak, YearReviewYear, YearReviewYears, ZoneName,
 };
 use review::{PlayedArtist, local_date};
 use store::Span;
@@ -155,21 +156,23 @@ impl YearReviews {
         &self,
         user_id: &str,
         asked: Option<&ZoneName>,
+        listens: Option<bool>,
     ) -> Result<YearReviewYears, YearError> {
         let (zone, name) = self.zone(asked);
         let current = i32::from(local_date(&zone, self.clock.now_ms()).year());
         let end = year_start(&zone, current + 1).unwrap_or(i64::MAX);
         let (user, counting) = (user_id.to_owned(), zone.clone());
-        let counted = self
+        let read = self
             .library
             .catalog
             .read_long("year.list", move |conn| {
-                store::read_years(conn, &user, end, current, |year| {
+                store::read_years(conn, &user, end, current, listens, |year| {
                     year_start(&counting, year)
                 })
             })
             .await?;
-        let mut years: Vec<YearReviewYear> = counted
+        let mut years: Vec<YearReviewYear> = read
+            .years
             .into_iter()
             .map(|(year, plays, artists)| YearReviewYear {
                 year,
@@ -187,11 +190,17 @@ impl YearReviews {
                 },
             );
         }
-        Ok(YearReviewYears { zone: name, years })
+        Ok(YearReviewYears {
+            zone: name,
+            years,
+            has_imported_listens: read.has_imported_listens,
+            listens_enabled: read.listens_enabled,
+        })
     }
 
     /// `user_id`'s review of `year` (as the path names it) in the zone
-    /// `asked`.
+    /// `asked`, counting their imported ListenBrainz listens beside their
+    /// plays when `listens` (or their stored preference when omitted) is on.
     ///
     /// # Errors
     ///
@@ -203,6 +212,7 @@ impl YearReviews {
         user_id: &str,
         year: &str,
         asked: Option<&ZoneName>,
+        listens: Option<bool>,
     ) -> Result<YearReview, YearError> {
         let year: i32 = year.parse().map_err(|_| YearError::NotFound)?;
         if !YEARS.contains(&year) {
@@ -224,7 +234,14 @@ impl YearReviews {
             .library
             .catalog
             .read_long("year.review", move |conn| {
-                store::read_year(conn, &user, Span { start, end }, &counting, in_progress)
+                store::read_year(
+                    conn,
+                    &user,
+                    Span { start, end },
+                    &counting,
+                    in_progress,
+                    listens,
+                )
             })
             .await?;
         let totals = &read.worked.totals;
@@ -259,6 +276,13 @@ impl YearReviews {
             busiest_day: None,
             longest_streak: None,
             new_artists: None,
+            songs: 0,
+            month_artists: Vec::new(),
+            top_genres: Vec::new(),
+            genres: 0,
+            has_imported_listens: read.has_imported_listens,
+            listens_enabled: read.listens_enabled,
+            includes_listens: read.includes_listens,
         };
         let Some(lists) = &read.worked.lists else {
             return Ok(review);
@@ -280,6 +304,7 @@ impl YearReviews {
             shown.extend(&new.top);
             shown.extend(new.first.iter().map(|(artist, _)| artist));
         }
+        shown.extend(lists.month_artists.iter().flatten());
         let records: Vec<ArtistRecord> = shown
             .iter()
             .filter_map(|artist| match &artist.tally.key {
@@ -324,6 +349,7 @@ impl YearReviews {
                 mbid: played.mbid.clone(),
                 name: played.tally.name.clone(),
                 plays: played.tally.plays,
+                listened_ms: played.listened_ms,
             }
         };
         review.top_albums = lists.albums.iter().map(album).collect();
@@ -368,6 +394,19 @@ impl YearReviews {
             first_day: iso(streak_first),
             last_day: iso(streak_last),
         });
+        review.songs = lists.songs_played;
+        review.month_artists = lists
+            .month_artists
+            .iter()
+            .map(|month| month.as_ref().map(artist))
+            .collect();
+        let folded_genres = review::fold_genres(&read.genres);
+        review.genres = folded_genres.len() as u64;
+        review.top_genres = folded_genres
+            .into_iter()
+            .take(review::GENRES_TOP)
+            .map(|(name, plays)| YearReviewGenre { name, plays })
+            .collect();
         review.new_artists = read.new_artists.as_ref().map(|new| YearReviewNewArtists {
             count: new.count,
             artists: new.top.iter().map(artist).collect(),

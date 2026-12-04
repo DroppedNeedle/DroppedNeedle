@@ -52,13 +52,15 @@ use crate::identify::sqlite::{
 };
 use crate::management::{automatic, takeover};
 use crate::matching::model::EditionHints;
+use crate::matching::strings::strip_featuring_boundary;
 use crate::publish::HIDDEN_PREFIX;
 use crate::scan::models::{
     Availability, EndPassName, GenreSource, GroupingSource, InventoryState, Phase, TagProvenance,
 };
 use crate::scan::naming::{
-    album_folder, album_grouping_key, album_name_key, artist_name_key, grouping_directory,
-    parse_names_for_row, untagged_album_artist,
+    VARIOUS_ARTISTS, album_folder, album_grouping_key, album_name_key, artist_name_key,
+    disc_number_from_path, grouping_directory, parse_names_for_row, untagged_album_artist,
+    without_featured,
 };
 use crate::scan::store::{EditionFill, IndexWindow, LengthFill, WindowOutcome};
 use crate::tags::{AudioArtistCredit, AudioTag};
@@ -215,11 +217,19 @@ fn resolve_album(
     place: &Place<'_>,
     previous: Option<&str>,
     legacy: bool,
-    earlier: Option<&AlbumNames<'_>>,
-) -> rusqlite::Result<(String, bool)> {
+    earlier: &[AlbumNames<'_>],
+) -> rusqlite::Result<(String, Option<usize>)> {
     if legacy && let Some(previous) = previous {
-        for (tried, by_earlier) in std::iter::once((names, false)).chain(earlier.map(|e| (e, true)))
-        {
+        let named: bool = tx
+            .prepare_cached(crate::scan::sql::PINNED_ALBUM_STILL_FITS.text())?
+            .query_row(
+                params![previous, names.title_folded, names.artist_folded],
+                |row| row.get(0),
+            )?;
+        if named {
+            return Ok((previous.to_owned(), None));
+        }
+        for (index, tried) in earlier.iter().enumerate() {
             let named: bool = tx
                 .prepare_cached(crate::scan::sql::PINNED_ALBUM_STILL_FITS.text())?
                 .query_row(
@@ -227,7 +237,7 @@ fn resolve_album(
                     |row| row.get(0),
                 )?;
             if named {
-                return Ok((previous.to_owned(), by_earlier));
+                return Ok((previous.to_owned(), Some(index)));
             }
         }
     }
@@ -237,16 +247,16 @@ fn resolve_album(
             .prepare_cached(crate::scan::sql::ALBUM_HAS_GROUPING_KEY.text())?
             .query_row(params![previous, key], |row| row.get(0))?;
         if same && !album_presence(tx, place, previous)?.elsewhere {
-            return Ok((previous.to_owned(), false));
+            return Ok((previous.to_owned(), None));
         }
     }
     if let Some(id) = grouping_candidate(tx, names, place)? {
-        return Ok((id, false));
+        return Ok((id, None));
     }
-    if let Some(earlier) = earlier
-        && let Some(id) = grouping_candidate(tx, earlier, place)?
-    {
-        return Ok((id, true));
+    for (index, candidate) in earlier.iter().enumerate() {
+        if let Some(id) = grouping_candidate(tx, candidate, place)? {
+            return Ok((id, Some(index)));
+        }
     }
     for seed in [
         format!("album:{key}"),
@@ -257,10 +267,10 @@ fn resolve_album(
             .prepare_cached(crate::scan::sql::ALBUM_EXISTS.text())?
             .query_row(params![stable], |row| row.get(0))?;
         if !taken {
-            return Ok((stable, false));
+            return Ok((stable, None));
         }
     }
-    Ok((uuid::Uuid::new_v4().to_string(), false))
+    Ok((uuid::Uuid::new_v4().to_string(), None))
 }
 
 /// Steps 2 and 3 of [`resolve_album`]: an album with the names' key here,
@@ -889,6 +899,7 @@ fn tag_revision(tag: &AudioTag) -> String {
         track_number,
         album_artist,
         disc_number,
+        disc_number_tagged: _,
         year,
         genre,
         musicbrainz_release_group_id,
@@ -1046,7 +1057,7 @@ impl TagFields {
 struct ResolvedTags<'a> {
     directory: String,
     raw_album: &'a str,
-    earlier_album_artist: Option<&'a str>,
+    earlier_album_artists: Vec<&'a str>,
     title: String,
     title_folded: String,
     title_provenance: TagProvenance,
@@ -1061,27 +1072,58 @@ struct ResolvedTags<'a> {
     release_mbid: Option<&'a str>,
 }
 
-fn resolve_item_tags(item: &CommitIndexedItem) -> ResolvedTags<'_> {
-    let tag = &item.tags.tag;
-    let directory = grouping_directory(&item.relative_path);
+fn resolve_item_tags(item: &CommitIndexedItem, inferred_compilation: bool) -> ResolvedTags<'_> {
+    resolve_tags_for_path(&item.relative_path, &item.tags.tag, inferred_compilation)
+}
+
+fn resolve_tags_for_path<'a>(
+    relative_path: &str,
+    tag: &'a crate::tags::AudioTag,
+    inferred_compilation: bool,
+) -> ResolvedTags<'a> {
+    let directory = grouping_directory(relative_path);
     let raw_album = tag.album.trim();
     let tagged_album_artist = tag
         .album_artist
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let raw_album_artist =
-        tagged_album_artist.unwrap_or_else(|| untagged_album_artist(tag.compilation, &tag.artist));
-    // The album artist the earlier rule gave a file with no album artist
-    // tag: its own artist. Albums filed that way keep their files.
-    let earlier_album_artist = tag.artist.trim();
-    let earlier_album_artist = (tagged_album_artist.is_none()
-        && fold_text(earlier_album_artist) != fold_text(raw_album_artist))
-    .then_some(earlier_album_artist);
+    let raw_album_artist = tagged_album_artist.unwrap_or_else(|| {
+        if inferred_compilation {
+            VARIOUS_ARTISTS
+        } else {
+            untagged_album_artist(tag.compilation, &tag.artist)
+        }
+    });
+    // The album artists earlier rules gave a file with no album artist tag
+    // (its own artist, and its featured-stripped artist when promoted to
+    // Various Artists). Existing albums filed under either keep their files.
+    let raw_folded = fold_text(raw_album_artist);
+    let mut earlier_album_artists: Vec<&'a str> = Vec::new();
+    if tagged_album_artist.is_none() {
+        let mut push_earlier = |candidate: &'a str| {
+            let trimmed = candidate.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let folded = fold_text(trimmed);
+            if folded != raw_folded
+                && !earlier_album_artists
+                    .iter()
+                    .any(|seen| fold_text(seen) == folded)
+            {
+                earlier_album_artists.push(trimmed);
+            }
+        };
+        push_earlier(&tag.artist);
+        if inferred_compilation || tag.compilation {
+            push_earlier(without_featured(&tag.artist));
+        }
+    }
     let raw_title = tag.title.trim();
     let parsed = (raw_album.is_empty() || raw_album_artist.is_empty() || raw_title.is_empty())
-        .then(|| parse_names_for_row(&item.relative_path));
-    let file_stem = std::path::Path::new(&item.relative_path)
+        .then(|| parse_names_for_row(relative_path));
+    let file_stem = std::path::Path::new(relative_path)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("")
@@ -1124,6 +1166,15 @@ fn resolve_item_tags(item: &CommitIndexedItem) -> ResolvedTags<'_> {
             .and_then(|names| names.track_number)
             .unwrap_or(0)
     };
+    let disc_number = if tag.disc_number_tagged || tag.disc_number > 1 {
+        i64::from(tag.disc_number.max(1))
+    } else {
+        let from_folder = parsed
+            .as_ref()
+            .and_then(|names| names.disc_number)
+            .or_else(|| disc_number_from_path(relative_path));
+        i64::from(from_folder.unwrap_or(1))
+    };
     let year = tag
         .year
         .or_else(|| parsed.as_ref().and_then(|names| names.year));
@@ -1136,7 +1187,7 @@ fn resolve_item_tags(item: &CommitIndexedItem) -> ResolvedTags<'_> {
     ResolvedTags {
         directory,
         raw_album,
-        earlier_album_artist,
+        earlier_album_artists,
         title,
         title_folded,
         title_provenance,
@@ -1146,10 +1197,617 @@ fn resolve_item_tags(item: &CommitIndexedItem) -> ResolvedTags<'_> {
         album_artist_provenance,
         track_artist,
         track_number,
-        disc_number: i64::from(tag.disc_number.max(1)),
+        disc_number,
         year,
         release_mbid,
     }
+}
+
+/// Comparable projection of one credit row (`position`, `local_artist_id`,
+/// `role`, `credited_name`, `join_phrase`, `artist_mbid`) for diffing child
+/// artist credit tables without triggering redundant delete+insert churn.
+type CreditDiffRow = (i64, String, String, Option<String>, String, Option<String>);
+
+/// Album-level facts captured while refreshing one published track inline, used
+/// after Pass 2 of `commit_bundle` to keep `local_albums.grouping_key` and
+/// display metadata aligned with `local_tracks` without waiting for a scan.
+pub(crate) struct PublishedAlbumTrack {
+    pub album_id: String,
+    pub track_id: String,
+    pub locked: bool,
+    pub grouping_key: String,
+    pub album_title: String,
+    pub album_title_folded: String,
+    pub album_artist: String,
+    pub album_artist_folded: String,
+    pub raw_album: String,
+    pub raw_album_artist: String,
+    pub album_artist_sort: Option<String>,
+    pub year: Option<i32>,
+    pub original_release_date: Option<String>,
+    pub genre: Option<String>,
+    pub compilation: bool,
+    pub album_artists: Vec<AudioArtistCredit>,
+    pub musicbrainz_album_artist_ids: Vec<String>,
+    pub album_artists_listed: bool,
+}
+
+/// Inline refresh of an existing track row inside `publish::commit_bundle`
+/// after a tag-editing write. Updates `local_tracks` without touching
+/// `local_album_id`, `availability`, `file_format`, or `bit_depth`, guards
+/// `genre`/`genre_folded` so unguarded genre-artwork triggers stay silent on
+/// non-genre edits, and diffs `local_track_edition_tags`, `local_track_artists`,
+/// and `local_track_genres` before modifying them.
+///
+/// Returns `Ok(None)` when `track_id` is not in the catalog, or
+/// `Ok(Some(PublishedAlbumTrack))` when the row was updated.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refresh_published_track(
+    tx: &Connection,
+    track_id: &str,
+    root_id: &str,
+    relative_path: &str,
+    file_path: &str,
+    path_hash: &str,
+    stat: Option<crate::publish::paths::FileStat>,
+    tag: &crate::tags::AudioTag,
+    header: &crate::tags::HeaderInfo,
+    now: f64,
+) -> rusqlite::Result<Option<PublishedAlbumTrack>> {
+    let mut resolved = resolve_tags_for_path(relative_path, tag, false);
+    let membership: Option<crate::scan::sql::TrackMembership> = tx
+        .prepare_cached(crate::scan::sql::TRACK_MEMBERSHIP.text())?
+        .query_row(params![track_id], crate::scan::sql::TrackMembership::read)
+        .optional()?;
+    let locked = membership
+        .as_ref()
+        .is_some_and(|row| row.locked || row.album_grouping_locked);
+    if let Some(earlier) = resolved
+        .earlier_album_artists
+        .iter()
+        .copied()
+        .find(|earlier| {
+            membership
+                .as_ref()
+                .is_some_and(|row| row.album_artist_folded == fold_text(earlier))
+        })
+    {
+        resolved.album_artist = earlier.to_owned();
+    }
+    let Some(album_id): Option<String> = tx
+        .prepare_cached(crate::scan::sql::ALBUM_OF_TRACK.text())?
+        .query_row(params![track_id], |row| row.get(0))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let tag_rev = tag_revision(tag);
+    let tags_read_ms = crate::clock::ms(now);
+    let track_artist_folded = fold_text(&resolved.track_artist);
+    let album_title_folded = fold_text(&resolved.album_title);
+    let album_artist_folded = fold_text(&resolved.album_artist);
+    let raw_album_artist = tag.album_artist.as_deref().unwrap_or("").trim();
+
+    let updated = if let Some(stat) = stat {
+        let stat_rev = exact_stat_revision(stat.size, stat.mtime_ns);
+        tx.prepare_cached(crate::scan::sql::REFRESH_PUBLISHED_TRACK.text())?
+            .execute(params![
+                track_id,
+                root_id,
+                relative_path,
+                file_path,
+                path_hash,
+                stat.size as i64,
+                stat.mtime_ns,
+                stat_rev,
+                tag_rev,
+                tags_read_ms,
+                resolved.title,
+                resolved.title_folded,
+                resolved.track_artist,
+                track_artist_folded,
+                resolved.album_title,
+                album_title_folded,
+                resolved.album_artist,
+                album_artist_folded,
+                resolved.raw_album,
+                raw_album_artist,
+                resolved.disc_number,
+                i64::from(resolved.track_number),
+                resolved.year,
+                tag.release_type,
+                tag.title_sort,
+                tag.artist_sort,
+                tag.album_sort,
+                tag.album_artist_sort,
+                tag.disc_subtitle,
+                tag.compilation,
+                tag.musicbrainz_release_group_id,
+                tag.musicbrainz_release_id,
+                tag.musicbrainz_recording_id,
+                tag.musicbrainz_release_track_id,
+                tag.musicbrainz_artist_id,
+                tag.musicbrainz_album_artist_id,
+                header.duration_seconds,
+                header.duration_measured,
+                header.bitrate_kbps,
+                header.sample_rate,
+                header.channels,
+                tag.replaygain_track_gain,
+                tag.replaygain_album_gain,
+                tag.replaygain_track_peak,
+                tag.replaygain_album_peak,
+                resolved.title_provenance,
+                resolved.album_title_provenance,
+                resolved.album_artist_provenance,
+            ])?
+    } else {
+        tx.prepare_cached(crate::scan::sql::REFRESH_PUBLISHED_TRACK_NO_STAT.text())?
+            .execute(params![
+                track_id,
+                root_id,
+                relative_path,
+                file_path,
+                path_hash,
+                tag_rev,
+                tags_read_ms,
+                resolved.title,
+                resolved.title_folded,
+                resolved.track_artist,
+                track_artist_folded,
+                resolved.album_title,
+                album_title_folded,
+                resolved.album_artist,
+                album_artist_folded,
+                resolved.raw_album,
+                raw_album_artist,
+                resolved.disc_number,
+                i64::from(resolved.track_number),
+                resolved.year,
+                tag.release_type,
+                tag.title_sort,
+                tag.artist_sort,
+                tag.album_sort,
+                tag.album_artist_sort,
+                tag.disc_subtitle,
+                tag.compilation,
+                tag.musicbrainz_release_group_id,
+                tag.musicbrainz_release_id,
+                tag.musicbrainz_recording_id,
+                tag.musicbrainz_release_track_id,
+                tag.musicbrainz_artist_id,
+                tag.musicbrainz_album_artist_id,
+                header.duration_seconds,
+                header.duration_measured,
+                header.bitrate_kbps,
+                header.sample_rate,
+                header.channels,
+                tag.replaygain_track_gain,
+                tag.replaygain_album_gain,
+                tag.replaygain_track_peak,
+                tag.replaygain_album_peak,
+                resolved.title_provenance,
+                resolved.album_title_provenance,
+                resolved.album_artist_provenance,
+            ])?
+    };
+    if updated != 1 {
+        return Ok(None);
+    }
+
+    // Guarded genre scalar update: executes 0 row writes (and 0 triggers) when
+    // genre and genre_folded did not change. Runs before child-table diff so
+    // `trg_normalized_genres_legacy_scalar_update` cannot overwrite our list.
+    let genre_folded = tag.genre.as_deref().map(fold_text);
+    tx.prepare_cached(crate::scan::sql::REFRESH_PUBLISHED_TRACK_GENRE.text())?
+        .execute(params![track_id, tag.genre, genre_folded])?;
+
+    // Diff `local_track_edition_tags`.
+    let edition = &tag.edition;
+    let blank = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let desired_edition = (
+        blank(&edition.media),
+        blank(&edition.barcode),
+        blank(&edition.catalog_number),
+        blank(&edition.release_country),
+        edition.total_discs.map(i64::from),
+        edition.release_date.clone(),
+        Some(i64::from(track_total(edition))),
+        Some(edition.isrcs.join(",")),
+    );
+    let existing_edition = tx
+        .prepare_cached(crate::scan::sql::READ_EDITION_TAGS.text())?
+        .query_row(params![track_id], |row| {
+            let row = crate::scan::sql::EditionTagsRow::read(row)?;
+            Ok((
+                row.media,
+                row.barcode,
+                row.catalog_number,
+                row.release_country,
+                row.total_discs,
+                row.release_date,
+                row.total_tracks,
+                row.isrcs,
+            ))
+        })
+        .optional()?;
+    if existing_edition.as_ref() != Some(&desired_edition) {
+        tx.prepare_cached(crate::scan::sql::WRITE_EDITION_TAGS.text())?
+            .execute(params![
+                track_id,
+                desired_edition.0,
+                desired_edition.1,
+                desired_edition.2,
+                desired_edition.3,
+                edition.total_discs,
+                desired_edition.5,
+                track_total(edition),
+                desired_edition.7,
+            ])?;
+    }
+
+    // Diff `local_track_artists`.
+    let track_credits = artists::credits(
+        tx,
+        &tag.artists,
+        &tag.musicbrainz_artist_ids,
+        tag.artists_listed,
+        &resolved.track_artist,
+        tag.artist_sort.as_deref(),
+    )?;
+    let (_, track_artist_ids) = artists::resolve(
+        tx,
+        &[],
+        &track_credits,
+        Own {
+            run_id: None,
+            track_id: Some(track_id),
+            album_id: &album_id,
+        },
+        now,
+    )?;
+    let desired_credits: Vec<CreditDiffRow> = track_credits
+        .iter()
+        .zip(&track_artist_ids)
+        .enumerate()
+        .map(|(position, (credit, id))| {
+            (
+                position as i64,
+                id.clone(),
+                "main".to_owned(),
+                Some(credit.credited_name.clone()),
+                credit.join_phrase.clone(),
+                credit.mbid.clone(),
+            )
+        })
+        .collect();
+    let existing_credits: Vec<CreditDiffRow> = {
+        let mut stmt = tx.prepare_cached(crate::scan::sql::READ_TRACK_CREDITS.text())?;
+        stmt.query_map(params![track_id], |row| {
+            let row = crate::scan::sql::TrackCreditRow::read(row)?;
+            Ok((
+                row.position,
+                row.local_artist_id,
+                row.role,
+                row.credited_name,
+                row.join_phrase,
+                row.artist_mbid,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    if existing_credits != desired_credits {
+        let rows_before = credit_rows(tx, CreditSide::Track, track_id)?;
+        tx.prepare_cached(crate::scan::sql::DROP_TRACK_CREDITS.text())?
+            .execute(params![track_id])?;
+        let mut stmt = tx.prepare_cached(crate::scan::sql::WRITE_TRACK_CREDIT.text())?;
+        for (position, (credit, id)) in track_credits.iter().zip(&track_artist_ids).enumerate() {
+            stmt.execute(params![
+                track_id,
+                position as i64,
+                id,
+                credit.credited_name,
+                credit.join_phrase,
+                credit.mbid,
+            ])?;
+        }
+        let rows_after = credit_rows(tx, CreditSide::Track, track_id)?;
+        if rows_after != rows_before {
+            mark_stale(tx, &album_id)?;
+            record_moves(
+                tx,
+                CreditSide::Track,
+                track_id,
+                &rows_before,
+                &rows_after,
+                now,
+            )?;
+        }
+    }
+
+    // Diff `local_track_genres` (local source only, respecting non-local rows).
+    let existing_all_genres: Vec<(i64, String, String, GenreSource)> = {
+        let mut stmt = tx.prepare_cached(crate::scan::sql::READ_TRACK_GENRES.text())?;
+        stmt.query_map(params![track_id], |row| {
+            let row = crate::scan::sql::TrackGenreRow::read(row)?;
+            Ok((row.position, row.name, row.folded_name, row.source))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    let mut occupied_folded: HashSet<String> = existing_all_genres
+        .iter()
+        .filter(|(_, _, _, source)| *source != GenreSource::Local)
+        .map(|(_, _, folded, _)| folded.clone())
+        .collect();
+    let existing_local_genres: Vec<(i64, String, String)> = existing_all_genres
+        .into_iter()
+        .filter(|(_, _, _, source)| *source == GenreSource::Local)
+        .map(|(pos, name, folded, _)| (pos, name, folded))
+        .collect();
+    let raw_genres: Vec<&String> = if tag.genres.is_empty() {
+        tag.genre.iter().collect()
+    } else {
+        tag.genres.iter().collect()
+    };
+    let mut desired_local_genres: Vec<(i64, String, String)> = Vec::new();
+    for (position, genre) in raw_genres
+        .iter()
+        .copied()
+        .filter(|genre| !genre.trim().is_empty())
+        .enumerate()
+    {
+        let trimmed = genre.trim();
+        let folded = fold_text(genre);
+        if occupied_folded.insert(folded.clone()) {
+            desired_local_genres.push((position as i64, trimmed.to_owned(), folded));
+        }
+    }
+    if existing_local_genres != desired_local_genres {
+        tx.prepare_cached(crate::scan::sql::DROP_LOCAL_GENRES.text())?
+            .execute(params![track_id, GenreSource::Local])?;
+        let mut stmt = tx.prepare_cached(crate::scan::sql::WRITE_LOCAL_GENRE.text())?;
+        for (position, genre) in raw_genres
+            .into_iter()
+            .filter(|genre| !genre.trim().is_empty())
+            .enumerate()
+        {
+            stmt.execute(params![
+                track_id,
+                position as i64,
+                genre.trim(),
+                fold_text(genre),
+                tag_rev,
+                GenreSource::Local,
+            ])?;
+        }
+    }
+
+    let from_tags = resolved.album_title_provenance == TagProvenance::Tag
+        && resolved.album_artist_provenance == TagProvenance::Tag;
+    let grouping_key = album_grouping_key(
+        resolved.release_mbid,
+        from_tags,
+        &resolved.directory,
+        &album_title_folded,
+        &album_artist_folded,
+    );
+
+    Ok(Some(PublishedAlbumTrack {
+        album_id,
+        track_id: track_id.to_owned(),
+        locked,
+        grouping_key,
+        album_title: resolved.album_title,
+        album_title_folded,
+        album_artist: resolved.album_artist,
+        album_artist_folded,
+        raw_album: resolved.raw_album.to_owned(),
+        raw_album_artist: raw_album_artist.to_owned(),
+        album_artist_sort: tag.album_artist_sort.clone(),
+        year: resolved.year,
+        original_release_date: tag.original_release_date.clone(),
+        genre: tag.genre.clone(),
+        compilation: tag.compilation,
+        album_artists: tag.album_artists.clone(),
+        musicbrainz_album_artist_ids: tag.musicbrainz_album_artist_ids.clone(),
+        album_artists_listed: tag.album_artists_listed,
+    }))
+}
+
+/// Keep `local_albums` (`grouping_key`, title/artist/year, and `local_album_artists`)
+/// aligned with inline-refreshed tracks when a `from_match` bundle updates all
+/// indexed tracks of an automatic-grouped album to a shared grouping key.
+/// Skips manual albums, partial-album updates, and no-op refreshes so no extra
+/// triggers fire when album-level fields did not change.
+pub(crate) fn sync_published_album_groupings(
+    tx: &Connection,
+    refreshed: &[PublishedAlbumTrack],
+    now: f64,
+) -> rusqlite::Result<()> {
+    if refreshed.is_empty() {
+        return Ok(());
+    }
+    let mut by_album: std::collections::BTreeMap<&str, Vec<&PublishedAlbumTrack>> =
+        std::collections::BTreeMap::new();
+    for track in refreshed {
+        by_album
+            .entry(track.album_id.as_str())
+            .or_default()
+            .push(track);
+    }
+    for (album_id, tracks) in by_album {
+        if tracks.iter().any(|track| track.locked) {
+            continue;
+        }
+        let Some(first) = tracks.first() else {
+            continue;
+        };
+        if !tracks
+            .iter()
+            .all(|track| track.grouping_key == first.grouping_key)
+        {
+            continue;
+        }
+        let Some(current) = tx
+            .prepare_cached(crate::scan::sql::READ_ALBUM_FOR_PUBLISH_SYNC.text())?
+            .query_row(
+                params![album_id],
+                crate::scan::sql::AlbumPublishSyncRow::read,
+            )
+            .optional()?
+        else {
+            continue;
+        };
+        if current.retired_into_album_id.is_some()
+            || current.grouping_source == GroupingSource::Manual
+        {
+            continue;
+        }
+        let track_ids_json = serde_json::to_string(
+            &tracks
+                .iter()
+                .map(|track| track.track_id.as_str())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or_else(|_| "[]".to_owned());
+        let other_indexed: i64 = tx
+            .prepare_cached(crate::scan::sql::COUNT_OTHER_INDEXED_ALBUM_TRACKS.text())?
+            .query_row(params![album_id, track_ids_json], |row| row.get(0))?;
+        if other_indexed > 0 {
+            continue;
+        }
+
+        let album_credits = artists::credits(
+            tx,
+            &first.album_artists,
+            &first.musicbrainz_album_artist_ids,
+            first.album_artists_listed,
+            &first.album_artist,
+            first.album_artist_sort.as_deref(),
+        )?;
+        let (album_artist_ids, _) = artists::resolve(
+            tx,
+            &album_credits,
+            &[],
+            Own {
+                run_id: None,
+                track_id: None,
+                album_id,
+            },
+            now,
+        )?;
+        let primary_artist = album_artist_ids
+            .first()
+            .cloned()
+            .unwrap_or_else(|| UNKNOWN_ARTIST_ID.to_owned());
+
+        let effective_year = first.year.or(current.year);
+        let effective_orig_date = first
+            .original_release_date
+            .as_deref()
+            .or(current.original_release_date.as_deref());
+        let effective_genre = first.genre.as_deref().or(current.primary_genre.as_deref());
+        let album_row_changed = current.grouping_key != first.grouping_key
+            || current.title != first.album_title
+            || current.album_artist_name.as_deref() != Some(first.album_artist.as_str())
+            || current.tag_album_title.as_deref() != Some(first.raw_album.as_str())
+            || current.tag_album_artist_name.as_deref() != Some(first.raw_album_artist.as_str())
+            || current.album_artist_id.as_deref() != Some(primary_artist.as_str())
+            || current.album_artist_sort_name != first.album_artist_sort
+            || current.year != effective_year
+            || current.original_release_date.as_deref() != effective_orig_date
+            || current.primary_genre.as_deref() != effective_genre
+            || current.is_compilation != first.compilation;
+        if album_row_changed {
+            tx.prepare_cached(crate::scan::sql::SYNC_PUBLISHED_ALBUM.text())?
+                .execute(params![
+                    album_id,
+                    first.grouping_key,
+                    first.album_title,
+                    first.album_title_folded,
+                    first.album_artist,
+                    first.album_artist_folded,
+                    first.raw_album,
+                    first.raw_album_artist,
+                    primary_artist,
+                    first.album_artist_sort,
+                    first.year,
+                    first.original_release_date,
+                    first.genre,
+                    first.compilation,
+                    crate::clock::ms(now),
+                ])?;
+        }
+
+        let desired_album_credits: Vec<CreditDiffRow> = album_credits
+            .iter()
+            .zip(&album_artist_ids)
+            .enumerate()
+            .map(|(position, (credit, id))| {
+                (
+                    position as i64,
+                    id.clone(),
+                    "main".to_owned(),
+                    Some(credit.credited_name.clone()),
+                    credit.join_phrase.clone(),
+                    credit.mbid.clone(),
+                )
+            })
+            .collect();
+        let existing_album_credits: Vec<CreditDiffRow> = {
+            let mut stmt = tx.prepare_cached(crate::scan::sql::READ_ALBUM_CREDITS.text())?;
+            stmt.query_map(params![album_id], |row| {
+                let row = crate::scan::sql::AlbumCreditRow::read(row)?;
+                Ok((
+                    row.position,
+                    row.local_artist_id,
+                    row.role,
+                    row.credited_name,
+                    row.join_phrase,
+                    row.artist_mbid,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        if existing_album_credits != desired_album_credits {
+            let rows_before = credit_rows(tx, CreditSide::Album, album_id)?;
+            let mut stmt = tx.prepare_cached(crate::scan::sql::WRITE_ALBUM_CREDIT.text())?;
+            let mut written = 0i64;
+            for (position, (credit, id)) in album_credits.iter().zip(&album_artist_ids).enumerate()
+            {
+                stmt.execute(params![
+                    album_id,
+                    position as i64,
+                    id,
+                    credit.credited_name,
+                    credit.join_phrase,
+                    credit.mbid,
+                ])?;
+                written += 1;
+            }
+            tx.prepare_cached(crate::scan::sql::DROP_ALBUM_CREDITS_FROM.text())?
+                .execute(params![album_id, written])?;
+            let rows_after = credit_rows(tx, CreditSide::Album, album_id)?;
+            if rows_after != rows_before {
+                mark_stale(tx, album_id)?;
+                record_moves(
+                    tx,
+                    CreditSide::Album,
+                    album_id,
+                    &rows_before,
+                    &rows_after,
+                    now,
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Existing track row matched at the path or relocated from a moved path.
@@ -1165,7 +1823,7 @@ fn reconcile_track_at_path(
     item: &CommitIndexedItem,
     adopted: Option<&Adopted<'_>>,
     names: &AlbumNames<'_>,
-    earlier_names: Option<&AlbumNames<'_>>,
+    earlier_names: &[AlbumNames<'_>],
     resolved: &ResolvedTags<'_>,
 ) -> rusqlite::Result<PathReconciliation> {
     let at_path: Option<AtPath> = tx
@@ -1225,18 +1883,32 @@ fn reconcile_track_at_path(
             .as_deref()
             .map(str::trim)
             .filter(|mbid| !mbid.is_empty());
-        let key = TrackKey {
-            recording_mbid: recording,
-            album_title_folded: &names.title_folded,
-            album_artist_folded: &names.artist_folded,
-            earlier_album_artist_folded: earlier_names
-                .map(|earlier| earlier.artist_folded.as_str()),
-            title_folded: &resolved.title_folded,
-            disc_number: resolved.disc_number,
-            track_number: i64::from(resolved.track_number),
-            duration_seconds: item.tags.header.duration_seconds,
+        let mut moved = None;
+        let candidates: Vec<Option<&str>> = if earlier_names.is_empty() {
+            vec![None]
+        } else {
+            earlier_names
+                .iter()
+                .map(|earlier| Some(earlier.artist_folded.as_str()))
+                .collect()
         };
-        if let Some((moved_id, moved_album)) = find_moved_track(tx, run_id, &key)? {
+        for earlier_artist in candidates {
+            let key = TrackKey {
+                recording_mbid: recording,
+                album_title_folded: &names.title_folded,
+                album_artist_folded: &names.artist_folded,
+                earlier_album_artist_folded: earlier_artist,
+                title_folded: &resolved.title_folded,
+                disc_number: resolved.disc_number,
+                track_number: i64::from(resolved.track_number),
+                duration_seconds: item.tags.header.duration_seconds,
+            };
+            if let Some(found) = find_moved_track(tx, run_id, &key)? {
+                moved = Some(found);
+                break;
+            }
+        }
+        if let Some((moved_id, moved_album)) = moved {
             tx.prepare_cached(crate::scan::sql::MOVE_TRACK_PATH.text())?
                 .execute(params![
                     moved_id,
@@ -1429,7 +2101,7 @@ fn evaluate_reread_and_copy(
             edition.barcode.as_deref(),
             edition.catalog_number.as_deref(),
             edition.release_country.as_deref(),
-            edition.total_discs,
+            edition.total_discs.filter(|total| *total >= 2),
             tag.disc_number,
         )
         .is_empty();
@@ -1586,11 +2258,12 @@ fn write_item(
     run_id: Option<&str>,
     item: &CommitIndexedItem,
     adopted: Option<&Adopted<'_>>,
+    inferred_compilation: bool,
 ) -> rusqlite::Result<Written> {
     let tag = &item.tags.tag;
     let header = &item.tags.header;
     let now = item.tags_read_at;
-    let mut resolved = resolve_item_tags(item);
+    let mut resolved = resolve_item_tags(item, inferred_compilation);
 
     let track_credits = artists::credits(
         tx,
@@ -1612,23 +2285,17 @@ fn write_item(
         }
     }
     let names = names_by(&resolved.album_artist, &resolved);
-    let earlier_names = resolved
-        .earlier_album_artist
-        .map(|artist| names_by(artist, &resolved));
+    let earlier_names: Vec<AlbumNames<'_>> = resolved
+        .earlier_album_artists
+        .iter()
+        .map(|artist| names_by(artist, &resolved))
+        .collect();
 
     let PathReconciliation {
         previous,
         replaced,
         continued,
-    } = reconcile_track_at_path(
-        tx,
-        run_id,
-        item,
-        adopted,
-        &names,
-        earlier_names.as_ref(),
-        &resolved,
-    )?;
+    } = reconcile_track_at_path(tx, run_id, item, adopted, &names, &earlier_names, &resolved)?;
 
     let membership: Option<crate::scan::sql::TrackMembership> = match &previous {
         Some((id, _)) => tx
@@ -1637,19 +2304,22 @@ fn write_item(
             .optional()?,
         None => None,
     };
-    let locked = membership.as_ref().is_some_and(|row| row.locked);
+    let locked = membership
+        .as_ref()
+        .is_some_and(|row| row.locked || row.album_grouping_locked);
     let legacy = membership
         .as_ref()
         .is_some_and(|row| row.membership_source == GroupingSource::LegacyImport);
-    let (names, earlier_names) = match earlier_names {
-        Some(earlier)
-            if membership
-                .as_ref()
-                .is_some_and(|row| row.album_artist_folded == earlier.artist_folded) =>
-        {
-            (earlier, None)
-        }
-        earlier => (names, earlier),
+    let (names, earlier_names) = if let Some(pos) = earlier_names.iter().position(|earlier| {
+        membership
+            .as_ref()
+            .is_some_and(|row| row.album_artist_folded == earlier.artist_folded)
+    }) {
+        let mut list = earlier_names;
+        let chosen = list.swap_remove(pos);
+        (chosen, Vec::new())
+    } else {
+        (names, earlier_names)
     };
     let joined = adopted.and_then(|adopted| adopted.album_id);
     let (album_id, names) = match (&previous, locked, joined) {
@@ -1668,18 +2338,23 @@ fn write_item(
                 ),
                 previous.as_ref().map(|(_, album)| album.as_str()),
                 legacy,
-                earlier_names.as_ref(),
+                &earlier_names,
             )?;
-            match earlier_names {
-                Some(earlier) if by_earlier => (album_id, earlier),
-                _ => (album_id, names),
+            match by_earlier {
+                Some(index) => {
+                    let mut list = earlier_names;
+                    (album_id, list.swap_remove(index))
+                }
+                None => (album_id, names),
             }
         }
     };
     let grouping_key = names.key();
     let matched_earlier = resolved
-        .earlier_album_artist
-        .filter(|earlier| names.artist_folded == fold_text(earlier))
+        .earlier_album_artists
+        .iter()
+        .copied()
+        .find(|earlier| names.artist_folded == fold_text(earlier))
         .map(str::to_owned);
     if let Some(earlier) = matched_earlier {
         resolved.album_artist = earlier;
@@ -3162,6 +3837,186 @@ fn fenced_paths(tx: &Connection, run_id: &str) -> rusqlite::Result<HashSet<(Stri
 /// written for it, its inventory row ends `skipped`, and it counts as
 /// inspected only, neither indexed nor errored. The next scan reads it
 /// again.
+#[derive(Clone)]
+struct DirectoryCompTrack {
+    album_folded: String,
+    has_album_artist: bool,
+    artist_key: String,
+    release_mbid: Option<String>,
+    release_group_mbid: Option<String>,
+}
+
+fn is_sentinel_album(folded: &str) -> bool {
+    folded.is_empty() || matches!(folded, "unknown album" | "unknown")
+}
+
+/// DB-aware compilation pre-pass over the directories touched by `items`.
+///
+/// Combines already-indexed unlocked tracks in each `(root_id, grouping_directory)`
+/// (skipping tracks with `membership_locked = 1` or on a `grouping_locked = 1`
+/// album) with the incoming non-fenced items in the window.
+fn infer_compilation_directories(
+    tx: &Connection,
+    items: &[CommitIndexedItem],
+    fenced: &HashSet<(String, String)>,
+) -> rusqlite::Result<HashSet<(String, String)>> {
+    let mut by_dir: BTreeMap<(String, String), Vec<&CommitIndexedItem>> = BTreeMap::new();
+    for item in items {
+        if fenced.contains(&(item.root_id.clone(), item.relative_path.clone())) {
+            continue;
+        }
+        let dir = grouping_directory(&item.relative_path);
+        by_dir
+            .entry((item.root_id.clone(), dir))
+            .or_default()
+            .push(item);
+    }
+    let mut inferred = HashSet::new();
+    let unknown_key = artist_name_key(UNKNOWN_ARTIST);
+    for ((root_id, dir), incoming) in by_dir {
+        let mut locked_paths: HashSet<String> = HashSet::new();
+        let mut entries: BTreeMap<String, DirectoryCompTrack> = BTreeMap::new();
+        let mut handle_db_row = |row: crate::scan::sql::DirectoryTrackRow| {
+            if grouping_directory(&row.relative_path) != dir {
+                return;
+            }
+            if row.locked || row.album_grouping_locked {
+                locked_paths.insert(row.relative_path);
+                return;
+            }
+            let album = row.tag_album_title.as_deref().unwrap_or("").trim();
+            let has_album_artist = row
+                .tag_album_artist_name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty());
+            let base = strip_featuring_boundary(&row.artist_name);
+            let artist_key = artist_name_key(base);
+            let release_mbid = row
+                .embedded_release_mbid
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_ascii_lowercase);
+            let release_group_mbid = row
+                .embedded_release_group_mbid
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_ascii_lowercase);
+            entries.insert(
+                row.relative_path,
+                DirectoryCompTrack {
+                    album_folded: fold_text(album),
+                    has_album_artist,
+                    artist_key,
+                    release_mbid,
+                    release_group_mbid,
+                },
+            );
+        };
+        if dir == "." {
+            let mut stmt = tx.prepare_cached(crate::scan::sql::DIRECTORY_TRACKS_ROOT.text())?;
+            let mut rows = stmt.query(params![root_id])?;
+            while let Some(row) = rows.next()? {
+                handle_db_row(crate::scan::sql::DirectoryTrackRow::read(row)?);
+            }
+        } else {
+            let start = format!("{dir}/");
+            let end = format!("{dir}0");
+            let mut stmt = tx.prepare_cached(crate::scan::sql::DIRECTORY_TRACKS_BELOW.text())?;
+            let mut rows = stmt.query(params![root_id, start, end])?;
+            while let Some(row) = rows.next()? {
+                handle_db_row(crate::scan::sql::DirectoryTrackRow::read(row)?);
+            }
+        }
+        for item in incoming {
+            if locked_paths.contains(&item.relative_path) {
+                continue;
+            }
+            let tag = &item.tags.tag;
+            let album = tag.album.trim();
+            let has_album_artist = tag
+                .album_artist
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty());
+            let base = strip_featuring_boundary(&tag.artist);
+            let artist_key = artist_name_key(base);
+            let release_mbid = tag
+                .musicbrainz_release_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_ascii_lowercase);
+            let release_group_mbid = tag
+                .musicbrainz_release_group_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_ascii_lowercase);
+            entries.insert(
+                item.relative_path.clone(),
+                DirectoryCompTrack {
+                    album_folded: fold_text(album),
+                    has_album_artist,
+                    artist_key,
+                    release_mbid,
+                    release_group_mbid,
+                },
+            );
+        }
+        if directory_is_compilation(&entries, &unknown_key) {
+            inferred.insert((root_id, dir));
+        }
+    }
+    Ok(inferred)
+}
+
+fn directory_is_compilation(
+    entries: &BTreeMap<String, DirectoryCompTrack>,
+    unknown_key: &str,
+) -> bool {
+    let total = entries.len();
+    if total < 3 {
+        return false;
+    }
+    let mut shared_album: Option<&str> = None;
+    let mut release_mbid: Option<&str> = None;
+    let mut release_group_mbid: Option<&str> = None;
+    let mut artist_counts: HashMap<&str, usize> = HashMap::new();
+    for entry in entries.values() {
+        if entry.has_album_artist || is_sentinel_album(&entry.album_folded) {
+            return false;
+        }
+        match shared_album {
+            Some(album) if album != entry.album_folded => return false,
+            None => shared_album = Some(&entry.album_folded),
+            _ => {}
+        }
+        if let Some(mbid) = entry.release_mbid.as_deref() {
+            match release_mbid {
+                Some(seen) if seen != mbid => return false,
+                None => release_mbid = Some(mbid),
+                _ => {}
+            }
+        }
+        if let Some(rg) = entry.release_group_mbid.as_deref() {
+            match release_group_mbid {
+                Some(seen) if seen != rg => return false,
+                None => release_group_mbid = Some(rg),
+                _ => {}
+            }
+        }
+        if !entry.artist_key.is_empty() && entry.artist_key != unknown_key {
+            *artist_counts.entry(entry.artist_key.as_str()).or_insert(0) += 1;
+        }
+    }
+    if artist_counts.len() < 3 {
+        return false;
+    }
+    let max_count = artist_counts.values().copied().max().unwrap_or(0);
+    max_count * 5 <= total * 3
+}
+
 fn write_window(
     tx: &rusqlite::Transaction<'_>,
     window: &IndexWindow,
@@ -3176,6 +4031,11 @@ fn write_window(
         fenced_paths(tx, &window.run_id)?
     };
     let is_fenced = |root: &str, path: &str| fenced.contains(&(root.to_owned(), path.to_owned()));
+    let inferred_compilations = if window.items.is_empty() {
+        HashSet::new()
+    } else {
+        infer_compilation_directories(tx, &window.items, &fenced)?
+    };
     let mut outcome = WindowOutcome::default();
     let mut indexed: Vec<(String, String, String)> = Vec::new();
     let mut failed: Vec<(String, String, InventoryState)> = window
@@ -3202,12 +4062,16 @@ fn write_window(
             adjust.extend(Counter::parse(item.verdict_counter).map(|verdict| (verdict, -1)));
             continue;
         }
+        let inferred_compilation = inferred_compilations.contains(&(
+            item.root_id.clone(),
+            grouping_directory(&item.relative_path),
+        ));
         let written = if isolate {
             savepoint(tx, "item", || {
-                write_item(tx, Some(&window.run_id), item, None)
+                write_item(tx, Some(&window.run_id), item, None, inferred_compilation)
             })?
         } else {
-            write_item(tx, Some(&window.run_id), item, None)
+            write_item(tx, Some(&window.run_id), item, None, inferred_compilation)
         };
         match written {
             Ok(Written {
@@ -3543,7 +4407,7 @@ fn fill_edition_tags(tx: &Connection, fills: &[EditionFill]) -> rusqlite::Result
             barcode.as_deref(),
             catalog_number.as_deref(),
             release_country.as_deref(),
-            edition.total_discs,
+            edition.total_discs.filter(|total| *total >= 2),
             fill.disc_number,
         )
         .is_empty();
@@ -3592,7 +4456,15 @@ pub(super) fn split_window(window: &IndexWindow) -> Option<(IndexWindow, IndexWi
     if rows.len() < 2 {
         return None;
     }
-    let middle = rows[rows.len() / 2 - 1].clone();
+    let mid = rows.len() / 2;
+    let split_index = (1..rows.len())
+        .filter(|&i| {
+            rows[i - 1].0 != rows[i].0
+                || grouping_directory(&rows[i - 1].1) != grouping_directory(&rows[i].1)
+        })
+        .min_by_key(|&i| i.abs_diff(mid))
+        .unwrap_or(mid);
+    let middle = rows[split_index - 1].clone();
     let first_half = |root: &String, path: &String| (root, path) <= (&middle.0, &middle.1);
     let half = |first: bool| IndexWindow {
         run_id: window.run_id.clone(),
@@ -3759,7 +4631,7 @@ pub(crate) fn automatic_album_for(
     let names = stored.names(&directory);
     let folder = album_folder(&stored.relative_path);
     let place = Place::new(None, &stored.root_id, &directory, &names, &folder);
-    let (album_id, _) = resolve_album(tx, &names, &place, Some(&stored.album_id), false, None)?;
+    let (album_id, _) = resolve_album(tx, &names, &place, Some(&stored.album_id), false, &[])?;
     let exists: bool = tx
         .prepare_cached(crate::scan::sql::ALBUM_EXISTS.text())?
         .query_row(params![album_id], |row| row.get(0))?;
@@ -3888,7 +4760,7 @@ pub(crate) fn adopt_file(
     item: &CommitIndexedItem,
     adopted: &Adopted<'_>,
 ) -> rusqlite::Result<String> {
-    write_item(tx, None, item, Some(adopted)).map(|written| written.track_id)
+    write_item(tx, None, item, Some(adopted), false).map(|written| written.track_id)
 }
 
 #[cfg(test)]
@@ -3928,5 +4800,133 @@ mod tests {
         assert_eq!(moves(&["Oh", "Y"], &["Y"]), Vec::new());
         assert_eq!(moves(&["Oh"], &["OH", "Y"]), vec![moved("Oh", "OH")]);
         assert_eq!(moves(&["Oh"], &["Ox", "Y"]), vec![moved("Oh", "Ox")]);
+    }
+
+    #[test]
+    fn compilation_prepass_rule_and_folder_disc_and_split_window() {
+        use std::collections::BTreeMap;
+
+        let unknown = super::artist_name_key(super::UNKNOWN_ARTIST);
+        let mk =
+            |album: &str, aa: bool, artist: &str, mbid: Option<&str>| super::DirectoryCompTrack {
+                album_folded: super::fold_text(album),
+                has_album_artist: aa,
+                artist_key: super::artist_name_key(super::strip_featuring_boundary(artist)),
+                release_mbid: mbid.map(str::to_owned),
+                release_group_mbid: None,
+            };
+
+        // 3 distinct base artists, same album, no ALBUMARTIST -> compilation.
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "01.flac".to_owned(),
+            mk("Summer Mix", false, "Alice feat. Bob", None),
+        );
+        entries.insert(
+            "02.flac".to_owned(),
+            mk("Summer Mix", false, "Charlie", None),
+        );
+        entries.insert("03.flac".to_owned(), mk("Summer Mix", false, "Dana", None));
+        assert!(super::directory_is_compilation(&entries, &unknown));
+
+        // Single artist > 60% (4 of 6) -> NOT compilation.
+        let mut dominated = BTreeMap::new();
+        for i in 0..4 {
+            dominated.insert(format!("{i}.flac"), mk("Mix", false, "Alice", None));
+        }
+        dominated.insert("4.flac".to_owned(), mk("Mix", false, "Bob", None));
+        dominated.insert("5.flac".to_owned(), mk("Mix", false, "Charlie", None));
+        assert!(!super::directory_is_compilation(&dominated, &unknown));
+
+        // ALBUMARTIST present -> NOT compilation.
+        let mut with_aa = entries.clone();
+        with_aa.insert("01.flac".to_owned(), mk("Summer Mix", true, "Alice", None));
+        assert!(!super::directory_is_compilation(&with_aa, &unknown));
+
+        // Conflicting release_mbid -> NOT compilation.
+        let mut conflict = entries.clone();
+        conflict.insert(
+            "01.flac".to_owned(),
+            mk("Summer Mix", false, "Alice", Some("r1")),
+        );
+        conflict.insert(
+            "02.flac".to_owned(),
+            mk("Summer Mix", false, "Charlie", Some("r2")),
+        );
+        assert!(!super::directory_is_compilation(&conflict, &unknown));
+
+        // Sentinel album -> NOT compilation.
+        let mut sentinel = BTreeMap::new();
+        sentinel.insert(
+            "01.flac".to_owned(),
+            mk("Unknown Album", false, "Alice", None),
+        );
+        sentinel.insert(
+            "02.flac".to_owned(),
+            mk("Unknown Album", false, "Bob", None),
+        );
+        sentinel.insert(
+            "03.flac".to_owned(),
+            mk("Unknown Album", false, "Charlie", None),
+        );
+        assert!(!super::directory_is_compilation(&sentinel, &unknown));
+
+        // Folder disc_number extraction works even when all text tags are present.
+        let tag = crate::tags::AudioTag {
+            title: "Song".to_owned(),
+            artist: "Alice feat. Bob".to_owned(),
+            album: "Double Album".to_owned(),
+            disc_number: 1,
+            disc_number_tagged: false,
+            ..crate::tags::AudioTag::default()
+        };
+        let resolved =
+            super::resolve_tags_for_path("Artist/Double Album/Disc 2/01 - Song.flac", &tag, true);
+        assert_eq!(resolved.disc_number, 2);
+        assert_eq!(resolved.album_artist, super::VARIOUS_ARTISTS);
+        assert_eq!(
+            resolved.earlier_album_artists,
+            vec!["Alice feat. Bob", "Alice"]
+        );
+
+        // Explicit DISCNUMBER tag wins over folder name.
+        let tagged = crate::tags::AudioTag {
+            disc_number: 1,
+            disc_number_tagged: true,
+            ..tag
+        };
+        let resolved_tagged = super::resolve_tags_for_path(
+            "Artist/Double Album/Disc 2/01 - Song.flac",
+            &tagged,
+            false,
+        );
+        assert_eq!(resolved_tagged.disc_number, 1);
+
+        // split_window prefers the nearest directory boundary over midpoint.
+        let mut window = super::IndexWindow {
+            run_id: "run-1".to_owned(),
+            through: ("r1".to_owned(), "B/Album2/02.flac".to_owned()),
+            ..super::IndexWindow::default()
+        };
+        for path in [
+            "A/Album1/01.flac",
+            "A/Album1/02.flac",
+            "B/Album2/01.flac",
+            "B/Album2/02.flac",
+            "B/Album2/03.flac",
+            "B/Album2/04.flac",
+        ] {
+            window.counters.push((
+                ("r1".to_owned(), path.to_owned()),
+                super::Counter::Inspected,
+                1,
+            ));
+        }
+        let (first, second) = super::split_window(&window).expect("splits");
+        assert_eq!(first.through.1, "A/Album1/02.flac");
+        assert_eq!(
+            second.after.as_ref().map(|(_, p)| p.as_str()),
+            Some("A/Album1/02.flac")
+        );
     }
 }

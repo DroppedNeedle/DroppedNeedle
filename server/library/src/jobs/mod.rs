@@ -82,6 +82,10 @@ impl OperationJob {
     pub fn is_reidentification(&self) -> bool {
         self.kind == OperationKind::ExplicitReidentification.as_str()
     }
+
+    pub fn is_management(&self) -> bool {
+        self.kind == OperationKind::LibraryManagement.as_str()
+    }
 }
 
 fn map_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationJob> {
@@ -128,6 +132,16 @@ pub fn job(conn: &Connection, job_id: &str) -> rusqlite::Result<Option<Operation
         .optional()
 }
 
+/// The management snapshot phase of `job_id`, if any.
+pub fn management_phase(
+    conn: &Connection,
+    job_id: &str,
+) -> rusqlite::Result<Option<ManagementPhase>> {
+    conn.prepare_cached(sql::MANAGEMENT_PHASE.text())?
+        .query_row(params![job_id], |row| row.get(0))
+        .optional()
+}
+
 /// The job an idempotency key made, if any.
 pub fn job_by_key(conn: &Connection, key: &str) -> rusqlite::Result<Option<OperationJob>> {
     conn.prepare_cached(sql::JOB_BY_KEY.text())?
@@ -147,6 +161,14 @@ pub struct NewJob<'a> {
     pub now: f64,
 }
 
+/// Bump the `operation` event stream revision so activity SSE followers
+/// notify connected clients of job state, progress, or control changes.
+pub(crate) fn bump_operation_stream(conn: &Connection) -> rusqlite::Result<()> {
+    conn.prepare_cached(sql::BUMP_OPERATION_STREAM.text())?
+        .execute([])
+        .map(drop)
+}
+
 /// Queue a new job.
 pub fn insert(tx: &Transaction<'_>, new: &NewJob<'_>) -> rusqlite::Result<()> {
     tx.prepare_cached(sql::INSERT_JOB.text())?
@@ -158,8 +180,43 @@ pub fn insert(tx: &Transaction<'_>, new: &NewJob<'_>) -> rusqlite::Result<()> {
             ":work_count": new.expected_work_count,
             ":key": new.idempotency_key,
             ":now": crate::clock::ms(new.now),
-        })
-        .map(drop)
+        })?;
+    bump_operation_stream(tx)
+}
+
+/// Insert a job that is already planned and ready for apply.
+pub fn insert_ready(tx: &Transaction<'_>, new: &NewJob<'_>) -> rusqlite::Result<()> {
+    tx.prepare_cached(sql::INSERT_READY_JOB.text())?
+        .execute(named_params! {
+            ":id": new.id,
+            ":kind": new.kind,
+            ":requested_by": new.requested_by,
+            ":catalog_revision": new.catalog_revision,
+            ":work_count": new.expected_work_count,
+            ":key": new.idempotency_key,
+            ":now": crate::clock::ms(new.now),
+        })?;
+    bump_operation_stream(tx)
+}
+
+/// Insert a job that is already completed (single-pass import bookkeeping).
+pub fn insert_completed(
+    tx: &Transaction<'_>,
+    new: &NewJob<'_>,
+    code: &str,
+) -> rusqlite::Result<()> {
+    tx.prepare_cached(sql::INSERT_COMPLETED_JOB.text())?
+        .execute(named_params! {
+            ":id": new.id,
+            ":kind": new.kind,
+            ":requested_by": new.requested_by,
+            ":catalog_revision": new.catalog_revision,
+            ":work_count": new.expected_work_count,
+            ":code": code,
+            ":key": new.idempotency_key,
+            ":now": crate::clock::ms(new.now),
+        })?;
+    bump_operation_stream(tx)
 }
 
 /// Record a job of `kind` that is already done with `code`, under
@@ -173,15 +230,19 @@ pub fn insert_done(
     key: &str,
     now: f64,
 ) -> rusqlite::Result<()> {
-    tx.prepare_cached(sql::INSERT_DONE.text())?
+    let changed = tx
+        .prepare_cached(sql::INSERT_DONE.text())?
         .execute(named_params! {
             ":id": id,
             ":kind": kind,
             ":code": code,
             ":key": key,
             ":now": crate::clock::ms(now),
-        })
-        .map(drop)
+        })?;
+    if changed > 0 {
+        bump_operation_stream(tx)?;
+    }
+    Ok(())
 }
 
 /// A work item to add to a job.
@@ -268,9 +329,13 @@ pub fn queue_work(
     work_count: i64,
     now: f64,
 ) -> rusqlite::Result<()> {
-    tx.prepare_cached(sql::QUEUE_WORK.text())?
-        .execute(named_params! { ":id": job_id, ":work_count": work_count, ":now": crate::clock::ms(now) })
-        .map(drop)
+    let changed = tx.prepare_cached(sql::QUEUE_WORK.text())?.execute(
+        named_params! { ":id": job_id, ":work_count": work_count, ":now": crate::clock::ms(now) },
+    )?;
+    if changed > 0 {
+        bump_operation_stream(tx)?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -307,7 +372,12 @@ pub fn recover_expired(
     let now_ms = crate::clock::ms(now);
     tx.prepare_cached(sql::WORK_RECOVER_EXPIRED.text())?
         .execute(named_params! { ":kind": kind, ":now": now_ms })?;
-    lease::recover_expired(tx, &STATEMENTS, kind.as_str(), now_ms).map_err(db_error)
+    let recovered =
+        lease::recover_expired(tx, &STATEMENTS, kind.as_str(), now_ms).map_err(db_error)?;
+    if recovered > 0 {
+        bump_operation_stream(tx)?;
+    }
+    Ok(recovered)
 }
 
 /// Requeue every running job of `kind`, with its running work: at start,
@@ -320,7 +390,12 @@ pub fn recover_at_start(
 ) -> Result<u64, DbError> {
     tx.prepare_cached(sql::WORK_RECOVER_AT_START.text())?
         .execute(named_params! { ":kind": kind, ":now": crate::clock::ms(now) })?;
-    lease::recover_at_start(tx, &STATEMENTS, kind.as_str(), crate::clock::ms(now)).map_err(db_error)
+    let recovered = lease::recover_at_start(tx, &STATEMENTS, kind.as_str(), crate::clock::ms(now))
+        .map_err(db_error)?;
+    if recovered > 0 {
+        bump_operation_stream(tx)?;
+    }
+    Ok(recovered)
 }
 
 /// Requeue the jobs of `kind` whose lease ran out, then claim the next due
@@ -344,6 +419,7 @@ pub fn claim(
     let Some(rowid) = claimed else {
         return Ok(None);
     };
+    bump_operation_stream(tx)?;
     Ok(tx
         .prepare_cached(sql::JOB_BY_ROWID.text())?
         .query_row(params![rowid], map_job)
@@ -383,7 +459,12 @@ pub fn release(tx: &Transaction<'_>, job_id: &str, owner: &str, now: f64) -> Res
         return Ok(false);
     };
     work_back_to_pending(tx, job_id, None, now)?;
-    lease::release(tx, &STATEMENTS, rowid, owner, crate::clock::ms(now)).map_err(db_error)
+    let released =
+        lease::release(tx, &STATEMENTS, rowid, owner, crate::clock::ms(now)).map_err(db_error)?;
+    if released {
+        bump_operation_stream(tx)?;
+    }
+    Ok(released)
 }
 
 /// As [`release`], but no claim takes the job again before `retry_at`,
@@ -409,6 +490,7 @@ pub fn release_until(
     }
     tx.prepare_cached(sql::RETRY_AT.text())?
         .execute(named_params! { ":id": job_id, ":at": crate::clock::ms(retry_at) })?;
+    bump_operation_stream(tx)?;
     Ok(true)
 }
 
@@ -448,6 +530,7 @@ pub fn checkpoint(
     tx.prepare_cached(sql::HALT.text())?
         .execute(named_params! { ":id": job_id, ":state": state, ":code": code, ":now": crate::clock::ms(now) })?;
     work_back_to_pending(tx, job_id, None, now)?;
+    bump_operation_stream(tx)?;
     job(tx, job_id)
 }
 
@@ -504,6 +587,9 @@ pub fn finish(
             ":tally": tally.code(),
             ":now": crate::clock::ms(now),
         })?;
+    if changed == 1 {
+        bump_operation_stream(tx)?;
+    }
     Ok(changed == 1)
 }
 
@@ -518,7 +604,54 @@ pub fn park_ready(
     let changed = tx
         .prepare_cached(sql::PARK_READY.text())?
         .execute(named_params! { ":id": job_id, ":owner": owner, ":now": crate::clock::ms(now) })?;
+    if changed == 1 {
+        bump_operation_stream(tx)?;
+    }
     Ok(changed == 1)
+}
+
+/// Record how many albums `owner`'s running preview job is planning.
+pub fn set_planning_total(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    owner: &str,
+    expected: i64,
+    now: f64,
+) -> rusqlite::Result<()> {
+    let changed = tx
+        .prepare_cached(sql::SET_PLANNING_TOTAL.text())?
+        .execute(named_params! {
+            ":id": job_id,
+            ":owner": owner,
+            ":expected": expected,
+            ":now": crate::clock::ms(now),
+        })?;
+    if changed > 0 {
+        bump_operation_stream(tx)?;
+    }
+    Ok(())
+}
+
+/// Record how many albums `owner`'s running preview job has planned so far.
+pub fn update_planning_progress(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    owner: &str,
+    completed: i64,
+    now: f64,
+) -> rusqlite::Result<()> {
+    let changed = tx
+        .prepare_cached(sql::UPDATE_PLANNING_PROGRESS.text())?
+        .execute(named_params! {
+            ":id": job_id,
+            ":owner": owner,
+            ":completed": completed,
+            ":now": crate::clock::ms(now),
+        })?;
+    if changed > 0 {
+        bump_operation_stream(tx)?;
+    }
+    Ok(())
 }
 
 /// `owner`'s running job checked its work and waits for a person, its
@@ -534,6 +667,9 @@ pub fn report_ready(
     let changed = tx
         .prepare_cached(sql::REPORT_READY.text())?
         .execute(named_params! { ":id": job_id, ":owner": owner, ":code": code, ":now": crate::clock::ms(now) })?;
+    if changed == 1 {
+        bump_operation_stream(tx)?;
+    }
     Ok(changed == 1)
 }
 
@@ -548,6 +684,9 @@ pub fn cancel_ready(
     let changed = tx
         .prepare_cached(sql::CANCEL_READY.text())?
         .execute(named_params! { ":id": job_id, ":code": code, ":now": crate::clock::ms(now) })?;
+    if changed == 1 {
+        bump_operation_stream(tx)?;
+    }
     Ok(changed == 1)
 }
 
@@ -558,9 +697,13 @@ pub fn complete_ready(
     code: &str,
     now: f64,
 ) -> rusqlite::Result<()> {
-    tx.prepare_cached(sql::COMPLETE_READY.text())?
-        .execute(named_params! { ":id": job_id, ":code": code, ":now": crate::clock::ms(now) })
-        .map(drop)
+    let changed = tx
+        .prepare_cached(sql::COMPLETE_READY.text())?
+        .execute(named_params! { ":id": job_id, ":code": code, ":now": crate::clock::ms(now) })?;
+    if changed > 0 {
+        bump_operation_stream(tx)?;
+    }
+    Ok(())
 }
 
 /// Set a management preview aside, under the revision the caller saw:
@@ -580,6 +723,9 @@ pub fn discard_preview(
             ":revision": expected_revision,
             ":now": crate::clock::ms(now),
         })?;
+    if changed == 1 {
+        bump_operation_stream(tx)?;
+    }
     Ok(changed == 1)
 }
 
@@ -590,6 +736,8 @@ pub enum ControlChange {
     Request(ControlRequest),
     /// Stop now: nothing is running the job.
     StopNow,
+    /// Cancel and discard a ready management preview so it cannot be resumed.
+    DiscardPreview,
     /// Queue it again from the start, every work item pending.
     Restart,
     /// Queue it again for its failed work.
@@ -617,9 +765,13 @@ pub fn control(
                         ":revision": expected_revision,
                         ":now": crate::clock::ms(now),
                     })?;
+            if changed == 1 {
+                bump_operation_stream(tx)?;
+            }
             return Ok(changed == 1);
         }
         ControlChange::StopNow => sql::CONTROL_STOP_NOW,
+        ControlChange::DiscardPreview => sql::CONTROL_DISCARD_PREVIEW,
         ControlChange::Restart => {
             tx.prepare_cached(sql::WORK_RESET_ALL.text())?
                 .execute(named_params! { ":job": job_id, ":now": crate::clock::ms(now) })?;
@@ -635,6 +787,9 @@ pub fn control(
     let changed = tx
         .prepare_cached(statement.text())?
         .execute(named_params! { ":id": job_id, ":revision": expected_revision, ":now": crate::clock::ms(now) })?;
+    if changed == 1 {
+        bump_operation_stream(tx)?;
+    }
     Ok(changed == 1)
 }
 
@@ -642,11 +797,53 @@ pub fn control(
 // Work items.
 // ---------------------------------------------------------------------------
 
+/// Clear backoff on queued management jobs waiting on publish recovery so
+/// they claim immediately once a bundle settles.
+pub fn wake_waiting_on_recovery(tx: &Transaction<'_>, reason: &str) -> rusqlite::Result<usize> {
+    tx.prepare_cached(sql::WAKE_WAITING_ON_RECOVERY.text())?
+        .execute(named_params! { ":reason": reason })
+}
+
+/// Put a job's running work item back to pending with `reason`, without
+/// releasing the job lease itself, so another independent item may run.
+pub fn defer_running_work(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    reason: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
+    work_back_to_pending(tx, job_id, Some(reason), now)
+}
+
 /// Start the job's next pending work item: its ordinal.
 pub fn claim_work(tx: &Transaction<'_>, job_id: &str, now: f64) -> rusqlite::Result<Option<i64>> {
     let ordinal: Option<i64> = tx
         .prepare_cached(sql::NEXT_WORK.text())?
         .query_row(named_params! { ":job": job_id }, |row| row.get(0))
+        .optional()?;
+    if let Some(ordinal) = ordinal {
+        tx.prepare_cached(sql::START_WORK.text())?.execute(
+            named_params! { ":job": job_id, ":ordinal": ordinal, ":now": crate::clock::ms(now) },
+        )?;
+    }
+    Ok(ordinal)
+}
+
+/// Start the job's next pending work item at or after `min_ordinal`: its
+/// ordinal. Used when an earlier work item is deferred so independent later
+/// items can still make progress.
+pub fn claim_work_from(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    min_ordinal: i64,
+    now: f64,
+) -> rusqlite::Result<Option<i64>> {
+    let ordinal: Option<i64> = tx
+        .prepare_cached(sql::NEXT_WORK_FROM.text())?
+        .query_row(
+            named_params! { ":job": job_id, ":min_ordinal": min_ordinal },
+            |row| row.get(0),
+        )
         .optional()?;
     if let Some(ordinal) = ordinal {
         tx.prepare_cached(sql::START_WORK.text())?.execute(
@@ -725,9 +922,10 @@ pub fn finish_work(
             ":result": result_json,
             ":now": crate::clock::ms(now),
         })?;
-    tx.prepare_cached(sql::COUNT_WORK.text())?
-        .execute(named_params! { ":job": job_id, ":state": state, ":now": crate::clock::ms(now) })
-        .map(drop)
+    tx.prepare_cached(sql::COUNT_WORK.text())?.execute(
+        named_params! { ":job": job_id, ":state": state, ":now": crate::clock::ms(now) },
+    )?;
+    bump_operation_stream(tx)
 }
 
 /// Record the outcome of the job's running work. A `None` result keeps

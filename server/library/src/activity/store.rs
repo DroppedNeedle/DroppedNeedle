@@ -16,7 +16,7 @@ use super::sql::{
 };
 use crate::clock::at_secs;
 use crate::identify::models::JobState;
-use crate::jobs::{OperationKind, OperationState};
+use crate::jobs::{ControlRequest, OperationKind, OperationState};
 
 /// Deferred jobs the activity card lists by name, at most this many.
 const DEFERRED_JOB_LIMIT: i64 = 20;
@@ -313,11 +313,16 @@ pub struct OperationWork {
     pub id: String,
     pub kind: OperationKind,
     /// A repair's purpose (`existing_matches`, `management_readiness`,
-    /// `catalog_identity_hygiene`).
+    /// `catalog_identity_hygiene`) or a management job's mode (`preview`,
+    /// `apply`, `undo`, `restore`).
     pub purpose: Option<String>,
-    /// A repair's phase: `dry_run` (checking) or `apply`.
+    /// A repair's phase (`dry_run`, `apply`) or a management job's phase
+    /// (`planning`, `applying`, `undoing`, `restoring`).
     pub phase: Option<String>,
+    /// Pinned profile name for a management job, when present.
+    pub profile_name: Option<String>,
     pub state: OperationState,
+    pub control_request: ControlRequest,
     pub expected: u64,
     pub completed: u64,
     pub succeeded: u64,
@@ -338,7 +343,9 @@ pub fn operation_work(conn: &Connection) -> rusqlite::Result<Vec<OperationWork>>
                 kind: job.kind,
                 purpose: job.purpose,
                 phase: job.phase,
+                profile_name: job.profile_name,
                 state: job.state,
+                control_request: job.control_request,
                 expected: count(job.expected_work_count),
                 completed: count(job.completed_count),
                 succeeded: count(job.succeeded_count),

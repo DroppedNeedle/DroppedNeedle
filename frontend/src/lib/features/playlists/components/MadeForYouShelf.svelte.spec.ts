@@ -104,6 +104,30 @@ describe('the Made for you shelf', () => {
 		await expect.element(page.getByText('Skipped while thin: Never played')).toBeVisible();
 	});
 
+	it('places Needle Drop first among rotation lists and labels it This year', async () => {
+		fakeApi({ 'GET /api/v3/me/rotation': STATUS });
+		const needleDrop = list('pl-needle', 'Needle Drop 2026', {
+			idea: 'needle_drop',
+			decade: null,
+			year: 2026,
+			pinned: false,
+			always_on: true,
+			next_change_at: NEXT
+		});
+		await renderWithQuery(MadeForYouShelf, { lists: [...LISTS, needleDrop, MIX] });
+
+		const links = page.getByRole('link').elements();
+		expect(links.map((el) => el.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+			'Your Weekly Mix Each week',
+			'Needle Drop 2026 This year',
+			'Added recently Changes Mon',
+			'The 1990s Changes Mon',
+			'Deep cuts Changes Mon'
+		]);
+		await expect.element(page.getByText('This year')).toBeVisible();
+		expect(page.getByText('Changes Mon').elements()).toHaveLength(3);
+	});
+
 	it('keeps the Weekly Mix and drops the lists on rotation while they are off', async () => {
 		const api = fakeApi({ 'GET /api/v3/me/rotation': { ...STATUS, enabled: false } });
 		await renderWithQuery(MadeForYouShelf, { lists: [...LISTS, MIX] });
