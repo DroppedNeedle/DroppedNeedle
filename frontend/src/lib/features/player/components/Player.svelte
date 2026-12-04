@@ -84,6 +84,8 @@
 		Download
 	} from 'lucide-svelte';
 
+	const nowPlayingHref = withBasePath('/library/local?view=now-playing');
+
 	const floor = $derived(skipByRating.floor);
 	const floorLabel = $derived(
 		floor.minStars > 0 ? `Skip by rating: ${floor.minStars} stars and up` : 'Skip by rating'
@@ -323,21 +325,29 @@
 
 		<div class="dn-player__grid">
 			<div class="dn-player__now" data-part={part('player-bar-now')}>
-				<AlbumImage
-					mbid={!np.coverUrl && np.sourceType !== 'local' && isValidMbid(np.albumId)
-						? np.albumId
-						: ''}
-					customUrl={np.coverUrl ?? null}
-					alt={np.albumName}
-					size="full"
-					requestSize={250}
-					lazy={false}
-					rounded="sm"
-					className="dn-player__cover"
-				/>
+				<a href={nowPlayingHref} class="dn-player__cover-link" aria-label="Open Now Playing">
+					<AlbumImage
+						mbid={!np.coverUrl && np.sourceType !== 'local' && isValidMbid(np.albumId)
+							? np.albumId
+							: ''}
+						customUrl={np.coverUrl ?? null}
+						alt=""
+						size="full"
+						requestSize={250}
+						lazy={false}
+						rounded="sm"
+						className="dn-player__cover"
+					/>
+				</a>
 				<div class="min-w-0">
 					<p class="truncate text-[0.9375rem] leading-tight font-bold md:text-base">
-						{#if np.trackName}{np.trackName}{:else}{@render albumName()}{/if}
+						{#if np.trackName}
+							<a href={nowPlayingHref} class="dn-player__link" title="Open Now Playing">
+								{np.trackName}
+							</a>
+						{:else}
+							{@render albumName()}
+						{/if}
 					</p>
 					<p class="truncate text-xs text-muted md:text-[0.8125rem]">
 						{#if np.trackName}{@render albumName()}<span class="px-1" aria-hidden="true">
@@ -744,10 +754,14 @@
 		align-items: center;
 		gap: 0.75rem;
 	}
+	.dn-player__cover-link {
+		display: block;
+		flex-shrink: 0;
+	}
+
 	.dn-player__now :global(.dn-player__cover) {
 		width: 3.25rem;
 		height: 3.25rem;
-		flex-shrink: 0;
 	}
 
 	.dn-player__link:hover {

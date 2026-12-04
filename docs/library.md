@@ -190,6 +190,8 @@ Ratings are kept per account, and they are the same ratings Subsonic apps show a
 
 The player bar shows the heart and stars of the track playing, under its name; on a narrower screen only the heart, and on a phone the heart sits left of Previous. On a phone a queue tab above the bar, beside Close player, opens the queue, and the Listening Room is in the More menu while Local Files is on and not hidden. A Jellyfin, Navidrome or Plex track rates its copy in your library, and one with no library copy shows neither. The Listening Room's deck shows the same heart and stars under the track's title and artist, at every width.
 
+Click the artwork or track title in the player bar to open Now Playing in the Listening Room. The back button returns to the page you were browsing while playback continues.
+
 In the player bar and on the deck, the artist and album names link to their pages. An album links when it has a MusicBrainz match, or when it is a local album on a track from your library.
 
 Repeat, right of Next in the player bar and beside Shuffle in the Listening Room, cycles through off, the queue and this track. "Repeat: queue" starts the queue again from the top after its last track and keeps every track it played; with Shuffle on, each time round is shuffled afresh, and Previous on the first track goes to the last. "Repeat: this track" plays the track again when it ends, while Next and Previous still move on. Skip by rating (below) still applies each time round, so playback stops when nothing in the queue passes. Repeat is off while a station plays, and it is kept per account in this browser. On a phone it is in the Listening Room.

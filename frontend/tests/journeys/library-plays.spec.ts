@@ -42,4 +42,14 @@ test('a scanned library folder shows its album, and the album plays', async ({ p
 	await expect
 		.poll(() => page.evaluate(() => (window as unknown as { __played: string[] }).__played))
 		.toContainEqual(expect.stringContaining('/api/v3/stream/'));
+
+	const albumPage = page.url();
+	await page.getByRole('link', { name: 'Open Now Playing', exact: true }).press('Enter');
+	await expect(page).toHaveURL(/\/library\/local\?view=now-playing$/);
+	await expect(page.getByRole('heading', { name: 'The Listening Room' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Recently Added' })).toBeHidden();
+	await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+	await page.getByRole('button', { name: 'Go back' }).click();
+	await expect(page).toHaveURL(albumPage);
+	await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
 });

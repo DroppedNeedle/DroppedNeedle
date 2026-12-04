@@ -2,6 +2,7 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { browser } from '$app/environment';
+	import { page } from '$app/state';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -20,6 +21,7 @@
 	import HorizontalCarousel from '$lib/ui/HorizontalCarousel.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import BackButton from '$lib/ui/BackButton.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
 	import ContextMenu, { menuTrigger, type MenuPoint } from '$lib/ui/ContextMenu.svelte';
@@ -45,6 +47,7 @@
 	const MBID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 	const isMbid = (id?: string | null): id is string => !!id && MBID_RE.test(id);
 
+	const expanded = $derived(page.url.searchParams.get('view') === 'now-playing');
 	let reducedMotion = $state(false);
 	let queueDrawerOpen = $state(false);
 	// biases the crate toward the era of whatever was last dropped on the deck
@@ -330,11 +333,20 @@
 	const dimmed = $derived(isPlaying && deckFocus.inView && !reducedMotion);
 </script>
 
-<svelte:head><title>Listening Room - DroppedNeedle</title></svelte:head>
+<svelte:head>
+	<title>{expanded ? 'Now Playing' : 'Listening Room'} - DroppedNeedle</title>
+</svelte:head>
 
 <div class="listening-room px-4 pt-4 pb-16 sm:px-6 sm:pt-6 lg:px-8">
+	{#if expanded}
+		<div class="mb-4">
+			<BackButton fallback="/library/local" />
+		</div>
+	{/if}
 	<div
-		class="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] 2xl:grid-cols-[minmax(0,1fr)_24rem]"
+		class="grid grid-cols-1 gap-5 {expanded
+			? ''
+			: 'lg:grid-cols-[minmax(0,1fr)_20rem] 2xl:grid-cols-[minmax(0,1fr)_24rem]'}"
 	>
 		<div bind:this={heroEl} bind:clientHeight={deckHeight} class="min-w-0 self-start">
 			<Turntable
@@ -349,7 +361,7 @@
 			/>
 		</div>
 		<div
-			class="flex flex-col gap-4 lg:h-[var(--deck-h)]"
+			class={expanded ? 'hidden' : 'flex flex-col gap-4 lg:h-[var(--deck-h)]'}
 			style:--deck-h={deckHeight ? `${deckHeight}px` : '44rem'}
 		>
 			<div class="h-[30rem] min-h-0 lg:h-auto lg:flex-[5]">
@@ -381,6 +393,7 @@
 	</div>
 
 	<div
+		class:hidden={expanded}
 		class="mt-12 space-y-12 transition-opacity duration-700 {dimmed ? 'opacity-60' : 'opacity-100'}"
 	>
 		{#snippet shelf(title: string, albums: AlbumCardV3[])}

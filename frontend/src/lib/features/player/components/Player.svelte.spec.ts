@@ -31,6 +31,17 @@ describe("the player bar's seek bar", () => {
 		vi.restoreAllMocks();
 	});
 
+	it('opens Now Playing from the artwork and track title', async () => {
+		await renderWithQuery(Player, {});
+		const href = '/library/local?view=now-playing';
+		await expect
+			.element(page.getByRole('link', { name: 'Open Now Playing', exact: true }))
+			.toHaveAttribute('href', href);
+		await expect
+			.element(page.getByRole('link', { name: playerStore.nowPlaying?.trackName ?? '' }))
+			.toHaveAttribute('href', href);
+	});
+
 	it('seeks to where a drag lets go', async () => {
 		await renderWithQuery(Player, {});
 		await dragSeekBar(await seekBar(), 0.75);
