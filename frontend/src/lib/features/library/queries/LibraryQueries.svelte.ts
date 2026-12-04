@@ -131,6 +131,7 @@ export interface LibraryArtistsParams {
 	/** Only artists the caller rated: this many stars, see `ratingMode`. */
 	rating?: number;
 	ratingMode?: LibraryV3ArtistsParams['ratingMode'];
+	includeMyPlays?: boolean;
 	favorites?: boolean;
 }
 
@@ -144,6 +145,7 @@ export function libraryArtistParams(
 		...(params.sortBy === 'hearted' ? {} : { sort: params.sortBy, order: params.sortOrder }),
 		q: params.q || undefined,
 		scope: params.scope,
+		...(params.includeMyPlays ? { includeMyPlays: true } : {}),
 		...(params.minTracks && params.minTracks > 1
 			? { minTracks: params.minTracks, ...(params.tracksBelow ? { tracksBelow: true } : {}) }
 			: {}),

@@ -687,6 +687,7 @@ impl LocalCatalog {
         limit: u64,
         after: &After,
         bounds: &ArtistBounds,
+        user_id: &str,
     ) -> Result<ArtistKeyedListing, StoreError> {
         let keys = if favorites_of.is_some() {
             sql::favorite_artist_keys(sort, descending)
@@ -697,6 +698,9 @@ impl LocalCatalog {
         let mut names: Vec<Value> = favorites_value(favorites_of, sort == ArtistSort::Favorited)
             .into_iter()
             .collect();
+        if sort == ArtistSort::MyPlays {
+            names.push(Value::Text(user_id.to_owned()));
+        }
         names.extend(name_filter(q));
         // The page names the bounds only when they filter, after its walk.
         let bound_values = artist_bound_values(bounds, scope);

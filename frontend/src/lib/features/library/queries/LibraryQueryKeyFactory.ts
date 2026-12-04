@@ -32,6 +32,7 @@ export interface LibraryV3AlbumsParams {
 }
 
 export interface LibraryV3ArtistsParams {
+	includeMyPlays?: boolean;
 	limit: number;
 	sort?: Schemas['ArtistListSort'];
 	order?: Schemas['ListOrder'];

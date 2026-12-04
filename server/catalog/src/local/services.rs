@@ -234,6 +234,7 @@ fn artist_sort(sort: Option<ArtistListSort>, favorites: bool) -> ArtistSort {
         Some(ArtistListSort::AlbumCount) => ArtistSort::AlbumCount,
         Some(ArtistListSort::AppearanceCount) => ArtistSort::AppearanceCount,
         Some(ArtistListSort::DateAdded) => ArtistSort::DateAdded,
+        Some(ArtistListSort::MyPlays) => ArtistSort::MyPlays,
     }
 }
 
@@ -835,7 +836,9 @@ pub async fn list_artists(
     // most come first; the tag turns a cursor from before them into a 400.
     let kept = match sort {
         ArtistSort::AlbumCount | ArtistSort::AppearanceCount => "/kept",
-        ArtistSort::Name | ArtistSort::DateAdded | ArtistSort::Favorited => "",
+        ArtistSort::Name | ArtistSort::DateAdded | ArtistSort::Favorited | ArtistSort::MyPlays => {
+            ""
+        }
     };
     let order = list_order(
         format!("artists/{scope:?}/{sort:?}/{descending}{kept}"),
@@ -858,11 +861,17 @@ pub async fn list_artists(
             limit,
             &after,
             &artist_bounds(query, user_id)?,
+            user_id,
         )
         .await?;
     let ids: Vec<String> = page.items.iter().map(|record| record.id.clone()).collect();
     let favorites = favorites_for(deps, user_id, "artist", &ids).await?;
     let missing = artists_missing_art(deps, &page.items).await?;
+    let plays = if sort == ArtistSort::MyPlays || query.include_my_plays == Some(true) {
+        Some(deps.catalog.play_stats(user_id, "artist", &ids).await?)
+    } else {
+        None
+    };
     Ok(ArtistPage {
         items: page
             .items
@@ -870,7 +879,14 @@ pub async fn list_artists(
             .map(|record| {
                 let favorite = favorites.contains(&record.id);
                 let art_missing = missing.contains(&record.id);
-                ArtistView::from((record, favorite, art_missing))
+                let history = plays
+                    .as_ref()
+                    .map(|stats| stats.get(&record.id).copied().unwrap_or_default());
+                ArtistView {
+                    my_plays: history.map(|(count, _)| count),
+                    last_played: history.and_then(|(_, last)| last),
+                    ..ArtistView::from((record, favorite, art_missing))
+                }
             })
             .collect(),
         total: page.total,
