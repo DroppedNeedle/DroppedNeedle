@@ -69,6 +69,10 @@ pub const ARTIST_POPULARITY_BATCH: usize = 500;
 /// popularity_release_group_radiohead_post.json, 2026-11-22). ListenBrainz
 /// publishes no limit; raise it only after recording a larger call.
 pub const RELEASE_GROUP_POPULARITY_BATCH: usize = 347;
+/// Most recording ids per popularity POST. No recording call has been
+/// recorded yet, so this reuses the size recorded for the release-group
+/// popularity POST; raise it only after recording a larger recording call.
+pub const RECORDING_POPULARITY_BATCH: usize = RELEASE_GROUP_POPULARITY_BATCH;
 /// Local ceiling on release-group ids per metadata GET: a local safety
 /// bound, not an upstream limit.
 pub const RELEASE_GROUP_BATCH: usize = 25;
@@ -473,6 +477,24 @@ pub struct ArtistPopularity {
     pub listen_count: Option<i64>,
     /// Distinct listeners.
     pub listeners: Option<i64>,
+}
+
+/// One recording's public counts, kept under [`recording_counts_key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecordingCounts {
+    /// Plays.
+    pub listens: u64,
+    /// Distinct listeners behind them; 0 when ListenBrainz gives none.
+    pub listeners: u64,
+}
+
+/// The cache key of one recording's counts, read by search and album pages.
+#[must_use]
+pub fn recording_counts_key(recording_mbid: &str) -> CacheKey {
+    CacheKey::new(
+        Source::ListenBrainz,
+        &["recording_counts", &recording_mbid.trim().to_lowercase()],
+    )
 }
 
 /// One release group's popularity across ListenBrainz. Both counts are
@@ -985,74 +1007,42 @@ impl ListenBrainzClient {
         Ok(counts)
     }
 
-    /// Listen counts for recording MBIDs (`POST /1/popularity/recording`),
-    /// read the way [`Self::release_group_popularity`] reads groups.
+    /// Public listen and listener counts for recording MBIDs (`POST
+    /// /1/popularity/recording`), anonymous, kept row by row under
+    /// [`recording_counts_key`]: search and album pages read the same rows,
+    /// so a recording is read once whichever asks first. Only the ids with
+    /// no row are sent, [`RECORDING_POPULARITY_BATCH`] a call. A row with
+    /// no listen count is kept as "nothing there".
     ///
     /// # Errors
     ///
-    /// The typed failure of the call.
-    pub async fn recording_popularity(
-        &self,
-        recording_mbids: &[String],
-        creds: &ListenBrainzCredentials,
-        priority: RequestPriority,
-    ) -> Result<HashMap<String, i64>, ProviderError> {
-        if recording_mbids.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let mut unique: Vec<&str> = Vec::new();
-        for mbid in recording_mbids {
-            if !unique.contains(&mbid.as_str()) {
-                unique.push(mbid.as_str());
-            }
-        }
-        unique.sort_unstable();
-        let rows = self
-            .fetch_recording_popularity(&unique, creds, priority)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| Some((row.recording_mbid, row.total_listen_count?)))
-            .collect())
-    }
-
-    /// Public listen and listener counts, cached by recording across albums.
-    ///
-    /// # Errors
-    ///
-    /// Returns the provider failure when missing rows cannot be fetched.
+    /// The typed failure of a call, which keeps nothing.
     pub async fn cached_recording_popularity(
         &self,
         cache: &ProviderCacheStore,
         recording_mbids: &[String],
         priority: RequestPriority,
-    ) -> Result<HashMap<String, (u64, u64)>, ProviderError> {
+    ) -> Result<HashMap<String, RecordingCounts>, ProviderError> {
         cache
             .fetch_each(
                 recording_mbids,
-                |id| CacheKey::new(Source::ListenBrainz, &["recording_popularity", id]),
+                recording_counts_key,
                 Policy::LISTENBRAINZ_RECORDING,
                 |missing| async move {
-                    let ids: Vec<&str> = missing.iter().map(String::as_str).collect();
-                    let rows = self
-                        .fetch_recording_popularity(
-                            &ids,
-                            &ListenBrainzCredentials::default(),
-                            priority,
-                        )
-                        .await?;
-                    Ok(rows
-                        .into_iter()
-                        .filter_map(|row| {
-                            Some((
-                                row.recording_mbid,
-                                (
-                                    u64::try_from(row.total_listen_count?).ok()?,
-                                    u64::try_from(row.total_user_count?).ok()?,
-                                ),
-                            ))
-                        })
-                        .collect())
+                    let mut counts = HashMap::new();
+                    for batch in missing.chunks(RECORDING_POPULARITY_BATCH) {
+                        let rows = self.fetch_recording_popularity(batch, priority).await?;
+                        counts.extend(rows.into_iter().filter_map(|row| {
+                            let listens = u64::try_from(row.total_listen_count?).ok()?;
+                            // ListenBrainz answers both counts or neither.
+                            let listeners = row
+                                .total_user_count
+                                .and_then(|count| u64::try_from(count).ok())
+                                .unwrap_or(0);
+                            Some((row.recording_mbid, RecordingCounts { listens, listeners }))
+                        }));
+                    }
+                    Ok(counts)
                 },
             )
             .await
@@ -1060,15 +1050,15 @@ impl ListenBrainzClient {
 
     async fn fetch_recording_popularity(
         &self,
-        ids: &[&str],
-        creds: &ListenBrainzCredentials,
+        ids: &[String],
         priority: RequestPriority,
     ) -> Result<RecordingPopularityAnswer, ProviderError> {
+        // A read sent as POST: sending it twice is safe.
         let request = self
             .post(
                 &["1", "popularity", "recording"],
                 &serde_json::json!({ "recording_mbids": ids }),
-                creds,
+                &ListenBrainzCredentials::default(),
             )?
             .idempotent(true);
         let mut rows = self

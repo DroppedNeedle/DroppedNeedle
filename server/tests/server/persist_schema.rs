@@ -568,7 +568,7 @@ const SHIPPED: &[(&str, &str)] = &[
     ),
     (
         "0199_track_popularity_appearance.sql",
-        "011f45a4b834450f5f60ea7e3fdec87495cb410414c80e5f64377246d80ceaa5",
+        "c0d08cce536ca0c6b431f5f32888d2b0b89e7b9b7a98a92892688c16abd06b28",
     ),
 ];
 
@@ -6395,7 +6395,7 @@ fn state<T: Copy>(
 /// Every state column held to its enum.
 #[rustfmt::skip]
 fn state_columns() -> Vec<StateColumn> {
-    use droppedneedle::appearance::ThemeChoice;
+    use droppedneedle::appearance::{ThemeChoice, TrackPopularityFlames};
     use droppedneedle_acquire::dispatch::DispatchOrigin;
     use droppedneedle_acquire::downloads::landing_rows::ImportOutcome;
     use droppedneedle_acquire::downloads::quarantine::QuarantineReason;
@@ -6568,6 +6568,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("import_runs", "exit_code", &ExitCode::ALL, ExitCode::as_str),
         // app
         state("app_user_appearances", "theme", &ThemeChoice::ALL, ThemeChoice::as_str),
+        state("app_user_appearances", "track_popularity_flames", &TrackPopularityFlames::ALL, TrackPopularityFlames::as_str),
         // auth
         state("auth_api_keys", "scope", &ApiKeyScope::ALL, ApiKeyScope::as_str),
         state("auth_providers", "hash_scheme", &HashScheme::ALL, |scheme| scheme.as_tag()),
@@ -9174,6 +9175,9 @@ fn playlist_folders_upgrade_adds_empty_tables() {
     }
 }
 
+/// 0199 adds `track_popularity_flames` to `app_user_appearances`: a saved
+/// row keeps its fields and shows every flame, and only the three choices
+/// are stored.
 #[test]
 fn track_popularity_upgrade_defaults_existing_appearance() {
     let at = MIGRATIONS
@@ -9193,18 +9197,33 @@ fn track_popularity_upgrade_defaults_existing_appearance() {
              VALUES ('u1', 'dark', 'a {}', 10, 1);",
         )
         .unwrap();
+    let kept = "rowid, user_id, theme, custom_css, custom_css_enabled, css_saved_at, \
+                sidebar_expanded, updated_at";
+    let rows = table_rows(&connection, "app_user_appearances", kept);
 
     let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
-    let row: (String, String, bool, bool, u32) = connection
-        .query_row(
-            "SELECT theme, custom_css, sidebar_expanded, red_flames_enabled, red_flame_min_listeners
-             FROM app_user_appearances WHERE user_id = 'u1'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        row,
-        ("dark".to_owned(), "a {}".to_owned(), true, true, 10_000)
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 199);
+    let flames = texts(
+        &connection,
+        "SELECT track_popularity_flames FROM app_user_appearances WHERE user_id = 'u1'",
+        [],
     );
+    assert_eq!(flames, ["all"]);
+    assert_eq!(
+        table_rows(&connection, "app_user_appearances", kept),
+        rows,
+        "the saved fields are kept"
+    );
+    for (value, kept) in [
+        ("off", true),
+        ("standouts", true),
+        ("all", true),
+        ("some", false),
+    ] {
+        let stored = connection.execute(
+            "UPDATE app_user_appearances SET track_popularity_flames = ?1 WHERE user_id = 'u1'",
+            [value],
+        );
+        assert_eq!(stored.is_ok(), kept, "{value}");
+    }
 }

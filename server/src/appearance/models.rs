@@ -1,11 +1,9 @@
 //! The appearance routes' wire shapes.
 
-use std::num::NonZeroU32;
-
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
-use super::ThemeChoice;
+use super::{ThemeChoice, TrackPopularityFlames};
 
 /// Everything the browser needs to paint the caller's pages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -16,31 +14,12 @@ pub struct MyAppearance {
     pub custom_css: MyCustomCss,
     /// Whether the caller keeps the desktop sidebar expanded.
     pub sidebar_expanded: bool,
-    /// How to mark widely played tracks in the album view.
-    pub track_popularity: TrackPopularityAppearance,
+    /// Which flames album pages show on popular tracks.
+    pub track_popularity_flames: TrackPopularityFlames,
     /// The site's CSS and whether the caller's own applies.
     pub site: SiteAppearance,
     /// False while the caller has saved nothing to their account.
     pub stored: bool,
-}
-
-/// A person's red flame preferences for album tracklists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct TrackPopularityAppearance {
-    /// Show a red flame on recordings that meet the cutoff.
-    pub red_flames_enabled: bool,
-    /// Minimum distinct ListenBrainz listeners. Kept when the switch is off.
-    #[schema(value_type = u32, minimum = 1, maximum = 4294967295.0)]
-    pub red_flame_min_listeners: NonZeroU32,
-}
-
-impl Default for TrackPopularityAppearance {
-    fn default() -> Self {
-        Self {
-            red_flames_enabled: true,
-            red_flame_min_listeners: NonZeroU32::MIN.saturating_add(10_000 - 1),
-        }
-    }
 }
 
 /// A person's own CSS.
@@ -78,10 +57,10 @@ pub struct AppearanceUpdate {
     #[serde(default, deserialize_with = "present")]
     #[schema(nullable = false)]
     pub sidebar_expanded: Option<bool>,
-    /// The red flame switch and listener cutoff.
+    /// Which flames album pages show on popular tracks.
     #[serde(default, deserialize_with = "present")]
     #[schema(nullable = false)]
-    pub track_popularity: Option<TrackPopularityAppearance>,
+    pub track_popularity_flames: Option<TrackPopularityFlames>,
 }
 
 /// A change to a person's own CSS. A field left out keeps its value.

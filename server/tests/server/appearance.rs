@@ -125,46 +125,42 @@ async fn a_refused_change_saves_nothing() {
     app.stop().await;
 }
 
-/// The preference starts at the default, stays on its account across writes
-/// to other appearance fields, and retains its cutoff while turned off.
+/// The flames choice starts at all, stays on its account across writes to
+/// other appearance fields, and refuses a value outside its three.
 #[tokio::test]
-async fn album_popularity_is_an_account_preference() {
+async fn album_flames_are_an_account_preference() {
     let app = TestApp::start("appearance-track-popularity").await;
     let ada = app.login_user("ada").await.authorization;
     let bob = app.login_user("bob").await.authorization;
-    let default = json!({"red_flames_enabled": true, "red_flame_min_listeners": 10000});
-    let off = json!({"red_flames_enabled": false, "red_flame_min_listeners": 25000});
 
     let (_, body) = call(&app, &ada, "GET", MINE, None).await;
-    assert_eq!(body["track_popularity"], default);
+    assert_eq!(body["track_popularity_flames"], json!("all"));
     let (status, body) = call(
         &app,
         &ada,
         "PUT",
         MINE,
-        Some(json!({"track_popularity": off})),
+        Some(json!({"track_popularity_flames": "standouts"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["track_popularity"], off);
+    assert_eq!(body["track_popularity_flames"], json!("standouts"));
     let (status, body) = call(&app, &ada, "PUT", MINE, Some(json!({"theme": "dark"}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["track_popularity"], off);
+    assert_eq!(body["track_popularity_flames"], json!("standouts"));
     let (status, body) = call(
         &app,
         &ada,
         "PUT",
         MINE,
-        Some(json!({"track_popularity": {
-            "red_flames_enabled": true, "red_flame_min_listeners": 0
-        }})),
+        Some(json!({"track_popularity_flames": "some"})),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     let (_, body) = call(&app, &ada, "GET", MINE, None).await;
-    assert_eq!(body["track_popularity"], off);
+    assert_eq!(body["track_popularity_flames"], json!("standouts"));
     let (_, body) = call(&app, &bob, "GET", MINE, None).await;
-    assert_eq!(body["track_popularity"], default);
+    assert_eq!(body["track_popularity_flames"], json!("all"));
     app.stop().await;
 }
 

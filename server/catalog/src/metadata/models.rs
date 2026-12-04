@@ -22,13 +22,21 @@ pub struct AlbumTrackPopularityRequest {
     pub recording_mbids: Vec<String>,
 }
 
-/// ListenBrainz counts and rankings for the displayed album tracklist.
+/// ListenBrainz counts for the displayed album tracklist. A recording
+/// ListenBrainz has no count for is left out.
 #[derive(Debug, Default, Serialize, ToSchema)]
 pub struct AlbumTrackPopularityResponse {
-    /// Up to three standouts, ranked by community plays on this tracklist.
-    pub album_standouts: Vec<String>,
-    /// Distinct listeners, keyed by MusicBrainz recording ID.
-    pub listener_counts: BTreeMap<String, u64>,
+    /// Counts keyed by lowercase MusicBrainz recording ID.
+    pub recordings: BTreeMap<String, RecordingPopularity>,
+}
+
+/// One recording's ListenBrainz counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct RecordingPopularity {
+    /// Plays.
+    pub listens: u64,
+    /// Distinct listeners behind them.
+    pub listeners: u64,
 }
 
 /// How one optional source fared while a page was built. Sources that

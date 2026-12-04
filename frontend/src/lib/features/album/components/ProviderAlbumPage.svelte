@@ -20,7 +20,8 @@
 	import AddToPlaylistModal from '$lib/features/playlists/components/AddToPlaylistModal.svelte';
 	import { ApiError } from '$lib/api/errors';
 	import { createAlbumPageState } from '../state/albumPageState.svelte';
-	import { getAlbumTrackPopularityQuery } from '../queries/AlbumQueries.svelte';
+	import { createTrackPopularity } from '../state/trackPopularity.svelte';
+	import TrackPopularityLegend from '$lib/media/TrackPopularityLegend.svelte';
 	import AlbumHeader from './AlbumHeader.svelte';
 	import AlbumHeroSkeleton from './AlbumHeroSkeleton.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
@@ -80,10 +81,12 @@
 		() => data.albumId,
 		() => requestedCopyId
 	);
-	const popularityQuery = getAlbumTrackPopularityQuery(() =>
-		albumState.renderedTrackSections.flatMap((section) =>
-			section.items.map(({ track }) => track.recording_id)
-		)
+	const popularity = createTrackPopularity(
+		() =>
+			albumState.renderedTrackSections.flatMap((section) =>
+				section.items.map(({ track }) => track.recording_id)
+			),
+		() => albumState.tracksSettled
 	);
 	// The page is keyed by release group, but the library reads take local
 	// album ids: when `?copy=` names one copy, status targets that copy; else
@@ -588,6 +591,7 @@
 								onAlbumLinkUpdate={albumState.handleAlbumLinkUpdate}
 								onQuotaUpdate={albumState.handleQuotaUpdate}
 							/>
+							<TrackPopularityLegend tiers={popularity.legend} />
 						{/snippet}
 						<AlbumTrackList
 							{album}
@@ -606,7 +610,7 @@
 							navidromeTracks={albumState.navidromeTracks}
 							plexTracks={albumState.plexTracks}
 							trackLinks={albumState.trackLinks}
-							popularRecordings={popularityQuery.data}
+							popularRecordings={popularity.tiers}
 							youtubeEnabled={integrations.current.youtube}
 							youtubeApiConfigured={integrations.current.youtube_api}
 							jellyfinEnabled={integrations.current.jellyfin}

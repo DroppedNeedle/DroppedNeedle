@@ -403,6 +403,17 @@ export function createAlbumPageState(
 		}
 		return base;
 	});
+	// Whether `tracksInfo` is the tracklist the page will keep: the default
+	// tracklist has settled, and so has the held copy's edition plan when the
+	// copy holds an edition. Reads keyed on the tracklist wait for it, so
+	// they never go out for the default edition first.
+	const tracksSettled = $derived.by(() => {
+		if (tracksQuery.isPending || libraryStatusQuery.isPending) return false;
+		if (!localAlbumId) return true;
+		if (editionStatusQuery.data?.album_id !== localAlbumId) return editionStatusQuery.isError;
+		if (editionStatusQuery.data.edition_kind !== 'release') return true;
+		return editionPlanQuery.data?.album_id === localAlbumId || editionPlanQuery.isError;
+	});
 	const tracksError = $derived(tracksQuery.isError && !tracksInfo);
 	const renderedTrackSections = $derived(
 		tracksInfo ? buildRenderedTrackSections(tracksInfo.tracks) : []
@@ -804,6 +815,9 @@ export function createAlbumPageState(
 		},
 		get loadingBasic() {
 			return basicQuery.isPending;
+		},
+		get tracksSettled() {
+			return tracksSettled;
 		},
 		get loadingTracks() {
 			return tracksQuery.isPending;

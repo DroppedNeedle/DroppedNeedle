@@ -21,6 +21,7 @@
 
 	interface Props {
 		tracks: TrackView[];
+		/** Flames by lowercase recording id; left out, the rows keep no flame slot. */
 		popularRecordings?: TrackPopularityTiers;
 		/** A sentence about a file, by track id, shown on its row. */
 		notes?: Map<string, string>;
@@ -88,7 +89,18 @@
 				<span class="w-8 shrink-0 text-center text-sm text-muted tabular-nums">
 					{track.disc_number}.{track.track_number}
 				</span>
-				<div class="order-last flex basis-full items-center gap-2 pb-1 pl-10 sm:contents">
+				{#if popularRecordings}
+					<TrackPopularityBadge
+						tier={track.recording_mbid
+							? popularRecordings[track.recording_mbid.toLowerCase()]
+							: undefined}
+					/>
+				{/if}
+				<div
+					class="order-last flex basis-full items-center gap-2 pb-1 {popularRecordings
+						? 'pl-16'
+						: 'pl-10'} sm:contents"
+				>
 					<div class="shrink-0 sm:order-1 sm:w-[5.5rem]">
 						<LibraryFormatBadge format={track.format} bitrate={track.bit_rate} size="badge-xs" />
 					</div>
@@ -99,14 +111,7 @@
 					</span>
 				</div>
 				<div class="order-2 min-w-0 flex-1 py-1">
-					<p class="text-[0.9375rem] leading-snug font-semibold break-words">
-						{track.title}
-						{#if track.recording_mbid}
-							<TrackPopularityBadge
-								tier={popularRecordings?.[track.recording_mbid.toLowerCase()]}
-							/>
-						{/if}
-					</p>
+					<p class="text-[0.9375rem] leading-snug font-semibold break-words">{track.title}</p>
 					<a
 						href={artistHref(track.artist_mbid ?? track.artist_id ?? '')}
 						class="text-xs text-muted hover:underline"

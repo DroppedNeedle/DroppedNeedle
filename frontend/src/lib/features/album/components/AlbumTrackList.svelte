@@ -48,6 +48,7 @@
 	interface Props {
 		album: AlbumBasicInfo;
 		renderedTrackSections: RenderedTrackSection[];
+		/** Flames by lowercase recording id; left out, the rows keep no flame slot. */
 		popularRecordings?: TrackPopularityTiers;
 		trackLinkMap: Map<string, YouTubeTrackLink>;
 		jellyfinMatch: RemoteMatch | null;
@@ -301,15 +302,17 @@
 							{track.position}
 						{/if}
 					</div>
+					{#if popularRecordings}
+						<TrackPopularityBadge
+							tier={track.recording_id
+								? popularRecordings[track.recording_id.toLowerCase()]
+								: undefined}
+						/>
+					{/if}
 
 					<div class="order-2 min-w-0 flex-1 py-1">
 						<div class="text-[0.9375rem] leading-snug font-semibold break-words">
 							{track.title}
-							{#if track.recording_id}
-								<TrackPopularityBadge
-									tier={popularRecordings?.[track.recording_id.toLowerCase()]}
-								/>
-							{/if}
 						</div>
 						{#if libMeta?.artist_name && libMeta.artist_name !== album.artist_name}
 							<div class="text-xs text-muted">{libMeta.artist_name}</div>
@@ -320,7 +323,9 @@
 					</div>
 
 					<div
-						class="order-last flex basis-full items-center gap-2 pb-1 pl-8 empty:hidden sm:contents"
+						class="order-last flex basis-full items-center gap-2 pb-1 {popularRecordings
+							? 'pl-14'
+							: 'pl-8'} empty:hidden sm:contents"
 					>
 						{#if libMeta || reserveFormat}
 							<div class="shrink-0 sm:order-1 sm:w-[5.5rem]">

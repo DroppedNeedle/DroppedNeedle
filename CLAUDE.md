@@ -1309,7 +1309,9 @@ Run from the repo root. `make help` lists every target.
   sideways) and `folder` look (paper divider tabs over a paper panel, the
   current one joined to it); in `src/lib/media` the one album and artist
   tile, `MediaTile` (`wrapName` in a dense artist grid) and
-  `MediaTileSkeleton`): do not
+  `MediaTileSkeleton`, and `TrackPopularityBadge` (a tracklist row's flame
+  in a fixed slot after the number: filled for widely played, outline for
+  an album standout) with `TrackPopularityLegend` for the panel's head): do not
   hand-write a button, a card, a text input, a modal, a confirm, a form row,
   a `<dialog>` or a query's loading, error and empty branches (lint refuses
   a `<dialog>` outside `src/lib/ui` and any `confirm()`). Lint refuses a raw

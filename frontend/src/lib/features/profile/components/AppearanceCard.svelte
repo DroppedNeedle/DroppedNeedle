@@ -1,4 +1,4 @@
-<!-- Profile > Appearance: the theme cards and the person's own CSS. -->
+<!-- Profile > Appearance: the theme cards, album page flames and the person's own CSS. -->
 <script lang="ts">
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import CustomCssSection from './CustomCssSection.svelte';

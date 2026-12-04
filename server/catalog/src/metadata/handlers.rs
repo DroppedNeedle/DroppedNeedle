@@ -288,14 +288,14 @@ pub async fn album_tracks(
     answer(deps.catalog.album_tracks(&id).await)
 }
 
-/// The most played recordings on the displayed tracklist.
+/// ListenBrainz counts for the recordings on the displayed tracklist.
 #[utoipa::path(
     post,
     tag = "catalog",
     path = "/api/v3/albums/track-popularity",
     request_body = AlbumTrackPopularityRequest,
     responses(
-        (status = 200, description = "Popular recordings on this tracklist", body = AlbumTrackPopularityResponse),
+        (status = 200, description = "Counts for the recordings on this tracklist", body = AlbumTrackPopularityResponse),
         (status = 400, description = "Invalid recording MBID or too many recordings"),
         (status = 401, description = "Not authenticated"),
         (status = 503, description = "ListenBrainz unavailable"),
