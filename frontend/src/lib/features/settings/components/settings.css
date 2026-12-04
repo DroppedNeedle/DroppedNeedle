@@ -9,7 +9,8 @@
 	flex-direction: column;
 	gap: 1.5rem;
 }
-.dn-set-pane > * {
+/* Root-level modal dialogs keep daisyUI's full-viewport backdrop width. */
+.dn-set-pane > :not(dialog) {
 	min-width: 0;
 	max-width: 68rem;
 }
