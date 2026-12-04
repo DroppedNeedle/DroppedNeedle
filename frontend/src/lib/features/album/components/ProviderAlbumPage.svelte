@@ -4,6 +4,8 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { GitMerge } from 'lucide-svelte';
+	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
+	import ShareLinkModal from '$lib/features/profile/components/ShareLinkModal.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import BackButton from '$lib/ui/BackButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -120,6 +122,24 @@
 	const openCopyEmpty = $derived(
 		Boolean(localAlbumQuery.data && localAlbumQuery.data.track_count === 0)
 	);
+	const shareLink = createShareLink();
+	const trackMenuItems: typeof albumState.getTrackContextMenuItems = (
+		track,
+		resolvedLocal,
+		resolvedJellyfin,
+		resolvedNavidrome = null,
+		resolvedPlex = null
+	) =>
+		albumState.getTrackContextMenuItems(
+			track,
+			resolvedLocal,
+			resolvedJellyfin,
+			resolvedNavidrome,
+			resolvedPlex,
+			shareLink.can && resolvedLocal
+				? () => void shareLink.share('track', resolvedLocal.track_file_id)
+				: undefined
+		);
 	const canForgetEmpty = $derived(
 		Boolean(authStore.isAdmin && openCopyEmpty && localAlbumQuery.data?.can_forget)
 	);
@@ -366,6 +386,9 @@
 			{localAlbumId}
 			{localCopies}
 			noLocalFiles={openCopyEmpty}
+			onshare={shareLink.can && localAlbumId && localAlbumQuery.data && !openCopyEmpty
+				? () => void shareLink.share('album', localAlbumId)
+				: undefined}
 			onforget={canForgetEmpty ? () => (forgetDialogOpen = true) : undefined}
 			onorganize={authStore.isAdmin && localAlbumQuery.data && !openCopyEmpty
 				? (action) => void startOrganization(action)
@@ -599,7 +622,7 @@
 							onPlaySourceTrack={albumState.playSourceTrack}
 							onTrackGenerated={albumState.handleTrackGenerated}
 							onQuotaUpdate={albumState.handleQuotaUpdate}
-							getTrackContextMenuItems={albumState.getTrackContextMenuItems}
+							getTrackContextMenuItems={trackMenuItems}
 						/>
 					</PaperPanel>
 					<AddToPlaylistModal bind:this={albumState.playlistModalRef} />
@@ -694,6 +717,8 @@
 		onclose={albumState.closeRemoveFileDialog}
 	/>
 {/if}
+
+<ShareLinkModal link={shareLink} />
 
 {#if albumState.showDeleteModal && albumState.album}
 	<DeleteAlbumModal

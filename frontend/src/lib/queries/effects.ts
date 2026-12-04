@@ -258,10 +258,11 @@ export const EFFECTS = {
 	appPasswordRosterChanged: (): Sweep[] => [
 		{ key: ConnectAppsQueryKeyFactory.adminAppPasswords() }
 	],
-	/** The connect-apps settings, and whether the web player's tracks are converted. */
+	/** The connect-apps settings, whether the web player's tracks are converted, and who may share. */
 	connectAppsSettingsChanged: (): Sweep[] => [
 		{ key: ConnectAppsQueryKeyFactory.settings() },
-		{ key: ConnectAppsQueryKeyFactory.conversion() }
+		{ key: ConnectAppsQueryKeyFactory.conversion() },
+		{ everyScope: [ConnectAppsQueryKeyFactory.feature, 'shares'] }
 	],
 	/** The apps that may sign in through the browser. */
 	appConnectSettingsChanged: (): Sweep[] => [{ key: ConnectAppsQueryKeyFactory.appConnect() }],

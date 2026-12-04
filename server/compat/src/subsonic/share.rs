@@ -172,6 +172,16 @@ pub(crate) enum Unshareable {
     Store(CompatError),
 }
 
+/// What a share is made of: its songs, and the name of the one song, album
+/// or playlist it was made from.
+pub(crate) struct Shared {
+    /// Song ids in order, each once.
+    pub songs: Vec<String>,
+    /// The song's title, the album's or the playlist's name, when one thing
+    /// was shared and it has one.
+    pub name: Option<String>,
+}
+
 /// The songs `items` name, in order and each once: a song, every song of an
 /// album, or every song of a playlist `user_id` may see, as they are in the
 /// library now.
@@ -179,7 +189,9 @@ pub(crate) async fn songs_for(
     store: &SubsonicStore,
     user_id: &str,
     items: Vec<(IdKind, String)>,
-) -> Result<Vec<String>, Unshareable> {
+) -> Result<Shared, Unshareable> {
+    let single = items.len() == 1;
+    let mut name = None;
     let current = |kind: IdKind, id: String| async move {
         Ok::<_, Unshareable>(
             store
@@ -202,6 +214,7 @@ pub(crate) async fn songs_for(
                 if tracks.is_empty() {
                     return Err(Unshareable::NotFound("Album not found"));
                 }
+                name = tracks.first().and_then(|track| track.album_title.clone());
                 songs.extend(tracks.into_iter().map(|track| track.file_id));
             }
             IdKind::Playlist => {
@@ -210,6 +223,7 @@ pub(crate) async fn songs_for(
                     .await
                     .map_err(Unshareable::Store)?
                     .ok_or(Unshareable::NotFound("Playlist not found"))?;
+                name = Some(detail.record.name.clone());
                 songs.extend(
                     detail
                         .tracks
@@ -242,7 +256,16 @@ pub(crate) async fn songs_for(
     if songs.len() > MAX_SHARE_TRACKS {
         return Err(Unshareable::TooMany);
     }
-    Ok(songs)
+    if name.is_none() {
+        name = songs
+            .first()
+            .and_then(|fid| found.get(fid))
+            .map(|track| track.title.clone());
+    }
+    Ok(Shared {
+        name: name.filter(|name| single && !name.is_empty()),
+        songs,
+    })
 }
 
 /// The songs `ids` name, as [`songs_for`] reads them. Anything else is 70.
@@ -253,6 +276,7 @@ async fn songs_of(ctx: &Ctx<'_>, ids: &[String]) -> Result<Vec<String>, Subsonic
         .collect::<Result<Vec<_>, _>>()?;
     songs_for(ctx.store, ctx.user()?.user_id(), items)
         .await
+        .map(|shared| shared.songs)
         .map_err(|why| match why {
             Unshareable::NotFound(message) => SubsonicError::new(NOT_FOUND, message),
             Unshareable::TooMany => too_many(),

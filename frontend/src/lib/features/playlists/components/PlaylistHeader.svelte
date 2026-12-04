@@ -45,6 +45,7 @@
 		Radio
 	} from 'lucide-svelte';
 	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
+	import ShareLinkModal from '$lib/features/profile/components/ShareLinkModal.svelte';
 	import { startRadio } from '$lib/features/player/playback/launchRadio';
 	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
 	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
@@ -254,12 +255,12 @@
 			items.push({
 				label: 'Share link',
 				icon: Link,
-				onclick: () => void shareLink.share('playlist', playlist.id, playlist.name)
+				onclick: () => void shareLink.share('playlist', playlist.id)
 			});
 		}
 		if (canEdit) {
 			items.push({ label: 'Edit name', icon: PencilLine, onclick: startEditName });
-			items.push({ label: 'Share', icon: Users, onclick: () => onshare?.() });
+			items.push({ label: 'Share with users', icon: Users, onclick: () => onshare?.() });
 		}
 		// A playlist shared with the caller; leaving a public one hides nothing.
 		if (!playlist.is_owner && !playlist.is_public) {
@@ -485,6 +486,8 @@
 </section>
 
 <PlaylistExportModal bind:this={exportModal} playlistId={playlist.id} />
+
+<ShareLinkModal link={shareLink} />
 
 <PlaylistDiscoveryModal
 	bind:open={discoverModalOpen}

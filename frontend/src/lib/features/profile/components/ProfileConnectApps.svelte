@@ -385,54 +385,6 @@
 />
 
 <style>
-	.ca-head {
-		display: flex;
-		width: 100%;
-		align-items: center;
-		gap: 1rem;
-		padding: 0.875rem 1rem;
-		border-radius: inherit;
-		cursor: pointer;
-	}
-	.ca-head:hover {
-		background-color: color-mix(in oklab, var(--color-base-content) 5%, transparent);
-	}
-	.ca-head:focus-visible {
-		outline: 3px solid var(--dn-focus);
-		outline-offset: 2px;
-	}
-	.ca-head[aria-expanded='true'] :global(.ca-chevron) {
-		rotate: 180deg;
-	}
-	.ca-title {
-		flex: 1;
-		text-align: left;
-		font-family: var(--font-mono);
-		font-size: 1rem;
-		font-weight: 600;
-		letter-spacing: 0.22em;
-		text-transform: uppercase;
-	}
-	@media (max-width: 639px) {
-		.ca-title {
-			font-size: 0.875rem;
-			letter-spacing: 0.14em;
-		}
-	}
-	.ca-count {
-		font-family: var(--font-mono);
-		font-size: 0.9375rem;
-		font-weight: 600;
-		letter-spacing: 0.12em;
-	}
-	.ca-table th {
-		font-family: var(--font-mono);
-		font-size: 0.6875rem;
-		font-weight: 600;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
-		color: var(--color-base-content);
-	}
 	.ca-proto {
 		display: flex;
 		align-items: center;

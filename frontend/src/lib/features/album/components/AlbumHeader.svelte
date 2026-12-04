@@ -13,6 +13,7 @@
 		FolderCog,
 		FolderSync,
 		FolderTree,
+		Link,
 		Play,
 		Plus,
 		Radio,
@@ -71,6 +72,8 @@
 		localCopies?: AlbumView[];
 		/** True when the open local copy has zero files, even when `localCopies` is filtered empty. */
 		noLocalFiles?: boolean;
+		/** Offered in the `...` menu after Start radio: a share link to the open local copy. */
+		onshare?: () => void;
 		/** Offered to admins in the `...` menu on an empty, forgettable local copy. */
 		onforget?: () => void;
 		/** Offered to admins in the `...` menu when a live local copy is open. */
@@ -128,6 +131,7 @@
 		localAlbumId = '',
 		localCopies = [],
 		noLocalFiles = false,
+		onshare,
 		onforget,
 		onorganize,
 		onmanagefiles,
@@ -257,6 +261,9 @@
 				icon: Radio,
 				onclick: () => void startRadio({ seed_type: 'album', seed_id: album.musicbrainz_id })
 			});
+		}
+		if (onshare) {
+			items.push({ label: 'Share link', icon: Link, onclick: onshare });
 		}
 		if (inLibrary || isRequested) {
 			items.push({

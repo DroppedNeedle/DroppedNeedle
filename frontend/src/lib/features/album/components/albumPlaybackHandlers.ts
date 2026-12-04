@@ -21,7 +21,7 @@ import { launchRemotePlayback } from '$lib/features/player/playback/launchRemote
 import { launchLocalPlayback } from '$lib/features/player/playback/launchLocalPlayback';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
-import { ListPlus, ListStart, ListMusic, Download, Radio, Trash2 } from 'lucide-svelte';
+import { ListPlus, ListStart, ListMusic, Download, Link, Radio, Trash2 } from 'lucide-svelte';
 import { startRadio } from '$lib/features/player/playback/launchRadio';
 import {
 	downloadAlbumArchive,
@@ -183,7 +183,8 @@ export function getTrackContextMenuItems(
 	resolvedPlex: RemoteTrack | null,
 	playlistModalRef: { open: (tracks: QueueItem[]) => void } | null,
 	showDownload: boolean = true,
-	onRemoveLocalFile?: (fileId: string) => void
+	onRemoveLocalFile?: (fileId: string) => void,
+	onShare?: () => void
 ): MenuItem[] {
 	const queueItem = buildTrackQueueItem(
 		track,
@@ -236,6 +237,13 @@ export function getTrackContextMenuItems(
 					v3('/api/v3/download/local/track/{id}', { path: { id: resolvedLocal.track_file_id } }),
 					track.title
 				)
+		});
+	}
+	if (resolvedLocal && onShare) {
+		items.push({
+			label: 'Share link',
+			icon: Link,
+			onclick: onShare
 		});
 	}
 	if (resolvedLocal && onRemoveLocalFile) {

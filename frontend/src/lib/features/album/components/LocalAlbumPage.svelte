@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { Check, Disc3, FileUp, FolderCog, FolderTree, Link, Play, Trash2 } from 'lucide-svelte';
 	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
+	import ShareLinkModal from '$lib/features/profile/components/ShareLinkModal.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import NoFilesBadge from '$lib/features/library/components/NoFilesBadge.svelte';
 	import LocalIdentityBadge from '$lib/features/library/components/LocalIdentityBadge.svelte';
@@ -160,7 +161,7 @@
 			sample_rate: track.sample_rate ?? null,
 			channels: track.channels ?? null
 		};
-		const items = getTrackContextMenuItems(
+		return getTrackContextMenuItems(
 			{ position: track.track_number, disc_number: track.disc_number, title: track.title },
 			albumForMenu,
 			resolvedLocal,
@@ -168,16 +169,10 @@
 			null,
 			null,
 			playlistModal,
-			downloadAllowed
+			downloadAllowed,
+			undefined,
+			shareLink.can ? () => void shareLink.share('track', track.id) : undefined
 		);
-		if (shareLink.can) {
-			items.push({
-				label: 'Share link',
-				icon: Link,
-				onclick: () => void shareLink.share('track', track.id, track.title)
-			});
-		}
-		return items;
 	}
 
 	const formatLabel = $derived.by(() => {
@@ -218,7 +213,7 @@
 			items.push({
 				label: 'Share link',
 				icon: Link,
-				onclick: () => void shareLink.share('album', shared.id, shared.title)
+				onclick: () => void shareLink.share('album', shared.id)
 			});
 		}
 		if (authStore.isAdmin) {
@@ -530,6 +525,7 @@
 			/>
 		{/if}
 		<AddToPlaylistModal bind:this={playlistModal} />
+		<ShareLinkModal link={shareLink} />
 	{/if}
 </div>
 

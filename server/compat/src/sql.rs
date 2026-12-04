@@ -69,6 +69,14 @@ droppedneedle_kernel::sql! {
         visit_count: i64,
         role: String,
     }
+    /// The songs of all of a user's shares, by share and in order.
+    pub(super) SHARE_TRACKS_OF = "SELECT track.share_id, track.file_id \
+        FROM compat_share_tracks track JOIN compat_shares share ON share.id = track.share_id \
+        WHERE share.user_id = ?1 ORDER BY track.share_id, track.position";
+    pub(super) row ShareTrackColumns for [SHARE_TRACKS_OF] {
+        share_id: i64,
+        file_id: String,
+    }
     /// A share's songs in order.
     pub(super) SHARE_TRACKS = "SELECT file_id FROM compat_share_tracks WHERE share_id = ?1 \
         ORDER BY position";
