@@ -994,6 +994,32 @@ async fn failover_walks_every_peer() {
     );
 }
 
+/// When every album rung finds nothing, the artist-only rungs ask slskd
+/// for at most 30 peers and 2,000 files and the album rungs for slskd's own
+/// limits, and every search is deleted once read, so none stays in
+/// slskd's memory (#735).
+#[tokio::test]
+async fn artist_only_rungs_ask_for_less_and_every_search_is_deleted() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let repo = repository(&mock);
+    mock.script_responses(Vec::new());
+    mock.script_query("Cave", vec![album_peer("someone", "flac")]);
+    let found = repo
+        .search_album("Cave", "Some Album", None)
+        .await
+        .expect("search runs");
+    assert!(!found.is_empty(), "the artist-only rung answers");
+
+    let artist_only = slskd::artist_only_queries("Cave");
+    let texts = mock.search_texts();
+    assert_eq!(texts.last().map(String::as_str), Some("Cave"), "{texts:?}");
+    for (text, limits) in texts.iter().zip(mock.search_limits()) {
+        let expected = artist_only.contains(text).then_some((30, 2_000));
+        assert_eq!(limits, expected, "{text}");
+    }
+    assert_eq!(mock.deleted_searches(), texts.len(), "every search deleted");
+}
+
 // Quality policy at the pick, through the production client builder.
 
 /// A complete two-track album folder: FLAC or APE at 16-bit, or MP3 at 320 kbps.

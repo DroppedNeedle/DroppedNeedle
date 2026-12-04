@@ -94,6 +94,10 @@ struct MockState {
     search_texts: Vec<String>,
     /// Every `searchTimeout` body value received, in order.
     search_timeouts: Vec<i64>,
+    /// Every search's `responseLimit` and `fileLimit`, when it sent them.
+    search_limits: Vec<Option<(i64, i64)>>,
+    /// Ids of searches deleted, in order.
+    deleted_searches: Vec<String>,
     /// `None` preserves the legacy behavior where any non-empty key passes
     /// (v2 mock); `Some` pins the exact key the mock accepts, and any other
     /// non-empty key 401s like a wrong key or a key-CIDR deny (v2 #193).
@@ -352,6 +356,11 @@ async fn start_search(
         guard.in_flight -= 1;
         guard.search_texts.push(search_text.to_owned());
         guard.search_timeouts.push(timeout_ms);
+        guard.search_limits.push(
+            body.get("responseLimit")
+                .and_then(Value::as_i64)
+                .zip(body.get("fileLimit").and_then(Value::as_i64)),
+        );
         // Specific-query silence: a year-carrying query answers zero peers
         // (v2 `search_album`: a specific query sometimes returns nothing
         // when a broader one returns thousands; verified live).
@@ -384,6 +393,26 @@ async fn start_search(
         "token": 12345,
     }))
     .into_response()
+}
+
+/// slskd drops a search; one it no longer holds answers 404.
+async fn delete_search(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(search_id): Path<String>,
+) -> Response {
+    if let Err(rejection) = require_api_key(&headers, &state) {
+        return *rejection;
+    }
+    let mut guard = state
+        .inner
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.searches.remove(&search_id).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    guard.deleted_searches.push(search_id);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn search_state(
@@ -642,7 +671,10 @@ fn router(state: AppState) -> axum::Router {
         .route("/api/v0/application", get(application))
         .route("/api/v0/options", get(options))
         .route("/api/v0/searches", post(start_search))
-        .route("/api/v0/searches/{id}", get(search_state))
+        .route(
+            "/api/v0/searches/{id}",
+            get(search_state).delete(delete_search),
+        )
         .route("/api/v0/searches/{id}/responses", get(search_responses))
         .route("/api/v0/transfers/downloads", get(all_transfers))
         .route(
@@ -836,6 +868,29 @@ impl MockSlskd {
             .clone()
     }
 
+    /// Every search's `responseLimit` and `fileLimit`, in order, `None` for
+    /// one that sent neither.
+    #[must_use]
+    pub fn search_limits(&self) -> Vec<Option<(i64, i64)>> {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .search_limits
+            .clone()
+    }
+
+    /// How many searches were deleted.
+    #[must_use]
+    pub fn deleted_searches(&self) -> usize {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .deleted_searches
+            .len()
+    }
+
     /// Inject a transfer record directly (for status-aggregation tests).
     pub fn inject_transfer(
         &self,
@@ -904,6 +959,8 @@ impl MockSlskd {
         guard.transfers.clear();
         guard.search_texts.clear();
         guard.search_timeouts.clear();
+        guard.search_limits.clear();
+        guard.deleted_searches.clear();
         guard.expected_api_key = None;
         guard.fail_next_search = false;
         guard.fail_next_enqueue = false;
