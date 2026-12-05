@@ -13,18 +13,17 @@ ARG SCCACHE=off
 # The Node base image names the exact version in .github/node-version, and
 # the Rust build installs the one rust-toolchain.toml names; CI fails when
 # they drift apart.
-FROM node:22.23.4-bookworm-slim AS frontend
+FROM node:26.13.1-bookworm-slim AS frontend
 
 WORKDIR /app/frontend
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
-RUN corepack enable
-
-# corepack runs the pnpm version named by packageManager in package.json.
+# Install the exact pnpm version declared by packageManager in package.json.
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml frontend/.npmrc ./
+RUN --mount=type=cache,id=npm,target=/root/.npm \
+    npm install -g --no-audit --no-fund "$(node -p "require('./package.json').packageManager")"
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile
 
 COPY frontend/ ./
