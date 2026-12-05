@@ -35,8 +35,31 @@ echo "the server did not report healthy within 60 seconds" >&2
 exit 1
 '
 
-for image in rockylinux:8 ubuntu:20.04; do
-    echo "== $image"
+# Both systems run at once, each logging to its own file, printed in a fixed
+# order once both are done.
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+
+images=(rockylinux:8 ubuntu:20.04)
+pids=()
+for i in "${!images[@]}"; do
     docker run --rm -e LD_BIND_NOW=1 \
-        -v "$server:/opt/dn:ro" -v "$static:/opt/web:ro" "$image" sh -c "$boot"
+        -v "$server:/opt/dn:ro" -v "$static:/opt/web:ro" "${images[$i]}" sh -c "$boot" \
+        > "$logs/$i" 2>&1 &
+    pids+=($!)
 done
+
+failed=()
+for i in "${!images[@]}"; do
+    status=0
+    wait "${pids[$i]}" || status=$?
+    echo "== ${images[$i]}"
+    cat "$logs/$i"
+    if [[ $status -ne 0 ]]; then
+        failed+=("${images[$i]}")
+    fi
+done
+if [[ ${#failed[@]} -ne 0 ]]; then
+    echo "failed on: ${failed[*]}" >&2
+    exit 1
+fi

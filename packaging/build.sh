@@ -63,8 +63,19 @@ sed "s|@COMMIT_TAG@|$tag|" "$here/droppedneedle.service.in" > "$stage/packaging/
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
+# The two packagers only read the stage, so they run at once.
+pids=()
 for packager in deb rpm; do
     (cd "$stage" && VERSION=$version ARCH=$arch "$work/nfpm" package \
-        --config "$here/nfpm.yaml" --packager "$packager" --target "$out/")
+        --config "$here/nfpm.yaml" --packager "$packager" --target "$out/") &
+    pids+=($!)
 done
+failed=0
+for pid in "${pids[@]}"; do
+    wait "$pid" || failed=1
+done
+if [[ $failed -ne 0 ]]; then
+    echo "nfpm failed" >&2
+    exit 1
+fi
 ls -l "$out"

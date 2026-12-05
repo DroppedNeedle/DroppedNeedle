@@ -134,6 +134,11 @@ RUN printf '\n%s\nMSD_musicnn sound analysis model\n\n' \
         >> /notices/NOTICES-server.txt \
     && cat server/library/models/MSD_musicnn-LICENSE >> /notices/NOTICES-server.txt
 
+# The notices alone, so a build that needs only them (the release files)
+# pulls this small layer from a remote cache, not cargo-about's.
+FROM scratch AS notices-out
+COPY --from=notices /notices/NOTICES-server.txt /NOTICES-server.txt
+
 FROM dependencies AS builder
 ARG CARGO_PROFILE
 COPY server/ ./server/
@@ -216,7 +221,7 @@ RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.s
 # workflow builds this stage alone; the image is the stage below.
 FROM scratch AS release-files
 COPY --from=builder /out/ /server/
-COPY --from=notices /notices/NOTICES-server.txt /server/NOTICES-server.txt
+COPY --from=notices-out /NOTICES-server.txt /server/NOTICES-server.txt
 COPY LICENSE /server/LICENSE
 COPY --from=frontend /app/frontend/build /web-ui/static
 COPY --from=frontend /app/NOTICES-web-ui.txt /web-ui/NOTICES-web-ui.txt
@@ -265,7 +270,7 @@ COPY LICENSE /usr/share/doc/droppedneedle/LICENSE
 COPY --chmod=0755 entrypoint.sh /app/entrypoint.sh
 
 # Notices for the crates and the web UI packages the image is built from.
-COPY --from=notices /notices/NOTICES-server.txt /usr/share/doc/droppedneedle/NOTICES-server.txt
+COPY --from=notices-out /NOTICES-server.txt /usr/share/doc/droppedneedle/NOTICES-server.txt
 COPY --from=frontend /app/NOTICES-web-ui.txt /usr/share/doc/droppedneedle/NOTICES-web-ui.txt
 # The pristine web UI; the server stamps a copy into /app/cache/static at
 # startup (DROPPEDNEEDLE_STATIC_DIR defaults to /app/static).

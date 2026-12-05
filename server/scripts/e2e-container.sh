@@ -15,18 +15,18 @@
 # 4. PUID: a boot with PUID=568 hands the config and cache folders, and the
 #    imports and plugins folders Docker created owned by root, to uid 568 and
 #    the server writes as it; a boot with PUID back at 1000 hands them back.
-# 5. Journeys: on an internal network with no route out, starts the mock
-#    slskd and MusicBrainz (e2e-mocks.Dockerfile), then runs each browser
-#    journey in frontend/tests/journeys against a fresh server of its own,
-#    after checking that nothing outside resolves or routes from it.
+# 5. Journeys: on an internal network with no route out, runs every browser
+#    journey in frontend/tests/journeys at once, each against a fresh server
+#    and mock slskd and MusicBrainz (e2e-mocks.Dockerfile) of its own, after
+#    checking that nothing outside resolves or routes from that server.
 #
 # Everything runs against containers this script starts under its own names,
 # never against an address passed in. They are removed on exit, pass or fail,
 # as are the two volumes and the imports and plugins folders the PUID check
 # makes. The folders mounted are the audio fixtures, read-only, for the ffmpeg
-# check and, as the library at /music, a throwaway copy of two of them, removed
-# on exit. The journeys need the frontend dependencies and Playwright's Chromium
-# (make frontend-install frontend-browser-install).
+# check and, as the library at /music, a throwaway copy of two of them for each
+# journey, removed on exit. The journeys need the frontend dependencies and
+# Playwright's Chromium (make frontend-install frontend-browser-install).
 #
 # DN_E2E_IMAGE and DN_E2E_MOCKS_IMAGE name images already built; each one set
 # skips that build.
@@ -48,7 +48,12 @@ OUT=""
 PUID_WORK=""
 
 cleanup() {
-  docker rm -f "$NAME" "$APP" "$MOCKS" "$FFMPEG" >/dev/null 2>&1 || true
+  docker rm -f "$NAME" "$FFMPEG" >/dev/null 2>&1 || true
+  CLEAN_IDX=0
+  for _ in "$ROOT"/frontend/tests/journeys/*.spec.ts; do
+    CLEAN_IDX=$((CLEAN_IDX + 1))
+    docker rm -f "$APP-$CLEAN_IDX" "$MOCKS-$CLEAN_IDX" >/dev/null 2>&1 || true
+  done
   docker network rm "$NET" >/dev/null 2>&1 || true
   docker volume rm "$CONFIG_VOLUME" "$CACHE_VOLUME" >/dev/null 2>&1 || true
   if [ -n "$WORK" ]; then rm -rf "$WORK" || true; fi
@@ -90,9 +95,9 @@ boot_and_wait() {
   echo "$PORT $(elapsed "$START" "$(date +%s.%N)")"
 }
 
-# Run curl inside the journey container and print its exit code.
+# Run curl inside a journey container and print its exit code.
 curl_inside() {
-  docker exec "$APP" curl -s -o /dev/null -m 3 "$1" && echo 0 || echo $?
+  docker exec "$1" curl -s -o /dev/null -m 3 "$2" && echo 0 || echo $?
 }
 
 # Print some bytes of a file from an offset, as lowercase hex.
@@ -160,15 +165,19 @@ transcode() {
   check_output "$MUXER" "$OUT/out" "$LABEL"
 }
 
+# All the checks in one container, which prints what is wrong.
 check_notices() {
-  for FILE in LICENSE NOTICES-server.txt NOTICES-web-ui.txt; do
-    docker run --rm --network none --entrypoint test "$IMAGE" -s "/usr/share/doc/droppedneedle/$FILE" \
-      || fail "no $FILE in /usr/share/doc/droppedneedle"
-  done
-  docker run --rm --network none --entrypoint grep "$IMAGE" -q Xiph.Org /usr/share/doc/droppedneedle/NOTICES-server.txt \
-    || fail "NOTICES-server.txt has no libopus notice"
-  docker run --rm --network none --entrypoint grep "$IMAGE" -q '^  svelte [0-9]' /usr/share/doc/droppedneedle/NOTICES-web-ui.txt \
-    || fail "NOTICES-web-ui.txt does not list svelte, which only the source maps name"
+  # shellcheck disable=SC2016
+  PROBLEM=$(docker run --rm --network none --entrypoint sh "$IMAGE" -c '
+    cd /usr/share/doc/droppedneedle || { echo "no /usr/share/doc/droppedneedle"; exit 1; }
+    for FILE in LICENSE NOTICES-server.txt NOTICES-web-ui.txt; do
+      test -s "$FILE" || { echo "no $FILE in /usr/share/doc/droppedneedle"; exit 1; }
+    done
+    grep -q Xiph.Org NOTICES-server.txt \
+      || { echo "NOTICES-server.txt has no libopus notice"; exit 1; }
+    grep -q "^  svelte [0-9]" NOTICES-web-ui.txt \
+      || { echo "NOTICES-web-ui.txt does not list svelte, which only the source maps name"; exit 1; }
+  ' 2>&1) || fail "${PROBLEM:-the notices check did not run}"
   echo "notices: LICENSE, NOTICES-server.txt and NOTICES-web-ui.txt"
 }
 
@@ -360,40 +369,37 @@ docker volume rm "$CONFIG_VOLUME" "$CACHE_VOLUME" >/dev/null 2>&1 || true
 
 echo "--- journeys ---"
 docker network create --internal "$NET" >/dev/null || fail "network create failed"
-docker run -d --name "$MOCKS" --network "$NET" "$MOCKS_IMAGE" \
-  --slskd 0.0.0.0:5030 --musicbrainz 0.0.0.0:5000 >/dev/null || fail "mocks did not start"
-MOCKS_IP=$(docker inspect "$MOCKS" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
-[ -n "$MOCKS_IP" ] || fail "mocks container has no address"
-MOCKS_UP=""
-for _ in $(seq 1 60); do
-  if curl -sf "http://$MOCKS_IP:5000/ws/2/artist?query=test" >/dev/null 2>&1 \
-    && curl -sf -H "X-API-Key: e2e" "http://$MOCKS_IP:5030/api/v0/application" >/dev/null 2>&1; then
-    MOCKS_UP=1
-    break
-  fi
-  sleep 0.5
-done
-[ -n "$MOCKS_UP" ] || fail "mocks never answered at $MOCKS_IP"
 
-WORK=$(mktemp -d)
-ALBUM="$WORK/music/Radiohead/OK Computer"
-mkdir -p "$ALBUM"
-cp "$FIXTURES/flac_full_01.flac" "$ALBUM/01 Airbag.flac"
-cp "$FIXTURES/flac_full_02.flac" "$ALBUM/02 Paranoid Android.flac"
-# Writable by the server's user, so a write would show in the check below.
-chmod -R a+rwX "$WORK/music"
+# Start a journey's own mocks and wait until both answer. The mock slskd keeps
+# its searches and transfers, so no two journeys share one.
+start_mocks() {
+  docker run -d --name "$1" --network "$NET" "$MOCKS_IMAGE" \
+    --slskd 0.0.0.0:5030 --musicbrainz 0.0.0.0:5000 >/dev/null || fail "mocks $1 did not start"
+  MOCKS_IP=$(docker inspect "$1" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+  [ -n "$MOCKS_IP" ] || fail "mocks container $1 has no address"
+  MOCKS_UP=""
+  for _ in $(seq 1 60); do
+    if curl -sf "http://$MOCKS_IP:5000/ws/2/artist?query=test" >/dev/null 2>&1 \
+      && curl -sf -H "X-API-Key: e2e" "http://$MOCKS_IP:5030/api/v0/application" >/dev/null 2>&1; then
+      MOCKS_UP=1
+      break
+    fi
+    sleep 0.5
+  done
+  [ -n "$MOCKS_UP" ] || fail "mocks $1 never answered at $MOCKS_IP"
+}
 
-# Start a fresh server on the sealed network, wait for it, and check the seal
-# from inside it: a documentation address fails at once with no route (curl
-# 7), not after a timeout (curl 28), and the documentation domain does not
-# resolve (curl 6). A published port does not listen on an internal network,
-# so the browser on the host reaches the app by its address on the bridge.
+# Start a fresh server on the sealed network with the given library folder at
+# /music, wait for it, and check the seal from inside it: a documentation
+# address fails at once with no route (curl 7), not after a timeout (curl 28),
+# and the documentation domain does not resolve (curl 6). A published port
+# does not listen on an internal network, so the browser on the host reaches
+# the app by its address on the bridge.
 start_app() {
-  docker rm -f "$APP" >/dev/null 2>&1 || true
-  docker run -d --name "$APP" --network "$NET" -e TZ=UTC -e RUST_LOG=info \
-    -v "$WORK/music:/music" "$IMAGE" >/dev/null || fail "journey container did not start"
-  APP_IP=$(docker inspect "$APP" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
-  [ -n "$APP_IP" ] || fail "journey container has no address"
+  docker run -d --name "$1" --network "$NET" -e TZ=UTC -e RUST_LOG=info \
+    -v "$2:/music" "$IMAGE" >/dev/null || fail "journey container $1 did not start"
+  APP_IP=$(docker inspect "$1" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+  [ -n "$APP_IP" ] || fail "journey container $1 has no address"
   BASE_URL="http://$APP_IP:8688"
   HEALTHY=""
   for _ in $(seq 1 60); do
@@ -403,41 +409,82 @@ start_app() {
     fi
     sleep 0.5
   done
-  [ -n "$HEALTHY" ] || fail "journey container never became healthy at $BASE_URL"
-  ROUTE_RC=$(curl_inside "http://192.0.2.1/")
+  [ -n "$HEALTHY" ] || fail "journey container $1 never became healthy at $BASE_URL"
+  ROUTE_RC=$(curl_inside "$1" "http://192.0.2.1/")
   [ "$ROUTE_RC" = "7" ] || fail "the journey network has a route out (curl exit $ROUTE_RC)"
-  NAME_RC=$(curl_inside "http://example.com/")
+  NAME_RC=$(curl_inside "$1" "http://example.com/")
   [ "$NAME_RC" = "6" ] || fail "outside names resolve on the journey network (curl exit $NAME_RC)"
 }
 
-# Each journey gets a server of its own, so none depends on another.
-ALL_START=$(date +%s.%N)
-for SPEC in "$ROOT"/frontend/tests/journeys/*.spec.ts; do
-  JOURNEY=$(basename "$SPEC")
-  start_app
+# One journey with its own mocks, server and library folder. Playwright writes
+# into a folder of the journey's own, so the runs at once keep their traces.
+run_journey() {
+  JOURNEY=$2
+  start_mocks "$MOCKS-$1"
+  start_app "$APP-$1" "$WORK/music-$1"
   echo "$JOURNEY: sealed server at $BASE_URL"
   START=$(date +%s.%N)
   if ! DN_E2E_BASE_URL="$BASE_URL" \
-    DN_E2E_MOCK_MUSICBRAINZ="http://$MOCKS:5000/ws/2" \
-    DN_E2E_MOCK_SLSKD="http://$MOCKS:5030" \
-    pnpm --dir "$ROOT/frontend" exec playwright test -c tests/journeys "$JOURNEY"; then
+    DN_E2E_MOCK_MUSICBRAINZ="http://$MOCKS-$1:5000/ws/2" \
+    DN_E2E_MOCK_SLSKD="http://$MOCKS-$1:5030" \
+    pnpm --dir "$ROOT/frontend" exec playwright test -c tests/journeys \
+    --output="test-results/journeys/${JOURNEY%.spec.ts}" "$JOURNEY"; then
     echo "--- app log (last 80 lines) ---"
-    docker logs --tail 80 "$APP" 2>&1 || true
+    docker logs --tail 80 "$APP-$1" 2>&1 || true
     echo "--- mocks log ---"
-    docker logs "$MOCKS" 2>&1 || true
-    fail "$JOURNEY failed; its trace is in frontend/test-results/journeys"
+    docker logs "$MOCKS-$1" 2>&1 || true
+    fail "$JOURNEY failed; its trace is in frontend/test-results/journeys/${JOURNEY%.spec.ts}"
   fi
   echo "$JOURNEY: $(elapsed "$START" "$(date +%s.%N)")s"
+}
+
+# Each journey gets a library folder of its own: the same two fixtures,
+# writable by the server's user, so a write would show in the check below.
+WORK=$(mktemp -d)
+mkdir "$WORK/logs"
+ALL_START=$(date +%s.%N)
+PIDS=""
+IDX=0
+for SPEC in "$ROOT"/frontend/tests/journeys/*.spec.ts; do
+  IDX=$((IDX + 1))
+  ALBUM="$WORK/music-$IDX/Radiohead/OK Computer"
+  mkdir -p "$ALBUM"
+  cp "$FIXTURES/flac_full_01.flac" "$ALBUM/01 Airbag.flac"
+  cp "$FIXTURES/flac_full_02.flac" "$ALBUM/02 Paranoid Android.flac"
+  chmod -R a+rwX "$WORK/music-$IDX"
+  (run_journey "$IDX" "$(basename "$SPEC")") >"$WORK/logs/$IDX" 2>&1 &
+  PIDS="$PIDS $!"
 done
+
+# Wait for every journey, then print each one's output in a fixed order.
+# shellcheck disable=SC2086
+set -- $PIDS
+FAILED=""
+IDX=0
+for SPEC in "$ROOT"/frontend/tests/journeys/*.spec.ts; do
+  IDX=$((IDX + 1))
+  JOURNEY=$(basename "$SPEC")
+  wait "$1" || FAILED="$FAILED $JOURNEY"
+  shift
+  echo "=== $JOURNEY ==="
+  cat "$WORK/logs/$IDX"
+done
+[ -z "$FAILED" ] || fail "journeys failed:$FAILED"
 echo "journeys: $(elapsed "$ALL_START" "$(date +%s.%N)")s"
 
 # Scanning writes no music file.
-if ! cmp -s "$FIXTURES/flac_full_01.flac" "$ALBUM/01 Airbag.flac" \
-  || ! cmp -s "$FIXTURES/flac_full_02.flac" "$ALBUM/02 Paranoid Android.flac"; then
-  fail "a file in the library folder changed"
-fi
-ENTRIES=$(find "$WORK/music" -mindepth 1 | wc -l)
-[ "$ENTRIES" -eq 4 ] || fail "the library folder holds $ENTRIES entries, not the 4 it started with"
-echo "library folder unchanged"
+IDX=0
+for SPEC in "$ROOT"/frontend/tests/journeys/*.spec.ts; do
+  IDX=$((IDX + 1))
+  ALBUM="$WORK/music-$IDX/Radiohead/OK Computer"
+  if ! cmp -s "$FIXTURES/flac_full_01.flac" "$ALBUM/01 Airbag.flac" \
+    || ! cmp -s "$FIXTURES/flac_full_02.flac" "$ALBUM/02 Paranoid Android.flac"; then
+    fail "a file in the library folder of $(basename "$SPEC") changed"
+  fi
+  ENTRIES=$(find "$WORK/music-$IDX" -mindepth 1 | wc -l)
+  [ "$ENTRIES" -eq 4 ] \
+    || fail "the library folder of $(basename "$SPEC") holds $ENTRIES entries, not the 4 it started with"
+done
+echo "library folders unchanged"
 
 echo "E2E PASSED"
