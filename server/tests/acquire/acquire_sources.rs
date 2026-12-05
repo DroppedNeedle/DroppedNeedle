@@ -2510,6 +2510,73 @@ async fn slskd_discard_removes_enqueued_files_and_empty_folders_while_keeping_si
     assert!(shared_dir.is_dir(), "non-empty folder kept");
 }
 
+// Two attempts fetched the same track, and slskd filed each as a numbered
+// copy (`{name}_{ticks}{ext}`) beside the other. The first attempt's
+// cleanup removes the copy its landing read and leaves the second's, which
+// that attempt may not have landed yet (#897).
+#[tokio::test]
+async fn slskd_discard_removes_only_the_copy_its_landing_read() {
+    use droppedneedle_acquire::downloads::AttemptState;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-discard-own-copy");
+    let mount = dir.join("downloads");
+    let journal = journal_with_task("t-slskd-copies", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+
+    let album = mount.join("Dummy (1994)");
+    std::fs::create_dir_all(&album).expect("album dir");
+    let first = album.join("01 Mysterons_639000000000000001.flac");
+    let second = album.join("01 Mysterons_639000000000000002.flac");
+    std::fs::write(&first, b"flac-data").expect("first copy");
+    std::fs::write(&second, b"flac-data").expect("second copy");
+    let remote = r"@@music\Dummy (1994)\01 Mysterons.flac".to_owned();
+    mock.inject_transfer("peer", &remote, 9, "Completed, Succeeded", None, None);
+
+    let handle = |job: &str| SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![remote.clone()],
+        sizes: vec![9],
+        job_name: job.to_owned(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let (own, other) = (handle("slskd-own"), handle("slskd-other"));
+    for (id, attempt) in [("a-own", &own), ("a-other", &other)] {
+        let (id, job) = (id.to_owned(), attempt.job_name.clone());
+        let json = serde_json::to_string(attempt).expect("handle encodes");
+        journal
+            .run("test.attempt", move |store| {
+                store.insert_attempt(
+                    &id,
+                    "t-slskd-copies",
+                    "soulseek",
+                    0,
+                    &job,
+                    &json,
+                    AttemptState::InUse,
+                    1.0,
+                )
+            })
+            .await
+            .expect("attempt journals");
+    }
+
+    let source = slskd_source_for(&mock, mount.clone(), journal.clone(), targets);
+    let landed = source.landed(&own).await.expect("lands");
+    assert_eq!(
+        landed
+            .files
+            .iter()
+            .map(|file| file.path.as_path())
+            .collect::<Vec<_>>(),
+        [first.as_path()]
+    );
+
+    assert!(source.discard(&own).await.expect("discard succeeds"));
+    assert!(!first.exists(), "the copy this attempt read is removed");
+    assert!(second.is_file(), "the other attempt's copy stays");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn slskd_discard_fails_closed_without_clearing_history_on_mount_faults() {

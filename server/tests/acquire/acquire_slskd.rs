@@ -1040,12 +1040,18 @@ async fn an_offline_peer_passes_to_the_next_folder() {
         .await
         .expect("task seeds");
     let source = SlskdSource::new(repo, journal.clone(), no_targets(&journal).await);
-    let best = source.enqueue("t1", 0).await.expect("enqueues").username;
+    let first = source.enqueue("t1", 0).await.expect("enqueues");
+    let best = first.username.clone();
 
     mock.set_offline_peers(&[best.as_str()]);
     let searches = mock.search_texts().len();
     let next = source.enqueue("t1", 0).await.expect("takes the next peer");
     assert_ne!(next.username, best, "the offline peer is passed over");
+    // Each attempt gets its own job name, which keys the paths its landing
+    // stores for cleanup.
+    assert!(first.job_name.starts_with("slskd-"), "{}", first.job_name);
+    assert!(next.job_name.starts_with("slskd-"), "{}", next.job_name);
+    assert_ne!(first.job_name, next.job_name, "each attempt is named apart");
     assert_eq!(
         mock.search_texts().len(),
         searches + 1,
