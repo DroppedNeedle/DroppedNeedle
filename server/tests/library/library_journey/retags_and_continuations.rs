@@ -3465,3 +3465,177 @@ async fn retag_pairs_list_join_and_dismiss() {
     );
     rig.stop().await;
 }
+
+/// A person took the match off an album and then retagged its files, which
+/// a scan put on a new row that identification matched by itself. Joining
+/// the two keeps the person's decline: the automatic match and its track
+/// rows go, the join's record names the match it dropped, and
+/// identification leaves the album alone. A match a person chose on the
+/// new row ends the decline.
+#[tokio::test]
+async fn a_retag_join_keeps_a_persons_decline() {
+    let rig = Rig::start("lib-retag-decline").await;
+    let app = &rig.app;
+    let admin = app.login_admin().await;
+    let headers = [("authorization", admin.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    for folder in ["a-old", "a-new", "b-old", "b-new"] {
+        plant(&music, &format!("{folder}/01.flac"), "flac_full_01.flac");
+    }
+    let paused = rig.pause_identification().await;
+    app.add_library_folder("music", &music).await;
+    app.scan_library().await;
+    let track = |folder: &str| {
+        rig.scan_store
+            .track_at("music", &format!("{folder}/01.flac"))
+            .unwrap()
+            .expect("track indexed")
+    };
+    let id = |folder: &str| {
+        rig.scan_store
+            .album_for_track(&track(folder))
+            .unwrap()
+            .expect("album")
+    };
+    let declined = |folder: &str| {
+        format!(
+            "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+             updated_at) VALUES ('{}', 'unmatched', 'DETACHED_BY_PERSON', 1);",
+            id(folder)
+        )
+    };
+    let matched = |folder: &str, source: &str| {
+        format!(
+            "INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, release_mbid, decision_source, selected_at, row_revision) \
+             VALUES ('{}', 'musicbrainz', 'rg-{folder}', 'rel-{folder}', '{source}', 1, 3); \
+             INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+             VALUES ('{}', 'musicbrainz', 'rec-{folder}', 'rel-{folder}', 'rt-{folder}', \
+             '{source}', 0);",
+            id(folder),
+            track(folder)
+        )
+    };
+    let pair = |old: &str, new: &str| {
+        format!(
+            "INSERT INTO library_retag_pairs (old_album_id, new_album_id, reason, state, \
+             recorded_at, updated_at) VALUES ('{}', '{}', 'tracks_elsewhere', 'open', 1, 1);",
+            id(old),
+            id(new)
+        )
+    };
+    app.seed(
+        [
+            declined("a-old"),
+            matched("a-new", "automatic"),
+            pair("a-old", "a-new"),
+            declined("b-old"),
+            matched("b-new", "manual"),
+            pair("b-old", "b-new"),
+        ]
+        .join("\n"),
+    )
+    .await;
+    let db = app.db();
+    // The edition token a card shows for an album, from its stored row.
+    let token = |album: &str| -> String {
+        use rusqlite::OptionalExtension as _;
+        db.query_row(
+            "SELECT row_revision || ':' || decision_source || ':' || release_group_mbid || ':' \
+             || COALESCE(release_mbid, '') || ':0' \
+             FROM local_album_external_identities WHERE local_album_id = ?1",
+            [album],
+            |row| row.get(0),
+        )
+        .optional()
+        .expect("identity reads")
+        .unwrap_or_else(|| "0".to_owned())
+    };
+    // The album's flag, its edition, and how many of its files have a match.
+    let state = |album: &str| -> (Option<String>, Option<String>, i64) {
+        use rusqlite::OptionalExtension as _;
+        let flag = db
+            .query_row(
+                "SELECT reason_code FROM library_album_match_state WHERE local_album_id = ?1",
+                [album],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("flag reads");
+        let edition = db
+            .query_row(
+                "SELECT decision_source || ' ' || release_mbid \
+                 FROM local_album_external_identities WHERE local_album_id = ?1",
+                [album],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("edition reads");
+        let track_rows = db
+            .query_row(
+                "SELECT COUNT(*) FROM local_track_external_identities i \
+                 JOIN local_tracks t ON t.id = i.local_track_id WHERE t.local_album_id = ?1",
+                [album],
+                |row| row.get(0),
+            )
+            .expect("track rows read");
+        (flag, edition, track_rows)
+    };
+    let join = |old: &str, new: &str| {
+        let (old, new) = (id(old), id(new));
+        let body = json!({"expected_identity_tokens": {&old: token(&old), &new: token(&new)}});
+        async move {
+            let (status, answer) = app
+                .call(
+                    "POST",
+                    &format!("/api/v3/library/retag-pairs/{old}/{new}/join"),
+                    &headers,
+                    Some(body),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(answer, json!({"album_id": new}));
+        }
+    };
+
+    let a_new = id("a-new");
+    join("a-old", "a-new").await;
+    assert_eq!(
+        state(&a_new),
+        (Some("DETACHED_BY_PERSON".to_owned()), None, 0),
+        "the decline follows the files and the automatic match goes"
+    );
+    let after: String = db
+        .query_row(
+            "SELECT after_json FROM library_catalog_actions \
+             WHERE local_album_id = ?1 AND action_kind = 'merge_album'",
+            [&a_new],
+            |row| row.get(0),
+        )
+        .expect("the join is recorded");
+    let after: Value = serde_json::from_str(&after).expect("after reads");
+    assert_eq!(after["decline_carried"], json!(true), "{after}");
+    assert_eq!(
+        after["dropped_match"],
+        json!({"release_group_mbid": "rg-a-new", "release_mbid": "rel-a-new"}),
+        "{after}"
+    );
+
+    let b_new = id("b-new");
+    join("b-old", "b-new").await;
+    assert_eq!(
+        state(&b_new),
+        (None, Some("manual rel-b-new".to_owned()), 1),
+        "a person's match on the new row ends the decline"
+    );
+
+    rig.resume_identification(paused).await;
+    rig.identification_idle(&a_new).await;
+    assert_eq!(
+        state(&a_new),
+        (Some("DETACHED_BY_PERSON".to_owned()), None, 0),
+        "identification leaves a declined album alone"
+    );
+    rig.stop().await;
+}

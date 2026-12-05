@@ -50,6 +50,7 @@ use crate::identify::sqlite::{
     chosen_matches_differ, match_chosen, offer_album, release_chosen, retarget_references,
     settle_followed_match,
 };
+use crate::identity::follow::copy_decline_to_first_half;
 use crate::management::{automatic, takeover};
 use crate::matching::model::EditionHints;
 use crate::matching::strings::strip_featuring_boundary;
@@ -3417,9 +3418,10 @@ pub(super) type AlbumPair = (String, String);
 /// The half of an album retagged in a first sitting, while the rest still
 /// holds the old album, is left the way the old album is until the second
 /// sitting joins the two: it takes the old album's taken-over mark, and,
-/// unless a person chose a match for it, the old album's "leave unmanaged"
-/// and the stamp when the old album has an edition someone chose and the
-/// app has no record of its files ([`stamp_if_retagged_by_hand`]).
+/// unless a person chose a match for it, the old album's "leave unmanaged",
+/// a person's decline ([`copy_decline_to_first_half`]) and the stamp when
+/// the old album has an edition someone chose and the app has no record of
+/// its files ([`stamp_if_retagged_by_hand`]).
 /// Otherwise automatic management could identify and write half an album
 /// while it is being retagged by hand. A match a person chose for the new
 /// half is their word for those files.
@@ -3580,7 +3582,8 @@ fn carry_one(
     takeover::copy_mark(tx, old, new)?;
     let marked = unmarked && takeover::is_marked(tx, new)?;
     let stamped = !chosen_there && stamp_if_retagged_by_hand(tx, old, new, now)?;
-    if excluded || marked || stamped {
+    let declined = !chosen_there && copy_decline_to_first_half(tx, old, new, now)?;
+    if excluded || marked || stamped || declined {
         record_action(
             tx,
             CatalogAction {
@@ -3593,6 +3596,7 @@ fn carry_one(
                     "excluded": excluded,
                     "taken_over": marked,
                     "stamped_unmanaged": stamped,
+                    "decline_copied": declined,
                 }),
                 reason: "RETAG_FIRST_HALF_LEFT_AS_IT_WAS",
             },
