@@ -268,6 +268,13 @@ pub struct DownloadWorker {
     library_check: Arc<Mutex<LibraryCheck>>,
     /// The library wait last logged, so each change is logged once.
     library_wait_logged: Mutex<Option<LibraryWait>>,
+    /// The last attempt row the leftover sweep looked at (checked or left
+    /// out, so left-out ones do not hold up the rest); 0 starts over.
+    leftover_cursor: Mutex<i64>,
+    /// The finished attempts the leftover sweep does not hand to its source
+    /// again until the server restarts: one whose stored handle does not
+    /// decode (said once) and one whose files it read but could not clear.
+    leftover_given_up: Mutex<HashSet<i64>>,
 }
 
 /// The kept answer of the library folder check.
@@ -363,6 +370,8 @@ impl DownloadWorker {
             health,
             library_check: Arc::new(Mutex::new(LibraryCheck::default())),
             library_wait_logged: Mutex::new(None),
+            leftover_cursor: Mutex::new(0),
+            leftover_given_up: Mutex::new(HashSet::new()),
         }
     }
 

@@ -235,6 +235,39 @@ impl Journal {
         .await
     }
 
+    /// Stored handles of Soulseek attempts whose files are cleaned up and
+    /// whose landing decided on them and that the leftover sweep has not
+    /// checked through, with their row ids (see [`DownloadStore::slskd_settled_handles`]).
+    pub async fn read_slskd_settled_handles(
+        &self,
+        after: i64,
+        limit: i64,
+        completed_before: f64,
+    ) -> Result<Vec<(i64, String)>, StoreError> {
+        self.read("downloads.slskd_settled_handles", move |store| {
+            store.slskd_settled_handles(after, limit, completed_before)
+        })
+        .await
+    }
+
+    /// Mark finished Soulseek attempts as checked by the leftover sweep (see
+    /// [`DownloadStore::mark_leftovers_checked`]).
+    pub async fn mark_leftovers_checked(&self, rows: Vec<i64>) -> Result<(), StoreError> {
+        self.run("downloads.mark_leftovers_checked", move |store| {
+            store.mark_leftovers_checked(&rows)
+        })
+        .await
+    }
+
+    /// Stored handles of the Soulseek attempts that are not cleaned up (see
+    /// [`DownloadStore::slskd_claiming_handles`]).
+    pub async fn read_slskd_claiming_handles(&self) -> Result<Vec<String>, StoreError> {
+        self.read("downloads.slskd_claiming_handles", |store| {
+            store.slskd_claiming_handles()
+        })
+        .await
+    }
+
     /// The attempts holding one client item against a caller's task (see
     /// [`DownloadStore::item_holders`]).
     pub async fn read_item_holders(

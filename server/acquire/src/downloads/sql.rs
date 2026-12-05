@@ -79,6 +79,45 @@ droppedneedle_kernel::sql! {
              WHERE t.release_group_mbid != '' AND lower(t.release_group_mbid) = lower(?1) \
                AND d.outcome = 'rejected' AND d.reason_code = 'wrong_album' \
                AND a.source = 'soulseek' AND a.handle_json != ''";
+    /// Stored handles of Soulseek attempts whose cleanup is paid, whose
+    /// files went (`disposition` discard), that reached that state at or
+    /// before `?3` (milliseconds) and whose landing read files and decided
+    /// on them (an import decision), that the leftover sweep has not checked
+    /// through yet (no `leftovers_checked` in the handle), in row order
+    /// after row `?1`, at most `?2`. An attempt cleaned up with no decision
+    /// (one that never started, `never_started`) left nothing of its own to
+    /// sweep. The age keeps the sweep from looking at a copy the download
+    /// itself only just made.
+    pub(super) SLSKD_SETTLED_HANDLES = "SELECT rowid, handle_json FROM download_attempts \
+             WHERE source = 'soulseek' AND state = 'complete' AND disposition = 'discard' \
+               AND handle_json != '' AND rowid > ?1 \
+               AND COALESCE(completed_at, updated_at) <= ?3 \
+               AND instr(handle_json, '\"leftovers_checked\"') = 0 \
+               AND EXISTS (SELECT 1 FROM download_import_decisions d \
+                           WHERE d.attempt_id = download_attempts.id) \
+             ORDER BY rowid LIMIT ?2";
+    /// Mark the finished Soulseek attempt at row `?1` as checked by the
+    /// leftover sweep: one key in its stored handle, every other key
+    /// untouched. The revision and the update time stay: the mark moves no
+    /// state.
+    pub(super) MARK_LEFTOVERS_CHECKED = "UPDATE download_attempts \
+             SET handle_json = json_set(handle_json, '$.leftovers_checked', json('true')) \
+             WHERE rowid = ?1 AND source = 'soulseek' \
+               AND state = 'complete' AND disposition = 'discard' \
+               AND json_valid(handle_json) AND json_type(handle_json) = 'object'";
+    /// One attempt `SLSKD_SETTLED_HANDLES` reads.
+    pub(super) row SettledHandleRow for [SLSKD_SETTLED_HANDLES] {
+        rowid: i64,
+        handle_json: String,
+    }
+    /// Stored handles of every other Soulseek attempt: one still fetching,
+    /// cleaning up or holding files, whose files an attempt of the same
+    /// name may be about to read or remove. A paid attempt (`complete`) has
+    /// none left.
+    pub(super) SLSKD_CLAIMING_HANDLES = "SELECT handle_json FROM download_attempts \
+             WHERE source = 'soulseek' AND handle_json != '' \
+               AND state IN ('acquiring', 'in_use', 'cleanup_pending', \
+                             'workspace_removed', 'preserved', 'needs_attention')";
     /// One copy `ALBUM_REJECTED_COPIES` reads.
     pub(super) row RejectedCopyRow for [ALBUM_REJECTED_COPIES] {
         handle_json: String,

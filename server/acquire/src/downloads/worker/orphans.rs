@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::{DownloadWorker, Pass};
-use crate::downloads::orphans::{OrphanDecision, OrphanEvidence, evaluate_orphan, job_name_parts};
+use crate::downloads::orphans::{
+    ORPHAN_MIN_AGE_SECONDS, OrphanDecision, OrphanEvidence, evaluate_orphan, job_name_parts,
+};
 use crate::downloads::source_tag::SourceTag;
-use crate::downloads::sources::{OrphanOwnership, SourceHandle};
+use crate::downloads::sources::{LeftoverCheck, OrphanOwnership, SourceHandle};
 use crate::landing::confine::{self, DownloadsFolder, Place};
 
 /// Deepest subfolder below a complete-dir root that the orphan sweep enters
@@ -17,10 +19,54 @@ const MAX_ORPHAN_DEPTH: usize = 3;
 /// Maximum directory entries examined per complete-dir root in one sweep.
 const MAX_ORPHAN_ENTRIES: usize = 4096;
 
+/// Most finished slskd attempts one sweep is handed, so a large history is
+/// worked through over several hours. How many it looks at is also bounded
+/// by the source's read budget, which ends the pass after the attempt that
+/// reaches it.
+/// An attempt checked through is marked in its stored handle and not handed
+/// again.
+const LEFTOVER_BATCH: i64 = 200;
+
 /// Pure removal gate: the folder must sit strictly under the walked
 /// root and must not be a symlink.
 fn orphan_remove_allowed(root: &Path, path: &Path, is_symlink: bool) -> bool {
     !is_symlink && path != root && path.starts_with(root)
+}
+
+/// The row the next leftover sweep starts after. `rows` are the rows of the
+/// attempts handed to the source (in order), `looked_at` how many of them
+/// it looked at, `batch_end` the last row of the batch when it was full.
+/// Attempts it checked through are marked and no longer handed over; this
+/// moves past the ones it only looked at, so a run of attempts it had to
+/// leave out (a name another attempt holds) does not keep the rest from
+/// being reached. A source that stopped early is resumed after the last
+/// attempt it looked at; one that looked at all of a full batch goes on
+/// after the batch; after a short batch the sweep starts over.
+fn next_leftover_cursor(after: i64, rows: &[i64], looked_at: usize, batch_end: Option<i64>) -> i64 {
+    if looked_at < rows.len() {
+        return looked_at
+            .checked_sub(1)
+            .and_then(|last| rows.get(last))
+            .copied()
+            .unwrap_or(after);
+    }
+    batch_end.unwrap_or(0)
+}
+
+/// The rows of `rows` (in the order handed to the source) it answered `wanted`
+/// for. An attempt it did not reach has no answer.
+fn rows_answered(rows: &[i64], checks: &[LeftoverCheck], wanted: LeftoverCheck) -> Vec<i64> {
+    rows.iter()
+        .zip(checks)
+        .filter(|(_, check)| **check == wanted)
+        .map(|(row, _)| *row)
+        .collect()
+}
+
+/// The rows to mark: those the source checked through. An attempt it did not
+/// reach, or had to leave out, is not marked and comes up again.
+fn checked_rows(rows: &[i64], checks: &[LeftoverCheck]) -> Vec<i64> {
+    rows_answered(rows, checks, LeftoverCheck::Done)
 }
 
 impl DownloadWorker {
@@ -30,6 +76,113 @@ impl DownloadWorker {
         for (source_tag, root) in &pass.config.orphan_roots {
             self.orphan_root(pass, source_tag, root).await;
         }
+    }
+
+    /// Hand the next finished slskd attempts (cleaned up, their landing
+    /// decided, not yet checked) to their source, which removes
+    /// the numbered copies they left behind when a copy with the same bytes
+    /// stays. Looks at up to [`LEFTOVER_BATCH`] attempts a pass, fewer when
+    /// the source stops at its read budget, and starts over after the last.
+    /// An attempt the source checked through is marked in its stored handle,
+    /// so its files are read once and never again; one it had to leave out
+    /// is looked at again on the next round, unless it read the files and
+    /// then could not clear them: that one is kept in memory and not handed
+    /// over again until the server restarts, so a folder that refuses the
+    /// removal is not read every hour.
+    /// An unreadable journal or claiming handle stops the pass: a name some
+    /// attempt may still hold is never guessed.
+    pub(super) async fn leftover_pass(&self, pass: &Pass) {
+        let Some(source) = pass.source_for(&SourceTag::Soulseek) else {
+            return;
+        };
+        let after = *self
+            .leftover_cursor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let batch = match self
+            .journal
+            .read_slskd_settled_handles(
+                after,
+                LEFTOVER_BATCH,
+                self.journal.db().now_unix_f64() - ORPHAN_MIN_AGE_SECONDS,
+            )
+            .await
+        {
+            Ok(batch) => batch,
+            Err(error) => {
+                tracing::warn!(%error, "leftover sweep cannot read finished attempts");
+                return;
+            }
+        };
+        let claimed = match self.journal.read_slskd_claiming_handles().await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(%error, "leftover sweep cannot read the other attempts");
+                return;
+            }
+        };
+        let mut claiming = Vec::with_capacity(claimed.len());
+        for json in &claimed {
+            match serde_json::from_str::<SourceHandle>(json) {
+                Ok(handle) => claiming.push(handle),
+                Err(error) => {
+                    tracing::warn!(%error, "leftover sweep stopped: a stored handle does not decode");
+                    return;
+                }
+            }
+        }
+        // A finished attempt whose handle does not decode names no file to
+        // look at: it is left out, and said so.
+        let given_up = self
+            .leftover_given_up
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let mut rows = Vec::with_capacity(batch.len());
+        let mut settled = Vec::with_capacity(batch.len());
+        for (row, json) in batch.iter().filter(|(row, _)| !given_up.contains(row)) {
+            match serde_json::from_str::<SourceHandle>(json) {
+                Ok(handle) => {
+                    rows.push(*row);
+                    settled.push(handle);
+                }
+                Err(error) => {
+                    // Said once, not on every round.
+                    if self
+                        .leftover_given_up
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert(*row)
+                    {
+                        tracing::warn!(%error, row, "leftover sweep skips a finished attempt: its stored handle does not decode");
+                    }
+                }
+            }
+        }
+        let checks = source.sweep_leftovers(&settled, &claiming).await;
+        let looked_at = checks.len();
+        let done = checked_rows(&rows, &checks);
+        let failed = rows_answered(&rows, &checks, LeftoverCheck::Failed);
+        if !failed.is_empty() {
+            self.leftover_given_up
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(failed);
+        }
+        if !done.is_empty()
+            && let Err(error) = self.journal.mark_leftovers_checked(done).await
+        {
+            tracing::warn!(%error, "leftover sweep cannot mark the attempts it checked");
+        }
+        let batch_end = batch
+            .last()
+            .filter(|_| i64::try_from(batch.len()) == Ok(LEFTOVER_BATCH))
+            .map(|(row, _)| *row);
+        *self
+            .leftover_cursor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            next_leftover_cursor(after, &rows, looked_at, batch_end);
     }
 
     /// Reconcile one complete dir, descending into non-DN category subfolders
@@ -221,6 +374,38 @@ impl DownloadWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_attempts_checked_through_are_marked() {
+        use LeftoverCheck::{Done, Failed, Skipped};
+        let rows = [11, 12, 15, 20];
+        // One left out, and the last two not reached (the read budget ended
+        // the pass first): only the first and third rows are looked at.
+        assert_eq!(checked_rows(&rows, &[Done, Skipped, Done]), [11, 15]);
+        // One that failed is not marked either; it is the one set aside.
+        assert_eq!(checked_rows(&rows, &[Done, Failed, Done]), [11, 15]);
+        assert_eq!(
+            rows_answered(&rows, &[Done, Failed, Skipped, Failed], Failed),
+            [12, 20]
+        );
+        assert_eq!(checked_rows(&rows, &[Skipped]), Vec::<i64>::new());
+        assert_eq!(checked_rows(&rows, &[Done]), [11]);
+        assert_eq!(checked_rows(&rows, &[]), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn the_leftover_sweep_resumes_after_the_last_attempt_it_finished() {
+        let rows = [11, 12, 15, 20];
+        // Stopped at the budget: on after the last attempt looked at, or
+        // from where it started when it looked at none.
+        assert_eq!(next_leftover_cursor(10, &rows, 2, None), 12);
+        assert_eq!(next_leftover_cursor(10, &rows, 3, Some(20)), 15);
+        assert_eq!(next_leftover_cursor(10, &rows, 0, Some(20)), 10);
+        // All looked at: after a full batch, else from the start.
+        assert_eq!(next_leftover_cursor(10, &rows, 4, Some(20)), 20);
+        assert_eq!(next_leftover_cursor(10, &rows, 4, None), 0);
+        assert_eq!(next_leftover_cursor(10, &[], 0, None), 0);
+    }
 
     #[test]
     fn orphan_removal_stays_confined() {

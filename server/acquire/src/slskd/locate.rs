@@ -18,6 +18,10 @@ use unicode_normalization::UnicodeNormalization;
 use crate::landing::DownloadsFolder;
 use crate::landing::confine::{self, FolderFault, Place};
 
+mod leftovers;
+pub use leftovers::{ExtraCopies, ExtraCopy};
+pub(crate) use leftovers::{same_folder_name, without_number_suffix};
+
 /// Shared cap for all normalized fallback directory entries.
 const MAX_WALK_ENTRIES: usize = 10_000;
 

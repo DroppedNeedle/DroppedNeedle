@@ -24,7 +24,7 @@ use droppedneedle_acquire::db::AcquireDb;
 use droppedneedle_acquire::downloads::journal::Journal;
 use droppedneedle_acquire::downloads::sources::SourceError;
 use droppedneedle_acquire::downloads::store::NewTask;
-use droppedneedle_acquire::downloads::{DownloadSource, SourceHandle, SourceTag};
+use droppedneedle_acquire::downloads::{DownloadSource, LeftoverCheck, SourceHandle, SourceTag};
 use droppedneedle_acquire::plugin_source::{PluginDownloadSource, ReleasePolicy};
 use droppedneedle_acquire::reason::Reason;
 use droppedneedle_acquire::slskd::{
@@ -4116,4 +4116,340 @@ async fn soulseek_and_usenet_enforce_ignored_terms_required_terms_and_max_size_m
     );
     let huge_u_listed = huge_usenet.search(&target).await.expect("u64::MAX usenet");
     assert!(huge_u_listed.iter().all(|c| !c.is_refused()));
+}
+
+/// The leftover sweep stops once its comparisons have read the budget, says
+/// for each finished download it looked at whether it checked it through,
+/// and finishes the one it is on, so the next pass goes on from there and
+/// every pass moves on. A download that names a file another attempt holds
+/// is not checked through (#897).
+#[tokio::test]
+async fn the_leftover_sweep_stops_at_its_read_budget_and_goes_on_from_there() {
+    use std::time::SystemTime;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-leftover-budget");
+    let mount = dir.join("downloads");
+    let journal = journal_with_task("t-slskd-budget", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+    let album = mount.join("Dummy (1994)");
+    std::fs::create_dir_all(&album).expect("album folder");
+    let old = SystemTime::now() - Duration::from_secs(7 * 3600);
+
+    // Three finished downloads of one nine-byte file each, every file
+    // left as two numbered copies with the same bytes.
+    let mut handles = Vec::new();
+    let mut extra_copies = Vec::new();
+    for name in ["01 Mysterons", "02 Strangers", "03 Glory Box"] {
+        for n in 1..=2 {
+            let path = album.join(format!("{name}_63900000000000000{n}.flac"));
+            std::fs::write(&path, b"flac-data").expect("copy");
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(old))
+                .expect("old");
+            if n == 2 {
+                extra_copies.push(path);
+            }
+        }
+        handles.push(SourceHandle {
+            username: "peer".to_owned(),
+            filenames: vec![format!(r"@@music\Dummy (1994)\{name}.flac")],
+            sizes: vec![9],
+            ..SourceHandle::new(SourceTag::Soulseek)
+        });
+    }
+
+    // One comparison of these files reads 18 bytes at most: the budget.
+    let source = droppedneedle_acquire::test_support::with_leftover_read_budget(
+        slskd_source_for(&mock, mount.clone(), journal.clone(), targets.clone()),
+        18,
+    );
+    assert_eq!(
+        source.sweep_leftovers(&handles, &[]).await,
+        [LeftoverCheck::Done],
+        "only the first download is looked at, and it is done"
+    );
+    assert!(
+        !extra_copies[0].exists(),
+        "the download it looked at is done"
+    );
+    assert!(
+        extra_copies[1].is_file(),
+        "the next waits for the next pass"
+    );
+    assert!(extra_copies[2].is_file());
+
+    // Every pass finishes one download, however small the budget: even a
+    // budget of nothing looks at the first.
+    let nothing = droppedneedle_acquire::test_support::with_leftover_read_budget(
+        slskd_source_for(&mock, mount.clone(), journal.clone(), targets.clone()),
+        0,
+    );
+    assert_eq!(
+        nothing.sweep_leftovers(&handles[1..], &[]).await,
+        [LeftoverCheck::Done]
+    );
+    assert!(!extra_copies[1].exists());
+    assert!(extra_copies[2].is_file());
+
+    // An attempt that is not cleaned up names the last download's file: it
+    // is left alone and not checked through, so it comes up again.
+    let other = SourceHandle {
+        username: "peer-2".to_owned(),
+        ..handles[2].clone()
+    };
+    assert_eq!(
+        source
+            .sweep_leftovers(&handles[2..], std::slice::from_ref(&other))
+            .await,
+        [LeftoverCheck::Skipped]
+    );
+    assert!(
+        extra_copies[2].is_file(),
+        "a name another attempt holds stays"
+    );
+
+    assert_eq!(
+        source.sweep_leftovers(&handles[2..], &[]).await,
+        [LeftoverCheck::Done]
+    );
+    assert!(!extra_copies[2].exists());
+}
+
+/// A download that names a file another attempt holds is not read at all
+/// (no file of it is touched, not even one nobody holds), and a downloads
+/// folder with nothing in it checks nothing: an unmounted share looks like
+/// that, and marking the downloads as checked would leave their copies for
+/// good (#897).
+#[tokio::test]
+async fn the_leftover_sweep_checks_nothing_it_cannot_vouch_for() {
+    use std::time::SystemTime;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-leftover-vouch");
+    let mount = dir.join("downloads");
+    let journal = journal_with_task("t-slskd-vouch", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+    let album = mount.join("Dummy (1994)");
+    std::fs::create_dir_all(&album).expect("album folder");
+    let old = SystemTime::now() - Duration::from_secs(7 * 3600);
+    let put = |name: &str, n: u8| {
+        let path = album.join(format!("{name}_63900000000000000{n}.flac"));
+        std::fs::write(&path, b"flac-data").expect("copy");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(old))
+            .expect("old");
+        path
+    };
+    let held_extra = put("01 Mysterons", 2);
+    let free_extra = put("02 Strangers", 2);
+    put("01 Mysterons", 1);
+    put("02 Strangers", 1);
+    let handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![
+            r"@@music\Dummy (1994)\01 Mysterons.flac".to_owned(),
+            r"@@music\Dummy (1994)\02 Strangers.flac".to_owned(),
+        ],
+        sizes: vec![9, 9],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let holder = SourceHandle {
+        username: "peer-2".to_owned(),
+        filenames: vec![r"@@music\Dummy (1994)\01 Mysterons.flac".to_owned()],
+        sizes: vec![9],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let source = slskd_source_for(&mock, mount.clone(), journal.clone(), targets.clone());
+    assert_eq!(
+        source
+            .sweep_leftovers(std::slice::from_ref(&handle), std::slice::from_ref(&holder))
+            .await,
+        [LeftoverCheck::Skipped]
+    );
+    assert!(held_extra.is_file(), "a held name stays");
+    assert!(
+        free_extra.is_file(),
+        "a name nobody holds, in the same download, is not read either"
+    );
+    assert_eq!(
+        source
+            .sweep_leftovers(std::slice::from_ref(&handle), &[])
+            .await,
+        [LeftoverCheck::Done],
+        "once nothing holds a name, the download is read through"
+    );
+    assert!(!held_extra.exists() && !free_extra.exists());
+
+    // Nothing in the downloads folder: not mounted, so not checked.
+    let empty = dir.join("empty");
+    std::fs::create_dir_all(&empty).expect("empty mount");
+    let unmounted = slskd_source_for(&mock, empty, journal.clone(), targets.clone());
+    assert_eq!(
+        unmounted
+            .sweep_leftovers(std::slice::from_ref(&handle), &[])
+            .await,
+        [LeftoverCheck::Skipped]
+    );
+}
+
+/// A file a peer shares under a numbered name (`01 Track_639….flac`) and an
+/// attempt kept for Retry import saved as such is held by that attempt: a
+/// finished download that names the plain `01 Track.flac` does not read the
+/// folder, so the copy that equals it does not go (#897).
+#[tokio::test]
+async fn the_leftover_sweep_leaves_a_file_a_held_attempt_saved_under_a_numbered_name() {
+    use std::time::SystemTime;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-leftover-numbered-holder");
+    let mount = dir.join("downloads");
+    let journal = journal_with_task("t-slskd-numbered", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+    let album = mount.join("Dummy (1994)");
+    std::fs::create_dir_all(&album).expect("album folder");
+    let old = SystemTime::now() - Duration::from_secs(7 * 3600);
+    let put = |name: &str| {
+        let path = album.join(name);
+        std::fs::write(&path, b"flac-data").expect("file");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(old))
+            .expect("old");
+        path
+    };
+    let plain = put("01 Mysterons.flac");
+    let held_file = put("01 Mysterons_639000000000000001.flac");
+    let finished = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![r"@@music\Dummy (1994)\01 Mysterons.flac".to_owned()],
+        sizes: vec![9],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let kept = SourceHandle {
+        username: "peer-2".to_owned(),
+        filenames: vec![r"@@music\Dummy (1994)\01 Mysterons_639000000000000001.flac".to_owned()],
+        sizes: vec![9],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let source = slskd_source_for(&mock, mount.clone(), journal.clone(), targets.clone());
+    assert_eq!(
+        source
+            .sweep_leftovers(std::slice::from_ref(&finished), std::slice::from_ref(&kept))
+            .await,
+        [LeftoverCheck::Skipped]
+    );
+    assert!(plain.is_file());
+    assert!(held_file.is_file(), "the file the held attempt saved stays");
+
+    // Once nothing holds it, it is a copy like the others.
+    assert_eq!(
+        source
+            .sweep_leftovers(std::slice::from_ref(&finished), &[])
+            .await,
+        [LeftoverCheck::Done]
+    );
+    assert!(plain.is_file());
+    assert!(!held_file.exists());
+}
+
+/// A download whose copy cannot be removed was read: the sweep answers
+/// `Failed`, not `Skipped`, so the worker does not hand it over again (#897).
+#[cfg(unix)]
+#[tokio::test]
+async fn the_leftover_sweep_says_failed_when_a_copy_it_compared_cannot_go() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::SystemTime;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-leftover-failed");
+    let mount = dir.join("downloads");
+    let journal = journal_with_task("t-slskd-failed", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+    let album = mount.join("Dummy (1994)");
+    std::fs::create_dir_all(&album).expect("album folder");
+    let old = SystemTime::now() - Duration::from_secs(7 * 3600);
+    let put = |n: u8| {
+        let path = album.join(format!("01 Mysterons_63900000000000000{n}.flac"));
+        std::fs::write(&path, b"flac-data").expect("copy");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(old))
+            .expect("old");
+        path
+    };
+    let (_first, second) = (put(1), put(2));
+    let handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![r"@@music\Dummy (1994)\01 Mysterons.flac".to_owned()],
+        sizes: vec![9],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let source = slskd_source_for(&mock, mount.clone(), journal.clone(), targets.clone());
+    std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o555)).expect("read-only");
+    let writable = std::fs::File::create(album.join("probe")).is_ok();
+    let checks = source
+        .sweep_leftovers(std::slice::from_ref(&handle), &[])
+        .await;
+    std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o755)).expect("writable");
+    if writable {
+        // Running as root: the folder takes writes whatever its mode says.
+        return;
+    }
+    assert_eq!(checks, [LeftoverCheck::Failed]);
+    assert!(second.is_file(), "the copy stays");
+}
+
+/// A download whose files were compared in one folder and that has another
+/// folder that cannot be listed was read: it answers `Failed`, not
+/// `Skipped`, or it would be read again every hour (#897).
+#[cfg(unix)]
+#[tokio::test]
+async fn the_leftover_sweep_says_failed_when_a_second_folder_cannot_be_listed_after_a_compare() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::SystemTime;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-leftover-second-folder");
+    let mount = dir.join("downloads");
+    let journal = journal_with_task("t-slskd-second", "Portishead", "Dummy").await;
+    let targets = no_targets(&journal).await;
+    let album = mount.join("Dummy (1994)");
+    let peer_album = mount.join("peer").join("Dummy (1994)");
+    std::fs::create_dir_all(&album).expect("album folder");
+    std::fs::create_dir_all(&peer_album).expect("peer folder");
+    let old = SystemTime::now() - Duration::from_secs(7 * 3600);
+    for n in 1..=2 {
+        let path = album.join(format!("01 Mysterons_63900000000000000{n}.flac"));
+        std::fs::write(&path, b"flac-data").expect("copy");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(old))
+            .expect("old");
+    }
+    let handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![r"@@music\Dummy (1994)\01 Mysterons.flac".to_owned()],
+        sizes: vec![9],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let source = slskd_source_for(&mock, mount.clone(), journal.clone(), targets.clone());
+    std::fs::set_permissions(&peer_album, std::fs::Permissions::from_mode(0o000)).expect("mode");
+    let locked = std::fs::read_dir(&peer_album).is_err();
+    let checks = source
+        .sweep_leftovers(std::slice::from_ref(&handle), &[])
+        .await;
+    std::fs::set_permissions(&peer_album, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    if !locked {
+        // Running as root: the folder can be read whatever its mode says.
+        return;
+    }
+    assert_eq!(checks, [LeftoverCheck::Failed]);
 }

@@ -125,6 +125,7 @@ impl DownloadWorker {
         if pass.is_multiple_of(ORPHAN_EVERY_NTH_PASS) {
             self.release_kept(&pass_ctx).await;
             self.orphan_pass(&pass_ctx).await;
+            self.leftover_pass(&pass_ctx).await;
             self.settle_pass(&pass_ctx).await;
         }
         enqueued
