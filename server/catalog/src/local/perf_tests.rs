@@ -1679,8 +1679,9 @@ async fn assert_hot_plans(db: &Db) {
 
     let plan = explain_unbound(db, &sql::album_page(AlbumSort::Name, false, false)).await;
     assert!(
-        plan.iter()
-            .all(|line| !line.contains("SCAN ") || line.contains("USING")),
+        plan.iter().all(|line| !line.contains("SCAN ")
+            || line.contains("USING")
+            || line.contains("json_each VIRTUAL TABLE")),
         "album id page never table-scans: {plan:?}"
     );
 
@@ -1819,7 +1820,7 @@ async fn assert_filter_plans(db: &Db) {
                 .all(|line| line.starts_with("SEARCH ") && line.contains("=?"))
         })
     };
-    let album_aliases = ["t2", "mat", "ur"];
+    let album_aliases = ["laa", "t2", "mat", "ur"];
     for (name, text) in [
         ("album page", sql::album_page(AlbumSort::Name, false, false)),
         (
@@ -1867,7 +1868,7 @@ async fn assert_filter_plans(db: &Db) {
         );
     }
 
-    let artist_aliases = ["mla", "ml", "map", "ur"];
+    let artist_aliases = ["mla", "ml", "mlaa", "mlb", "mlae", "map", "ur"];
     for scope in [
         ArtistScope::All,
         ArtistScope::AlbumArtists,
@@ -3010,7 +3011,10 @@ async fn assert_artist_counts(db: &Db, step: &str) {
         db,
         "SELECT c.local_artist_id, t.local_album_id, COUNT(DISTINCT t.id), \
          b.retired_into_album_id IS NULL, \
-         b.retired_into_album_id IS NULL AND b.album_artist_id != c.local_artist_id \
+         b.retired_into_album_id IS NULL \
+         AND b.album_artist_id != c.local_artist_id \
+         AND NOT EXISTS (SELECT 1 FROM local_album_artists laa \
+          WHERE laa.local_album_id = b.id AND laa.local_artist_id = c.local_artist_id) \
          FROM local_track_artists c JOIN local_tracks t ON t.id = c.local_track_id \
          JOIN local_albums b ON b.id = t.local_album_id \
          WHERE t.availability = 'indexed' GROUP BY 1, 2 ORDER BY 1, 2",
@@ -3032,13 +3036,23 @@ async fn assert_artist_counts(db: &Db, step: &str) {
         db,
         &format!(
             "SELECT r.id, r.folded_name, \
-             (SELECT COUNT(*) FROM local_albums lo WHERE lo.album_artist_id = r.id \
-              AND lo.retired_into_album_id IS NULL AND lo.has_indexed_track = 1), \
+             (SELECT COUNT(DISTINCT owned.album_id) FROM ( \
+                 SELECT lo.id AS album_id FROM local_albums lo \
+                 WHERE lo.album_artist_id = r.id AND lo.retired_into_album_id IS NULL \
+                   AND lo.has_indexed_track = 1 \
+                 UNION \
+                 SELECT lb.id AS album_id FROM local_album_artists laa \
+                 JOIN local_albums lb ON lb.id = laa.local_album_id \
+                 WHERE laa.local_artist_id = r.id AND lb.retired_into_album_id IS NULL \
+                   AND lb.has_indexed_track = 1 \
+             ) owned), \
              (SELECT COUNT(DISTINCT t.local_album_id) FROM local_track_artists c \
               JOIN local_tracks t ON t.id = c.local_track_id \
               JOIN local_albums b ON b.id = t.local_album_id \
               WHERE c.local_artist_id = r.id AND t.availability = 'indexed' \
-              AND b.retired_into_album_id IS NULL AND b.album_artist_id != r.id), 0, 0 \
+              AND b.retired_into_album_id IS NULL AND b.album_artist_id != r.id \
+              AND NOT EXISTS (SELECT 1 FROM local_album_artists laa \
+               WHERE laa.local_album_id = b.id AND laa.local_artist_id = r.id)), 0, 0 \
              FROM local_artists r WHERE r.retired_into_artist_id IS NULL AND {} ORDER BY 1",
             sql::CREDITED_PREDICATE
         ),
@@ -3218,6 +3232,59 @@ async fn artist_counts_follow_every_write() {
     step(
         "album credit removed",
         "DELETE FROM local_album_artists WHERE local_album_id = 'al1' AND position = 1;".to_owned(),
+    )
+    .await;
+    // Promoting an artist already in library_artist_counts with a track
+    // appearance on the same album flips appearance 1 -> 0 and increments
+    // album_count; removing that co-album-artist credit flips it back 0 -> 1.
+    step(
+        "co-album-artist promoted over track appearance",
+        "INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+         VALUES ('al1', 1, 'a6', 'main'); \
+         INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+         VALUES ('al7', 1, 'a6', 'main');"
+            .to_owned(),
+    )
+    .await;
+    step(
+        "co-album-artist removed while track credit remains",
+        "DELETE FROM local_album_artists WHERE local_album_id = 'al7' AND position = 1; \
+         DELETE FROM local_album_artists WHERE local_album_id = 'al1' AND position = 1;"
+            .to_owned(),
+    )
+    .await;
+    // Merging two co-album-artists on the same album leaves duplicate positions
+    // pointing at one artist (counted once); deleting one duplicate keeps ownership.
+    step(
+        "duplicate co-album-artist positions via merge",
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+         VALUES ('a7', 'Golf', 'golf', 'person', 3000000, 3000000); \
+         INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+         VALUES ('al6', 2, 'a7', 'main'); \
+         UPDATE local_album_artists SET local_artist_id = 'a5' \
+         WHERE local_album_id = 'al6' AND position = 2;"
+            .to_owned(),
+    )
+    .await;
+    step(
+        "one duplicate co-album-artist position removed",
+        "DELETE FROM local_album_artists WHERE local_album_id = 'al6' AND position = 2;".to_owned(),
+    )
+    .await;
+    // Retiring a joint album while keeping its local_album_artists rows drops
+    // album_count for every co-artist; bringing it back restores them.
+    step(
+        "joint album retired with credits intact",
+        "UPDATE local_albums SET retired_into_album_id = 'al1', updated_at = 5300 \
+         WHERE id = 'al6';"
+            .to_owned(),
+    )
+    .await;
+    step(
+        "joint album unretired",
+        "UPDATE local_albums SET retired_into_album_id = NULL, updated_at = 5350 \
+         WHERE id = 'al6';"
+            .to_owned(),
     )
     .await;
     step(

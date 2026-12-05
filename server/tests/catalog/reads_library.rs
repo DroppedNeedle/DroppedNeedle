@@ -2715,3 +2715,229 @@ async fn album_detail_and_copies_carry_copy_hints_while_list_omits_them() {
         );
     }
 }
+
+#[tokio::test]
+async fn multi_album_artist_ownership_lists_counts_and_displays_joint_albums() {
+    use droppedneedle_kernel::db::Lane;
+
+    let dir = ScratchDir::new("reads-library-multi-album-artist");
+    let runtime = crate::common::scratch_runtime(&dir.join("app.db")).await;
+    let db = runtime.db();
+    let seed = [
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES \
+         ('alan', 'Alan Menken', 'alan menken', 'person', 1000, 1000), \
+         ('howard', 'Howard Ashman', 'howard ashman', 'person', 1100, 1100), \
+         ('tim', 'Tim Rice', 'tim rice', 'person', 1200, 1200), \
+         ('robin', 'Robin Williams', 'robin williams', 'person', 1300, 1300), \
+         ('solo', 'Canonical Solo', 'canonical solo', 'person', 1400, 1400)",
+        "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_name, album_artist_name_folded, album_artist_id, year, \
+         grouping_source, created_at, updated_at, retired_into_album_id) VALUES \
+         ('al-joint', 'r1', 'g-joint', 'Aladdin', 'aladdin', \
+          'Alan Menken, Howard Ashman & Tim Rice', 'alan menken, howard ashman & tim rice', \
+          'alan', 1992, 'automatic', 1000, 1000, NULL), \
+         ('al-solo', 'r1', 'g-solo', 'Solo Record', 'solo record', \
+          'Old Solo Tag', 'old solo tag', 'solo', 1995, 'automatic', 1100, 1100, NULL), \
+         ('al-retired', 'r1', 'g-ret', 'Retired Joint', 'retired joint', \
+          'Alan Menken, Howard Ashman & Tim Rice', 'alan menken, howard ashman & tim rice', \
+          'alan', 1992, 'automatic', 900, 900, 'al-joint')",
+        "INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) VALUES \
+         ('al-joint', 0, 'alan', 'main'), \
+         ('al-joint', 1, 'howard', 'main'), \
+         ('al-joint', 2, 'tim', 'main'), \
+         ('al-joint', 3, 'howard', 'main'), \
+         ('al-solo', 0, 'solo', 'main'), \
+         ('al-retired', 0, 'alan', 'main'), \
+         ('al-retired', 1, 'howard', 'main'), \
+         ('al-retired', 2, 'tim', 'main')",
+        "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \
+         file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name, artist_name_folded, \
+         album_title, album_title_folded, album_artist_name, album_artist_name_folded, \
+         disc_number, track_number, year, duration_seconds, file_format, availability, \
+         ingest_source, imported_at, membership_source) VALUES \
+         ('tj1', 'al-joint', 'r1', '/m/tj1.flac', 'tj1.flac', 'hj1', 4000000, 1, 'sj1', \
+          'Friend Like Me', 'friend like me', 'Robin Williams', 'robin williams', \
+          'Aladdin', 'aladdin', 'Alan Menken, Howard Ashman & Tim Rice', \
+          'alan menken, howard ashman & tim rice', 1, 1, 1992, 148.0, 'flac', 'indexed', \
+          'scan', 1000, 'automatic'), \
+         ('tj2', 'al-joint', 'r1', '/m/tj2.flac', 'tj2.flac', 'hj2', 4000000, 1, 'sj2', \
+          'A Whole New World', 'a whole new world', 'Alan Menken', 'alan menken', \
+          'Aladdin', 'aladdin', 'Alan Menken, Howard Ashman & Tim Rice', \
+          'alan menken, howard ashman & tim rice', 1, 2, 1992, 160.0, 'flac', 'indexed', \
+          'scan', 1100, 'automatic'), \
+         ('ts1', 'al-solo', 'r1', '/m/ts1.flac', 'ts1.flac', 'hs1', 3000000, 1, 'ss1', \
+          'Only One', 'only one', 'Canonical Solo', 'canonical solo', \
+          'Solo Record', 'solo record', 'Old Solo Tag', 'old solo tag', \
+          1, 1, 1995, 200.0, 'flac', 'indexed', 'scan', 1200, 'automatic'), \
+         ('tr1', 'al-retired', 'r1', '/m/tr1.flac', 'tr1.flac', 'hr1', 3000000, 1, 'sr1', \
+          'Ghost Track', 'ghost track', 'Alan Menken', 'alan menken', \
+          'Retired Joint', 'retired joint', 'Alan Menken, Howard Ashman & Tim Rice', \
+          'alan menken, howard ashman & tim rice', 1, 1, 1992, 150.0, 'flac', 'indexed', \
+          'scan', 900, 'automatic')",
+        "INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) VALUES \
+         ('tj1', 0, 'alan', 'main'), \
+         ('tj1', 1, 'howard', 'main'), \
+         ('tj1', 2, 'robin', 'guest'), \
+         ('tj2', 0, 'alan', 'main'), \
+         ('ts1', 0, 'solo', 'main'), \
+         ('tr1', 0, 'alan', 'main')",
+    ]
+    .join(";\n");
+    db.write(Lane::Foreground, "multi album artist seed", move |tx| {
+        tx.execute_batch(&seed)
+            .map_err(droppedneedle_kernel::db::DbError::from)
+    })
+    .await
+    .expect("seed runs");
+
+    let beside = AuthRig::new("reads-library-multi-album-artist").await;
+    let router = app(deps(&beside, db, None), Some(ADA));
+
+    // Scope = album_artists: Alan, Howard, Tim and Solo (never Robin).
+    let (status, album_artists) = get(
+        router.clone(),
+        "/api/v3/library/artists?scope=album_artists&sort=name&order=asc",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{album_artists}");
+    let items = album_artists["items"].as_array().expect("items");
+    let ids: Vec<&str> = items
+        .iter()
+        .map(|item| item["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(ids, ["alan", "solo", "howard", "tim"]);
+    assert_eq!(album_artists["album_artist_total"], 4);
+    assert_eq!(album_artists["contributor_total"], 1);
+    for id in ["alan", "howard", "tim"] {
+        let row = items
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(
+            row["album_count"], 1,
+            "{id} album_count (deduped, no retired)"
+        );
+        assert_eq!(
+            row["led_track_count"], 2,
+            "{id} led_track_count (deduped, no retired)"
+        );
+        assert_eq!(
+            row["appearance_album_count"], 0,
+            "{id} appearance_album_count"
+        );
+    }
+
+    // Scope = contributors: only track-only guest Robin.
+    let (status, contributors) = get(
+        router.clone(),
+        "/api/v3/library/artists?scope=contributors&sort=appearance_count&order=desc",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{contributors}");
+    let contrib_ids: Vec<&str> = contributors["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(contrib_ids, ["robin"]);
+    assert_eq!(contributors["items"][0]["album_count"], 0);
+    assert_eq!(contributors["items"][0]["appearance_album_count"], 1);
+
+    // Scope = all sorted by album_count desc: all 4 album artists precede Robin.
+    let (status, by_albums) = get(
+        router.clone(),
+        "/api/v3/library/artists?scope=all&sort=album_count&order=desc",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{by_albums}");
+    let all_ids: Vec<&str> = by_albums["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(all_ids, ["alan", "solo", "howard", "tim", "robin"]);
+    assert_eq!(by_albums["total"], 5);
+    assert_eq!(by_albums["album_artist_total"], 4);
+    assert_eq!(by_albums["contributor_total"], 1);
+
+    // min_tracks on scope=album_artists counts distinct owned albums' tracks
+    // (Alan, Howard, Tim have 2 tracks; Solo has 1; Howard's duplicate credit does not make 4).
+    let (status, min2) = get(
+        router.clone(),
+        "/api/v3/library/artists?scope=album_artists&min_tracks=2&sort=name&order=asc",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{min2}");
+    let min2_ids: Vec<&str> = min2["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(min2_ids, ["alan", "howard", "tim"]);
+
+    let (status, min3) = get(
+        router.clone(),
+        "/api/v3/library/artists?scope=album_artists&min_tracks=3",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{min3}");
+    assert_eq!(min3["items"].as_array().expect("items").len(), 0);
+    assert_eq!(min3["total"], 0);
+
+    // Artist albums & appearances endpoints for co-album-artists and track guest.
+    for co_id in ["howard", "tim"] {
+        let (status, albums) = get(
+            router.clone(),
+            &format!("/api/v3/library/artists/{co_id}/albums"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{co_id} albums: {albums}");
+        assert_eq!(albums["total"], 1, "{co_id} total");
+        assert_eq!(albums["items"][0]["id"], "al-joint");
+        assert_eq!(
+            albums["items"][0]["artist_name"],
+            "Alan Menken, Howard Ashman & Tim Rice"
+        );
+
+        let (status, apps) = get(
+            router.clone(),
+            &format!("/api/v3/library/artists/{co_id}/appearances"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{co_id} appearances: {apps}");
+        assert_eq!(
+            apps["total"], 0,
+            "{co_id} must not appear on own joint album"
+        );
+        assert_eq!(apps["items"].as_array().expect("items").len(), 0);
+
+        let (status, filtered) = get(
+            router.clone(),
+            &format!("/api/v3/library/albums?artist_id={co_id}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{co_id} filter: {filtered}");
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["items"][0]["id"], "al-joint");
+    }
+
+    let (status, robin_apps) =
+        get(router.clone(), "/api/v3/library/artists/robin/appearances").await;
+    assert_eq!(status, StatusCode::OK, "{robin_apps}");
+    assert_eq!(robin_apps["total"], 1);
+    assert_eq!(robin_apps["items"][0]["id"], "al-joint");
+
+    // Joint album displays full joint credit string; single-artist album keeps canonical display_name.
+    let (status, joint_detail) = get(router.clone(), "/api/v3/library/albums/al-joint").await;
+    assert_eq!(status, StatusCode::OK, "{joint_detail}");
+    assert_eq!(
+        joint_detail["artist_name"],
+        "Alan Menken, Howard Ashman & Tim Rice"
+    );
+    let (status, solo_detail) = get(router, "/api/v3/library/albums/al-solo").await;
+    assert_eq!(status, StatusCode::OK, "{solo_detail}");
+    assert_eq!(solo_detail["artist_name"], "Canonical Solo");
+}

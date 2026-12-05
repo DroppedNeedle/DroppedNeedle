@@ -3918,3 +3918,113 @@ fn unix_now() -> u64 {
     use droppedneedle_kernel::clock::Clock as _;
     u64::try_from(droppedneedle_kernel::clock::SystemClock.now_unix()).unwrap_or(0)
 }
+
+/// A co-album-artist linked to a MusicBrainz ID owns the joint album in the
+/// MusicBrainz artist page's local fallback (`LOCAL_ARTIST_ALBUMS`), sees its
+/// tracks marked `own_album = true` (`ARTIST_SONGS`), and is not flagged as
+/// appearing on someone else's album (`ARTIST_APPEARS = false`).
+#[tokio::test]
+async fn co_album_artist_owns_joint_album_on_catalog_artist_page() {
+    const CO_MBID: &str = "c0c0c0c0-1111-4000-8000-000000000001";
+    const LEGACY_MBID: &str = "c0c0c0c0-1111-4000-8000-000000000002";
+    const LEGACY_RG: &str = "c0c0c0c0-2222-4000-8000-000000000003";
+
+    let fixtures = Fixtures::start().await;
+    let extra = [
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+         VALUES ('artist-co', 'Co Composer', 'co composer', 'person', 0, 0), \
+                ('artist-legacy', 'Legacy Leader', 'legacy leader', 'person', 0, 0)"
+            .to_owned(),
+        format!(
+            "INSERT INTO local_artist_external_identities \
+             (local_artist_id, provider, provider_artist_id, decision_source, selected_at) VALUES \
+             ('artist-co', 'musicbrainz', '{CO_MBID}', 'manual', 0), \
+             ('artist-legacy', 'musicbrainz', '{LEGACY_MBID}', 'manual', 0)"
+        ),
+        // Position-1 co-album-artist on album-okc, also credited on track-airbag.
+        "INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+         VALUES ('album-okc', 1, 'artist-co', 'main')"
+            .to_owned(),
+        "INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+         VALUES ('track-airbag', 1, 'artist-co', 'main')"
+            .to_owned(),
+        // Legacy album with album_artist_id set and NO local_album_artists row.
+        "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_name, album_artist_name_folded, album_artist_id, year, \
+         grouping_source, created_at, updated_at) VALUES \
+         ('album-legacy', 'root-1', 'g-legacy', 'Legacy Solo', 'legacy solo', 'Legacy Leader', \
+          'legacy leader', 'artist-legacy', 2000, 'manual', 0, 0)"
+            .to_owned(),
+        format!(
+            "INSERT INTO local_album_external_identities \
+             (local_album_id, provider, release_group_mbid, decision_source, selected_at) \
+             VALUES ('album-legacy', 'musicbrainz', '{LEGACY_RG}', 'manual', 0)"
+        ),
+        "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+         path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+         artist_name, artist_name_folded, album_title, album_title_folded, disc_number, \
+         track_number, duration_seconds, file_format, ingest_source, imported_at, \
+         membership_source) VALUES \
+         ('track-legacy', 'album-legacy', 'root-1', '/music/legacy.flac', 'legacy.flac', \
+          'hash-legacy', 1000, 0, 'stat-legacy', 'Legacy Song', 'legacy song', 'Legacy Leader', \
+          'legacy leader', 'Legacy Solo', 'legacy solo', 1, 1, 200.0, 'flac', 'scan', 0, 'manual')"
+            .to_owned(),
+        "INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+         VALUES ('track-legacy', 0, 'artist-legacy', 'main')"
+            .to_owned(),
+    ];
+
+    // 1) Local fallback on MusicBrainz outage lists OK Computer for the co-album-artist.
+    let (app, _auth) = app_seeded(&fixtures, "http://127.0.0.1:9/ws/2".to_owned(), &extra).await;
+    let artist = get(&app, &format!("/api/v3/artists/{CO_MBID}")).await;
+    assert_eq!(artist["source"], "library", "{artist}");
+    assert_eq!(artist["name"], "Co Composer", "{artist}");
+    assert_eq!(
+        titles(&artist["albums"]),
+        ["OK Computer"],
+        "co-album-artist fallback must list owned joint album"
+    );
+
+    let releases = get(&app, &format!("/api/v3/artists/{CO_MBID}/releases")).await;
+    assert_eq!(releases["source"], "library", "{releases}");
+    assert_eq!(titles(&releases["albums"]), ["OK Computer"]);
+
+    // 2) Directly verify LOCAL_ARTIST_ALBUMS, ARTIST_SONGS (own_album), ARTIST_APPEARS
+    // and OWNED_ARTISTS_IN against the same seeded schema.
+    let (app_db, _dir) = crate::common::migrated_file("reads-catalog-co-artist");
+    seed_library(&app_db);
+    for statement in &extra {
+        app_db.exec(statement, []);
+    }
+    let local = LocalCatalog::new(droppedneedle_kernel::db::Db::open_for_tests(&app_db).unwrap());
+
+    let albums = local.artist_albums(CO_MBID).await.expect("artist_albums");
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0].release_group_mbid, OK_COMPUTER);
+
+    let songs = local.artist_songs(CO_MBID).await.expect("artist_songs");
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0].title, "Airbag");
+    assert!(
+        songs[0].own_album,
+        "track on a joint album owned by co-album-artist must have own_album = true"
+    );
+
+    assert!(
+        !local.artist_appears(CO_MBID).await.expect("artist_appears"),
+        "co-album-artist must not be flagged as appearing on own joint album"
+    );
+    assert!(
+        !local
+            .artist_appears(LEGACY_MBID)
+            .await
+            .expect("legacy artist_appears"),
+        "primary album artist on a legacy row without local_album_artists must not count as appearing"
+    );
+    let owned = local
+        .owned_artists(&[CO_MBID.to_owned(), LEGACY_MBID.to_owned()])
+        .await
+        .expect("owned_artists");
+    assert!(owned.contains(CO_MBID));
+    assert!(owned.contains(LEGACY_MBID));
+}

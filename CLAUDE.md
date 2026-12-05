@@ -391,6 +391,11 @@ Run from the repo root. `make help` lists every target.
   row and before its AFTER DELETE trigger). The tables it follows are
   never written with REPLACE, which removes rows without firing their
   delete triggers.
+- Album-artist ownership is `local_albums.album_artist_id` union
+  `local_album_artists.local_artist_id` (deduplicated per album, owned live
+  albums only), kept in `library_artist_counts` and
+  `library_artist_album_credits` by triggers; `local_albums.album_artist_id`
+  stays the position-0 primary artist for single-slot fields and sorting.
 - A result Discover computes per person is not a read model, and the trigger
   rule above does not apply to it. The taste build and the candidate pool
   are rebuilt whole by their job and written only by `rebuild` in

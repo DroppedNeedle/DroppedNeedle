@@ -62,6 +62,7 @@ fn track_view(track: PlayerTrack, local_first: bool) -> TrackView {
         artist_id: track.artist_id,
         album_artist_name: track.album_artist_name,
         album_artist_id: Some(track.album_artist_id),
+        album_artists: Vec::new(),
         genre: track.genres.first().cloned(),
         file_format: Some(track.format),
         bitrate: to_u32(track.bit_rate),
@@ -107,6 +108,7 @@ fn album_view(album: PlayerAlbum, local_first: bool) -> AlbumView {
         title: record.title,
         artist_name: Some(record.artist_name),
         artist_id: Some(record.artist_id),
+        album_artists: Vec::new(),
         year: record.year.and_then(|year| i32::try_from(year).ok()),
         release_date: album.original_release_date,
         genre: album.genre,
@@ -186,23 +188,26 @@ impl JellyfinLibrary {
             .iter()
             .map(|view| view.file_id.clone())
             .collect::<Vec<_>>();
+        let album_ids = distinct(views.iter().filter_map(|view| view.album_id.as_ref()));
         let starred = self.library.starred(user_id, "track", &ids).await?;
         let plays = self.library.played_values(user_id, "track", &ids).await?;
         let player_ids = self
             .library
             .player_ids(
-                &distinct(views.iter().filter_map(|view| view.album_id.as_ref())),
+                &album_ids,
                 &distinct(views.iter().filter_map(|view| view.artist_id.as_ref())),
             )
             .await?;
+        let album_credits = self.library.album_artist_credits(&album_ids).await?;
         for view in &mut views {
-            if let Some(album) = view
-                .album_id
-                .as_ref()
-                .and_then(|id| player_ids.albums.get(id))
-            {
-                view.release_group_mbid = album.release_group_mbid.clone();
-                view.release_mbid = album.release_mbid.clone();
+            if let Some(album_id) = view.album_id.as_ref() {
+                if let Some(album) = player_ids.albums.get(album_id) {
+                    view.release_group_mbid = album.release_group_mbid.clone();
+                    view.release_mbid = album.release_mbid.clone();
+                }
+                if let Some(credits) = album_credits.get(album_id) {
+                    view.album_artists = credits.clone();
+                }
             }
             if let Some(mbid) = view
                 .artist_id
@@ -230,10 +235,14 @@ impl JellyfinLibrary {
         let starred = self.library.starred(user_id, "album", &ids).await?;
         let plays = self.library.played_values(user_id, "album", &ids).await?;
         let player_ids = self.library.player_ids(&ids, &[]).await?;
+        let album_credits = self.library.album_artist_credits(&ids).await?;
         for view in &mut views {
             if let Some(album) = player_ids.albums.get(&view.id) {
                 view.release_group_mbid = album.release_group_mbid.clone();
                 view.release_mbid = album.release_mbid.clone();
+            }
+            if let Some(credits) = album_credits.get(&view.id) {
+                view.album_artists = credits.clone();
             }
             view.starred = starred.contains_key(&view.id);
             if let Some(values) = plays.get(&view.id) {
