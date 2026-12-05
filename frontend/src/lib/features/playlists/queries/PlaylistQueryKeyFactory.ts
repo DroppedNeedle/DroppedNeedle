@@ -17,8 +17,10 @@ export const PlaylistQueryKeyFactory = {
 		[...PlaylistQueryKeyFactory.root(userId), 'members', id] as const,
 	smartList: (userId: PlaylistV3UserId) =>
 		[...PlaylistQueryKeyFactory.root(userId), 'smart-list'] as const,
+	smartDetails: (userId: PlaylistV3UserId) =>
+		[...PlaylistQueryKeyFactory.root(userId), 'smart-detail'] as const,
 	smartDetail: (userId: PlaylistV3UserId, id: string) =>
-		[...PlaylistQueryKeyFactory.root(userId), 'smart-detail', id] as const,
+		[...PlaylistQueryKeyFactory.smartDetails(userId), id] as const,
 	smartMatches: (userId: PlaylistV3UserId) =>
 		[...PlaylistQueryKeyFactory.root(userId), 'smart-matches'] as const,
 	smartTracks: (userId: PlaylistV3UserId, id: string) =>

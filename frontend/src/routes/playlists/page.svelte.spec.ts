@@ -165,7 +165,7 @@ describe('the Playlists page', () => {
 			LISTS,
 			false,
 			{ folders: [{ id: 'f1', name: 'Road trips', parent_id: null }], placements: [] },
-			[{ id: 'keepers', name: 'Keepers', min_rating: 4 }]
+			[{ id: 'keepers', name: 'Keepers', min_rating: 4, track_count: 0, cover_urls: [] }]
 		);
 		await renderWithQuery(PlaylistsPage, {});
 

@@ -20,9 +20,9 @@ use super::batches::models::{ApprovalCardListResponse, CardDecision, CardDecisio
 use super::error::RequestsError;
 use super::http::{decided_reply, mix_reply};
 use super::models::{
-    ActionResponse, ActiveCountResponse, ActiveRequestsResponse, HistoryQuery, HistoryResponse,
-    KindQuery, PersonalMixApprovalsResponse, RefreshResponse, RequestKind, WantedActionResponse,
-    WantedRemovalResponse, WantedResponse,
+    ActionResponse, ActiveCountResponse, ActiveRequestsQuery, ActiveRequestsResponse, HistoryQuery,
+    HistoryResponse, KindQuery, PersonalMixApprovalsResponse, RefreshResponse, RequestKind,
+    WantedActionResponse, WantedRemovalResponse, WantedResponse,
 };
 use super::service::RequestsService;
 use super::state::{MixRoutes, RequestsState};
@@ -37,18 +37,25 @@ fn resolve_kind(query: &KindQuery) -> Result<RequestKind, RequestsError> {
     }
 }
 
-/// Live asks. `GET /api/v3/requests/active`. Admins see every row.
+/// Live asks. `GET /api/v3/requests/active`. Admins see every row unless
+/// `mine_only=true` is passed.
 #[utoipa::path(
     get,
     tag = "requests",
     path = "/api/v3/requests/active",
+    params(ActiveRequestsQuery),
     responses((status = 200, body = ActiveRequestsResponse))
 )]
 pub async fn active_handler(
     State(state): State<RequestsState>,
     User(principal): User,
+    ValidQuery(query): ValidQuery<ActiveRequestsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(RequestsService::new(&state).active(&principal).await?))
+    Ok(Json(
+        RequestsService::new(&state)
+            .active(&principal, query.mine_only.unwrap_or(false))
+            .await?,
+    ))
 }
 
 /// Live-ask count. `GET /api/v3/requests/active/count`.

@@ -135,12 +135,14 @@ const ROUTES: &[&str] = &[
     "/api/v3/library/artists/a1",
     "/api/v3/library/artists/a1/albums",
     "/api/v3/library/artists/a1/appearances",
+    "/api/v3/library/artists/a1/gap",
     "/api/v3/library/tracks",
     "/api/v3/library/tracks/letters",
     "/api/v3/library/tracks/t1/lyrics",
     "/api/v3/library/stats",
     "/api/v3/library/recently-added",
     "/api/v3/library/albums/match/rg1",
+    "/api/v3/library/genres",
     "/api/v3/library/decades",
     "/api/v3/library/suggestions",
 ];
@@ -2951,4 +2953,277 @@ async fn multi_album_artist_ownership_lists_counts_and_displays_joint_albums() {
     let (status, solo_detail) = get(router, "/api/v3/library/albums/al-solo").await;
     assert_eq!(status, StatusCode::OK, "{solo_detail}");
     assert_eq!(solo_detail["artist_name"], "Canonical Solo");
+}
+
+#[tokio::test]
+async fn library_widget_filters_genres_gap_and_stats() {
+    let fixture = sqlite_fixture().await;
+    let db = fixture.runtime.db();
+    // Seed an ALAC album, a lossy AAC (.m4a without bit_depth) album, a genre_folded-only
+    // track, play history for Ada and u1, cached artist discography for m1 (with one owned
+    // group rg1 and three unowned groups), and an open request on one unowned group.
+    db.write(droppedneedle_kernel::db::Lane::Foreground, "widget filters seed", |tx| {
+        tx.execute_batch(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('user-ada', 'Ada', 'user', 1); \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+              album_artist_name, album_artist_name_folded, album_artist_id, year, \
+              grouping_source, created_at, updated_at) VALUES \
+              ('al-alac', 'r1', 'g-alac', 'Glass Waves', 'glass waves', 'Aurora', 'aurora', 'a1', 2010, 'automatic', 3000, 3000), \
+              ('al-aac', 'r1', 'g-aac', 'Compressed Air', 'compressed air', 'Boreal', 'boreal', 'a2', 2018, 'automatic', 4000, 4000), \
+              ('al-noyear', 'r1', 'g-noyear', 'Timeless', 'timeless', 'Boreal', 'boreal', 'a2', NULL, 'automatic', 5000, 5000); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \
+              file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name, artist_name_folded, \
+              album_title, album_title_folded, album_artist_name, album_artist_name_folded, \
+              disc_number, track_number, year, duration_seconds, file_format, bit_depth, genre, genre_folded, \
+              availability, ingest_source, imported_at, membership_source) VALUES \
+              ('t-alac', 'al-alac', 'r1', '/m/t-alac.m4a', 't-alac.m4a', 'h-alac', 5000000, 1, 's-alac', \
+               'Glass', 'glass', 'Aurora', 'aurora', 'Glass Waves', 'glass waves', 'Aurora', 'aurora', \
+               1, 1, 2010, 200.0, 'm4a', 16, 'Ambient', 'ambient', 'indexed', 'scan', 3000.0, 'automatic'), \
+              ('t-aac', 'al-aac', 'r1', '/m/t-aac.m4a', 't-aac.m4a', 'h-aac', 2000000, 1, 's-aac', \
+               'Lossy', 'lossy', 'Boreal', 'boreal', 'Compressed Air', 'compressed air', 'Boreal', 'boreal', \
+               1, 1, 2018, 180.0, 'm4a', NULL, NULL, NULL, 'indexed', 'scan', 4000.0, 'automatic'), \
+              ('t-noyear', 'al-noyear', 'r1', '/m/t-ny.wav', 't-ny.wav', 'h-ny', 6000000, 1, 's-ny', \
+               'Drift', 'drift', 'Boreal', 'boreal', 'Timeless', 'timeless', 'Boreal', 'boreal', \
+               1, 1, NULL, 240.0, 'wav', 24, NULL, NULL, 'indexed', 'scan', 5000.0, 'automatic'); \
+             INSERT INTO library_play_history (id, user_id, local_track_id, local_album_id, local_artist_id, \
+              track_name, artist_name, album_name, played_at) VALUES \
+              ('p1', 'user-ada', 't1', 'al1', 'a1', 'Opener', 'Aurora', 'First Light', 1000), \
+              ('p2', 'user-ada', 't2', 'al1', 'a1', 'Closer', 'Aurora', 'First Light', 2000), \
+              ('p3', 'user-ada', 't-alac', 'al-alac', 'a1', 'Glass', 'Aurora', 'Glass Waves', 3000), \
+              ('p4', 'u1', 't1', 'al1', 'a1', 'Opener', 'Aurora', 'First Light', 4000); \
+             INSERT INTO catalog_artist_albums (artist_mbid, release_group_mbid, position, title, artist_name, \
+              primary_type, secondary_types, credited_artist_mbids, first_release_date) VALUES \
+              ('m1', 'rg1', 0, 'First Light', 'Aurora', 'Album', '[]', '[\"m1\"]', '1994-05-01'), \
+              ('m1', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 'Radio Edit', 'Aurora', 'Single', '[]', '[\"m1\"]', '1995-01-01'), \
+              ('m1', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 2, 'Live at Hall', 'Aurora', 'Album', '[\"Live\"]', '[\"m1\"]', '1996-01-01'), \
+              ('m1', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 3, 'Greatest Hits', 'Aurora', 'Album', '[\"Compilation\"]', '[\"m1\"]', '1996-06-01'), \
+              ('m1', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 4, 'Guest Appearance', 'Other', 'Album', '[]', '[\"other-artist\"]', '1996-09-01'), \
+              ('m1', '11111111-1111-1111-1111-111111111111', 5, 'Missing One', 'Aurora', 'Album', '[]', '[\"m1\"]', '1997-03-10'), \
+              ('m1', '22222222-2222-2222-2222-222222222222', 6, 'Missing Two', 'Aurora', 'EP', '[]', '[\"m1\"]', '1999'), \
+              ('m1', '33333333-3333-3333-3333-333333333333', 7, 'Missing Three', 'Aurora', 'Album', '[]', NULL, NULL); \
+             INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, request_kind, status, \
+              artist_name, album_title, user_id, requested_at, origin, generation) VALUES \
+              ('22222222-2222-2222-2222-222222222222', '22222222-2222-2222-2222-222222222222', 'album', 'queued', 'Aurora', 'Missing Two', 'user-ada', 1000, 'user', 1);",
+        )?;
+        Ok::<_, droppedneedle_kernel::db::DbError>(())
+    })
+    .await
+    .expect("seed widget filters fixture");
+
+    let beside = AuthRig::new("reads-library-widgets-auth").await;
+    let lib_deps = deps(&beside, db, None);
+    lib_deps
+        .covers
+        .cache()
+        .put_miss(
+            "caa:release-group:11111111-1111-1111-1111-111111111111:500",
+            3600,
+        )
+        .await;
+    let router = app(lib_deps, Some(ADA));
+
+    // 1. StatsView includes lossless_tracks (flac + alac + wav; excludes mp3 + lossy m4a + missing/excluded)
+    //    and your_plays (only Ada's 3 plays, not u1's).
+    let (status, stats) = get(router.clone(), "/api/v3/library/stats").await;
+    assert_eq!(status, StatusCode::OK, "{stats}");
+    // Indexed lossless tracks: t1(flac), t2(flac), t6(flac), t-alac(alac), t-noyear(wav) = 5.
+    assert_eq!(stats["lossless_tracks"], 5, "{stats}");
+    assert_eq!(stats["your_plays"], 3, "{stats}");
+
+    // 2. AlbumQuery genre (case-folded, hits both local_track_genres and local_tracks.genre_folded),
+    //    year_from/year_to, lossless, and validation errors.
+    let (status, rock_albums) = get(router.clone(), "/api/v3/library/albums?genre=ROCK").await;
+    assert_eq!(status, StatusCode::OK, "{rock_albums}");
+    assert_eq!(rock_albums["total"], 1);
+    assert_eq!(rock_albums["items"][0]["id"], "al1");
+
+    let (status, ambient_albums) =
+        get(router.clone(), "/api/v3/library/albums?genre=Ambient").await;
+    assert_eq!(status, StatusCode::OK, "{ambient_albums}");
+    assert_eq!(ambient_albums["total"], 1);
+    assert_eq!(ambient_albums["items"][0]["id"], "al-alac");
+
+    let (status, range_albums) = get(
+        router.clone(),
+        "/api/v3/library/albums?year_from=2000&year_to=2015&sort=year&order=asc",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{range_albums}");
+    let range_ids: Vec<&str> = range_albums["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(range_ids, ["al2", "al-alac"]);
+
+    for bad in [
+        "/api/v3/library/albums?year_from=1799",
+        "/api/v3/library/albums?year_to=2101",
+        "/api/v3/library/albums?year_from=2010&year_to=2000",
+    ] {
+        let (status, body) = get(router.clone(), bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+
+    let (status, lossless_albums) = get(
+        router.clone(),
+        "/api/v3/library/albums?lossless=true&sort=name&order=asc",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{lossless_albums}");
+    let lossless_album_ids: Vec<&str> = lossless_albums["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        lossless_album_ids,
+        ["al1", "al-alac", "al3", "al-noyear"],
+        "lossless albums include flac, alac, wav and exclude mp3 and lossy m4a"
+    );
+
+    let (status, lossy_albums) = get(
+        router.clone(),
+        "/api/v3/library/albums?lossless=false&sort=name&order=asc",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{lossy_albums}");
+    let lossy_album_ids: Vec<&str> = lossy_albums["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(lossy_album_ids, ["al-aac", "al2"]);
+
+    // 3. TrackQuery lossless filter (respects track_codec! so ALAC is lossless and AAC is lossy).
+    let (status, lossless_tracks) =
+        get(router.clone(), "/api/v3/library/tracks?lossless=true").await;
+    assert_eq!(status, StatusCode::OK, "{lossless_tracks}");
+    assert_eq!(lossless_tracks["total"], 5, "{lossless_tracks}");
+    let lossless_track_ids: Vec<&str> = lossless_tracks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert!(lossless_track_ids.contains(&"t-alac"));
+    assert!(!lossless_track_ids.contains(&"t-aac"));
+    assert!(!lossless_track_ids.contains(&"t4"));
+
+    let (status, lossy_tracks) = get(router.clone(), "/api/v3/library/tracks?lossless=false").await;
+    assert_eq!(status, StatusCode::OK, "{lossy_tracks}");
+    assert_eq!(lossy_tracks["total"], 2, "{lossy_tracks}");
+    let lossy_track_ids: Vec<&str> = lossy_tracks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert!(lossy_track_ids.contains(&"t-aac"));
+    assert!(lossy_track_ids.contains(&"t4"));
+
+    // 4. GET /api/v3/library/genres returns local genres sorted by track_count desc, name asc.
+    let (status, genres) = get(router.clone(), "/api/v3/library/genres").await;
+    assert_eq!(status, StatusCode::OK, "{genres}");
+    let genre_rows: Vec<(&str, u64, u64)> = genres["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["name"].as_str().unwrap(),
+                g["track_count"].as_u64().unwrap(),
+                g["album_count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        genre_rows,
+        [("Rock", 2, 1), ("Ambient", 1, 1), ("Jazz", 1, 1)]
+    );
+
+    // 5. GET /api/v3/library/artists/{id}/gap resolves via CURRENT_ARTIST (including retired ax -> a1),
+    //    subtracts owned albums, applies gate::may_offer (excluding singles, live, compilations and
+    //    other-artist releases), flags known-missing covers, distinguishes listed vs uncached, and
+    //    records zero wants / zero MB fetches.
+    let (status, gap) = get(router.clone(), "/api/v3/library/artists/ax/gap?limit=2").await;
+    assert_eq!(status, StatusCode::OK, "{gap}");
+    assert_eq!(gap["artist_id"], "a1");
+    assert_eq!(gap["artist_mbid"], "m1");
+    assert_eq!(gap["listed"], true, "{gap}");
+    let missing = gap["missing"].as_array().unwrap();
+    assert_eq!(missing.len(), 2, "{gap}");
+    assert_eq!(
+        missing[0]["release_group_mbid"],
+        "11111111-1111-1111-1111-111111111111"
+    );
+    assert_eq!(missing[0]["year"], 1997);
+    assert_eq!(missing[0]["requested"], false);
+    assert_eq!(missing[0]["art_missing"], true, "{gap}");
+    assert!(missing[0]["cover_url"].is_null(), "{gap}");
+    assert_eq!(
+        missing[1]["release_group_mbid"],
+        "22222222-2222-2222-2222-222222222222"
+    );
+    assert_eq!(missing[1]["year"], 1999);
+    assert_eq!(missing[1]["requested"], true);
+    assert_eq!(missing[1]["art_missing"], false, "{gap}");
+    assert_eq!(
+        missing[1]["cover_url"],
+        "/api/v3/covers/release-group/22222222-2222-2222-2222-222222222222?size=250"
+    );
+
+    let (status, unlinked_gap) = get(router.clone(), "/api/v3/library/artists/a2/gap").await;
+    assert_eq!(status, StatusCode::OK, "{unlinked_gap}");
+    assert_eq!(unlinked_gap["artist_id"], "a2");
+    assert!(unlinked_gap["artist_mbid"].is_null());
+    assert_eq!(unlinked_gap["listed"], false, "{unlinked_gap}");
+    assert_eq!(unlinked_gap["missing"], serde_json::json!([]));
+
+    let (status, uncached_gap) = get(router.clone(), "/api/v3/library/artists/a3/gap").await;
+    assert_eq!(status, StatusCode::OK, "{uncached_gap}");
+    assert_eq!(uncached_gap["artist_id"], "a3");
+    assert_eq!(uncached_gap["artist_mbid"], "m3");
+    assert_eq!(uncached_gap["listed"], false, "{uncached_gap}");
+    assert_eq!(uncached_gap["missing"], serde_json::json!([]));
+
+    let (status, _) = get(router.clone(), "/api/v3/library/artists/no-such-artist/gap").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let wants: i64 = db
+        .read("verify no wants", |conn| {
+            conn.query_row("SELECT COUNT(*) FROM catalog_fact_fetches", [], |r| {
+                r.get(0)
+            })
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .await
+        .expect("count wants");
+    assert_eq!(wants, 0, "gap endpoint must never record a want or dial MB");
+
+    // Once a completed MusicBrainz albums fetch exists (even with zero unowned rows),
+    // `listed` flips to true so the widget can tell "complete" from "not cached yet".
+    db.write(
+        droppedneedle_kernel::db::Lane::Foreground,
+        "mark m3 discography fetched",
+        |tx| {
+            tx.execute(
+                "INSERT INTO catalog_fact_fetches \
+                 (artist_mbid, kind, source, fetched_at, outcome, read_at, due_at) \
+                 VALUES ('m3', 'albums', 'musicbrainz', 1000, 'none', 1000, 2000)",
+                [],
+            )?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(())
+        },
+    )
+    .await
+    .expect("seed fetch row");
+    let (status, cached_empty_gap) = get(router, "/api/v3/library/artists/a3/gap").await;
+    assert_eq!(status, StatusCode::OK, "{cached_empty_gap}");
+    assert_eq!(cached_empty_gap["listed"], true, "{cached_empty_gap}");
+    assert_eq!(cached_empty_gap["missing"], serde_json::json!([]));
 }

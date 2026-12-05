@@ -80,14 +80,16 @@ impl From<&RequestRecord> for RequestItem {
 }
 
 impl RequestsService {
-    /// Live rows. Admins see every row; anyone else sees their own.
+    /// Live rows. Admins see every row unless `mine_only` is `true`; anyone
+    /// else always sees only their own (including co-requested) rows.
     /// A read never writes: rows follow
     /// their tasks when the tasks settle.
     pub async fn active(
         &self,
         principal: &Principal,
+        mine_only: bool,
     ) -> Result<ActiveRequestsResponse, RequestsError> {
-        let owner = (!principal.is_admin()).then_some(principal.user_id());
+        let owner = (mine_only || !principal.is_admin()).then_some(principal.user_id());
         let rows = self.store.active(owner, None).await?;
         let items = self.to_items(&rows).await;
         Ok(ActiveRequestsResponse {

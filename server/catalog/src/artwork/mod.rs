@@ -144,7 +144,16 @@ pub struct KnownMissing<'a> {
     cache: Option<&'a ArtworkCache>,
 }
 
-impl KnownMissing<'_> {
+impl<'a> KnownMissing<'a> {
+    /// What `cache` knows is missing, read from memory. Starts the background
+    /// index load on first call and answers false until it is ready.
+    #[must_use]
+    pub fn from_cache(cache: &'a ArtworkCache) -> Self {
+        Self {
+            cache: cache.loaded_or_start().then_some(cache),
+        }
+    }
+
     /// Whether the release-group route answers 404 for the 250 and 500
     /// px covers: the archive's "no art" answer for the 500 file (which
     /// both sizes share) is fresh and no TheAudioDB thumbnail stands in.
@@ -353,9 +362,7 @@ impl ArtworkService {
     /// index is loaded it knows nothing, and the first call starts the load
     /// in the background, so a page never waits on the disk.
     pub fn known_missing(&self) -> KnownMissing<'_> {
-        KnownMissing {
-            cache: self.cache.loaded_or_start().then_some(&self.cache),
-        }
+        KnownMissing::from_cache(&self.cache)
     }
 
     /// The credit stored with the artist's image, while the image is held.

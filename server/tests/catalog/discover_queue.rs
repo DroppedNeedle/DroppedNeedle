@@ -74,7 +74,9 @@ pub(crate) struct Script {
     pub user_artist_reads: AtomicUsize,
     pub user_albums: Vec<ListenedAlbum>,
     pub sitewide_artists: Vec<ArtistRow>,
+    pub sitewide_artist_reads: AtomicUsize,
     pub sitewide_albums: Vec<ListenedAlbum>,
+    pub sitewide_album_reads: AtomicUsize,
     pub similar: HashMap<String, Vec<ScoredArtist>>,
     /// ListenBrainz's listener counts, by artist MBID.
     pub listeners: HashMap<String, ArtistPopularity>,
@@ -99,6 +101,7 @@ pub(crate) struct Script {
     /// The user's Jellyfin artists.
     pub jellyfin_artists: Vec<ArtistRow>,
     pub genres: Vec<(String, i64)>,
+    pub genre_reads: AtomicUsize,
     /// ListenBrainz's sitewide fresh releases.
     pub fresh: Vec<FreshRow>,
     /// Sitewide fresh-release reads made so far.
@@ -111,6 +114,7 @@ pub(crate) struct Script {
     pub release_group: Option<ReleaseGroupFacts>,
     /// The user's ListenBrainz weekly exploration playlist.
     pub weekly: Option<WeeklyPlaylist>,
+    pub weekly_reads: AtomicUsize,
     /// Release groups of recordings, by recording MBID.
     pub recording_groups: HashMap<String, String>,
     /// When set, MusicBrainz release lookups never answer.
@@ -162,6 +166,7 @@ impl ListeningNetwork for Script {
         _o: u32,
         _p: RequestPriority,
     ) -> Answer<'_, Vec<ArtistRow>> {
+        self.sitewide_artist_reads.fetch_add(1, Ordering::SeqCst);
         if self.sitewide_down.load(Ordering::SeqCst) {
             return Box::pin(async {
                 Err(ListeningError::Provider(ProviderError::Unavailable {
@@ -179,6 +184,7 @@ impl ListeningNetwork for Script {
         _o: u32,
         _p: RequestPriority,
     ) -> Answer<'_, Vec<ListenedAlbum>> {
+        self.sitewide_album_reads.fetch_add(1, Ordering::SeqCst);
         ok(self.sitewide_albums.clone())
     }
     fn user_artists<'a>(
@@ -325,6 +331,7 @@ impl ListeningNetwork for Script {
             .collect())
     }
     fn genres<'a>(&'a self, _u: &'a str, _p: RequestPriority) -> Answer<'a, Vec<(String, i64)>> {
+        self.genre_reads.fetch_add(1, Ordering::SeqCst);
         ok(self.genres.clone())
     }
     fn sitewide_fresh_releases(&self, _d: u32, _p: RequestPriority) -> Answer<'_, Vec<FreshRow>> {
@@ -356,6 +363,7 @@ impl ListeningNetwork for Script {
         _u: &'a str,
         _p: RequestPriority,
     ) -> Answer<'a, Option<WeeklyPlaylist>> {
+        self.weekly_reads.fetch_add(1, Ordering::SeqCst);
         if self.weekly_down.load(Ordering::SeqCst) {
             return down("weekly playlist down");
         }
@@ -518,6 +526,7 @@ pub(crate) fn discover_inputs(rig: &AuthRig, dir: &Path, providers: Providers) -
         discover_warmer: false,
         clock: platform.clock.clone(),
         warm: crate::common::bundles::cover_warm_at(&platform.db, platform.clock.clone()),
+        covers: crate::common::bundles::covers_at(platform),
         jobs: droppedneedle_kernel::jobs::queue::JobQueue::new(
             platform.db.clone(),
             platform.clock.clone(),

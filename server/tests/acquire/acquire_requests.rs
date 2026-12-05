@@ -3227,3 +3227,83 @@ async fn a_link_won_by_another_linker_of_the_same_task_stands() {
     let row = state.store.get(RequestKind::Album, MBID_A).await.unwrap();
     assert_eq!(row.unwrap().task_id.as_deref(), Some(task.as_str()));
 }
+
+#[tokio::test]
+async fn active_requests_mine_only_scopes_admin_to_own_and_corequested_asks() {
+    let (state, _, _) = setup().await;
+
+    // Ada asks for MBID_A, Bob asks for MBID_B, Admin asks for MBID_C and co-requests MBID_A.
+    let (s, b) = ask(&state, ADA, MBID_A).await;
+    assert!(s.is_success(), "{s} {b}");
+    let (s, b) = ask(&state, BOB, MBID_B).await;
+    assert!(s.is_success(), "{s} {b}");
+    let (s, b) = ask(&state, ADMIN, MBID_C).await;
+    assert!(s.is_success(), "{s} {b}");
+    let (s, b) = ask(&state, ADMIN, MBID_A).await;
+    assert!(s.is_success(), "{s} {b}");
+
+    let ids_of = |body: &Value| -> HashSet<String> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["musicbrainz_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Default admin view still returns every user's active requests.
+    let (status, all) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/active",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(
+        ids_of(&all),
+        HashSet::from([MBID_A.to_owned(), MBID_B.to_owned(), MBID_C.to_owned()])
+    );
+
+    // Explicit mine_only=false matches default admin view.
+    let (status, explicit_all) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/active?mine_only=false",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{explicit_all}");
+    assert_eq!(ids_of(&explicit_all), ids_of(&all));
+
+    // mine_only=true restricts admin strictly to own + co-requested rows (MBID_C + MBID_A).
+    let (status, mine) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/active?mine_only=true",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    assert_eq!(
+        ids_of(&mine),
+        HashSet::from([MBID_A.to_owned(), MBID_C.to_owned()]),
+        "admin mine_only=true includes own and co-requested asks and excludes Bob's: {mine}"
+    );
+    assert_eq!(mine["count"], 2);
+
+    // Regular member with mine_only=true still sees only their own ask.
+    let (status, ada_mine) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/active?mine_only=true",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ada_mine}");
+    assert_eq!(ids_of(&ada_mine), HashSet::from([MBID_A.to_owned()]));
+}

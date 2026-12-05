@@ -214,6 +214,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	profileChanged: [key(U, 'profile')],
 	ratingsChanged: [
 		key(U, 'ratings'),
+		key(U, 'playlists', 'smart-list'),
+		key(U, 'playlists', 'smart-detail'),
 		key(U, 'playlists', 'smart-matches'),
 		{ key: [U, 'library', 'catalog'], mark: true }
 	],

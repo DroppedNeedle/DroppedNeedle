@@ -154,6 +154,7 @@ impl CatalogSetup {
                 clock: Arc::clone(&platform.clock),
                 download_readiness,
                 warm: cover_warm,
+                covers: artwork.cache().clone(),
                 jobs,
                 remotes,
                 playback,

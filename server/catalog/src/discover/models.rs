@@ -48,6 +48,12 @@ pub struct TrackRef {
     /// Cover URL, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_url: Option<String>,
+    /// Local library album id, when the track belongs to a live library album.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_album_id: Option<String>,
+    /// Local library artist id, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_artist_id: Option<String>,
 }
 
 /// One genre inside a section.

@@ -50,6 +50,8 @@ pub struct DiscoverInputs {
     pub clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
     /// Where built pages queue the warm of their covers and artist images.
     pub warm: crate::artwork::warm::CoverWarm,
+    /// The disk cover cache, for checking known-missing release-group covers.
+    pub covers: crate::artwork::cache::ArtworkCache,
     /// The jobs table Discover queues its background work for a person on.
     pub jobs: droppedneedle_kernel::jobs::queue::JobQueue,
     /// Whether a download source is on, for the "set up a download
@@ -180,13 +182,16 @@ fn deps_with(
     });
     let (home, genre_art, charts) = home::wire(home::HomeWiring {
         db: inputs.db.clone(),
+        catalog: catalog.local().clone(),
         clock: Arc::clone(&inputs.clock),
         integrations: content::IntegrationSettings::new(config, inputs.download_readiness.clone()),
         listening: listening.clone(),
         discover: pages.clone(),
         warm: inputs.warm.clone(),
+        covers: inputs.covers.clone(),
         charts,
         forgets: forgets.clone(),
+        personalization: config.live(),
     });
     let fresh_feed = listening.fresh().clone();
     let new_releases =

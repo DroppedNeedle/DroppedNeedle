@@ -310,8 +310,11 @@ droppedneedle_kernel::sql! {
     /// albums. Binds: the pattern three times, the artist three times, the decade
     /// three times, the formats (`,flac,mp3,`) twice and whether the album
     /// must have one of them (1) or none (0), the track bound as
-    /// [`album_min_tracks!`] binds it, then the user whose stars it keeps
-    /// (or NULL) and [`rated_within!`]'s binds.
+    /// [`album_min_tracks!`] binds it, the user whose stars it keeps (or NULL)
+    /// and [`rated_within!`]'s binds, the optional album-id JSON array twice,
+    /// the optional folded genre three times, `year_from` twice, `year_to`
+    /// twice, then the lossless format filter (`? IS NULL`, the comma-wrapped
+    /// lossless format list, and `1` for lossless or `0` for lossy).
     pub(crate) fragment ALBUM_FILTER = (concat!(
         owned_album!("a"),
         " AND (? IS NULL OR a.title_folded LIKE ? ESCAPE '\\' \
@@ -325,7 +328,20 @@ droppedneedle_kernel::sql! {
         album_min_tracks!("a"),
         " AND (? IS NULL OR ",
         rated_within!("album", "a.id"),
-        ") AND (? IS NULL OR a.id IN (SELECT value FROM json_each(?)))"
+        ") AND (? IS NULL OR a.id IN (SELECT value FROM json_each(?))) \
+         AND (? IS NULL OR a.id IN ( \
+             SELECT tg.local_album_id \
+             FROM local_track_genres g \
+             CROSS JOIN local_tracks tg ON tg.id = g.local_track_id AND tg.availability = 'indexed' \
+             WHERE g.folded_name = ? \
+             UNION ALL \
+             SELECT tg2.local_album_id \
+             FROM local_tracks tg2 \
+             WHERE tg2.genre_folded = ? AND tg2.availability = 'indexed' \
+         )) \
+         AND (? IS NULL OR a.year >= ?) \
+         AND (? IS NULL OR a.year <= ?) \
+         AND (? IS NULL OR (instr(?, ',' || LOWER(COALESCE(a.primary_format, '')) || ',') > 0) = ?)"
     ));
     /// Owned copies whose edition is accepted (a release, no match flag,
     /// no custom edition), so a guess never counts tracks of a release the
@@ -522,12 +538,14 @@ droppedneedle_kernel::sql! {
             AND tai.provider = 'musicbrainz' \
         LEFT JOIN local_artist_external_identities tbi \
             ON tbi.local_artist_id = tal.album_artist_id AND tbi.provider = 'musicbrainz'";
-    /// The album, artist, genre, format and rating filters of the track
-    /// list, after its text filter: the album twice, the artist twice, the
-    /// genre three times, the formats (`,flac,alac,`, as [`track_codec!`]
+    /// The album, artist, genre, format, rating and lossless filters of the
+    /// track list, after its text filter: the album twice, the artist twice,
+    /// the genre three times, the formats (`,flac,alac,`, as [`track_codec!`]
     /// names them) twice and whether the track must be in one of them (1)
-    /// or none (0), then the user whose stars it keeps (or NULL) and
-    /// [`rated_within!`]'s binds.
+    /// or none (0), the user whose stars it keeps (or NULL) and
+    /// [`rated_within!`]'s binds, then the lossless codec filter (`? IS NULL`,
+    /// the comma-wrapped lossless codec list, and `1` for lossless or `0` for
+    /// lossy).
     pub(crate) fragment TRACK_SCOPE = " AND (? IS NULL OR t.local_album_id = ?) \
         AND (? IS NULL OR EXISTS (SELECT 1 FROM local_track_artists x \
         WHERE x.local_track_id = t.id AND x.local_artist_id = ?)) \
@@ -535,7 +553,8 @@ droppedneedle_kernel::sql! {
         WHERE g.local_track_id = t.id AND g.folded_name = ?) \
         OR t.genre_folded = ?) \
         AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?) \
-        AND (? IS NULL OR " + (rated_within!("track", "t.id")) + ")";
+        AND (? IS NULL OR " + (rated_within!("track", "t.id")) + ") \
+        AND (? IS NULL OR (instr(?, ',' || LOWER(" + (track_codec!("t")) + ") || ',') > 0) = ?)";
     /// A live track `t`: indexed, on a live album.
     pub(crate) fragment LIVE_TRACK = (live_track!("t"));
     /// [`LIVE_TRACK`] for a walk over many tracks' keys. An album is emptied
@@ -853,6 +872,45 @@ droppedneedle_kernel::sql! {
         FROM catalog_user_favorites f WHERE f.user_id = ? \
         AND (f.item_kind <> 'album' OR EXISTS (SELECT 1 FROM local_albums a \
         WHERE a.id = f.item_id AND " + (owned_album!("a")) + ")) GROUP BY f.item_kind";
+    /// Total plays recorded by one user, via the covering user-played index.
+    pub(crate) USER_PLAY_COUNT = "SELECT COUNT(*) FROM library_play_history WHERE user_id = ?1";
+    /// Whether artist `?1` (lowercased MusicBrainz id) already has a kept
+    /// discography in SQLite - either cached rows in `catalog_artist_albums`
+    /// or a completed `albums` fetch in `catalog_fact_fetches`.
+    pub(crate) ARTIST_GAP_LISTED = "SELECT EXISTS (SELECT 1 FROM catalog_artist_albums \
+        WHERE artist_mbid = lower(?1)) \
+        OR EXISTS (SELECT 1 FROM catalog_fact_fetches \
+            WHERE artist_mbid = lower(?1) AND kind = 'albums' \
+              AND source = 'musicbrainz' AND fetched_at IS NOT NULL)";
+    /// Cached release groups for artist `?1` (lowercased MusicBrainz id) that
+    /// the library does not own, in cached discography order, capped at `?2`.
+    /// Reads strictly from cached SQLite rows and never records a want.
+    pub(crate) ARTIST_GAP_ALBUMS = "SELECT c.release_group_mbid AS release_group_mbid, \
+        c.title AS title, c.artist_name AS artist_name, \
+        c.primary_type AS primary_type, c.secondary_types AS secondary_types, \
+        c.credited_artist_mbids AS credited_artist_mbids, \
+        c.first_release_date AS first_release_date, c.listeners AS listeners, \
+        EXISTS (SELECT 1 FROM request_history rh \
+            WHERE rh.musicbrainz_id_lower = lower(c.release_group_mbid) AND "
+        + OPEN_REQUEST
+        + ") AS requested \
+        FROM catalog_artist_albums c \
+        WHERE c.artist_mbid = lower(?1) \
+          AND NOT EXISTS ("
+        + (owns_group!("= lower(c.release_group_mbid)"))
+        + ") \
+        ORDER BY c.position ASC, c.release_group_mbid ASC LIMIT ?2";
+    pub(crate) row ArtistGapRow for [ARTIST_GAP_ALBUMS] {
+        release_group_mbid: String,
+        title: String,
+        artist_name: String,
+        primary_type: Option<String>,
+        secondary_types: String,
+        credited_artist_mbids: Option<String>,
+        first_release_date: Option<String>,
+        listeners: Option<i64>,
+        requested: bool,
+    }
 
     /// The live album a local id or alias names now: the album itself while
     /// it is live, else the album its alias points at (every merge points

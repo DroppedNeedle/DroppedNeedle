@@ -128,6 +128,15 @@ pub struct AlbumFilter {
     pub artist_id: Option<String>,
     /// Restrict to one decade start year.
     pub decade: Option<i64>,
+    /// Restrict to albums containing an indexed track tagged with this genre.
+    pub genre: Option<String>,
+    /// Restrict to albums released in or after this year.
+    pub year_from: Option<i64>,
+    /// Restrict to albums released in or before this year.
+    pub year_to: Option<i64>,
+    /// Restrict to albums whose primary format is lossless (`Some(true)`) or
+    /// lossy (`Some(false)`).
+    pub lossless: Option<bool>,
     /// Primary track formats, already lowercased: the albums in one of them,
     /// or with `without_formats` the albums in none. Empty: every format.
     pub formats: Vec<String>,
@@ -191,6 +200,8 @@ pub struct TrackFilter {
     pub formats: Vec<String>,
     /// Hide the tracks in `formats` instead of keeping only them.
     pub without_formats: bool,
+    /// Restrict to lossless (`Some(true)`) or lossy (`Some(false)`) codecs.
+    pub lossless: Option<bool>,
     /// Only tracks one user rated within these stars.
     pub rating: Option<RatingBound>,
     /// Restrict to this user's favourites.
@@ -493,6 +504,39 @@ pub struct KeyedPage<T> {
     pub total: u64,
     /// The key to read on from; `None` on the last page.
     pub next: Option<Vec<rusqlite::types::Value>>,
+}
+
+/// Cached discography status and missing release-group candidates for one artist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistGapListing {
+    /// Whether the artist's discography has been cached locally.
+    pub listed: bool,
+    /// Unowned candidate release groups in cached discography order (before
+    /// applying the album gate).
+    pub rows: Vec<ArtistGapRecord>,
+}
+
+/// One cached release group for an artist that the library does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistGapRecord {
+    /// MusicBrainz release-group id.
+    pub release_group_mbid: String,
+    /// Release-group title.
+    pub title: String,
+    /// Credited artist name.
+    pub artist_name: String,
+    /// Primary release-group type (e.g. `Album`, `EP`), when known.
+    pub primary_type: Option<String>,
+    /// JSON-encoded secondary types as stored in `catalog_artist_albums`.
+    pub secondary_types: String,
+    /// JSON-encoded credited artist MusicBrainz ids, when known.
+    pub credited_artist_mbids: Option<String>,
+    /// First release date string, when known.
+    pub first_release_date: Option<String>,
+    /// Cached distinct listener count, when known.
+    pub listeners: Option<i64>,
+    /// Whether an open acquisition request already covers this release group.
+    pub requested: bool,
 }
 
 /// A page of artists with the album-artist and contributor totals.

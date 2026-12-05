@@ -533,9 +533,11 @@ export const EFFECTS = {
 	pluginFilesChanged: (name: string): Sweep[] => [{ key: PluginQueryKeyFactory.files(name) }],
 	/** One account's profile. */
 	profileChanged: (userId: string): Sweep[] => [{ key: ProfileQueryKeyFactory.profile(userId) }],
-	/** The caller's ratings, and the library lists a rating filter narrows. */
+	/** The caller's ratings, smart-playlist counts/covers, and library lists a rating filter narrows. */
 	ratingsChanged: (userId: UserId): Sweep[] => [
 		{ key: RatingQueryKeyFactory.user(userId) },
+		{ key: PlaylistQueryKeyFactory.smartList(userId) },
+		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },
 		{ key: PlaylistQueryKeyFactory.smartMatches(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true }
 	],

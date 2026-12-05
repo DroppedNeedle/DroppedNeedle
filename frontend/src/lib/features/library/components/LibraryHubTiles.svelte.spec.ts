@@ -15,6 +15,8 @@ function makeStats(overrides: Partial<Stats> = {}): Stats {
 		total_tracks: 350,
 		total_size_bytes: 1024,
 		format_breakdown: { FLAC: 350 },
+		lossless_tracks: 350,
+		your_plays: 0,
 		favorite_albums: 0,
 		favorite_artists: 0,
 		favorite_tracks: 0,

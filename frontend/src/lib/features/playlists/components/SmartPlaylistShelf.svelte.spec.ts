@@ -43,7 +43,13 @@ it('shows only its heading and button until a rule is saved, then a row for it',
 	const api = fakeApi({
 		'GET /api/v3/smart-playlists': () => lists,
 		'POST /api/v3/smart-playlists': () => {
-			const saved = { id: 'five-stars', name: 'Keepers', min_rating: 5 };
+			const saved = {
+				id: 'five-stars',
+				name: 'Keepers',
+				min_rating: 5,
+				track_count: 0,
+				cover_urls: []
+			};
 			lists.push(saved);
 			return saved;
 		}
@@ -70,7 +76,9 @@ it('shows only its heading and button until a rule is saved, then a row for it',
 it("plays every song a row's rule matches, page after page", async () => {
 	authStore.setUser(listener('owner'));
 	fakeApi({
-		'GET /api/v3/smart-playlists': [{ id: 'keepers', name: 'Keepers', min_rating: 4 }],
+		'GET /api/v3/smart-playlists': [
+			{ id: 'keepers', name: 'Keepers', min_rating: 4, track_count: 2, cover_urls: [] }
+		],
 		'GET /api/v3/smart-playlists/{playlist_id}/tracks': ({ query }) =>
 			query.get('cursor')
 				? { items: [track('Side B')], next_cursor: null, total: 2 }
@@ -97,7 +105,9 @@ it('discards an offline save when another listener signs in before reconnection'
 		'POST /api/v3/smart-playlists': () => ({
 			id: 'wrong',
 			name: 'Private list',
-			min_rating: 5
+			min_rating: 5,
+			track_count: 0,
+			cover_urls: []
 		})
 	});
 	const { client } = await renderWithQuery(SmartPlaylistShelf, {});

@@ -124,6 +124,15 @@ pub struct KindQuery {
     pub kind: Option<String>,
 }
 
+/// Active-request list filter query.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ActiveRequestsQuery {
+    /// When `true`, return only requests owned or co-requested by the caller,
+    /// even if the caller is an admin. Defaults to `false`.
+    pub mine_only: Option<bool>,
+}
+
 /// The history status filter for failed requests an admin can reimport.
 pub const REIMPORTABLE_FILTER: &str = "reimportable";
 

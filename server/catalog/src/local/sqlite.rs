@@ -41,10 +41,10 @@ use super::store::{
     track_row, unsigned,
 };
 use super::stores::{
-    After, AlbumFilter, AlbumPageState, AlbumRecord, AlbumSort, ArtistBounds, ArtistKeyedListing,
-    ArtistListing, ArtistRecord, ArtistScope, ArtistSort, DecadeRecord, GenreRecord, KeyedPage,
-    LETTERS, ManagementHoldRecord, RatingBound, StatsRecord, StoreError, TrackFilter, TrackRecord,
-    TrackSort,
+    After, AlbumFilter, AlbumPageState, AlbumRecord, AlbumSort, ArtistBounds, ArtistGapListing,
+    ArtistGapRecord, ArtistKeyedListing, ArtistListing, ArtistRecord, ArtistScope, ArtistSort,
+    DecadeRecord, GenreRecord, KeyedPage, LETTERS, ManagementHoldRecord, RatingBound, StatsRecord,
+    StoreError, TrackFilter, TrackRecord, TrackSort,
 };
 
 /// Escape the LIKE metacharacters in a folded filter, then wrap for
@@ -186,7 +186,31 @@ fn album_filter_values(filter: &AlbumFilter) -> Vec<Value> {
     values.extend(rating_values(filter.rating.as_ref()));
     let missing = text(filter.missing_album_ids.as_deref());
     values.extend([missing.clone(), missing]);
+    let genre = filter
+        .genre
+        .as_deref()
+        .map(|name| droppedneedle_kernel::db::fold_text(name.trim()))
+        .filter(|name| !name.is_empty());
+    let genre = text(genre.as_deref());
+    values.extend([genre.clone(), genre.clone(), genre]);
+    let year_from = int(filter.year_from);
+    let year_to = int(filter.year_to);
+    values.extend([year_from.clone(), year_from, year_to.clone(), year_to]);
+    values.extend(lossless_values(filter.lossless));
     values
+}
+
+/// The three binds for a NULL-guarded lossless predicate against
+/// [`super::services::LOSSLESS_FORMATS`].
+fn lossless_values(lossless: Option<bool>) -> [Value; 3] {
+    match lossless {
+        None => [Value::Null, Value::Null, Value::Integer(1)],
+        Some(want) => [
+            Value::Integer(1),
+            Value::Text(format!(",{},", super::services::LOSSLESS_FORMATS.join(","))),
+            Value::Integer(i64::from(want)),
+        ],
+    }
 }
 
 /// A list's rating binds, as its NULL-guarded rating test reads them: the
@@ -260,6 +284,7 @@ fn track_filter_values(
         Value::Integer(i64::from(!filter.without_formats)),
     ]);
     values.extend(rating_values(filter.rating.as_ref()));
+    values.extend(lossless_values(filter.lossless));
     values
 }
 
@@ -1191,6 +1216,7 @@ impl LocalCatalog {
             && filter.artist_id.is_none()
             && filter.genre.is_none()
             && filter.formats.is_empty()
+            && filter.lossless.is_none()
             && filter.rating.is_none()
             && favorites_of.is_none();
         // Unfiltered, the maintained exact count of indexed tracks
@@ -1470,6 +1496,64 @@ impl LocalCatalog {
             }
         }
         Ok((albums, artists, tracks))
+    }
+
+    /// Total plays recorded by `user_id` in listening history, answered via
+    /// the covering `(user_id, played_at)` index.
+    pub async fn user_play_count(&self, user_id: &str) -> Result<u64, StoreError> {
+        let values = vec![Value::Text(user_id.to_owned())];
+        let total: i64 = self
+            .read("library.stats.user_play_count", move |conn| {
+                scalar(conn, sql::USER_PLAY_COUNT.text(), &values)
+            })
+            .await?;
+        Ok(unsigned(total))
+    }
+
+    /// Cached discography status and up to `limit` unowned release-group
+    /// candidates for `artist_mbid`, read in one snapshot. Strictly local
+    /// SQLite: never triggers MusicBrainz fetches or records a want.
+    pub async fn artist_gap_albums(
+        &self,
+        artist_mbid: &str,
+        limit: u64,
+    ) -> Result<ArtistGapListing, StoreError> {
+        let mbid = artist_mbid.to_owned();
+        let values = vec![Value::Text(mbid.clone()), count(limit)];
+        let (listed, found) = self
+            .read("library.artists.gap", move |conn| {
+                let listed: bool = conn
+                    .prepare_cached(sql::ARTIST_GAP_LISTED.text())?
+                    .query_row([&mbid], |row| row.get(0))?;
+                if !listed {
+                    return Ok((false, Vec::new()));
+                }
+                let found = rows(
+                    conn,
+                    sql::ARTIST_GAP_ALBUMS.text(),
+                    &values,
+                    sql::ArtistGapRow::read,
+                )?;
+                Ok((true, found))
+            })
+            .await?;
+        Ok(ArtistGapListing {
+            listed,
+            rows: found
+                .into_iter()
+                .map(|row| ArtistGapRecord {
+                    release_group_mbid: row.release_group_mbid,
+                    title: row.title,
+                    artist_name: row.artist_name,
+                    primary_type: row.primary_type,
+                    secondary_types: row.secondary_types,
+                    credited_artist_mbids: row.credited_artist_mbids,
+                    first_release_date: row.first_release_date,
+                    listeners: row.listeners,
+                    requested: row.requested,
+                })
+                .collect(),
+        })
     }
 
     /// The first indexed track title for each of `ids` albums (by disc, track

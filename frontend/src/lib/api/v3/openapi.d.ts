@@ -4495,6 +4495,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/artists/{id}/gap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cached missing release groups for one catalog artist, read strictly from
+         *     local SQLite with zero MusicBrainz requests.
+         */
+        get: operations["artist_gap"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/artists/{id}/musicbrainz-link": {
         parameters: {
             query?: never;
@@ -4803,6 +4823,23 @@ export interface paths {
          *     stay there.
          */
         post: operations["undo_album_fold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/genres": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Genres present in the local library, most tracks first. */
+        get: operations["list_genres"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8463,7 +8500,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Live asks. `GET /api/v3/requests/active`. Admins see every row. */
+        /**
+         * Live asks. `GET /api/v3/requests/active`. Admins see every row unless
+         *     `mine_only=true` is passed.
+         */
         get: operations["active_handler"];
         put?: never;
         post?: never;
@@ -12935,6 +12975,54 @@ export interface components {
              *     queues a background fetch, so a later call has them.
              */
             images: components["schemas"]["ArtistImages"];
+        };
+        /** @description One cached release group for an artist that the library does not hold. */
+        ArtistGapAlbum: {
+            /**
+             * @description True when the cover cache already knows the release-group cover route
+             *     would answer 404.
+             */
+            art_missing: boolean;
+            /** @description Credited artist name. */
+            artist_name: string;
+            /**
+             * @description Cover URL pointing at the release-group cover route, `null` when the
+             *     cover cache already knows no art exists for this release group.
+             */
+            cover_url?: string | null;
+            /** @description First release date string, when known. */
+            first_release_date?: string | null;
+            /** @description Release-group primary type (e.g. `Album`, `EP`), when known. */
+            primary_type?: string | null;
+            /** @description MusicBrainz release-group id. */
+            release_group_mbid: string;
+            /** @description Whether an open acquisition request already covers this release group. */
+            requested: boolean;
+            /** @description Album title. */
+            title: string;
+            /**
+             * Format: int64
+             * @description Release year parsed from `first_release_date`, when known.
+             */
+            year?: number | null;
+        };
+        /**
+         * @description Cached missing discography rows for one library artist, read strictly from
+         *     local SQLite without contacting MusicBrainz.
+         */
+        ArtistGapResponse: {
+            /** @description Resolved local artist id. */
+            artist_id: string;
+            /** @description Linked MusicBrainz artist id, when identified. */
+            artist_mbid?: string | null;
+            /**
+             * @description Whether the artist's discography has been cached locally; distinguishes
+             *     "not cached yet" (`false`) from "user owns everything cached" (`true`
+             *     with empty `missing`).
+             */
+            listed: boolean;
+            /** @description Missing cached release groups; empty when unlinked, uncached, or complete. */
+            missing: components["schemas"]["ArtistGapAlbum"][];
         };
         /**
          * @description What kind of duplicate group this is.
@@ -17964,6 +18052,26 @@ export interface components {
          * @enum {string}
          */
         GenreSource: "musicbrainz" | "listenbrainz" | "existing_local";
+        /** @description One genre with streamable-only counts. */
+        GenreView: {
+            /**
+             * Format: int64
+             * @description Albums holding at least one such track.
+             */
+            album_count: number;
+            /** @description Genre display name, representative casing. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Streamable tracks carrying this tag.
+             */
+            track_count: number;
+        };
+        /** @description Genre listing, most tracks first. */
+        GenresResponse: {
+            /** @description Genres by descending track count, name tiebreak. */
+            items: components["schemas"]["GenreView"][];
+        };
         /** @description Store-region settings. */
         GetIt: {
             /**
@@ -28602,6 +28710,8 @@ export interface components {
         };
         /** @description A saved rule. Track membership is evaluated when a client requests a page. */
         SmartPlaylist: {
+            /** @description Up to 4 distinct cover URLs from matching tracks' albums. */
+            cover_urls: string[];
             /** @description Stable playlist id. */
             id: string;
             /**
@@ -28611,6 +28721,11 @@ export interface components {
             min_rating: number;
             /** @description Listener-chosen display name. */
             name: string;
+            /**
+             * Format: int64
+             * @description Current number of streamable library tracks matching this rule.
+             */
+            track_count: number;
         };
         /** @description Create or replace a private rule. */
         SmartPlaylistInput: {
@@ -28969,6 +29084,11 @@ export interface components {
             looks_wrong_count: number;
             /**
              * Format: int64
+             * @description Streamable tracks in a lossless codec (including ALAC in `.m4a`).
+             */
+            lossless_tracks: number;
+            /**
+             * Format: int64
              * @description Albums nothing on MusicBrainz fits.
              */
             not_found_count: number;
@@ -28997,6 +29117,11 @@ export interface components {
              * @description Streamable tracks in the catalog.
              */
             total_tracks: number;
+            /**
+             * Format: int64
+             * @description Total plays recorded by the caller in listening history.
+             */
+            your_plays: number;
         };
         /** @description Plain status answer for uninstalls and disconnects. */
         StatusMessage: {
@@ -29796,6 +29921,10 @@ export interface components {
             listen_count?: number | null;
             /** @description Last listen timestamp (RFC 3339), when known. */
             listened_at?: string | null;
+            /** @description Local library album id, when the track belongs to a live library album. */
+            local_album_id?: string | null;
+            /** @description Local library artist id, when known. */
+            local_artist_id?: string | null;
             /** @description MusicBrainz recording id, when known. */
             musicbrainz_id?: string | null;
             /** @description Track title. */
@@ -38931,6 +39060,20 @@ export interface operations {
                 /** @description Restrict to one decade start year, e.g. 1990. */
                 decade?: number;
                 /**
+                 * @description Restrict to albums holding an indexed track tagged with this genre
+                 *     (case folded).
+                 */
+                genre?: string;
+                /** @description Restrict to albums released in or after this year (1800-2100). */
+                year_from?: number;
+                /** @description Restrict to albums released in or before this year (1800-2100). */
+                year_to?: number;
+                /**
+                 * @description Restrict to albums whose primary track format is lossless (`true`) or
+                 *     lossy (`false`).
+                 */
+                lossless?: boolean;
+                /**
                  * @description Restrict to one primary track format, e.g. `flac`. Blank reads as
                  *     absent; matching is case-insensitive. `formats` wins when both are
                  *     given.
@@ -39045,6 +39188,20 @@ export interface operations {
                 artist_id?: string;
                 /** @description Restrict to one decade start year, e.g. 1990. */
                 decade?: number;
+                /**
+                 * @description Restrict to albums holding an indexed track tagged with this genre
+                 *     (case folded).
+                 */
+                genre?: string;
+                /** @description Restrict to albums released in or after this year (1800-2100). */
+                year_from?: number;
+                /** @description Restrict to albums released in or before this year (1800-2100). */
+                year_to?: number;
+                /**
+                 * @description Restrict to albums whose primary track format is lossless (`true`) or
+                 *     lossy (`false`).
+                 */
+                lossless?: boolean;
                 /**
                  * @description Restrict to one primary track format, e.g. `flac`. Blank reads as
                  *     absent; matching is case-insensitive. `formats` wins when both are
@@ -42679,6 +42836,59 @@ export interface operations {
             };
         };
     };
+    artist_gap: {
+        parameters: {
+            query?: {
+                /** @description Maximum missing albums to return, clamped to 1-12. Default 6. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Local artist id, alias, or linked MusicBrainz artist id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cached missing release groups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtistGapResponse"];
+                };
+            };
+            /** @description Bad query string */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown artist id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_artist_link: {
         parameters: {
             query?: never;
@@ -43839,6 +44049,35 @@ export interface operations {
             };
             /** @description The albums changed since the fold or join */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_genres: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Local library genres */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenresResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -48982,6 +49221,11 @@ export interface operations {
                 /** @description Default `with`. */
                 format_mode?: components["schemas"]["FormatMode"];
                 /**
+                 * @description Restrict to tracks encoded in a lossless codec (`true`, including ALAC)
+                 *     or a lossy codec (`false`).
+                 */
+                lossless?: boolean;
+                /**
                  * @description Only tracks the caller rated, 1-5 stars. See `rating_mode`; tracks
                  *     they did not rate are left out.
                  */
@@ -49053,6 +49297,11 @@ export interface operations {
                 formats?: string;
                 /** @description Default `with`. */
                 format_mode?: components["schemas"]["FormatMode"];
+                /**
+                 * @description Restrict to tracks encoded in a lossless codec (`true`, including ALAC)
+                 *     or a lossy codec (`false`).
+                 */
+                lossless?: boolean;
                 /**
                  * @description Only tracks the caller rated, 1-5 stars. See `rating_mode`; tracks
                  *     they did not rate are left out.
@@ -54878,7 +55127,13 @@ export interface operations {
     };
     active_handler: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description When `true`, return only requests owned or co-requested by the caller,
+                 *     even if the caller is an admin. Defaults to `false`.
+                 */
+                mine_only?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

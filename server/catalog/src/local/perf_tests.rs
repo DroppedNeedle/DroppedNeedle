@@ -400,6 +400,7 @@ async fn album_pages_match_the_fixture() {
             tracks_below: false,
             rating: None,
             favorites_of: None,
+            ..Default::default()
         };
     let filters: [(AlbumFilter, &[&str]); 7] = [
         (AlbumFilter::default(), &["al1", "al2", "al3", "al5"]),
@@ -1892,6 +1893,130 @@ async fn assert_filter_plans(db: &Db) {
         plan.iter()
             .any(|line| line.contains("idx_local_albums_ownership")),
         "a filtered album page still walks the title index: {plan:?}"
+    );
+    // Album genre filter drives from idx_local_track_genres_folded + covering
+    // track indexes in an uncorrelated LIST SUBQUERY, never a correlated
+    // per-album subquery or a table scan of local_tracks.
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("idx_local_track_genres_folded")),
+        "album genre filter must drive from idx_local_track_genres_folded: {plan:?}"
+    );
+    assert!(
+        plan.iter().any(|line| line.contains("LIST SUBQUERY")),
+        "album genre filter must materialize as an uncorrelated LIST SUBQUERY: {plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.contains("CORRELATED") && line.contains("local_track_genres")),
+        "album genre filter must never run a correlated per-album subquery: {plan:?}"
+    );
+
+    // Caller play count on StatsView uses the covering user-played index.
+    let plan = explain(
+        db,
+        sql::USER_PLAY_COUNT.text(),
+        &[ExplainBind::Text(Some("u1"))],
+    )
+    .await;
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("COVERING INDEX idx_target_history_user_played")),
+        "USER_PLAY_COUNT must use covering index idx_target_history_user_played: {plan:?}"
+    );
+
+    // Local artist gap reads seek catalog_artist_albums and catalog_fact_fetches
+    // by primary key index and probe ownership/requests strictly by index with zero scans.
+    let plan = explain(
+        db,
+        sql::ARTIST_GAP_LISTED.text(),
+        &[ExplainBind::Text(Some("m1"))],
+    )
+    .await;
+    assert!(
+        plan.iter().any(|line| {
+            line.contains(
+                "SEARCH catalog_artist_albums USING COVERING INDEX sqlite_autoindex_catalog_artist_albums_1 (artist_mbid=?)",
+            )
+        }) && plan.iter().any(|line| {
+            line.contains(
+                "SEARCH catalog_fact_fetches USING INDEX sqlite_autoindex_catalog_fact_fetches_1 (artist_mbid=? AND kind=? AND source=?)",
+            )
+        }),
+        "ARTIST_GAP_LISTED must seek both tables by primary key index: {plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.starts_with("SCAN ") && line != "SCAN CONSTANT ROW"),
+        "ARTIST_GAP_LISTED must perform zero table scans: {plan:?}"
+    );
+    let plan = explain(
+        db,
+        sql::ARTIST_GAP_ALBUMS.text(),
+        &[ExplainBind::Text(Some("m1")), ExplainBind::Int(128)],
+    )
+    .await;
+    assert!(
+        plan.iter().any(|line| {
+            line.contains(
+                "SEARCH c USING INDEX sqlite_autoindex_catalog_artist_albums_1 (artist_mbid=?)",
+            )
+        }),
+        "ARTIST_GAP_ALBUMS must seek catalog_artist_albums by artist_mbid PK index: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.starts_with("SCAN ")),
+        "ARTIST_GAP_ALBUMS must perform zero table scans: {plan:?}"
+    );
+
+    // Smart playlist rating summary materializes `rated` starting from
+    // `catalog_user_ratings` so fresh databases without ANALYZE statistics
+    // never scan `local_tracks` or walk `idx_local_tracks_availability*`.
+    let plan = explain(
+        db,
+        crate::collections::sql::SMART_RATING_SUMMARY.text(),
+        &[ExplainBind::Text(Some("u1"))],
+    )
+    .await;
+    assert!(
+        plan.iter().any(|line| line.contains("MATERIALIZE rated")),
+        "SMART_RATING_SUMMARY must materialize the rated CTE: {plan:?}"
+    );
+    assert!(
+        plan.iter().any(|line| {
+            line.contains(
+                "SEARCH ur USING INDEX sqlite_autoindex_catalog_user_ratings_1 (user_id=? AND item_kind=?)",
+            )
+        }) && plan.iter().any(|line| {
+            line.contains(
+                "SEARCH t USING INDEX idx_local_tracks_id_availability_album (id=? AND availability=?)",
+            )
+        }) && plan.iter().any(|line| {
+            line.contains("SEARCH a USING INDEX sqlite_autoindex_local_albums_1 (id=?)")
+        }),
+        "SMART_RATING_SUMMARY must drive from catalog_user_ratings and seek tracks/albums by id: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| {
+            let mut words = line.split_whitespace();
+            let verb = words.next();
+            let table = words.next();
+            line.contains("idx_local_tracks_availability")
+                || (verb == Some("SCAN")
+                    && matches!(
+                        table,
+                        Some(
+                            "t" | "local_tracks"
+                                | "a"
+                                | "local_albums"
+                                | "ur"
+                                | "catalog_user_ratings"
+                        )
+                    ))
+        }),
+        "SMART_RATING_SUMMARY must not scan tracks, albums, or ratings without ANALYZE: {plan:?}"
     );
 
     let plan = explain(db, sql::ALBUM_FORMAT_COUNTS.text(), &[]).await;

@@ -8,7 +8,11 @@ use crate::discover::models::{
     AlbumRef, ArtistRef, ChartSection, PromptService, SectionItem, SectionKind, ServicePrompt,
     ShelfSource, TrackRef,
 };
-use crate::discover::page::shelves::{SHELF_SIZE, album, shelf};
+use crate::discover::page::shelves::{album, shelf};
+
+/// Maximum items per Home shelf so a 3-row wide shelf (up to 21 covers at
+/// 1440px) has headroom without starving.
+pub(super) const HOME_SHELF_SIZE: usize = 24;
 
 /// A library album row: its own art when it has some, else the release
 /// group's cover.
@@ -51,7 +55,7 @@ pub fn recently_added(albums: &[HomeAlbum]) -> Option<ChartSection> {
         SectionKind::Albums,
         albums
             .iter()
-            .take(SHELF_SIZE)
+            .take(HOME_SHELF_SIZE)
             .map(|row| SectionItem::Album(library_album(row)))
             .collect(),
         Some(ShelfSource::Library),
@@ -67,7 +71,7 @@ pub fn your_albums(albums: &[HomeAlbum]) -> Option<ChartSection> {
         SectionKind::Albums,
         sorted
             .into_iter()
-            .take(SHELF_SIZE)
+            .take(HOME_SHELF_SIZE)
             .map(|row| SectionItem::Album(library_album(row)))
             .collect(),
         Some(ShelfSource::Library),
@@ -81,7 +85,7 @@ pub fn latest_releases(albums: &[HomeAlbum]) -> Option<ChartSection> {
         SectionKind::Albums,
         albums
             .iter()
-            .take(SHELF_SIZE)
+            .take(HOME_SHELF_SIZE)
             .map(|row| SectionItem::Album(library_album(row)))
             .collect(),
         Some(ShelfSource::Library),
@@ -116,7 +120,7 @@ pub fn your_artists(artists: &[HomeArtist]) -> Option<ChartSection> {
         SectionKind::Artists,
         artists
             .iter()
-            .take(SHELF_SIZE)
+            .take(HOME_SHELF_SIZE)
             .map(|row| SectionItem::Artist(library_artist(row)))
             .collect(),
         Some(ShelfSource::Library),
@@ -128,7 +132,7 @@ pub fn trending_artists(rows: &[ArtistRow], source: ListenSource) -> Option<Char
     let items = rows
         .iter()
         .filter(|row| row.mbid.is_some())
-        .take(SHELF_SIZE)
+        .take(HOME_SHELF_SIZE)
         .map(|row| {
             SectionItem::Artist(ArtistRef {
                 musicbrainz_id: row.mbid.clone(),
@@ -150,7 +154,7 @@ fn ranked_albums(title: &str, rows: &[RankedAlbum]) -> Option<ChartSection> {
         title,
         SectionKind::Albums,
         rows.iter()
-            .take(SHELF_SIZE)
+            .take(HOME_SHELF_SIZE)
             .map(|row| {
                 SectionItem::Album(album(
                     Some(&row.album.release_group_mbid),
@@ -182,7 +186,7 @@ pub fn your_top_albums_local(rows: &[PlayedAlbum]) -> Option<ChartSection> {
         "Your Top Albums",
         SectionKind::Albums,
         rows.iter()
-            .take(SHELF_SIZE)
+            .take(HOME_SHELF_SIZE)
             .map(|row| {
                 let mut item = library_album(&row.album);
                 item.listen_count = Some(row.plays);
@@ -199,7 +203,7 @@ pub fn favorites(rows: &[LovedTrack], source: ListenSource) -> Option<ChartSecti
         "Your Favorites",
         SectionKind::Tracks,
         rows.iter()
-            .take(SHELF_SIZE)
+            .take(HOME_SHELF_SIZE)
             .map(|row| {
                 SectionItem::Track(TrackRef {
                     title: row.name.clone(),
@@ -210,6 +214,8 @@ pub fn favorites(rows: &[LovedTrack], source: ListenSource) -> Option<ChartSecti
                     listen_count: None,
                     listened_at: None,
                     cover_url: row.image_url.clone(),
+                    local_album_id: None,
+                    local_artist_id: None,
                 })
             })
             .collect(),
@@ -217,27 +223,45 @@ pub fn favorites(rows: &[LovedTrack], source: ListenSource) -> Option<ChartSecti
     )
 }
 
-/// Recently Played: the user's own plays in DroppedNeedle.
-pub fn recently_played(plays: &[Play]) -> Option<ChartSection> {
+/// Recently Played: the user's own plays in DroppedNeedle. Release-group
+/// fallback cover URLs are omitted for any lowercased group in `missing_covers`.
+pub fn recently_played(
+    plays: &[Play],
+    missing_covers: &std::collections::HashSet<String>,
+) -> Option<ChartSection> {
     shelf(
         "Recently Played",
         SectionKind::Tracks,
         plays
             .iter()
-            .take(SHELF_SIZE)
+            .take(HOME_SHELF_SIZE)
             .map(|play| {
+                let cover_url = match (play.local_album_id.as_deref(), play.art_version) {
+                    (Some(album_id), Some(version)) => Some(format!(
+                        "/api/v3/library/albums/{album_id}/artwork?size=250&v={version}"
+                    )),
+                    _ => play
+                        .release_group_mbid
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|group| !group.is_empty())
+                        .and_then(|group| {
+                            let lower = group.to_ascii_lowercase();
+                            (!missing_covers.contains(&lower))
+                                .then(|| format!("/api/v3/covers/release-group/{lower}?size=250"))
+                        }),
+                };
                 SectionItem::Track(TrackRef {
                     title: play.track_name.clone(),
                     musicbrainz_id: play.recording_mbid.clone(),
                     artist_name: Some(play.artist_name.clone()),
-                    artist_id: None,
+                    artist_id: play.artist_mbid.clone(),
                     album_name: play.album_name.clone(),
                     listen_count: None,
                     listened_at: Some(play.played_at.clone()),
-                    cover_url: play
-                        .release_group_mbid
-                        .as_deref()
-                        .map(|group| format!("/api/v3/covers/release-group/{group}?size=250")),
+                    cover_url,
+                    local_album_id: play.local_album_id.clone(),
+                    local_artist_id: play.local_artist_id.clone(),
                 })
             })
             .collect(),

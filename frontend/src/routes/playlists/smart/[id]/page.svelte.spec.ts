@@ -42,7 +42,13 @@ const props = () => ({
 // Two pages of matches: Side A, then Side B after the cursor. `rule.min`
 // stands for the saved rule, which another client may change.
 function routes(rule = { min: 5 }) {
-	const definition = () => ({ id: 'ratings', name: 'Keepers', min_rating: rule.min });
+	const definition = () => ({
+		id: 'ratings',
+		name: 'Keepers',
+		min_rating: rule.min,
+		track_count: 2,
+		cover_urls: []
+	});
 	return fakeApi({
 		'GET /api/v3/smart-playlists/{playlist_id}': definition,
 		'GET /api/v3/smart-playlists/{playlist_id}/tracks': ({ query }) =>
@@ -99,7 +105,13 @@ it('shows the playlist hero and reads more songs as the list scrolls', async () 
 it('stops reading on when a page fails, and reads it again on Retry', async () => {
 	let failNext = true;
 	const api = fakeApi({
-		'GET /api/v3/smart-playlists/{playlist_id}': { id: 'ratings', name: 'Keepers', min_rating: 5 },
+		'GET /api/v3/smart-playlists/{playlist_id}': {
+			id: 'ratings',
+			name: 'Keepers',
+			min_rating: 5,
+			track_count: 2,
+			cover_urls: []
+		},
 		'GET /api/v3/smart-playlists/{playlist_id}/tracks': ({ query }) => {
 			if (!query.get('cursor')) return { items: [track('Side A')], next_cursor: 'next', total: 2 };
 			if (failNext) return apiError(503, 'SERVER_BUSY');
