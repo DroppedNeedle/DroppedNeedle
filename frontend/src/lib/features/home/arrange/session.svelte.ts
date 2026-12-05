@@ -2,7 +2,15 @@
 // Reset puts back. Every change is to the draft; nothing is saved until Done.
 // Widgets this viewer's role cannot see stay out of the board but keep their
 // places, so a save never drops them from a layout others share.
-import type { BoardWidth } from '$lib/ui/board/layout';
+import { fitsAt, resizeTo } from '$lib/ui/board/boardEngine';
+import {
+	DESKTOP_TRACKS,
+	byPlace,
+	compactRows,
+	desktopSpan,
+	placeGrid,
+	type BoardWidth
+} from '$lib/ui/board/layout';
 import type {
 	BuiltinHomeWidget,
 	BuiltinWidgetInfo,
@@ -41,10 +49,17 @@ export interface ArrangeStart {
 	viewer: { isAdmin: boolean; isCurator: boolean };
 }
 
+/**
+ * A widget this viewer's role cannot use, kept off their board. It follows
+ * the widgets beside it on its row, or, alone on its row, the widgets after
+ * it, so rows moving while arranging carry it with them.
+ */
 interface Kept {
 	entry: ResolvedBoardItem;
-	/** The widgets before it when arranging began, nearest first. */
-	after: string[];
+	/** The widgets on its row when arranging began. */
+	mates: string[];
+	/** The widgets on the rows below it, in reading order. */
+	following: string[];
 }
 
 /** One state of the draft, for Undo. */
@@ -86,31 +101,57 @@ export class HomeArrangeSession {
 	}
 
 	#load(doc: ResolvedPageLayoutDocument) {
+		const placed = placeGrid(doc.items);
 		const kept: Kept[] = [];
 		const shown: HomeBoardItem[] = [];
-		doc.items.forEach((entry, index) => {
-			if (hiddenForRole(entry, this.#viewer)) {
-				const after = doc.items.slice(0, index).map((each) => each.id);
-				kept.push({ entry, after: after.reverse() });
-			} else {
-				shown.push(toHomeItem(entry, entry.available));
-			}
-		});
+		for (const entry of placed) {
+			if (hiddenForRole(entry, this.#viewer)) kept.push({ entry, mates: [], following: [] });
+			else shown.push(toHomeItem(entry, entry.available));
+		}
+		for (const each of kept) {
+			const row = each.entry.row ?? 0;
+			each.mates = shown.filter((item) => item.row === row).map((item) => item.id);
+			each.following = shown.filter((item) => (item.row ?? 0) > row).map((item) => item.id);
+		}
 		this.#kept = kept;
 		this.items = shown;
 		this.hidden = [...doc.hidden];
 		this.showYear = doc.show_year_in_review;
 	}
 
-	/** The draft as it would be saved, the kept widgets back in their places. */
+	/**
+	 * The draft as it would be saved: every widget placed, and rows nothing
+	 * is on closed up. A kept widget goes back on its row-mate's row, at the
+	 * first free row below when its tracks were taken; one that was alone on
+	 * its row goes on a row of its own just before the first widget still
+	 * here that followed it, or last.
+	 */
 	get document(): PageLayoutDocument {
-		const items = this.items.map((item) => toDocumentItem(item));
-		for (const { entry, after } of this.#kept) {
-			// after the nearest widget that was before it and still is; else first
-			const anchor = after.find((id) => items.some((item) => item.id === id));
-			const at = anchor === undefined ? 0 : items.findIndex((item) => item.id === anchor) + 1;
-			items.splice(at, 0, toDocumentItem({ entry, width: entry.width, rows: entry.rows ?? 1 }));
+		let placed = this.items.slice();
+		const find = (ids: string[]) =>
+			ids.map((id) => placed.find((each) => each.id === id)).find((each) => each !== undefined);
+		for (const { entry, mates, following } of this.#kept) {
+			const item = toHomeItem(entry, false);
+			const col = item.col ?? 0;
+			const beside = find(mates);
+			if (beside) {
+				let row = beside.row ?? 0;
+				while (!fitsAt(placed, item, row, col)) row += 1;
+				placed.push({ ...item, row });
+				continue;
+			}
+			const after = find(following);
+			const row = after
+				? (after.row ?? 0)
+				: placed.reduce((deepest, each) => Math.max(deepest, each.row ?? 0), -1) + 1;
+			if (!fitsAt(placed, item, row, col)) {
+				placed = placed.map((each) =>
+					(each.row ?? 0) >= row ? { ...each, row: (each.row ?? 0) + 1 } : each
+				);
+			}
+			placed.push({ ...item, row });
 		}
+		const items = compactRows(placed.sort(byPlace)).map((item) => toDocumentItem(item));
 		return { version: 1, show_year_in_review: this.showYear, hidden: [...this.hidden], items };
 	}
 
@@ -175,16 +216,26 @@ export class HomeArrangeSession {
 		this.#edits += 1;
 	}
 
-	#place(item: HomeBoardItem, at: number) {
-		const next = [...this.items];
-		next.splice(Math.min(Math.max(at, 0), next.length), 0, item);
-		this.items = next;
+	// On `row` where it has free tracks, the first run from the left; else on
+	// a new row there, the rows below moving down one with their gaps.
+	#place(item: HomeBoardItem, row: number) {
+		const span = desktopSpan(item.width);
+		let col = 0;
+		while (col + span <= DESKTOP_TRACKS && !fitsAt(this.items, item, row, col)) col += 1;
+		const shifted =
+			col + span <= DESKTOP_TRACKS
+				? this.items
+				: this.items.map((each) =>
+						(each.row ?? 0) >= row ? { ...each, row: (each.row ?? 0) + 1 } : each
+					);
+		const placed = { ...item, col: col + span <= DESKTOP_TRACKS ? col : 0, row };
+		this.items = [...shifted, placed].sort(byPlace);
 		this.added = [...this.added, item.id];
 		this.#edits += 1;
 	}
 
-	/** Puts a built-in on the board at `at`, from the hidden list or new. */
-	showBuiltin(widget: BuiltinHomeWidget, at: number) {
+	/** Puts a built-in on the board on desktop row `row`, from the hidden list or new. */
+	showBuiltin(widget: BuiltinHomeWidget, row: number) {
 		if (this.items.some((item) => item.entry.kind === 'builtin' && item.entry.widget === widget))
 			return;
 		const info = this.builtins.find((each) => each.widget === widget);
@@ -202,11 +253,11 @@ export class HomeArrangeSession {
 			unavailable_reason: info?.unavailable_reason ?? null
 		};
 		this.hidden = this.hidden.filter((each) => each !== widget);
-		this.#place(toHomeItem(entry, entry.available), at);
+		this.#place(toHomeItem(entry, entry.available), row);
 	}
 
-	/** Adds a custom widget the builder made. */
-	addCustom(config: CustomWidgetConfig, width: BoardWidth, rows: number, at: number): string {
+	/** Adds a custom widget the builder made, on desktop row `row`. */
+	addCustom(config: CustomWidgetConfig, width: BoardWidth, rows: number, row: number): string {
 		const entry: ResolvedBoardItem = {
 			kind: 'custom',
 			id: this.#freeId(`c_${randomPart()}`),
@@ -216,24 +267,28 @@ export class HomeArrangeSession {
 			available: true,
 			unavailable_reason: null
 		};
-		this.#place(toHomeItem(entry, true), at);
+		this.#place(toHomeItem(entry, true), row);
 		return entry.id;
 	}
 
 	/** Saves the builder's changes to a custom widget on the board. */
 	editCustom(id: string, config: CustomWidgetConfig, width: BoardWidth, rows: number) {
-		this.items = this.items.map((item) => {
+		const items = this.items.map((item) => {
 			if (item.id !== id || item.entry.kind !== 'custom') return item;
 			const entry: ResolvedBoardItem = {
 				...item.entry,
 				config,
 				width,
 				rows,
+				col: item.col,
+				row: item.row,
 				available: true,
 				unavailable_reason: null
 			};
 			return toHomeItem(entry, true);
 		});
+		// a wider widget keeps its place and moves what it now covers down
+		this.items = resizeTo(items, id, width, rows);
 		this.#edits += 1;
 	}
 

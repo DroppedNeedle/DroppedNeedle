@@ -13906,18 +13906,38 @@ export interface components {
         BinKind: "album" | "track" | "extras" | "replaced" | "removed";
         /** @description One widget placed on a customizable board (persisted and submitted on PUT). */
         BoardItem: {
+            /**
+             * Format: int32
+             * @description Desktop column the widget starts on (`0..=3`), set with `row`.
+             */
+            col?: number | null;
             id: string;
             /** @enum {string} */
             kind: "builtin";
+            /**
+             * Format: int32
+             * @description Desktop grid row (`0..=200`), set with `col`.
+             */
+            row?: number | null;
             /** Format: int32 */
             rows?: number | null;
             widget: components["schemas"]["BuiltinHomeWidget"];
             width: components["schemas"]["WidgetWidth"];
         } | {
+            /**
+             * Format: int32
+             * @description Desktop column the widget starts on (`0..=3`), set with `row`.
+             */
+            col?: number | null;
             config: components["schemas"]["CustomWidgetConfig"];
             id: string;
             /** @enum {string} */
             kind: "custom";
+            /**
+             * Format: int32
+             * @description Desktop grid row (`0..=200`), set with `col`.
+             */
+            row?: number | null;
             /** Format: int32 */
             rows?: number | null;
             width: components["schemas"]["WidgetWidth"];
@@ -26635,9 +26655,19 @@ export interface components {
          */
         ResolvedBoardItem: {
             available: boolean;
+            /**
+             * Format: int32
+             * @description Desktop column the widget starts on (`0..=3`), set with `row`.
+             */
+            col?: number | null;
             id: string;
             /** @enum {string} */
             kind: "builtin";
+            /**
+             * Format: int32
+             * @description Desktop grid row (`0..=200`), set with `col`.
+             */
+            row?: number | null;
             /** Format: int32 */
             rows?: number | null;
             unavailable_reason?: null | components["schemas"]["UnavailableReason"];
@@ -26645,10 +26675,20 @@ export interface components {
             width: components["schemas"]["WidgetWidth"];
         } | {
             available: boolean;
+            /**
+             * Format: int32
+             * @description Desktop column the widget starts on (`0..=3`), set with `row`.
+             */
+            col?: number | null;
             config: components["schemas"]["CustomWidgetConfig"];
             id: string;
             /** @enum {string} */
             kind: "custom";
+            /**
+             * Format: int32
+             * @description Desktop grid row (`0..=200`), set with `col`.
+             */
+            row?: number | null;
             /** Format: int32 */
             rows?: number | null;
             unavailable_reason?: null | components["schemas"]["UnavailableReason"];
@@ -31004,7 +31044,7 @@ export interface components {
             still_played?: number | null;
         };
         /**
-         * @description Desktop track width of a widget on the 4-track snap-flow board.
+         * @description Desktop track width of a widget on the 4-track board.
          * @enum {string}
          */
         WidgetWidth: "quarter" | "half" | "three_quarter" | "full";

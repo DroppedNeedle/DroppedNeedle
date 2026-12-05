@@ -2,7 +2,7 @@
 // the widths it may take and how many rows, the same table the server checks
 // a save against (`server/src/layouts/models.rs`). The gallery's words for
 // each widget live in `arrange/catalog.ts`, which only arranging loads.
-import type { BoardItemMeta, BoardWidth } from '$lib/ui/board/layout';
+import { compactRows, placeGrid, type BoardItemMeta, type BoardWidth } from '$lib/ui/board/layout';
 import { withBasePath } from '$lib/utils/basePath';
 import type {
 	BoardItem,
@@ -176,17 +176,22 @@ export function toHomeItem(
 		available,
 		...why,
 		editableCustom: entry.kind === 'custom',
+		col: entry.col ?? null,
+		row: entry.row ?? null,
 		entry
 	};
 }
 
 /** The saved form of a widget as the board now has it: its place, width and rows. */
-export function toDocumentItem(item: Pick<HomeBoardItem, 'entry' | 'width' | 'rows'>): BoardItem {
+export function toDocumentItem(
+	item: Pick<HomeBoardItem, 'entry' | 'width' | 'rows' | 'col' | 'row'>
+): BoardItem {
 	const { entry } = item;
 	const rows = ruleOf(entry).maxRows > 1 ? item.rows : null;
+	const place = { col: item.col ?? null, row: item.row ?? null };
 	return entry.kind === 'builtin'
-		? { kind: 'builtin', id: entry.id, widget: entry.widget, width: item.width, rows }
-		: { kind: 'custom', id: entry.id, config: entry.config, width: item.width, rows };
+		? { kind: 'builtin', id: entry.id, widget: entry.widget, width: item.width, rows, ...place }
+		: { kind: 'custom', id: entry.id, config: entry.config, width: item.width, rows, ...place };
 }
 
 // Keys sorted and empty values left out, so two spellings of one widget match.
@@ -201,14 +206,18 @@ function canonical(value: unknown): unknown {
 	);
 }
 
-/** Whether two documents lay out the same board: one row is the same as rows left out. */
+/**
+ * Whether two documents lay out the same board: one row is the same as rows
+ * left out, and a board flowed with no places the same as one placed the
+ * way it flows.
+ */
 export function sameDocument(a: PageLayoutDocument, b: PageLayoutDocument): boolean {
 	const tidy = (doc: PageLayoutDocument) =>
 		JSON.stringify(
 			canonical({
 				show: doc.show_year_in_review ?? true,
 				hidden: [...(doc.hidden ?? [])].sort(),
-				items: doc.items.map((item) => ({
+				items: compactRows(placeGrid(doc.items)).map((item) => ({
 					...item,
 					rows: item.rows && item.rows > 1 ? item.rows : 1
 				}))
@@ -221,28 +230,30 @@ const BUILTIN_ORDER = Object.keys(BUILTIN_RULES) as BuiltinHomeWidget[];
 
 /**
  * The built-in default Home, as the server builds it: every built-in in
- * registry order at its default width, Your Music beside the drop zone and
- * the genres two rows tall.
+ * registry order at its default width, Your Music beside the drop zone on
+ * the first row, then one widget a row, and the genres two rows tall.
  */
 export function defaultHomeDocument(): ResolvedPageLayoutDocument {
 	return {
 		version: 1,
 		show_year_in_review: true,
 		hidden: [],
-		items: BUILTIN_ORDER.map((widget) => ({
-			kind: 'builtin' as const,
-			id: `bi_${widget}`,
-			widget,
-			width:
-				widget === 'your_music_card'
-					? 'three_quarter'
-					: widget === 'import_card'
-						? 'quarter'
-						: 'full',
-			rows: widget === 'genre_list' ? 2 : null,
-			available: true,
-			unavailable_reason: null
-		}))
+		items: placeGrid(
+			BUILTIN_ORDER.map((widget) => ({
+				kind: 'builtin' as const,
+				id: `bi_${widget}`,
+				widget,
+				width:
+					widget === 'your_music_card'
+						? 'three_quarter'
+						: widget === 'import_card'
+							? 'quarter'
+							: 'full',
+				rows: widget === 'genre_list' ? 2 : null,
+				available: true,
+				unavailable_reason: null
+			}))
+		)
 	};
 }
 
@@ -253,7 +264,13 @@ export function plainDocument(doc: ResolvedPageLayoutDocument): PageLayoutDocume
 		show_year_in_review: doc.show_year_in_review,
 		hidden: [...doc.hidden],
 		items: doc.items.map((entry) =>
-			toDocumentItem({ entry, width: entry.width, rows: entry.rows ?? 1 })
+			toDocumentItem({
+				entry,
+				width: entry.width,
+				rows: entry.rows ?? 1,
+				col: entry.col,
+				row: entry.row
+			})
 		)
 	};
 }

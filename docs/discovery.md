@@ -39,11 +39,13 @@ Setup tips are not widgets: each one has its own dismiss, and the card saying re
 
 Home is a board of widgets: Your Music, the drop zone (for trusted users and admins), Now Playing, the Discover teaser and every shelf above. Press **Customise** in Home's header to arrange it in place:
 
-- Drag a widget by its tape to move it, or pick it up with Space and move it with the arrow keys. Drag the folded corner, or use Shift and the arrow keys, to change its width (a quarter, half, three-quarters or the full width) and, for shelves, its rows (one to three).
-- **Hide** takes a widget off with an Undo. **Add widgets** lists every widget, hidden ones included, and the year ticket's switch. A new widget goes where you are looking.
+- A widget stays where you put it, gaps beside it included: nothing stretches to fill a row, and moving one widget moves no other. Drag a widget by its tape and drop it into free space on a row, or on the bar that shows between two rows to give it a row of its own there. A widget it lands on moves down out of its way.
+- With the keyboard, pick a widget up with Space and move it a column or a row at a time with the arrow keys.
+- Drag the folded corner, or use Shift and the arrow keys, to change a widget's width (a quarter, half, three-quarters or the full width) and, for shelves, its rows (one to three). A widget that grows into its neighbour moves the neighbour down a row.
+- **Hide** takes a widget off with an Undo. **Add widgets** lists every widget, hidden ones included, and the year ticket's switch. A new widget goes in free space on the first row you are looking at, or on a new row there.
 - **Reset** puts back the starting layout, also with an Undo. **Cancel** asks before it throws changes away. **Done** saves.
 
-Nothing changes until Done. A widget that has nothing to show (Now Playing while nobody plays, Weekly Exploration without a ListenBrainz link) takes no space, and while you arrange it keeps its place and says why. On a phone each widget is a short slip with Move up, Move down and Options.
+Nothing changes until Done. A widget that has nothing to show (Now Playing while nobody plays, Weekly Exploration without a ListenBrainz link) takes no space: a row of only such widgets closes up, and a widget beside one runs into its space. While you arrange, it keeps its place and says why. Moving a widget into free space, or hiding one, leaves the space it had open while you arrange; giving a widget a row of its own, or moving one that was alone on its row with the arrow keys, closes the row it left. Empty rows close when you save. A tablet shows the rows in order, top to bottom and left to right, and arranges on the desktop's four columns. On a phone each widget is a short slip with Move up, Move down and Options.
 
 Add widgets also makes your own widgets, up to 12 on a board and 30 widgets in all: pinned playlists, smart playlists, a library shelf (albums, artists or tracks, filtered by format, genre and release years), an artist spotlight (with the albums the library lacks, from what DroppedNeedle already knows), a genre spotlight, quick links, a stat ticket, your requests and, for admins, the download queue. Each shows a live preview while you set it up. None of them asks MusicBrainz, ListenBrainz or any other outside service.
 

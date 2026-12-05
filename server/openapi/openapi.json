@@ -48427,6 +48427,16 @@
               "kind"
             ],
             "properties": {
+              "col": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop column the widget starts on (`0..=3`), set with `row`.",
+                "maximum": 3,
+                "minimum": 0
+              },
               "id": {
                 "type": "string"
               },
@@ -48435,6 +48445,16 @@
                 "enum": [
                   "builtin"
                 ]
+              },
+              "row": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop grid row (`0..=200`), set with `col`.",
+                "maximum": 200,
+                "minimum": 0
               },
               "rows": {
                 "type": [
@@ -48462,6 +48482,16 @@
               "kind"
             ],
             "properties": {
+              "col": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop column the widget starts on (`0..=3`), set with `row`.",
+                "maximum": 3,
+                "minimum": 0
+              },
               "config": {
                 "$ref": "#/components/schemas/CustomWidgetConfig"
               },
@@ -48473,6 +48503,16 @@
                 "enum": [
                   "custom"
                 ]
+              },
+              "row": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop grid row (`0..=200`), set with `col`.",
+                "maximum": 200,
+                "minimum": 0
               },
               "rows": {
                 "type": [
@@ -76497,6 +76537,16 @@
               "available": {
                 "type": "boolean"
               },
+              "col": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop column the widget starts on (`0..=3`), set with `row`.",
+                "maximum": 3,
+                "minimum": 0
+              },
               "id": {
                 "type": "string"
               },
@@ -76505,6 +76555,16 @@
                 "enum": [
                   "builtin"
                 ]
+              },
+              "row": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop grid row (`0..=200`), set with `col`.",
+                "maximum": 200,
+                "minimum": 0
               },
               "rows": {
                 "type": [
@@ -76546,6 +76606,16 @@
               "available": {
                 "type": "boolean"
               },
+              "col": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop column the widget starts on (`0..=3`), set with `row`.",
+                "maximum": 3,
+                "minimum": 0
+              },
               "config": {
                 "$ref": "#/components/schemas/CustomWidgetConfig"
               },
@@ -76557,6 +76627,16 @@
                 "enum": [
                   "custom"
                 ]
+              },
+              "row": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop grid row (`0..=200`), set with `col`.",
+                "maximum": 200,
+                "minimum": 0
               },
               "rows": {
                 "type": [
@@ -86682,7 +86762,7 @@
       },
       "WidgetWidth": {
         "type": "string",
-        "description": "Desktop track width of a widget on the 4-track snap-flow board.",
+        "description": "Desktop track width of a widget on the 4-track board.",
         "enum": [
           "quarter",
           "half",

@@ -39,12 +39,11 @@
 	}}
 	onedit={onedited}
 >
-	{#snippet widget({ item, look, perRow, fillsRow, arranging: editing })}
+	{#snippet widget({ item, look, perRow, arranging: editing })}
 		<section
 			data-testid="widget-{item.id}"
 			data-look={look}
 			data-per-row={perRow}
-			data-fills={fillsRow}
 			data-arranging={editing}
 		>
 			<h2>{item.title}</h2>

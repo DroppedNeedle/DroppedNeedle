@@ -1,15 +1,16 @@
 <!--
-	A page a person arranges: its widgets in an ordered snap-flow grid of
-	quarter, half, three-quarter and full widths (four tracks from 1280px,
-	two from 768px, two half-tracks on a phone where quarters pair up), with
-	a short row's last widget filling what it may. Content sets the height.
-	In view mode it draws no boxes: each widget is exactly what `widget`
-	draws, inside a body that is a named container (`widget`), handed its
-	look, its covers per row and whether it fills its row. A widget that is
-	not `available` takes no space. `arranging` loads BoardEditor on first
-	use, so a board in view mode carries none of the editor: the paste-up
-	chrome, drag, resize, keyboard and phone slips. The board never keeps a
-	layout of its own; it hands each change to `onchange`, a hide to
+	A page a person arranges: its widgets placed freely on a grid of quarter,
+	half, three-quarter and full widths. On a desktop (four tracks from
+	1280px) each widget sits at its own column and row, gaps beside it kept;
+	a tablet (two tracks from 768px) and a phone (two half-tracks, quarters
+	paired) read those rows top to bottom, left to right. Nothing stretches
+	to fill a row. Content sets the height. In view mode it draws no boxes:
+	each widget is exactly what `widget` draws, inside a body that is a named
+	container (`widget`), handed its look and its covers per row. A widget
+	that is not `available` takes no space, and a row with nothing to show
+	closes up. `arranging` loads BoardEditor on first use, so a board in view
+	mode carries none of the editor. The board never keeps a layout of its
+	own; it hands each change to `onchange` (every widget placed), a hide to
 	`onhide`, and Edit on a custom widget to `onedit`.
 -->
 <script lang="ts" generics="T extends BoardItemMeta">
@@ -142,13 +143,17 @@
 		{/if}
 		<div class="dn-board">
 			{#each packed as entry (entry.item.id)}
-				<div class="dn-widget-slot" data-span={entry.effectiveSpan} data-look={entry.look}>
+				<div
+					class="dn-widget-slot"
+					data-look={entry.look}
+					style:grid-column="{entry.col + 1} / span {entry.span}"
+					style:grid-row={entry.displayRow + 1}
+				>
 					<div class="dn-widget-body">
 						{@render widget({
 							item: entry.item,
 							look: entry.look,
-							perRow: perRowFor(across, entry.effectiveSpan, tracks),
-							fillsRow: entry.fillsRow,
+							perRow: perRowFor(across, entry.span, tracks),
 							arranging: false
 						})}
 					</div>

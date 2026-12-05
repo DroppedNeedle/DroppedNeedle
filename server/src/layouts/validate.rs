@@ -1,14 +1,14 @@
 //! Strict write validation and lenient read decoding for page layout documents.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use droppedneedle_kernel::layouts::PageKey;
 use serde::Deserialize;
 
 use super::models::{
-    BoardItem, BuiltinHomeWidget, CustomWidgetConfig, DOCUMENT_VERSION, LibraryShelfEntity,
-    LibraryShelfSort, PageLayoutDocument, ShortcutTarget, StatMetric, WidgetWidth,
-    default_document, merge_missing_builtins,
+    BoardItem, BuiltinHomeWidget, CustomWidgetConfig, DESKTOP_TRACKS, DOCUMENT_VERSION,
+    LibraryShelfEntity, LibraryShelfSort, MAX_ROW, PageLayoutDocument, ShortcutTarget, StatMetric,
+    WidgetWidth, default_document, merge_missing_builtins,
 };
 use super::service::LayoutError;
 
@@ -149,6 +149,8 @@ pub fn validate_and_serialize(
         }
     }
 
+    validate_placement(&doc.items)?;
+
     let mut seen_hidden: HashSet<BuiltinHomeWidget> = HashSet::with_capacity(doc.hidden.len());
     for &widget in &doc.hidden {
         if !seen_hidden.insert(widget) {
@@ -185,6 +187,70 @@ pub fn validate_and_serialize(
     }
 
     Ok((doc, json))
+}
+
+/// Why a widget's desktop place cannot be kept.
+enum PlaceFault {
+    HalfSet,
+    OffGrid,
+    TooDeep,
+}
+
+/// A widget's desktop cell: none when unplaced, the fault when its `col`
+/// and `row` cannot stand.
+fn desktop_cell(item: &BoardItem) -> Result<Option<(usize, u16)>, PlaceFault> {
+    match item.place() {
+        (None, None) => Ok(None),
+        (Some(col), Some(row)) => {
+            if usize::from(col) + item.width().desktop_tracks() > DESKTOP_TRACKS {
+                Err(PlaceFault::OffGrid)
+            } else if row > MAX_ROW {
+                Err(PlaceFault::TooDeep)
+            } else {
+                Ok(Some((usize::from(col), row)))
+            }
+        }
+        _ => Err(PlaceFault::HalfSet),
+    }
+}
+
+/// Marks a placed widget's tracks on its row, or says it covers another.
+fn claim(
+    taken: &mut HashMap<u16, [bool; DESKTOP_TRACKS]>,
+    col: usize,
+    row: u16,
+    span: usize,
+) -> bool {
+    let tracks = taken.entry(row).or_insert([false; DESKTOP_TRACKS]);
+    if tracks[col..col + span].iter().any(|used| *used) {
+        return false;
+    }
+    for used in &mut tracks[col..col + span] {
+        *used = true;
+    }
+    true
+}
+
+/// Each placed widget sets both `col` and `row`, fits the four desktop
+/// tracks, sits no deeper than [`MAX_ROW`] and covers no other widget.
+fn validate_placement(items: &[BoardItem]) -> Result<(), LayoutError> {
+    let mut taken = HashMap::new();
+    for item in items {
+        let id = item.id();
+        let cell = desktop_cell(item).map_err(|fault| match fault {
+            PlaceFault::HalfSet => invalid("Set both col and row, or neither.", Some(id)),
+            PlaceFault::OffGrid => {
+                invalid("The widget runs past the board's last column.", Some(id))
+            }
+            PlaceFault::TooDeep => invalid(format!("Row must be at most {MAX_ROW}."), Some(id)),
+        })?;
+        if let Some((col, row)) = cell
+            && !claim(&mut taken, col, row, item.width().desktop_tracks())
+        {
+            return Err(invalid("The widget covers another widget.", Some(id)));
+        }
+    }
+    Ok(())
 }
 
 fn validate_item_id(id: &str) -> Result<(), LayoutError> {
@@ -606,14 +672,28 @@ enum LenientBoardItem {
         width: WidgetWidth,
         #[serde(default)]
         rows: Option<u8>,
+        #[serde(default)]
+        col: Option<serde_json::Value>,
+        #[serde(default)]
+        row: Option<serde_json::Value>,
     },
     Custom {
         id: String,
         width: WidgetWidth,
         #[serde(default)]
         rows: Option<u8>,
+        #[serde(default)]
+        col: Option<serde_json::Value>,
+        #[serde(default)]
+        row: Option<serde_json::Value>,
         config: LenientCustomWidgetConfig,
     },
+}
+
+/// A stored coordinate that does not read as a whole number in range reads
+/// as unset, so a damaged place leaves the widget unplaced, never unreadable.
+fn lenient_coord<N: TryFrom<u64>>(raw: Option<serde_json::Value>) -> Option<N> {
+    raw?.as_u64().and_then(|value| N::try_from(value).ok())
 }
 
 impl From<LenientBoardItem> for BoardItem {
@@ -624,21 +704,29 @@ impl From<LenientBoardItem> for BoardItem {
                 widget,
                 width,
                 rows,
+                col,
+                row,
             } => Self::Builtin {
                 id,
                 widget,
                 width,
                 rows,
+                col: lenient_coord(col),
+                row: lenient_coord(row),
             },
             LenientBoardItem::Custom {
                 id,
                 width,
                 rows,
+                col,
+                row,
                 config,
             } => Self::Custom {
                 id,
                 width,
                 rows,
+                col: lenient_coord(col),
+                row: lenient_coord(row),
                 config: config.into(),
             },
         }
@@ -663,6 +751,7 @@ fn normalize_lenient_item(page: PageKey, item: &mut BoardItem) {
             widget,
             width,
             rows,
+            ..
         } => {
             if !widget.allowed_widths().contains(width) {
                 let fallback = widget.default_width();
@@ -699,6 +788,7 @@ fn normalize_lenient_item(page: PageKey, item: &mut BoardItem) {
             width,
             rows,
             config,
+            ..
         } => {
             if !config.allowed_widths().contains(width) {
                 let fallback = config.default_width();
@@ -797,6 +887,28 @@ fn normalize_lenient_item(page: PageKey, item: &mut BoardItem) {
                     *year_to = None;
                 }
             }
+        }
+    }
+}
+
+/// Unplaces a stored widget whose place cannot stand (half set, off the
+/// grid, too deep, or on another widget's tracks), after its width was
+/// clamped; the board then flows it in list order.
+fn clear_broken_places(page: PageKey, items: &mut [BoardItem]) {
+    let mut taken = HashMap::new();
+    for item in items {
+        let kept = match desktop_cell(item) {
+            Ok(None) => continue,
+            Ok(Some((col, row))) => claim(&mut taken, col, row, item.width().desktop_tracks()),
+            Err(_) => false,
+        };
+        if !kept {
+            tracing::warn!(
+                page = page.as_str(),
+                id = item.id(),
+                "clearing a stored widget place that cannot stand"
+            );
+            item.set_place(None);
         }
     }
 }
@@ -902,6 +1014,8 @@ pub fn decode_lenient(page: PageKey, raw: &str) -> DecodedLayout {
         }
     }
 
+    clear_broken_places(page, &mut items);
+
     let mut hidden = Vec::with_capacity(parsed.hidden.len());
     let mut seen_hidden = HashSet::new();
     for raw_hidden in parsed.hidden {
@@ -934,5 +1048,63 @@ pub fn decode_lenient(page: PageKey, raw: &str) -> DecodedLayout {
     DecodedLayout {
         document: doc,
         auto_merged,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use droppedneedle_kernel::layouts::PageKey;
+    use serde_json::{Value, json};
+
+    use super::decode_lenient;
+    use crate::layouts::models::BoardItem;
+
+    fn placed(widget: &str, width: &str, col: Option<u8>, row: Option<u16>) -> Value {
+        let mut item = json!({
+            "kind": "builtin",
+            "id": format!("bi_{widget}"),
+            "widget": widget,
+            "width": width,
+        });
+        if let Some(col) = col {
+            item["col"] = json!(col);
+        }
+        if let Some(row) = row {
+            item["row"] = json!(row);
+        }
+        item
+    }
+
+    #[test]
+    fn a_stored_place_that_cannot_stand_reads_as_unplaced() {
+        let raw = json!({
+            "version": 1,
+            "items": [
+                placed("your_music_card", "three_quarter", Some(0), Some(0)),
+                placed("import_card", "quarter", Some(2), Some(0)),
+                placed("popular_albums", "full", Some(2), Some(1)),
+                placed("trending_artists", "full", Some(0), None),
+                { "kind": "builtin", "id": "bi_recently_added", "widget": "recently_added",
+                  "width": "full", "col": "left", "row": -1 },
+                placed("genre_list", "half", Some(2), Some(9)),
+            ],
+            "hidden": [],
+        });
+        let doc = decode_lenient(PageKey::Home, &raw.to_string()).document;
+        let place_of = |id: &str| {
+            doc.items
+                .iter()
+                .find(|item| item.id() == id)
+                .map(BoardItem::place)
+        };
+        assert_eq!(place_of("bi_your_music_card"), Some((Some(0), Some(0))));
+        assert_eq!(place_of("bi_import_card"), Some((None, None)));
+        assert_eq!(place_of("bi_popular_albums"), Some((None, None)));
+        assert_eq!(place_of("bi_trending_artists"), Some((None, None)));
+        assert_eq!(place_of("bi_recently_added"), Some((None, None)));
+        assert_eq!(place_of("bi_genre_list"), Some((Some(2), Some(9))));
+        // a built-in the stored board lacks goes on a row of its own below the last
+        assert_eq!(place_of("bi_now_playing_card"), Some((Some(0), Some(10))));
+        assert_eq!(place_of("bi_weekly_exploration"), Some((Some(0), Some(12))));
     }
 }

@@ -1,15 +1,23 @@
 /* Arranging a board: the paste-up look. Loaded with BoardEditor only, so a
    board in view mode downloads none of it. The board turns into a cutting
-   mat, each widget a slip of stock with a strip of tape carrying its name.
-   Every slip and handle draws in the gutter, 10px outside the widget, so its
-   content keeps its width; the only shift is the 16px above it for the tape. */
+   mat over the desktop's four tracks (a tablet arranges the same grid), each
+   widget a slip of stock with a strip of tape carrying its name. Every slip
+   and handle draws in the gutter, 10px outside the widget, so its content
+   keeps its width; the only shifts are the 16px above it for the tape and
+   16px above the first row for the bar that puts a widget above it. */
+
+.dn-board-editor {
+	position: relative;
+}
 
 /* the mat: the board's box plus 18px, on a wrapper whose padding and
-   negative margin cancel, so the board itself does not move */
+   negative margin cancel at the sides and foot, so the board does not move
+   sideways; the top keeps 16px more, room for the bar that puts a widget
+   above the first row clear of that row's tapes */
 .dn-board-mat {
 	position: relative;
 	margin: -18px;
-	padding: 17px;
+	padding: 33px 17px 17px;
 	border: 1px solid var(--dn-line);
 	border-radius: var(--radius-box);
 	background-color: var(--dn-mat);
@@ -17,7 +25,7 @@
 
 .dn-board-guides {
 	position: absolute;
-	inset: 17px;
+	inset: 33px 17px 17px;
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	column-gap: 1.5rem;
@@ -28,9 +36,15 @@
 	border-inline: 1px dashed color-mix(in oklab, var(--dn-line) 55%, transparent);
 }
 
-@media (min-width: 1280px) {
+@media (min-width: 768px) {
+	.dn-board[data-arranging],
 	.dn-board-guides {
 		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+}
+
+@media (min-width: 1280px) {
+	.dn-board-guides {
 		column-gap: 1.75rem;
 	}
 }
@@ -38,6 +52,27 @@
 .dn-board[data-arranging] {
 	row-gap: 2.75rem;
 	align-items: stretch;
+}
+
+/* a row no widget is on keeps its place while arranging, and below the
+   last row is an open one to drop on */
+.dn-board-empty-row,
+.dn-board-open-row {
+	grid-column: 1 / -1;
+	min-height: 4rem;
+	border: 1px dashed color-mix(in oklab, var(--dn-line) 70%, transparent);
+	border-radius: 8px;
+}
+
+.dn-board-open-row {
+	display: grid;
+	place-items: center;
+	color: var(--dn-muted);
+	font-family: var(--font-mono);
+	font-size: 0.6875rem;
+	font-weight: 600;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
 }
 
 /* a slip: the widget's stock, drawn behind it in the gutter */
@@ -73,6 +108,10 @@
 }
 
 /* the cut-out a carried widget leaves: its size, its name, nothing else */
+.dn-board-slip.is-landing {
+	opacity: 0.25;
+}
+
 .dn-board-slip.is-landing::before {
 	border: 2px dashed var(--dn-action-edge);
 	background-color: color-mix(in oklab, var(--dn-action) 7%, transparent);
@@ -300,20 +339,102 @@
 	white-space: nowrap;
 }
 
-/* the floating copy of a carried widget, outside the board */
+/* the small slip a pointer carries, outside the board: the widget's tape
+   and its width on four cells */
 .dn-board-ghost {
 	position: fixed;
 	top: 0;
 	left: 0;
 	z-index: 70;
 	pointer-events: none;
-	transform-origin: 50% 40%;
+	transform-origin: 20px 22px;
 	will-change: transform;
 }
 
-.dn-board-ghost > .dn-board-slip {
-	width: 100%;
-	height: 100%;
+.dn-board-carry {
+	display: flex;
+	flex-direction: column;
+	gap: 0.625rem;
+	width: 15rem;
+	min-height: 56px;
+	padding: 0.5rem 0.75rem 0.625rem 0.25rem;
+	border: 1px solid var(--dn-action-edge);
+	border-radius: 8px;
+	background-color: var(--color-base-200);
+	box-shadow: 0 18px 32px -14px color-mix(in oklab, var(--dn-vinyl) 55%, transparent);
+}
+
+.dn-board-carry > .dn-tape {
+	align-self: flex-start;
+	max-width: 100%;
+	min-width: 0;
+}
+
+.dn-board-carry-cells {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 3px;
+	padding-left: 0.5rem;
+}
+
+.dn-board-carry-cells > i {
+	height: 6px;
+	border-radius: 2px;
+	background-color: color-mix(in oklab, var(--dn-line) 80%, transparent);
+}
+
+.dn-board-carry-cells > i[data-on] {
+	background-color: var(--dn-action);
+}
+
+/* where a carried widget would land: a bar between rows, or its footprint
+   in a row's tracks */
+.dn-board-insert {
+	position: absolute;
+	z-index: 8;
+	height: 3px;
+	margin-top: -1.5px;
+	border-radius: 2px;
+	background-color: var(--dn-action-edge);
+	pointer-events: none;
+}
+
+.dn-board-insert-foot {
+	position: absolute;
+	top: -4px;
+	height: 11px;
+	border-radius: 3px;
+	background-color: var(--dn-action);
+}
+
+.dn-board-insert-pill {
+	position: absolute;
+	top: 50%;
+	right: 0.5rem;
+	translate: 0 -50%;
+	white-space: nowrap;
+}
+
+.dn-board-footprint {
+	position: absolute;
+	z-index: 8;
+	border: 2px dashed var(--dn-action-edge);
+	border-radius: 8px;
+	background-color: color-mix(in oklab, var(--dn-action) 12%, transparent);
+	pointer-events: none;
+}
+
+/* the line between phone slips where a carried one would go */
+.dn-board-slip-drop {
+	position: absolute;
+	z-index: 11;
+	left: 0;
+	right: 0;
+	height: 3px;
+	margin-top: -1.5px;
+	border-radius: 2px;
+	background-color: var(--dn-action-edge);
+	pointer-events: none;
 }
 
 :root.dn-board-dragging,
@@ -488,7 +609,8 @@
 
 @media (prefers-contrast: more) {
 	.dn-board-slip.is-landing::before,
-	.dn-board-resize-ghost {
+	.dn-board-resize-ghost,
+	.dn-board-footprint {
 		background-color: transparent;
 	}
 }
@@ -501,8 +623,16 @@
 	}
 
 	.dn-board-slip.is-landing::before,
-	.dn-board-resize-ghost {
+	.dn-board-resize-ghost,
+	.dn-board-footprint {
 		border-color: Highlight;
+	}
+
+	.dn-board-insert,
+	.dn-board-insert-foot,
+	.dn-board-slip-drop,
+	.dn-board-carry-cells > i[data-on] {
+		background: Highlight;
 	}
 
 	.dn-board-ear {

@@ -88,9 +88,9 @@ describe('Board', () => {
 		await desktop();
 		await render(BoardTestHarness, { items: HOME });
 
+		// the drop zone cannot show, so Your Music runs into its quarter
 		const music = page.getByTestId('widget-music');
 		await expect.element(music).toHaveAttribute('data-look', 'full');
-		await expect.element(music).toHaveAttribute('data-fills', 'true');
 		await expect.element(music).toHaveAttribute('data-per-row', '7');
 		await expect.element(page.getByTestId('widget-import')).not.toBeInTheDocument();
 		await expect.element(page.getByRole('list', { name: 'Home widgets' })).not.toBeInTheDocument();
@@ -101,6 +101,25 @@ describe('Board', () => {
 		expect(getComputedStyle(body).containerName).toBe('widget');
 		expect(getComputedStyle(slot).containerType).toBe('normal');
 		expect(getComputedStyle(slot).borderTopWidth).toBe('0px');
+		expect(slot.style.gridColumn).toBe('1 / span 4');
+		expect(slot.style.gridRow).toBe('1');
+	});
+
+	it('keeps a free track beside a widget free, stretching nothing', async () => {
+		await desktop();
+		await render(BoardTestHarness, {
+			items: [
+				widget('music', 'Your Music', { width: 'three_quarter', maxRows: 1, col: 0, row: 0 }),
+				widget('popular', 'Popular Now', { col: 0, row: 1 })
+			]
+		});
+
+		const music = page.getByTestId('widget-music');
+		await expect.element(music).toHaveAttribute('data-look', 'wide');
+		await expect.element(music).toHaveAttribute('data-per-row', '5');
+		expect((music.element().closest('.dn-widget-slot') as HTMLElement).style.gridColumn).toBe(
+			'1 / span 3'
+		);
 	});
 
 	it('loads the editor when arranging, keeps a hidden-in-view widget’s slot and makes content inert', async () => {
@@ -109,7 +128,7 @@ describe('Board', () => {
 		await view.rerender({ arranging: true });
 
 		await expect.element(page.getByRole('list', { name: 'Home widgets' })).toBeVisible();
-		await expect.element(tape(/^Your Music, three-quarter width, 1 of 3$/)).toBeVisible();
+		await expect.element(tape(/^Your Music, three-quarter width, row 1, column 1$/)).toBeVisible();
 		await expect.element(page.getByText('Needs a ListenBrainz link')).toBeVisible();
 		const play = page.getByTestId('widget-popular');
 		await expect.element(play).toHaveAttribute('data-arranging', 'true');
@@ -121,34 +140,34 @@ describe('Board', () => {
 		const onchanged = vi.fn();
 		await render(BoardTestHarness, { items: HOME, arranging: true, onchanged });
 
-		const popular = tape(/^Popular Now, full width, 1 row, 3 of 3$/);
+		const popular = tape(/^Popular Now, full width, 1 row, row 2, column 1$/);
 		await expect.element(popular).toBeVisible();
 		popular.element().focus();
 
 		await userEvent.keyboard(' ');
-		await expect.element(status()).toHaveTextContent('Popular Now picked up. 3 of 3.');
+		await expect.element(status()).toHaveTextContent('Popular Now picked up. Row 2, column 1.');
 		await userEvent.keyboard('{ArrowUp}');
-		await expect.element(status()).toHaveTextContent('Moved to 2 of 3.');
+		await expect.element(status()).toHaveTextContent('Row 1, column 1.');
 		await userEvent.keyboard('{Shift>}{ArrowLeft}{/Shift}');
 		await expect.element(status()).toHaveTextContent('Three-quarter width, 1 row.');
 		await userEvent.keyboard('{Escape}');
 		await expect
 			.element(status())
-			.toHaveTextContent('Move cancelled. Popular Now is back at 3 of 3.');
-		await expect.element(tape(/^Popular Now, full width, 1 row, 3 of 3$/)).toHaveFocus();
+			.toHaveTextContent('Move cancelled. Popular Now is back at row 2, column 1.');
+		await expect.element(tape(/^Popular Now, full width, 1 row, row 2, column 1$/)).toHaveFocus();
 		expect(onchanged).not.toHaveBeenCalled();
 
 		await userEvent.keyboard(' ');
 		await userEvent.keyboard('{ArrowUp}');
 		await userEvent.keyboard(' ');
-		await expect.element(status()).toHaveTextContent('Popular Now dropped at 2 of 3.');
+		await expect.element(status()).toHaveTextContent('Popular Now dropped at row 1, column 1.');
 		expect(onchanged).toHaveBeenCalledOnce();
 		expect(onchanged.mock.calls[0][0].map((item: BoardItemMeta) => item.id)).toEqual([
-			'music',
 			'popular',
+			'music',
 			'import'
 		]);
-		await expect.element(tape(/^Popular Now, full width, 1 row, 2 of 3$/)).toHaveFocus();
+		await expect.element(tape(/^Popular Now, full width, 1 row, row 1, column 1$/)).toHaveFocus();
 	});
 
 	it('resizes from the corner’s arrow keys at once', async () => {
@@ -171,10 +190,8 @@ describe('Board', () => {
 
 		await page.getByRole('button', { name: 'Hide Your Music' }).click();
 		await expect.element(status()).toHaveTextContent('Your Music hidden. Undo is in the message.');
-		expect(onhidden).toHaveBeenCalledWith(HOME[0], 0);
-		await expect
-			.element(tape(/^Drop to import, quarter width, fills its row, 1 of 2$/))
-			.toHaveFocus();
+		expect(onhidden).toHaveBeenCalledWith(expect.objectContaining({ id: 'music' }), 0);
+		await expect.element(tape(/^Drop to import, quarter width, row 1, column 1$/)).toHaveFocus();
 	});
 
 	it('prints a shared layout’s tapes in the page’s text colour', async () => {
@@ -199,11 +216,12 @@ describe('Board', () => {
 		const onhidden = vi.fn();
 		await render(BoardTestHarness, { items: HOME, arranging: true, onchanged, onhidden });
 
+		// above the row it shared with nothing, past the row Your Music shares with the drop zone
 		await page.getByRole('button', { name: 'Move Popular Now up' }).click();
-		await expect.element(status()).toHaveTextContent('Popular Now moved to 2 of 3.');
+		await expect.element(status()).toHaveTextContent('Popular Now moved to 1 of 3.');
 		expect(onchanged.mock.calls[0][0].map((item: BoardItemMeta) => item.id)).toEqual([
-			'music',
 			'popular',
+			'music',
 			'import'
 		]);
 
@@ -211,49 +229,127 @@ describe('Board', () => {
 		await options.click();
 		await expect.element(options).toHaveAttribute('aria-expanded', 'true');
 		await page.getByRole('radiogroup', { name: 'Rows' }).getByText('3', { exact: true }).click();
-		expect(onchanged.mock.calls[1][0][1]).toMatchObject({ id: 'popular', rows: 3 });
+		expect(onchanged.mock.calls[1][0][0]).toMatchObject({ id: 'popular', rows: 3 });
 		await page.getByRole('button', { name: 'Hide', exact: true }).click();
-		expect(onhidden).toHaveBeenCalledWith(expect.objectContaining({ id: 'popular' }), 1);
-		await expect.element(tape(/^Drop to import, quarter width/)).toHaveFocus();
+		expect(onhidden).toHaveBeenCalledWith(expect.objectContaining({ id: 'popular' }), 0);
+		await expect.element(tape(/^Your Music, three-quarter width/)).toHaveFocus();
 	});
 });
 
 describe('Board with a pointer', () => {
-	const PAIR = [
-		widget('a', 'Left', { width: 'half' }),
-		widget('b', 'Right', { width: 'half' }),
-		widget('c', 'Below', {})
-	];
+	const box = (id: string) => slotOf(id).getBoundingClientRect();
+	const board = () => document.querySelector('.dn-board[data-arranging]') as HTMLElement;
 
-	it('carries a copy outside the board, never cloned with its inline styles, and Escape puts it back', async () => {
+	// A point in a desktop track of a slot's row, clear of its top and bottom edges.
+	function inTrack(rowOf: string, track: number) {
+		const grid = board();
+		const gap = parseFloat(getComputedStyle(grid).columnGap);
+		const width = (grid.clientWidth - 3 * gap) / 4;
+		const row = box(rowOf);
+		return {
+			x: grid.getBoundingClientRect().left + track * (width + gap) + width / 2,
+			y: row.top + row.height / 2
+		};
+	}
+
+	async function carry(handle: Element, to: { x: number; y: number }) {
+		const start = handle.getBoundingClientRect();
+		const from = { x: start.left + 20, y: start.top + 20 };
+		await pull(handle, from, { x: to.x - from.x, y: to.y - from.y });
+		await nextFrame();
+	}
+
+	it('carries a small slip outside the board, never cloned with its inline styles, and Escape puts it back', async () => {
 		await desktop();
 		const onchanged = vi.fn();
-		await render(BoardTestHarness, { items: PAIR, arranging: true, onchanged });
+		const items = [
+			widget('a', 'Left', { width: 'quarter' }),
+			widget('b', 'Right', { width: 'quarter' }),
+			widget('c', 'Below', {})
+		];
+		await render(BoardTestHarness, { items, arranging: true, onchanged });
 
-		const left = tape(/^Left, half width/);
+		const left = tape(/^Left, quarter width/);
 		await expect.element(left).toBeVisible();
-		const start = left.element().getBoundingClientRect();
 		const slotA = slotOf('a');
-		const right = slotOf('b').getBoundingClientRect();
+		const before = slotA.getBoundingClientRect();
 		const cloned = vi.spyOn(Node.prototype, 'cloneNode');
 		onTestFinished(() => cloned.mockRestore());
 
-		await pull(
-			left.element(),
-			{ x: start.left + 20, y: start.top + 20 },
-			{ x: right.left + right.width * 0.8 - start.left - 20, y: 40 }
-		);
+		await carry(left.element(), inTrack('a', 2));
 		const ghost = document.querySelector('.dn-board-ghost');
 		expect(ghost?.parentElement).toBe(document.body);
 		expect(ghost?.querySelector('[id]')).toBeNull();
-		expect(ghost?.firstElementChild?.classList.contains('is-lifted')).toBe(true);
+		expect(ghost?.firstElementChild?.classList.contains('dn-board-carry')).toBe(true);
+		expect((ghost?.firstElementChild as HTMLElement).offsetHeight).toBeLessThanOrEqual(80);
 		expect(cloned.mock.contexts.some((node) => slotA.contains(node as Node))).toBe(false);
-		await expect.poll(() => slotA.style.order).toBe('1');
+		// the slot stays where it was while carried, and its landing shows in the third track
+		expect(slotA.getBoundingClientRect().top).toBe(before.top);
+		await expect.poll(() => document.querySelector('.dn-board-footprint')).not.toBeNull();
 
 		await userEvent.keyboard('{Escape}');
-		await expect.element(status()).toHaveTextContent('Move cancelled. Left is back at 1 of 3.');
+		await expect
+			.element(status())
+			.toHaveTextContent('Move cancelled. Left is back at row 1, column 1.');
 		expect(onchanged).not.toHaveBeenCalled();
 		expect(document.querySelector('.dn-board-ghost')).toBeNull();
+		expect(document.querySelector('.dn-board-footprint')).toBeNull();
+	});
+
+	it('drops a widget into an empty track, leaving a gap, and every other widget stays put', async () => {
+		await desktop();
+		const onchanged = vi.fn();
+		const items = [
+			widget('a', 'Left', { width: 'quarter' }),
+			widget('b', 'Right', { width: 'quarter' }),
+			widget('c', 'Below', {})
+		];
+		await render(BoardTestHarness, { items, arranging: true, onchanged });
+
+		const right = tape(/^Right, quarter width/);
+		await expect.element(right).toBeVisible();
+		const left = box('a');
+		const below = box('c');
+		await carry(right.element(), inTrack('b', 3));
+		pointer(right.element(), 'pointerup', inTrack('b', 3).x, inTrack('b', 3).y);
+
+		await expect.element(status()).toHaveTextContent('Right dropped at row 1, column 4.');
+		expect(onchanged).toHaveBeenCalledOnce();
+		expect(
+			onchanged.mock.calls[0][0].map((item: BoardItemMeta) => [item.id, item.col, item.row])
+		).toEqual([
+			['a', 0, 0],
+			['b', 3, 0],
+			['c', 0, 1]
+		]);
+		await expect.poll(() => slotOf('b').style.gridColumn).toBe('4 / span 1');
+		expect(box('a')).toEqual(left);
+		expect(box('c').top).toBe(below.top);
+	});
+
+	it('moves a full-width section between two others, with a bar where it goes', async () => {
+		await desktop();
+		const onchanged = vi.fn();
+		const items = [widget('x', 'First', {}), widget('y', 'Second', {}), widget('z', 'Third', {})];
+		await render(BoardTestHarness, { items, arranging: true, onchanged });
+
+		const third = tape(/^Third, full width/);
+		await expect.element(third).toBeVisible();
+		const second = box('y');
+		const to = { x: second.left + second.width / 2, y: second.top + second.height / 4 };
+		await carry(third.element(), to);
+		await expect.element(page.getByText('Insert row')).toBeVisible();
+		pointer(third.element(), 'pointerup', to.x, to.y);
+
+		await expect.element(status()).toHaveTextContent('Third dropped at row 2, column 1.');
+		expect(
+			onchanged.mock.calls[0][0].map((item: BoardItemMeta) => [item.id, item.col, item.row])
+		).toEqual([
+			['x', 0, 0],
+			['z', 0, 1],
+			['y', 0, 2]
+		]);
+		expect(document.querySelector('.dn-board-insert')).toBeNull();
 	});
 
 	it('changes nothing on a click of the corner, and resizes once on a pull', async () => {
@@ -267,14 +363,14 @@ describe('Board with a pointer', () => {
 
 		const corner = page.getByRole('button', { name: /^Resize Popular Now\./ });
 		await expect.element(corner).toBeVisible();
-		const box = corner.element().getBoundingClientRect();
-		const at = { x: box.left + 22, y: box.top + 22 };
+		const handle = corner.element().getBoundingClientRect();
+		const at = { x: handle.left + 22, y: handle.top + 22 };
 		pointer(corner.element(), 'pointerdown', at.x, at.y);
 		pointer(corner.element(), 'pointerup', at.x, at.y);
 		expect(onchanged).not.toHaveBeenCalled();
 
-		await pull(corner.element(), at, { x: -400, y: 0 });
-		pointer(corner.element(), 'pointerup', at.x - 400, at.y);
+		await pull(corner.element(), at, { x: 400, y: 0 });
+		pointer(corner.element(), 'pointerup', at.x + 400, at.y);
 		expect(onchanged).toHaveBeenCalledOnce();
 		expect(onchanged.mock.calls[0][0][0]).toMatchObject({ width: 'three_quarter', rows: 1 });
 		await expect.element(status()).toHaveTextContent('Popular Now: three-quarter width, 1 row.');

@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+
+import { insertRow } from '$lib/ui/board/boardEngine';
+import type { ResolvedBoardItem } from '../queries/layouts.svelte';
+import { HomeArrangeSession, type ArrangeStart } from './session.svelte';
+
+const builtin = (
+	widget: 'your_music_card' | 'popular_albums',
+	width: ResolvedBoardItem['width'],
+	col: number,
+	row: number
+): ResolvedBoardItem => ({
+	kind: 'builtin',
+	id: `bi_${widget}`,
+	widget,
+	width,
+	rows: null,
+	col,
+	row,
+	available: true,
+	unavailable_reason: null
+});
+
+const stats = (col: number, row: number): ResolvedBoardItem => ({
+	kind: 'custom',
+	id: 'c_stats',
+	width: 'half',
+	rows: null,
+	col,
+	row,
+	config: { widget: 'stat_ticket', metrics: ['albums'], title: null },
+	available: true,
+	unavailable_reason: null
+});
+
+// the download queue, which a plain user's board never shows
+const queue = (col: number, row: number): ResolvedBoardItem => ({
+	kind: 'custom',
+	id: 'c_queue',
+	width: 'half',
+	rows: null,
+	col,
+	row,
+	config: { widget: 'admin_downloads', title: null },
+	available: false,
+	unavailable_reason: 'role'
+});
+
+function session(items: ResolvedBoardItem[]): HomeArrangeSession {
+	const document = { version: 1, show_year_in_review: true, hidden: [], items };
+	const start: ArrangeStart = {
+		target: 'own',
+		document,
+		revision: 1,
+		hasOwn: true,
+		houseCustomized: false,
+		inherited: document,
+		builtins: [],
+		viewer: { isAdmin: false, isCurator: false }
+	};
+	return new HomeArrangeSession(start);
+}
+
+const saved = (draft: HomeArrangeSession) =>
+	draft.document.items.map((item) => [item.id, item.col, item.row]);
+
+describe('arranging Home', () => {
+	it('keeps an edited custom widget in its place, stepping it left and moving what it covers down when it widens', () => {
+		const draft = session([
+			builtin('your_music_card', 'quarter', 1, 0),
+			stats(2, 0),
+			builtin('popular_albums', 'full', 0, 1)
+		]);
+		const config = { widget: 'stat_ticket' as const, metrics: ['tracks' as const], title: null };
+
+		draft.editCustom('c_stats', config, 'half', 1);
+		expect(saved(draft)).toEqual([
+			['bi_your_music_card', 1, 0],
+			['c_stats', 2, 0],
+			['bi_popular_albums', 0, 1]
+		]);
+
+		draft.editCustom('c_stats', config, 'three_quarter', 1);
+		expect(saved(draft)).toEqual([
+			['c_stats', 1, 0],
+			['bi_your_music_card', 1, 1],
+			['bi_popular_albums', 0, 2]
+		]);
+	});
+
+	it('puts a widget the viewer cannot see back beside its row-mate, below where its tracks were taken', () => {
+		const draft = session([
+			builtin('your_music_card', 'half', 0, 0),
+			queue(2, 0),
+			builtin('popular_albums', 'full', 0, 1)
+		]);
+		expect(draft.items.map((item) => item.id)).toEqual(['bi_your_music_card', 'bi_popular_albums']);
+
+		draft.arranged(
+			draft.items.map((item) => (item.id === 'bi_your_music_card' ? { ...item, col: 2 } : item))
+		);
+		expect(saved(draft)).toEqual([
+			['bi_your_music_card', 2, 0],
+			['bi_popular_albums', 0, 1],
+			['c_queue', 2, 2]
+		]);
+	});
+
+	it('keeps a widget the viewer cannot see, alone on its row, just before the widget that followed it', () => {
+		const draft = session([
+			builtin('your_music_card', 'full', 0, 0),
+			queue(0, 1),
+			builtin('popular_albums', 'full', 0, 2)
+		]);
+		draft.arranged(insertRow(draft.items, 'bi_your_music_card', 3, 0));
+		expect(saved(draft)).toEqual([
+			['c_queue', 0, 0],
+			['bi_popular_albums', 0, 1],
+			['bi_your_music_card', 0, 2]
+		]);
+	});
+});

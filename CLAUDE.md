@@ -1268,8 +1268,10 @@ Run from the repo root. `make help` lists every target.
   `SelectionBar` (a flat bar for bulk actions on a ticked list: the count,
   Clear and right-aligned actions, a working state with progress; sticky
   under the list's toolbar on a desktop and docked at the foot of a phone,
-  clear of the bottom bar and the player), `Board` (an ordered snap-flow
-  grid a person arranges, its editor loaded only while arranging) and
+  clear of the bottom bar and the player), `Board` (a grid a person
+  arranges freely: each widget at its own desktop column and row, gaps kept
+  and nothing stretched, dropped into free tracks or onto a new row between
+  two others; its editor loaded only while arranging) and
   `ArrangeBar` (the pinned bar while arranging: the change count, Add
   widgets, Reset, Cancel and Done), `WidgetShelf` (a Board widget's shelf:
   a numbered list of `ShelfRow`s in the narrow look, a strip of tiles, or a
