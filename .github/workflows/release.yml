@@ -224,23 +224,85 @@ jobs:
             exit 1
           fi
 
-  build:
-    name: Build (${{ matrix.arch }})
+  # The web UI is the same on both architectures, so it is built once, apart
+  # from the images, from the same sources and pinned Node and pnpm.
+  frontend:
+    name: Web UI
     needs: checks
-    strategy:
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            platform: linux/amd64
-            arch: amd64
-            triple: x86_64
-          - runner: ubuntu-24.04-arm
-            platform: linux/arm64
-            arch: arm64
-            triple: aarch64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          # The pinned pnpm version is declared in the frontend package.
+          package_json_file: frontend/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .github/node-version
+          cache: 'pnpm'
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        working-directory: ./frontend
+        run: pnpm install --frozen-lockfile
+
+      # As the Dockerfile builds it: the base-path placeholder baked in, and
+      # the source maps read for the notices, which then removes them.
+      - name: Build the web UI and its notices
+        working-directory: ./frontend
+        env:
+          DROPPEDNEEDLE_BASE_PATH_PLACEHOLDER: '1'
+        run: |
+          pnpm run build --sourcemap hidden
+          node scripts/notices.mjs build NOTICES-web-ui.txt
+
+      # The name is what install scripts download, so it stays as it is.
+      # Fixed order, owner, modes and times, so a re-run packs the same bytes
+      # and the checksums of a release never change.
+      - name: Pack the web UI
+        run: |
+          web="droppedneedle-frontend-${VERSION}"
+          mkdir "$web" assets
+          mv frontend/build "$web/static"
+          mv frontend/NOTICES-web-ui.txt "$web/NOTICES-web-ui.txt"
+          cp LICENSE "$web/LICENSE"
+          tar --sort=name --mtime="@$(git log -1 --format=%ct)" --mode=u+rwX,go+rX,go-w \
+            --owner=0 --group=0 --numeric-owner -cf - "$web" | gzip -n > "assets/$web.tar.gz"
+          ls -l assets
+
+      - name: Keep the web UI
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-files-frontend
+          path: assets/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # Each architecture builds on its own native runner, in a job of its own, so
+  # arm64's packages never wait for amd64. The image leaves the job as an OCI
+  # archive, which publish pushes once the release is approved, so nothing
+  # reaches a registry before then and nothing is built under emulation.
+  # build-arm64 runs the same steps.
+  build-amd64:
+    name: Build (amd64)
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+      PLATFORM: linux/amd64
+      ARCH: amd64
+      TRIPLE: x86_64
+    steps: &build-steps
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -253,115 +315,37 @@ jobs:
           echo "timestamp=$(git log -1 --pretty=%cI)" >> "$GITHUB_OUTPUT"
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      # Each architecture builds on its own native runner. The image leaves
-      # the job as an OCI archive, which publish pushes once the release is
-      # approved, so nothing reaches a registry before then and nothing is
-      # built under emulation.
-      - name: Build the image (${{ matrix.platform }})
+      # Layers come from the cache CI keeps in GHCR, read only: a release
+      # writes no cache, so nothing reaches a registry before approval.
+      - name: Build the image (${{ env.PLATFORM }})
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: ${{ matrix.platform }}
-          outputs: type=oci,dest=image-${{ matrix.arch }}.tar
+          platforms: ${{ env.PLATFORM }}
+          outputs: type=oci,dest=image-${{ env.ARCH }}.tar
           build-args: |
-            COMMIT_TAG=${{ needs.checks.outputs.version }}
+            COMMIT_TAG=${{ env.VERSION }}
             BUILD_DATE=${{ steps.date.outputs.timestamp }}
             VCS_REF=${{ steps.date.outputs.revision }}
-          cache-from: type=gha,scope=${{ matrix.platform }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+          cache-from: type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-${{ env.ARCH }}
           provenance: false
-
-      # CI boots a quicker build of the same code on every push. Before
-      # anything is published, the amd64 image built above goes through the
-      # same boot test and journeys, dry runs included.
-      - name: Load the image for the boot test
-        if: matrix.arch == 'amd64'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: ${{ matrix.platform }}
-          load: true
-          tags: droppedneedle-v3:release-e2e
-          build-args: |
-            COMMIT_TAG=${{ needs.checks.outputs.version }}
-            BUILD_DATE=${{ steps.date.outputs.timestamp }}
-            VCS_REF=${{ steps.date.outputs.revision }}
-          cache-from: type=gha,scope=${{ matrix.platform }}
-          provenance: false
-
-      - name: Build the mocks image
-        if: matrix.arch == 'amd64'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: server/scripts/e2e-mocks.Dockerfile
-          load: true
-          tags: droppedneedle-v3:e2e-mocks
-          cache-from: type=gha,scope=e2e-mocks
-          provenance: false
-
-      - name: Setup pnpm
-        if: matrix.arch == 'amd64'
-        uses: pnpm/action-setup@v6
-        with:
-          # The pinned pnpm version is declared in the frontend package.
-          package_json_file: frontend/package.json
-
-      - name: Setup Node.js
-        if: matrix.arch == 'amd64'
-        uses: actions/setup-node@v7
-        with:
-          node-version-file: .github/node-version
-          cache: 'pnpm'
-          cache-dependency-path: frontend/pnpm-lock.yaml
-
-      - name: Install frontend dependencies
-        if: matrix.arch == 'amd64'
-        working-directory: ./frontend
-        run: pnpm install --frozen-lockfile
-
-      - name: Install Playwright chromium
-        if: matrix.arch == 'amd64'
-        working-directory: ./frontend
-        run: pnpm exec playwright install --with-deps chromium
-
-      - name: Boot, probe, stop, then the browser journeys
-        if: matrix.arch == 'amd64'
-        env:
-          DN_E2E_IMAGE: droppedneedle-v3:release-e2e
-          DN_E2E_MOCKS_IMAGE: droppedneedle-v3:e2e-mocks
-        run: ./server/scripts/e2e-container.sh
-
-      - name: Upload journey traces
-        if: failure() && matrix.arch == 'amd64'
-        uses: actions/upload-artifact@v7
-        with:
-          name: journey-traces
-          path: frontend/test-results/journeys/
-          if-no-files-found: ignore
-          retention-days: 7
 
       # The same build cut at the release-files stage, so every layer comes
-      # from the cache the step above filled and the binaries are the ones
-      # the image ships. They are built on AlmaLinux 8, so they need glibc
-      # 2.28 or newer.
+      # from the build above and the binaries are the ones the image ships.
+      # They are built on AlmaLinux 8, so they need glibc 2.28 or newer.
       - name: Export the release files
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: ${{ matrix.platform }}
+          platforms: ${{ env.PLATFORM }}
           target: release-files
           outputs: type=local,dest=release-files
-          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-from: type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-${{ env.ARCH }}
           provenance: false
 
-      # The names are what install scripts download, so they stay as they
-      # are. The web UI is the same on both, so only amd64 packs it.
+      # The name is what install scripts download, so it stays as it is. The
+      # web UI is checked against its budget here and packed by its own job.
       - name: Pack the release files
-        env:
-          VERSION: ${{ needs.checks.outputs.version }}
-          ARCH: ${{ matrix.arch }}
-          TRIPLE: ${{ matrix.triple }}
         run: |
           chmod 0755 release-files/server/droppedneedle release-files/server/droppedneedle-tool
           release-files/server/droppedneedle --print-openapi > /dev/null
@@ -370,74 +354,187 @@ jobs:
 
           # Fixed order, owner and times, so a re-run packs the same bytes and
           # the checksums of a release never change.
-          pack() {
-            tar --sort=name --mtime="@$(git log -1 --format=%ct)" \
-              --owner=0 --group=0 --numeric-owner -cf - "$1" | gzip -n > "assets/$1.tar.gz"
-          }
           mkdir assets
           server="droppedneedle-${VERSION}-${TRIPLE}-linux"
           mv release-files/server "$server"
-          pack "$server"
-          if [[ "$ARCH" == "amd64" ]]; then
-            web="droppedneedle-frontend-${VERSION}"
-            mv release-files/web-ui "$web"
-            pack "$web"
-          fi
+          tar --sort=name --mtime="@$(git log -1 --format=%ct)" \
+            --owner=0 --group=0 --numeric-owner -cf - "$server" | gzip -n > "assets/$server.tar.gz"
           ls -l assets
 
       - name: Keep the release files
         uses: actions/upload-artifact@v7
         with:
-          name: release-files-${{ matrix.arch }}
+          name: release-files-${{ env.ARCH }}
           path: assets/
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
 
       # The layers are compressed already, so the archive is stored as it is.
       - name: Keep the image
         uses: actions/upload-artifact@v7
         with:
-          name: image-${{ matrix.arch }}
-          path: image-${{ matrix.arch }}.tar
+          name: image-${{ env.ARCH }}
+          path: image-${{ env.ARCH }}.tar
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
 
+  build-arm64:
+    name: Build (arm64)
+    needs: checks
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+      PLATFORM: linux/arm64
+      ARCH: arm64
+      TRIPLE: aarch64
+    steps: *build-steps
+
+  # CI boots a quicker build of the same code on every push. Before anything
+  # is published, the amd64 image built above goes through the same boot test
+  # and journeys, dry runs included.
+  e2e:
+    name: Container E2E
+    needs: [checks, build-amd64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Fetch the image
+        uses: actions/download-artifact@v8
+        with:
+          name: image-amd64
+          path: images
+
+      # Docker's own image store loads an archive only through a
+      # manifest.json, which an OCI archive lacks, so one is added from the
+      # archive's own manifest; the containerd store reads the OCI index.
+      # Either way the loaded image is tagged by what docker load names.
+      - name: Load the image for the boot test
+        run: |
+          archive=images/image-amd64.tar
+          work="$(mktemp -d)"
+          tar -xf "$archive" -C "$work" index.json
+          manifest="$(jq -r '.manifests[0].digest' "$work/index.json")"
+          if [[ ! "$manifest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::No image manifest in the amd64 archive."
+            exit 1
+          fi
+          tar -xf "$archive" -C "$work" "blobs/sha256/${manifest#sha256:}"
+          jq '[{
+                Config: ("blobs/sha256/" + (.config.digest | ltrimstr("sha256:"))),
+                RepoTags: ["droppedneedle-v3:release-e2e"],
+                Layers: [.layers[].digest | "blobs/sha256/" + ltrimstr("sha256:")]
+              }]' "$work/blobs/sha256/${manifest#sha256:}" > "$work/manifest.json"
+          tar -rf "$archive" -C "$work" manifest.json
+          rm -rf "$work"
+
+          loaded="$(docker load -i "$archive")"
+          echo "$loaded"
+          image="$(sed -n 's/^Loaded image ID: //p; s/^Loaded image: //p' <<< "$loaded" | tail -n 1)"
+          if [[ -z "$image" ]]; then
+            echo "::error::docker load named no image."
+            exit 1
+          fi
+          docker tag "$image" droppedneedle-v3:release-e2e
+          rm "$archive"
+
+      - name: Build the mocks image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: server/scripts/e2e-mocks.Dockerfile
+          load: true
+          tags: droppedneedle-v3:e2e-mocks
+          cache-from: type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-e2e-mocks
+          provenance: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          # The pinned pnpm version is declared in the frontend package.
+          package_json_file: frontend/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .github/node-version
+          cache: 'pnpm'
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        working-directory: ./frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Find the Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('./frontend/package.json').devDependencies['@playwright/test']")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      # The journeys run Chromium headless, which is the headless shell alone.
+      # The system libraries it needs are installed every run.
+      - name: Install Playwright's Chromium
+        working-directory: ./frontend
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+
+      - name: Boot, probe, stop, then the browser journeys
+        env:
+          DN_E2E_IMAGE: droppedneedle-v3:release-e2e
+          DN_E2E_MOCKS_IMAGE: droppedneedle-v3:e2e-mocks
+        run: ./server/scripts/e2e-container.sh
+
+      - name: Upload journey traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: journey-traces
+          path: frontend/test-results/journeys/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The .deb and the .rpm, made from the release files above, so they carry
   # the binaries the image ships. Each is installed and started on the systems
-  # it promises to run on, then the .deb runs under systemd on the runner.
-  # This runs while publish waits for approval.
-  packages:
-    name: Packages (${{ matrix.arch }})
-    needs: [checks, build]
-    strategy:
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: amd64
-            triple: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-            triple: aarch64
-    runs-on: ${{ matrix.runner }}
+  # it promises to run on, and the .deb runs under systemd on the runner.
+  # Publish waits for both, so the reviewer is asked only once they pass.
+  # packages-arm64 runs the same steps.
+  packages-amd64:
+    name: Packages (amd64)
+    needs: [checks, frontend, build-amd64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       VERSION: ${{ needs.checks.outputs.version }}
-    steps:
+      ARCH: amd64
+      TRIPLE: x86_64
+    steps: &packages-steps
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Fetch the release files
         uses: actions/download-artifact@v8
         with:
-          pattern: release-files-*
+          name: release-files-${{ env.ARCH }}
           path: assets
-          merge-multiple: true
+
+      - name: Fetch the web UI
+        uses: actions/download-artifact@v8
+        with:
+          name: release-files-frontend
+          path: assets
 
       - name: Build the packages
-        env:
-          ARCH: ${{ matrix.arch }}
-          TRIPLE: ${{ matrix.triple }}
         run: |
           mkdir files
           tar -xzf "assets/droppedneedle-${VERSION}-${TRIPLE}-linux.tar.gz" -C files
@@ -446,44 +543,83 @@ jobs:
             "files/droppedneedle-${VERSION}-${TRIPLE}-linux" \
             "files/droppedneedle-frontend-${VERSION}" packages
 
-      - name: Start the binaries on the oldest systems
-        env:
-          TRIPLE: ${{ matrix.triple }}
-        run: ./server/scripts/glibc-floor-boot.sh "files/droppedneedle-${VERSION}-${TRIPLE}-linux" "files/droppedneedle-frontend-${VERSION}/static"
-
-      - name: Install and start them in each system
-        run: ./server/scripts/package-test.sh packages
-
-      - name: Install the .deb and start it under systemd
+      # Three checks at once, each logging to its own file, printed in a fixed
+      # order once all are done: the binaries on the oldest systems, the
+      # packages in each system, and the .deb under systemd on the runner.
+      - name: Test the binaries and the packages
         run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./packages/*.deb
-          for _ in $(seq 1 60); do
-            if /usr/lib/droppedneedle/droppedneedle --health-check > /dev/null 2>&1; then
-              test "$(ps -o uid= -C droppedneedle | tr -d ' ')" = "$(id -u droppedneedle)"
-              systemctl is-active droppedneedle
-              sudo systemctl stop droppedneedle
-              exit 0
+          host_deb() {
+            sudo apt-get update -qq
+            sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./packages/*.deb
+            for _ in $(seq 1 60); do
+              if /usr/lib/droppedneedle/droppedneedle --health-check > /dev/null 2>&1; then
+                # The other checks run droppedneedle in containers too, so the
+                # service's own process is found through its unit.
+                pid="$(systemctl show --property MainPID --value droppedneedle)"
+                test "$(ps -o uid= -p "$pid" | tr -d ' ')" = "$(id -u droppedneedle)"
+                systemctl is-active droppedneedle
+                sudo systemctl stop droppedneedle
+                return 0
+              fi
+              sleep 1
+            done
+            sudo journalctl -u droppedneedle --no-pager
+            echo "::error::The packaged service did not report healthy within 60 seconds."
+            return 1
+          }
+
+          logs="$(mktemp -d)"
+          ./server/scripts/glibc-floor-boot.sh "files/droppedneedle-${VERSION}-${TRIPLE}-linux" \
+            "files/droppedneedle-frontend-${VERSION}/static" > "$logs/0" 2>&1 &
+          pids=($!)
+          ./server/scripts/package-test.sh packages > "$logs/1" 2>&1 &
+          pids+=($!)
+          host_deb > "$logs/2" 2>&1 &
+          pids+=($!)
+
+          names=("The binaries on the oldest systems" "The packages in each system" "The .deb under systemd")
+          failed=()
+          for i in "${!names[@]}"; do
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "== ${names[$i]}"
+            cat "$logs/$i"
+            if [[ $status -ne 0 ]]; then
+              failed+=("${names[$i]}")
             fi
-            sleep 1
           done
-          sudo journalctl -u droppedneedle --no-pager
-          echo "::error::The packaged service did not report healthy within 60 seconds."
-          exit 1
+          if [[ ${#failed[@]} -ne 0 ]]; then
+            for name in "${failed[@]}"; do
+              echo "::error::$name failed."
+            done
+            exit 1
+          fi
 
       - name: Keep the packages
         uses: actions/upload-artifact@v7
         with:
-          name: packages-${{ matrix.arch }}
+          name: packages-${{ env.ARCH }}
           path: packages/
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
+
+  packages-arm64:
+    name: Packages (arm64)
+    needs: [checks, frontend, build-arm64]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+      ARCH: arm64
+      TRIPLE: aarch64
+    steps: *packages-steps
 
   # Builds nothing: it pushes the two images the build jobs made and joins
   # them into one multi-arch image. A dry run joins them without pushing.
   publish:
     name: Publish multi-arch image
-    needs: [checks, build, packages]
+    needs: [checks, build-amd64, build-arm64, e2e, packages-amd64, packages-arm64]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release

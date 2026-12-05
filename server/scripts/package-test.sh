@@ -9,7 +9,8 @@
 # droppedneedle-tool through its wrapper, start the server as the service
 # account with the unit's variables and wait for it to report healthy. Then
 # hold the unit's systemd-analyze security score at the threshold below.
-# Exits non-zero on the first failure. Needs docker and systemd-analyze.
+# The systems run at once; exits non-zero when any of them fails. Needs docker
+# and systemd-analyze.
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
@@ -58,24 +59,52 @@ echo "the server did not report healthy within 60 seconds" >&2
 exit 1
 '
 
+units=$(mktemp -d)
+logs=$(mktemp -d)
+trap 'rm -rf "$units" "$logs"' EXIT
+
+# The four systems run at once, each logging to its own file; the logs print
+# in a fixed order once all are done. stderr stays in each log, so a mirror
+# that fails is named there.
+images=()
+pids=()
 run() {
     local image=$1 install=$2
-    echo "== $image"
-    docker run --rm -v "$packages:/packages:ro" "$image" sh -c "$install && $check"
+    images+=("$image")
+    docker run --rm -v "$packages:/packages:ro" "$image" sh -c "$install && $check" \
+        > "$logs/${#images[@]}" 2>&1 &
+    pids+=($!)
 }
 
 quiet_apt='export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq'
+# Mirrors that stall are dropped quickly instead of hanging the install.
+dnf_opts='--setopt=fastestmirror=True --setopt=max_parallel_downloads=10 --setopt=timeout=10 --setopt=minrate=50k'
 run debian:12 "$quiet_apt /packages/$deb > /dev/null"
 run ubuntu:22.04 "$quiet_apt /packages/$deb > /dev/null"
-run fedora:latest "dnf install -y -q /packages/$rpm > /dev/null"
-# RHEL's ffmpeg-free comes from EPEL, which needs CodeReady Builder.
-run almalinux:9 "dnf install -y -q dnf-plugins-core epel-release > /dev/null \
-    && dnf config-manager --set-enabled crb && dnf install -y -q /packages/$rpm > /dev/null"
+run fedora:latest "dnf install -y -q $dnf_opts /packages/$rpm > /dev/null"
+# RHEL's ffmpeg-free comes from EPEL, which needs CodeReady Builder. The
+# AlmaLinux 9 image already lists the crb repository, turned off.
+run almalinux:9 "dnf install -y -q $dnf_opts epel-release > /dev/null \
+    && dnf install -y -q $dnf_opts --enablerepo=crb /packages/$rpm > /dev/null"
+
+failed=()
+for i in "${!images[@]}"; do
+    status=0
+    wait "${pids[$i]}" || status=$?
+    echo "== ${images[$i]}"
+    cat "$logs/$((i + 1))"
+    if [[ $status -ne 0 ]]; then
+        failed+=("${images[$i]}")
+    fi
+done
 
 echo "== systemd-analyze security"
-units=$(mktemp -d)
-trap 'rm -rf "$units"' EXIT
 dpkg-deb --fsys-tarfile "$packages/$deb" \
     | tar -xO ./usr/lib/systemd/system/droppedneedle.service > "$units/droppedneedle.service"
 systemd-analyze security --offline=true --threshold="$security_threshold" \
     "$units/droppedneedle.service" | tail -n 1
+
+if [[ ${#failed[@]} -ne 0 ]]; then
+    echo "failed on: ${failed[*]}" >&2
+    exit 1
+fi
