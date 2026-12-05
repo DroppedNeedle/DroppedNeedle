@@ -21,13 +21,21 @@
 //! to a day after the album was queued; after that it parks as above. A
 //! copy recommended without the tracklist is still taken.
 //!
+//! An album parked for a pick is looked at again by itself while copies
+//! are picked when unsure (the default), with the same look: a copy
+//! recommended then is taken, else it stays parked on the new look. Each
+//! wait is as long as the album had waited when it parked, at least a day
+//! and at most 30 days, and at most [`RELOOKS_PER_DAY`] such looks start
+//! in any 24 hours, one at a time beside new albums' first looks. Upgrades never park, and "always wait for my pick"
+//! leaves albums to their owner.
+//!
 //! A look can take minutes (every source answers under its own time
 //! limit), so it runs on its own task, never inside the worker pass: polls,
 //! landings and the watchdog keep their cadence. At most
 //! [`MAX_CONCURRENT_REVIEWS`] run at once; other albums wait their turn in
 //! the queue.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::{DownloadWorker, Pass, SourceSet, in_try_order};
@@ -49,9 +57,11 @@ pub(super) const MAX_CONCURRENT_REVIEWS: usize = 2;
 pub(super) struct Reviews {
     running: Mutex<HashSet<String>>,
     pub(super) looked: Mutex<HashSet<String>>,
+    /// When each look again at a parked album started, in the last day.
+    relooks: Mutex<VecDeque<f64>>,
 }
 
-fn lock(set: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
+fn lock<T>(set: &Mutex<T>) -> MutexGuard<'_, T> {
     match set.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -66,6 +76,15 @@ const FIRST_TRACKLIST_WAIT_SECONDS: f64 = 15.0 * 60.0;
 /// How long after it was queued an album keeps waiting for its edition's
 /// tracklist before it waits for a pick instead.
 const TRACKLIST_WAIT_WINDOW_SECONDS: f64 = 24.0 * 3_600.0;
+
+/// The shortest and the longest wait before a parked album is looked at
+/// again.
+const RELOOK_MIN_WAIT_SECONDS: f64 = 24.0 * 3_600.0;
+const RELOOK_MAX_WAIT_SECONDS: f64 = 30.0 * 24.0 * 3_600.0;
+
+/// Looks again at parked albums that start in any 24 hours, at most, so a
+/// server with many of them never searches for them all at once.
+const RELOOKS_PER_DAY: usize = 20;
 
 /// Tracklists one look reads for other editions of an album, at most,
 /// whatever they answer.
@@ -105,6 +124,28 @@ fn next_look(queued_at: f64, now: f64) -> Option<f64> {
     Some(next.min(queued_at + TRACKLIST_WAIT_WINDOW_SECONDS))
 }
 
+/// Whether an album queued at `queued_at` and parked at `parked_at` is due
+/// a look again at `now`: after as long again as it had waited when it
+/// parked, within the shortest and longest wait.
+fn relook_due(queued_at: f64, parked_at: f64, now: f64) -> bool {
+    let wait = (parked_at - queued_at).clamp(RELOOK_MIN_WAIT_SECONDS, RELOOK_MAX_WAIT_SECONDS);
+    now >= parked_at + wait
+}
+
+/// Take one of the day's looks again at `now`, given when the last ones
+/// started. shortcut: kept in memory, so a restart starts a fresh day;
+/// count them in the journal if restarts ever come often.
+fn take_relook(started: &mut VecDeque<f64>, now: f64) -> bool {
+    while started.front().is_some_and(|at| now - at >= 24.0 * 3_600.0) {
+        started.pop_front();
+    }
+    if started.len() >= RELOOKS_PER_DAY {
+        return false;
+    }
+    started.push_back(now);
+    true
+}
+
 impl DownloadWorker {
     /// Whether a queued task waits on a search for its owner's pick.
     pub(super) fn parked(task: &TaskRow) -> bool {
@@ -134,23 +175,70 @@ impl DownloadWorker {
             }
             running.insert(task.id.clone());
         }
+        self.spawn_look(pass, task, None);
+        true
+    }
+
+    /// Start a look again at a parked album when it is due (see the module
+    /// notes), off the pass. The album stays parked meanwhile.
+    pub(super) fn start_relook(self: &Arc<Self>, pass: &Pass, task: &TaskRow) {
+        let Some(job_id) = task.search_job_id.clone() else {
+            return;
+        };
+        if pass.config.review != ReviewMode::WhenUnsure
+            || task.origin == DispatchOrigin::Upgrade
+            || task.download_type == "track"
+            || !relook_due(task.created_at, task.updated_at, pass.now)
+            || self
+                .enqueue_not_before
+                .lock()
+                .ok()
+                .and_then(|backoff| backoff.get(&task.id).copied())
+                .is_some_and(|at| pass.now < at)
+        {
+            return;
+        }
+        {
+            // One slot stays free for new albums' first looks.
+            let mut running = lock(&self.reviews.running);
+            if running.contains(&task.id)
+                || running.len() + 1 >= MAX_CONCURRENT_REVIEWS
+                || !take_relook(&mut lock(&self.reviews.relooks), pass.now)
+            {
+                return;
+            }
+            running.insert(task.id.clone());
+        }
+        self.spawn_look(pass, task, Some(job_id));
+    }
+
+    /// Run one look on its own task. A look again (`replaces` names the
+    /// job the album is parked on) that records nothing waits the shortest
+    /// wait before it is tried again.
+    fn spawn_look(self: &Arc<Self>, pass: &Pass, task: &TaskRow, replaces: Option<String>) {
         let worker = Arc::clone(self);
         let task = task.clone();
         let mode = pass.config.review;
         let sources = pass.sources.clone();
         let order = pass.config.source_order.clone();
         tokio::spawn(async move {
-            match worker.review(mode, &sources, &order, &task).await {
+            let reviewed = worker
+                .review(mode, &sources, &order, &task, replaces.as_deref())
+                .await;
+            match reviewed {
+                Reviewed::Recorded => {}
+                Reviewed::LookAgainAt(at) => worker.wait_until(&task.id, at),
+                Reviewed::Search if replaces.is_some() => {
+                    let at = worker.now_unix_f64() + RELOOK_MIN_WAIT_SECONDS;
+                    worker.wait_until(&task.id, at);
+                }
                 Reviewed::Search => {
                     lock(&worker.reviews.looked).insert(task.id.clone());
                 }
-                Reviewed::LookAgainAt(at) => worker.wait_until(&task.id, at),
-                Reviewed::Recorded => {}
             }
             lock(&worker.reviews.running).remove(&task.id);
             worker.wake();
         });
-        true
     }
 
     /// Whether any look is still running (for tests and shutdown).
@@ -164,6 +252,7 @@ impl DownloadWorker {
         sources: &SourceSet,
         order: &[crate::downloads::source_tag::SourceTag],
         task: &TaskRow,
+        replaces: Option<&str>,
     ) -> Reviewed {
         let target = match self.targets.target(task).await {
             Ok(target) if target.track.is_none() => target,
@@ -214,6 +303,8 @@ impl DownloadWorker {
             _ => None,
         };
         let outcome = match verdict(mode, &candidates) {
+            // A parked album keeps waiting, now on what there is today.
+            Verdict::Nothing if replaces.is_some() => ReviewOutcome::Park,
             Verdict::Nothing => return Reviewed::Search,
             // MusicBrainz did not answer for the tracklist, so no folder
             // could be judged: the album waits and is looked at again,
@@ -222,6 +313,10 @@ impl DownloadWorker {
                 if target.tracklist_unread && mode == ReviewMode::WhenUnsure && !upgrade =>
             {
                 let now = self.now_unix_f64();
+                // The parked look was judged with its tracklist: keep it.
+                if replaces.is_some() {
+                    return Reviewed::LookAgainAt(now + RELOOK_MIN_WAIT_SECONDS);
+                }
                 match next_look(task.created_at, now) {
                     Some(at) => {
                         tracing::info!(
@@ -282,7 +377,7 @@ impl DownloadWorker {
         };
         let store = JobStore::new(self.journal.db().clone());
         match store
-            .record_review(job, payload, &task.id, outcome.clone())
+            .record_review(job, payload, &task.id, outcome.clone(), replaces)
             .await
         {
             // Cancelled or picked meanwhile: nothing to add.
@@ -396,5 +491,31 @@ impl DownloadWorker {
                 candidate_count,
             }),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: f64 = 24.0 * 3_600.0;
+
+    #[test]
+    fn a_parked_album_waits_as_long_again_within_a_day_and_a_month() {
+        assert!(!relook_due(0.0, 0.0, DAY - 1.0));
+        assert!(relook_due(0.0, 0.0, DAY));
+        assert!(!relook_due(0.0, 3.0 * DAY, 6.0 * DAY - 1.0));
+        assert!(relook_due(0.0, 3.0 * DAY, 6.0 * DAY));
+        assert!(relook_due(0.0, 90.0 * DAY, 120.0 * DAY));
+    }
+
+    #[test]
+    fn at_most_twenty_looks_again_start_in_a_day() {
+        let mut started = VecDeque::new();
+        for _ in 0..RELOOKS_PER_DAY {
+            assert!(take_relook(&mut started, 0.0));
+        }
+        assert!(!take_relook(&mut started, DAY - 1.0));
+        assert!(take_relook(&mut started, DAY));
     }
 }

@@ -90,8 +90,11 @@ impl DownloadWorker {
         if Self::parked(task) {
             if task.origin == DispatchOrigin::Upgrade {
                 self.settle_upgrade(task, now).await;
+            } else {
+                // Any other parked task waits for its owner's pick, and is
+                // looked at again when due.
+                self.start_relook(pass, task);
             }
-            // Any other parked task waits for its owner's pick.
             return false;
         }
         if task.artist_name.trim().is_empty() && task.album_title.trim().is_empty() {

@@ -29,6 +29,11 @@ droppedneedle_kernel::sql! {
     /// Whether a task (`?1`) is still queued and linked to no job.
     pub(super) TASK_OPEN_FOR_REVIEW = "SELECT EXISTS(SELECT 1 FROM download_tasks \
              WHERE id = ?1 AND status = 'queued' AND search_job_id IS NULL)";
+    /// Whether a task (`?1`) is still queued and parked on job `?2`, no
+    /// candidate picked.
+    pub(super) TASK_PARKED_ON = "SELECT EXISTS(SELECT 1 FROM download_tasks \
+             WHERE id = ?1 AND status = 'queued' AND search_job_id = ?2 \
+             AND candidate_index IS NULL)";
     /// Park a task (`?1`) on a job (`?2`).
     pub(super) PARK_TASK = "UPDATE download_tasks SET search_job_id = ?2, updated_at = ?3 \
              WHERE id = ?1";
