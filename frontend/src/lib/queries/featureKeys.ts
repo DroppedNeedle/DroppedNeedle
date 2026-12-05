@@ -162,7 +162,19 @@ export const ListeningHistoryQueryKeyFactory = {
 	get: (userId: UserId) => key(userScope(userId), 'me', 'listening-history')
 };
 
-// Which Home, Discover and sidebar sections the caller shows.
+// A page's board as the caller sees it (their own layout, the house layout
+// or the default), the house layout admins edit, and the admins'
+// personalization mode.
+export const LayoutQueryKeyFactory = {
+	feature: 'layouts',
+	me: (userId: UserId, page: string) => key(userScope(userId), 'layouts', page),
+	// What the caller's board falls back to once their own is dropped.
+	inherited: (userId: UserId, page: string) => key(userScope(userId), 'layouts', page, 'inherited'),
+	shared: (page: string) => key(ADMIN, 'layouts', 'house', page),
+	personalization: () => key(ADMIN, 'layouts', 'personalization')
+};
+
+// Which Discover and sidebar sections the caller shows.
 export const SectionPrefsQueryKeyFactory = {
 	prefs: (userId: UserId) => key(userScope(userId), 'section-prefs')
 };

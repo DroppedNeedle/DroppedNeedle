@@ -6,12 +6,14 @@ import {
 	concertsChanged,
 	downloadsChanged,
 	dropImportsChanged,
+	layoutChanged,
 	libraryActivityChanged,
 	libraryOperationsChanged,
 	localChanged,
 	anyRequestChanged,
 	newReleasesChanged,
 	pendingApprovalsChanged,
+	personalizationChanged,
 	playlistChanged,
 	playlistRequestStatesChanged,
 	playlistSyncChanged,
@@ -79,11 +81,13 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 		]
 	},
 	'cache.sync': {},
+	// An admin changed who arranges what, or saved the house layout: the
+	// board on screen may now be another one, or read-only.
 	'layout.policy_changed': {
-		effects: () => []
+		effects: () => [personalizationChanged()]
 	},
 	'layout.shared_changed': {
-		effects: () => []
+		effects: (data, { userId }) => [layoutChanged(userId, data.page)]
 	},
 	wanted_new_candidates: {
 		effects: (_, { userId }) => [wantedChanged(userId)]
@@ -194,9 +198,10 @@ function reconnectEffects({ userId, isAdmin }: EventSession): Effect[] {
 		searchJobsChanged(userId),
 		downloadsChanged(userId),
 		requestsChanged(userId),
-		localChanged()
+		localChanged(),
+		layoutChanged(userId, 'home')
 	];
-	if (isAdmin) effects.push(libraryOperationsChanged());
+	if (isAdmin) effects.push(libraryOperationsChanged(), personalizationChanged());
 	return effects;
 }
 

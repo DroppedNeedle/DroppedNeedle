@@ -610,6 +610,17 @@ pub struct SharedPageLayoutResponse {
     pub builtins: Vec<BuiltinWidgetInfo>,
 }
 
+/// Answer for `GET /api/v3/me/layouts/{page}/inherited`: the layout the caller
+/// falls back to once their own is dropped, as they would see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct InheritedPageLayoutResponse {
+    /// Board page.
+    pub page: PageKey,
+    /// The house layout under `house_default` or `force` once an admin saved
+    /// one, otherwise the built-in default, with per-item availability.
+    pub document: ResolvedPageLayoutDocument,
+}
+
 /// Answer for `POST /api/v3/admin/layouts/{page}/reset-all`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ResetAllPersonalLayoutsResponse {

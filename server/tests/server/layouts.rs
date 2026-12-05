@@ -16,6 +16,7 @@ const ME_HOME: &str = "/api/v3/me/layouts/home";
 const ADMIN_HOME: &str = "/api/v3/admin/layouts/home";
 const RESET_ALL_HOME: &str = "/api/v3/admin/layouts/home/reset-all";
 const POLICY: &str = "/api/v3/settings/personalization";
+const INHERITED_HOME: &str = "/api/v3/me/layouts/home/inherited";
 
 async fn call(
     app: &TestApp,
@@ -1718,6 +1719,103 @@ async fn service_and_source_gone_availability_and_discover_list_exclusion() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], json!("PRIVATE_WIDGET_NOT_SHARED"));
+
+    app.stop().await;
+}
+
+/// A person with their own layout reads what they would fall back to, as
+/// they would see it, so arranging can show a reset before it is saved: the
+/// default under `allow`, the house layout under `house_default`, with an
+/// admin-only widget kept and marked for their role. Their own layout stays.
+#[tokio::test]
+async fn the_inherited_layout_is_the_house_or_the_default_as_the_caller_sees_it() {
+    let app = TestApp::start("layouts-inherited").await;
+    let admin = app.login_admin().await;
+    let ada = app.login_user("ada").await;
+
+    let own = json!({
+        "version": 1,
+        "show_year_in_review": true,
+        "items": [builtin_item("genre_list", "full", Some(2))],
+        "hidden": all_hidden_except(&["genre_list"]),
+    });
+    let (status, body) = call(
+        &app,
+        &ada.authorization,
+        "PUT",
+        ME_HOME,
+        Some(json!({ "expected_revision": 0, "document": own })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let house = json!({
+        "version": 1,
+        "show_year_in_review": false,
+        "items": [
+            builtin_item("your_music_card", "full", None),
+            {
+                "kind": "custom", "id": "cw_dl", "width": "half",
+                "config": {"widget": "admin_downloads"}
+            }
+        ],
+        "hidden": all_hidden_except(&["your_music_card"]),
+    });
+    let (status, body) = call(
+        &app,
+        &admin,
+        "PUT",
+        ADMIN_HOME,
+        Some(json!({ "expected_revision": 0, "document": house })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Under allow a reset goes back to the built-in default.
+    let (status, body) = call(&app, &ada.authorization, "GET", INHERITED_HOME, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["document"]["items"].as_array().map(Vec::len),
+        Some(BuiltinHomeWidget::ALL.len()),
+        "{body}"
+    );
+    assert_eq!(body["document"]["show_year_in_review"], json!(true));
+
+    // Under house_default it goes back to the house layout, projected for Ada.
+    let (status, body) = call(
+        &app,
+        &admin,
+        "PUT",
+        POLICY,
+        Some(json!({ "mode": "house_default" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(&app, &ada.authorization, "GET", INHERITED_HOME, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids: Vec<&str> = body["document"]["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["id"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(ids, ["bi_your_music_card", "cw_dl"], "{body}");
+    assert_eq!(body["document"]["items"][1]["available"], json!(false));
+    assert_eq!(
+        body["document"]["items"][1]["unavailable_reason"],
+        json!("role")
+    );
+    assert_eq!(body["document"]["show_year_in_review"], json!(false));
+
+    // Reading it changes nothing: Ada still has her own layout.
+    let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["has_personal_layout"], json!(true));
+    assert_eq!(body["source"], json!("own"));
+    assert_eq!(body["document"]["items"][0]["id"], json!("bi_genre_list"));
 
     app.stop().await;
 }

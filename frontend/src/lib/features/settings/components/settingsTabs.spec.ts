@@ -80,9 +80,15 @@ it('hides API Keys for non-admin users and loads it only for admins', async () =
 });
 
 it('shows a member only the tabs they can use', async () => {
-	for (const tab of ['home', 'discover']) expect(isSettingsTabVisible(tab, false)).toBe(true);
-	for (const tab of ['library', 'connect-apps', 'sidebar', 'about']) {
+	expect(isSettingsTabVisible('discover', false)).toBe(true);
+	for (const tab of ['library', 'connect-apps', 'sidebar', 'personalization', 'about']) {
 		expect(isSettingsTabVisible(tab, false)).toBe(false);
 	}
+	expect(isSettingsTabVisible('personalization', true)).toBe(true);
 	await expect(loadSettingsTab('music-source', true)).resolves.toBeNull();
+});
+
+it('has no Home tab: Home is arranged on Home', async () => {
+	expect(isSettingsTabVisible('home', false)).toBe(false);
+	await expect(loadSettingsTab('home', true)).resolves.toBeNull();
 });

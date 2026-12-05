@@ -56,3 +56,9 @@
 	min-width: 0;
 	container: widget / inline-size;
 }
+
+/* A tile in a widget's sideways shelf, `--dn-per` of them across the
+   widget with the shelf's 1rem gaps; a grid cell sets its own width. */
+.dn-board-tile {
+	width: calc((100% - (var(--dn-per, 1) - 1) * 1rem) / var(--dn-per, 1));
+}

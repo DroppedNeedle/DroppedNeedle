@@ -5,7 +5,9 @@
 	"See all" for a shelf's own buttons or outside link. `icon` marks the
 	title (a lock on a private shelf). `wrap` lets the controls drop under
 	the title when the row is too narrow, so the title and its chips stay on
-	one line (a list's search and sort on a phone).
+	one line (a list's search and sort on a phone). In a narrow Board widget
+	(a paired quarter on a phone) "See all" drops under a smaller title by
+	itself, so the two never overlap.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -141,5 +143,18 @@
 	}
 	.dn-section-head__all:hover {
 		color: var(--dn-title);
+	}
+
+	@container widget (max-width: 15rem) {
+		.dn-section-head {
+			flex-wrap: wrap;
+			row-gap: 0.25rem;
+			min-width: 0;
+			max-width: 100%;
+		}
+		.dn-section-head__title {
+			font-size: 1.375rem;
+			overflow-wrap: anywhere;
+		}
 	}
 </style>

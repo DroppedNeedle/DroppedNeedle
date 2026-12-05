@@ -6894,6 +6894,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/layouts/{page}/inherited": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the layout the caller falls back to once their own is dropped, so a
+         *     reset can be shown before it is saved.
+         */
+        get: operations["get_inherited_layout"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/listening-history": {
         parameters: {
             query?: never;
@@ -7060,7 +7080,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read the caller's section visibility prefs (all three pages). */
+        /** Read the caller's section visibility prefs (Discover and the sidebar). */
         get: operations["get_section_prefs"];
         /**
          * Replace one page of the caller's section prefs. Unknown pages and
@@ -18777,6 +18797,19 @@ export interface components {
             /** @description Owning source. */
             source: components["schemas"]["SourceName"];
         };
+        /**
+         * @description Answer for `GET /api/v3/me/layouts/{page}/inherited`: the layout the caller
+         *     falls back to once their own is dropped, as they would see it.
+         */
+        InheritedPageLayoutResponse: {
+            /**
+             * @description The house layout under `house_default` or `force` once an admin saved
+             *     one, otherwise the built-in default, with per-item availability.
+             */
+            document: components["schemas"]["ResolvedPageLayoutDocument"];
+            /** @description Board page. */
+            page: components["schemas"]["PageKey"];
+        };
         /** @description Intake response. Clients render this decision, never infer from roles. */
         IntakeResponse: {
             /** @description Human outcome. */
@@ -28082,7 +28115,7 @@ export interface components {
          * @description A page whose sections a user can turn on and off.
          * @enum {string}
          */
-        SectionPage: "home" | "discover" | "sidebar";
+        SectionPage: "discover" | "sidebar";
         /** @description One toggleable UI section. */
         SectionPrefItem: {
             /** @description Backend availability (requires + linked services). */
@@ -28115,7 +28148,7 @@ export interface components {
         /** @description Section prefs by page. */
         SectionPrefsResponse: {
             /**
-             * @description Sections per page (`home`, `discover`, `sidebar`).
+             * @description Sections per page (`discover`, `sidebar`).
              * @default {}
              */
             pages: {
@@ -50542,6 +50575,47 @@ export interface operations {
             };
             /** @description Layout locked by admin (`LAYOUT_LOCKED`) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server busy (`SERVER_BUSY`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_inherited_layout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customizable board page */
+                page: components["schemas"]["PageKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The house or built-in default layout the caller inherits */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InheritedPageLayoutResponse"];
+                };
+            };
+            /** @description Unknown layout page */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

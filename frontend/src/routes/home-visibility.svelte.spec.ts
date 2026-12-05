@@ -1,14 +1,27 @@
 import { page } from 'vitest/browser';
-import { expect, it } from 'vitest';
-import { QueryClient } from '@tanstack/svelte-query';
-import type { components } from '$lib/api/v3/openapi';
-import { SectionPrefsQueryKeyFactory } from '$lib/queries/featureKeys';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { toAuthUser } from '$lib/features/auth/queries/types';
+import type { ResolvedBoardItem } from '$lib/features/home/queries/layouts.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { fakeApi } from '$lib/test/api';
+import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
+import { testPage } from '$lib/test/page.svelte';
+
+vi.mock('$app/state', async () => ({ page: (await import('$lib/test/page.svelte')).testPage }));
+vi.mock('$app/navigation', async () => {
+	const { testGoto, testPage } = await import('$lib/test/page.svelte');
+	return {
+		goto: testGoto,
+		replaceState: (url: URL | string) => {
+			testPage.url = new URL(String(url), testPage.url);
+		},
+		beforeNavigate: () => undefined
+	};
+});
+
 import Home from './+page.svelte';
 
-type Prefs = components['schemas']['SectionPrefsResponse'];
+type Layout = RouteData<'GET /api/v3/me/layouts/{page}'>;
 
 const EMPTY_HOME = {
 	sections: [],
@@ -20,76 +33,125 @@ const EMPTY_HOME = {
 
 const LOADING = () => new Promise<never>(() => {});
 
-const CARDS = [
-	'your_music_card',
-	'import_card',
-	'now_playing_card',
-	'discover_preview_card',
-	'year_in_review_card'
-];
+const yourMusic: ResolvedBoardItem = {
+	kind: 'builtin',
+	id: 'bi_your_music_card',
+	widget: 'your_music_card',
+	width: 'three_quarter',
+	rows: null,
+	available: true,
+	unavailable_reason: null
+};
 
-const pref = (key: string, enabled: boolean, available = true) => ({
-	key,
-	title: key,
-	description: '',
-	zone: CARDS.includes(key) ? 'Home cards' : 'Your library',
-	available,
-	turned_off: false,
-	enabled
-});
+const quickLinks: ResolvedBoardItem = {
+	kind: 'custom',
+	id: 'c_links',
+	width: 'full',
+	rows: null,
+	config: { widget: 'shortcuts', targets: ['library', 'playlists'], title: 'Quick links' },
+	available: true,
+	unavailable_reason: null
+};
 
-/** Home's switches: the cards as given, a shelf off and a section that cannot show. */
-const homePrefs = (cardsOn: boolean): Prefs => ({
-	pages: {
-		home: [
-			...CARDS.map((key) => pref(key, cardsOn)),
-			pref('recently_added', false),
-			pref('listenbrainz_weekly', true, false)
-		]
-	}
-});
+function layout(items: ResolvedBoardItem[], extra: Partial<Layout> = {}): Layout {
+	return {
+		page: 'home',
+		mode: 'allow',
+		source: 'own',
+		edit_targets: ['own'],
+		has_personal_layout: true,
+		revision: 1,
+		shared_revision: 0,
+		updated_at: null,
+		builtins: [],
+		document: { version: 1, show_year_in_review: false, hidden: [], items },
+		...extra
+	};
+}
 
-it('leaves the Customise link when all Home content is turned off', async () => {
-	const api = fakeApi({
-		'GET /api/v3/me/section-prefs': homePrefs(false),
+function routes(answer: Layout) {
+	return fakeApi({
+		'GET /api/v3/me/layouts/{page}': answer,
+		'GET /api/v3/me/layouts/{page}/inherited': { page: 'home', document: answer.document },
 		'GET /api/v3/home': EMPTY_HOME,
-		'GET /api/v3/library/stats': LOADING
+		'GET /api/v3/library/stats': LOADING,
+		'GET /api/v3/library/activity': LOADING,
+		'GET /api/v3/me/year-in-review': LOADING,
+		'POST /api/v3/discover/activity': LOADING
 	});
+}
+
+// Each test is its own person, so no saved board carries over from another.
+let person = 0;
+
+beforeEach(() => {
+	testPage.url = new URL('http://localhost/');
+	person += 1;
+	authStore.setUser(
+		toAuthUser({
+			id: `home-visibility-${person}`,
+			display_name: 'Ada',
+			role: 'user',
+			email: null,
+			avatar_url: null,
+			username: 'ada',
+			username_display: 'ada'
+		})
+	);
+});
+
+it('shows only what the layout holds, and reads no year ticket it turns off', async () => {
+	const api = routes(layout([quickLinks]));
 	await renderWithQuery(Home, {});
 
-	await expect.poll(() => api.calls('GET /api/v3/me/section-prefs').length).toBe(1);
-	await expect.element(page.getByRole('link', { name: 'Customise' })).toBeVisible();
-	await expect
-		.element(page.getByText('Discover music, explore your library', { exact: false }))
-		.not.toBeInTheDocument();
-	await expect.element(page.getByRole('heading', { name: 'Your Music' })).not.toBeInTheDocument();
+	await expect.element(page.getByRole('heading', { name: 'Quick links' })).toBeVisible();
+	await expect.element(page.getByRole('link', { name: 'Playlists' })).toBeVisible();
+	expect(page.getByRole('heading', { name: 'Your Music' }).query()).toBeNull();
+	expect(api.calls('GET /api/v3/me/year-in-review')).toHaveLength(0);
 });
 
-it('shows the cards while the switches are still loading', async () => {
-	fakeApi({
-		'GET /api/v3/me/section-prefs': LOADING,
-		'GET /api/v3/home': EMPTY_HOME,
-		'GET /api/v3/library/stats': LOADING
-	});
+it('shows the lock line and no Customise while the admin sets the layout', async () => {
+	routes(layout([yourMusic], { mode: 'force', source: 'house', edit_targets: [] }));
 	await renderWithQuery(Home, {});
 
+	await expect.element(page.getByText('Layout set by your admin')).toBeVisible();
 	await expect.element(page.getByRole('heading', { name: 'Your Music' })).toBeVisible();
+	expect(page.getByRole('button', { name: 'Customise' }).query()).toBeNull();
 });
 
-it('does not call the library empty when only the shelves are off', async () => {
-	fakeApi({
-		'GET /api/v3/me/section-prefs': homePrefs(true),
-		'GET /api/v3/home': EMPTY_HOME,
-		'GET /api/v3/library/stats': LOADING
-	});
-	// the switches are known from the start, as when the browser kept them
-	const client = new QueryClient({
-		defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } }
-	});
-	client.setQueryData(SectionPrefsQueryKeyFactory.prefs(authStore.user?.id), homePrefs(true));
-	await renderWithQuery(Home, {}, { client });
+it('offers an admin their own Home or the house layout under House default', async () => {
+	routes(layout([yourMusic], { mode: 'house_default', edit_targets: ['own', 'house'] }));
+	await renderWithQuery(Home, {});
+
+	await page.getByText('Customise').click();
+	await expect.element(page.getByRole('menuitem', { name: 'My Home' })).toBeVisible();
+	await expect.element(page.getByRole('menuitem', { name: 'House layout' })).toBeVisible();
+});
+
+it('does not call the library empty when the layout shows no shelves', async () => {
+	routes(layout([yourMusic]));
+	await renderWithQuery(Home, {});
 
 	await expect.element(page.getByRole('heading', { name: 'Your Music' })).toBeVisible();
 	await expect.element(page.getByText('Updated', { exact: false })).toBeVisible();
 	expect(page.getByRole('heading', { name: /Welcome to/ }).query()).toBeNull();
+});
+
+it('opens arranging from an old link to the Home settings', async () => {
+	routes(layout([yourMusic]));
+	testPage.url = new URL('http://localhost/?customise=1');
+	await renderWithQuery(Home, {});
+
+	await expect.element(page.getByText('Arranging Home')).toBeVisible();
+	expect(testPage.url.searchParams.get('customise')).toBe('1');
+});
+
+it('drops the arranging link quietly while the admin sets the layout', async () => {
+	routes(layout([yourMusic], { mode: 'force', source: 'house', edit_targets: [] }));
+	testPage.url = new URL('http://localhost/?customise=1');
+	await renderWithQuery(Home, {});
+
+	await expect.element(page.getByText('Layout set by your admin')).toBeVisible();
+	await expect.poll(() => testPage.url.searchParams.has('customise')).toBe(false);
+	expect(page.getByText('Arranging Home').query()).toBeNull();
 });

@@ -13,8 +13,8 @@ use droppedneedle_kernel::layouts::PageKey;
 use serde_json::json;
 
 use super::models::{
-    PageLayoutResponse, ResetAllPersonalLayoutsResponse, SavePageLayoutRequest,
-    SharedPageLayoutResponse,
+    InheritedPageLayoutResponse, PageLayoutResponse, ResetAllPersonalLayoutsResponse,
+    SavePageLayoutRequest, SharedPageLayoutResponse,
 };
 use super::service::{LayoutError, LayoutService};
 use super::wiring::LayoutsSetup;
@@ -111,6 +111,35 @@ pub async fn get_my_layout(
     setup
         .service()
         .get_personal(&caller, page)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Read the layout the caller falls back to once their own is dropped, so a
+/// reset can be shown before it is saved.
+#[utoipa::path(
+    get,
+    tag = "layouts",
+    path = "/api/v3/me/layouts/{page}/inherited",
+    params(
+        ("page" = PageKey, Path, description = "Customizable board page"),
+    ),
+    responses(
+        (status = 200, description = "The house or built-in default layout the caller inherits", body = InheritedPageLayoutResponse),
+        (status = 400, description = "Unknown layout page"),
+        (status = 503, description = "Server busy (`SERVER_BUSY`)"),
+    )
+)]
+pub async fn get_inherited_layout(
+    State(setup): State<LayoutsSetup>,
+    User(caller): User,
+    Path(page): Path<String>,
+) -> Result<Json<InheritedPageLayoutResponse>, ApiError> {
+    let page = LayoutService::parse_page(&page)?;
+    setup
+        .service()
+        .get_inherited(&caller, page)
         .await
         .map(Json)
         .map_err(ApiError::from)

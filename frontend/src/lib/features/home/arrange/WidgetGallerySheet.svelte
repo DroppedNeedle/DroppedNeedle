@@ -1,0 +1,453 @@
+<!--
+	The Add widgets sheet: Home's widgets in groups as index cards (Add,
+	Show for a hidden one, On Home with Find it, or why it cannot show and
+	where that is put right), the year ticket's switch, and the custom
+	widgets: the kinds to make, the ones on this board with Edit and Delete,
+	and the cap. Make and Edit open the builder in the same sheet. Everything
+	changes the draft only; a new widget lands at the first place in view.
+-->
+<script lang="ts">
+	import { Check, Pencil, Plus, Trash2 } from 'lucide-svelte';
+	import { authStore } from '$lib/stores/authStore.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import Card from '$lib/ui/Card.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import Modal from '$lib/ui/Modal.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import Tabs from '$lib/ui/Tabs.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import { fly } from '$lib/ui/motion';
+	import type { BoardWidth } from '$lib/ui/board/layout';
+	import { withBasePath } from '$lib/utils/basePath';
+	import type { BuiltinHomeWidget, CustomWidgetKind } from '../queries/layouts.svelte';
+	import {
+		BUILTIN_RULES,
+		CUSTOM_RULES,
+		MAX_CUSTOM_WIDGETS,
+		MAX_WIDGETS,
+		customTitle,
+		type HomeBoardItem
+	} from '../state/widgets';
+	import {
+		BUILTIN_GALLERY,
+		CUSTOM_GALLERY,
+		CUSTOM_KINDS,
+		GALLERY_GROUPS,
+		WIDTH_SHORT,
+		startingConfig,
+		type GalleryGroup
+	} from './catalog';
+	import type { HomeArrangeSession } from './session.svelte';
+	import WidgetBuilder, { type BuilderDraft } from './WidgetBuilder.svelte';
+
+	interface Props {
+		open: boolean;
+		session: HomeArrangeSession;
+		isAdmin: boolean;
+		/** A custom widget to edit: the sheet opens on its builder. */
+		editing: HomeBoardItem | null;
+		/** Where a new widget goes: the first place in view. */
+		firstInView: () => number;
+		/** Says what changed with an Undo that lasts as long as arranging. */
+		offerUndo: (message: string, undo: () => void) => void;
+		/** Shows a widget already on the board. */
+		onfind: (id: string) => void;
+		onclose: () => void;
+	}
+
+	let { open, session, isAdmin, editing, firstInView, offerUndo, onfind, onclose }: Props =
+		$props();
+
+	const house = $derived(session.target === 'house');
+	let group = $state<GalleryGroup>('music');
+	let status = $state('');
+	let draft = $state<BuilderDraft | null>(null);
+	let editingId = $state<string | null>(null);
+	// opened from a widget's own Edit: Cancel closes the sheet
+	let direct = $state(false);
+
+	$effect(() => {
+		if (!open) {
+			draft = null;
+			editingId = null;
+			direct = false;
+			return;
+		}
+		if (editing && editing.entry.kind === 'custom') {
+			draft = { config: editing.entry.config, width: editing.width, rows: editing.rows };
+			editingId = editing.id;
+			direct = true;
+		} else {
+			draft = null;
+			editingId = null;
+			direct = false;
+		}
+		status = '';
+	});
+
+	const full = $derived(session.total >= MAX_WIDGETS);
+	const capped = $derived(session.customCount >= MAX_CUSTOM_WIDGETS);
+	const customs = $derived(session.items.filter((item) => item.entry.kind === 'custom'));
+	const tabs = $derived(
+		GALLERY_GROUPS.map((each) => ({
+			id: each.id,
+			label: each.label,
+			count: each.id === 'custom' ? session.customCount : null
+		}))
+	);
+
+	function onBoard(widget: BuiltinHomeWidget): HomeBoardItem | undefined {
+		return session.items.find(
+			(item) => item.entry.kind === 'builtin' && item.entry.widget === widget
+		);
+	}
+
+	const info = (widget: BuiltinHomeWidget) =>
+		session.builtins.find((each) => each.widget === widget);
+
+	// A built-in this viewer's role cannot use is not offered at all.
+	const offered = (widget: BuiltinHomeWidget) =>
+		info(widget)?.unavailable_reason !== 'role' &&
+		(widget !== 'import_card' || authStore.isTrusted);
+
+	function needs(widget: BuiltinHomeWidget): { chip: string; line: string; fix?: string } | null {
+		const known = info(widget);
+		if (!known || known.available || known.unavailable_reason !== 'service') return null;
+		if (known.requires === 'listenbrainz') {
+			return {
+				chip: 'Needs ListenBrainz',
+				line: 'Link ListenBrainz in',
+				fix: withBasePath('/profile#scrobbling')
+			};
+		}
+		return { chip: 'Needs a library', line: 'An admin adds the library in Settings.' };
+	}
+
+	const widths = (allowed: readonly BoardWidth[], maxRows: number) =>
+		`${allowed.map((width) => WIDTH_SHORT[width]).join(' · ')} · ${maxRows > 1 ? `1-${maxRows} rows` : '1 row'}`;
+
+	function add(widget: BuiltinHomeWidget) {
+		session.showBuiltin(widget, firstInView());
+		status = `${BUILTIN_RULES[widget].title} added`;
+	}
+
+	function make(kind: CustomWidgetKind) {
+		const rule = CUSTOM_RULES[kind];
+		draft = { config: startingConfig(kind), width: rule.defaultWidth, rows: 1 };
+		editingId = null;
+		direct = false;
+	}
+
+	function edit(item: HomeBoardItem) {
+		if (item.entry.kind !== 'custom') return;
+		draft = { config: item.entry.config, width: item.width, rows: item.rows };
+		editingId = item.id;
+		direct = false;
+	}
+
+	function remove(item: HomeBoardItem) {
+		offerUndo(`${item.title} deleted`, session.removeCustom(item.id));
+	}
+
+	function back() {
+		if (direct) onclose();
+		draft = null;
+		editingId = null;
+	}
+
+	function why(next: BuilderDraft): string {
+		const config = next.config;
+		switch (config.widget) {
+			case 'playlist_shelf':
+				return config.playlist_ids.length ? '' : 'Pick at least one playlist.';
+			case 'smart_playlist_shelf':
+				if (house) return 'Personal smart lists stay on your own Home.';
+				return config.smart_playlist_ids.length ? '' : 'Pick at least one smart playlist.';
+			case 'artist_spotlight':
+				return config.artist_id ? '' : 'Pick an artist.';
+			case 'genre_spotlight':
+				return config.genre ? '' : 'Pick a genre.';
+			case 'shortcuts':
+				return config.targets.length >= 2 ? '' : 'Pick at least two links.';
+			case 'stat_ticket':
+				return config.metrics.length ? '' : 'Pick at least one figure.';
+			default:
+				return '';
+		}
+	}
+
+	const reason = $derived(draft ? why(draft) : '');
+
+	function keep() {
+		if (!draft || reason) return;
+		const title = customTitle(draft.config);
+		if (editingId) {
+			session.editCustom(editingId, draft.config, draft.width, draft.rows);
+			status = `${title} saved`;
+		} else {
+			session.addCustom(draft.config, draft.width, draft.rows, firstInView());
+			status = `${title} added`;
+		}
+		if (direct) {
+			onclose();
+			return;
+		}
+		draft = null;
+		editingId = null;
+		group = 'custom';
+	}
+
+	function deleteEditing() {
+		const item = session.items.find((each) => each.id === editingId);
+		if (item) remove(item);
+		back();
+	}
+
+	const title = $derived(
+		draft
+			? `${editingId ? 'Edit' : 'New'} ${CUSTOM_RULES[draft.config.widget].title.toLowerCase()}`
+			: 'Add widgets'
+	);
+</script>
+
+{#snippet builtinCard(widget: BuiltinHomeWidget)}
+	{@const rule = BUILTIN_RULES[widget]}
+	{@const placed = onBoard(widget)}
+	{@const need = needs(widget)}
+	{@const isNew = info(widget)?.is_new}
+	<Card variant="index" size="sm" as="article">
+		<div class="dn-gallery__head">
+			<h3 class="dn-gallery__title">{rule.title}</h3>
+			{#if isNew}<StatusChip size="xs">New</StatusChip>{/if}
+		</div>
+		<p class="dn-gallery__line">{BUILTIN_GALLERY[widget].line}</p>
+		<p class="dn-gallery__meta">{widths(rule.allowedWidths, rule.maxRows)}</p>
+		<div class="dn-gallery__foot">
+			{#if placed}
+				<StatusChip size="xs" icon={Check}>On Home</StatusChip>
+				<Button variant="caps-link" size="xs" onclick={() => onfind(placed.id)}>Find it</Button>
+			{:else if need}
+				<span class="dn-gallery__why">
+					<StatusChip size="xs">{need.chip}</StatusChip>
+					{need.line}{#if need.fix}&nbsp;<a class="underline" href={need.fix}>Profile</a>{/if}
+				</span>
+				<Button variant="paper" size="sm" icon={Plus} disabled>Add</Button>
+			{:else}
+				{#if session.hidden.includes(widget)}
+					<StatusChip size="xs">Hidden</StatusChip>
+				{:else}
+					<span></span>
+				{/if}
+				<Button variant="paper" size="sm" icon={Plus} disabled={full} onclick={() => add(widget)}>
+					{session.hidden.includes(widget) ? 'Show' : 'Add'}
+				</Button>
+			{/if}
+		</div>
+	</Card>
+{/snippet}
+
+<Modal {open} {title} size="sheet" onrequestclose={onclose}>
+	<div class="h-full overflow-y-auto p-4 md:p-6">
+		{#if !open}
+			<!-- a closed sheet holds no builder or lists, so nothing in it reads -->
+		{:else if draft}
+			<div in:fly={{ x: 24, duration: 180 }}>
+				{#if !direct}
+					<Button variant="caps" size="sm" class="mb-4" onclick={back}>Back to widgets</Button>
+				{/if}
+				<WidgetBuilder bind:draft {house} why={reason} />
+			</div>
+		{:else}
+			<Tabs
+				{tabs}
+				selected={group}
+				onselect={(next) => (group = next)}
+				label="Widget groups"
+				idPrefix="widget-gallery"
+				scroll
+			>
+				{#if group === 'custom'}
+					<div class="space-y-6 pt-4">
+						<p class="dn-gallery__cap">
+							{session.customCount} of {MAX_CUSTOM_WIDGETS} custom widgets
+						</p>
+						{#if capped}
+							<p class="text-sm">12 of 12 custom widgets. Delete one to make another.</p>
+						{:else if full}
+							<p class="text-sm">Home holds 30 widgets. Hide one to add another.</p>
+						{/if}
+						<section class="space-y-3">
+							<h3 class="text-sm font-semibold">Make a widget</h3>
+							<div class="dn-gallery__grid">
+								{#each CUSTOM_KINDS.filter((kind) => kind !== 'admin_downloads' || isAdmin) as kind (kind)}
+									{@const rule = CUSTOM_RULES[kind]}
+									{@const personal = house && kind === 'smart_playlist_shelf'}
+									<Card variant="index" size="sm" as="article">
+										<h3 class="dn-gallery__title">{rule.title}</h3>
+										<p class="dn-gallery__line">{CUSTOM_GALLERY[kind]}</p>
+										<p class="dn-gallery__meta">{widths(rule.allowedWidths, rule.maxRows)}</p>
+										<div class="dn-gallery__foot">
+											{#if personal}
+												<span class="dn-gallery__why">
+													Personal smart lists stay on your own Home.
+												</span>
+											{:else}
+												<span></span>
+											{/if}
+											<Button
+												variant="paper"
+												size="sm"
+												icon={Plus}
+												disabled={personal || capped || full}
+												onclick={() => make(kind)}
+											>
+												Make
+											</Button>
+										</div>
+									</Card>
+								{/each}
+							</div>
+						</section>
+						<section class="space-y-2">
+							<h3 class="text-sm font-semibold">Your widgets</h3>
+							{#each customs as item (item.id)}
+								<div class="dn-gallery__mine">
+									<span class="min-w-0 flex-1">
+										<span class="block truncate font-semibold">{item.title}</span>
+										<span class="dn-gallery__meta">
+											{item.entry.kind === 'custom'
+												? CUSTOM_RULES[item.entry.config.widget].title
+												: ''}<span aria-hidden="true">&nbsp;·&nbsp;</span>{WIDTH_SHORT[item.width]}
+										</span>
+									</span>
+									<Button variant="outline" size="sm" icon={Pencil} onclick={() => edit(item)}>
+										Edit
+									</Button>
+									<IconButton
+										variant="ghost"
+										icon={Trash2}
+										label="Delete {item.title}"
+										onclick={() => remove(item)}
+									/>
+								</div>
+							{:else}
+								<p class="text-sm text-muted">None yet. Make one above.</p>
+							{/each}
+						</section>
+					</div>
+				{:else}
+					<div class="space-y-4 pt-4">
+						{#if group === 'music'}
+							<ToggleRow
+								label="Year ticket"
+								description="Your year in review, pinned in the header when it is ready."
+								bind:checked={() => session.showYear, (show: boolean) => session.setYear(show)}
+							/>
+						{/if}
+						<div class="dn-gallery__grid">
+							{#each (Object.keys(BUILTIN_GALLERY) as BuiltinHomeWidget[]).filter((widget) => BUILTIN_GALLERY[widget].group === group && offered(widget)) as widget (widget)}
+								{@render builtinCard(widget)}
+							{/each}
+						</div>
+					</div>
+				{/if}
+			</Tabs>
+		{/if}
+	</div>
+
+	{#snippet actions()}
+		{#if draft}
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				{#if editingId}
+					<Button variant="danger-ghost" size="sm" icon={Trash2} onclick={deleteEditing}>
+						Delete widget
+					</Button>
+				{:else}
+					<span></span>
+				{/if}
+				<div class="flex flex-wrap items-center justify-end gap-2">
+					<span class="text-sm text-muted" role="status">{reason}</span>
+					<Button variant="ghost" onclick={back}>Cancel</Button>
+					<Button variant="primary" disabled={reason !== ''} onclick={keep}>
+						{editingId ? 'Save widget' : house ? 'Add to house layout' : 'Add to Home'}
+					</Button>
+				</div>
+			</div>
+		{:else}
+			<div class="flex items-center justify-between gap-3">
+				<span class="text-sm text-muted" role="status">{status}</span>
+				<Button variant="primary" onclick={onclose}>Done</Button>
+			</div>
+		{/if}
+	{/snippet}
+</Modal>
+
+<style>
+	.dn-gallery__grid {
+		display: grid;
+		gap: 1rem;
+	}
+	@media (min-width: 768px) {
+		.dn-gallery__grid {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+	.dn-gallery__head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+	}
+	/* the card's own paper ink: a small heading in a dialog otherwise takes
+	   the page's text colour, which is light on this paper in a dark theme */
+	.dn-gallery__title {
+		font-family: var(--font-sans);
+		font-size: 0.875rem;
+		font-weight: 700;
+		line-height: 1.3;
+		letter-spacing: normal;
+		text-transform: none;
+		color: var(--dn-paper-content);
+	}
+	.dn-gallery__line {
+		margin-top: 0.375rem;
+		font-size: 0.875rem;
+	}
+	.dn-gallery__meta {
+		margin-top: 0.25rem;
+		font-family: var(--font-mono);
+		font-size: 0.6875rem;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+		color: var(--dn-muted);
+	}
+	.dn-gallery__foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		margin-top: 0.875rem;
+	}
+	.dn-gallery__why {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.375rem;
+		font-size: 0.8125rem;
+	}
+	.dn-gallery__cap {
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-weight: 600;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+	}
+	.dn-gallery__mine {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		min-height: 3rem;
+		padding-block: 0.375rem;
+		border-bottom: 1px solid var(--dn-line);
+	}
+</style>

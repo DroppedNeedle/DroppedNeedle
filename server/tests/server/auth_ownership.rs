@@ -726,6 +726,7 @@ const CALLER_KEYED_OPERATIONS: &[(&str, &str)] = &[
     ("GET", "/api/v3/me/layouts/{page}"),
     ("PUT", "/api/v3/me/layouts/{page}"),
     ("DELETE", "/api/v3/me/layouts/{page}"),
+    ("GET", "/api/v3/me/layouts/{page}/inherited"),
 ];
 
 /// Operations that take a user-owned id in the body, each driven by
@@ -2730,6 +2731,14 @@ async fn caller_keyed_state_stays_with_its_caller() {
         body["document"]["show_year_in_review"],
         json!(true),
         "{body}"
+    );
+    let inherited = "/api/v3/me/layouts/home/inherited";
+    let (status, body) = call(&app, &ada, "GET", inherited, None).await;
+    ok(status, &body, "A reads the layout it inherits");
+    assert_eq!(
+        body["document"]["show_year_in_review"],
+        json!(true),
+        "A's own layout came back as its inherited one: {body}"
     );
     let (status, body) = call(&app, &bob, "DELETE", layout_uri, None).await;
     ok(status, &body, "B resets its own home layout");

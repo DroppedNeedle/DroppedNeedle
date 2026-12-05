@@ -124,7 +124,8 @@ services:
 | Buy links | Settings > Get it |
 | Scrobbling and discovery accounts | Profile > Scrobbling & Discovery |
 | Release types | Settings > Release Types |
-| Home layout | Settings > Home |
+| Your Home layout | Customise on Home ([Arranging Home](discovery.md#arranging-home)) |
+| Who arranges Home, and the house layout (admin) | Settings > Personalization |
 | Discover page sections, the weekly set's day | Settings > Discover |
 | Sidebar | Settings > Sidebar |
 | MusicBrainz server (official or your own mirror) | Settings > MusicBrainz |

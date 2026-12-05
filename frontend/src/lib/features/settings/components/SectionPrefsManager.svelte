@@ -9,8 +9,7 @@
 	} from '$lib/features/settings/queries/section-prefs.svelte';
 	import {
 		getSectionPrefsQuery,
-		saveSectionPrefs,
-		switchesFor
+		saveSectionPrefs
 	} from '$lib/features/settings/queries/section-prefs.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -41,7 +40,7 @@
 		const serverSections = prefsQuery.data?.pages?.[page];
 		// adopt server state on first load / page switch, but never mid-edit
 		if (serverSections && loadedFor !== page && !saveTimer && !saving) {
-			sections = switchesFor(serverSections, authStore.isTrusted).map((s) => ({ ...s }));
+			sections = serverSections.map((s) => ({ ...s }));
 			loadedFor = page;
 		}
 	});

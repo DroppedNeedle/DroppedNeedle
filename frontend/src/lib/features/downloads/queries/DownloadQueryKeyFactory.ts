@@ -20,6 +20,8 @@ export const DownloadQueryKeyFactory = {
 			getDownloadScope().generation
 		] as const,
 	activity: (userId: UserId) => [...DownloadQueryKeyFactory.tasks(userId), 'activity'] as const,
+	// The newest page of the queue, for Home's Downloads widget.
+	recent: (userId: UserId) => [...DownloadQueryKeyFactory.tasks(userId), 'recent'] as const,
 	// Nested under tasks() so invalidating the tasks refreshes these too.
 	albumTasks: (userId: UserId, mbid: string) =>
 		[...DownloadQueryKeyFactory.tasks(userId), 'album', mbid] as const,

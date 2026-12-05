@@ -17,9 +17,11 @@
 		track: WeeklyTrack;
 		/** The page the shelf is on. */
 		madeFrom: MadeFrom;
+		/** Fills the place a board widget's shelf gives it rather than sizing itself. */
+		fitted?: boolean;
 	}
 
-	let { track, madeFrom }: Props = $props();
+	let { track, madeFrom, fitted = false }: Props = $props();
 
 	const albumHref = $derived(albumHrefOrNull(track.release_group_mbid));
 	const artistHref = $derived(artistHrefOrNull(track.artist_mbid));
@@ -54,7 +56,7 @@
 	{/if}
 {/snippet}
 
-<div class="weekly-card w-32 shrink-0 sm:w-36 md:w-44">
+<div class="weekly-card shrink-0 {fitted ? 'w-full' : 'w-32 sm:w-36 md:w-44'}">
 	<div class="relative">
 		{#if albumHref}
 			<a href={albumHref} class="art" aria-label={track.album_name || track.title}>

@@ -23,6 +23,7 @@ import { createEventDispatcher, EVENT_TABLE } from './dispatcher';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQueryKeyFactory';
+import { HomeQueryKeyFactory, LayoutQueryKeyFactory } from '$lib/queries/featureKeys';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const contract = JSON.parse(
@@ -108,6 +109,21 @@ describe('event dispatcher', () => {
 		expect(swept(RequestQueryKeyFactory.active('user-1'))).toBe(true);
 	});
 
+	it("refreshes the caller's board and Home when an admin changes layouts", () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+		emit('layout.shared_changed', { page: 'home', revision: 3 });
+		expect(swept(LayoutQueryKeyFactory.me('user-1', 'home'))).toBe(true);
+		expect(swept(HomeQueryKeyFactory.home('user-1'))).toBe(true);
+
+		h.invalidate.mockClear();
+		emit('layout.policy_changed', { mode: 'force' });
+		expect(swept(LayoutQueryKeyFactory.me('user-1', 'home'))).toBe(true);
+		expect(swept(LayoutQueryKeyFactory.personalization())).toBe(true);
+		expect(swept(HomeQueryKeyFactory.home('user-1'))).toBe(true);
+	});
+
 	it('toasts once per id, through replays and restarts', () => {
 		const { mux, emit } = fakeMux();
 		const events = createEventDispatcher(mux);
@@ -187,6 +203,14 @@ describe('event dispatcher', () => {
 		expect(live).toHaveBeenCalledWith({ task_id: 't1' });
 	});
 
+	it("refreshes an admin's personalization mode on a stale reconnect", () => {
+		const { mux, open } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'admin-1', isAdmin: true });
+		open(true);
+		expect(swept(LayoutQueryKeyFactory.personalization())).toBe(true);
+	});
+
 	it('refreshes what a hidden tab may have missed on stale reconnect, and skips when unchanged', () => {
 		const { mux, open } = fakeMux();
 		const events = createEventDispatcher(mux);
@@ -198,6 +222,8 @@ describe('event dispatcher', () => {
 		expect(swept(['user:user-1', 'following', 'new-releases-unseen'])).toBe(true);
 		expect(swept(['user:user-1', 'wanted', 'list'])).toBe(true);
 		expect(swept(['user:user-1', 'playlists'])).toBe(true);
+		expect(swept(LayoutQueryKeyFactory.me('user-1', 'home'))).toBe(true);
+		expect(swept(LayoutQueryKeyFactory.personalization())).toBe(false);
 		expect(swept(DownloadQueryKeyFactory.searchJob('user-1', 'job-1'))).toBe(true);
 		expect(swept(LibraryQueryKeyFactory.currentRuns())).toBe(false);
 	});

@@ -1271,7 +1271,9 @@ Run from the repo root. `make help` lists every target.
   clear of the bottom bar and the player), `Board` (an ordered snap-flow
   grid a person arranges, its editor loaded only while arranging) and
   `ArrangeBar` (the pinned bar while arranging: the change count, Add
-  widgets, Reset, Cancel and Done), `StatusChip`,
+  widgets, Reset, Cancel and Done), `WidgetShelf` (a Board widget's shelf:
+  a numbered list of `ShelfRow`s in the narrow look, a strip of tiles, or a
+  grid of 2 or 3 rows), `StatusChip`,
   `SectionHead` (a shelf's title row), `ColumnHeading` (a table's column
   heading; with `onsort` a 44px button that sorts by it, its arrow and
   `aria-sort` showing the order), `ListPageHeader` (a browse page's

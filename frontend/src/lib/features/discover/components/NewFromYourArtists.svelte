@@ -25,9 +25,11 @@
 		updatedAt?: number | null;
 		/** The whole list's page; with it the sheet has its head. */
 		href?: string | null;
+		/** Two columns of rows, for a wide space. */
+		columns?: 1 | 2;
 	}
 
-	let { releases, updatedAt = null, href = null }: Props = $props();
+	let { releases, updatedAt = null, href = null, columns = 1 }: Props = $props();
 
 	const request = createRequestAlbumMutation();
 	let keeping = $state<string | null>(null);
@@ -105,7 +107,7 @@
 {/if}
 
 <Card variant="bordered" padding="none">
-	<ul aria-label="New from your artists">
+	<ul aria-label="New from your artists" class:dn-arrivals--two={columns === 2}>
 		{#each releases as row (row.album.musicbrainz_id)}
 			{@const mbid = row.album.musicbrainz_id ?? ''}
 			{@const at = dateOf(row)}
@@ -177,6 +179,14 @@
 		border-top: 1px solid color-mix(in oklab, var(--dn-line) 50%, transparent);
 	}
 	.dn-arrivals__row:first-child {
+		border-top: 0;
+	}
+	.dn-arrivals--two {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: 1rem;
+	}
+	.dn-arrivals--two .dn-arrivals__row:nth-child(2) {
 		border-top: 0;
 	}
 	.dn-arrivals__date {

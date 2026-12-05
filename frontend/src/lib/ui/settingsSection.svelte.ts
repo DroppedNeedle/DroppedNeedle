@@ -84,6 +84,22 @@ interface Guarded {
 const mounted = new SvelteSet<Guarded>();
 let pendingLeave = $state<(() => void) | null>(null);
 
+/**
+ * Keeps a draft that is not a settings form (a board being arranged) under
+ * `UnsavedChangesGuard` and `confirmLeave` while its component is mounted.
+ * Call while the component initialises.
+ */
+export function guardUnsaved(draft: { readonly dirty: boolean; discard(): void }): void {
+	$effect(() => {
+		mounted.add(draft);
+		return () => {
+			mounted.delete(draft);
+			// a leave the guard was asking about has nothing left to ask
+			if (!hasUnsavedSettings()) pendingLeave = null;
+		};
+	});
+}
+
 /** True while any settings section on screen has unsaved edits. */
 export function hasUnsavedSettings(): boolean {
 	return [...mounted].some((section) => section.dirty);

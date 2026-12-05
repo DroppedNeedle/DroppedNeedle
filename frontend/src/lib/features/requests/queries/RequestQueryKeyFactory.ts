@@ -10,6 +10,8 @@ export const RequestQueryKeyFactory = {
 	all: (userId: UserId) => key(userScope(userId), 'requests'),
 	active: (userId: UserId) => [...RequestQueryKeyFactory.all(userId), 'active'] as const,
 	activeCount: (userId: UserId) => [...RequestQueryKeyFactory.all(userId), 'active-count'] as const,
+	// The caller's own open requests, even for an admin who sees everyone's.
+	activeMine: (userId: UserId) => [...RequestQueryKeyFactory.all(userId), 'active-mine'] as const,
 	history: (userId: UserId, params: HistoryParams) =>
 		[
 			...RequestQueryKeyFactory.all(userId),

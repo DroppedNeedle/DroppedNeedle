@@ -1,7 +1,13 @@
+<!--
+	Home's Your Music card, the page's paper island: the library's counts,
+	what still needs a person, and one way in. In the narrow look (a quarter
+	of the board, or a paired quarter on a phone) it keeps one figure and the
+	way in.
+-->
 <script lang="ts">
 	import { ArrowRight, Check, ChevronRight, Disc3, Sparkles, TriangleAlert } from 'lucide-svelte';
 	import type { ComponentType } from 'svelte';
-	import DropImportZone from '$lib/features/downloads/components/DropImportZone.svelte';
+	import type { BoardLook } from '$lib/ui/board/layout';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { getLocalStatsV3Query } from '$lib/features/library/queries/LocalV3Queries.svelte';
@@ -12,8 +18,8 @@
 	import { withBasePath } from '$lib/utils/basePath';
 	import Card from '$lib/ui/Card.svelte';
 
-	let { showMusic = true, showImport = true }: { showMusic?: boolean; showImport?: boolean } =
-		$props();
+	let { look = 'full' }: { look?: BoardLook } = $props();
+	const narrow = $derived(look === 'narrow');
 
 	type CardState = 'loading' | 'prompt' | 'error' | 'stats';
 	interface Stat {
@@ -36,14 +42,10 @@
 
 	const integrations = useIntegrationStatus();
 	const localEnabled = $derived(integrations.current.localfiles);
-	const canImport = $derived(showImport && authStore.isTrusted);
 
-	// a hidden Your Music card reads nothing
-	const localStatsQuery = getLocalStatsV3Query(() => showMusic && localEnabled);
-	const libraryStatsQuery = getLibraryStatsQuery(() => showMusic);
-	const libraryActivityQuery = getLibraryActivityQuery(() =>
-		showMusic ? authStore.user?.id : undefined
-	);
+	const localStatsQuery = getLocalStatsV3Query(() => localEnabled);
+	const libraryStatsQuery = getLibraryStatsQuery();
+	const libraryActivityQuery = getLibraryActivityQuery(() => authStore.user?.id);
 
 	const localStats = $derived(localStatsQuery.data);
 	const libraryStats = $derived(libraryStatsQuery.data);
@@ -143,8 +145,10 @@
 				<div class="flex items-center gap-3">
 					<span class="music-mark" aria-hidden="true"><Icon class="size-6" /></span>
 					<div>
-						<h2 class="font-display text-3xl leading-none sm:text-4xl">{card.title}</h2>
-						<p class="mt-1 text-sm text-muted">{card.subtitle}</p>
+						<h2 class="font-display text-3xl leading-none {narrow ? '' : 'sm:text-4xl'}">
+							{card.title}
+						</h2>
+						{#if !narrow}<p class="mt-1 text-sm text-muted">{card.subtitle}</p>{/if}
 					</div>
 				</div>
 				<ChevronRight
@@ -154,8 +158,8 @@
 			</div>
 
 			{#if card.state === 'loading'}
-				<div class="grid grid-cols-3">
-					{#each Array(3) as _, i (i)}
+				<div class="grid {narrow ? 'grid-cols-1' : 'grid-cols-3'}">
+					{#each Array(narrow ? 1 : 3) as _, i (i)}
 						<div class="stat space-y-1.5">
 							<div class="skeleton h-8 w-14 rounded"></div>
 							<div class="skeleton h-2.5 w-10 rounded"></div>
@@ -164,8 +168,8 @@
 				</div>
 				<div class="skeleton mt-auto h-3 w-40 rounded"></div>
 			{:else if card.state === 'stats'}
-				<div class="grid grid-cols-3">
-					{#each card.stats as stat (stat.label)}
+				<div class="grid {narrow ? 'grid-cols-1' : 'grid-cols-3'}">
+					{#each narrow ? card.stats.slice(0, 1) : card.stats as stat (stat.label)}
 						<div class="stat min-w-0">
 							<div class="truncate font-display text-3xl leading-none tabular-nums sm:text-4xl">
 								{stat.value}
@@ -179,7 +183,10 @@
 				<div
 					class="mt-auto flex items-center justify-between gap-3 border-t border-paper-border pt-3"
 				>
-					<span class="flex min-w-0 items-center gap-2 text-sm font-medium">
+					<span
+						class="flex min-w-0 items-center gap-2 text-sm font-medium"
+						class:sr-only={narrow && card.footerMark === null}
+					>
 						{#if card.footerMark === 'warning'}
 							<span class="mark mark--warning" aria-hidden="true">
 								<TriangleAlert class="size-3" />
@@ -220,23 +227,7 @@
 	</Card>
 {/snippet}
 
-<div
-	class="discover-section-enter grid grid-cols-1 gap-4 sm:gap-5 {showMusic && canImport
-		? 'lg:grid-cols-[minmax(0,3fr)_minmax(15rem,1fr)]'
-		: ''}"
->
-	{#if showMusic}{@render entryCard(musicCard)}{/if}
-	{#if canImport}
-		<DropImportZone compact className="h-full">
-			{#snippet footer()}
-				<a href={withBasePath('/downloads?tab=import')} class="history-link">
-					View import history
-					<ArrowRight class="size-4" aria-hidden="true" />
-				</a>
-			{/snippet}
-		</DropImportZone>
-	{/if}
-</div>
+{@render entryCard(musicCard)}
 
 <style>
 	.music-mark {
@@ -287,19 +278,5 @@
 		gap: 0.375rem;
 		font-size: 0.875rem;
 		font-weight: 700;
-	}
-	.history-link {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.375rem;
-		min-height: 2rem;
-		border-radius: 0.25rem;
-		font-size: 0.875rem;
-		font-weight: 700;
-		color: var(--dn-title);
-	}
-	.history-link:hover {
-		text-decoration: underline;
-		text-underline-offset: 3px;
 	}
 </style>

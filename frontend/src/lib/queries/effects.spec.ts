@@ -109,7 +109,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	connectionsChanged: [
 		key(U, 'me', 'connections'),
 		key(U, 'spotify', 'link'),
-		key(U, 'me', 'scrobble-status')
+		key(U, 'me', 'scrobble-status'),
+		key(U, 'layouts', 'home')
 	],
 	sourcePlaylistsChanged: [key(U, 'source-playlists', 'job')],
 	spotifyPlaylistsChanged: [key(U, 'spotify', 'playlists')],
@@ -130,7 +131,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	recommendationSourcesChanged: [
 		key(U, 'albums', 'similar'),
 		key(U, 'artist'),
-		key(U, 'section-prefs')
+		key(U, 'section-prefs'),
+		every('layouts')
 	],
 	discoveryBatchesChanged: [key(U, 'discover', 'batches')],
 	discoveryBatchChanged: [key(U, 'discover', 'batch', 'job')],
@@ -199,6 +201,12 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	lidarrCandidatesChanged: [key(U, 'lidarr-import', 'candidates')],
 	anyFollowChanged: [every('following')],
 	homeChanged: [every('home')],
+	layoutChanged: [key(U, 'layouts', 'job'), key('admin', 'layouts', 'house', 'job')],
+	personalizationChanged: [
+		key('admin', 'layouts', 'personalization'),
+		every('layouts'),
+		every('home', 'page')
+	],
 	playlistListChanged: [key(U, 'playlists', 'list')],
 	playlistFoldersChanged: [key(U, 'playlists', 'folders')],
 	playlistRotationChanged: [key(U, 'playlists', 'rotation'), key(U, 'playlists', 'list')],
@@ -284,6 +292,14 @@ describe('effects', () => {
 	it.each(Object.keys(EXPECTED) as (keyof typeof EFFECTS)[])('%s refreshes its areas', (name) => {
 		const build = EFFECTS[name] as (...args: string[]) => Sweep[];
 		expect(JSON.parse(JSON.stringify(build('u', 'job', 'x')))).toEqual(EXPECTED[name]);
+	});
+
+	it("layoutChanged refreshes Home's page with Home's board", () => {
+		expect(EFFECTS.layoutChanged('u', 'home')).toEqual([
+			key(U, 'layouts', 'home'),
+			key('admin', 'layouts', 'house', 'home'),
+			key(U, 'home', 'page')
+		]);
 	});
 
 	it('names every fact in the table', () => {

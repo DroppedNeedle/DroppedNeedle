@@ -501,10 +501,11 @@ async fn a_switch_for_a_section_that_has_gone_never_fails_a_save() {
     );
 }
 
-/// A Home card's switch saves and reads back like a section's.
+/// Home is laid out by its page layout, so the section switches cover
+/// Discover and the sidebar only, and a switch for Home is refused.
 #[tokio::test]
-async fn a_home_card_switch_saves_and_reads_back() {
-    let rig = AuthRig::new("home-card-prefs").await;
+async fn section_switches_leave_home_to_its_layout() {
+    let rig = AuthRig::new("home-leaves-section-prefs").await;
     let ada = rig.seed_user("ada", Role::User).await;
     let prefs = SectionPrefs::new(
         rig.platform.db.clone(),
@@ -515,25 +516,34 @@ async fn a_home_card_switch_saves_and_reads_back() {
         listenbrainz: true,
         sound_analysis: false,
     };
-    let update = SectionPrefsUpdate {
-        page: SectionPage::Home,
+    let sidebar = SectionPrefsUpdate {
+        page: SectionPage::Sidebar,
         sections: vec![SectionPrefUpdateItem {
-            key: "your_music_card".to_owned(),
+            key: "youtube".to_owned(),
             enabled: false,
         }],
     };
-    section_prefs::save_page(&prefs, &ada.id, &update, masters)
+    section_prefs::save_page(&prefs, &ada.id, &sidebar, masters)
         .await
-        .expect("the card's switch saves");
-    let home = section_prefs::page(&prefs, &ada.id, SectionPage::Home, masters)
+        .expect("a sidebar switch saves");
+
+    let all = section_prefs::full_response(&prefs, &ada.id, masters)
         .await
-        .expect("Home's switches read");
-    let off: Vec<&str> = home
+        .expect("the switches read");
+    let pages: Vec<&str> = all.pages.keys().map(String::as_str).collect();
+    assert_eq!(pages, ["discover", "sidebar"]);
+    let off: Vec<&str> = all.pages["sidebar"]
         .iter()
         .filter(|item| !item.enabled)
         .map(|item| item.key.as_str())
         .collect();
-    assert_eq!(off, ["your_music_card"]);
+    assert_eq!(off, ["youtube"]);
+
+    let home = serde_json::from_value::<SectionPrefsUpdate>(json!({
+        "page": "home",
+        "sections": [{ "key": "your_music_card", "enabled": false }]
+    }));
+    assert!(home.is_err(), "{home:?}");
 }
 
 /// By ear follows the sound analysis switch in the section settings: turned

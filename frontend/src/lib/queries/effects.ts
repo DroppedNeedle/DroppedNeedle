@@ -16,6 +16,7 @@ import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/Discover
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { FollowQueryKeyFactory } from '$lib/features/following/queries/FollowQueryKeyFactory';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
+import { LayoutQueryKeyFactory } from '$lib/queries/featureKeys';
 import { DropImportQueryKeyFactory } from '$lib/queries/featureKeys';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import { LOCAL_KEYS } from '$lib/features/library/queries/LocalV3Keys';
@@ -288,7 +289,9 @@ export const EFFECTS = {
 	connectionsChanged: (userId: UserId): Sweep[] => [
 		{ key: ConnectionsQueryKeyFactory.list(userId) },
 		{ key: SpotifyQueryKeyFactory.link(userId) },
-		{ key: ScrobblePreferencesQueryKeyFactory.status(userId) }
+		{ key: ScrobblePreferencesQueryKeyFactory.status(userId) },
+		// a ListenBrainz link decides whether Weekly Exploration can show on Home
+		{ key: LayoutQueryKeyFactory.me(userId, 'home') }
 	],
 	/** The caller's playlists on one media server. */
 	sourcePlaylistsChanged: (userId: UserId, source: SourcePlaylistSource): Sweep[] => [
@@ -347,7 +350,9 @@ export const EFFECTS = {
 	recommendationSourcesChanged: (userId: UserId): Sweep[] => [
 		{ key: key(userScope(userId), AlbumQueryKeyFactory.feature, 'similar') },
 		{ key: key(userScope(userId), ArtistQueryKeyFactory.feature) },
-		{ key: SectionPrefsQueryKeyFactory.prefs(userId) }
+		{ key: SectionPrefsQueryKeyFactory.prefs(userId) },
+		// the ListenBrainz reads switch decides which board widgets can show
+		{ everyScope: [LayoutQueryKeyFactory.feature] }
 	],
 	/** The caller's discovery batches. */
 	discoveryBatchesChanged: (userId: UserId): Sweep[] => [
@@ -501,6 +506,25 @@ export const EFFECTS = {
 	anyFollowChanged: (): Sweep[] => [{ everyScope: ['following'] }],
 	/** Home, in every scope. */
 	homeChanged: (): Sweep[] => [{ everyScope: [HomeQueryKeyFactory.feature] }],
+	/**
+	 * A page's board moved: the caller's own or the house layout was saved or
+	 * reset. The caller's board, the house layout and, for Home, the page,
+	 * whose server build skips the widgets the board leaves off.
+	 */
+	layoutChanged: (userId: UserId, page: string): Sweep[] => [
+		{ key: LayoutQueryKeyFactory.me(userId, page) },
+		{ key: LayoutQueryKeyFactory.shared(page) },
+		...(page === 'home' ? [{ key: HomeQueryKeyFactory.home(userId) }] : [])
+	],
+	/**
+	 * The admins' personalization mode changed: which board everyone sees
+	 * and who may arrange it, so every board and Home with them.
+	 */
+	personalizationChanged: (): Sweep[] => [
+		{ key: LayoutQueryKeyFactory.personalization() },
+		{ everyScope: [LayoutQueryKeyFactory.feature] },
+		{ everyScope: [HomeQueryKeyFactory.feature, 'page'] }
+	],
 	/** The caller's playlist list. */
 	playlistListChanged: (userId: UserId): Sweep[] => [{ key: PlaylistQueryKeyFactory.list(userId) }],
 	/** The caller's playlist folders and where they filed their playlists. */
@@ -755,6 +779,8 @@ export const lidarrSettingsChanged = fact('lidarrSettingsChanged');
 export const lidarrCandidatesChanged = fact('lidarrCandidatesChanged');
 export const anyFollowChanged = fact('anyFollowChanged');
 export const homeChanged = fact('homeChanged');
+export const layoutChanged = fact('layoutChanged');
+export const personalizationChanged = fact('personalizationChanged');
 export const playlistListChanged = fact('playlistListChanged');
 export const playlistFoldersChanged = fact('playlistFoldersChanged');
 export const playlistRotationChanged = fact('playlistRotationChanged');

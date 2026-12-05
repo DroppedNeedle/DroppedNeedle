@@ -4,8 +4,10 @@
 	cover in the sleeve, "DISCOVER - 3 OF 8 THIS WEEK", the title, artist and
 	year, and its reason); with every pick answered it says so, with the day
 	the next set is out and the week's covers small. The whole strip is one
-	link to Discover. On a phone the cover and title sit side by side, the
-	reason under them, then the count and "OPEN".
+	link to Discover. In a narrow space (a phone, or a half-width widget on
+	Home's board) the cover and title sit side by side, the reason under
+	them, then the count and "OPEN"; narrower still, the cover and the reason
+	go. The strip reads its own width, so it fits whatever space Home gives it.
 -->
 <script lang="ts">
 	import { ArrowRight } from 'lucide-svelte';
@@ -83,6 +85,7 @@
 <style>
 	/* the torn edges come from a mask, so the lift is a shadow on the strip */
 	:global(.dn-teaser) {
+		container: dn-teaser / inline-size;
 		filter: drop-shadow(0 12px 14px rgb(0 0 0 / 0.45));
 	}
 	:global([data-theme='light'] .dn-teaser) {
@@ -203,9 +206,9 @@
 		white-space: nowrap;
 	}
 
-	/* a phone: cover and title side by side, the reason under them, then the
-	   count and the way in */
-	@media (max-width: 639px) {
+	/* a narrow strip: cover and title side by side, the reason under them,
+	   then the count and the way in */
+	@container dn-teaser (width < 40rem) {
 		.dn-teaser__ink {
 			grid-template-columns: 6rem minmax(0, 1fr);
 			grid-template-areas:
@@ -242,6 +245,26 @@
 		}
 		.dn-teaser__go-long {
 			display: none;
+		}
+	}
+
+	/* a quarter of the board: the tape, the count, the title and the way in */
+	@container dn-teaser (width < 22rem) {
+		.dn-teaser__ink {
+			grid-template-columns: minmax(0, 1fr);
+			grid-template-areas:
+				'title'
+				'by'
+				'kicker'
+				'go';
+			grid-template-rows: auto;
+		}
+		.dn-teaser__ink :global(.dn-teaser__sleeve),
+		.dn-teaser__why {
+			display: none;
+		}
+		.dn-teaser__ink.is-done .dn-teaser__why {
+			display: block;
 		}
 	}
 </style>

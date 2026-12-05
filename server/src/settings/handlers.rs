@@ -1333,7 +1333,7 @@ pub async fn import_library_management_profile(
 
 // --- section prefs (per-user) ------------------------------------------------------
 
-/// Read the caller's section visibility prefs (all three pages).
+/// Read the caller's section visibility prefs (Discover and the sidebar).
 #[utoipa::path(
     get,
     tag = "settings",

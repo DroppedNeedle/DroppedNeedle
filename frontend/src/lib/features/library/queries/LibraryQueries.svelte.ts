@@ -110,8 +110,9 @@ export const getLibraryAlbumsQuery = (
 type ArtistPage = components['schemas']['ArtistPage'];
 
 /** How many albums each primary format has, for the album list's format filter. */
-export const getLibraryAlbumFormatsQuery = () =>
+export const getLibraryAlbumFormatsQuery = (getEnabled: Getter<boolean> = () => true) =>
 	createQuery(() => ({
+		enabled: getEnabled(),
 		meta: PERSIST,
 		queryKey: LibraryQueryKeyFactory.catalog.albumFormats(userId()),
 		queryFn: async ({ signal }) =>
