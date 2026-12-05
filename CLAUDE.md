@@ -376,6 +376,12 @@ Run from the repo root. `make help` lists every target.
   `catalog_rotation_lists`; only its refresh
   (`catalog/src/collections/rotation/`) writes its songs, it is read-only
   on the web and in apps, and it reads only the person's own data.
+- A download task row is memory: the copies its landings turned down, the
+  storage quota, the upgrade sweep's spacing and which task is newest for
+  its ask all read it. Nothing deletes `download_tasks` rows but an
+  account's removal; Clear hides them through `cleared_at`, and only the
+  Downloads list, its failed count, the bulk retry and the retry pass's
+  candidates skip hidden rows.
 - Every table has one owning area, listed in `server/table-owners.txt` and
   checked by a test. Only the owner writes and migrates it.
 - A read model derived from other tables (a summary table or a column) is
