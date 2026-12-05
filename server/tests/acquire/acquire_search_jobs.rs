@@ -3930,6 +3930,108 @@ async fn cached_failover_advances_past_offline_peer_without_backoff() {
     drop(rig.staging);
 }
 
+/// A failover that walks the cached candidates passes over another peer's
+/// folder with the same files as a copy this task's landing held as a weak
+/// match, as the live search does (#897).
+#[tokio::test]
+async fn cached_failover_passes_over_a_copy_of_the_tasks_weak_match_folder() {
+    use droppedneedle_acquire::downloads::canonical_soulseek_identity;
+    use droppedneedle_acquire::downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    const MINUTE: i64 = 60 * 1_000;
+    let mock = MockSlskd::start().await.expect("mock starts");
+    // peer_b shares the same files (names and sizes) as peer_a; peer_c
+    // differs in one file's size.
+    let mut peer_c = peer_hires("peer_c", "@@music\\Massive Attack\\Blue Lines C", 2);
+    peer_c["files"][1]["size"] = 51_000_000.into();
+    mock.script_responses(vec![
+        peer_hires("peer_a", "@@music\\Massive Attack\\Blue Lines A", 0),
+        peer_hires("peer_b", "@@music\\Massive Attack\\Blue Lines B", 1),
+        peer_c,
+    ]);
+    let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+    let rig = rig_with(&mock, false, Arc::new(fixed_albums()), clock.clone(), None).await;
+    let owner = principal("u1");
+
+    let (job_id, payload) = finish_manual_search(&rig, &owner, Some(RELEASE)).await;
+    let peers: Vec<_> = payload
+        .candidates
+        .iter()
+        .filter_map(|c| c.view.username.as_deref())
+        .collect();
+    assert_eq!(peers, ["peer_a", "peer_b", "peer_c"]);
+
+    let task_id = rig
+        .jobs
+        .pick(&owner, &job_id, 0, false)
+        .await
+        .expect("pick starts");
+    let source = slskd_source_from_worker(&rig.worker);
+    let first = source.enqueue(&task_id, 0).await.expect("attempt 0");
+    assert_eq!(first.username, "peer_a");
+    fail_attempt(
+        &rig.journal,
+        "att-0",
+        &task_id,
+        "soulseek",
+        0,
+        &first,
+        1_800_000_010.0,
+    )
+    .await;
+    // The landing held peer_a's folder as a weak match; the worker
+    // blocklisted its files.
+    let held_task = task_id.clone();
+    let held = first.clone();
+    rig.journal
+        .run("test.weak_match", move |store| {
+            store.record_import_decision(&ImportDecisionRow {
+                task_id: held_task,
+                attempt_id: Some("att-0".to_owned()),
+                outcome: ImportOutcome::Held,
+                reason_code: Some(Reason::WeakMatch),
+                checks_json: "[]".to_owned(),
+                missing_positions: "[]".to_owned(),
+                decided_at: 1_800_000_020.0,
+                ..Default::default()
+            })?;
+            for file in &held.filenames {
+                store.record_quarantine(
+                    "soulseek",
+                    &canonical_soulseek_identity(&format!("{}/{file}", held.username)),
+                    "verify_failed",
+                    None,
+                    Some(GROUP),
+                    1_800_000_020.0,
+                    7.0 * 86_400.0,
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("weak match records");
+
+    clock.advance(6 * MINUTE);
+    mock.script_responses(vec![]);
+    let searches_before = mock.search_texts().len();
+
+    let second = source
+        .enqueue(&task_id, 1)
+        .await
+        .expect("cached failover goes on to peer_c");
+    assert_eq!(
+        second.username, "peer_c",
+        "peer_b holds the task's weak-match copy"
+    );
+    assert_eq!(
+        mock.search_texts().len(),
+        searches_before,
+        "the cached list is walked without a new search"
+    );
+    drop(rig.staging);
+}
+
 fn mp3_peer(username: &str, folder: &str, bitrate: i32, upload_speed: i64) -> Value {
     let files: Vec<Value> = TITLES
         .iter()

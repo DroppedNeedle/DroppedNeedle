@@ -235,6 +235,16 @@ impl Journal {
         .await
     }
 
+    /// Stored handles of Soulseek copies one task's landings held as a weak
+    /// match (see [`DownloadStore::task_weak_match_copies`]).
+    pub async fn read_weak_match_copies(&self, task_id: &str) -> Result<Vec<String>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.read("downloads.weak_match_copies", move |store| {
+            store.task_weak_match_copies(&task_id)
+        })
+        .await
+    }
+
     /// The attempts holding one client item against a caller's task (see
     /// [`DownloadStore::item_holders`]).
     pub async fn read_item_holders(
