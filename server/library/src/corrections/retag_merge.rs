@@ -16,6 +16,7 @@ use crate::identify::sqlite::{
     chosen_matches_differ, match_chosen, merge_moves_match, offer_album, release_chosen,
     settle_merged_match,
 };
+use crate::identity::follow::merge_carried_decline;
 use crate::management::automatic;
 use crate::scan::sqlite_store::retag_pairs::RetagPairReason;
 use droppedneedle_kernel::db::savepoint;
@@ -70,11 +71,14 @@ pub(crate) enum MergeOutcome {
 /// Refused, with both rows left as they are, when the two rows hold
 /// different chosen matches, when the old row holds a custom edition, when
 /// a draft or a plan of a live job is open on the old row (or on the new
-/// row, when the merge would change its match), and on a store error.
+/// row, when the merge would change or drop its match), and on a store
+/// error.
 ///
 /// Otherwise, in order:
 /// - the match is settled ([`settle_merged_match`]): a person's match is
-///   never replaced or dropped except by an equal one;
+///   never replaced or dropped except by an equal one, and a person's
+///   decline on the old row follows the files, dropping an automatic
+///   match on the new row;
 /// - what was made for the old row's match is cleared from it, with its
 ///   place in the automatic management queue;
 /// - the track rows left on the old row (missing or excluded files) move
@@ -127,7 +131,13 @@ pub(crate) fn merge_retagged(
     if custom {
         return refused(RetagPairReason::CustomEdition);
     }
-    if live_work(tx, old, now)? || (merge_moves_match(tx, old, new)? && live_work(tx, new, now)?) {
+    let carried = merge_carried_decline(tx, old, new)?;
+    let dropped = carried
+        .as_ref()
+        .and_then(|carried| carried.dropped.as_ref());
+    if live_work(tx, old, now)?
+        || ((merge_moves_match(tx, old, new)? || dropped.is_some()) && live_work(tx, new, now)?)
+    {
         return refused(RetagPairReason::LiveWork);
     }
     let chosen_release = release_chosen(tx, old)?;
@@ -192,6 +202,8 @@ pub(crate) fn merge_retagged(
                     "surviving_album_id": new,
                     "retired_album_ids": [old],
                     "stamped_unmanaged": stamped,
+                    "decline_carried": carried.is_some(),
+                    "dropped_match": dropped,
                     "filesystem_writes": 0,
                 }),
                 reason: cause.reason(),

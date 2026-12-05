@@ -6983,6 +6983,54 @@ async fn first_half_with_a_match_a_person_chose_is_left_to_them() {
     );
 }
 
+/// The half of an album a person took the match off that a first sitting
+/// retagged takes their decline when that scan ends: an automatic match
+/// found for it meanwhile goes, with the review waiting on it, and its
+/// identification leaves it alone. Otherwise half an album could be
+/// matched and written before the two are joined.
+#[tokio::test]
+async fn first_half_of_a_declined_album_keeps_the_decline() {
+    let (mut rig, files, album) = big_album("scan-across-first-half-declined").await;
+    rig.run(&format!(
+        "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+         updated_at) VALUES ('{album}', 'unmatched', 'DETACHED_BY_PERSON', 1);"
+    ));
+    let (before, after) = (rig.before.clone(), rig.after.clone());
+    rig.tag(&files[..256], &after);
+    // Rewritten unchanged, so the scan reads the second window too.
+    rig.tag(&files[256..], &before);
+    let half = new_row(&album);
+    rig.meanwhile_sql(format!(
+        "{} {}",
+        match_sql(&half, "automatic", "rel-half"),
+        automatic_leftovers(&half, "half")
+    ));
+    rig.scan().await;
+
+    let half = rig.album_of("a/t000.flac");
+    assert_ne!(half, album);
+    let flag = |album: &str| {
+        rig.text(&format!(
+            "SELECT reason_code FROM library_album_match_state WHERE local_album_id = '{album}'"
+        ))
+    };
+    assert_eq!(flag(&half).as_deref(), Some("DETACHED_BY_PERSON"));
+    assert_eq!(flag(&album).as_deref(), Some("DETACHED_BY_PERSON"));
+    assert_eq!(match_of(&rig, &half), None);
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT COUNT(*) FROM library_identify_reviews WHERE local_album_id = '{half}' \
+             AND state = 'pending'"
+        )),
+        0
+    );
+    rig.run(&format!(
+        "DELETE FROM library_identify_jobs WHERE local_album_id <> '{half}'"
+    ));
+    assert_eq!(identify_now(&rig, &half).await, "PERSON_DECLINED");
+    assert_eq!(match_of(&rig, &half), None);
+}
+
 /// Hands-off marks reach the first half of a retag once. The half of an
 /// album marked "leave unmanaged" that a first sitting retagged is left
 /// unmanaged too when that scan ends, with an audit action saying so; the

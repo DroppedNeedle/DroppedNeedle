@@ -1235,6 +1235,8 @@ droppedneedle_kernel::sql! {
     pub(super) MATCH_OF = "SELECT lower(release_group_mbid), \
              lower(NULLIF(trim(release_mbid), '')), decision_source \
              FROM local_album_external_identities WHERE local_album_id = ?1 AND provider = ?2";
+    /// The album (`?1`) carries the flag a person's decline left.
+    pub(super) DECLINED = "SELECT " + (crate::declined_flag!("?1"));
     pub(super) MANAGEMENT_QUEUED = "SELECT EXISTS(SELECT 1 \
              FROM library_management_automatic_queue WHERE local_album_id = ?1)";
     /// Move the reviews a person closed on `?1` to `?2`.
@@ -1262,6 +1264,15 @@ droppedneedle_kernel::sql! {
              WHERE local_album_id = ?1";
     pub(super) MOVE_MATCH_STATE = "UPDATE library_album_match_state SET local_album_id = ?2 \
              WHERE local_album_id = ?1";
+    /// Put the match state of `?1` on `?2` as well, in place of what `?2`
+    /// had.
+    pub(super) COPY_MATCH_STATE = "INSERT INTO library_album_match_state (local_album_id, \
+             state, reason_code, release_mbid, candidates_json, updated_at) \
+             SELECT ?2, state, reason_code, release_mbid, candidates_json, updated_at \
+             FROM library_album_match_state WHERE local_album_id = ?1 \
+             ON CONFLICT (local_album_id) DO UPDATE SET state = excluded.state, \
+             reason_code = excluded.reason_code, release_mbid = excluded.release_mbid, \
+             candidates_json = excluded.candidates_json, updated_at = excluded.updated_at";
     pub(super) SET_REMAP_ORIGIN = "UPDATE library_edition_remap_queue SET origin = ?2 \
              WHERE local_album_id = ?1";
 

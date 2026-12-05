@@ -274,7 +274,7 @@ pub const CARRIED_EDITION_FOUND: &str = "CARRIED_EDITION_FOUND";
 /// withdrew: automatic rows go, and rows the tags carried leave the
 /// release but keep their recording, which is still the files' own
 /// evidence.
-fn clear_release_rows(
+pub(super) fn clear_release_rows(
     tx: &Transaction<'_>,
     album_id: &str,
     release: &str,
