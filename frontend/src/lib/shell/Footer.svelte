@@ -11,10 +11,8 @@
 	const GITHUB_URL = 'https://github.com/DroppedNeedle/DroppedNeedle';
 
 	const versionQuery = getVersionQuery();
+	// the release tag (it already starts with "v") or a dev build's name, as given
 	const version = $derived(versionQuery.data?.version ?? null);
-	const versionLabel = $derived(
-		version === null ? null : version === 'dev' ? 'dev' : `v${version}`
-	);
 </script>
 
 <footer class="ms-footer" aria-label="Site footer">
@@ -30,8 +28,8 @@
 					<GitHubIcon class="h-4 w-4" />
 					<span>GitHub</span>
 				</a>
-				{#if versionLabel}
-					<span class="ms-footer__ver">{versionLabel}</span>
+				{#if version}
+					<span class="ms-footer__ver">{version}</span>
 				{/if}
 			</div>
 		</div>
