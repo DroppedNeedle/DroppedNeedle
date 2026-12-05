@@ -75,6 +75,14 @@ describe('planTrackToQueueItem tiers', () => {
 		const item = planTrackToQueueItem(track(), false);
 		expect(item).toBeNull();
 	});
+
+	it("covers a library track on an unlinked album with the album's own art", () => {
+		const item = planTrackToQueueItem(
+			track({ in_library: true, local_file_id: 'f-1', local_album_id: 'al-1', album_mbid: null }),
+			false
+		);
+		expect(item?.coverUrl).toMatch(/\/api\/v3\/library\/albums\/al-1\/artwork\?size=250$/);
+	});
 });
 
 describe('launchRadio', () => {

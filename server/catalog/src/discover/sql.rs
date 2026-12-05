@@ -394,7 +394,8 @@ droppedneedle_kernel::sql! {
 
     /// The columns radio reads from [`RADIO_TRACK_SELECT`].
     fragment RADIO_TRACK_COLUMNS = "SELECT id, title, artist_name, album_title, file_format, \
-         duration_seconds, recording_mbid, artist_mbid, album_artist_mbid, release_group_mbid ";
+         duration_seconds, recording_mbid, artist_mbid, album_artist_mbid, release_group_mbid, \
+         local_album_id ";
     /// Owned, indexed tracks with their MusicBrainz ids. The artist and
     /// album columns prefer the identified ids over the embedded tags.
     fragment RADIO_TRACK_SELECT = "SELECT t.id AS id, t.title AS title, \
@@ -411,7 +412,8 @@ droppedneedle_kernel::sql! {
              AS album_artist_mbid, \
          lower(COALESCE(ae.release_group_mbid, CASE WHEN "
          + (not_yet_identified!("a"))
-         + " THEN t.embedded_release_group_mbid END)) AS release_group_mbid \
+         + " THEN t.embedded_release_group_mbid END)) AS release_group_mbid, \
+         t.local_album_id AS local_album_id \
          FROM local_tracks t \
          JOIN local_albums a ON a.id = t.local_album_id \
          LEFT JOIN local_track_artists ta ON ta.local_track_id = t.id AND ta.position = 0 \
@@ -442,6 +444,7 @@ droppedneedle_kernel::sql! {
         artist_mbid: String,
         album_artist_mbid: String,
         release_group_mbid: Option<String>,
+        local_album_id: String,
     }
     /// A playlist the caller may read: their own, a public one, or one
     /// shared with them.

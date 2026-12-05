@@ -236,7 +236,8 @@ async fn similar_tracks_keep_one_version_and_nothing_far() {
 }
 
 /// A station from a track plays the tracks around it in the walk's order,
-/// worked out by hand; the next chunk, sent what was played, plays none of
+/// worked out by hand, each naming its library album so the queue shows
+/// that album's cover; the next chunk, sent what was played, plays none of
 /// it and walks on from the last track played.
 #[tokio::test]
 async fn a_station_walks_and_goes_on_without_repeats() {
@@ -244,8 +245,16 @@ async fn a_station_walks_and_goes_on_without_repeats() {
     plant(&rig, circle()).await;
     sound_on(&rig, true);
     let (_dir, app) = radio(&rig, "radio-walk").await;
-    let (all, _, _) = plan(&app, from_the_seed(json!({"count": 8}))).await;
+    let (all, _, body) = plan(&app, from_the_seed(json!({"count": 8}))).await;
     assert_eq!(all, WALKED);
+    let albums: std::collections::HashMap<&str, String> = circle()
+        .iter()
+        .map(|track| (track.id, format!("album-{}", track.artist)))
+        .collect();
+    for track in body["tracks"].as_array().expect("tracks") {
+        let id = track["local_file_id"].as_str().expect("library track");
+        assert_eq!(track["local_album_id"], albums[id], "{track}");
+    }
 
     let (first, _, _) = plan(&app, from_the_seed(json!({"count": 5}))).await;
     assert_eq!(first, WALKED[..5]);

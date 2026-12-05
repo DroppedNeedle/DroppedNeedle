@@ -113,24 +113,7 @@
 		return faces;
 	});
 
-	// Suggestion tracks carry the owning album's local id but no mbid, so
-	// covers resolve through the album cards already on screen.
-	const albumMbidById = $derived.by(() => {
-		const map = new SvelteMap<string, string | null>();
-		for (const card of [
-			...(recentQuery.data ?? []),
-			...(rediscoverQuery.data?.items ?? []),
-			...(shelfQuery.data?.items ?? [])
-		]) {
-			map.set(card.id, card.release_group_mbid ?? null);
-		}
-		return map;
-	});
-	const crateTracks = $derived(
-		(suggestionsQuery.data?.items ?? []).map((s) =>
-			suggestionToCrateTrack(s, albumMbidById.get(s.album_id) ?? null)
-		)
-	);
+	const crateTracks = $derived((suggestionsQuery.data?.items ?? []).map(suggestionToCrateTrack));
 
 	const isPlaying = $derived(playerStore.isPlaying);
 	const upcomingCount = $derived(playerStore.upcomingQueueLength);
@@ -256,9 +239,7 @@
 	async function fetchBatch(): Promise<QueueItem[]> {
 		try {
 			const res = await fetchLocalSuggestionBatchV3();
-			return res.items.map((s) =>
-				crateToQueueItem(suggestionToCrateTrack(s, albumMbidById.get(s.album_id) ?? null))
-			);
+			return res.items.map((s) => crateToQueueItem(suggestionToCrateTrack(s)));
 		} catch {
 			return crateTracks.map(crateToQueueItem);
 		}

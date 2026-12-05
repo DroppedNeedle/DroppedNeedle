@@ -858,8 +858,13 @@ pub struct SuggestionTrack {
     pub artist_id: Option<String>,
     /// Owning local album id.
     pub album_id: String,
+    /// Linked release group of the owning album, when identified.
+    pub release_group_mbid: Option<String>,
     /// True when the owning album has a folder image or an embedded picture.
     pub cover_available: bool,
+    /// The owning album's `art_missing`: true when the server knows its
+    /// cover routes answer 404. False means ask.
+    pub art_missing: bool,
     /// Container or codec label.
     pub format: String,
     /// Release year, when known.
@@ -884,9 +889,10 @@ pub enum SuggestionReason {
     SameEra,
 }
 
-/// A library track with why it was suggested.
-impl From<(TrackRecord, SuggestionReason)> for SuggestionTrack {
-    fn from((track, reason): (TrackRecord, SuggestionReason)) -> Self {
+/// A library track with why it was suggested and whether its album's
+/// cover routes answer 404.
+impl From<(TrackRecord, SuggestionReason, bool)> for SuggestionTrack {
+    fn from((track, reason, art_missing): (TrackRecord, SuggestionReason, bool)) -> Self {
         Self {
             track_id: track.id,
             title: track.title,
@@ -894,7 +900,9 @@ impl From<(TrackRecord, SuggestionReason)> for SuggestionTrack {
             artist_name: track.artist_name,
             artist_id: track.artist_id,
             album_id: track.album_id,
+            release_group_mbid: track.release_group_mbid,
             cover_available: track.cover_available,
+            art_missing,
             format: track.format,
             year: track.year,
             duration_seconds: track.duration_seconds,

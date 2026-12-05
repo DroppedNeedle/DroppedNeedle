@@ -72166,6 +72166,13 @@
             "type": "boolean",
             "description": "True when owned (resolves to the native stream endpoint)."
           },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local album id for owned rows, when known."
+          },
           "local_file_id": {
             "type": [
               "string",
@@ -81026,6 +81033,7 @@
           "artist_name",
           "album_id",
           "cover_available",
+          "art_missing",
           "format",
           "reason"
         ],
@@ -81037,6 +81045,10 @@
           "album_title": {
             "type": "string",
             "description": "Album title."
+          },
+          "art_missing": {
+            "type": "boolean",
+            "description": "The owning album's `art_missing`: true when the server knows its\ncover routes answer 404. False means ask."
           },
           "artist_id": {
             "type": [
@@ -81068,6 +81080,13 @@
           "reason": {
             "$ref": "#/components/schemas/SuggestionReason",
             "description": "Which pool the track came from."
+          },
+          "release_group_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Linked release group of the owning album, when identified."
           },
           "title": {
             "type": "string",

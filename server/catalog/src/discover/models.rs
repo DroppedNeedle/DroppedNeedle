@@ -1755,6 +1755,9 @@ pub struct RadioPlanTrack {
     /// Native file id for owned rows, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_file_id: Option<String>,
+    /// Local album id for owned rows, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_album_id: Option<String>,
     /// File container for owned rows, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_format: Option<String>,

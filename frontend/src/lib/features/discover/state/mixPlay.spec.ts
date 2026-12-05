@@ -45,4 +45,11 @@ describe('mixQueue', () => {
 	it('leaves a new track out while YouTube is not set up', () => {
 		expect(mixQueue(MIX, false).map((item) => item.trackName)).toEqual(['One', 'Heard']);
 	});
+
+	it("covers a library track on an unlinked album with the album's own art", () => {
+		const unlinked = track('Own', 'artist');
+		unlinked.album = { ...unlinked.album, musicbrainz_id: undefined, local_id: 'al-own' };
+		const [item] = mixQueue({ ...MIX, tracks: [unlinked] }, false);
+		expect(item.coverUrl).toMatch(/\/api\/v3\/library\/albums\/al-own\/artwork\?size=250$/);
+	});
 });

@@ -11,7 +11,9 @@ import { toastStore } from '$lib/stores/toast';
 import { recordingFor } from '$lib/features/player/playback/queueHelpers';
 import { getCoverUrl } from '$lib/utils/errorHandling';
 import type { QueueItem } from '$lib/features/player/playback/types';
-import type { DailyMix } from '$lib/features/discover/queries/types';
+import { getApiUrl } from '$lib/api/api-utils';
+import { libraryCoverPath } from '$lib/features/library/queries/LocalV3Adapters';
+import type { DailyMix, MixTrack } from '$lib/features/discover/queries/types';
 
 /** Tracks ahead of the one playing whose videos are found. */
 const LOOKAHEAD = 3;
@@ -23,6 +25,19 @@ let timer: ReturnType<typeof setInterval> | null = null;
 let launches = 0;
 const finding = new Set<string>();
 
+/**
+ * A library track's cover is its album's, as the library shows it: the release
+ * group's when linked, else the album's own art. A new track's is its group's.
+ */
+function mixCover(track: MixTrack): string | null {
+	const { local_id, musicbrainz_id } = track.album;
+	if (track.kind !== 'new' && track.local_track_id && local_id) {
+		const path = libraryCoverPath(local_id, musicbrainz_id, false);
+		return path ? getApiUrl(path) : null;
+	}
+	return getCoverUrl(null, musicbrainz_id ?? '');
+}
+
 /** The mix's tracks as queue items, in its order: new ones only with YouTube set up. */
 export function mixQueue(mix: DailyMix, ytConfigured: boolean): QueueItem[] {
 	return mix.tracks.flatMap((track, position): QueueItem[] => {
@@ -33,7 +48,7 @@ export function mixQueue(mix: DailyMix, ytConfigured: boolean): QueueItem[] {
 			trackNumber: 0,
 			albumId,
 			albumName: track.album.title,
-			coverUrl: getCoverUrl(null, track.album.musicbrainz_id ?? ''),
+			coverUrl: mixCover(track),
 			artistId: track.artist_mbid ?? undefined,
 			queueOrigin: 'context' as const,
 			playlistTrackId: `${KEY}${mix.id}:${position}`,

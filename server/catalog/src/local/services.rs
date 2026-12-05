@@ -1169,7 +1169,7 @@ pub async fn suggestions(
         None => Vec::new(),
     };
     let mut seen = HashSet::new();
-    let mut items = Vec::new();
+    let mut picked = Vec::new();
     for (reason, records) in [
         (SuggestionReason::Recent, newest),
         (SuggestionReason::Rediscover, oldest),
@@ -1178,16 +1178,26 @@ pub async fn suggestions(
     ] {
         for record in records {
             if seen.insert(record.id.clone()) {
-                items.push(SuggestionTrack::from((record, reason)));
+                picked.push((record, reason));
             }
-            if items.len() >= limit as usize {
+            if picked.len() >= limit as usize {
                 break;
             }
         }
-        if items.len() >= limit as usize {
+        if picked.len() >= limit as usize {
             break;
         }
     }
+    let (records, reasons): (Vec<TrackRecord>, Vec<SuggestionReason>) = picked.into_iter().unzip();
+    let missing = track_albums_missing_art(deps, &records).await?;
+    let items = records
+        .into_iter()
+        .zip(reasons)
+        .map(|(record, reason)| {
+            let art_missing = missing.contains(&record.album_id);
+            SuggestionTrack::from((record, reason, art_missing))
+        })
+        .collect();
     Ok(SuggestionsResponse { items })
 }
 
