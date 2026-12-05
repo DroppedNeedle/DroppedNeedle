@@ -1063,14 +1063,25 @@ async fn album_and_artist_pages_answer_the_seeded_catalog() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
-    // A suggested track names its credited artist, so the player links it.
+    // A suggested track names its credited artist, so the player links it,
+    // and carries its album's release group and whether its cover routes
+    // answer 404, so a queue shows the cover the album shows.
     let (status, body) = get(app(deps.clone(), Some(ADA)), "/api/v3/library/suggestions").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let peak = body["items"]
-        .as_array()
-        .and_then(|items| items.iter().find(|item| item["track_id"] == "t6"))
-        .expect("t6 suggested");
+    let suggested = |id: &str| {
+        body["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["track_id"] == id))
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} suggested: {body}"))
+    };
+    let peak = suggested("t6");
     assert_eq!(peak["artist_id"], "a2", "{peak}");
+    assert!(peak["release_group_mbid"].is_null(), "{peak}");
+    assert_eq!(peak["art_missing"], true, "{peak}");
+    let opener = suggested("t1");
+    assert_eq!(opener["release_group_mbid"], "rg1", "{opener}");
+    assert_eq!(opener["art_missing"], false, "{opener}");
 
     // An album page's revision and pending review.
     let uri = "/api/v3/library/albums/al2";

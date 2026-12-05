@@ -19,6 +19,8 @@ import { audioFocus } from '$lib/features/player/state/audioFocus.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { readIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 import { getCoverUrl } from '$lib/utils/errorHandling';
+import { getApiUrl } from '$lib/api/api-utils';
+import { libraryCoverPath } from '$lib/features/library/queries/LocalV3Adapters';
 import {
 	needsHydration,
 	prepareRadioHydration,
@@ -73,6 +75,10 @@ export function planTrackToQueueItem(
 	const albumId = track.album_mbid ?? '';
 	const coverUrl = albumId ? getCoverUrl(null, albumId) : null;
 	if (track.in_library && track.local_file_id) {
+		// A library track's cover is its album's, as the library shows it.
+		const libraryCover = track.local_album_id
+			? libraryCoverPath(track.local_album_id, track.album_mbid, false)
+			: null;
 		return {
 			trackSourceId: track.local_file_id,
 			trackName: track.track_name,
@@ -80,7 +86,7 @@ export function planTrackToQueueItem(
 			trackNumber: 0,
 			albumId,
 			albumName: track.album_name ?? '',
-			coverUrl,
+			coverUrl: libraryCover ? getApiUrl(libraryCover) : coverUrl,
 			sourceType: 'local',
 			artistId: track.artist_mbid || undefined,
 			format: track.file_format ?? undefined,
@@ -121,6 +127,7 @@ function toPlanTrack(track: components['schemas']['RadioPlanTrack']): RadioPlanT
 		album_name: track.album_name ?? null,
 		in_library: track.in_library ?? false,
 		local_file_id: track.local_file_id ?? null,
+		local_album_id: track.local_album_id ?? null,
 		file_format: track.file_format ?? null,
 		duration_s: track.duration_s ?? null,
 		reason: track.reason ?? null

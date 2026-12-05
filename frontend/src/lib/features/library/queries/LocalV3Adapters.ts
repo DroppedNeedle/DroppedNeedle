@@ -79,12 +79,8 @@ export function searchTrackToCrateTrack(item: SearchItemV3): CrateTrack | null {
 	};
 }
 
-// Suggestion tracks carry the owning album's local id but no mbid, so the
-// caller passes the mbid from its loaded album cards (null when unknown).
-export function suggestionToCrateTrack(
-	suggestion: SuggestionTrackV3,
-	albumMbid: string | null
-): CrateTrack {
+export function suggestionToCrateTrack(suggestion: SuggestionTrackV3): CrateTrack {
+	const albumMbid = suggestion.release_group_mbid ?? null;
 	return {
 		track_file_id: suggestion.track_id,
 		title: suggestion.title,
@@ -93,11 +89,7 @@ export function suggestionToCrateTrack(
 		artist_id: suggestion.artist_id ?? null,
 		album_id: suggestion.album_id,
 		album_mbid: albumMbid,
-		cover_url: libraryCoverPath(
-			suggestion.album_id,
-			albumMbid,
-			!albumMbid && !suggestion.cover_available
-		),
+		cover_url: libraryCoverPath(suggestion.album_id, albumMbid, suggestion.art_missing),
 		format: suggestion.format,
 		year: suggestion.year,
 		duration_seconds: suggestion.duration_seconds,

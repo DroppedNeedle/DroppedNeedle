@@ -152,6 +152,7 @@ mod tests {
             album_name: None,
             in_library: owned,
             local_file_id: None,
+            local_album_id: None,
             file_format: None,
             duration_s: None,
             reason: None,

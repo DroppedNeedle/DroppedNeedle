@@ -25025,6 +25025,8 @@ export interface components {
             file_format?: string | null;
             /** @description True when owned (resolves to the native stream endpoint). */
             in_library: boolean;
+            /** @description Local album id for owned rows, when known. */
+            local_album_id?: string | null;
             /** @description Native file id for owned rows, when known. */
             local_file_id?: string | null;
             /** @description Why it is on the station, built from the path that put it there. */
@@ -28799,6 +28801,11 @@ export interface components {
             album_id: string;
             /** @description Album title. */
             album_title: string;
+            /**
+             * @description The owning album's `art_missing`: true when the server knows its
+             *     cover routes answer 404. False means ask.
+             */
+            art_missing: boolean;
             /** @description Local track-artist id, when credited. */
             artist_id?: string | null;
             /** @description Track artist display name. */
@@ -28814,6 +28821,8 @@ export interface components {
             format: string;
             /** @description Which pool the track came from. */
             reason: components["schemas"]["SuggestionReason"];
+            /** @description Linked release group of the owning album, when identified. */
+            release_group_mbid?: string | null;
             /** @description Track title. */
             title: string;
             /** @description Local track id. */
