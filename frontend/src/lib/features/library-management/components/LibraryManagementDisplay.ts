@@ -544,7 +544,7 @@ export function managementScopeCounts(
 	if (!summary) return { changing: 0, not_changing: 0, all: 0 };
 	const changing = Math.max(
 		0,
-		summary.eligible_count + summary.warning_count - summary.no_change_count
+		summary.eligible_count + summary.warning_count - (summary.no_change_count ?? 0)
 	);
 	return {
 		changing,
@@ -626,65 +626,6 @@ export function managementProviderStatus(
 	if (preview.summary.reasons.OPTIONAL_ENRICHMENT_DEFERRED)
 		return qualifiedManagementReasonLabel('OPTIONAL_ENRICHMENT_DEFERRED');
 	return 'Required metadata pinned';
-}
-
-export interface ManagementApplyCopy {
-	barTitle: string;
-	barDetail: string;
-	button: string;
-	title: string;
-	detail: string;
-	confirmButton: string;
-}
-
-/** The apply bar and confirmation copy for each kind of preview. */
-export function managementApplyCopy(
-	preview: LibraryManagementPreviewDetailResponse | null
-): ManagementApplyCopy {
-	const eligible = preview?.summary.eligible_count ?? 0;
-	const warnings = preview?.summary.warning_count ?? 0;
-	const count = eligible + warnings;
-	const files = `${count} ${count === 1 ? 'file' : 'files'}`;
-	switch (preview?.mode) {
-		case 'undo':
-			return {
-				barTitle: 'Undo changes only after confirmation',
-				barDetail: 'Files changed again later, blocked rows, and expired snapshots are excluded.',
-				button: `Undo this operation for ${files}`,
-				title: 'Undo this operation from this exact preview?',
-				detail: `DroppedNeedle will restore this operation's before-state for ${files}. Later edits are preserved and this does not restore the broader original baseline.`,
-				confirmButton: 'Undo operation'
-			};
-		case 'baseline_restore':
-			return {
-				barTitle: 'Baseline restore changes files only after confirmation',
-				barDetail:
-					'Restored files leave file organization and can be managed again only through a new preview.',
-				button: `Restore original state for ${files}`,
-				title: 'Restore these original baselines?',
-				detail: `DroppedNeedle will restore ${files} to their earliest saved state from before it first managed them. This is broader than Undo and leaves those files unmanaged.`,
-				confirmButton: 'Restore original state'
-			};
-		case 'duplicate_resolution':
-			return {
-				barTitle: 'Collision resolution changes files only after confirmation',
-				barDetail:
-					'Only the explicitly selected resolution is included; no duplicate is deleted automatically.',
-				button: `Apply collision resolution for ${files}`,
-				title: 'Apply this exact collision resolution?',
-				detail: `DroppedNeedle will carry out the explicitly previewed collision resolution for ${files}. No destination is overwritten and no duplicate is deleted automatically.`,
-				confirmButton: 'Apply collision resolution'
-			};
-		default:
-			return {
-				barTitle: 'Applying is the first write action',
-				barDetail: 'Blocked, stale, and no-change rows are excluded.',
-				button: `Write tags and organize ${files}`,
-				title: 'Apply this exact preview?',
-				detail: `DroppedNeedle will write tags and organize ${eligible} eligible files plus ${warnings} files with warnings. No destination is overwritten automatically.`,
-				confirmButton: 'Apply exact preview'
-			};
-	}
 }
 
 /** The kinds of file change a rule set's switches allow, in reading order. */
