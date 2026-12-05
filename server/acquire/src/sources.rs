@@ -228,7 +228,9 @@ impl SlskdSource {
     /// Where the handle's files sit on the downloads mount. Located from
     /// the mount alone (no transfer records needed), so a reimport after
     /// the client forgot the transfers still finds them. Files that cannot
-    /// be located are left out; the landing reports them missing.
+    /// be located are left out; the landing reports them missing. The
+    /// paths read are stored on the attempt, so its cleanup removes these
+    /// files and never another attempt's numbered copy.
     pub async fn locate_files(
         &self,
         handle: &SourceHandle,
@@ -236,19 +238,44 @@ impl SlskdSource {
         let repo_handle =
             super::slskd::repository::TaskHandle::new(&handle.username, handle.filenames.clone());
         let mut paths = Vec::new();
+        // One entry per filename, in order; empty for a file not located.
+        let mut read = Vec::with_capacity(handle.filenames.len());
         for (index, filename) in handle.filenames.iter().enumerate() {
             let size = handle.sizes.get(index).copied().filter(|size| *size > 0);
-            if let Some(path) = self
+            let located = self
                 .repo
                 .get_file_path(&repo_handle, filename, size)
                 .await
-                .map_err(client_error)?
-            {
+                .map_err(client_error)?;
+            read.push(located.clone().unwrap_or_default());
+            if let Some(path) = located {
                 // Each located copy keeps the size advertised for it.
                 paths.push(crate::landing::Reported {
                     path,
                     size: size.and_then(|size| u64::try_from(size).ok()),
                 });
+            }
+        }
+        // Handles enqueued before job names were given to slskd attempts
+        // have none, and their cleanup locates the files as before. These
+        // paths only steer cleanup, so a failed write never holds up the
+        // landing: cleanup then uses an earlier read, or finds the files by
+        // name as for an older attempt.
+        if !handle.job_name.is_empty() {
+            let job = handle.job_name.clone();
+            let now = self.journal.db().now_unix_f64();
+            if let Err(error) = self
+                .journal
+                .run("slskd.store_paths", move |store| {
+                    store.store_paths(&SourceTag::Soulseek, &job, &read, now)
+                })
+                .await
+            {
+                tracing::warn!(
+                    job = %handle.job_name,
+                    %error,
+                    "could not keep the paths a slskd landing read"
+                );
             }
         }
         Ok(paths)
@@ -459,6 +486,9 @@ impl SlskdSource {
             .collect();
         Ok(SourceHandle {
             sizes,
+            // Names this attempt alone, so its landing's paths are stored
+            // on it and its cleanup reads them back.
+            job_name: format!("slskd-{}", uuid::Uuid::new_v4().simple()),
             username: handle.username,
             filenames: handle.filenames,
             pinned: pinned_pick,
@@ -526,6 +556,26 @@ impl SlskdSource {
         let succeeded_only = (status.matched_transfers > 0 && !status.has_active_transfer)
             .then_some(status.succeeded_filenames.as_slice());
         let files = slskd_cleanup_files(handle, succeeded_only);
+        // The paths this attempt's landing read, by filename. A file it did
+        // not read is left alone: a numbered copy beside it can be a later
+        // attempt's download.
+        let read: Option<HashMap<String, PathBuf>> = if handle.job_name.is_empty() {
+            None
+        } else {
+            self.journal
+                .read_stored_paths(&SourceTag::Soulseek, &handle.job_name)
+                .await
+                .map_err(|error| SourceError::LocalFault(error.to_string()))?
+                .map(|paths| {
+                    handle
+                        .filenames
+                        .iter()
+                        .cloned()
+                        .zip(paths)
+                        .filter(|(_, path)| !path.as_os_str().is_empty())
+                        .collect()
+                })
+        };
 
         let removed = tokio::task::spawn_blocking(move || -> Result<(), std::io::Error> {
             let real_mount = match downloads_folder.resolve() {
@@ -549,7 +599,11 @@ impl SlskdSource {
             let mut parents: HashSet<PathBuf> = HashSet::new();
 
             for (filename, size) in &files {
-                let Some(located) = locator.locate_for_removal(&username, filename, *size)? else {
+                let located = match &read {
+                    Some(read) => read.get(filename).cloned(),
+                    None => locator.locate_for_removal(&username, filename, *size)?,
+                };
+                let Some(located) = located else {
                     continue;
                 };
                 let crate::landing::confine::Place::Inside(resolved) =
