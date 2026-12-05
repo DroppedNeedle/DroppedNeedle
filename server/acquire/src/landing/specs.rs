@@ -1369,13 +1369,20 @@ pub fn artist_proof(
     if pairs.is_empty() {
         return None;
     }
+    // A song fetched on its own whose artist tag names someone else, at a
+    // length another master's could have, shows another artist's song of
+    // the same title: its tag is no proof, and its sound may still be.
     let tagged = pairs.iter().any(|pair| {
         let tag = &landing.audio[pair.local].tag;
-        !tag.artist.trim().is_empty()
+        let named = !tag.artist.trim().is_empty()
             || tag
                 .album_artist
                 .as_deref()
-                .is_some_and(|name| !name.trim().is_empty())
+                .is_some_and(|name| !name.trim().is_empty());
+        named
+            && !(target.is_track
+                && other_artist(target, landing, found, pair).is_some()
+                && !same_master(landing, found, pair))
     });
     if tagged {
         return Some(ArtistProof::Tags);
@@ -1596,8 +1603,8 @@ impl ImportSpec for ArtistEvidence {
             None => Verdict::hold(
                 Reason::NoArtistEvidence,
                 format!(
-                    "no artist tags, no '{}' in the folder names, no AcoustID match, \
-                     and too few tracks fit closely",
+                    "no artist tag naming '{0}', no '{0}' in the folder names, no AcoustID \
+                     match, and too few tracks fit closely",
                     subject.target.artist_name
                 ),
             ),
@@ -1653,45 +1660,18 @@ pub fn artist_conflicts(
 }
 
 /// Why the file of `pair` is another song by someone else: its artist tag
-/// shares no words with the requested artist, the release's artist or the
-/// track's own credit (one side's words must hold the other's, so
-/// "Beethoven" agrees with "Ludwig van Beethoven"), and its title tag is
-/// further than the name gate from the track's or its length is off by
-/// more than `max(15 s, 10%)`. Untagged fields never conflict, and a file
-/// that pairs by its own MusicBrainz ids is never judged by its text.
+/// names someone else ([`other_artist`]), and its title tag is further
+/// than the name gate from the track's or its length is off by more than
+/// `max(15 s, 10%)`. An untagged title or length never conflicts.
 pub fn artist_conflict(
     target: &Target,
     landing: &Landing,
     found: &FoundRelease,
     pair: &TrackPair,
 ) -> Option<String> {
-    if pair.support == Support::EmbeddedId {
-        return None;
-    }
+    let (tagged, known) = other_artist(target, landing, found, pair)?;
     let file = landing.audio.get(pair.local)?;
-    let release = &found.release;
-    let track = release.tracks.get(pair.track)?;
-    let tagged = file.tag.artist.trim();
-    if tagged.is_empty() {
-        return None;
-    }
-    let credits = [
-        target.artist_name.clone(),
-        release.artist_text(),
-        credit_text(&track.artists),
-    ];
-    let known: Vec<&String> = credits
-        .iter()
-        .filter(|name| !name.trim().is_empty() && !is_various(name))
-        .collect();
-    let agrees = known.iter().any(|name| {
-        string_dist(tagged, name) <= NAME_GATE
-            || artist_subset(tagged, name)
-            || words_within(tagged, name)
-    });
-    if known.is_empty() || agrees {
-        return None;
-    }
+    let track = found.release.tracks.get(pair.track)?;
     let title = file.tag.title.trim();
     let title_weak = !title.is_empty()
         && string_dist(
@@ -1705,8 +1685,64 @@ pub fn artist_conflict(
         }
         _ => false,
     };
-    (title_weak || length_off)
-        .then(|| format!("the file's artist tag names {tagged}, not {}", known[0]))
+    (title_weak || length_off).then(|| format!("the file's artist tag names {tagged}, not {known}"))
+}
+
+/// The file of `pair`'s artist tag and the first credit it disagrees with,
+/// when it shares no words with the requested artist, the release's artist
+/// or the track's own credit (one side's words must hold the other's, so
+/// "Beethoven" agrees with "Ludwig van Beethoven"). An untagged artist
+/// never disagrees, and a file that pairs by its own MusicBrainz ids is
+/// never judged by its text.
+fn other_artist<'a>(
+    target: &Target,
+    landing: &'a Landing,
+    found: &FoundRelease,
+    pair: &TrackPair,
+) -> Option<(&'a str, String)> {
+    if pair.support == Support::EmbeddedId {
+        return None;
+    }
+    let file = landing.audio.get(pair.local)?;
+    let track = found.release.tracks.get(pair.track)?;
+    let tagged = file.tag.artist.trim();
+    if tagged.is_empty() {
+        return None;
+    }
+    let credits = [
+        target.artist_name.clone(),
+        found.release.artist_text(),
+        credit_text(&track.artists),
+    ];
+    let known: Vec<&String> = credits
+        .iter()
+        .filter(|name| !name.trim().is_empty() && !is_various(name))
+        .collect();
+    let agrees = known.iter().any(|name| {
+        string_dist(tagged, name) <= NAME_GATE
+            || artist_subset(tagged, name)
+            || words_within(tagged, name)
+    });
+    let first = known.first()?;
+    (!agrees).then(|| (tagged, (*first).clone()))
+}
+
+/// Whether the file of `pair` lasts as long as its track, within what one
+/// master's copies differ by.
+fn same_master(landing: &Landing, found: &FoundRelease, pair: &TrackPair) -> bool {
+    let seconds = landing
+        .audio
+        .get(pair.local)
+        .and_then(|file| file.header.duration_seconds);
+    let expected = found
+        .release
+        .tracks
+        .get(pair.track)
+        .and_then(|track| track.length_ms);
+    match (seconds, expected) {
+        (Some(seconds), Some(ms)) => (seconds - ms as f64 / 1000.0).abs() <= SAME_MASTER_SECS,
+        _ => false,
+    }
 }
 
 /// Whether one name's distinctive words all appear in the other's.
@@ -2871,5 +2907,105 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// A song fetched on its own, tagged with another artist, with the
+    /// requested title and 13 s longer than the track, is another artist's
+    /// song of that title: its tag is no evidence of the artist, so it
+    /// holds unless AcoustID hears the requested recording. Tagged with
+    /// the requested artist, within one master's length, or as an album's
+    /// file, it passes on its tag as before.
+    #[test]
+    fn a_lone_song_tagged_with_another_artist_needs_its_sound() {
+        let rel = test_release(
+            "Harbor Lights",
+            "Harbor Lights",
+            Some("2017"),
+            &[
+                ("rec-1", "Morning", 1, Some(240_000), &[]),
+                ("rec-2", "Hold On", 2, Some(273_000), &[]),
+            ],
+        );
+        let song = Target {
+            artist_name: "Harbor Lights".to_owned(),
+            album_title: "Harbor Lights".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            is_track: true,
+            recording_mbid: Some("rec-2".to_owned()),
+            track_title: Some("Hold On".to_owned()),
+            ..Target::default()
+        };
+        let landing = |artist: &str, seconds: f64| Landing {
+            audio: vec![landed_track(
+                "/dl/The Sea Collection/02 Hold On.flac",
+                artist,
+                None,
+                "The Sea Collection",
+                "Hold On",
+                2,
+                None,
+                Some(seconds),
+                &[],
+            )],
+            ..Landing::default()
+        };
+        let evidence = |target: &Target,
+                        landing: &Landing,
+                        heard: Option<&HashMap<String, Vec<String>>>| {
+            let local = super::super::matching::local_album(&landing.audio, target);
+            let summary =
+                super::super::matching::choose(&local, vec![rel.clone()], &HashMap::new(), target);
+            let policy = QualityPolicy::default();
+            ArtistEvidence.check(&Subject {
+                target,
+                landing,
+                policy: &policy,
+                matched: Some(&summary),
+                heard,
+            })
+        };
+        let held = |verdict: &Verdict| {
+            matches!(
+                verdict,
+                Verdict::Hold {
+                    code: Reason::NoArtistEvidence,
+                    ..
+                }
+            )
+        };
+
+        let other = landing("The Wanderers", 286.0);
+        assert!(held(&evidence(&song, &other, None)), "no AcoustID answer");
+        let elsewhere = HashMap::from([("0".to_owned(), vec!["rec-other".to_owned()])]);
+        assert!(held(&evidence(&song, &other, Some(&elsewhere))));
+        let requested = HashMap::from([("0".to_owned(), vec!["rec-2".to_owned()])]);
+        assert!(!held(&evidence(&song, &other, Some(&requested))), "heard");
+
+        for (case, target, landing) in [
+            ("its own artist", &song, landing("Harbor Lights", 286.0)),
+            (
+                "one master's length",
+                &song,
+                landing("The Wanderers", 274.5),
+            ),
+            (
+                "an album's file",
+                &Target {
+                    is_track: false,
+                    recording_mbid: None,
+                    track_title: None,
+                    ..song.clone()
+                },
+                other.clone(),
+            ),
+        ] {
+            assert!(
+                matches!(
+                    evidence(target, &landing, None),
+                    Verdict::Accept { note: None }
+                ),
+                "{case}"
+            );
+        }
     }
 }

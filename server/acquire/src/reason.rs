@@ -357,7 +357,7 @@ impl Reason {
                 "The files do not match the album closely enough to import them safely."
             }
             Self::NoArtistEvidence => {
-                "The files have no artist tags, and nothing shows they are by this artist."
+                "Nothing shows the files are by this artist: they have no artist tags, or a song on its own is tagged with someone else."
             }
             Self::MostlyUnmatched => "Most files do not belong to any track of the album.",
             Self::TagMismatch => {
@@ -517,7 +517,7 @@ impl Reason {
                 "Review the held files: import the right ones where Import is offered, discard the rest."
             }
             Self::NoArtistEvidence => {
-                "Listen to the held files and import the right ones. With an AcoustID key (Settings > Library), untagged files are checked by their sound."
+                "Listen to the held files and import the right ones. With an AcoustID key (Settings > Library), such files are checked by their sound."
             }
             Self::MostlyUnmatched => {
                 "Review the held files: import the ones that are right, discard the rest."
