@@ -103,6 +103,17 @@ pub struct PlayerTrack {
 /// streamable tracks crediting it (`artist_durations`).
 pub type ArtistTracks = HashMap<String, (f64, u64)>;
 
+/// One live album-artist credit on an album, in tag position order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumArtistCredit {
+    /// Local artist id.
+    pub artist_id: String,
+    /// Artist display name.
+    pub name: String,
+    /// Linked MusicBrainz artist id, when identified.
+    pub artist_mbid: Option<String>,
+}
+
 /// One album with the extra facts players show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerAlbum {
@@ -783,7 +794,8 @@ fn track_filters(query: &TrackQuery, played: Option<&str>) -> Result<TrackFilter
         values.push(text(album));
     }
     if !query.album_artist_ids.is_empty() {
-        values.push(id_list(&query.album_artist_ids)?);
+        let artists = id_list(&query.album_artist_ids)?;
+        values.extend([artists.clone(), artists]);
     }
     // Either bound leaves out the tracks with no year, as one comparison
     // would; the other bound is then open.
@@ -853,10 +865,12 @@ fn album_filters(
 ) -> Result<Filters<AlbumShape>, StoreError> {
     let mut values = Vec::new();
     if let Some(artist) = &query.artist_id {
-        values.push(text(artist));
+        let artist = text(artist);
+        values.extend([artist.clone(), artist]);
     }
     if !query.album_artist_ids.is_empty() {
-        values.push(id_list(&query.album_artist_ids)?);
+        let artists = id_list(&query.album_artist_ids)?;
+        values.extend([artists.clone(), artists]);
     }
     let scoped = query.q.is_some() || query.year_from.is_some() || query.year_to.is_some();
     if scoped {
@@ -868,7 +882,7 @@ fn album_filters(
     }
     if !query.appears_on.is_empty() {
         let appears = id_list(&query.appears_on)?;
-        values.extend([appears.clone(), appears]);
+        values.extend([appears.clone(), appears.clone(), appears]);
     }
     let genre = query.genre.as_deref().map(|genre| fold_text(genre.trim()));
     if let Some(genre) = &genre {
@@ -2048,7 +2062,8 @@ impl LocalCatalog {
         let mut out = HashMap::with_capacity(ids.len());
         for chunk in ids.chunks(500) {
             let len = ListLen::new(chunk.len());
-            let values = joined(&[&id_values(chunk), &id_values(chunk)]);
+            let chunk_values = id_values(chunk);
+            let values = joined(&[&chunk_values, &chunk_values, &chunk_values]);
             let found: Vec<(String, f64, i64)> = self
                 .read("player.artist_durations", move |conn| {
                     rows(conn, &sql::player_artist_durations(len), &values, |row| {
@@ -2061,6 +2076,50 @@ impl LocalCatalog {
                     .into_iter()
                     .map(|(id, seconds, count)| (id, (seconds, unsigned(count)))),
             );
+        }
+        Ok(out)
+    }
+
+    /// Live album-artist credits for `album_ids`, keyed by local album id,
+    /// deduplicated per `(album_id, artist_id)` while preserving first-seen
+    /// position order. Albums with no `local_album_artists` rows are absent.
+    pub async fn album_artist_credits(
+        &self,
+        album_ids: &[String],
+    ) -> Result<HashMap<String, Vec<AlbumArtistCredit>>, StoreError> {
+        if album_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut unique = album_ids.to_vec();
+        unique.sort();
+        unique.dedup();
+        let mut out: HashMap<String, Vec<AlbumArtistCredit>> = HashMap::with_capacity(unique.len());
+        for chunk in unique.chunks(500) {
+            let len = ListLen::new(chunk.len());
+            let values = id_values(chunk);
+            let found = self
+                .read("player.album_artist_credits", move |conn| {
+                    rows(
+                        conn,
+                        &sql::album_artist_credits(len),
+                        &values,
+                        sql::AlbumArtistCreditRow::read,
+                    )
+                })
+                .await?;
+            for row in found {
+                let list = out.entry(row.album_id).or_default();
+                if !list
+                    .iter()
+                    .any(|existing| existing.artist_id == row.artist_id)
+                {
+                    list.push(AlbumArtistCredit {
+                        artist_id: row.artist_id,
+                        name: row.name,
+                        artist_mbid: row.artist_mbid,
+                    });
+                }
+            }
         }
         Ok(out)
     }

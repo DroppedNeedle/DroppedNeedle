@@ -284,12 +284,7 @@ impl<'a> Builder<'a> {
             Some(rg) => Some(self.ids.to_jf("album", rg).await),
             None => None,
         };
-        let album_artist = t.album_artist_id.as_deref().or(t.artist_id.as_deref());
         let artist_jf = match t.artist_id.as_deref() {
-            Some(m) => Some(self.ids.to_jf("artist", m).await),
-            None => None,
-        };
-        let album_artist_jf = match album_artist {
             Some(m) => Some(self.ids.to_jf("artist", m).await),
             None => None,
         };
@@ -313,7 +308,21 @@ impl<'a> Builder<'a> {
         );
         // Jellyfin emits these as a (possibly empty) array, never null;
         // strict clients (Manet) require them present.
-        dto.album_artists = Some(
+        let album_artists = if !t.album_artists.is_empty() {
+            let mut pairs = Vec::with_capacity(t.album_artists.len());
+            for credit in &t.album_artists {
+                pairs.push(NameGuidPair {
+                    name: credit.name.clone(),
+                    id: self.ids.to_jf("artist", &credit.artist_id).await,
+                });
+            }
+            pairs
+        } else {
+            let album_artist = t.album_artist_id.as_deref().or(t.artist_id.as_deref());
+            let album_artist_jf = match album_artist {
+                Some(m) => Some(self.ids.to_jf("artist", m).await),
+                None => None,
+            };
             match (&t.album_artist_name, &t.artist_name, album_artist_jf) {
                 (Some(name), _, Some(id)) | (None, Some(name), Some(id)) => {
                     vec![NameGuidPair {
@@ -322,8 +331,9 @@ impl<'a> Builder<'a> {
                     }]
                 }
                 _ => Vec::new(),
-            },
-        );
+            }
+        };
+        dto.album_artists = Some(album_artists);
         dto.artist_items = Some(match (&t.artist_name, artist_jf) {
             (Some(name), Some(id)) => vec![NameGuidPair {
                 name: name.clone(),
@@ -366,10 +376,6 @@ impl<'a> Builder<'a> {
     /// Album → `MusicAlbum` DTO.
     pub async fn album(&self, a: &AlbumView) -> BaseItemDto {
         let album_id = self.ids.to_jf("album", &a.id).await;
-        let artist_jf = match a.artist_id.as_deref() {
-            Some(m) => Some(self.ids.to_jf("artist", m).await),
-            None => None,
-        };
         let tag = a.image_tag.clone();
         let mut dto = base(album_id.clone(), a.title.clone(), self.server_id);
         dto.item_type = "MusicAlbum".to_owned();
@@ -380,16 +386,35 @@ impl<'a> Builder<'a> {
         dto.premiere_date = premiere_date(a.year, a.release_date.as_deref());
         dto.child_count = Some(a.track_count);
         dto.album_artist = a.artist_name.clone();
-        let pair = match (&a.artist_name, artist_jf) {
-            (Some(name), Some(id)) => vec![NameGuidPair {
-                name: name.clone(),
-                id,
-            }],
-            _ => Vec::new(),
+        let (pairs, names) = if !a.album_artists.is_empty() {
+            let mut pairs = Vec::with_capacity(a.album_artists.len());
+            let mut names = Vec::with_capacity(a.album_artists.len());
+            for credit in &a.album_artists {
+                pairs.push(NameGuidPair {
+                    name: credit.name.clone(),
+                    id: self.ids.to_jf("artist", &credit.artist_id).await,
+                });
+                names.push(credit.name.clone());
+            }
+            (pairs, names)
+        } else {
+            let artist_jf = match a.artist_id.as_deref() {
+                Some(m) => Some(self.ids.to_jf("artist", m).await),
+                None => None,
+            };
+            let pairs = match (&a.artist_name, artist_jf) {
+                (Some(name), Some(id)) => vec![NameGuidPair {
+                    name: name.clone(),
+                    id,
+                }],
+                _ => Vec::new(),
+            };
+            let names = a.artist_name.clone().map(|n| vec![n]).unwrap_or_default();
+            (pairs, names)
         };
-        dto.album_artists = Some(pair.clone());
-        dto.artist_items = Some(pair);
-        dto.artists = Some(a.artist_name.clone().map(|n| vec![n]).unwrap_or_default());
+        dto.album_artists = Some(pairs.clone());
+        dto.artist_items = Some(pairs);
+        dto.artists = Some(names);
         dto.genres = Some(a.genre.clone().map(|g| vec![g]).unwrap_or_default());
         if let Some(tag) = tag {
             dto.image_tags.insert("Primary".to_owned(), tag);

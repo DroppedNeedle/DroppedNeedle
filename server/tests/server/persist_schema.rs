@@ -574,6 +574,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0200_play_history_user_artist.sql",
         "14f4cfe6ef6ff5c0d2fc3c03a524b3504bed471a8eda1fcabe887da37f4d329a",
     ),
+    (
+        "0201_multi_album_artist_ownership.sql",
+        "f6e1230ad6cc9ac2fcc20bc08985d1d05dd032d3da9178a8db5d687891bab09b",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -9278,4 +9282,155 @@ fn play_history_user_artist_upgrade_indexes_artist_plays() {
     );
     assert_eq!(partial, ["library_play_history 1"]);
     assert_eq!(columns, ["user_id", "local_artist_id", "played_at"]);
+}
+
+/// 0201 updates the artist-count and artist-album-credit read models so
+/// every artist in `local_album_artists` owns the album, backfills existing
+/// co-album-artists through the shared refresh views, and keeps both read
+/// models accurate across subsequent inserts, updates and deletes.
+#[test]
+fn multi_album_artist_ownership_upgrade_backfills_and_tracks_credits() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 201)
+        .expect("migration 0201 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 200);
+
+    connection
+        .execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES
+                 ('alan', 'Alan Menken', 'alan menken', 'person', 1, 1),
+                 ('howard', 'Howard Ashman', 'howard ashman', 'person', 2, 2),
+                 ('tim', 'Tim Rice', 'tim rice', 'person', 3, 3),
+                 ('robin', 'Robin Williams', 'robin williams', 'person', 4, 4),
+                 ('new_co', 'New Co', 'new co', 'person', 5, 5);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_name, album_artist_name_folded, album_artist_id, year,
+                 grouping_source, created_at, updated_at) VALUES
+                 ('al1', 'r1', 'g1', 'Aladdin', 'aladdin',
+                  'Alan Menken, Howard Ashman & Tim Rice', 'alan menken, howard ashman & tim rice',
+                  'alan', 1992, 'automatic', 10, 10);
+             INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) VALUES
+                 ('al1', 0, 'alan', 'main'),
+                 ('al1', 1, 'howard', 'main'),
+                 ('al1', 2, 'tim', 'main');
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                 artist_name, artist_name_folded, album_title, album_title_folded,
+                 album_artist_name, album_artist_name_folded, disc_number, track_number, year,
+                 duration_seconds, file_format, availability, ingest_source, imported_at,
+                 membership_source) VALUES
+                 ('t1', 'al1', 'r1', '/m/01.flac', '01.flac', 'h1', 1000, 1, 's1',
+                  'Friend Like Me', 'friend like me', 'Robin Williams', 'robin williams',
+                  'Aladdin', 'aladdin', 'Alan Menken, Howard Ashman & Tim Rice',
+                  'alan menken, howard ashman & tim rice', 1, 1, 1992, 148.0, 'flac',
+                  'indexed', 'scan', 10, 'automatic');
+             INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) VALUES
+                 ('t1', 0, 'alan', 'main'),
+                 ('t1', 1, 'howard', 'main'),
+                 ('t1', 2, 'robin', 'guest');",
+        )
+        .unwrap();
+
+    let counts = |conn: &Connection| {
+        texts(
+            conn,
+            "SELECT local_artist_id || ':' || album_count || ':' || appearance_count \
+             FROM library_artist_counts ORDER BY local_artist_id",
+            [],
+        )
+    };
+    let credits = |conn: &Connection| {
+        texts(
+            conn,
+            "SELECT local_artist_id || ':' || local_album_id || ':' || indexed_tracks || ':' || live || ':' || appearance \
+             FROM library_artist_album_credits ORDER BY local_artist_id, local_album_id",
+            [],
+        )
+    };
+
+    // Before 0201: co-album-artists have album_count = 0 and Howard is counted as an appearance.
+    assert_eq!(
+        counts(&connection),
+        ["alan:1:0", "howard:0:1", "robin:0:1", "tim:0:0"]
+    );
+    assert_eq!(
+        credits(&connection),
+        ["alan:al1:1:1:0", "howard:al1:1:1:1", "robin:al1:1:1:1"]
+    );
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 201);
+
+    // After 0201 backfill: Alan, Howard and Tim each own 1 album; Howard is no longer an appearance;
+    // track-only guest Robin stays an appearance.
+    assert_eq!(
+        counts(&connection),
+        ["alan:1:0", "howard:1:0", "robin:0:1", "tim:1:0"]
+    );
+    assert_eq!(
+        credits(&connection),
+        ["alan:al1:1:1:0", "howard:al1:1:1:0", "robin:al1:1:1:1"]
+    );
+
+    // Live INSERT on local_album_artists for an artist already in library_artist_counts with an appearance.
+    connection
+        .execute(
+            "INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+             VALUES ('al1', 3, 'robin', 'main')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        counts(&connection),
+        ["alan:1:0", "howard:1:0", "robin:1:0", "tim:1:0"]
+    );
+    assert_eq!(
+        credits(&connection),
+        ["alan:al1:1:1:0", "howard:al1:1:1:0", "robin:al1:1:1:0"]
+    );
+
+    // Live UPDATE on local_album_artists moves ownership from Robin to New Co.
+    connection
+        .execute(
+            "UPDATE local_album_artists SET local_artist_id = 'new_co' \
+             WHERE local_album_id = 'al1' AND position = 3",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        counts(&connection),
+        [
+            "alan:1:0",
+            "howard:1:0",
+            "new_co:1:0",
+            "robin:0:1",
+            "tim:1:0"
+        ]
+    );
+    assert_eq!(
+        credits(&connection),
+        ["alan:al1:1:1:0", "howard:al1:1:1:0", "robin:al1:1:1:1"]
+    );
+
+    // Live DELETE on local_album_artists removes New Co (no track credits) and restores Howard's appearance.
+    connection
+        .execute_batch(
+            "DELETE FROM local_album_artists WHERE local_album_id = 'al1' AND position = 3;
+             DELETE FROM local_album_artists WHERE local_album_id = 'al1' AND position = 1;",
+        )
+        .unwrap();
+    assert_eq!(
+        counts(&connection),
+        ["alan:1:0", "howard:0:1", "robin:0:1", "tim:1:0"]
+    );
+    assert_eq!(
+        credits(&connection),
+        ["alan:al1:1:1:0", "howard:al1:1:1:1", "robin:al1:1:1:1"]
+    );
 }

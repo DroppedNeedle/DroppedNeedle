@@ -23,6 +23,7 @@
 //!   (presence and scrobble forwarding).
 
 use droppedneedle_auth::compat_auth::jellyfin::{JellyfinUser, PolicyFacts, effective_name};
+use droppedneedle_catalog::local::player::AlbumArtistCredit;
 
 use super::models::UserDto;
 
@@ -100,6 +101,8 @@ pub struct TrackView {
     pub album_artist_name: Option<String>,
     /// Local id of the album artist.
     pub album_artist_id: Option<String>,
+    /// All credited live album artists in tag position order.
+    pub album_artists: Vec<AlbumArtistCredit>,
     pub genre: Option<String>,
     pub file_format: Option<String>,
     /// Source bitrate in kbps.
@@ -189,6 +192,8 @@ pub struct AlbumView {
     pub artist_name: Option<String>,
     /// Local id of the album artist.
     pub artist_id: Option<String>,
+    /// All credited live album artists in tag position order.
+    pub album_artists: Vec<AlbumArtistCredit>,
     pub year: Option<i32>,
     /// Original release date, `YYYY[-MM[-DD]]`, when the catalog has one.
     pub release_date: Option<String>,

@@ -143,6 +143,17 @@ pub struct ViewArtist {
     pub provider_identity_projected: bool,
 }
 
+/// One credited album artist on a view row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ViewAlbumArtist {
+    /// Local artist id.
+    pub artist_id: String,
+    /// Artist display name.
+    pub name: String,
+    /// Linked MusicBrainz artist id, when identified.
+    pub musicbrainz_artist_id: Option<String>,
+}
+
 /// Album row seen by the converters.
 #[derive(Debug, Clone, Default)]
 pub struct ViewAlbum {
@@ -154,6 +165,8 @@ pub struct ViewAlbum {
     pub artist_name: Option<String>,
     /// Album artist mbid.
     pub artist_mbid: Option<String>,
+    /// All credited live album artists in tag position order.
+    pub album_artists: Vec<ViewAlbumArtist>,
     /// Track count.
     pub track_count: Option<i64>,
     /// Songs the album's release has (`releaseSongCount`), when known.
@@ -216,6 +229,8 @@ pub struct ViewTrack {
     pub album_artist_name: Option<String>,
     /// Album artist mbid.
     pub album_artist_mbid: Option<String>,
+    /// All credited live album artists in tag position order.
+    pub album_artists: Vec<ViewAlbumArtist>,
     /// Track number (0 sorts as missing).
     pub track_number: i64,
     /// Disc number (0 sorts as missing).
@@ -354,8 +369,26 @@ pub fn to_artist_file(view: &ViewArtist, image_url: Option<String>) -> SArtist {
     }
 }
 
-/// The album artist as the one-entry list `artists` carries.
+/// Credited album artists as the `artists` list carries them, falling back
+/// to the primary album artist when no credit rows were loaded.
 fn album_artists(view: &ViewAlbum) -> Option<Vec<SArtistID3>> {
+    if !view.album_artists.is_empty() {
+        return Some(
+            view.album_artists
+                .iter()
+                .map(|credit| SArtistID3 {
+                    id: encode(IdKind::Artist, &credit.artist_id),
+                    name: if credit.name.is_empty() {
+                        "Unknown Artist".to_owned()
+                    } else {
+                        credit.name.clone()
+                    },
+                    musicBrainzId: credit.musicbrainz_artist_id.clone(),
+                    ..SArtistID3::default()
+                })
+                .collect(),
+        );
+    }
     view.artist_mbid.as_ref().map(|mbid| {
         vec![SArtistID3 {
             id: encode(IdKind::Artist, mbid),
@@ -452,18 +485,38 @@ pub fn to_child(view: &ViewTrack, transcode_hint: Option<(&str, &str)>) -> SChil
             .or_else(|| (!view.provider_identity_projected).then(|| mbid.clone())),
         ..SArtistID3::default()
     });
-    let album_artist = view.album_artist_mbid.as_ref().map(|mbid| SArtistID3 {
-        id: encode(IdKind::Artist, mbid),
-        name: view
-            .album_artist_name
-            .clone()
-            .unwrap_or_else(|| "Unknown Artist".to_owned()),
-        musicBrainzId: view
-            .musicbrainz_album_artist_id
-            .clone()
-            .or_else(|| (!view.provider_identity_projected).then(|| mbid.clone())),
-        ..SArtistID3::default()
-    });
+    let album_artists = if !view.album_artists.is_empty() {
+        Some(
+            view.album_artists
+                .iter()
+                .map(|credit| SArtistID3 {
+                    id: encode(IdKind::Artist, &credit.artist_id),
+                    name: if credit.name.is_empty() {
+                        "Unknown Artist".to_owned()
+                    } else {
+                        credit.name.clone()
+                    },
+                    musicBrainzId: credit.musicbrainz_artist_id.clone(),
+                    ..SArtistID3::default()
+                })
+                .collect(),
+        )
+    } else {
+        view.album_artist_mbid.as_ref().map(|mbid| {
+            vec![SArtistID3 {
+                id: encode(IdKind::Artist, mbid),
+                name: view
+                    .album_artist_name
+                    .clone()
+                    .unwrap_or_else(|| "Unknown Artist".to_owned()),
+                musicBrainzId: view
+                    .musicbrainz_album_artist_id
+                    .clone()
+                    .or_else(|| (!view.provider_identity_projected).then(|| mbid.clone())),
+                ..SArtistID3::default()
+            }]
+        })
+    };
     let genres: Vec<SItemGenre> = view
         .genre
         .as_deref()
@@ -524,7 +577,7 @@ pub fn to_child(view: &ViewTrack, transcode_hint: Option<(&str, &str)>) -> SChil
         genres: Some(genres),
         artists: track_artist.map(|artist| vec![artist]),
         displayArtist: (!view.artist_name.is_empty()).then(|| view.artist_name.clone()),
-        albumArtists: album_artist.map(|artist| vec![artist]),
+        albumArtists: album_artists,
         displayAlbumArtist: view.album_artist_name.clone(),
         replayGain: Some(SReplayGain {
             trackGain: view.replaygain_track_gain,

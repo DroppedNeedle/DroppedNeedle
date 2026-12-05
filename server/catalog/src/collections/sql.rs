@@ -951,8 +951,14 @@ pub(super) fn mark_play(tracks: MarkTracks, played: bool) -> String {
              AND id NOT IN (SELECT alias FROM local_track_aliases)"
         }
         MarkTracks::AlbumArtist => {
-            "SELECT t.id FROM local_tracks t JOIN local_albums a ON a.id = t.local_album_id \
-             WHERE +t.availability = 'indexed' AND a.album_artist_id = ?3"
+            "SELECT t.id FROM ( \
+             SELECT la.id AS id FROM local_albums la WHERE la.album_artist_id = ?3 \
+             UNION \
+             SELECT laa.local_album_id AS id FROM local_album_artists laa \
+             WHERE laa.local_artist_id = ?3) owned \
+             JOIN local_albums a ON a.id = owned.id \
+             JOIN local_tracks t ON t.local_album_id = a.id \
+             WHERE +t.availability = 'indexed' AND +a.retired_into_album_id IS NULL"
         }
     };
     let (values, update) = if played {
@@ -1004,7 +1010,7 @@ mod plan_tests {
         )
         .await
         .unwrap();
-        let (covers_plan, membership_plan) = runtime
+        let (covers_plan, membership_plan, mark_artist_plan) = runtime
             .db()
             .read("test.plan.collections", |conn| {
                 let covers = explain(conn, LIST_COVERS.text(), &[&"u1", &4_i64]);
@@ -1013,7 +1019,12 @@ mod plan_tests {
                     MEMBERSHIP.text(),
                     &[&"u1", &r#"[["Song","Artist","Album"]]"#],
                 );
-                Ok::<_, droppedneedle_kernel::db::DbError>((covers, membership))
+                let mark_artist = explain(
+                    conn,
+                    &mark_play(MarkTracks::AlbumArtist, true),
+                    &[&"u1", &1000_i64, &"a1"],
+                );
+                Ok::<_, droppedneedle_kernel::db::DbError>((covers, membership, mark_artist))
             })
             .await
             .unwrap();
@@ -1026,6 +1037,15 @@ mod plan_tests {
             !membership_plan.contains("SCAN t")
                 && !membership_plan.contains("SCAN catalog_playlist_tracks"),
             "MEMBERSHIP must drive catalog_playlist_tracks by readable playlist_id:\n{membership_plan}"
+        );
+        assert!(
+            !mark_artist_plan.contains("SCAN local_tracks")
+                && !mark_artist_plan.contains("SCAN t")
+                && !mark_artist_plan.contains("SCAN local_albums")
+                && !mark_artist_plan.contains("SCAN a")
+                && !mark_artist_plan.contains("SCAN la")
+                && !mark_artist_plan.contains("SCAN laa"),
+            "mark_play(AlbumArtist) must stay index-driven without scanning albums or tracks:\n{mark_artist_plan}"
         );
         runtime.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);

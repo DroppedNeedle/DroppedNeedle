@@ -166,6 +166,7 @@ fn album_filter_values(filter: &AlbumFilter) -> Vec<Value> {
         pattern.clone(),
         pattern,
         artist.clone(),
+        artist.clone(),
         artist,
         decade.clone(),
         decade.clone(),
@@ -923,20 +924,17 @@ impl LocalCatalog {
         &self,
         ids: &[String],
     ) -> Result<(HashMap<String, (u64, u64)>, HashMap<String, Credits>), StoreError> {
-        let values = texts(ids);
+        let len = ListLen::new(ids.len());
+        let mut values = texts(ids);
+        values.extend(texts(ids));
         let albums = self
             .read("library.artists.list", move |conn| {
-                rows(
-                    conn,
-                    &sql::artist_album_counts(ListLen::new(values.len())),
-                    &values,
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            (unsigned(row.get(1)?), unsigned(row.get(2)?)),
-                        ))
-                    },
-                )
+                rows(conn, &sql::artist_album_counts(len), &values, |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (unsigned(row.get(1)?), unsigned(row.get(2)?)),
+                    ))
+                })
             })
             .await?;
         let values = texts(ids);
@@ -985,7 +983,8 @@ impl LocalCatalog {
     ) -> Result<KeyedPage<AlbumRecord>, StoreError> {
         let keys = sql::title_keys();
         let artist = Value::Text(artist_id.to_owned());
-        let mut values = vec![artist.clone()];
+        let filter = vec![artist.clone(), artist];
+        let mut values = filter.clone();
         if let Some(key) = &after.key {
             values.extend(sql::after_values(&keys, key));
         }
@@ -996,7 +995,7 @@ impl LocalCatalog {
             .await?;
         let total: i64 = self
             .read("library.artists.albums.count", move |conn| {
-                scalar(conn, sql::LED_ALBUM_COUNT.text(), &[artist])
+                scalar(conn, sql::LED_ALBUM_COUNT.text(), &filter)
             })
             .await?;
         Ok(KeyedPage {
@@ -1016,7 +1015,7 @@ impl LocalCatalog {
     ) -> Result<KeyedPage<AlbumRecord>, StoreError> {
         let keys = sql::title_keys();
         let artist = Value::Text(artist_id.to_owned());
-        let filter = vec![artist.clone(), artist];
+        let filter = vec![artist.clone(), artist.clone(), artist];
         let mut values = filter.clone();
         if let Some(key) = &after.key {
             values.extend(sql::after_values(&keys, key));

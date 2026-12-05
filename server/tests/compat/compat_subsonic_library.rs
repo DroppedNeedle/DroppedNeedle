@@ -3412,3 +3412,186 @@ async fn stream_and_download_honour_etag_if_match_if_range_and_non_ascii() {
 
     rig.stop().await;
 }
+
+/// Multi-album-artist ownership and credits in Subsonic / OpenSubsonic:
+/// co-album-artists appear in `getArtists` / `search3`, `getArtist` lists the
+/// joint album under each co-album-artist, and `getAlbum`, `getAlbumList2`,
+/// `getSong` and `getMusicDirectory` expose the full joint display string and
+/// deduplicated `artists` / `albumArtists` arrays with local encoded IDs and
+/// optional MusicBrainz IDs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multi_album_artist_ownership_and_credits_in_subsonic() {
+    const HOWARD_MBID: &str = "11111111-2222-4333-8444-555555555555";
+    let rig = CompatApp::unscanned("subsonic-multi-album-artist").await;
+    rig.app
+        .seed(&format!(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) VALUES
+                 ('alan', 'Alan Menken', 'alan menken', 'person', 1000, 1000),
+                 ('howard', 'Howard Ashman', 'howard ashman', 'person', 1100, 1100),
+                 ('tim', 'Tim Rice', 'tim rice', 'person', 1200, 1200),
+                 ('robin', 'Robin Williams', 'robin williams', 'person', 1300, 1300);
+             INSERT INTO local_artist_external_identities
+                 (local_artist_id, provider, provider_artist_id, decision_source, selected_at)
+                 VALUES ('howard', 'musicbrainz', '{HOWARD_MBID}', 'manual', 1100);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_name, album_artist_name_folded, album_artist_id, year,
+                 grouping_source, created_at, updated_at) VALUES
+                 ('al-joint', 'r1', 'g-joint', 'Aladdin', 'aladdin',
+                  'Alan Menken, Howard Ashman & Tim Rice', 'alan menken, howard ashman & tim rice',
+                  'alan', 1992, 'automatic', 1000, 1000);
+             INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) VALUES
+                 ('al-joint', 0, 'alan', 'main'),
+                 ('al-joint', 1, 'howard', 'main'),
+                 ('al-joint', 2, 'tim', 'main'),
+                 ('al-joint', 3, 'howard', 'main');
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                 file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name,
+                 artist_name_folded, album_title, album_title_folded, album_artist_name,
+                 album_artist_name_folded, disc_number, track_number, year, duration_seconds,
+                 file_format, availability, ingest_source, imported_at, membership_source) VALUES
+                 ('tj1', 'al-joint', 'r1', '/m/01.flac', '01.flac', 'hj1', 4000000, 1, 'sj1',
+                  'Friend Like Me', 'friend like me', 'Robin Williams', 'robin williams',
+                  'Aladdin', 'aladdin', 'Alan Menken, Howard Ashman & Tim Rice',
+                  'alan menken, howard ashman & tim rice', 1, 1, 1992, 148.0, 'flac', 'indexed',
+                  'scan', 1000, 'automatic');
+             INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) VALUES
+                 ('tj1', 0, 'robin', 'main'),
+                 ('tj1', 1, 'howard', 'main');"
+        ))
+        .await;
+
+    let client = Client::player(&rig);
+
+    // 1) getArtists and search3 list all 3 album artists (not track-only guest Robin) with albumCount = 1.
+    let artists_resp = client.ok("getArtists", &[]).await;
+    let artists: Vec<Value> = artists_resp["artists"]["index"]
+        .as_array()
+        .expect("index")
+        .iter()
+        .flat_map(|idx| idx["artist"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let names: Vec<&str> = artists
+        .iter()
+        .map(|a| a["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["Alan Menken", "Howard Ashman", "Tim Rice"]);
+    for a in &artists {
+        assert_eq!(a["albumCount"], 1, "{a}");
+    }
+    let alan_id = id_of(&artists[0]);
+    let howard_id = id_of(&artists[1]);
+    let tim_id = id_of(&artists[2]);
+
+    let search_all = client
+        .ok(
+            "search3",
+            &[("query", ""), ("artistCount", "50"), ("albumCount", "50")],
+        )
+        .await;
+    let search_names: Vec<&str> = search_all["searchResult3"]["artist"]
+        .as_array()
+        .expect("search artists")
+        .iter()
+        .map(|a| a["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(search_names, ["Alan Menken", "Howard Ashman", "Tim Rice"]);
+
+    // 2) getArtist returns the joint album for position 1 (Howard) and position 2 (Tim).
+    let mut album_id = String::new();
+    for (label, id) in [("howard", &howard_id), ("tim", &tim_id)] {
+        let artist = client.ok("getArtist", &[("id", id)]).await;
+        assert_eq!(artist["artist"]["albumCount"], 1, "{label}: {artist}");
+        let albums = artist["artist"]["album"].as_array().expect("artist albums");
+        assert_eq!(albums.len(), 1, "{label}: {artist}");
+        assert_eq!(albums[0]["name"], "Aladdin");
+        assert_eq!(
+            albums[0]["displayArtist"],
+            "Alan Menken, Howard Ashman & Tim Rice"
+        );
+        album_id = id_of(&albums[0]);
+    }
+
+    let check_artist_credits = |list: &Value, context: &str| {
+        let arr = list
+            .as_array()
+            .unwrap_or_else(|| panic!("{context}: {list}"));
+        assert_eq!(
+            arr.len(),
+            3,
+            "{context} should have 3 deduplicated album artists: {list}"
+        );
+        assert_eq!(arr[0]["id"], alan_id, "{context} pos 0 id");
+        assert_eq!(arr[0]["name"], "Alan Menken", "{context} pos 0 name");
+        assert!(
+            arr[0].get("musicBrainzId").is_none(),
+            "{context} pos 0 unlinked mbid"
+        );
+
+        assert_eq!(arr[1]["id"], howard_id, "{context} pos 1 local encoded id");
+        assert_eq!(arr[1]["name"], "Howard Ashman", "{context} pos 1 name");
+        assert_eq!(
+            arr[1]["musicBrainzId"], HOWARD_MBID,
+            "{context} pos 1 linked mbid"
+        );
+
+        assert_eq!(arr[2]["id"], tim_id, "{context} pos 2 id");
+        assert_eq!(arr[2]["name"], "Tim Rice", "{context} pos 2 name");
+        assert!(
+            arr[2].get("musicBrainzId").is_none(),
+            "{context} pos 2 unlinked mbid"
+        );
+    };
+
+    // 3) getAlbum and getAlbumList2 emit full joint displayArtist and all 3 artists; songs emit albumArtists.
+    let album_resp = client.ok("getAlbum", &[("id", &album_id)]).await;
+    let album = &album_resp["album"];
+    assert_eq!(
+        album["displayArtist"],
+        "Alan Menken, Howard Ashman & Tim Rice"
+    );
+    assert_eq!(album["artistId"], alan_id);
+    check_artist_credits(&album["artists"], "getAlbum.artists");
+
+    let songs = album["song"].as_array().expect("album songs");
+    assert_eq!(songs.len(), 1);
+    let song_id = id_of(&songs[0]);
+    assert_eq!(
+        songs[0]["displayAlbumArtist"],
+        "Alan Menken, Howard Ashman & Tim Rice"
+    );
+    check_artist_credits(&songs[0]["albumArtists"], "getAlbum.song.albumArtists");
+
+    let song_resp = client.ok("getSong", &[("id", &song_id)]).await;
+    assert_eq!(
+        song_resp["song"]["displayAlbumArtist"],
+        "Alan Menken, Howard Ashman & Tim Rice"
+    );
+    check_artist_credits(&song_resp["song"]["albumArtists"], "getSong.albumArtists");
+
+    let list_resp = client
+        .ok("getAlbumList2", &[("type", "alphabeticalByName")])
+        .await;
+    let listed = list_resp["albumList2"]["album"].as_array().expect("albums");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0]["displayArtist"],
+        "Alan Menken, Howard Ashman & Tim Rice"
+    );
+    check_artist_credits(&listed[0]["artists"], "getAlbumList2.artists");
+
+    // 4) Directory view (to_album_child) also carries all 3 artists for co-album-artist Howard.
+    let dir_resp = client.ok("getMusicDirectory", &[("id", &howard_id)]).await;
+    let children = dir_resp["directory"]["child"].as_array().expect("children");
+    assert_eq!(children.len(), 1);
+    assert_eq!(
+        children[0]["displayArtist"],
+        "Alan Menken, Howard Ashman & Tim Rice"
+    );
+    check_artist_credits(&children[0]["artists"], "getMusicDirectory.artists");
+    check_artist_credits(
+        &children[0]["albumArtists"],
+        "getMusicDirectory.albumArtists",
+    );
+
+    rig.stop().await;
+}

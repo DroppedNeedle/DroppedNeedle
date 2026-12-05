@@ -23,12 +23,15 @@ use crate::subsonic::records::{
     PlaylistRecord, PlaylistSummary, QueueState, ScanStatusData, TranscodeDecisionData,
 };
 use crate::subsonic::share::ShareSigner;
-use crate::subsonic::views::{ViewAlbum, ViewArtist, ViewGenre, ViewRating, ViewTrack};
+use crate::subsonic::views::{
+    ViewAlbum, ViewAlbumArtist, ViewArtist, ViewGenre, ViewRating, ViewTrack,
+};
 use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_catalog::collections::service::{SavedPlaylist, Visible};
 use droppedneedle_catalog::collections::store::ratings::{ItemRating, RatedKind};
 use droppedneedle_catalog::local::player::{
-    AlbumIds, AlbumOrder, AlbumQuery, PlayerAlbum, PlayerIds, PlayerTrack, TrackOrder, TrackQuery,
+    AlbumArtistCredit, AlbumIds, AlbumOrder, AlbumQuery, PlayerAlbum, PlayerIds, PlayerTrack,
+    TrackOrder, TrackQuery,
 };
 use droppedneedle_catalog::local::stores::ArtistRecord;
 use droppedneedle_kernel::runtime_config::Crypto;
@@ -80,6 +83,17 @@ fn kind_name(kind: IdKind) -> &'static str {
     }
 }
 
+fn view_album_artists(credits: &[AlbumArtistCredit]) -> Vec<ViewAlbumArtist> {
+    credits
+        .iter()
+        .map(|credit| ViewAlbumArtist {
+            artist_id: credit.artist_id.clone(),
+            name: credit.name.clone(),
+            musicbrainz_artist_id: credit.artist_mbid.clone(),
+        })
+        .collect()
+}
+
 /// A track as the converters see it. `local_first` is the local-art
 /// setting its cover version is worked out under.
 fn view_track(track: PlayerTrack, local_first: bool) -> ViewTrack {
@@ -97,6 +111,7 @@ fn view_track(track: PlayerTrack, local_first: bool) -> ViewTrack {
         artist_mbid: track.artist_id,
         album_artist_name: track.album_artist_name,
         album_artist_mbid: Some(track.album_artist_id),
+        album_artists: Vec::new(),
         track_number: track.track_number,
         disc_number: track.disc_number,
         year: track.year,
@@ -164,6 +179,7 @@ fn view_album(album: PlayerAlbum, ids: &PlayerIds, local_first: bool) -> ViewAlb
         title: record.title,
         artist_name: Some(record.artist_name),
         artist_mbid: Some(record.artist_id),
+        album_artists: Vec::new(),
         track_count: Some(record.track_count as i64),
         release_song_count: None,
         total_duration_seconds: Some(record.total_duration_seconds),
@@ -298,9 +314,27 @@ impl SubsonicStore {
         tracks: Vec<PlayerTrack>,
     ) -> Result<Vec<ViewTrack>, CompatError> {
         let local_first = self.library.local_art_first();
+        let mut album_ids: Vec<String> =
+            tracks.iter().map(|track| track.album_id.clone()).collect();
+        album_ids.sort();
+        album_ids.dedup();
+        let album_credits = if album_ids.is_empty() {
+            HashMap::new()
+        } else {
+            self.library.album_artist_credits(&album_ids).await?
+        };
         let mut views = tracks
             .into_iter()
-            .map(|track| view_track(track, local_first))
+            .map(|track| {
+                let credits = album_credits
+                    .get(&track.album_id)
+                    .map(|list| view_album_artists(list))
+                    .unwrap_or_default();
+                ViewTrack {
+                    album_artists: credits,
+                    ..view_track(track, local_first)
+                }
+            })
             .collect::<Vec<_>>();
         if let Some(user_id) = &self.caller {
             let ids = views
@@ -335,13 +369,23 @@ impl SubsonicStore {
             .collect::<Vec<_>>();
         let player_ids = self.library.player_ids(&ids, &[]).await?;
         let counts = self.library.release_song_counts(&ids).await?;
+        let album_credits = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            self.library.album_artist_credits(&ids).await?
+        };
         let local_first = self.library.local_art_first();
         let mut views = albums
             .into_iter()
             .map(|album| {
                 let count = counts.get(&album.record.id).copied();
+                let credits = album_credits
+                    .get(&album.record.id)
+                    .map(|list| view_album_artists(list))
+                    .unwrap_or_default();
                 ViewAlbum {
                     release_song_count: count,
+                    album_artists: credits,
                     ..view_album(album, &player_ids, local_first)
                 }
             })
