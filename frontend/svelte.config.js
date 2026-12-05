@@ -15,7 +15,10 @@ const config = {
 			pages: 'build',
 			assets: 'build',
 			fallback: 'index.html',
-			precompress: true
+			// The server compresses responses on the fly (brotli and gzip, in
+			// server/src/app.rs) and immutable assets are cached for a year, so
+			// build-time .br and .gz copies would only add about 3 MB to the bundle.
+			precompress: false
 		}),
 		paths: {
 			base: process.env.DROPPEDNEEDLE_BASE_PATH_PLACEHOLDER === '1' ? BASE_PATH_PLACEHOLDER : ''
