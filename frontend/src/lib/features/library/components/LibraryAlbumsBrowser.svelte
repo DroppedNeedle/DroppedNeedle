@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { withBasePath } from '$lib/utils/basePath';
@@ -72,6 +73,8 @@
 
 	const initialMode = untrack(() => mode);
 	const tableLayout = $derived(page.url.searchParams.get('layout') === 'list');
+	const wide = new MediaQuery('min-width: 1024px');
+	const showHeaders = $derived(tableLayout && wide.current);
 	const labels = {
 		artist: 'Artist',
 		year: 'Release year',
@@ -297,6 +300,18 @@
 	backLabel="Back to library"
 />
 
+{#snippet albumCell(column: Column, album: AlbumView)}
+	{#if column === 'artist'}{album.artist_name}
+	{:else if column === 'year'}{album.year ?? '—'}
+	{:else if column === 'format'}
+		<LibraryFormatBadge format={album.format} bitrate={album.bit_rate} />
+	{:else if column === 'tracks'}
+		{trackCountLabel(album.track_count, album.expected_track_count)}
+		{#if album.unowned_count}<span> · {album.unowned_count} missing</span>{/if}
+	{:else}{album.date_added == null ? '—' : date.format(album.date_added * 1000)}
+	{/if}
+{/snippet}
+
 <div class="px-4 pb-10 sm:px-6 lg:px-8">
 	{@render tabs?.()}
 
@@ -320,7 +335,7 @@
 				/>
 			{/if}
 		</div>
-		{#if !tableLayout}
+		{#if !showHeaders}
 			<select
 				class="select dn-toolbar__select"
 				value={params.sort}
@@ -411,9 +426,9 @@
 		<div class="flex items-start gap-2">
 			<div
 				class="min-w-0 flex-1"
-				class:overflow-x-auto={tableLayout}
-				role={tableLayout ? 'region' : undefined}
-				aria-label={tableLayout ? 'Album columns' : undefined}
+				class:overflow-x-auto={showHeaders}
+				role={showHeaders ? 'region' : undefined}
+				aria-label={showHeaders ? 'Album columns' : undefined}
 			>
 				{#snippet tableHeader()}
 					<div
@@ -440,13 +455,13 @@
 				<VirtualRows
 					bind:this={list}
 					count={total}
-					pitch={tableLayout ? 49 : LINE_PITCH}
+					pitch={tableLayout ? (showHeaders ? 49 : 57) : LINE_PITCH}
 					layout={tableLayout ? 'rows' : 'grid'}
-					header={tableLayout ? tableHeader : undefined}
-					minWidth={tableLayout ? `${14 + columns.length * 7}rem` : undefined}
+					header={showHeaders ? tableHeader : undefined}
+					minWidth={showHeaders ? `${14 + columns.length * 7}rem` : undefined}
 					label={params.favorites ? 'Favourite albums' : 'All albums'}
 					class={tableLayout
-						? 'divide-y divide-line/60 overflow-hidden rounded-b-xl border border-line bg-base-200'
+						? `divide-y divide-line/60 overflow-hidden border border-line bg-base-200 ${showHeaders ? 'rounded-b-xl' : 'rounded-xl'}`
 						: 'dn-list-grid'}
 					onrange={(next) => {
 						range = next;
@@ -458,10 +473,12 @@
 						{#if album && tableLayout}
 							<div
 								role="presentation"
-								class="grid h-12 items-center gap-3 px-3 text-sm"
-								style:grid-template-columns={tableColumns}
+								class={showHeaders
+									? 'grid h-12 items-center gap-3 px-3 text-sm'
+									: 'flex h-14 items-center px-3 text-sm'}
+								style:grid-template-columns={showHeaders ? tableColumns : undefined}
 							>
-								<div role="cell" class="min-w-0">
+								<div role="cell" class="min-w-0 flex-1">
 									<a
 										class="flex items-center gap-2 hover:underline"
 										href={album.unowned_count ? localAlbumHref(album.id) : libraryAlbumHref(album)}
@@ -476,31 +493,32 @@
 											requestSize={250}
 											className="size-8 shrink-0 rounded"
 										/>
-										<span class="truncate">{album.title}</span>
+										<span class="min-w-0 flex-1">
+											<span class="block truncate">{album.title}</span>
+											{#if !showHeaders && columns.length}
+												<span class="flex items-center gap-2 overflow-hidden text-xs text-muted">
+													{#each columns as column (column)}
+														<span class="shrink-0">{@render albumCell(column, album)}</span>
+													{/each}
+												</span>
+											{/if}
+										</span>
 									</a>
 								</div>
-								{#each columns as column (column)}
-									<div role="cell" class="truncate text-muted">
-										{#if column === 'artist'}{album.artist_name}
-										{:else if column === 'year'}{album.year ?? '—'}
-										{:else if column === 'format'}<LibraryFormatBadge
-												format={album.format}
-												bitrate={album.bit_rate}
-											/>
-										{:else if column === 'tracks'}
-											{trackCountLabel(album.track_count, album.expected_track_count)}
-											{#if album.unowned_count}<span> · {album.unowned_count} missing</span>{/if}
-										{:else}{album.date_added == null ? '—' : date.format(album.date_added * 1000)}
-										{/if}
-									</div>
-								{/each}
+								{#if showHeaders}
+									{#each columns as column (column)}
+										<div role="cell" class="truncate text-muted">
+											{@render albumCell(column, album)}
+										</div>
+									{/each}
+								{/if}
 							</div>
 						{:else if album}
 							<LibraryAlbumCard {album} />
 						{:else if tableLayout}
 							<div
 								role="cell"
-								class="h-12 px-3 py-2"
+								class="px-3 py-2 {showHeaders ? 'h-12' : 'h-14'}"
 								data-placeholder
 								tabindex="-1"
 								aria-busy="true"

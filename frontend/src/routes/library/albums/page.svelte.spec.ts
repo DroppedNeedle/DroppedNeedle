@@ -41,7 +41,8 @@ function album(id: string, title: string, year: number | null): AlbumPage['items
 	};
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+	await page.viewport(1280, 800);
 	localStorage.clear();
 	testPage.url = new URL('http://localhost/library/albums');
 	authStore.setUser(
@@ -58,6 +59,23 @@ beforeEach(() => {
 });
 
 describe('library albums page', () => {
+	it('keeps artist and sorting available in the compact album list', async () => {
+		await page.viewport(390, 844);
+		testPage.url = new URL('http://localhost/library/albums?layout=list');
+		fakeApi({
+			'GET /api/v3/library/albums': {
+				items: [album('a1', 'First Light', 2024)],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/albums/formats': { items: [] }
+		});
+		await renderWithQuery(AlbumsPage, {});
+		await expect.element(page.getByText('Aurora')).toBeVisible();
+		await expect.element(page.getByRole('combobox', { name: 'Sort albums' })).toBeVisible();
+		expect(page.getByRole('columnheader', { name: 'Album' }).elements()).toHaveLength(0);
+	});
+
 	it('lists the sort options and switches to release date newest and oldest', async () => {
 		const api = fakeApi({
 			'GET /api/v3/library/albums': {
