@@ -28,6 +28,9 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
+	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
+	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
+	import { getRatingsQuery, ratingOf } from '$lib/features/library/queries/ratings.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import ScrollRail from '$lib/ui/ScrollRail.svelte';
@@ -68,7 +71,46 @@
 	const ROW_PITCH = 65;
 	const SEARCH_DEBOUNCE_MS = 300;
 
-	const SORTS: LibraryTrackSort[] = ['recent', 'title', 'artist', 'album'];
+	const SORTS: LibraryTrackSort[] = [
+		'recent',
+		'oldest',
+		'title',
+		'title-desc',
+		'artist',
+		'artist-desc',
+		'album',
+		'album-desc'
+	];
+	const labels = {
+		artist: 'Artist',
+		album: 'Album',
+		format: 'Format',
+		duration: 'Duration',
+		position: 'Disc / track',
+		rating: 'My rating',
+		plays: 'My plays',
+		lastPlayed: 'Last played',
+		added: 'Date added'
+	};
+	type Column = keyof typeof labels;
+	const columnSorts: Partial<Record<Column, readonly [LibraryTrackSort, LibraryTrackSort]>> = {
+		artist: ['artist', 'artist-desc'],
+		album: ['album', 'album-desc'],
+		added: ['oldest', 'recent']
+	};
+	const columns = $derived(
+		readColumns<Column>(page.url.searchParams.get('columns'), labels, [
+			'artist',
+			'album',
+			'format',
+			'duration',
+			'added'
+		])
+	);
+	const tableColumns = $derived(
+		`minmax(12rem, 2fr) ${columns.map(() => 'minmax(6rem, 1fr)').join(' ')} 2rem`
+	);
+	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
 	const initialMode = untrack(() => mode);
 
@@ -121,7 +163,8 @@
 		'formats',
 		'format_mode',
 		'rating',
-		'rating_mode'
+		'rating_mode',
+		'columns'
 	]);
 	let searchTimeout: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => () => clearTimeout(searchTimeout));
@@ -139,7 +182,7 @@
 		libraryTrackParams(BLOCK, browse.sort, browse.q, browse.favorites, filters)
 	);
 	// The orders by a name have a letter index.
-	const named = $derived(['title', 'artist', 'album'].includes(browse.sort));
+	const named = $derived(params.sort != null && ['title', 'artist', 'album'].includes(params.sort));
 
 	let range = $state<VirtualRange>({ start: 0, end: 0, top: 0 });
 	// The blocks the mounted rows fall in, and always the first, which
@@ -153,8 +196,22 @@
 		return out;
 	});
 	const blocks = getLibraryTrackBlocksQuery(
-		() => params,
+		() =>
+			columns.includes('plays') || columns.includes('lastPlayed')
+				? { ...params, includePlayStats: true }
+				: params,
 		() => offsets
+	);
+	const ratings = getRatingsQuery(() =>
+		columns.includes('rating')
+			? {
+					trackIds: blocks.flatMap((block, i) =>
+						offsets[i] + BLOCK > range.start
+							? (block.data?.items.map((track) => track.id) ?? [])
+							: []
+					)
+				}
+			: null
 	);
 	const firstBlock = $derived(blocks[0]);
 	const lettersQuery = getLibraryTrackLettersQuery(
@@ -163,9 +220,13 @@
 	);
 	const total = $derived(firstBlock?.data?.total ?? 0);
 
-	function trackAt(index: number): TrackView | undefined {
+	function blockAt(index: number) {
 		const at = Math.floor(index / BLOCK) * BLOCK;
-		return blocks[offsets.indexOf(at)]?.data?.items[index - at];
+		return blocks[offsets.indexOf(at)]?.data;
+	}
+
+	function trackAt(index: number): TrackView | undefined {
+		return blockAt(index)?.items[index % BLOCK];
 	}
 
 	let list = $state<VirtualRows>();
@@ -215,9 +276,25 @@
 		setParams({ q: null });
 	}
 
-	function handleSortChange(e: Event) {
-		const sort = (e.target as HTMLSelectElement).value as LibraryTrackSort;
+	function setSort(sort: LibraryTrackSort) {
 		setParams({ sort: sort === (browse.favorites ? 'hearted' : 'recent') ? null : sort });
+	}
+
+	function sortColumn(
+		[ascending, descending]: readonly [LibraryTrackSort, LibraryTrackSort],
+		newestFirst = false
+	) {
+		setSort(
+			browse.sort === ascending
+				? descending
+				: browse.sort === descending || !newestFirst
+					? ascending
+					: descending
+		);
+	}
+
+	function columnOrder([ascending, descending]: readonly [LibraryTrackSort, LibraryTrackSort]) {
+		return browse.sort === ascending ? 'asc' : browse.sort === descending ? 'desc' : undefined;
 	}
 
 	function resetFilters() {
@@ -315,77 +392,100 @@
 
 {#snippet row(track: TrackView, index: number)}
 	{@const playing = isTrackPlaying(track)}
+	{@const history = blockAt(index)?.play_stats?.[track.id]}
 	<div
-		role="cell"
-		class="group flex items-center gap-1 pr-3 transition-colors {playing
+		role="presentation"
+		class="group grid h-16 items-center gap-3 px-3 transition-colors {playing
 			? 'bg-selected'
 			: 'hover:bg-neutral'}"
+		style:grid-template-columns={tableColumns}
 	>
-		<button
-			type="button"
-			class="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-2 pl-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
-			onclick={() => playTrack(index)}
-			aria-label="Play {track.title}"
-		>
-			<span class="relative h-12 w-12 shrink-0">
-				<AlbumImage
-					albumId={track.album_id}
-					mbid={track.release_group_mbid ?? ''}
-					available={track.cover_available}
-					artMissing={track.art_missing}
-					alt={track.album_title}
-					size="full"
-					requestSize={250}
-					rounded="md"
-					className="h-12 w-12 ring-1 ring-base-content/10"
-				/>
-				<span
-					class="absolute inset-0 flex items-center justify-center rounded-md bg-black/45 opacity-0 transition-opacity {playing
-						? 'opacity-100'
-						: 'group-hover:opacity-100'}"
-				>
-					{#if playing}
-						<NowPlayingIndicator />
-					{:else}
-						<Play class="h-5 w-5 fill-current text-white" />
-					{/if}
-				</span>
-			</span>
-
-			<span class="min-w-0 flex-1">
-				<span class="flex min-w-0 items-center gap-2">
-					<span class="truncate text-sm font-semibold {playing ? 'text-title' : ''}">
-						{track.title}
+		<div role="cell" class="min-w-0">
+			<button
+				type="button"
+				class="flex w-full min-w-0 cursor-pointer items-center gap-3 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
+				onclick={() => playTrack(index)}
+				aria-label="Play {track.title}"
+			>
+				<span class="relative h-12 w-12 shrink-0">
+					<AlbumImage
+						albumId={track.album_id}
+						mbid={track.release_group_mbid ?? ''}
+						available={track.cover_available}
+						artMissing={track.art_missing}
+						alt={track.album_title}
+						size="full"
+						requestSize={250}
+						rounded="md"
+						className="h-12 w-12 ring-1 ring-base-content/10"
+					/>
+					<span
+						class="absolute inset-0 flex items-center justify-center rounded-md bg-black/45 opacity-0 transition-opacity {playing
+							? 'opacity-100'
+							: 'group-hover:opacity-100'}"
+					>
+						{#if playing}
+							<NowPlayingIndicator />
+						{:else}
+							<Play class="h-5 w-5 fill-current text-white" />
+						{/if}
 					</span>
-					{#if playing}
-						<span
-							class="shrink-0 font-mono text-[0.6875rem] font-semibold tracking-widest text-title uppercase"
-						>
-							Playing
+				</span>
+
+				<span class="min-w-0 flex-1">
+					<span class="flex min-w-0 items-center gap-2">
+						<span class="truncate text-sm font-semibold {playing ? 'text-title' : ''}">
+							{track.title}
+						</span>
+						{#if playing}
+							<span
+								class="shrink-0 font-mono text-[0.6875rem] font-semibold tracking-widest text-title uppercase"
+							>
+								Playing
+							</span>
+						{/if}
+					</span>
+					{#if !columns.includes('artist') || !columns.includes('album')}
+						<span class="block truncate font-mono text-xs text-muted">
+							{[
+								!columns.includes('artist') && track.artist_name,
+								!columns.includes('album') && track.album_title
+							]
+								.filter(Boolean)
+								.join(' · ')}
 						</span>
 					{/if}
 				</span>
-				<span class="block truncate font-mono text-xs text-muted">
-					{track.artist_name}{#if track.album_title}<span class="ml-1 text-muted">
-							· {track.album_title}
-						</span>{/if}
-				</span>
-			</span>
-
-			<span class="flex shrink-0 items-center gap-2">
-				{#if track.format}
-					<span class="hidden sm:inline-flex">
-						<LibraryFormatBadge format={track.format} bitrate={track.bit_rate} size="badge-xs" />
-					</span>
+			</button>
+		</div>
+		{#each columns as column (column)}
+			<div role="cell" class="truncate text-xs text-muted">
+				{#if column === 'artist'}{track.artist_name}
+				{:else if column === 'album'}{track.album_title}
+				{:else if column === 'format'}<LibraryFormatBadge
+						format={track.format}
+						bitrate={track.bit_rate}
+						size="badge-xs"
+					/>
+				{:else if column === 'duration'}{track.duration_seconds == null
+						? '—'
+						: formatDurationSec(track.duration_seconds)}
+				{:else if column === 'position'}{track.track_number == null
+						? '—'
+						: `${track.disc_number ?? 1} / ${track.track_number}`}
+				{:else if column === 'rating'}
+					{@const rating = ratingOf(ratings.data, 'track', track.id)}
+					{rating ? `${rating} / 5` : '—'}
+				{:else if column === 'plays'}{history?.play_count?.toLocaleString() ?? '—'}
+				{:else if column === 'lastPlayed'}{history?.last_played == null
+						? '—'
+						: date.format(history.last_played * 1000)}
+				{:else}{track.date_added == null ? '—' : date.format(track.date_added * 1000)}
 				{/if}
-				{#if track.duration_seconds != null}
-					<span class="w-11 text-right font-mono text-xs tabular-nums text-muted">
-						{formatDurationSec(track.duration_seconds)}
-					</span>
-				{/if}
-			</span>
-		</button>
+			</div>
+		{/each}
 		<div
+			role="cell"
 			class="shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
 		>
 			<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
@@ -425,18 +525,17 @@
 				/>
 			{/if}
 		</div>
-		<select
-			class="select dn-toolbar__select"
-			value={browse.sort}
-			onchange={handleSortChange}
-			aria-label="Sort tracks"
-		>
-			{#if browse.favorites}<option value="hearted">Recently favourited</option>{/if}
-			<option value="recent">Recently added</option>
-			<option value="title">Title</option>
-			<option value="artist">Artist</option>
-			<option value="album">Album</option>
-		</select>
+		{#if browse.favorites && browse.sort !== 'hearted'}
+			<Button variant="ghost" size="sm" onclick={() => setSort('hearted')}>
+				Recently Favourited
+			</Button>
+		{/if}
+		<LibraryColumns
+			title="Track columns"
+			{labels}
+			selected={columns}
+			onchange={(next) => setParams({ columns: next.join(',') || 'none' })}
+		/>
 		<LibraryFilterMenu
 			{formatCounts}
 			countLabel="tracks"
@@ -493,13 +592,38 @@
 			/>
 		{/snippet}
 		<div class="flex items-start gap-2">
-			<div class="min-w-0 flex-1">
+			<div class="min-w-0 flex-1 overflow-x-auto" role="region" aria-label="Track columns">
+				{#snippet tableHeader()}
+					<div
+						role="row"
+						aria-rowindex={1}
+						class="grid gap-3 rounded-t-xl border border-b-0 border-line bg-base-300 px-3 text-xs"
+						style:grid-template-columns={tableColumns}
+					>
+						<ColumnHeading
+							label="Track"
+							order={columnOrder(['title', 'title-desc'])}
+							onsort={() => sortColumn(['title', 'title-desc'])}
+						/>
+						{#each columns as column (column)}
+							{@const sorts = columnSorts[column]}
+							<ColumnHeading
+								label={labels[column]}
+								order={sorts && columnOrder(sorts)}
+								onsort={sorts ? () => sortColumn(sorts, column === 'added') : undefined}
+							/>
+						{/each}
+						<div role="columnheader" aria-label="Actions"></div>
+					</div>
+				{/snippet}
 				<VirtualRows
 					bind:this={list}
 					count={total}
 					pitch={ROW_PITCH}
 					label={browse.favorites ? 'Favourite tracks' : 'All tracks'}
-					class="divide-y divide-line/60 overflow-hidden rounded-xl border border-line bg-base-200"
+					header={tableHeader}
+					minWidth={`${16 + columns.length * 6.75}rem`}
+					class="divide-y divide-line/60 overflow-hidden rounded-b-xl border border-line bg-base-200"
 					onrange={(next) => {
 						range = next;
 						ontopchange?.(next.top);

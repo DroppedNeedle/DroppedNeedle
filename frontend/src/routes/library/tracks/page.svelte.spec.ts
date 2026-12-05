@@ -94,7 +94,7 @@ describe('library tracks page', () => {
 		await renderWithQuery(TracksPage, {});
 
 		await expect.element(page.getByText('First Song')).toBeVisible();
-		await userEvent.selectOptions(page.getByRole('combobox', { name: 'Sort tracks' }), 'artist');
+		await userEvent.click(page.getByRole('button', { name: 'Artist', exact: true }));
 		await expect
 			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('sort'))
 			.toBe('artist');
@@ -124,7 +124,7 @@ describe('library tracks page', () => {
 		});
 		await renderWithQuery(TracksPage, {});
 		const list = page.getByRole('table', { name: 'All tracks' });
-		await expect.element(list).toHaveAttribute('aria-rowcount', '50000');
+		await expect.element(list).toHaveAttribute('aria-rowcount', '50001');
 
 		const box = list.element().parentElement as HTMLElement;
 		window.scrollTo(0, box.getBoundingClientRect().top + window.scrollY + box.offsetHeight * 0.6);
@@ -146,7 +146,7 @@ describe('library tracks page', () => {
 		});
 		expect(onScreen.length).toBeGreaterThan(0);
 		for (const row of onScreen) {
-			const position = Number(row.getAttribute('aria-rowindex')) - 1;
+			const position = Number(row.getAttribute('aria-rowindex')) - 2;
 			expect(Math.abs(position - 30000)).toBeLessThan(window.innerHeight / 32);
 			expect(row.textContent).toContain(`Track ${position}`);
 		}
@@ -194,7 +194,7 @@ describe('library tracks page', () => {
 		await renderWithQuery(TracksPage, {});
 
 		await expect.element(page.getByText('First Song')).toBeVisible();
-		await userEvent.selectOptions(page.getByRole('combobox', { name: 'Sort tracks' }), 'album');
+		await userEvent.click(page.getByRole('button', { name: 'Album', exact: true }));
 		await expect
 			.poll(() => api.calls('GET /api/v3/library/tracks').at(-1)?.query.get('sort'))
 			.toBe('album');
