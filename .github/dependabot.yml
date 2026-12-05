@@ -31,8 +31,12 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
     # The Rust toolchain is bumped by hand, in rust-toolchain.toml.
+    # AlmaLinux stays on 8.x so the shipped binaries hold the glibc 2.28 floor.
     ignore:
       - dependency-name: "rust"
+      - dependency-name: "almalinux"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "github-actions"
     directory: "/"
