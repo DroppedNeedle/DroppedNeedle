@@ -177,12 +177,15 @@ url.workspace = true
 zip.workspace = true
 
 # The profile the shipped binaries are built with (the dev image and
-# releases): thin link-time optimisation, no symbols or debug info. Fat LTO
-# with one codegen unit linked the server alone for about 15 minutes and ran
-# the 16 GB arm64 runner out of memory.
+# releases): no symbols or debug info, and no cross-crate link-time
+# optimisation. Each crate is still fully optimised, without carrying
+# bitcode for a link that takes minutes and much more memory, and the hot
+# paths live inside single crates (libsqlite3-sys, tract-linalg, argon2,
+# brotli).
 [profile.release]
 strip = true
-lto = "thin"
+lto = false
+codegen-units = 16
 
 # Size-heavy crates off the hot paths build for size. rustfft alone adds
 # about 15 MB of AVX and SSE code at opt-level 3, and the tag parsers,
@@ -256,8 +259,8 @@ opt-level = "s"
 [profile.release.package.symphonia-metadata]
 opt-level = "s"
 
-# Release without link-time optimisation, which builds much quicker and with
-# less memory: what `make image` builds by default.
+# The release profile under its own name, so its output folder stays apart
+# from a shipping build's: what `make image` builds by default.
 [profile.local]
 inherits = "release"
 lto = false
