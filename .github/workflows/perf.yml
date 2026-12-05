@@ -40,12 +40,13 @@ jobs:
         run: rustup toolchain install
 
       # Saved on a red run too, so a missed budget does not rebuild from
-      # cold the next week.
+      # cold the next week. Only main saves it.
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: server
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build the tests
         id: build
@@ -99,7 +100,7 @@ jobs:
     timeout-minutes: 80
     permissions:
       contents: read
-      packages: read
+      packages: write
     env:
       DN_PERF_IMAGE: ghcr.io/droppedneedle/droppedneedle:dev
       DN_PERF_MOCKS_IMAGE: droppedneedle-v3:e2e-mocks
@@ -122,6 +123,8 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      # Only main writes the cache, so a run by hand on another branch
+      # leaves main's alone.
       - name: Build the mocks image
         uses: docker/build-push-action@v7
         with:
@@ -129,8 +132,8 @@ jobs:
           file: server/scripts/e2e-mocks.Dockerfile
           load: true
           tags: droppedneedle-v3:e2e-mocks
-          cache-from: type=gha,scope=e2e-mocks-arm64
-          cache-to: type=gha,mode=max,scope=e2e-mocks-arm64
+          cache-from: type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-e2e-mocks-arm64
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-e2e-mocks-arm64,mode=max,oci-mediatypes=true,image-manifest=true' || '' }}
           provenance: false
 
       # Its own limit, under the job's, so a run that runs out of time still

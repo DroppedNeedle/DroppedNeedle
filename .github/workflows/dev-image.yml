@@ -43,12 +43,18 @@ jobs:
     strategy:
       matrix:
         include:
+          # amd64 also reads CI's container cache, which shares the chef,
+          # ffmpeg and frontend layers.
           - runner: ubuntu-24.04
             platform: linux/amd64
             arch: amd64
+            cache-from: |
+              type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-amd64
+              type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-e2e
           - runner: ubuntu-24.04-arm
             platform: linux/arm64
             arch: arm64
+            cache-from: type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
@@ -110,8 +116,8 @@ jobs:
             COMMIT_TAG=dev-${{ steps.sha.outputs.short }}
             BUILD_DATE=${{ steps.date.outputs.timestamp }}
             VCS_REF=${{ steps.date.outputs.revision }}
-          cache-from: type=gha,scope=${{ matrix.platform }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+          cache-from: ${{ matrix.cache-from }}
+          cache-to: type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-${{ matrix.arch }},mode=max,oci-mediatypes=true,image-manifest=true
           provenance: false
 
       # The same build cut at the release-files stage, every layer from the
@@ -125,7 +131,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           target: release-files
           outputs: type=local,dest=release-files
-          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-from: type=registry,ref=ghcr.io/droppedneedle/droppedneedle:buildcache-${{ matrix.arch }}
           provenance: false
 
       - name: Check the size budget
