@@ -18,10 +18,11 @@ use droppedneedle_kernel::jobs::CancellationToken;
 use futures_util::future::{BoxFuture, select_all};
 use tokio::sync::watch;
 
+use droppedneedle_kernel::events::{Event, EventHub, LayoutPolicyChanged};
 use droppedneedle_kernel::jobs::events_kick::EventsKick;
-use droppedneedle_kernel::runtime_config::ConfigStore;
 use droppedneedle_kernel::runtime_config::effects::Effect;
-use droppedneedle_kernel::runtime_config::registry;
+use droppedneedle_kernel::runtime_config::sections::{Personalization, PersonalizationMode};
+use droppedneedle_kernel::runtime_config::{ConfigStore, Live, registry};
 
 /// Carries out one effect. Production wires the events sweep and the
 /// download worker; tests record.
@@ -39,8 +40,8 @@ pub type DownloadWake = Arc<dyn Fn() + Send + Sync>;
 /// roots need. Blocking; it logs its own failures.
 pub type LibraryRootsSaved = Arc<dyn Fn() + Send + Sync>;
 
-/// Production effects: the events kick, the download worker's wake and the
-/// library's roots refresh.
+/// Production effects: the events kick, the download worker's wake, the
+/// library's roots refresh and layout policy event broadcasts.
 pub struct LiveSaveEffects {
     /// Events sweep kick.
     pub kick: Arc<dyn EventsKick>,
@@ -49,19 +50,28 @@ pub struct LiveSaveEffects {
     /// The library's roots refresh, run when the library settings are
     /// saved.
     pub roots_saved: LibraryRootsSaved,
+    /// Live event hub for broadcasting policy changes to open tabs.
+    pub events: EventHub,
+    /// Live personalization policy section read when broadcasting changes.
+    pub personalization: Live<Personalization>,
 }
 
 impl LiveSaveEffects {
-    /// Build over the kick, the worker's wake and the roots refresh.
+    /// Build over the kick, the worker's wake, the roots refresh, the event
+    /// hub and the live personalization policy.
     pub fn new(
         kick: Arc<dyn EventsKick>,
         download_wake: DownloadWake,
         roots_saved: LibraryRootsSaved,
+        events: EventHub,
+        personalization: Live<Personalization>,
     ) -> Self {
         Self {
             kick,
             download_wake,
             roots_saved,
+            events,
+            personalization,
         }
     }
 }
@@ -77,6 +87,14 @@ impl SaveEffects for LiveSaveEffects {
                     if let Err(error) = tokio::task::spawn_blocking(move || roots_saved()).await {
                         tracing::error!(%error, "the library roots refresh did not finish");
                     }
+                }
+                Effect::LayoutPolicyChanged => {
+                    let mode = self
+                        .personalization
+                        .read()
+                        .map_or(PersonalizationMode::Allow, |section| section.mode);
+                    self.events
+                        .publish(Event::LayoutPolicyChanged(LayoutPolicyChanged { mode }));
                 }
             }
         })

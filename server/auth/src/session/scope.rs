@@ -66,6 +66,7 @@ pub const READ_ONLY_DENY_PREFIXES: &[&str] = &[
     "/api/v3/acquire/lidarr-import",
     "/api/v3/acquire/spotify",
     "/api/v3/admin/backups",
+    "/api/v3/admin/layouts",
     "/api/v3/setup",
 ];
 
@@ -268,6 +269,7 @@ mod tests {
             "/api/v3/acquire/spotify/settings",
             "/api/v3/admin/backups",
             "/api/v3/admin/backups/{name}/restore-report",
+            "/api/v3/admin/layouts/{page}",
             "/api/v3/admin/support-bundle",
             "/api/v3/admin/problems/recent",
             "/api/v3/setup/found",

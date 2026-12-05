@@ -527,6 +527,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/admin/layouts/{page}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the shared admin house layout and personal override count for one page. */
+        get: operations["get_shared_layout"];
+        /** Save the shared admin house layout for one page and notify connected tabs. */
+        put: operations["put_shared_layout"];
+        post?: never;
+        /** Reset the shared admin house layout for one page back to the built-in default. */
+        delete: operations["delete_shared_layout"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/admin/layouts/{page}/reset-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear every user's personal layout for one page so everyone starts from the
+         *     shared house layout. Allowed only while personalization mode is `house_default`.
+         */
+        post: operations["reset_all_layouts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/admin/precache/run": {
         parameters: {
             query?: never;
@@ -6796,6 +6835,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/layouts/{page}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the caller's effective layout for one page. */
+        get: operations["get_my_layout"];
+        /** Save the caller's personal layout for one page with optimistic concurrency. */
+        put: operations["put_my_layout"];
+        post?: never;
+        /**
+         * Reset the caller's personal layout for one page back to the inherited house
+         *     or built-in default.
+         */
+        delete: operations["delete_my_layout"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/listening-history": {
         parameters: {
             query?: never;
@@ -10655,6 +10716,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/settings/personalization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the page personalization policy. */
+        get: operations["get_personalization"];
+        /** Save the page personalization policy and notify connected tabs. */
+        put: operations["put_personalization"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/settings/plex": {
         parameters: {
             query?: never;
@@ -13717,6 +13796,24 @@ export interface components {
          * @enum {string}
          */
         BinKind: "album" | "track" | "extras" | "replaced" | "removed";
+        /** @description One widget placed on a customizable board (persisted and submitted on PUT). */
+        BoardItem: {
+            id: string;
+            /** @enum {string} */
+            kind: "builtin";
+            /** Format: int32 */
+            rows?: number | null;
+            widget: components["schemas"]["BuiltinHomeWidget"];
+            width: components["schemas"]["WidgetWidth"];
+        } | {
+            config: components["schemas"]["CustomWidgetConfig"];
+            id: string;
+            /** @enum {string} */
+            kind: "custom";
+            /** Format: int32 */
+            rows?: number | null;
+            width: components["schemas"]["WidgetWidth"];
+        };
         /** @description Active BrainzMash binding (kept; the pending proposal is transient). */
         BrainzmashActiveBinding: {
             /**
@@ -13797,6 +13894,38 @@ export interface components {
              * @default false
              */
             verified: boolean;
+        };
+        /**
+         * @description Built-in Home board widgets (4 entry cards and 13 catalog shelves).
+         *
+         *     `year_in_review_card` is a seasonal header ticket controlled by
+         *     [`PageLayoutDocument::show_year_in_review`] rather than a board tile.
+         * @enum {string}
+         */
+        BuiltinHomeWidget: "your_music_card" | "import_card" | "now_playing_card" | "popular_albums" | "trending_artists" | "discover_preview_card" | "weekly_exploration" | "your_top_albums" | "recently_played" | "recently_added" | "new_from_your_artists" | "genre_list" | "favorite_artists" | "library_artists" | "library_albums" | "latest_releases" | "anniversaries";
+        /**
+         * @description External or local service required for a built-in widget to populate.
+         * @enum {string}
+         */
+        BuiltinRequirement: "listenbrainz" | "library";
+        /**
+         * @description Availability and catalog metadata for one built-in Home widget, returned
+         *     for every built-in regardless of whether it is currently placed or hidden.
+         */
+        BuiltinWidgetInfo: {
+            /** @description Whether this widget can currently render for the viewer. */
+            available: boolean;
+            /**
+             * @description True when this built-in was absent from both `items` and `hidden` in
+             *     the stored layout and was automatically merged into the active board.
+             */
+            is_new: boolean;
+            /** @description External or local service required by this widget, if any. */
+            requires?: null | components["schemas"]["BuiltinRequirement"];
+            /** @description Why this widget is unavailable, when `available` is `false`. */
+            unavailable_reason?: null | components["schemas"]["UnavailableReason"];
+            /** @description Built-in widget identifier. */
+            widget: components["schemas"]["BuiltinHomeWidget"];
         };
         /**
          * @description What a bulk action does to each selected review.
@@ -15008,6 +15137,58 @@ export interface components {
             expected_identity_revision: number;
             /** @description A MusicBrainz release of the group the files are kept under. */
             release_mbid: string;
+        };
+        /** @description Configuration for one of the custom board widgets. */
+        CustomWidgetConfig: {
+            playlist_ids: string[];
+            title?: string | null;
+            /** @enum {string} */
+            widget: "playlist_shelf";
+        } | {
+            smart_playlist_ids: string[];
+            title?: string | null;
+            /** @enum {string} */
+            widget: "smart_playlist_shelf";
+        } | {
+            entity: components["schemas"]["LibraryShelfEntity"];
+            format?: string | null;
+            genre?: string | null;
+            lossless?: boolean | null;
+            sort: components["schemas"]["LibraryShelfSort"];
+            title?: string | null;
+            /** @enum {string} */
+            widget: "library_shelf";
+            /** Format: int32 */
+            year_from?: number | null;
+            /** Format: int32 */
+            year_to?: number | null;
+        } | {
+            artist_id: string;
+            show_gap?: boolean;
+            /** @enum {string} */
+            widget: "artist_spotlight";
+        } | {
+            genre: string;
+            /** @enum {string} */
+            widget: "genre_spotlight";
+        } | {
+            targets: components["schemas"]["ShortcutTarget"][];
+            title?: string | null;
+            /** @enum {string} */
+            widget: "shortcuts";
+        } | {
+            metrics: components["schemas"]["StatMetric"][];
+            title?: string | null;
+            /** @enum {string} */
+            widget: "stat_ticket";
+        } | {
+            title?: string | null;
+            /** @enum {string} */
+            widget: "my_requests";
+        } | {
+            title?: string | null;
+            /** @enum {string} */
+            widget: "admin_downloads";
         };
         /** @description One album below the quality cutoff. */
         CutoffUnmetItem: {
@@ -16345,6 +16526,14 @@ export interface components {
             /** @description The first copy's title, to name the group by. */
             title: string;
         };
+        /**
+         * @description Which layout target a caller may edit from the page chrome (e.g. the Home
+         *     Arrange button). Admins can always edit the shared house layout from
+         *     Settings in every personalization mode (`allow`, `house_default`, and
+         *     `force`).
+         * @enum {string}
+         */
+        EditTarget: "own" | "house";
         /** @description Edition-acquire outcome. */
         EditionAcquireResponse: {
             /** @description Human outcome. */
@@ -18686,6 +18875,33 @@ export interface components {
             /** @description The album's title. */
             title: string;
         };
+        /**
+         * @description `layout.policy_changed`: an admin saved the personalization mode. Sent to
+         *     everyone so open tabs refresh their effective layout and edit affordances.
+         */
+        LayoutPolicyChanged: {
+            /** @description The active personalization mode. */
+            mode: components["schemas"]["PersonalizationMode"];
+        };
+        /**
+         * @description `layout.shared_changed`: an admin saved or reset the shared house layout,
+         *     or reset everyone to the house layout. Sent to everyone so open tabs
+         *     refresh their effective layout.
+         */
+        LayoutSharedChanged: {
+            /** @description The page whose shared layout changed. */
+            page: components["schemas"]["PageKey"];
+            /**
+             * Format: int64
+             * @description Current revision of the shared layout (`0` after reset to built-in default).
+             */
+            revision: number;
+        };
+        /**
+         * @description Where the caller's effective layout came from.
+         * @enum {string}
+         */
+        LayoutSource: "own" | "house" | "default";
         /** @description Leave the album unmanaged. */
         LeaveUnmanagedBody: {
             /**
@@ -19724,6 +19940,16 @@ export interface components {
             /** @description Full candidate settings (a masked AcoustID key keeps the stored one). */
             settings: components["schemas"]["LibrarySettings"];
         };
+        /**
+         * @description Entity shown by a custom `library_shelf` widget.
+         * @enum {string}
+         */
+        LibraryShelfEntity: "albums" | "artists" | "tracks";
+        /**
+         * @description Sort order for a custom `library_shelf` widget.
+         * @enum {string}
+         */
+        LibraryShelfSort: "recently_added" | "release_year_desc" | "name_asc" | "most_played" | "random" | "rediscover";
         /**
          * @description One held track on the album status view, judged against the upgrade
          *     settings.
@@ -22233,6 +22459,61 @@ export interface components {
             /** @description The user's id. */
             user_id: string;
         };
+        /**
+         * @description A customizable board page stored in `app_page_layouts` and
+         *     `app_shared_page_layouts`.
+         * @enum {string}
+         */
+        PageKey: "home";
+        /** @description Persisted page layout document (`document_json`, version 1). */
+        PageLayoutDocument: {
+            /** @description Explicitly hidden built-in widgets (strictly disjoint from `items`). */
+            hidden?: components["schemas"]["BuiltinHomeWidget"][];
+            /** @description Ordered list of active widgets on the board. */
+            items: components["schemas"]["BoardItem"][];
+            /** @description Whether the seasonal Year in Review header ticket is shown. */
+            show_year_in_review?: boolean;
+            /**
+             * Format: int32
+             * @description Document schema version. Must be 1.
+             */
+            version: number;
+        };
+        /** @description Effective page layout answer for `GET / PUT / DELETE /api/v3/me/layouts/{page}`. */
+        PageLayoutResponse: {
+            /** @description Availability and catalog metadata for every built-in widget on this page. */
+            builtins: components["schemas"]["BuiltinWidgetInfo"][];
+            /** @description Resolved layout document with per-item availability. */
+            document: components["schemas"]["ResolvedPageLayoutDocument"];
+            /**
+             * @description Layout targets this viewer may edit from the page chrome. Admins can
+             *     also edit the shared house layout from Settings in every mode.
+             */
+            edit_targets: components["schemas"]["EditTarget"][];
+            /** @description True when the caller currently has a saved personal row. */
+            has_personal_layout: boolean;
+            /** @description Active instance-wide personalization policy. */
+            mode: components["schemas"]["PersonalizationMode"];
+            /** @description Board page. */
+            page: components["schemas"]["PageKey"];
+            /**
+             * Format: int64
+             * @description Optimistic concurrency revision of the caller's personal row (`0` when none).
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description Optimistic concurrency revision of the shared house row (`0` when none).
+             */
+            shared_revision: number;
+            /** @description Where `document` came from (`own`, `house`, or `default`). */
+            source: components["schemas"]["LayoutSource"];
+            /**
+             * Format: int64
+             * @description When the displayed layout was last saved (unix ms), or null for default.
+             */
+            updated_at?: number | null;
+        };
         /** @description One section of a page. */
         PageSection: {
             /** @description Its rows. */
@@ -23214,6 +23495,17 @@ export interface components {
              */
             track_count: number;
         };
+        /** @description Admin personalization settings (`personalization` section). */
+        Personalization: {
+            /** @description How personal layouts and the shared house layout apply. */
+            mode?: components["schemas"]["PersonalizationMode"];
+        };
+        /**
+         * @description How personal page layouts and the admin shared house layout interact across
+         *     the instance.
+         * @enum {string}
+         */
+        PersonalizationMode: "allow" | "house_default" | "force";
         /** @description Who made an artist's picture and under which licence. Plain text. */
         PhotoCredit: {
             /** @description The author, when the source names one. */
@@ -26148,6 +26440,16 @@ export interface components {
         RequestsRefreshResponse: {
             status: components["schemas"]["MixRefreshStatus"];
         };
+        /** @description Answer for `POST /api/v3/admin/layouts/{page}/reset-all`. */
+        ResetAllPersonalLayoutsResponse: {
+            /**
+             * Format: int64
+             * @description Number of users whose personal rows were removed.
+             */
+            cleared_users: number;
+            /** @description Board page whose personal overrides were cleared. */
+            page: components["schemas"]["PageKey"];
+        };
         /** @description Source-resolution answer: each track id maps to its known sources. */
         ResolveSourcesResponse: {
             /** @description Track id to sources. */
@@ -26185,6 +26487,45 @@ export interface components {
         ResolveTracksResponse: {
             /** @description One answer per asked position (first 200). */
             items: components["schemas"]["ResolvedTrack"][];
+        };
+        /**
+         * @description A board item returned on GET/PUT/DELETE responses, annotated with viewer
+         *     availability while keeping saved slots intact across role changes.
+         */
+        ResolvedBoardItem: {
+            available: boolean;
+            id: string;
+            /** @enum {string} */
+            kind: "builtin";
+            /** Format: int32 */
+            rows?: number | null;
+            unavailable_reason?: null | components["schemas"]["UnavailableReason"];
+            widget: components["schemas"]["BuiltinHomeWidget"];
+            width: components["schemas"]["WidgetWidth"];
+        } | {
+            available: boolean;
+            config: components["schemas"]["CustomWidgetConfig"];
+            id: string;
+            /** @enum {string} */
+            kind: "custom";
+            /** Format: int32 */
+            rows?: number | null;
+            unavailable_reason?: null | components["schemas"]["UnavailableReason"];
+            width: components["schemas"]["WidgetWidth"];
+        };
+        /** @description Resolved layout document returned to callers with per-item availability. */
+        ResolvedPageLayoutDocument: {
+            /** @description Explicitly hidden built-in widgets. */
+            hidden: components["schemas"]["BuiltinHomeWidget"][];
+            /** @description Ordered board items annotated with viewer availability. */
+            items: components["schemas"]["ResolvedBoardItem"][];
+            /** @description Whether the seasonal Year in Review header ticket is shown. */
+            show_year_in_review: boolean;
+            /**
+             * Format: int32
+             * @description Document schema version (`1`).
+             */
+            version: number;
         };
         /**
          * @description One answered position. The `source` fields are set only when a local
@@ -26821,6 +27162,16 @@ export interface components {
             normalize_tags: boolean;
             sample_changes: components["schemas"]["SampleTagChangeView"][];
             scrubbed_tag_count: number;
+        };
+        /** @description Request body for `PUT /api/v3/me/layouts/{page}` and `PUT /api/v3/admin/layouts/{page}`. */
+        SavePageLayoutRequest: {
+            /** @description Complete page layout document to store. */
+            document: components["schemas"]["PageLayoutDocument"];
+            /**
+             * Format: int64
+             * @description Must match the current stored revision (`0` when creating the first row).
+             */
+            expected_revision: number;
         };
         /** @description A pause, resume or stop request. */
         ScanControlBody: {
@@ -28066,6 +28417,36 @@ export interface components {
             release_group_mbid: string;
             release_mbid?: string | null;
         };
+        /** @description Shared house layout answer for `GET / PUT / DELETE /api/v3/admin/layouts/{page}`. */
+        SharedPageLayoutResponse: {
+            /** @description Availability and catalog metadata for every built-in widget on this page. */
+            builtins: components["schemas"]["BuiltinWidgetInfo"][];
+            /** @description Resolved house layout document. */
+            document: components["schemas"]["ResolvedPageLayoutDocument"];
+            /** @description True when an admin has saved a house layout row; false when showing default. */
+            is_customized: boolean;
+            /** @description Active instance-wide personalization policy. */
+            mode: components["schemas"]["PersonalizationMode"];
+            /** @description Board page. */
+            page: components["schemas"]["PageKey"];
+            /**
+             * Format: int64
+             * @description Number of users currently holding personal layout overrides for this page.
+             */
+            personal_override_count: number;
+            /**
+             * Format: int64
+             * @description Optimistic concurrency revision of the shared row (`0` when none).
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description When the shared layout was last saved (unix ms), or null when not customized.
+             */
+            updated_at?: number | null;
+            /** @description Admin user id who last saved the shared layout, when known. */
+            updated_by_user_id?: string | null;
+        };
         /**
          * @description Where a shelf's rows came from.
          * @enum {string}
@@ -28076,6 +28457,12 @@ export interface components {
          * @enum {string}
          */
         ShortReason: "short_history" | "shelves_only" | "rest_known" | "not_checked";
+        /**
+         * @description Closed allowlist of internal navigation destinations for the `shortcuts`
+         *     custom widget (derived from `navItems.ts` plus `your_year`).
+         * @enum {string}
+         */
+        ShortcutTarget: "library" | "listening_room" | "discover" | "playlists" | "following" | "requests" | "downloads" | "your_year" | "approvals" | "check_albums" | "library_management" | "recycle_bin" | "settings";
         /** @description `GET /albums/{album_id}/similar`. */
         SimilarAlbumsResponse: {
             /** @description Albums by similar artists. */
@@ -28481,6 +28868,12 @@ export interface components {
             /** @description Optional absolute origin the OAuth redirect URI is built from. */
             spotify_redirect_origin: string;
         };
+        /**
+         * @description Closed list of library and listening figures for the `stat_ticket` custom
+         *     widget.
+         * @enum {string}
+         */
+        StatMetric: "albums" | "artists" | "tracks" | "library_size" | "lossless_tracks" | "your_plays";
         /** @description One artist the caller named as one they love. */
         StatedArtist: {
             /** @description The artist's MusicBrainz id, lowercased. */
@@ -28658,6 +29051,16 @@ export interface components {
             data: components["schemas"]["CacheSyncProgress"];
             /** @enum {string} */
             event: "cache.sync";
+        } | {
+            /** @description To everyone: the page personalization policy changed. */
+            data: components["schemas"]["LayoutPolicyChanged"];
+            /** @enum {string} */
+            event: "layout.policy_changed";
+        } | {
+            /** @description To everyone: the shared house layout changed or users were reset to it. */
+            data: components["schemas"]["LayoutSharedChanged"];
+            /** @enum {string} */
+            event: "layout.shared_changed";
         } | {
             /** @description To one user: the wanted watcher found new candidates. */
             data: components["schemas"]["WantedNotice"];
@@ -29529,6 +29932,11 @@ export interface components {
          * @enum {string}
          */
         TuningKind: "less_from_seed" | "more_from_seed" | "phase" | "less_of_kind" | "not_this_source";
+        /**
+         * @description Why a widget cannot currently render for the viewing user.
+         * @enum {string}
+         */
+        UnavailableReason: "role" | "service" | "source_gone" | "plugin_off";
         /**
          * @description Mode for undoing an applied management operation.
          * @enum {string}
@@ -30433,6 +30841,11 @@ export interface components {
              */
             still_played?: number | null;
         };
+        /**
+         * @description Desktop track width of a widget on the 4-track snap-flow board.
+         * @enum {string}
+         */
+        WidgetWidth: "quarter" | "half" | "three_quarter" | "full";
         /**
          * @description What the work does to the library.
          * @enum {string}
@@ -32016,6 +32429,183 @@ export interface operations {
                 };
             };
             /** @description Plex is not set up or unreachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_shared_layout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customizable board page */
+                page: components["schemas"]["PageKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Shared house layout */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedPageLayoutResponse"];
+                };
+            };
+            /** @description Unknown layout page */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server busy (`SERVER_BUSY`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_shared_layout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customizable board page */
+                page: components["schemas"]["PageKey"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavePageLayoutRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved shared house layout */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedPageLayoutResponse"];
+                };
+            };
+            /** @description Invalid layout (`INVALID_LAYOUT`), missing playlist (`INVALID_WIDGET_REFERENCE`), or private/personal widget (`PRIVATE_WIDGET_NOT_SHARED`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Stale revision (`STALE_REVISION`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server busy (`SERVER_BUSY`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_shared_layout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customizable board page */
+                page: components["schemas"]["PageKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Built-in default after clearing the shared house layout */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedPageLayoutResponse"];
+                };
+            };
+            /** @description Unknown layout page */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server busy (`SERVER_BUSY`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reset_all_layouts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customizable board page */
+                page: components["schemas"]["PageKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Number of users whose personal layouts were cleared */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetAllPersonalLayoutsResponse"];
+                };
+            };
+            /** @description Unknown layout page or personalization mode is not `house_default` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server busy (`SERVER_BUSY`) */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -49567,6 +50157,160 @@ export interface operations {
             };
         };
     };
+    get_my_layout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customizable board page */
+                page: components["schemas"]["PageKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Effective page layout with per-item availability */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageLayoutResponse"];
+                };
+            };
+            /** @description Unknown layout page */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server busy (`SERVER_BUSY`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_my_layout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customizable board page */
+                page: components["schemas"]["PageKey"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavePageLayoutRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved personal page layout */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageLayoutResponse"];
+                };
+            };
+            /** @description Invalid layout document (`INVALID_LAYOUT`) or unreadable widget reference (`INVALID_WIDGET_REFERENCE`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Layout locked by admin (`LAYOUT_LOCKED`) or admin-only widget forbidden (`ADMIN_WIDGET_FORBIDDEN`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Stale revision (`STALE_REVISION`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server busy (`SERVER_BUSY`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_my_layout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customizable board page */
+                page: components["schemas"]["PageKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inherited page layout after clearing the caller's personal override */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageLayoutResponse"];
+                };
+            };
+            /** @description Unknown layout page */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Layout locked by admin (`LAYOUT_LOCKED`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server busy (`SERVER_BUSY`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_listening_history: {
         parameters: {
             query?: never;
@@ -58244,6 +58988,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VerifyConnectionResponse"];
+                };
+            };
+        };
+    };
+    get_personalization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Personalization policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Personalization"];
+                };
+            };
+        };
+    };
+    put_personalization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Personalization"];
+            };
+        };
+        responses: {
+            /** @description Saved personalization policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Personalization"];
                 };
             };
         };

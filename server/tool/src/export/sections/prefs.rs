@@ -94,6 +94,9 @@ macro_rules! gone_sections {
 /// collect and From your shelves, Milestone Anniversaries is on Home, and
 /// New from your artists is off only for someone who had both Fresh Releases
 /// and New From Artists You Follow off (the Fresh Releases row carries it).
+/// On import, Discover and Sidebar switches land in `app_section_prefs`,
+/// while disabled Home switches are converted into an `app_page_layouts`
+/// document (matching migration 0204) and untouched Home users stay rowless.
 /// The switches of sections that left stay behind.
 pub const SECTION_PREFS: TableSection = TableSection {
     name: "section_pref",

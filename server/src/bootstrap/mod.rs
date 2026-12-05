@@ -39,6 +39,7 @@ use crate::{
     admin::AdminSetup,
     app::create_app_with_web,
     appearance::store::AppearanceStore,
+    layouts::wiring::LayoutsSetup,
     settings::{
         effects::{Effects, LiveSaveEffects},
         wiring::SettingsSetup,
@@ -649,6 +650,7 @@ pub(crate) async fn build_on(
         db.clone(),
         config_store.live(),
     ));
+    let layouts = LayoutsSetup::build(p);
     let state = AppState::new(
         p.ids.clone(),
         config.clone(),
@@ -660,6 +662,7 @@ pub(crate) async fn build_on(
         compat,
         admin,
         settings,
+        layouts,
         setup,
         jobs.clone(),
         plugins,
@@ -836,6 +839,8 @@ fn build_settings_and_effects(
             jobs.events_kick(),
             Arc::new(move || download_worker.wake()),
             Arc::new(move || roots_library.roots_saved()),
+            p.events.clone(),
+            p.settings.live(),
         )),
     );
     if supervisor

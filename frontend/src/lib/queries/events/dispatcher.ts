@@ -79,6 +79,12 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 		]
 	},
 	'cache.sync': {},
+	'layout.policy_changed': {
+		effects: () => []
+	},
+	'layout.shared_changed': {
+		effects: () => []
+	},
 	wanted_new_candidates: {
 		effects: (_, { userId }) => [wantedChanged(userId)]
 	},

@@ -357,6 +357,7 @@ impl E2e {
             providers.github_repos.clone(),
         );
         let settings = crate::common::bundles::settings_closed(p);
+        let layouts = droppedneedle::layouts::wiring::LayoutsSetup::build(p);
         let setup = Arc::new(droppedneedle::setup::SetupFinder::new(
             p.http.lan_probe().clone(),
             droppedneedle::setup::SetupCandidates::all_at("http://127.0.0.1:9"),
@@ -376,6 +377,7 @@ impl E2e {
             compat,
             admin,
             settings,
+            layouts,
             setup,
             jobs,
             plugins,

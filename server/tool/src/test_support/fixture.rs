@@ -931,7 +931,8 @@ fn build_user_data(
          INSERT INTO personal_mix_approvals (user_id, state, requested_at)
          VALUES ('{bob}', 'approved', 1700000000.0);
          INSERT INTO user_section_prefs (user_id, page, section_key, enabled, updated_at)
-         VALUES ('{alice}', 'home', 'recently_played', 1, '{at}');
+         VALUES ('{alice}', 'home', 'recently_played', 1, '{at}'),
+                ('{alice}', 'sidebar', 'youtube', 0, '{at}');
          INSERT INTO user_navidrome_folder_preferences (user_id, mode, selected_ids_json,
              updated_at)
          VALUES ('{bob}', 'selected', '[\"1\"]', 1700000000.0);

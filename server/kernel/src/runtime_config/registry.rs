@@ -114,6 +114,7 @@ section_list! {
         EditionPreferences,
         Appearance,
         Backups,
+        Personalization,
     ],
     secret: [
         YouTubeConnection,

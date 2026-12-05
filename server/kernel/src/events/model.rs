@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::layouts::PageKey;
+use crate::runtime_config::sections::PersonalizationMode;
+
 /// One live session, already privacy-projected (same JSON as the
 /// `discover` now-playing shape, so clients see no difference).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -90,9 +93,13 @@ pub mod names {
     pub const DOWNLOADS_CHANGED: &str = "downloads.changed";
     /// Library image precache progress moved.
     pub const CACHE_SYNC: &str = "cache.sync";
+    /// An admin changed the page personalization policy.
+    pub const LAYOUT_POLICY_CHANGED: &str = "layout.policy_changed";
+    /// An admin changed or reset the shared house layout, or reset users to it.
+    pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 18] = [
+    pub const ALL: [&str; 20] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -111,6 +118,8 @@ pub mod names {
         REQUESTS_DECIDED,
         DOWNLOADS_CHANGED,
         CACHE_SYNC,
+        LAYOUT_POLICY_CHANGED,
+        LAYOUT_SHARED_CHANGED,
     ];
 }
 
@@ -146,6 +155,12 @@ pub enum StreamEvent {
     /// To everyone: library image precache progress.
     #[serde(rename = "cache.sync")]
     CacheSync(CacheSyncProgress),
+    /// To everyone: the page personalization policy changed.
+    #[serde(rename = "layout.policy_changed")]
+    LayoutPolicyChanged(LayoutPolicyChanged),
+    /// To everyone: the shared house layout changed or users were reset to it.
+    #[serde(rename = "layout.shared_changed")]
+    LayoutSharedChanged(LayoutSharedChanged),
     /// To one user: the wanted watcher found new candidates.
     #[serde(rename = "wanted_new_candidates")]
     WantedNewCandidates(WantedNotice),
@@ -447,6 +462,25 @@ pub struct CacheSyncProgress {
     pub processed_albums: u64,
 }
 
+/// `layout.policy_changed`: an admin saved the personalization mode. Sent to
+/// everyone so open tabs refresh their effective layout and edit affordances.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LayoutPolicyChanged {
+    /// The active personalization mode.
+    pub mode: PersonalizationMode,
+}
+
+/// `layout.shared_changed`: an admin saved or reset the shared house layout,
+/// or reset everyone to the house layout. Sent to everyone so open tabs
+/// refresh their effective layout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LayoutSharedChanged {
+    /// The page whose shared layout changed.
+    pub page: PageKey,
+    /// Current revision of the shared layout (`0` after reset to built-in default).
+    pub revision: i64,
+}
+
 /// One event for one user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UserNotice {
@@ -529,6 +563,10 @@ pub enum Event {
     DownloadsChanged(DownloadsChanged),
     /// `cache.sync`, for everyone.
     CacheSync(CacheSyncProgress),
+    /// `layout.policy_changed`, for everyone.
+    LayoutPolicyChanged(LayoutPolicyChanged),
+    /// `layout.shared_changed`, for everyone.
+    LayoutSharedChanged(LayoutSharedChanged),
     /// A notice for one user only.
     User {
         /// Who receives it.
@@ -594,6 +632,18 @@ impl Frame {
                 Audience::Everyone,
                 Replay::State,
                 names::CACHE_SYNC,
+                serde_json::to_string(&payload)?,
+            ),
+            Event::LayoutPolicyChanged(payload) => (
+                Audience::Everyone,
+                Replay::Notice,
+                names::LAYOUT_POLICY_CHANGED,
+                serde_json::to_string(&payload)?,
+            ),
+            Event::LayoutSharedChanged(payload) => (
+                Audience::Everyone,
+                Replay::Notice,
+                names::LAYOUT_SHARED_CHANGED,
                 serde_json::to_string(&payload)?,
             ),
             Event::User { user_id, notice } => (

@@ -16,4 +16,6 @@ pub enum Effect {
     /// Take the saved library roots in now, and scan the roots that are
     /// new or changed.
     RefreshLibraryRoots,
+    /// Publish the updated personalization policy on the live event stream.
+    LayoutPolicyChanged,
 }

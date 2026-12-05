@@ -119,7 +119,9 @@ plugin_tick_state
 
 [app]
 app_custom_css_saves
+app_page_layouts
 app_section_prefs
+app_shared_page_layouts
 app_user_appearances
 
 [compat]

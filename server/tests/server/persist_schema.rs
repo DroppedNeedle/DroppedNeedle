@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 219);
+    assert_eq!(table_names(&connection).len(), 221);
     assert_eq!(
         scalar(
             &connection,
@@ -585,6 +585,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0203_scan_inventory_scope_index.sql",
         "8c9bcbcd053e733d840fae7a9ef5f097829d0db0001305885f4c1fc34cf68bdc",
+    ),
+    (
+        "0204_page_layouts.sql",
+        "56cbe5bc1795fa80609d5d75804614b7b7c4fa6c30b55beb4b4486df19810e26",
     ),
 ];
 
@@ -5819,7 +5823,9 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("acquire_playlist_syncs", "grant_reviewed_by_id", "auth_users", "SET NULL"),
     ("acquire_playlist_syncs", "playlist_id", "catalog_playlists", "CASCADE"),
     ("app_custom_css_saves", "user_id", "auth_users", "CASCADE"),
+    ("app_page_layouts", "user_id", "auth_users", "CASCADE"),
     ("app_section_prefs", "user_id", "auth_users", "CASCADE"),
+    ("app_shared_page_layouts", "updated_by_user_id", "auth_users", "SET NULL"),
     ("app_user_appearances", "user_id", "auth_users", "CASCADE"),
     ("auth_api_keys", "user_id", "auth_users", "CASCADE"),
     ("auth_app_passwords", "user_id", "auth_users", "CASCADE"),
@@ -6448,6 +6454,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_catalog::discover::scheduler::Feature;
     use droppedneedle_compat::jellyfin::ids::IdKind;
     use droppedneedle_kernel::jobs::queue::State as QueueState;
+    use droppedneedle_kernel::layouts::PageKey;
     use droppedneedle_kernel::runtime_config::ingest::IngestOutcome;
     use droppedneedle_library::activity::store::{EventStream, QueueSwitch};
     use droppedneedle_library::catalog_actions::ActionKind;
@@ -6583,6 +6590,8 @@ fn state_columns() -> Vec<StateColumn> {
         state("import_pending_links", "ref_kind", &RefKind::ALL, RefKind::as_str),
         state("import_runs", "exit_code", &ExitCode::ALL, ExitCode::as_str),
         // app
+        state("app_page_layouts", "page", &PageKey::ALL, PageKey::as_str),
+        state("app_shared_page_layouts", "page", &PageKey::ALL, PageKey::as_str),
         state("app_user_appearances", "theme", &ThemeChoice::ALL, ThemeChoice::as_str),
         state("app_user_appearances", "track_popularity_flames", &TrackPopularityFlames::ALL, TrackPopularityFlames::as_str),
         // auth
@@ -9570,5 +9579,199 @@ fn scan_inventory_scope_upgrade_adds_one_index() {
             "scope_relative_path",
             "discovery_generation"
         ]
+    );
+}
+
+/// 0204 creates app_page_layouts and app_shared_page_layouts, seeds only users
+/// who disabled Home entries in app_section_prefs (with explicit `hidden` and
+/// `show_year_in_review`), leaves untouched users rowless, clears migrated
+/// Home rows while keeping Discover and Sidebar rows intact, and enforces
+/// CASCADE / SET NULL foreign keys.
+#[test]
+fn upgrade_0203_to_0204_migrates_home_section_prefs_cleanly() {
+    use droppedneedle::layouts::models::{
+        BoardItem, BuiltinHomeWidget, PageLayoutDocument, WidgetWidth,
+    };
+
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 204)
+        .expect("migration 0204 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES
+                ('u_custom', 'Custom', 1),
+                ('u_untouched', 'Untouched', 1),
+                ('u_unknown_only', 'UnknownOnly', 1),
+                ('u_year_only', 'YearOnly', 1),
+                ('u_all_off', 'AllOff', 1),
+                ('u_admin', 'Admin', 1);
+             -- u_custom: disabled popular_albums, import_card, year_in_review_card + discover/sidebar
+             INSERT INTO app_section_prefs (user_id, page, section_key, enabled, updated_at) VALUES
+                ('u_custom', 'home', 'popular_albums', 0, 5000),
+                ('u_custom', 'home', 'import_card', 0, 6000),
+                ('u_custom', 'home', 'year_in_review_card', 0, 7000),
+                ('u_custom', 'discover', 'weekly_set', 0, 4000),
+                ('u_custom', 'sidebar', 'youtube', 0, 4000),
+                -- u_untouched: only discover disabled + an explicitly enabled home row
+                ('u_untouched', 'home', 'popular_albums', 1, 5000),
+                ('u_untouched', 'discover', 'weekly_set', 0, 4000),
+                -- u_unknown_only: only unknown legacy Home keys disabled -> must stay rowless
+                ('u_unknown_only', 'home', 'future_removed_card', 0, 5000),
+                -- u_year_only: disabled only year_in_review_card
+                ('u_year_only', 'home', 'year_in_review_card', 0, 8000),
+                -- u_all_off: disabled all 17 board widgets + year_in_review_card
+                ('u_all_off', 'home', 'your_music_card', 0, 9000),
+                ('u_all_off', 'home', 'import_card', 0, 9000),
+                ('u_all_off', 'home', 'now_playing_card', 0, 9000),
+                ('u_all_off', 'home', 'popular_albums', 0, 9000),
+                ('u_all_off', 'home', 'trending_artists', 0, 9000),
+                ('u_all_off', 'home', 'discover_preview_card', 0, 9000),
+                ('u_all_off', 'home', 'weekly_exploration', 0, 9000),
+                ('u_all_off', 'home', 'your_top_albums', 0, 9000),
+                ('u_all_off', 'home', 'recently_played', 0, 9000),
+                ('u_all_off', 'home', 'recently_added', 0, 9000),
+                ('u_all_off', 'home', 'new_from_your_artists', 0, 9000),
+                ('u_all_off', 'home', 'genre_list', 0, 9000),
+                ('u_all_off', 'home', 'favorite_artists', 0, 9000),
+                ('u_all_off', 'home', 'library_artists', 0, 9000),
+                ('u_all_off', 'home', 'library_albums', 0, 9000),
+                ('u_all_off', 'home', 'latest_releases', 0, 9000),
+                ('u_all_off', 'home', 'anniversaries', 0, 9000),
+                ('u_all_off', 'home', 'year_in_review_card', 0, 9000);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 204);
+
+    // Home rows are removed from app_section_prefs; Discover and Sidebar survive.
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_section_prefs WHERE page = 'home'"
+        ),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_section_prefs WHERE page = 'discover'"
+        ),
+        2
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_section_prefs WHERE page = 'sidebar'"
+        ),
+        1
+    );
+
+    // Untouched and unknown-only users remain rowless so house_default applies cleanly.
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_page_layouts WHERE user_id IN ('u_untouched', 'u_unknown_only')"
+        ),
+        0
+    );
+
+    // u_custom: 15 visible items in exact default order, 2 hidden built-ins, show_year_in_review=false.
+    let (rev, raw, updated_at): (i64, String, i64) = connection
+        .query_row(
+            "SELECT revision, document_json, updated_at FROM app_page_layouts \
+             WHERE user_id = 'u_custom' AND page = 'home'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(rev, 1);
+    assert_eq!(updated_at, 7000);
+    let doc: PageLayoutDocument = serde_json::from_str(&raw).expect("valid seeded document JSON");
+    assert_eq!(doc.version, 1);
+    assert!(!doc.show_year_in_review);
+    assert_eq!(doc.items.len(), 15);
+    assert_eq!(
+        doc.hidden,
+        vec![
+            BuiltinHomeWidget::ImportCard,
+            BuiltinHomeWidget::PopularAlbums
+        ]
+    );
+    // Exact first item width and genre_list rows=2 preserved.
+    assert_eq!(
+        doc.items[0],
+        BoardItem::Builtin {
+            id: "bi_your_music_card".to_owned(),
+            widget: BuiltinHomeWidget::YourMusicCard,
+            width: WidgetWidth::ThreeQuarter,
+            rows: None,
+        }
+    );
+    assert!(doc.items.contains(&BoardItem::Builtin {
+        id: "bi_genre_list".to_owned(),
+        widget: BuiltinHomeWidget::GenreList,
+        width: WidgetWidth::Full,
+        rows: Some(2),
+    }));
+
+    // u_year_only: all 17 items present, hidden empty (year_in_review_card never in hidden).
+    let year_raw: String = connection
+        .query_row(
+            "SELECT document_json FROM app_page_layouts WHERE user_id = 'u_year_only'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let year_doc: PageLayoutDocument = serde_json::from_str(&year_raw).unwrap();
+    assert!(!year_doc.show_year_in_review);
+    assert_eq!(year_doc.items.len(), 17);
+    assert!(year_doc.hidden.is_empty());
+
+    // u_all_off: empty items, all 17 board widgets in hidden, show_year_in_review=false.
+    let all_off_raw: String = connection
+        .query_row(
+            "SELECT document_json FROM app_page_layouts WHERE user_id = 'u_all_off'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let all_off_doc: PageLayoutDocument = serde_json::from_str(&all_off_raw).unwrap();
+    assert!(!all_off_doc.show_year_in_review);
+    assert!(all_off_doc.items.is_empty());
+    assert_eq!(all_off_doc.hidden, BuiltinHomeWidget::ALL.to_vec());
+
+    // Foreign key semantics: CASCADE on app_page_layouts, SET NULL on app_shared_page_layouts.
+    connection
+        .execute_batch(
+            "INSERT INTO app_shared_page_layouts (page, revision, document_json, updated_at, updated_by_user_id)
+             VALUES ('home', 1, '{\"version\":1,\"show_year_in_review\":true,\"items\":[],\"hidden\":[]}', 1000, 'u_admin');
+             DELETE FROM auth_users WHERE id IN ('u_custom', 'u_admin');",
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_page_layouts WHERE user_id = 'u_custom'"
+        ),
+        0,
+        "deleting a user cascades their page layouts"
+    );
+    let updated_by: Option<String> = connection
+        .query_row(
+            "SELECT updated_by_user_id FROM app_shared_page_layouts WHERE page = 'home'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        updated_by, None,
+        "deleting the admin sets updated_by_user_id to NULL"
     );
 }

@@ -31,6 +31,7 @@ pub(crate) mod held;
 pub(crate) mod jellyfin_ids;
 pub(crate) mod links;
 pub(crate) mod requests;
+pub(crate) mod section_prefs;
 pub(crate) mod sql;
 pub(crate) mod unknown_artist;
 
@@ -43,6 +44,7 @@ use thiserror::Error;
 use crate::export::envelope::ExportDoc;
 use crate::export::sections::collections::PLAYLIST_TRACKS;
 use crate::export::sections::contributions::CALLBACK_TOKENS;
+use crate::export::sections::prefs::SECTION_PREFS;
 use crate::export::sections::{ALL, Column, TableSection, Target};
 use crate::import::report::{EntityCounts, ReportBuilder, now_ms};
 use droppedneedle_kernel::db::time::Millis;
@@ -328,6 +330,9 @@ fn apply(conn: &Connection, run: &CarryRun<'_>, unit: Work) -> Result<SectionRes
     }
     match section.target {
         Target::Table(table) => {
+            if section.name == SECTION_PREFS.name {
+                return section_prefs::apply(conn, run.dry_run);
+            }
             let mut result = apply_table(conn, section, table, &present, run.dry_run)?;
             if section.name == CALLBACK_TOKENS.name {
                 expire_return_links(conn, &mut result, run.dry_run)?;
