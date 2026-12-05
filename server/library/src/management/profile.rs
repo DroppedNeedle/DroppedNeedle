@@ -512,10 +512,10 @@ fn mode_value(
     }
 }
 
-/// [`mode_value`] for a field an ID3v2.3 file holds as one "/"-joined
-/// value: keeps separate values in `desired` so naming and scripts see the
-/// real list, while merge counts a value as present when it stands between
-/// slashes in the file's existing value ("AC/DC" stays whole).
+/// [`mode_value`] for a field an existing ID3v2.3 file may hold as one
+/// "/"-joined value: keeps separate values in `desired` so naming, scripts,
+/// and the ID3v2.4 upgrade see the real list, while merge recognizes an
+/// existing joined value as already present ("AC/DC" stays whole).
 fn joined_mode_value(
     mode: FieldMode,
     clear: bool,
@@ -734,8 +734,10 @@ pub struct FileInput<'a> {
     /// The file's tags now.
     pub doc: &'a TagDocument,
     pub format: &'a str,
-    /// The write lands as ID3v2.3, which holds several values of one text
-    /// frame as one "/"-joined value.
+    /// The file starts as a pure ID3v2.3 tag: single-valued writes stay
+    /// ID3v2.3 (narrowing dates to `TYER`/`TDAT`/`TIME` and `TORY`), while
+    /// writes with multiple values on a text or `TXXX` frame other than `TSRC`
+    /// upgrade it to ID3v2.4.
     pub id3v23: bool,
     /// False for containers the writer cannot tag.
     pub writable: bool,
@@ -1098,6 +1100,7 @@ pub fn plan_tags(
     let mut updates = TagUpdates::new();
     let mut mutations = Vec::new();
     let mut already_held_v23: Vec<(String, Vec<String>)> = Vec::new();
+    let mut v23_narrowed: Vec<(String, TagField, Vec<String>, Vec<String>)> = Vec::new();
     let names: BTreeSet<&String> = before.keys().chain(desired.keys()).collect();
     for name in names {
         let old = before.get(name).cloned().unwrap_or_default();
@@ -1108,11 +1111,11 @@ pub fn plan_tags(
         let Some(field) = TagField::from_name(name) else {
             continue;
         };
-        // Compare in the form a v2.3 file holds (the save writes that
-        // form itself), or every plan would see a change. Keep the
-        // planned unjoined/full form in `desired` so naming sees it.
+        // Defer fields whose narrowed v2.3 form (`TORY`, `TYER`/`TDAT`/`TIME`)
+        // already matches the file until we know whether accepted multi-valued
+        // edits will upgrade this file to ID3v2.4.
         if id3v23 && old == save::as_v23_holds(field, &new) {
-            already_held_v23.push((name.clone(), new));
+            v23_narrowed.push((name.clone(), field, old, new));
             continue;
         }
         if doc.opaque.contains(name) {
@@ -1170,9 +1173,46 @@ pub fn plan_tags(
         mutations.clear();
         scrubbed.clear();
     }
+    let upgrades_to_v24 = id3v23
+        && writable
+        && updates.iter().any(|update| {
+            matches!(
+                update,
+                TagUpdate::Field { field, values }
+                    if values.len() > 1 && save::joined_on_v23(field)
+            )
+        });
+    for (name, field, old, new) in v23_narrowed {
+        if !upgrades_to_v24 {
+            already_held_v23.push((name, new));
+            continue;
+        }
+        if doc.opaque.contains(&name) {
+            warnings.push(format!(
+                "\"{name}\" holds a value in a form undo could not put back, so it is left as it is."
+            ));
+            continue;
+        }
+        let homeless = format == "m4a" && field.mp4().is_none();
+        if !new.is_empty() && (homeless || !save::accepts(&TagEdit::new(field, new.clone()))) {
+            warnings.push(format!(
+                "\"{name}\" cannot hold {} in a {} file, so it is left as it is.",
+                new.join("; "),
+                format.to_uppercase()
+            ));
+            continue;
+        }
+        mutations.push(FieldMutation {
+            name,
+            operation: if new.is_empty() { "clear" } else { "set" }.to_owned(),
+            before: json_value(&old),
+            after: json_value(&new),
+        });
+        updates.insert(TagTarget::Field(field), new);
+    }
     // What the file holds after the write: skipped fields keep their value,
-    // while fields already stored in ID3v2.3's narrowed or joined form keep
-    // their planned list/date form for naming scripts.
+    // while date fields already held in ID3v2.3's narrowed form keep their
+    // planned full date form for naming scripts.
     let mut desired = before;
     for (name, values) in already_held_v23 {
         if values.is_empty() {
@@ -2314,9 +2354,9 @@ mod tests {
         assert_eq!(get(&planned, "performer"), none);
     }
 
-    /// ID3v2.3 holds several values as one "/"-joined value. Planned in
-    /// that form, a second plan finds nothing to change, and merge never
-    /// adds a name the joined value already holds ("AC/DC" stays whole).
+    /// Multi-valued credits on a pure ID3v2.3 file plan unjoined values and
+    /// upgrade the file to ID3v2.4 on Pass 0; once on ID3v2.4, Pass 1 emits
+    /// zero mutations while single-valued names with slashes ("AC/DC") stay whole.
     #[test]
     fn id3v23_joined_credits_are_stable_under_merge() {
         let (mut release, _) = classical();
@@ -2367,7 +2407,7 @@ mod tests {
                     track: &release.tracks[0],
                     doc: &doc,
                     format: "mp3",
-                    id3v23: true,
+                    id3v23: pass == 0,
                     writable: true,
                     overrides: &Overrides::default(),
                     extras: &ready,
@@ -2394,14 +2434,361 @@ mod tests {
                 "pass {pass}: {:?}",
                 plan.updates
             );
-            let mut on_disk = plan.desired.clone();
-            for (name, values) in on_disk.iter_mut() {
-                if let Some(field) = TagField::from_name(name) {
-                    *values = save::as_v23_holds(field, values);
+            // Pass 0 upgraded the file to ID3v2.4, so its separate values land verbatim.
+            doc.managed = TagUpdates::from_fields(plan.desired.clone()).expect("fields");
+        }
+    }
+
+    /// A pure ID3v2.3 file with `TORY = "1992"` and a 3-album-artist release
+    /// plans both the 3 separate `album_artists` and the full `original_date`
+    /// (`1992-11-25`) in Pass 1 because the multi-valued write upgrades it to
+    /// ID3v2.4; Pass 2 (now ID3v2.4) emits zero mutations.
+    #[test]
+    fn id3v23_multi_artist_plan_upgrades_in_one_pass_with_full_dates() {
+        use crate::matching::model::CreditedArtist;
+
+        let (mut release, _) = classical();
+        release.original_date = Some("1992-11-25".to_owned());
+        release.date = Some("1992-11".to_owned());
+        release.artists = vec![
+            CreditedArtist {
+                id: "10000000-0000-4000-8000-000000000001".to_owned(),
+                name: "Alan Menken".to_owned(),
+                sort_name: Some("Menken, Alan".to_owned()),
+                join: ", ".to_owned(),
+                disambiguation: None,
+            },
+            CreditedArtist {
+                id: "10000000-0000-4000-8000-000000000002".to_owned(),
+                name: "Howard Ashman".to_owned(),
+                sort_name: Some("Ashman, Howard".to_owned()),
+                join: " & ".to_owned(),
+                disambiguation: None,
+            },
+            CreditedArtist {
+                id: "10000000-0000-4000-8000-000000000003".to_owned(),
+                name: "Tim Rice".to_owned(),
+                sort_name: Some("Rice, Tim".to_owned()),
+                join: String::new(),
+                disambiguation: None,
+            },
+        ];
+        let mut settings = settings::initial_settings();
+        for profile in &mut settings.profiles {
+            profile.genres.enabled = false;
+        }
+        let pinned = pin(&settings, settings::EVERYTHING_PROFILE_ID, None).expect("pinned");
+        let scripts = CompiledScripts::new(&pinned);
+        let mut doc: TagDocument = serde_json::from_value(serde_json::json!({
+            "managed": {
+                "original_date": ["1992"],
+                "date": ["1992"]
+            },
+            "custom": {}
+        }))
+        .expect("document");
+
+        let pass1 = plan_tags(
+            &pinned,
+            &scripts,
+            &FileInput {
+                release: &release,
+                track: &release.tracks[0],
+                doc: &doc,
+                format: "mp3",
+                id3v23: true,
+                writable: true,
+                overrides: &Overrides::default(),
+                extras: &AlbumExtras::default(),
+                track_id: "track",
+                lyrics: &LyricsAnswer::Off,
+            },
+        )
+        .expect("pass 1 planned");
+        assert_eq!(
+            pass1.updates.field(TagField::AlbumArtists),
+            Some(&vec![
+                "Alan Menken".to_owned(),
+                "Howard Ashman".to_owned(),
+                "Tim Rice".to_owned(),
+            ])
+        );
+        assert_eq!(
+            pass1.updates.field(TagField::OriginalDate),
+            Some(&vec!["1992-11-25".to_owned()]),
+            "upgrading to v2.4 writes full TDOR in pass 1"
+        );
+        assert_eq!(
+            pass1.updates.field(TagField::Date),
+            Some(&vec!["1992-11".to_owned()]),
+            "upgrading to v2.4 writes full TDRC in pass 1"
+        );
+
+        // Pass 2 runs on the now-ID3v2.4 file and finds nothing left to change.
+        doc.managed = TagUpdates::from_fields(pass1.desired).expect("fields");
+        let pass2 = plan_tags(
+            &pinned,
+            &scripts,
+            &FileInput {
+                release: &release,
+                track: &release.tracks[0],
+                doc: &doc,
+                format: "mp3",
+                id3v23: false,
+                writable: true,
+                overrides: &Overrides::default(),
+                extras: &AlbumExtras::default(),
+                track_id: "track",
+                lyrics: &LyricsAnswer::Off,
+            },
+        )
+        .expect("pass 2 planned");
+        assert!(
+            pass2.mutations.is_empty(),
+            "pass 2 must have zero churn: {:?}",
+            pass2.mutations
+        );
+        assert!(pass2.updates.is_empty());
+    }
+
+    /// A pure ID3v2.3 file already holding slash-joined `ALBUMARTISTS` and
+    /// `Composer` heals to separate lists under both `Replace` and `Merge`
+    /// without duplicating the joined string, while `"AC/DC"` stays whole.
+    #[test]
+    fn id3v23_already_slashed_album_heals_under_merge_and_replace() {
+        use crate::matching::model::CreditedArtist;
+
+        let (mut release, _) = classical();
+        let track = release.tracks[0].clone();
+        release.artists = vec![
+            CreditedArtist {
+                id: "10000000-0000-4000-8000-000000000001".to_owned(),
+                name: "Alan Menken".to_owned(),
+                sort_name: None,
+                join: ", ".to_owned(),
+                disambiguation: None,
+            },
+            CreditedArtist {
+                id: "10000000-0000-4000-8000-000000000002".to_owned(),
+                name: "Howard Ashman".to_owned(),
+                sort_name: None,
+                join: " & ".to_owned(),
+                disambiguation: None,
+            },
+            CreditedArtist {
+                id: "10000000-0000-4000-8000-000000000003".to_owned(),
+                name: "Tim Rice".to_owned(),
+                sort_name: None,
+                join: String::new(),
+                disambiguation: None,
+            },
+        ];
+        release.recording_relations = Some(ReleaseRelations {
+            fetched_at_ms: 1,
+            version: 1,
+            tracks: [(
+                track.id.clone(),
+                RecordingRelations {
+                    recording_id: track.recording_id.clone(),
+                    credits: vec![
+                        credit("composer", "composer", "Lady Gaga", &[]),
+                        credit("composer", "composer", "RedOne", &[]),
+                        credit("producer", "producer", "AC/DC", &[]),
+                    ],
+                    ..RecordingRelations::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        });
+        let ready = AlbumExtras {
+            credits: Credits::Ready,
+            ..AlbumExtras::default()
+        };
+        let doc: TagDocument = serde_json::from_value(serde_json::json!({
+            "managed": {
+                "album_artists": ["Alan Menken/Howard Ashman/Tim Rice"],
+                "composer": ["Lady Gaga/RedOne"],
+                "producer": ["AC/DC"]
+            },
+            "custom": {}
+        }))
+        .expect("document");
+
+        for mode in [FieldMode::Replace, FieldMode::Merge] {
+            let mut settings = settings::initial_settings();
+            for profile in &mut settings.profiles {
+                profile.genres.enabled = false;
+                for field in &mut profile.metadata.fields {
+                    if matches!(
+                        field.field.as_str(),
+                        "album_artists" | "composer" | "producer"
+                    ) {
+                        field.mode = mode;
+                    }
                 }
             }
-            doc.managed = TagUpdates::from_fields(on_disk).expect("fields");
+            let pinned = pin(&settings, settings::TAG_FILES_ONLY_PROFILE_ID, None).expect("pinned");
+            let plan = plan_tags(
+                &pinned,
+                &CompiledScripts::new(&pinned),
+                &FileInput {
+                    release: &release,
+                    track: &release.tracks[0],
+                    doc: &doc,
+                    format: "mp3",
+                    id3v23: true,
+                    writable: true,
+                    overrides: &Overrides::default(),
+                    extras: &ready,
+                    track_id: "track",
+                    lyrics: &LyricsAnswer::Off,
+                },
+            )
+            .expect("planned");
+            assert_eq!(
+                plan.updates.field(TagField::AlbumArtists),
+                Some(&vec![
+                    "Alan Menken".to_owned(),
+                    "Howard Ashman".to_owned(),
+                    "Tim Rice".to_owned(),
+                ]),
+                "{mode:?}"
+            );
+            assert_eq!(
+                plan.updates.field(TagField::Composer),
+                Some(&vec!["Lady Gaga".to_owned(), "RedOne".to_owned()]),
+                "{mode:?}"
+            );
+            assert_eq!(plan.desired["producer"], vec!["AC/DC"], "{mode:?}");
+            assert!(
+                plan.updates.field(TagField::Producer).is_none(),
+                "{mode:?}: AC/DC stays untouched"
+            );
         }
+    }
+
+    /// A tagging script or override producing an unaccepted multi-valued field
+    /// on pure ID3v2.3 must not trigger `upgrades_to_v24`, so narrowed `TORY`
+    /// stays in `already_held_v23` with no preview/apply loop.
+    #[test]
+    fn id3v23_rejected_multi_value_script_does_not_loop_dates() {
+        let (mut release, _) = classical();
+        release.original_date = Some("2015-01-12".to_owned());
+        release.date = Some("2016-03".to_owned());
+        let mut settings = settings::initial_settings();
+        for profile in &mut settings.profiles {
+            profile.genres.enabled = false;
+        }
+        let mut pinned = pin(&settings, settings::EVERYTHING_PROFILE_ID, None).expect("pinned");
+        let base_doc: TagDocument = serde_json::from_value(serde_json::json!({
+            "managed": {
+                "original_date": ["2015"],
+                "date": ["2016"]
+            },
+            "custom": {}
+        }))
+        .expect("document");
+
+        // Case 1: tagging script appends a second value onto `compilation`
+        // (single-valued Flag) while `TORY = 2015` and `TYER = 2016` already match.
+        pinned.tagging_scripts = vec![TaggingScript {
+            id: "script-1".to_owned(),
+            name: "Bad Flag".to_owned(),
+            source: "set compilation = \"1\"\nappend compilation = \"0\"".to_owned(),
+            revision: "1".to_owned(),
+            ..TaggingScript::default()
+        }];
+        let plan_script = plan_tags(
+            &pinned,
+            &CompiledScripts::new(&pinned),
+            &FileInput {
+                release: &release,
+                track: &release.tracks[0],
+                doc: &base_doc,
+                format: "mp3",
+                id3v23: true,
+                writable: true,
+                overrides: &Overrides::default(),
+                extras: &AlbumExtras::default(),
+                track_id: "track",
+                lyrics: &LyricsAnswer::Off,
+            },
+        )
+        .expect("script plan");
+        assert!(
+            plan_script.updates.field(TagField::Compilation).is_none(),
+            "rejected multi-value flag must not enter updates"
+        );
+        assert!(
+            plan_script.updates.field(TagField::OriginalDate).is_none(),
+            "TORY must stay held when no accepted multi-value edit upgrades to v2.4: {:?}",
+            plan_script.updates
+        );
+        assert!(
+            plan_script.updates.field(TagField::Date).is_none(),
+            "TYER must stay held when no accepted multi-value edit upgrades to v2.4: {:?}",
+            plan_script.updates
+        );
+
+        // Case 2: tagging script appends a second value onto `original_date`.
+        pinned.tagging_scripts = vec![TaggingScript {
+            id: "script-2".to_owned(),
+            name: "Bad OriginalDate".to_owned(),
+            source: "append original_date = \"2016-01-01\"".to_owned(),
+            revision: "2".to_owned(),
+            ..TaggingScript::default()
+        }];
+        let plan_date = plan_tags(
+            &pinned,
+            &CompiledScripts::new(&pinned),
+            &FileInput {
+                release: &release,
+                track: &release.tracks[0],
+                doc: &base_doc,
+                format: "mp3",
+                id3v23: true,
+                writable: true,
+                overrides: &Overrides::default(),
+                extras: &AlbumExtras::default(),
+                track_id: "track",
+                lyrics: &LyricsAnswer::Off,
+            },
+        )
+        .expect("date script plan");
+        assert!(plan_date.updates.field(TagField::OriginalDate).is_none());
+        assert!(plan_date.updates.field(TagField::Date).is_none());
+
+        // Case 3: override supplies `artists = ["A", ""]` (rejected by `save::accepts`).
+        pinned.tagging_scripts.clear();
+        let overrides = Overrides {
+            revision: 1,
+            fields: vec![(
+                TagField::Artists,
+                "replace".to_owned(),
+                vec!["A".to_owned(), String::new()],
+            )],
+        };
+        let plan_empty = plan_tags(
+            &pinned,
+            &CompiledScripts::new(&pinned),
+            &FileInput {
+                release: &release,
+                track: &release.tracks[0],
+                doc: &base_doc,
+                format: "mp3",
+                id3v23: true,
+                writable: true,
+                overrides: &overrides,
+                extras: &AlbumExtras::default(),
+                track_id: "track",
+                lyrics: &LyricsAnswer::Off,
+            },
+        )
+        .expect("empty-artist plan");
+        assert!(plan_empty.updates.field(TagField::Artists).is_none());
+        assert!(plan_empty.updates.field(TagField::OriginalDate).is_none());
+        assert!(plan_empty.updates.field(TagField::Date).is_none());
     }
 
     /// ID3v2.3 keeps only the year of the original date (`TORY`), and

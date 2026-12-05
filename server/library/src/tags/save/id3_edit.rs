@@ -194,9 +194,10 @@ pub(super) fn resolve_fields(
             }
             continue;
         }
-        // A v2.3 save writes the form the tag holds, one '/'-joined value
-        // where there are several (lofty would write NULs), and the
-        // verify checks what lands.
+        // A v2.3 save narrows dates via `as_v23_holds` and joins multi-valued
+        // `TSRC` (`TagField::Isrc`) with '/'; any multi-valued edit on another
+        // text or `TXXX` frame has already upgraded the tag to ID3v2.4 in
+        // `Id3::prepare_for_edits` so `v23` is false here.
         let values = if v23 {
             let held = as_v23_holds(edit.field, &edit.values);
             if held.len() > 1 {
@@ -295,9 +296,9 @@ pub(super) fn resolve_fields(
     Ok(resolved)
 }
 
-/// Whether an ID3v2.3 write joins this field's values into one that
-/// reads back whole: a plain text or TXXX frame (ISRC reads back split,
-/// so it stays a list).
+/// Whether an ID3v2.3 frame cannot keep multiple values separate for this
+/// field: any plain text or `TXXX` frame other than `TSRC` (ISRC reads back
+/// split on '/', so it stays a list in v2.3).
 pub(crate) fn joined_on_v23(field: TagField) -> bool {
     match field.id3(true) {
         Id3Target::Text(id) => id != "TSRC",
@@ -306,22 +307,15 @@ pub(crate) fn joined_on_v23(field: TagField) -> bool {
     }
 }
 
-/// A field's values as an ID3v2.3 tag holds them, which is what reading
-/// the saved file gives back: several values joined with '/', the
-/// original date as the year `TORY` keeps, and the date as
-/// `TYER`/`TDAT`/`TIME` keep it (a month without a day, and seconds, are
-/// lost). The save writes this form and the profile planner compares in
-/// it, or every plan would see a change.
+/// A field's values as a pure ID3v2.3 tag holds them when the file stays
+/// v2.3: the original date narrowed to the year `TORY` keeps, and the date
+/// narrowed to `TYER`/`TDAT`/`TIME` (a month without a day, and seconds, are
+/// lost). Multi-valued text and `TXXX` fields other than `TSRC` upgrade the
+/// file to ID3v2.4 instead of joining with '/'.
 pub(crate) fn as_v23_holds(field: TagField, values: &[String]) -> Vec<String> {
-    let joined = || match values {
-        [] => None,
-        [value] => Some(value.clone()),
-        _ => Some(values.join("/")),
-    };
-    match field.id3(true) {
-        Id3Target::Text("TORY") => joined().map(|value| year_of(&value)).into_iter().collect(),
-        Id3Target::SplitDate => joined().map(|value| v23_date(&value)).into_iter().collect(),
-        _ if joined_on_v23(field) => joined().into_iter().collect(),
+    match (field.id3(true), values) {
+        (Id3Target::Text("TORY"), [value]) => vec![year_of(value)],
+        (Id3Target::SplitDate, [value]) => vec![v23_date(value)],
         _ => values.to_vec(),
     }
 }

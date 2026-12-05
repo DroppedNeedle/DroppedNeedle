@@ -13,7 +13,10 @@ use super::id3_bytes::{
     performer_text, role_owns,
 };
 use super::id3_edit::{self, Id3Edit};
-use super::id3_upgrade::{as_saved, frames_kept_once, unmovable_frames, upgrade_notes};
+use super::id3_upgrade::{
+    as_saved, as_saved_for_edits, frames_kept_once, unmovable_frames_for_edits,
+    upgrade_notes_for_edits,
+};
 use super::kept::{LeftAlone, PicturesPlan, TagsKept};
 use super::{PictureSpec, Refusal, TagEdit, TagFormat, mismatch};
 use crate::tags::AudioFormat;
@@ -42,14 +45,19 @@ impl TagFormat for Id3 {
         Ok(())
     }
 
-    /// A mixed v2.3 tag's truth becomes the ID3v2.4 tag it is saved as:
-    /// edits resolve to v2.4 homes, and the verify expects version 2.4.
+    /// A v2.3 tag that is mixed or receives multi-valued text/`TXXX` edits
+    /// becomes the ID3v2.4 tag it is saved as: edits resolve to v2.4 homes,
+    /// and the verify expects version 2.4.
     /// Exact-identical duplicate text frames and exact byte-identical raw
     /// frames, pictures included, are deduplicated losslessly before upgrade
     /// so upgrade, apply, and verify all see the single surviving frame.
-    fn prepare(mut tag: DeepId3) -> Result<DeepId3, Refusal> {
+    fn prepare(tag: DeepId3) -> Result<DeepId3, Refusal> {
+        Self::prepare_for_edits(tag, &[])
+    }
+
+    fn prepare_for_edits(mut tag: DeepId3, edits: &[TagEdit]) -> Result<DeepId3, Refusal> {
         dedup_identical_frames(&mut tag);
-        as_saved(tag)
+        as_saved_for_edits(tag, edits)
     }
 
     fn check_edits(
@@ -87,39 +95,8 @@ impl TagFormat for Id3 {
 
     /// A tag the save cannot keep whole is refused; otherwise raw frames
     /// over [`MAX_RAW_NATIVE_BYTES`] are left as they are.
-    fn kept(mut tag: DeepId3, pictures: PicturesPlan) -> Result<TagsKept, Refusal> {
-        dedup_identical_frames(&mut tag);
-        if let Some(reason) = unmovable_frames(&tag) {
-            return Ok(TagsKept::refused(reason));
-        }
-        let upgrade_notes = upgrade_notes(&tag)?;
-        let tag = as_saved(tag)?;
-        if let Some(reason) = frames_kept_once(&tag, pictures) {
-            return Ok(TagsKept::refused(reason));
-        }
-        let left_alone = tag
-            .frames
-            .iter()
-            .filter(|frame| frame.text.is_none() && is_raw_native_id(&frame.id))
-            .filter(|frame| frame.id != "COMM" || !comment_owned(&frame.payload))
-            .filter(|frame| frame.payload.len() > MAX_RAW_NATIVE_BYTES)
-            .map(|frame| {
-                let key = if frame.id == "COMM" {
-                    match comment_description(&frame.payload) {
-                        Some(desc) => format!("id3:COMM:{desc}"),
-                        None => "id3:COMM".to_owned(),
-                    }
-                } else {
-                    format!("id3:{}", frame.id)
-                };
-                (key, LeftAlone::OverSizeLimit)
-            })
-            .collect();
-        Ok(TagsKept {
-            refusal: None,
-            left_alone,
-            upgrade_notes,
-        })
+    fn kept(tag: DeepId3, pictures: PicturesPlan) -> Result<TagsKept, Refusal> {
+        Self::kept_for_edits(tag, pictures, &[])
     }
 
     /// Pictures that differ only in text encoding read as equal. The
@@ -230,6 +207,48 @@ impl TagFormat for Id3 {
 
     fn version(tag: &DeepId3) -> Option<String> {
         Some(format!("2.{}", tag.major))
+    }
+}
+
+impl Id3 {
+    /// What a save applying `edits` and `pictures` can keep of `tag`.
+    pub(super) fn kept_for_edits(
+        mut tag: DeepId3,
+        pictures: PicturesPlan,
+        edits: &[TagEdit],
+    ) -> Result<TagsKept, Refusal> {
+        dedup_identical_frames(&mut tag);
+        if let Some(reason) = unmovable_frames_for_edits(&tag, edits) {
+            return Ok(TagsKept::refused(reason));
+        }
+        let upgrade_notes = upgrade_notes_for_edits(&tag, edits)?;
+        let tag = as_saved_for_edits(tag, edits)?;
+        if let Some(reason) = frames_kept_once(&tag, pictures) {
+            return Ok(TagsKept::refused(reason));
+        }
+        let left_alone = tag
+            .frames
+            .iter()
+            .filter(|frame| frame.text.is_none() && is_raw_native_id(&frame.id))
+            .filter(|frame| frame.id != "COMM" || !comment_owned(&frame.payload))
+            .filter(|frame| frame.payload.len() > MAX_RAW_NATIVE_BYTES)
+            .map(|frame| {
+                let key = if frame.id == "COMM" {
+                    match comment_description(&frame.payload) {
+                        Some(desc) => format!("id3:COMM:{desc}"),
+                        None => "id3:COMM".to_owned(),
+                    }
+                } else {
+                    format!("id3:{}", frame.id)
+                };
+                (key, LeftAlone::OverSizeLimit)
+            })
+            .collect();
+        Ok(TagsKept {
+            refusal: None,
+            left_alone,
+            upgrade_notes,
+        })
     }
 }
 

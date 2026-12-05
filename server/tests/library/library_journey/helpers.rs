@@ -1700,9 +1700,10 @@ impl ManagedLibrary {
     }
 }
 
-/// The MP3 fixture's main text frames as a clean ID3v2.3 tag over its audio,
-/// written to `path`. The committed v2.3 fixture carries v2.4-only
-/// frames, so the writer refuses it.
+/// The MP3 fixture's main text frames as a clean pure ID3v2.3 tag over its
+/// audio, written to `path`. Multi-valued `TXXX` frames from the v2.4 fixture
+/// are collapsed to single values so the resulting file is genuinely pure
+/// ID3v2.3 (`id3_lands_as_v23 == true`).
 pub(super) fn clean_v23_mp3(path: &Path) -> String {
     use crate::library_tags::{id3_frames, id3_strings, id3v23_raw, mp3_audio_tail};
     const KEPT: &[&str] = &["TIT2", "TPE1", "TALB", "TPE2", "TRCK", "TPOS", "TXXX"];
@@ -1712,8 +1713,21 @@ pub(super) fn clean_v23_mp3(path: &Path) -> String {
         .into_iter()
         .filter(|(id, _)| KEPT.contains(&id.as_str()))
         .map(|(id, payload)| {
+            let parts = id3_strings(&payload);
+            let encoded: Vec<String> = if id == "TXXX" {
+                match parts.split_first() {
+                    Some((desc, values)) if values.len() > 1 => {
+                        vec![desc.clone(), values.join("/")]
+                    }
+                    _ => parts,
+                }
+            } else if parts.len() > 1 {
+                vec![parts.join("/")]
+            } else {
+                parts
+            };
             let mut utf16 = vec![1];
-            for text in id3_strings(&payload) {
+            for text in encoded {
                 utf16.extend_from_slice(&[0xFF, 0xFE]);
                 for unit in text.encode_utf16() {
                     utf16.extend_from_slice(&unit.to_le_bytes());
@@ -1733,6 +1747,11 @@ pub(super) fn clean_v23_mp3(path: &Path) -> String {
         &std::fs::read(&source).expect("fixture reads"),
     ));
     std::fs::write(path, bytes).expect("v2.3 file written");
+    assert!(
+        droppedneedle_library::tags::save::id3_lands_as_v23(track_file(path))
+            .expect("v2.3 inspection"),
+        "clean_v23_mp3 must produce a pure ID3v2.3 file"
+    );
     path.to_string_lossy().into_owned()
 }
 

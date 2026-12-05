@@ -653,6 +653,11 @@ Run from the repo root. `make help` lists every target.
   through `.swap-bak` / `SwapSource` before `RENAME_NOREPLACE`; opt-in
   `normalize_tags` requires `AudioDigest` verification and stores header-only
   raw bytes in `UndoDir`.
+- Pure ID3v2.3 MP3s stay ID3v2.3 on single-valued writes (`Isrc`/`TSRC` and
+  `IPLS` people credits included), and upgrade automatically to ID3v2.4 with a
+  preview warning whenever the existing tag is mixed or a write sets more than
+  one value on a text or `TXXX` frame other than `TSRC` (refusing cleanly if
+  unmovable `LINK`/chapter frames block upgrade).
 - Manual Apply uses the exact sealed preview and rejects stale state.
 - A preview that was never applied loses its plan items a day after it
   expires; its job, snapshot and History stay.

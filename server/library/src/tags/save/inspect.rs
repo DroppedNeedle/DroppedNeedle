@@ -100,8 +100,39 @@ impl InspectedFile {
         }
     }
 
+    /// True when this file is an MP3 with readable container bounds and a
+    /// parseable ID3v2.3 header (pure or mixed).
+    #[must_use]
+    pub fn id3_v23_header_intact(&self) -> bool {
+        self.format == AudioFormat::Mp3
+            && self.audio_bounds.is_ok()
+            && matches!(&self.parsed, Ok(ParsedTruth::Id3(Some(tag))) if tag.major == 3)
+    }
+
+    /// True when this file is an MP3 with readable container bounds and a
+    /// parseable ID3v2.3 header carrying v2.4-only frames.
+    #[must_use]
+    pub fn id3_v23_has_v24_frames(&self) -> bool {
+        self.format == AudioFormat::Mp3
+            && self.audio_bounds.is_ok()
+            && matches!(
+                &self.parsed,
+                Ok(ParsedTruth::Id3(Some(tag)))
+                    if tag.major == 3 && super::id3_upgrade::holds_v24_frames(tag)
+            )
+    }
+
     /// What a tag write that does `pictures` can keep of this file's tag.
     pub fn tags_kept(&self, pictures: PicturesPlan) -> Result<TagsKept, TagsError> {
+        self.tags_kept_for_edits(pictures, &[])
+    }
+
+    /// What a tag write applying `edits` and `pictures` can keep of this file's tag.
+    pub fn tags_kept_for_edits(
+        &self,
+        pictures: PicturesPlan,
+        edits: &[TagEdit],
+    ) -> Result<TagsKept, TagsError> {
         if matches!(self.format, AudioFormat::Aac | AudioFormat::Wav) {
             return Ok(TagsKept::default());
         }
@@ -112,7 +143,7 @@ impl InspectedFile {
         let parsed = self.parsed.as_ref().map_err(|r| unreadable(r.clone()))?;
         let kept = match parsed {
             ParsedTruth::Id3(Some(truth)) => {
-                Id3::kept(truth.clone(), pictures).map_err(unreadable)?
+                Id3::kept_for_edits(truth.clone(), pictures, edits).map_err(unreadable)?
             }
             ParsedTruth::Vorbis(Some(truth)) => {
                 Vorbis::kept(truth.clone(), pictures).map_err(unreadable)?
@@ -189,13 +220,13 @@ fn check_parsed<F: TagFormat>(
     {
         return Err(refused(path, Refusal::NoByteInventory { detail }));
     }
-    let truth = truth
-        .map(F::prepare)
-        .transpose()
-        .map_err(|refusal| refused(path, refusal))?;
     for edit in edits {
         check_edit(edit).map_err(|refusal| refused(path, refusal))?;
     }
+    let truth = truth
+        .map(|truth| F::prepare_for_edits(truth, edits))
+        .transpose()
+        .map_err(|refusal| refused(path, refusal))?;
     let native =
         resolve_edits::<F>(truth.as_ref(), edits).map_err(|refusal| refused(path, refusal))?;
     F::check_edits(truth.as_ref(), &native, pictures.is_some())

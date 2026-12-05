@@ -34,7 +34,10 @@ use lofty::tag::{ItemKey, Tag, TagType};
 
 use super::{AudioFormat, TagsError, TrackFile, format_for_path};
 
-/// One format-native artist value. No joined scalar is ever split.
+/// One artist credit read from the file's tags. Display artist strings
+/// (`TPE1`/`TPE2`) are never split; an ID3v2 list tag (`ARTISTS` /
+/// `ALBUMARTISTS`) is split only when its matching MusicBrainz artist IDs
+/// carry the exact same delimiter and count of distinct UUIDs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AudioArtistCredit {
     pub name: String,
@@ -571,18 +574,27 @@ fn audio_tag_from_values(
 ) -> AudioTag {
     let first = |key: ItemKey| -> Option<String> { values_of(key).into_iter().next() };
     let genres = values_of(ItemKey::Genre);
-    let artist_ids = values_of(ItemKey::MusicBrainzArtistId);
-    let album_artist_ids = values_of(ItemKey::MusicBrainzReleaseArtistId);
+    let (artist_ids, artist_id_sep) =
+        split_id3_mbids(tag_type, values_of(ItemKey::MusicBrainzArtistId));
+    let (album_artist_ids, album_artist_id_sep) =
+        split_id3_mbids(tag_type, values_of(ItemKey::MusicBrainzReleaseArtistId));
     let mut artist_names = values_of(ItemKey::TrackArtists);
     let artists_listed = !artist_names.is_empty();
-    if !artists_listed {
+    if artists_listed {
+        artist_names = split_id3_listed_names(artist_names, &artist_ids, artist_id_sep);
+    } else {
         artist_names = values_of(ItemKey::TrackArtist);
     }
     let mut album_artist_names = values_of(ItemKey::AlbumArtists);
     let album_artists_listed = !album_artist_names.is_empty();
-    if !album_artists_listed {
+    if album_artists_listed {
+        album_artist_names =
+            split_id3_listed_names(album_artist_names, &album_artist_ids, album_artist_id_sep);
+    } else {
         album_artist_names = values_of(ItemKey::AlbumArtist);
     }
+    let musicbrainz_artist_id = artist_ids.first().cloned();
+    let musicbrainz_album_artist_id = album_artist_ids.first().cloned();
     let artist_sort = first(ItemKey::TrackArtistSortOrder);
     let album_artist_sort = first(ItemKey::AlbumArtistSortOrder);
     // APE maps "Track"/"Disc" to both the number and the total keys,
@@ -635,8 +647,8 @@ fn audio_tag_from_values(
         musicbrainz_release_id: first(ItemKey::MusicBrainzReleaseId),
         musicbrainz_recording_id: first(ItemKey::MusicBrainzRecordingId),
         musicbrainz_release_track_id: first(ItemKey::MusicBrainzTrackId),
-        musicbrainz_artist_id: first(ItemKey::MusicBrainzArtistId),
-        musicbrainz_album_artist_id: first(ItemKey::MusicBrainzReleaseArtistId),
+        musicbrainz_artist_id,
+        musicbrainz_album_artist_id,
         acoustid_id: first(ItemKey::AcoustId),
         edition: EditionTags {
             media: first(ItemKey::OriginalMediaType),
@@ -648,6 +660,61 @@ fn audio_tag_from_values(
             total_tracks: track_total(tag_type, &values_of),
             isrcs: isrcs(&values_of(ItemKey::Isrc)),
         },
+    }
+}
+
+/// Split a single ID3v2 MusicBrainz artist ID value joined with `/` or `;`
+/// when every trimmed segment is a 36-char hyphenated UUID. Preserves each
+/// trimmed segment's original case; returns `(raw, None)` for non-ID3v2 tags,
+/// already-split lists, mixed delimiters, or any non-UUID segment.
+fn split_id3_mbids(tag_type: TagType, raw: Vec<String>) -> (Vec<String>, Option<char>) {
+    if tag_type != TagType::Id3v2 || raw.len() != 1 {
+        return (raw, None);
+    }
+    let value = &raw[0];
+    let sep = match (value.contains('/'), value.contains(';')) {
+        (true, false) => '/',
+        (false, true) => ';',
+        _ => return (raw, None),
+    };
+    let parts: Vec<String> = value.split(sep).map(str::trim).map(str::to_owned).collect();
+    if parts.len() > 1
+        && parts
+            .iter()
+            .all(|part| part.len() == 36 && uuid::Uuid::parse_str(part).is_ok())
+    {
+        (parts, Some(sep))
+    } else {
+        (raw, None)
+    }
+}
+
+/// Split a single ID3v2 `ARTISTS` or `ALBUMARTISTS` value on the exact
+/// delimiter that joined `ids` when `ids` holds `N > 1` case-insensitively
+/// distinct UUIDs and splitting yields exactly `N` non-empty names.
+fn split_id3_listed_names(names: Vec<String>, ids: &[String], sep: Option<char>) -> Vec<String> {
+    let Some(sep) = sep else {
+        return names;
+    };
+    if names.len() != 1 || ids.len() <= 1 {
+        return names;
+    }
+    let mut distinct = std::collections::HashSet::with_capacity(ids.len());
+    if !ids
+        .iter()
+        .all(|id| distinct.insert(id.to_ascii_lowercase()))
+    {
+        return names;
+    }
+    let parts: Vec<String> = names[0]
+        .split(sep)
+        .map(str::trim)
+        .map(str::to_owned)
+        .collect();
+    if parts.len() == ids.len() && parts.iter().all(|part| !part.is_empty()) {
+        parts
+    } else {
+        names
     }
 }
 
