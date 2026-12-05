@@ -24,6 +24,8 @@ How DroppedNeedle scans your music, works out which album and edition each folde
 
 ## Browsing
 
+On narrow screens, tracks show the artist and album under the title, with playback and the track menu in reach. Use Sort tracks to change the order.
+
 The Tracks list sorts by the headings with arrows. Select a heading twice to reverse the order. **Columns** shows or hides the track details, including disc and track number, your rating, your play count and the last time you played a track.
 
 The Albums, Artists and Tracks lists are one long list each, however large the library: the page is as tall as the whole list, so the scroll bar shows where you are, and rows load as they come into view. Albums sort by recently added, release date (newest or oldest), title or artist; the list keeps the order you last chose in this browser, and signing out forgets it. On an order by name (title, artist or album), a letter rail beside the list jumps to the first row under a letter: `#` holds numbers and symbols, `…` other alphabets, and letters with nothing under them are greyed. Accents don't count, so "Élan" is under E. On a phone, a thumb shows at the right edge while you scroll; drag it to move through the list, with a bubble giving the letter and the position. Going back from an album or artist returns to the same place in the list. Tracks sort by date added, title, artist (then album and track number) or album. Pressing a track plays the list on from it, and Shuffle on the Tracks page plays every track once in a random order.
