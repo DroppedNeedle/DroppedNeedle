@@ -16,7 +16,7 @@ use super::prod::{CompatPasswords, SecretMatch};
 /// Stable server id: `sha256("droppedneedle-jellyfin-server")` hex,
 /// first 32 chars (v2 `models.py` parity, restart-stable).
 pub fn server_id() -> String {
-    format!("{:x}", Sha256::digest(b"droppedneedle-jellyfin-server"))[..32].to_owned()
+    hex::encode(Sha256::digest(b"droppedneedle-jellyfin-server"))[..32].to_owned()
 }
 
 /// Unauthorized, the only auth failure status. Bodies are always empty.

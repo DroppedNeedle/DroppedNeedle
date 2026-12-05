@@ -20,6 +20,7 @@ droppedneedle-providers.workspace = true
 axum.workspace = true
 base64.workspace = true
 futures-util.workspace = true
+hex.workspace = true
 image.workspace = true
 jiff.workspace = true
 md5.workspace = true

@@ -116,7 +116,7 @@ fn managed_album(v2_root: &Path, alice: &str) -> PathBuf {
         ],
     );
     let snapshot = original_snapshot();
-    let sha = format!("{:x}", Sha256::digest(&snapshot));
+    let sha = hex::encode(Sha256::digest(&snapshot));
     let blob_rel = format!("objects/{}/{}/{sha}.blob", &sha[..2], &sha[2..4]);
     let blob = v2_root
         .join("cache")

@@ -170,7 +170,7 @@ const MUSICBRAINZ_WEB: &str = "https://musicbrainz.org";
 
 /// First 32 hex characters of the SHA-256 of `text`.
 fn hex_id(text: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(text))[..32].to_owned()
+    hex::encode(Sha256::digest(text))[..32].to_owned()
 }
 
 /// MusicBrainz links for the `(entity, id)` pairs that hold a well-formed

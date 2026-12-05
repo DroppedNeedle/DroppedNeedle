@@ -145,7 +145,7 @@ impl CacheKey {
             let collapsed = part.split_whitespace().collect::<Vec<_>>().join(" ");
             hasher.update(collapsed.to_lowercase().as_bytes());
         }
-        Self::new(source, &[kind, &format!("{:x}", hasher.finalize())])
+        Self::new(source, &[kind, &hex::encode(hasher.finalize())])
     }
 
     /// A short tag of a secret that picks the answer (an API key), for a

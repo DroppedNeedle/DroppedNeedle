@@ -285,7 +285,7 @@ pub fn cover_version(
     let group = release_group.unwrap_or("-");
     let order = if local_first { "local" } else { "archive" };
     let digest = Sha256::digest(format!("{art}\0{group}\0{order}").as_bytes());
-    format!("{digest:x}")[..8].to_owned()
+    hex::encode(digest)[..8].to_owned()
 }
 
 /// Unix seconds as a whole number.

@@ -238,7 +238,7 @@ fn bundle_canonical_json(value: &Value) -> String {
 fn bundle_hash(payload: &Value) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bundle_canonical_json(payload).as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 fn ordered_unique(values: Vec<Option<String>>) -> Vec<String> {

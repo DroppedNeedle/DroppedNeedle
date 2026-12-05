@@ -14,10 +14,10 @@
 use aes::Aes128;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE};
 use cbc::cipher::{
-    BlockDecryptMut as _, BlockEncryptMut as _, KeyIvInit as _, block_padding::Pkcs7,
+    BlockModeDecrypt as _, BlockModeEncrypt as _, KeyIvInit as _, block_padding::Pkcs7,
 };
 use cbc::{Decryptor, Encryptor};
-use hmac::{Hmac, Mac as _};
+use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::Sha256;
 use thiserror::Error;
 
@@ -131,7 +131,7 @@ impl FernetKey {
         getrandom::fill(&mut iv).map_err(|_| FernetError::RandomFailed)?;
         let ciphertext = Encryptor::<Aes128>::new_from_slices(&self.raw[16..32], &iv)
             .map_err(|_| FernetError::InvalidKey)?
-            .encrypt_padded_vec_mut::<Pkcs7>(plaintext.as_bytes());
+            .encrypt_padded_vec::<Pkcs7>(plaintext.as_bytes());
         let mut msg = Vec::with_capacity(1 + TIMESTAMP_LEN + IV_LEN + ciphertext.len());
         msg.push(TOKEN_VERSION);
         msg.extend_from_slice(&timestamp.to_be_bytes());
@@ -173,7 +173,7 @@ impl FernetKey {
         let ciphertext = &msg[1 + TIMESTAMP_LEN + IV_LEN..];
         let plaintext = Decryptor::<Aes128>::new_from_slices(&self.raw[16..32], iv)
             .map_err(|_| FernetError::InvalidKey)?
-            .decrypt_padded_vec_mut::<Pkcs7>(ciphertext)
+            .decrypt_padded_vec::<Pkcs7>(ciphertext)
             .map_err(|_| FernetError::InvalidToken)?;
         String::from_utf8(plaintext).map_err(|_| FernetError::InvalidToken)
     }

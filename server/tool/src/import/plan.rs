@@ -948,8 +948,7 @@ fn provider_columns(record: &ProviderRecord) -> (Option<String>, Option<(String,
 /// Lowercase hex SHA-256 of an app-password secret, matching the
 /// `secret_sha256` column the compat clients authenticate against.
 pub(super) fn sha_hex(plaintext: &str) -> String {
-    let digest = Sha256::digest(plaintext.as_bytes());
-    format!("{digest:x}")
+    hex::encode(Sha256::digest(plaintext.as_bytes()))
 }
 
 #[cfg(test)]

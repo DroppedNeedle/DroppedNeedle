@@ -237,7 +237,7 @@ pub fn decode_subsonic_password(p: &str) -> String {
 
 /// SHA-256 hex of a secret (lookup hash).
 pub fn sha256_hex(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    hex::encode(Sha256::digest(value.as_bytes()))
 }
 
 /// MD5 hex digest (RFC 1321). Used only for the Subsonic token scheme

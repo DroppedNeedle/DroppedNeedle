@@ -155,7 +155,7 @@ fn album_tag(id: &str, version: &str) -> String {
 /// Short stable etag for an image key.
 fn tag_for(key: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(key.as_bytes()))[..16].to_owned()
+    hex::encode(Sha256::digest(key.as_bytes()))[..16].to_owned()
 }
 
 /// Jellyfin library over the v3 catalog (see module docs).

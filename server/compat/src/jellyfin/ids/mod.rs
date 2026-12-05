@@ -194,11 +194,7 @@ impl JellyfinIds {
     /// keep it; for an album or artist it is the old id.
     pub fn derive(kind: &str, internal: &str) -> String {
         use sha2::{Digest, Sha256};
-        format!(
-            "{:x}",
-            Sha256::digest(format!("{kind}:{internal}").as_bytes())
-        )[..32]
-            .to_owned()
+        hex::encode(Sha256::digest(format!("{kind}:{internal}").as_bytes()))[..32].to_owned()
     }
 
     /// The id an item gets under today's data key. Album and artist ids

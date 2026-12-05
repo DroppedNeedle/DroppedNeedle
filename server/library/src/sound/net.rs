@@ -118,7 +118,7 @@ impl std::fmt::Debug for Models {
 }
 
 fn load(name: &str, bytes: &[u8], sha256: &str, shape: &[usize]) -> Result<Plan, ModelError> {
-    let found = format!("{:x}", Sha256::digest(bytes));
+    let found = hex::encode(Sha256::digest(bytes));
     if found != sha256 {
         return Err(ModelError(format!(
             "{name} has SHA-256 {found}, not {sha256}"

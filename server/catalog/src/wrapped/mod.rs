@@ -259,7 +259,7 @@ pub fn check_key(headers: &HeaderMap, expected: &str) -> bool {
     let Some(presented) = headers.get(WRAPPED_API_KEY_HEADER) else {
         return false;
     };
-    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let digest = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
     secret_eq(&digest(presented.as_bytes()), &digest(expected.as_bytes()))
 }
 

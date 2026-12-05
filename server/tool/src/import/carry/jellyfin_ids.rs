@@ -39,10 +39,7 @@ pub(crate) const ENTITY: &str = "jellyfin_id_carry";
 /// The fill's unkeyed id, repeated because only the tool's tests depend on
 /// compat. `migration_jellyfin_ids` pins it against `JellyfinIds::derive`.
 fn derive(kind: &str, internal: &str) -> String {
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(format!("{kind}:{internal}").as_bytes())
-    );
+    let digest = hex::encode(Sha256::digest(format!("{kind}:{internal}").as_bytes()));
     digest[..32].to_owned()
 }
 

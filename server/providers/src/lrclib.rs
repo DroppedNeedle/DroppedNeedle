@@ -160,7 +160,7 @@ pub fn signature_matches(left: &str, right: &str) -> bool {
 
 /// SHA-256 hex of the raw body, the provider revision.
 pub fn provider_revision(body: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(body))
+    hex::encode(Sha256::digest(body))
 }
 
 /// Normalize one exact-lookup answer: decode it, enforce the completeness
