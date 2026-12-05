@@ -1,0 +1,512 @@
+/* Arranging a board: the paste-up look. Loaded with BoardEditor only, so a
+   board in view mode downloads none of it. The board turns into a cutting
+   mat, each widget a slip of stock with a strip of tape carrying its name.
+   Every slip and handle draws in the gutter, 10px outside the widget, so its
+   content keeps its width; the only shift is the 16px above it for the tape. */
+
+/* the mat: the board's box plus 18px, on a wrapper whose padding and
+   negative margin cancel, so the board itself does not move */
+.dn-board-mat {
+	position: relative;
+	margin: -18px;
+	padding: 17px;
+	border: 1px solid var(--dn-line);
+	border-radius: var(--radius-box);
+	background-color: var(--dn-mat);
+}
+
+.dn-board-guides {
+	position: absolute;
+	inset: 17px;
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	column-gap: 1.5rem;
+	pointer-events: none;
+}
+
+.dn-board-guides > i {
+	border-inline: 1px dashed color-mix(in oklab, var(--dn-line) 55%, transparent);
+}
+
+@media (min-width: 1280px) {
+	.dn-board-guides {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		column-gap: 1.75rem;
+	}
+}
+
+.dn-board[data-arranging] {
+	row-gap: 2.75rem;
+	align-items: stretch;
+}
+
+/* a slip: the widget's stock, drawn behind it in the gutter */
+.dn-board-slip {
+	isolation: isolate;
+	padding-top: 16px;
+}
+
+.dn-board-slip::before {
+	content: '';
+	position: absolute;
+	inset: -10px;
+	z-index: -1;
+	border: 1px solid var(--dn-line);
+	border-radius: 8px;
+	background-color: var(--color-base-200);
+	pointer-events: none;
+}
+
+.dn-board-slip[data-unavailable]::before {
+	border-style: dashed;
+}
+
+.dn-board-slip.is-carried {
+	z-index: 5;
+	translate: 0 -4px;
+}
+
+.dn-board-slip.is-carried::before,
+.dn-board-slip.is-lifted::before {
+	border: 2px solid var(--dn-action-edge);
+	box-shadow: 0 18px 32px -14px color-mix(in oklab, var(--dn-vinyl) 55%, transparent);
+}
+
+/* the cut-out a carried widget leaves: its size, its name, nothing else */
+.dn-board-slip.is-landing::before {
+	border: 2px dashed var(--dn-action-edge);
+	background-color: color-mix(in oklab, var(--dn-action) 7%, transparent);
+}
+
+.dn-board-slip.is-landing
+	> :is(.dn-widget-body, .dn-board-unavailable, .dn-board-disc, .dn-board-corner) {
+	visibility: hidden;
+}
+
+.dn-board-slip.is-landing > .dn-board-tape {
+	opacity: 0;
+}
+
+.dn-board-slot-name {
+	display: none;
+}
+
+.dn-board-slip.is-landing > .dn-board-slot-name {
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	display: grid;
+	place-items: center;
+	padding: 0.375rem;
+	text-align: center;
+	color: var(--dn-muted);
+	font-family: var(--font-mono);
+	font-size: 0.6875rem;
+	font-weight: 600;
+	line-height: 1.25;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+}
+
+/* the tape: the drag handle and the keyboard target */
+.dn-board-tape {
+	position: absolute;
+	z-index: 3;
+	top: -26px;
+	left: -12px;
+	display: flex;
+	align-items: center;
+	height: 44px;
+	max-width: calc(100% - 1.25rem);
+	padding: 0 4px;
+	border: 0;
+	border-radius: 4px;
+	background: none;
+	color: inherit;
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+
+.dn-board-slip[data-discs='2'] > .dn-board-tape {
+	max-width: calc(100% - 4rem);
+}
+
+.dn-board-tape-text {
+	display: flex;
+	gap: 0.45rem;
+	min-width: 0;
+	white-space: nowrap;
+}
+
+.dn-board-tape-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.dn-board-tape-size {
+	flex: none;
+	font-weight: 400;
+	letter-spacing: 0.08em;
+}
+
+/* Hide and Edit: a 30px disc in a 44px target over the slip's corner, the
+   two side by side when both are there */
+.dn-board-disc {
+	position: absolute;
+	z-index: 3;
+	top: -20px;
+	right: -20px;
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	border: 0;
+	border-radius: 9999px;
+	background: none;
+	color: var(--color-base-content);
+	cursor: pointer;
+}
+
+.dn-board-slip[data-discs='2'] > .dn-board-disc[data-kind='edit'] {
+	right: 24px;
+}
+
+.dn-board-disc > span {
+	display: grid;
+	place-items: center;
+	width: 30px;
+	height: 30px;
+	border: 1px solid var(--dn-edge);
+	border-radius: 9999px;
+	background-color: var(--color-base-200);
+	transition:
+		background-color 150ms,
+		translate 150ms;
+}
+
+.dn-board-disc:hover > span {
+	background-color: var(--color-neutral);
+}
+
+.dn-board-disc:active > span {
+	translate: 0 1px;
+}
+
+/* the dog-eared corner that resizes */
+.dn-board-corner {
+	position: absolute;
+	z-index: 3;
+	right: -18px;
+	bottom: -18px;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	cursor: nwse-resize;
+	touch-action: none;
+	user-select: none;
+}
+
+.dn-board-ear {
+	position: absolute;
+	right: 8px;
+	bottom: 8px;
+	width: 20px;
+	height: 20px;
+	border-top: 1px solid var(--dn-action-edge);
+	border-left: 1px solid var(--dn-action-edge);
+	border-top-left-radius: 3px;
+	background: linear-gradient(
+		135deg,
+		var(--dn-action) 0 calc(50% - 1px),
+		color-mix(in oklab, var(--dn-action) 45%, var(--dn-action-content)) calc(50% - 1px)
+			calc(50% + 0.5px),
+		var(--dn-mat) calc(50% + 0.5px)
+	);
+	transition:
+		width 120ms var(--ease-spring),
+		height 120ms var(--ease-spring);
+}
+
+.dn-board-ear::after {
+	content: '';
+	position: absolute;
+	top: 18%;
+	left: 18%;
+	width: 38%;
+	height: 38%;
+	background: linear-gradient(
+		135deg,
+		transparent 0 38%,
+		var(--dn-action-content) 38% 50%,
+		transparent 50% 66%,
+		var(--dn-action-content) 66% 78%,
+		transparent 78%
+	);
+}
+
+.dn-board-corner:hover > .dn-board-ear {
+	width: 26px;
+	height: 26px;
+}
+
+.dn-board-corner[data-active] > .dn-board-ear {
+	width: 30px;
+	height: 30px;
+}
+
+/* a widget that cannot show keeps its slot, with the reason */
+.dn-board-unavailable {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	gap: 0.25rem;
+	min-height: 4.5rem;
+	font-size: 0.875rem;
+}
+
+.dn-board-unavailable__name {
+	font-weight: 600;
+}
+
+/* the resize ghost and its readout */
+.dn-board-resize-ghost {
+	position: absolute;
+	z-index: 8;
+	border: 2px dashed var(--dn-action-edge);
+	border-radius: 8px;
+	background-color: color-mix(in oklab, var(--dn-action) 6%, transparent);
+	pointer-events: none;
+	transition:
+		width 120ms var(--ease-spring),
+		height 120ms var(--ease-spring),
+		left 120ms var(--ease-spring);
+}
+
+/* past a limit it follows the pointer's give with no lag */
+.dn-board-resize-ghost[data-give] {
+	transition: none;
+}
+
+.dn-board-readout {
+	position: absolute;
+	right: 10px;
+	bottom: 10px;
+	white-space: nowrap;
+}
+
+/* the floating copy of a carried widget, outside the board */
+.dn-board-ghost {
+	position: fixed;
+	top: 0;
+	left: 0;
+	z-index: 70;
+	pointer-events: none;
+	transform-origin: 50% 40%;
+	will-change: transform;
+}
+
+.dn-board-ghost > .dn-board-slip {
+	width: 100%;
+	height: 100%;
+}
+
+:root.dn-board-dragging,
+:root.dn-board-dragging * {
+	cursor: grabbing !important;
+	user-select: none;
+}
+
+:root.dn-board-resizing,
+:root.dn-board-resizing * {
+	cursor: nwse-resize !important;
+	user-select: none;
+}
+
+/* entering: the mat comes up, slips rise in, tapes slap on */
+.dn-board-mat[data-entering] {
+	animation: dn-board-mat-in 180ms ease-out both;
+}
+
+.dn-board-mat[data-entering] .dn-board-slip::before {
+	animation: dn-board-slip-in 180ms var(--ease-spring) both;
+	animation-delay: calc(min(var(--dn-i, 0), 10) * 24ms);
+}
+
+.dn-board-mat[data-entering] .dn-board-tape {
+	animation: dn-board-tape-slap 180ms var(--ease-overshoot) both;
+	animation-delay: calc(min(var(--dn-i, 0), 10) * 24ms);
+}
+
+.dn-board-mat[data-entering] :is(.dn-board-disc, .dn-board-corner) {
+	animation: dn-board-fade-in 180ms ease-out both;
+	animation-delay: calc(min(var(--dn-i, 0), 10) * 24ms);
+}
+
+@keyframes dn-board-mat-in {
+	from {
+		border-color: transparent;
+		background-color: transparent;
+	}
+}
+
+@keyframes dn-board-slip-in {
+	from {
+		opacity: 0;
+		transform: scale(0.985);
+	}
+}
+
+@keyframes dn-board-tape-slap {
+	from {
+		opacity: 0;
+		transform: scale(1.12) rotate(-3.5deg);
+	}
+}
+
+@keyframes dn-board-fade-in {
+	from {
+		opacity: 0;
+	}
+}
+
+/* still: everything is there at once, with no stagger left waiting */
+@media (prefers-reduced-motion: reduce) {
+	.dn-board-mat[data-entering],
+	.dn-board-mat[data-entering] .dn-board-slip::before,
+	.dn-board-mat[data-entering] .dn-board-tape,
+	.dn-board-mat[data-entering] :is(.dn-board-disc, .dn-board-corner) {
+		animation: none;
+	}
+}
+
+/* phone: each widget a 56px slip in one list */
+.dn-board-slips {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.dn-board-phone-slip {
+	position: relative;
+	display: grid;
+	grid-template-columns: 44px minmax(0, 1fr) repeat(3, 44px);
+	align-items: center;
+	min-height: 56px;
+	padding-right: 2px;
+	border: 1px solid var(--dn-line);
+	border-radius: 8px;
+	background-color: var(--color-base-200);
+	touch-action: pan-y;
+	user-select: none;
+}
+
+.dn-board-phone-slip[data-unavailable] {
+	border-style: dashed;
+}
+
+.dn-board-phone-slip.is-lifted {
+	z-index: 10;
+	border-color: var(--dn-action-edge);
+	box-shadow: 0 18px 32px -14px color-mix(in oklab, var(--dn-vinyl) 55%, transparent);
+}
+
+.dn-board-grip {
+	display: grid;
+	place-items: center;
+	height: 54px;
+	padding: 0;
+	border: 0;
+	border-radius: 8px;
+	background: none;
+	color: var(--dn-muted);
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+
+.dn-board-slip-text {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	min-width: 0;
+	padding: 0.4375rem 0;
+}
+
+.dn-board-slip-name {
+	overflow: hidden;
+	font-size: 0.875rem;
+	font-weight: 600;
+	line-height: 1.2;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.dn-board-slip-size {
+	color: var(--dn-muted);
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	line-height: 1.2;
+	text-transform: uppercase;
+}
+
+.dn-board-slip-reason {
+	color: var(--dn-muted);
+	font-size: 0.8125rem;
+	line-height: 1.3;
+}
+
+.dn-board-slip-options {
+	display: flex;
+	flex-direction: column;
+	grid-column: 1 / -1;
+	gap: 0.625rem;
+	padding: 0.625rem 0.75rem 0.75rem;
+	border-top: 1px solid var(--dn-line);
+}
+
+.dn-board-slip-option {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.625rem;
+	font-size: 0.8125rem;
+	font-weight: 600;
+}
+
+@media (prefers-contrast: more) {
+	.dn-board-slip.is-landing::before,
+	.dn-board-resize-ghost {
+		background-color: transparent;
+	}
+}
+
+@media (forced-colors: active) {
+	.dn-board-mat,
+	.dn-board-slip::before,
+	.dn-board-phone-slip {
+		border-color: CanvasText;
+	}
+
+	.dn-board-slip.is-landing::before,
+	.dn-board-resize-ghost {
+		border-color: Highlight;
+	}
+
+	.dn-board-ear {
+		border-color: ButtonText;
+		background: Highlight;
+	}
+}
