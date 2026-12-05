@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { MediaQuery } from 'svelte/reactivity';
 	import { untrack, type Snippet } from 'svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import {
@@ -71,16 +72,17 @@
 	const ROW_PITCH = 65;
 	const SEARCH_DEBOUNCE_MS = 300;
 
-	const SORTS: LibraryTrackSort[] = [
-		'recent',
-		'oldest',
-		'title',
-		'title-desc',
-		'artist',
-		'artist-desc',
-		'album',
-		'album-desc'
-	];
+	const sortLabels = {
+		recent: 'Recently Added',
+		oldest: 'Oldest Added',
+		title: 'Title A-Z',
+		'title-desc': 'Title Z-A',
+		artist: 'Artist A-Z',
+		'artist-desc': 'Artist Z-A',
+		album: 'Album A-Z',
+		'album-desc': 'Album Z-A'
+	} satisfies Record<Exclude<LibraryTrackSort, 'hearted'>, string>;
+	const SORTS = Object.keys(sortLabels) as (keyof typeof sortLabels)[];
 	const labels = {
 		artist: 'Artist',
 		album: 'Album',
@@ -107,6 +109,11 @@
 			'added'
 		])
 	);
+	const wide = new MediaQuery('min-width: 1024px');
+	const compactColumns = $derived(
+		columns.filter((column) => column !== 'artist' && column !== 'album')
+	);
+	const hasCompactDetails = $derived(!wide.current && compactColumns.length > 0);
 	const tableColumns = $derived(
 		`minmax(12rem, 2fr) ${columns.map(() => 'minmax(6rem, 1fr)').join(' ')} 2rem`
 	);
@@ -120,7 +127,8 @@
 		const sp = page.url.searchParams;
 		const favorites = mode === 'favorites' || sp.get('favorites') === '1';
 		const rawSort = sp.get('sort') as LibraryTrackSort | null;
-		const valid = rawSort && (SORTS.includes(rawSort) || (favorites && rawSort === 'hearted'));
+		const valid =
+			rawSort && (SORTS.some((sort) => sort === rawSort) || (favorites && rawSort === 'hearted'));
 		return {
 			q: sp.get('q') ?? '',
 			sort: (valid ? rawSort : favorites ? 'hearted' : 'recent') as LibraryTrackSort,
@@ -390,15 +398,40 @@
 	{/if}
 {/snippet}
 
+{#snippet trackCell(column: Column, track: TrackView, index: number)}
+	{@const history = blockAt(index)?.play_stats?.[track.id]}
+	{#if column === 'artist'}{track.artist_name}
+	{:else if column === 'album'}{track.album_title}
+	{:else if column === 'format'}<LibraryFormatBadge
+			format={track.format}
+			bitrate={track.bit_rate}
+			size="badge-xs"
+		/>
+	{:else if column === 'duration'}{track.duration_seconds == null
+			? '—'
+			: formatDurationSec(track.duration_seconds)}
+	{:else if column === 'position'}{track.track_number == null
+			? '—'
+			: `${track.disc_number ?? 1} / ${track.track_number}`}
+	{:else if column === 'rating'}
+		{@const rating = ratingOf(ratings.data, 'track', track.id)}
+		{rating ? `${rating} / 5` : '—'}
+	{:else if column === 'plays'}{history?.play_count?.toLocaleString() ?? '—'}
+	{:else if column === 'lastPlayed'}{history?.last_played == null
+			? '—'
+			: date.format(history.last_played * 1000)}
+	{:else}{track.date_added == null ? '—' : date.format(track.date_added * 1000)}
+	{/if}
+{/snippet}
+
 {#snippet row(track: TrackView, index: number)}
 	{@const playing = isTrackPlaying(track)}
-	{@const history = blockAt(index)?.play_stats?.[track.id]}
 	<div
 		role="presentation"
-		class="group grid h-16 items-center gap-3 px-3 transition-colors {playing
-			? 'bg-selected'
-			: 'hover:bg-neutral'}"
-		style:grid-template-columns={tableColumns}
+		class="group grid items-center gap-3 px-3 transition-colors {hasCompactDetails
+			? 'h-20'
+			: 'h-16'} {playing ? 'bg-selected' : 'hover:bg-neutral'}"
+		style:grid-template-columns={wide.current ? tableColumns : 'minmax(0, 1fr) auto'}
 	>
 		<div role="cell" class="min-w-0">
 			<button
@@ -445,48 +478,38 @@
 							</span>
 						{/if}
 					</span>
-					{#if !columns.includes('artist') || !columns.includes('album')}
+					{#if !wide.current || !columns.includes('artist') || !columns.includes('album')}
 						<span class="block truncate font-mono text-xs text-muted">
 							{[
-								!columns.includes('artist') && track.artist_name,
-								!columns.includes('album') && track.album_title
+								(!wide.current || !columns.includes('artist')) && track.artist_name,
+								(!wide.current || !columns.includes('album')) && track.album_title
 							]
 								.filter(Boolean)
 								.join(' · ')}
 						</span>
 					{/if}
+					{#if hasCompactDetails}
+						<span class="flex items-center gap-2 overflow-hidden text-xs text-muted">
+							{#each compactColumns as column (column)}
+								<span class="shrink-0" title={labels[column]}>
+									{@render trackCell(column, track, index)}
+								</span>
+							{/each}
+						</span>
+					{/if}
 				</span>
 			</button>
 		</div>
-		{#each columns as column (column)}
-			<div role="cell" class="truncate text-xs text-muted">
-				{#if column === 'artist'}{track.artist_name}
-				{:else if column === 'album'}{track.album_title}
-				{:else if column === 'format'}<LibraryFormatBadge
-						format={track.format}
-						bitrate={track.bit_rate}
-						size="badge-xs"
-					/>
-				{:else if column === 'duration'}{track.duration_seconds == null
-						? '—'
-						: formatDurationSec(track.duration_seconds)}
-				{:else if column === 'position'}{track.track_number == null
-						? '—'
-						: `${track.disc_number ?? 1} / ${track.track_number}`}
-				{:else if column === 'rating'}
-					{@const rating = ratingOf(ratings.data, 'track', track.id)}
-					{rating ? `${rating} / 5` : '—'}
-				{:else if column === 'plays'}{history?.play_count?.toLocaleString() ?? '—'}
-				{:else if column === 'lastPlayed'}{history?.last_played == null
-						? '—'
-						: date.format(history.last_played * 1000)}
-				{:else}{track.date_added == null ? '—' : date.format(track.date_added * 1000)}
-				{/if}
-			</div>
-		{/each}
+		{#if wide.current}
+			{#each columns as column (column)}
+				<div role="cell" class="truncate text-xs text-muted">
+					{@render trackCell(column, track, index)}
+				</div>
+			{/each}
+		{/if}
 		<div
 			role="cell"
-			class="shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
+			class="shrink-0 transition-opacity [@media(hover:hover)]:lg:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
 		>
 			<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
 		</div>
@@ -525,7 +548,19 @@
 				/>
 			{/if}
 		</div>
-		{#if browse.favorites && browse.sort !== 'hearted'}
+		{#if !wide.current}
+			<select
+				class="select dn-toolbar__select"
+				value={browse.sort}
+				onchange={(e) => setSort(e.currentTarget.value as LibraryTrackSort)}
+				aria-label="Sort tracks"
+			>
+				{#if browse.favorites}<option value="hearted">Recently Favourited</option>{/if}
+				{#each SORTS as sort (sort)}
+					<option value={sort}>{sortLabels[sort]}</option>
+				{/each}
+			</select>
+		{:else if browse.favorites && browse.sort !== 'hearted'}
 			<Button variant="ghost" size="sm" onclick={() => setSort('hearted')}>
 				Recently Favourited
 			</Button>
@@ -592,7 +627,12 @@
 			/>
 		{/snippet}
 		<div class="flex items-start gap-2">
-			<div class="min-w-0 flex-1 overflow-x-auto" role="region" aria-label="Track columns">
+			<div
+				class="min-w-0 flex-1"
+				class:overflow-x-auto={wide.current}
+				role={wide.current ? 'region' : undefined}
+				aria-label={wide.current ? 'Track columns' : undefined}
+			>
 				{#snippet tableHeader()}
 					<div
 						role="row"
@@ -619,11 +659,13 @@
 				<VirtualRows
 					bind:this={list}
 					count={total}
-					pitch={ROW_PITCH}
+					pitch={hasCompactDetails ? ROW_PITCH + 16 : ROW_PITCH}
 					label={browse.favorites ? 'Favourite tracks' : 'All tracks'}
-					header={tableHeader}
-					minWidth={`${16 + columns.length * 6.75}rem`}
-					class="divide-y divide-line/60 overflow-hidden rounded-b-xl border border-line bg-base-200"
+					header={wide.current ? tableHeader : undefined}
+					minWidth={wide.current ? `${16 + columns.length * 6.75}rem` : undefined}
+					class="divide-y divide-line/60 overflow-hidden border border-line bg-base-200 {wide.current
+						? 'rounded-b-xl'
+						: 'rounded-xl'}"
 					onrange={(next) => {
 						range = next;
 						ontopchange?.(next.top);
