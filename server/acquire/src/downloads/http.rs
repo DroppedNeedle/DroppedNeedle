@@ -348,7 +348,7 @@ pub struct RetryDownloadResponse {
 /// Clear outcome.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ClearDownloadsResponse {
-    /// Finished tasks removed.
+    /// Downloads hidden.
     pub cleared: i64,
 }
 
@@ -606,8 +606,12 @@ pub async fn retry_task_handler(
     }))
 }
 
-/// Remove finished (completed and cancelled) downloads from the queue.
-/// Admins clear every user's. `POST /api/v3/downloads/clear`.
+/// Hide finished, stopped, partly imported and failed downloads that will
+/// not run again from the queue. Downloads that will still retry and
+/// downloads with files in Held files stay. Nothing is deleted, and Retry
+/// import shows a hidden download again. Answers 409, hiding nothing, while
+/// the download settings cannot be read. Admins clear every user's.
+/// `POST /api/v3/downloads/clear`.
 #[utoipa::path(
     post,
     tag = "downloads",

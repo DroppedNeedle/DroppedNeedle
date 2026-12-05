@@ -166,18 +166,32 @@ impl DownloadQueue {
             })
     }
 
-    /// Delete the viewer's finished (completed and cancelled) tasks.
+    /// Hide the viewer's settled tasks that will not run again from the
+    /// Downloads page (`DownloadStore::clear_history`); nothing is deleted.
+    /// While the download settings do not read, nothing is hidden: which
+    /// failures still retry cannot be told.
     pub async fn clear(&self, viewer: &Viewer) -> Result<i64, QueueError> {
+        let policy = self
+            .worker
+            .current_config()
+            .ok_or_else(|| QueueError::Conflict(SETTINGS_UNREADABLE.to_owned()))?
+            .retry;
         let owner = viewer.owner_filter().map(str::to_owned);
+        let clock = self.journal.db().clock().clone();
         let cleared = self
             .journal
             .run_foreground("downloads.clear", move |store| {
-                store.clear_finished(owner.as_deref())
+                store.clear_history(
+                    owner.as_deref(),
+                    i64::from(policy.auto_retry_max()),
+                    |task| will_auto_retry(&policy, task, false).is_some(),
+                    crate::db::unix_secs_f64(clock.as_ref()),
+                )
             })
             .await
             .map_err(unavailable)?;
         if cleared > 0 {
-            tracing::info!(user_id = %viewer.user_id, cleared, "finished downloads cleared");
+            tracing::info!(user_id = %viewer.user_id, cleared, "downloads hidden by clear");
         }
         Ok(cleared)
     }
@@ -207,7 +221,7 @@ impl DownloadQueue {
     /// Retry each of the viewer's failed downloads that will not retry by
     /// itself (auto-retry off or attempts spent),
     /// once per album or track: older failures superseded by a newer task
-    /// for the same target are skipped.
+    /// for the same target are skipped, and so are failures Clear hid.
     pub async fn retry_all_failed(&self, viewer: &Viewer) -> Result<i64, QueueError> {
         let policy = self
             .worker

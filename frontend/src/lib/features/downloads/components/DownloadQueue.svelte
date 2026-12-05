@@ -250,7 +250,7 @@
 										icon={Trash2}
 										onclick={() => clear.mutate()}
 										disabled={clear.isPending}
-										title="Remove completed and cancelled downloads from this list"
+										title="Hide finished, stopped and failed downloads"
 									>
 										Clear
 									</Button>
