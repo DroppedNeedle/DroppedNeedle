@@ -714,3 +714,39 @@ fn unique_builtin_id(widget: BuiltinHomeWidget, used_ids: &HashSet<String>) -> S
         suffix += 1;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use droppedneedle_catalog::discover::sections::{self, Page};
+
+    use super::BuiltinHomeWidget;
+
+    #[test]
+    fn home_shelf_builtins_match_discover_home_sections() {
+        let entry_cards: BTreeSet<&str> = [
+            BuiltinHomeWidget::YourMusicCard.as_str(),
+            BuiltinHomeWidget::ImportCard.as_str(),
+            BuiltinHomeWidget::NowPlayingCard.as_str(),
+            BuiltinHomeWidget::DiscoverPreviewCard.as_str(),
+        ]
+        .into_iter()
+        .collect();
+
+        let shelf_builtins: BTreeSet<String> = BuiltinHomeWidget::ALL
+            .into_iter()
+            .map(BuiltinHomeWidget::as_str)
+            .filter(|key| !entry_cards.contains(key))
+            .map(str::to_owned)
+            .collect();
+        let home_sections: BTreeSet<String> =
+            sections::of(Page::Home).map(|def| def.key.name()).collect();
+
+        assert_eq!(shelf_builtins.len(), 13);
+        assert_eq!(
+            shelf_builtins, home_sections,
+            "BuiltinHomeWidget shelf variants must match Page::Home SectionKeys 1:1"
+        );
+    }
+}

@@ -417,6 +417,16 @@ pub struct AlbumQuery {
     pub artist_id: Option<String>,
     /// Restrict to one decade start year, e.g. 1990.
     pub decade: Option<i64>,
+    /// Restrict to albums holding an indexed track tagged with this genre
+    /// (case folded).
+    pub genre: Option<String>,
+    /// Restrict to albums released in or after this year (1800-2100).
+    pub year_from: Option<i64>,
+    /// Restrict to albums released in or before this year (1800-2100).
+    pub year_to: Option<i64>,
+    /// Restrict to albums whose primary track format is lossless (`true`) or
+    /// lossy (`false`).
+    pub lossless: Option<bool>,
     /// Restrict to one primary track format, e.g. `flac`. Blank reads as
     /// absent; matching is case-insensitive. `formats` wins when both are
     /// given.
@@ -736,6 +746,9 @@ pub struct TrackQuery {
     pub formats: Option<String>,
     /// Default `with`.
     pub format_mode: Option<FormatMode>,
+    /// Restrict to tracks encoded in a lossless codec (`true`, including ALAC)
+    /// or a lossy codec (`false`).
+    pub lossless: Option<bool>,
     /// Only tracks the caller rated, 1-5 stars. See `rating_mode`; tracks
     /// they did not rate are left out.
     pub rating: Option<u8>,
@@ -762,6 +775,10 @@ pub struct StatsView {
     pub total_size_bytes: i64,
     /// Streamable-track counts by format label.
     pub format_breakdown: HashMap<String, u64>,
+    /// Streamable tracks in a lossless codec (including ALAC in `.m4a`).
+    pub lossless_tracks: u64,
+    /// Total plays recorded by the caller in listening history.
+    pub your_plays: u64,
     /// Albums the caller favorited.
     pub favorite_albums: u64,
     /// Artists the caller favorited.
@@ -794,6 +811,62 @@ pub struct GenreView {
     pub track_count: u64,
     /// Albums holding at least one such track.
     pub album_count: u64,
+}
+
+/// Genre listing, most tracks first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct GenresResponse {
+    /// Genres by descending track count, name tiebreak.
+    pub items: Vec<GenreView>,
+}
+
+/// Query for cached missing release groups of one library artist.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ArtistGapQuery {
+    /// Maximum missing albums to return, clamped to 1-12. Default 6.
+    pub limit: Option<i64>,
+}
+
+/// One cached release group for an artist that the library does not hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArtistGapAlbum {
+    /// MusicBrainz release-group id.
+    pub release_group_mbid: String,
+    /// Album title.
+    pub title: String,
+    /// Credited artist name.
+    pub artist_name: String,
+    /// Release-group primary type (e.g. `Album`, `EP`), when known.
+    pub primary_type: Option<String>,
+    /// First release date string, when known.
+    pub first_release_date: Option<String>,
+    /// Release year parsed from `first_release_date`, when known.
+    pub year: Option<i64>,
+    /// Cover URL pointing at the release-group cover route, `null` when the
+    /// cover cache already knows no art exists for this release group.
+    pub cover_url: Option<String>,
+    /// True when the cover cache already knows the release-group cover route
+    /// would answer 404.
+    pub art_missing: bool,
+    /// Whether an open acquisition request already covers this release group.
+    pub requested: bool,
+}
+
+/// Cached missing discography rows for one library artist, read strictly from
+/// local SQLite without contacting MusicBrainz.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArtistGapResponse {
+    /// Resolved local artist id.
+    pub artist_id: String,
+    /// Linked MusicBrainz artist id, when identified.
+    pub artist_mbid: Option<String>,
+    /// Whether the artist's discography has been cached locally; distinguishes
+    /// "not cached yet" (`false`) from "user owns everything cached" (`true`
+    /// with empty `missing`).
+    pub listed: bool,
+    /// Missing cached release groups; empty when unlinked, uncached, or complete.
+    pub missing: Vec<ArtistGapAlbum>,
 }
 
 /// How many albums one primary format has.

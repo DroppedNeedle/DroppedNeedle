@@ -356,7 +356,9 @@ describe('+layout.svelte sidebar', () => {
 				total_albums: 0,
 				total_artists: 0,
 				total_size_bytes: 0,
-				total_tracks: 0
+				total_tracks: 0,
+				lossless_tracks: 0,
+				your_plays: 0
 			},
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
@@ -443,7 +445,9 @@ describe('+layout.svelte sidebar', () => {
 				total_albums: 0,
 				total_artists: 0,
 				total_size_bytes: 0,
-				total_tracks: 0
+				total_tracks: 0,
+				lossless_tracks: 0,
+				your_plays: 0
 			},
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },
@@ -505,7 +509,9 @@ describe('+layout.svelte sidebar', () => {
 				total_albums: 0,
 				total_artists: 0,
 				total_size_bytes: 0,
-				total_tracks: 0
+				total_tracks: 0,
+				lossless_tracks: 0,
+				your_plays: 0
 			},
 			'GET /api/v3/following/concerts/unseen-count': { count: 0 },
 			'GET /api/v3/following/new-releases/unseen-count': { count: 0 },

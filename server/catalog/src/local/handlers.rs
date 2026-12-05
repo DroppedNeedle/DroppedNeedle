@@ -13,11 +13,12 @@ use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 
 use super::LibraryDeps;
 use super::models::{
-    AlbumDetailView, AlbumFormatCounts, AlbumPage, AlbumQuery, ArtistPage, ArtistQuery, ArtistView,
-    CursorQuery, DecadesResponse, LetterIndex, LibraryAlbumStatus, LibraryMembershipRequest,
-    LibraryMembershipResponse, ListPageQuery, LyricsView, PageQuery, PlayStatsQuery, RecentQuery,
-    ResolveTracksRequest, ResolveTracksResponse, StatsView, SuggestionsQuery, SuggestionsResponse,
-    TrackListPage, TrackPage, TrackQuery, UnlinkedCopies, UnlinkedCopiesQuery,
+    AlbumDetailView, AlbumFormatCounts, AlbumPage, AlbumQuery, ArtistGapQuery, ArtistGapResponse,
+    ArtistPage, ArtistQuery, ArtistView, CursorQuery, DecadesResponse, GenresResponse, LetterIndex,
+    LibraryAlbumStatus, LibraryMembershipRequest, LibraryMembershipResponse, ListPageQuery,
+    LyricsView, PageQuery, PlayStatsQuery, RecentQuery, ResolveTracksRequest,
+    ResolveTracksResponse, StatsView, SuggestionsQuery, SuggestionsResponse, TrackListPage,
+    TrackPage, TrackQuery, UnlinkedCopies, UnlinkedCopiesQuery,
 };
 use super::services;
 
@@ -326,6 +327,35 @@ pub async fn list_artist_appearances(
         .map_err(ApiError::from)
 }
 
+/// Cached missing release groups for one catalog artist, read strictly from
+/// local SQLite with zero MusicBrainz requests.
+#[utoipa::path(
+    get,
+    tag = "library",
+    path = "/api/v3/library/artists/{id}/gap",
+    params(
+        ("id" = String, Path, description = "Local artist id, alias, or linked MusicBrainz artist id"),
+        ArtistGapQuery
+    ),
+    responses(
+        (status = 200, description = "Cached missing release groups", body = ArtistGapResponse),
+        (status = 400, description = "Bad query string"),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Unknown artist id"),
+    )
+)]
+pub async fn artist_gap(
+    State(deps): State<LibraryDeps>,
+    _caller: User,
+    Path(id): Path<String>,
+    ValidQuery(query): ValidQuery<ArtistGapQuery>,
+) -> Result<Json<ArtistGapResponse>, ApiError> {
+    services::artist_gap(&deps, &id, &query)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
 /// One page of streamable tracks: the first, the one after a cursor, or
 /// the one at a position.
 #[utoipa::path(
@@ -440,6 +470,26 @@ pub async fn list_recently_added(
     ValidQuery(query): ValidQuery<RecentQuery>,
 ) -> Result<Json<AlbumPage>, ApiError> {
     services::recently_added(&deps, caller.user_id(), &query)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Genres present in the local library, most tracks first.
+#[utoipa::path(
+    get,
+    tag = "library",
+    path = "/api/v3/library/genres",
+    responses(
+        (status = 200, description = "Local library genres", body = GenresResponse),
+        (status = 401, description = "Not authenticated"),
+    )
+)]
+pub async fn list_genres(
+    State(deps): State<LibraryDeps>,
+    _caller: User,
+) -> Result<Json<GenresResponse>, ApiError> {
+    services::genres(&deps)
         .await
         .map(Json)
         .map_err(ApiError::from)

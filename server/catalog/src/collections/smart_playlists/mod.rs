@@ -31,6 +31,10 @@ pub struct SmartPlaylist {
     /// Include tracks this listener rated at least this many stars.
     #[schema(minimum = 1, maximum = 5)]
     pub min_rating: u8,
+    /// Current number of streamable library tracks matching this rule.
+    pub track_count: u64,
+    /// Up to 4 distinct cover URLs from matching tracks' albums.
+    pub cover_urls: Vec<String>,
 }
 
 /// Create or replace a private rule.

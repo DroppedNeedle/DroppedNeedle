@@ -354,10 +354,38 @@ droppedneedle_kernel::sql! {
         mbid: Option<String>,
         album_count: i64,
     }
-    /// A user's latest plays.
-    pub(super) RECENT_PLAYS = "SELECT track_name, artist_name, album_name, recording_mbid, \
-         release_group_mbid, played_at FROM library_play_history WHERE user_id = ?1 \
-         ORDER BY played_at DESC, id LIMIT ?2";
+    /// A user's latest plays, joined with live library album/artist ids and
+    /// artwork so local-only plays carry direct links and cover URLs. Prefers
+    /// the live track's current album and the play's own track artist, follows
+    /// `retired_into_*` links after merges, and leaves placeholder artists
+    /// (`various_artists`, `unknown`) unlinked.
+    pub(super) RECENT_PLAYS = "SELECT p.track_name AS track_name, \
+         p.artist_name AS artist_name, p.album_name AS album_name, \
+         p.recording_mbid AS recording_mbid, \
+         COALESCE(NULLIF(p.release_group_mbid, ''), \
+           (SELECT ae.release_group_mbid FROM local_album_external_identities ae \
+            WHERE ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
+            AND ae.release_group_mbid IS NOT NULL ORDER BY ae.release_group_mbid LIMIT 1)) \
+           AS release_group_mbid, \
+         p.played_at AS played_at, \
+         a.id AS local_album_id, \
+         ar.id AS local_artist_id, \
+         (SELECT aie.provider_artist_id FROM local_artist_external_identities aie \
+          WHERE aie.local_artist_id = ar.id AND aie.provider = 'musicbrainz' \
+          ORDER BY aie.provider_artist_id LIMIT 1) AS artist_mbid, \
+         (SELECT w.version FROM local_album_artwork w WHERE w.local_album_id = a.id \
+          AND w.source IN ('folder', 'embedded')) AS art_version \
+         FROM library_play_history p \
+         LEFT JOIN local_tracks t ON t.id = p.local_track_id \
+         LEFT JOIN local_albums a0 ON a0.id = COALESCE(t.local_album_id, p.local_album_id) \
+         LEFT JOIN local_albums a ON a.id = COALESCE(a0.retired_into_album_id, a0.id) \
+           AND a.retired_into_album_id IS NULL \
+         LEFT JOIN local_artists ar0 ON ar0.id = COALESCE(p.local_artist_id, a.album_artist_id) \
+         LEFT JOIN local_artists ar ON ar.id = COALESCE(ar0.retired_into_artist_id, ar0.id) \
+           AND ar.retired_into_artist_id IS NULL \
+           AND ar.kind NOT IN ('various_artists', 'unknown') \
+         WHERE p.user_id = ?1 \
+         ORDER BY p.played_at DESC, p.id LIMIT ?2";
     pub(super) row PlayColumns for [RECENT_PLAYS] {
         track_name: String,
         artist_name: String,
@@ -365,6 +393,10 @@ droppedneedle_kernel::sql! {
         recording_mbid: Option<String>,
         release_group_mbid: Option<String>,
         played_at: Millis,
+        local_album_id: Option<String>,
+        local_artist_id: Option<String>,
+        artist_mbid: Option<String>,
+        art_version: Option<i64>,
     }
     /// The artwork revision of some folded genres.
     family GENRE_REVISIONS = genre_revisions;
@@ -639,6 +671,15 @@ droppedneedle_kernel::sql! {
     /// The sections of a page a user switched off.
     pub(super) SECTIONS_SWITCHED_OFF = "SELECT section_key FROM app_section_prefs \
          WHERE user_id = ?1 AND page = ?2 AND enabled = 0";
+    /// A user's personal Home layout document and the shared house Home layout
+    /// document, read together in one query.
+    pub(super) HOME_EFFECTIVE_LAYOUT = "SELECT \
+         (SELECT document_json FROM app_page_layouts WHERE user_id = ?1 AND page = 'home') AS personal_json, \
+         (SELECT document_json FROM app_shared_page_layouts WHERE page = 'home') AS shared_json";
+    pub(super) row HomeEffectiveLayoutRow for [HOME_EFFECTIVE_LAYOUT] {
+        personal_json: Option<String>,
+        shared_json: Option<String>,
+    }
     /// Whether local files back playback.
     pub(super) HAS_LOCAL_FILES = "SELECT EXISTS(SELECT 1 FROM local_tracks \
          WHERE availability = 'indexed')";

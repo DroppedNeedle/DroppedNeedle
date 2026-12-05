@@ -1,14 +1,16 @@
 //! Validation and store orchestration for private rating-based smart playlists.
 
+use std::collections::HashSet;
+
 use droppedneedle_kernel::page::{Page, PageRequest};
 
-use super::store::{self, CreateOutcome, MAX_SMART_PLAYLISTS};
+use super::store::{self, CreateOutcome, MAX_SMART_PLAYLISTS, RatingSummary};
 use super::{MatchesCursor, SmartPlaylist, SmartPlaylistInput};
 use crate::collections::error::CollectionsError;
 use crate::local::{
     LibraryDeps,
     models::{ListPageQuery, TrackQuery, TrackView},
-    services::{LibraryFailure, list_tracks},
+    services::{LibraryFailure, albums_without_art, list_tracks},
 };
 
 /// Errors returned when evaluating a smart playlist's matching tracks.
@@ -26,6 +28,16 @@ impl From<CollectionsError> for TracksError {
 impl From<LibraryFailure> for TracksError {
     fn from(error: LibraryFailure) -> Self {
         Self::Library(error)
+    }
+}
+
+fn map_library_failure(error: LibraryFailure) -> CollectionsError {
+    match error {
+        LibraryFailure::NotFound => CollectionsError::NotFound,
+        LibraryFailure::InvalidInput(message) => CollectionsError::InvalidInput { message },
+        LibraryFailure::Forbidden(message) => CollectionsError::Forbidden { message },
+        LibraryFailure::Busy(operation) => CollectionsError::Busy { operation },
+        LibraryFailure::Internal(cause) => CollectionsError::Internal { cause },
     }
 }
 
@@ -56,15 +68,40 @@ impl<'a> SmartPlaylistsService<'a> {
         Ok((name, input.min_rating))
     }
 
+    async fn missing_cover_groups(
+        &self,
+        summary: &RatingSummary,
+    ) -> Result<HashSet<String>, CollectionsError> {
+        albums_without_art(
+            self.deps,
+            summary
+                .release_group_fallbacks()
+                .map(|group| (group, false, Some(group))),
+        )
+        .await
+        .map_err(map_library_failure)
+    }
+
     pub async fn list(&self, user_id: &str) -> Result<Vec<SmartPlaylist>, CollectionsError> {
-        Ok(self.owned(user_id).list().await?)
+        let (defs, summary) = self.owned(user_id).list().await?;
+        let Some(summary) = summary else {
+            return Ok(Vec::new());
+        };
+        let missing = self.missing_cover_groups(&summary).await?;
+        Ok(defs
+            .into_iter()
+            .map(|def| summary.apply(def, &missing))
+            .collect())
     }
 
     pub async fn get(&self, user_id: &str, id: String) -> Result<SmartPlaylist, CollectionsError> {
-        self.owned(user_id)
+        let (def, summary) = self
+            .owned(user_id)
             .get(id)
             .await?
-            .ok_or(CollectionsError::NotFound)
+            .ok_or(CollectionsError::NotFound)?;
+        let missing = self.missing_cover_groups(&summary).await?;
+        Ok(summary.apply(def, &missing))
     }
 
     pub async fn create(
@@ -73,12 +110,17 @@ impl<'a> SmartPlaylistsService<'a> {
         input: SmartPlaylistInput,
     ) -> Result<SmartPlaylist, CollectionsError> {
         let (name, min_rating) = Self::validate(input)?;
-        match self.owned(user_id).create(name, min_rating).await? {
-            CreateOutcome::Created(playlist) => Ok(playlist),
-            CreateOutcome::LimitReached => Err(CollectionsError::invalid(&format!(
-                "You can save at most {MAX_SMART_PLAYLISTS} smart playlists"
-            ))),
-        }
+        let def = match self.owned(user_id).create(name, min_rating).await? {
+            CreateOutcome::Created(def) => def,
+            CreateOutcome::LimitReached => {
+                return Err(CollectionsError::invalid(&format!(
+                    "You can save at most {MAX_SMART_PLAYLISTS} smart playlists"
+                )));
+            }
+        };
+        let summary = self.owned(user_id).rating_summary().await?;
+        let missing = self.missing_cover_groups(&summary).await?;
+        Ok(summary.apply(def, &missing))
     }
 
     pub async fn update(
@@ -88,10 +130,14 @@ impl<'a> SmartPlaylistsService<'a> {
         input: SmartPlaylistInput,
     ) -> Result<SmartPlaylist, CollectionsError> {
         let (name, min_rating) = Self::validate(input)?;
-        self.owned(user_id)
+        let def = self
+            .owned(user_id)
             .update(id, name, min_rating)
             .await?
-            .ok_or(CollectionsError::NotFound)
+            .ok_or(CollectionsError::NotFound)?;
+        let summary = self.owned(user_id).rating_summary().await?;
+        let missing = self.missing_cover_groups(&summary).await?;
+        Ok(summary.apply(def, &missing))
     }
 
     pub async fn delete(&self, user_id: &str, id: String) -> Result<(), CollectionsError> {
@@ -107,7 +153,12 @@ impl<'a> SmartPlaylistsService<'a> {
         id: String,
         page: PageRequest<MatchesCursor>,
     ) -> Result<Page<TrackView>, TracksError> {
-        let playlist = self.get(user_id, id).await?;
+        let playlist = self
+            .owned(user_id)
+            .definition(id)
+            .await
+            .map_err(CollectionsError::from)?
+            .ok_or(CollectionsError::NotFound)?;
         let after = match page.after {
             Some(cursor)
                 if cursor.playlist_id == playlist.id

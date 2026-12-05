@@ -9,8 +9,9 @@ use super::cursor::{Cursor, fresh_seed};
 use super::edition_tracks::{self, AlbumTracks, group_tracks};
 use super::models::{
     AlbumDetailView, AlbumFormatCount, AlbumFormatCounts, AlbumListSort, AlbumPage, AlbumQuery,
-    AlbumView, ArtistListScope, ArtistListSort, ArtistPage, ArtistQuery, ArtistView, CursorQuery,
-    DecadeShelf, DecadesResponse, FormatMode, HeldTracks, LetterBucket, LetterIndex, LetterKey,
+    AlbumView, ArtistGapAlbum, ArtistGapQuery, ArtistGapResponse, ArtistListScope, ArtistListSort,
+    ArtistPage, ArtistQuery, ArtistView, CursorQuery, DecadeShelf, DecadesResponse, FormatMode,
+    GenreView, GenresResponse, HeldTracks, LetterBucket, LetterIndex, LetterKey,
     LibraryAlbumStatus, LibraryMembershipRequest, LibraryMembershipResponse, LibraryStatusTrack,
     ListOrder, ListPageQuery, LyricLine, LyricsView, ManagementHoldView, PageQuery, PlayStatView,
     RatingMode, RecentQuery, ResolveTracksRequest, ResolveTracksResponse, ResolvedTrack, StatsView,
@@ -441,6 +442,30 @@ fn check_decade(decade: Option<i64>) -> Result<Option<i64>, LibraryFailure> {
     }
 }
 
+/// Release year bounds are 1800..=2100 and `year_from <= year_to` when both are set.
+fn check_year_range(
+    year_from: Option<i64>,
+    year_to: Option<i64>,
+) -> Result<(Option<i64>, Option<i64>), LibraryFailure> {
+    let check_one = |label: &str, value: Option<i64>| match value {
+        None => Ok(None),
+        Some(year) if (1800..=2100).contains(&year) => Ok(Some(year)),
+        Some(year) => Err(LibraryFailure::InvalidInput(format!(
+            "{label} {year} out of range: want 1800-2100"
+        ))),
+    };
+    let from = check_one("year_from", year_from)?;
+    let to = check_one("year_to", year_to)?;
+    if let (Some(f), Some(t)) = (from, to)
+        && f > t
+    {
+        return Err(LibraryFailure::InvalidInput(
+            "year_from must be less than or equal to year_to".to_owned(),
+        ));
+    }
+    Ok((from, to))
+}
+
 /// Album records as the pages show them: the caller's favorite flags and
 /// how many tracks each album's edition has.
 async fn album_views(
@@ -630,11 +655,16 @@ async fn artist_record(deps: &LibraryDeps, id: &str) -> Result<ArtistRecord, Lib
 
 /// The album list's filter, checked.
 fn album_filter(query: &AlbumQuery, user_id: &str) -> Result<AlbumFilter, LibraryFailure> {
+    let (year_from, year_to) = check_year_range(query.year_from, query.year_to)?;
     Ok(AlbumFilter {
         missing_album_ids: None,
         q: clean_q(query.q.as_deref()),
         artist_id: query.artist_id.clone(),
         decade: check_decade(query.decade)?,
+        genre: clean_q(query.genre.as_deref()),
+        year_from,
+        year_to,
+        lossless: query.lossless,
         formats: clean_formats(query.formats.as_deref(), query.format.as_deref()),
         without_formats: query.format_mode == Some(FormatMode::Without),
         min_tracks: check_min_tracks(query.min_tracks)?,
@@ -997,6 +1027,110 @@ pub async fn artist_appearances(
     album_page(deps, user_id, order, &after, page).await
 }
 
+/// Cached missing release groups for one library artist, read strictly from
+/// local SQLite without contacting MusicBrainz or recording a want.
+/// Unknown artists are 404; unlinked or uncached artists return `listed: false`
+/// with empty `missing`. Every returned release group passes
+/// [`crate::discover::listening::gate::may_offer`].
+pub async fn artist_gap(
+    deps: &LibraryDeps,
+    artist_id: &str,
+    query: &ArtistGapQuery,
+) -> Result<ArtistGapResponse, LibraryFailure> {
+    use crate::discover::listening::{AlbumFacts, AlbumRow, gate};
+
+    let limit = u64::try_from(query.limit.unwrap_or(6).clamp(1, 12)).unwrap_or(6);
+    let artist = artist_record(deps, artist_id).await?;
+    let Some(mbid) = artist
+        .artist_mbid
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(ArtistGapResponse {
+            artist_id: artist.id,
+            artist_mbid: None,
+            listed: false,
+            missing: Vec::new(),
+        });
+    };
+    // Fetch headroom so filtering out singles, live sets, compilations and
+    // other artists' releases through `gate::may_offer` still fills `limit`.
+    let fetch_limit = limit.saturating_mul(16).max(128);
+    let listing = deps.catalog.artist_gap_albums(mbid, fetch_limit).await?;
+    let parse_list = |text: &str| serde_json::from_str::<Vec<String>>(text).ok();
+    let cap = usize::try_from(limit).unwrap_or(6);
+    let kept: Vec<_> = listing
+        .rows
+        .into_iter()
+        .filter(|row| {
+            let album = AlbumRow {
+                release_group_mbid: row.release_group_mbid.clone(),
+                title: row.title.clone(),
+                artist_name: row.artist_name.clone(),
+                artist_mbid: Some(mbid.to_owned()),
+                facts: AlbumFacts {
+                    primary_type: row.primary_type.clone(),
+                    secondary_types: parse_list(&row.secondary_types),
+                    first_release_date: row.first_release_date.clone(),
+                    listeners: row.listeners,
+                    credited_artist_mbids: row
+                        .credited_artist_mbids
+                        .as_deref()
+                        .and_then(parse_list),
+                },
+            };
+            gate::may_offer(&album, mbid)
+        })
+        .take(cap)
+        .collect();
+    let without_art = albums_without_art(
+        deps,
+        kept.iter().map(|row| {
+            (
+                row.release_group_mbid.as_str(),
+                false,
+                Some(row.release_group_mbid.as_str()),
+            )
+        }),
+    )
+    .await?;
+    let missing = kept
+        .into_iter()
+        .map(|row| {
+            let year = row
+                .first_release_date
+                .as_deref()
+                .and_then(|date| date.get(..4))
+                .and_then(|prefix| prefix.parse::<i64>().ok());
+            let art_missing = without_art.contains(&row.release_group_mbid);
+            let cover_url = (!art_missing).then(|| {
+                format!(
+                    "/api/v3/covers/release-group/{}?size=250",
+                    row.release_group_mbid.to_ascii_lowercase()
+                )
+            });
+            ArtistGapAlbum {
+                release_group_mbid: row.release_group_mbid,
+                title: row.title,
+                artist_name: row.artist_name,
+                primary_type: row.primary_type,
+                first_release_date: row.first_release_date,
+                year,
+                cover_url,
+                art_missing,
+                requested: row.requested,
+            }
+        })
+        .collect();
+    Ok(ArtistGapResponse {
+        artist_id: artist.id,
+        artist_mbid: Some(mbid.to_owned()),
+        listed: listing.listed,
+        missing,
+    })
+}
+
 /// The track list's filter, checked.
 fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, LibraryFailure> {
     Ok(TrackFilter {
@@ -1006,6 +1140,7 @@ fn track_filter(query: &TrackQuery, user_id: &str) -> Result<TrackFilter, Librar
         genre: clean_q(query.genre.as_deref()),
         formats: clean_formats(query.formats.as_deref(), None),
         without_formats: query.format_mode == Some(FormatMode::Without),
+        lossless: query.lossless,
         rating: rating_bound(query.rating, query.rating_mode, user_id)?,
         favorites_of: favorites_of(query.favorites, user_id),
     })
@@ -1077,18 +1212,28 @@ pub async fn list_tracks(
     })
 }
 
-/// Library totals plus the caller's favorite counts, the review queue,
-/// unidentified albums and the last finished scan.
+/// Library totals plus the caller's favorite counts, lossless track count,
+/// caller play count, the review queue, unidentified albums and the last
+/// finished scan.
 pub async fn stats(deps: &LibraryDeps, user_id: &str) -> Result<StatsView, LibraryFailure> {
     let record = deps.catalog.stats().await?;
     let extras = deps.catalog.stats_extras().await?;
     let (albums, artists, tracks) = deps.catalog.favorite_counts(user_id).await?;
+    let your_plays = deps.catalog.user_play_count(user_id).await?;
+    let lossless_tracks = record
+        .format_breakdown
+        .iter()
+        .filter(|(fmt, _)| LOSSLESS_FORMATS.contains(&fmt.to_ascii_lowercase().as_str()))
+        .map(|(_, count)| *count)
+        .sum();
     Ok(StatsView {
         total_albums: record.total_albums,
         total_artists: record.total_artists,
         total_tracks: record.total_tracks,
         total_size_bytes: record.total_size_bytes,
         format_breakdown: record.format_breakdown,
+        lossless_tracks,
+        your_plays,
         favorite_albums: albums,
         favorite_artists: artists,
         favorite_tracks: tracks,
@@ -1127,6 +1272,21 @@ pub async fn album_format_counts(deps: &LibraryDeps) -> Result<AlbumFormatCounts
             .map(|(format, album_count)| AlbumFormatCount {
                 format,
                 album_count,
+            })
+            .collect(),
+    })
+}
+
+/// Local library genres by descending track count, name tiebreak.
+pub async fn genres(deps: &LibraryDeps) -> Result<GenresResponse, LibraryFailure> {
+    let records = deps.catalog.genres().await?;
+    Ok(GenresResponse {
+        items: records
+            .into_iter()
+            .map(|record| GenreView {
+                name: record.name,
+                track_count: record.track_count,
+                album_count: record.album_count,
             })
             .collect(),
     })
@@ -1316,8 +1476,8 @@ async fn held_tracks(
     Ok(held)
 }
 
-/// Lossless containers by extension.
-const LOSSLESS_FORMATS: [&str; 5] = ["flac", "alac", "wav", "ape", "wv"];
+/// Lossless containers/codecs by canonical label.
+pub(crate) const LOSSLESS_FORMATS: [&str; 5] = ["flac", "alac", "wav", "ape", "wv"];
 
 /// MP4-family containers: lossless only with bit-depth evidence (ALAC),
 /// otherwise lossy AAC on the bitrate bands.

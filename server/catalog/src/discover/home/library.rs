@@ -76,6 +76,14 @@ pub struct Play {
     pub release_group_mbid: Option<String>,
     /// When it played (RFC 3339).
     pub played_at: String,
+    /// Live local library album id, when known.
+    pub local_album_id: Option<String>,
+    /// Live local library artist id, when known.
+    pub local_artist_id: Option<String>,
+    /// Linked artist MusicBrainz id, when known.
+    pub artist_mbid: Option<String>,
+    /// Version of the local album's own art (folder or embedded), when present.
+    pub art_version: Option<i64>,
 }
 
 /// One album whose art could stand for a genre.
@@ -248,6 +256,10 @@ impl HomeLibrary {
                 recording_mbid: row.recording_mbid,
                 release_group_mbid: row.release_group_mbid,
                 played_at: to_iso(ms_to_secs(row.played_at.0)),
+                local_album_id: row.local_album_id,
+                local_artist_id: row.local_artist_id,
+                artist_mbid: row.artist_mbid,
+                art_version: row.art_version,
             })
             .collect())
     }

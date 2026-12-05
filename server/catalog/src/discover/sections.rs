@@ -9,6 +9,8 @@
 use std::collections::HashSet;
 
 use droppedneedle_kernel::db::{Db, DbError};
+use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::sections::{Personalization, PersonalizationMode};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -528,4 +530,120 @@ pub fn sorted(off: &HashSet<SectionKey>) -> Vec<SectionKey> {
 /// `off`, in page order.
 pub fn wanted(page: Page, off: &HashSet<SectionKey>) -> Vec<&'static SectionDef> {
     of(page).filter(|def| !off.contains(&def.key)).collect()
+}
+
+/// Effective visibility of built-in Home shelves and the Discover preview card
+/// for one user, resolved from `app_page_layouts`, `app_shared_page_layouts`,
+/// and the live [`Personalization`] policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeVisibility {
+    /// `Page::Home` sections explicitly hidden in the effective layout.
+    pub hidden_sections: HashSet<SectionKey>,
+    /// True unless `discover_preview_card` is explicitly listed in `hidden`.
+    pub show_discover_preview: bool,
+}
+
+impl HomeVisibility {
+    /// All built-in Home shelves and the Discover preview card visible.
+    pub fn all_visible() -> Self {
+        Self {
+            hidden_sections: HashSet::new(),
+            show_discover_preview: true,
+        }
+    }
+}
+
+impl Default for HomeVisibility {
+    fn default() -> Self {
+        Self::all_visible()
+    }
+}
+
+#[derive(Deserialize)]
+struct LayoutVisibilityDoc {
+    #[serde(default)]
+    items: Vec<serde_json::Value>,
+    #[serde(default)]
+    hidden: Vec<serde_json::Value>,
+}
+
+/// Resolve a user's effective Home visibility in one SQLite read.
+///
+/// Only explicit string entries in `hidden` that are not also present as
+/// built-in tiles in `items` suppress a built-in section or
+/// `discover_preview_card`, matching the layout decoder's precedence so new
+/// built-ins remain visible by default. On database or JSON error, degrades
+/// fail-open to showing all built-ins.
+pub async fn effective_home_visibility(
+    db: &Db,
+    personalization: &Live<Personalization>,
+    user_id: &str,
+) -> HomeVisibility {
+    let user_id_owned = user_id.to_owned();
+    let row = match db
+        .read("discover.sections.effective_home_visibility", move |conn| {
+            conn.prepare_cached(sql::HOME_EFFECTIVE_LAYOUT.text())?
+                .query_row([user_id_owned], sql::HomeEffectiveLayoutRow::read)
+                .map_err(DbError::from)
+        })
+        .await
+    {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(%error, "home layout unreadable; showing every section");
+            return HomeVisibility::all_visible();
+        }
+    };
+    let mode = personalization
+        .read()
+        .map_or(PersonalizationMode::Allow, |section| section.mode);
+    let active_json = match mode {
+        PersonalizationMode::Force => row.shared_json,
+        PersonalizationMode::HouseDefault => row.personal_json.or(row.shared_json),
+        PersonalizationMode::Allow => row.personal_json,
+    };
+    let Some(raw) = active_json else {
+        return HomeVisibility::all_visible();
+    };
+    let parsed: LayoutVisibilityDoc = match serde_json::from_str(&raw) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            tracing::warn!(%error, "home layout JSON invalid; showing every section");
+            return HomeVisibility::all_visible();
+        }
+    };
+    // Match the page-layout decoder: if a built-in appears in both `items` and `hidden`,
+    // `items` wins so the widget stays visible.
+    let visible_builtins: HashSet<&str> = parsed
+        .items
+        .iter()
+        .filter_map(|item| {
+            (item.get("kind").and_then(serde_json::Value::as_str) == Some("builtin"))
+                .then(|| item.get("widget").and_then(serde_json::Value::as_str))
+                .flatten()
+        })
+        .collect();
+    let mut hidden_sections = HashSet::new();
+    let mut show_discover_preview = true;
+    for entry in &parsed.hidden {
+        let Some(name) = entry.as_str() else {
+            continue;
+        };
+        if visible_builtins.contains(name) {
+            continue;
+        }
+        if name == "discover_preview_card" {
+            show_discover_preview = false;
+            continue;
+        }
+        if let Some(key) = SectionKey::named(name)
+            && find(Page::Home, key).is_some()
+        {
+            hidden_sections.insert(key);
+        }
+    }
+    HomeVisibility {
+        hidden_sections,
+        show_discover_preview,
+    }
 }

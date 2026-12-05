@@ -10671,6 +10671,44 @@
             }
           },
           {
+            "name": "genre",
+            "in": "query",
+            "description": "Restrict to albums holding an indexed track tagged with this genre\n(case folded).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "year_from",
+            "in": "query",
+            "description": "Restrict to albums released in or after this year (1800-2100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "year_to",
+            "in": "query",
+            "description": "Restrict to albums released in or before this year (1800-2100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "lossless",
+            "in": "query",
+            "description": "Restrict to albums whose primary track format is lossless (`true`) or\nlossy (`false`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "format",
             "in": "query",
             "description": "Restrict to one primary track format, e.g. `flac`. Blank reads as\nabsent; matching is case-insensitive. `formats` wins when both are\ngiven.",
@@ -10888,6 +10926,44 @@
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "genre",
+            "in": "query",
+            "description": "Restrict to albums holding an indexed track tagged with this genre\n(case folded).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "year_from",
+            "in": "query",
+            "description": "Restrict to albums released in or after this year (1800-2100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "year_to",
+            "in": "query",
+            "description": "Restrict to albums released in or before this year (1800-2100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "lossless",
+            "in": "query",
+            "description": "Restrict to albums whose primary track format is lossless (`true`) or\nlossy (`false`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -16098,6 +16174,85 @@
         ]
       }
     },
+    "/api/v3/library/artists/{id}/gap": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Cached missing release groups for one catalog artist, read strictly from\nlocal SQLite with zero MusicBrainz requests.",
+        "operationId": "artist_gap",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Local artist id, alias, or linked MusicBrainz artist id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum missing albums to return, clamped to 1-12. Default 6.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cached missing release groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtistGapResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad query string",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown artist id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/artists/{id}/musicbrainz-link": {
       "get": {
         "tags": [
@@ -17711,6 +17866,44 @@
           {
             "session": [
               "curator"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/genres": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Genres present in the local library, most tracks first.",
+        "operationId": "list_genres",
+        "responses": {
+          "200": {
+            "description": "Local library genres",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenresResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
             ]
           }
         ]
@@ -25168,6 +25361,15 @@
             }
           },
           {
+            "name": "lossless",
+            "in": "query",
+            "description": "Restrict to tracks encoded in a lossless codec (`true`, including ALAC)\nor a lossy codec (`false`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "rating",
             "in": "query",
             "description": "Only tracks the caller rated, 1-5 stars. See `rating_mode`; tracks\nthey did not rate are left out.",
@@ -25326,6 +25528,15 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/FormatMode"
+            }
+          },
+          {
+            "name": "lossless",
+            "in": "query",
+            "description": "Restrict to tracks encoded in a lossless codec (`true`, including ALAC)\nor a lossy codec (`false`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -33962,8 +34173,19 @@
         "tags": [
           "requests"
         ],
-        "summary": "Live asks. `GET /api/v3/requests/active`. Admins see every row.",
+        "summary": "Live asks. `GET /api/v3/requests/active`. Admins see every row unless\n`mine_only=true` is passed.",
         "operationId": "active_handler",
+        "parameters": [
+          {
+            "name": "mine_only",
+            "in": "query",
+            "description": "When `true`, return only requests owned or co-requested by the caller,\neven if the caller is an admin. Defaults to `false`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -46183,6 +46405,101 @@
           }
         }
       },
+      "ArtistGapAlbum": {
+        "type": "object",
+        "description": "One cached release group for an artist that the library does not hold.",
+        "required": [
+          "release_group_mbid",
+          "title",
+          "artist_name",
+          "art_missing",
+          "requested"
+        ],
+        "properties": {
+          "art_missing": {
+            "type": "boolean",
+            "description": "True when the cover cache already knows the release-group cover route\nwould answer 404."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Credited artist name."
+          },
+          "cover_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cover URL pointing at the release-group cover route, `null` when the\ncover cache already knows no art exists for this release group."
+          },
+          "first_release_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "First release date string, when known."
+          },
+          "primary_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Release-group primary type (e.g. `Album`, `EP`), when known."
+          },
+          "release_group_mbid": {
+            "type": "string",
+            "description": "MusicBrainz release-group id."
+          },
+          "requested": {
+            "type": "boolean",
+            "description": "Whether an open acquisition request already covers this release group."
+          },
+          "title": {
+            "type": "string",
+            "description": "Album title."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Release year parsed from `first_release_date`, when known."
+          }
+        }
+      },
+      "ArtistGapResponse": {
+        "type": "object",
+        "description": "Cached missing discography rows for one library artist, read strictly from\nlocal SQLite without contacting MusicBrainz.",
+        "required": [
+          "artist_id",
+          "listed",
+          "missing"
+        ],
+        "properties": {
+          "artist_id": {
+            "type": "string",
+            "description": "Resolved local artist id."
+          },
+          "artist_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Linked MusicBrainz artist id, when identified."
+          },
+          "listed": {
+            "type": "boolean",
+            "description": "Whether the artist's discography has been cached locally; distinguishes\n\"not cached yet\" (`false`) from \"user owns everything cached\" (`true`\nwith empty `missing`)."
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtistGapAlbum"
+            },
+            "description": "Missing cached release groups; empty when unlinked, uncached, or complete."
+          }
+        }
+      },
       "ArtistGroupState": {
         "type": "string",
         "description": "What kind of duplicate group this is.",
@@ -57120,6 +57437,49 @@
           "listenbrainz",
           "existing_local"
         ]
+      },
+      "GenreView": {
+        "type": "object",
+        "description": "One genre with streamable-only counts.",
+        "required": [
+          "name",
+          "track_count",
+          "album_count"
+        ],
+        "properties": {
+          "album_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Albums holding at least one such track.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Genre display name, representative casing."
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Streamable tracks carrying this tag.",
+            "minimum": 0
+          }
+        }
+      },
+      "GenresResponse": {
+        "type": "object",
+        "description": "Genre listing, most tracks first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GenreView"
+            },
+            "description": "Genres by descending track count, name tiebreak."
+          }
+        }
       },
       "GetIt": {
         "type": "object",
@@ -81039,9 +81399,18 @@
         "required": [
           "id",
           "name",
-          "min_rating"
+          "min_rating",
+          "track_count",
+          "cover_urls"
         ],
         "properties": {
+          "cover_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to 4 distinct cover URLs from matching tracks' albums."
+          },
           "id": {
             "type": "string",
             "description": "Stable playlist id."
@@ -81056,6 +81425,12 @@
           "name": {
             "type": "string",
             "description": "Listener-chosen display name."
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Current number of streamable library tracks matching this rule.",
+            "minimum": 0
           }
         }
       },
@@ -81735,6 +82110,8 @@
           "total_tracks",
           "total_size_bytes",
           "format_breakdown",
+          "lossless_tracks",
+          "your_plays",
           "favorite_albums",
           "favorite_artists",
           "favorite_tracks",
@@ -81808,6 +82185,12 @@
             "description": "Albums someone marked \"Looks wrong\".",
             "minimum": 0
           },
+          "lossless_tracks": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Streamable tracks in a lossless codec (including ALAC in `.m4a`).",
+            "minimum": 0
+          },
           "not_found_count": {
             "type": "integer",
             "format": "int64",
@@ -81841,6 +82224,12 @@
             "type": "integer",
             "format": "int64",
             "description": "Streamable tracks in the catalog.",
+            "minimum": 0
+          },
+          "your_plays": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total plays recorded by the caller in listening history.",
             "minimum": 0
           }
         }
@@ -83838,6 +84227,20 @@
               "null"
             ],
             "description": "Last listen timestamp (RFC 3339), when known."
+          },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local library album id, when the track belongs to a live library album."
+          },
+          "local_artist_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local library artist id, when known."
           },
           "musicbrainz_id": {
             "type": [

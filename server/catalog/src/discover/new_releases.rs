@@ -38,6 +38,8 @@ pub const PAGE_DEFAULT: usize = 50;
 pub const PAGE_MAX: usize = 100;
 /// Releases the Discover page shows.
 pub const ON_PAGE: usize = 12;
+/// Releases the Home page shows (supports up to 3 rows on a Full widget).
+pub const ON_HOME: usize = 14;
 /// How many of the pool's strongest artists count as the person's
 /// closest neighbours.
 const NEIGHBOURS: i64 = 50;
@@ -322,15 +324,25 @@ async fn mark_albums(db: &Db, albums: &mut [&mut AlbumRef]) -> Result<(), DbErro
     Ok(())
 }
 
-/// The section's rows: the newest [`ON_PAGE`] of `listed`, `None` when it
-/// holds none.
+/// The Discover section's rows: the newest [`ON_PAGE`] of `listed`, `None`
+/// when it holds none.
 pub(crate) fn sheet(listed: Listed) -> Option<SectionContent> {
+    sheet_capped(listed, ON_PAGE)
+}
+
+/// The Home section's rows: the newest [`ON_HOME`] of `listed`, `None` when
+/// it holds none.
+pub(crate) fn home_sheet(listed: Listed) -> Option<SectionContent> {
+    sheet_capped(listed, ON_HOME)
+}
+
+fn sheet_capped(listed: Listed, cap: usize) -> Option<SectionContent> {
     if listed.releases.is_empty() {
         return None;
     }
     let total = u64::try_from(listed.releases.len()).unwrap_or(u64::MAX);
     let mut releases = listed.releases;
-    releases.truncate(ON_PAGE);
+    releases.truncate(cap);
     Some(SectionContent::NewReleases {
         new_releases: NewReleaseSheet {
             releases,

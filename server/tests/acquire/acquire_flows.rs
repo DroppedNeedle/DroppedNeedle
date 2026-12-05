@@ -784,7 +784,7 @@ async fn follow_poll_baselines_then_emits() {
     assert_eq!(row.user_id.as_deref(), Some("user-1"));
     assert_eq!(row.task_id.as_deref(), Some(queued[0].id.as_str()));
     let active = requests
-        .active(&Principal::acting_for("user-1", Role::Admin, None))
+        .active(&Principal::acting_for("user-1", Role::Admin, None), false)
         .await
         .unwrap();
     assert_eq!(active.items.len(), 1, "the Requests page lists it");
@@ -1209,7 +1209,7 @@ async fn follow_downloads_wait_and_start_by_themselves() {
         assert_eq!(polled.enqueued, 0);
         assert!(tasks(&db).await.is_empty(), "nothing is downloaded");
         let follower = Principal::acting_for("user-2", Role::User, None);
-        let active = requests.active(&follower).await.unwrap();
+        let active = requests.active(&follower, false).await.unwrap();
         let waiting = active
             .items
             .iter()

@@ -51,6 +51,8 @@ const stats: RouteData<'GET /api/v3/library/stats'> = {
 	total_tracks: 1,
 	total_size_bytes: 1,
 	format_breakdown: { FLAC: 1 },
+	lossless_tracks: 1,
+	your_plays: 0,
 	favorite_albums: 0,
 	favorite_artists: 0,
 	favorite_tracks: 0,
