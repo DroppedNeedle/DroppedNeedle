@@ -338,25 +338,43 @@ impl JobStore {
     /// the taken candidate linked to the task (the job reads `matched`) or
     /// the task parked on the job until someone picks. Answers false, and
     /// writes nothing, when the task is no longer queued and unlinked
-    /// (cancelled or picked meanwhile).
+    /// (cancelled or picked meanwhile). A look again at a task parked on
+    /// job `replaces` needs it still parked there, and closes that job, so
+    /// a pick from its list never names a candidate of the new one.
     pub async fn record_review(
         &self,
         job: NewJob,
         mut payload: JobPayload,
         task_id: &str,
         outcome: ReviewOutcome,
+        replaces: Option<&str>,
     ) -> Result<bool, String> {
         let task_id = task_id.to_owned();
+        let replaces = replaces.map(str::to_owned);
         let clock = self.db.clock().clone();
         self.db
             .write("search_jobs.review", move |tx| {
                 let at = crate::db::unix_secs_f64(clock.as_ref());
-                let open: bool =
-                    tx.query_row(sql::TASK_OPEN_FOR_REVIEW.text(), params![task_id], |row| {
-                        row.get(0)
-                    })?;
+                let open: bool = match &replaces {
+                    None => {
+                        tx.query_row(sql::TASK_OPEN_FOR_REVIEW.text(), params![task_id], |row| {
+                            row.get(0)
+                        })?
+                    }
+                    Some(old) => {
+                        tx.query_row(sql::TASK_PARKED_ON.text(), params![task_id, old], |row| {
+                            row.get(0)
+                        })?
+                    }
+                };
                 if !open {
                     return Ok(false);
+                }
+                if let Some(old) = &replaces {
+                    tx.execute(
+                        sql::SET_JOB_STATUS.text(),
+                        params![old, JobStatus::Cancelled, ms(at)],
+                    )?;
                 }
                 mark_turned_down_copies(tx, job.release_group_mbid.as_deref(), &mut payload)?;
                 let status = match outcome {
@@ -406,6 +424,24 @@ impl JobStore {
                     }
                 }
                 Ok(true)
+            })
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Note a look again at a task parked on job `job_id` that keeps it
+    /// there with that job's list: the next look waits from now. Writes
+    /// nothing once the task left the job (picked, cancelled or looked at
+    /// again meanwhile).
+    pub async fn keep_parked(&self, task_id: &str, job_id: &str) -> Result<(), String> {
+        let task_id = task_id.to_owned();
+        let job_id = job_id.to_owned();
+        let clock = self.db.clock().clone();
+        self.db
+            .write_background("search_jobs.keep_parked", move |tx| {
+                let at = crate::db::unix_secs_f64(clock.as_ref());
+                tx.execute(sql::TOUCH_PARKED.text(), params![task_id, job_id, ms(at)])?;
+                Ok(())
             })
             .await
             .map_err(|error| error.to_string())

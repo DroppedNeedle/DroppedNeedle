@@ -941,6 +941,253 @@ async fn an_unread_tracklist_waits_and_looks_again() {
     drop(rig.staging);
 }
 
+/// An album parked for a pick is looked at again by itself (#970): not
+/// before a day, never while every album waits for a pick, parked again on
+/// the new look while no copy fits, with the next wait as long as it had
+/// waited, and a copy that fits then is taken. A pick from an earlier
+/// look's list is refused, since a look again closes it.
+#[tokio::test]
+async fn a_parked_album_is_looked_at_again_and_takes_a_copy_that_fits_later() {
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    const HOUR: i64 = 3_600 * 1_000;
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let folder = "@@music\\Massive Attack\\Blue Lines";
+    mock.script_responses(vec![peer("halfway", folder, &[0, 1])]);
+    let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+    let rig = rig_with(&mock, true, Arc::new(fixed_albums()), clock.clone(), None).await;
+    let task_id = "0123456789abcdef0123456789abcd11";
+    seed_task(
+        &rig.journal,
+        task_id,
+        "user",
+        Some(RELEASE),
+        1_800_000_000.0,
+    )
+    .await;
+    let task = || {
+        let journal = rig.journal.clone();
+        async move {
+            journal
+                .read_task(task_id)
+                .await
+                .expect("task reads")
+                .expect("task exists")
+        }
+    };
+    let mut pass = 0;
+    let mut look = || {
+        pass += 1;
+        let worker = rig.worker.clone();
+        async move {
+            worker.run_once(pass).await;
+            looks_settle(&worker).await;
+        }
+    };
+
+    look().await;
+    let first = task().await.search_job_id.expect("parked on its look");
+    let searched = mock.search_texts().len();
+
+    clock.advance(23 * HOUR);
+    look().await;
+    assert_eq!(mock.search_texts().len(), searched, "not before a day");
+
+    save_policy(&rig.settings, |policy| {
+        policy.search_review = "always".to_owned()
+    });
+    clock.advance(2 * HOUR);
+    look().await;
+    assert_eq!(mock.search_texts().len(), searched, "left to its owner");
+
+    save_policy(&rig.settings, |policy| {
+        policy.search_review = "when_unsure".to_owned();
+    });
+    look().await;
+    let again = task().await;
+    let second = again.search_job_id.expect("parked on the new look");
+    assert_ne!(second, first, "looked at again");
+    assert_eq!(again.candidate_index, None, "no copy fits yet");
+    let searched = mock.search_texts().len();
+
+    clock.advance(24 * HOUR);
+    look().await;
+    assert_eq!(
+        mock.search_texts().len(),
+        searched,
+        "the next wait is as long as it had waited"
+    );
+
+    mock.script_responses(vec![peer("complete", folder, &[0, 1, 2, 3])]);
+    clock.advance(2 * HOUR);
+    look().await;
+    let taken = task().await;
+    assert_ne!(taken.search_job_id.as_deref(), Some(second.as_str()));
+    assert_eq!(taken.candidate_index, Some(0), "the complete copy is taken");
+    let stale = rig.jobs.pick(&principal("u1"), &second, 0, false).await;
+    assert!(
+        matches!(stale, Err(SearchJobError::Conflict(_))),
+        "an earlier look is closed: {stale:?}"
+    );
+    drop(rig.staging);
+}
+
+/// A look again that a source does not answer is no evidence: the album
+/// stays parked on the earlier list, which can still be picked from, and
+/// the next look waits as long again from the failed one.
+#[tokio::test]
+async fn a_relook_whose_source_fails_keeps_the_earlier_list() {
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    const HOUR: i64 = 3_600 * 1_000;
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let folder = "@@music\\Massive Attack\\Blue Lines";
+    mock.script_responses(vec![peer("halfway", folder, &[0, 1])]);
+    let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+    let rig = rig_with(&mock, true, Arc::new(fixed_albums()), clock.clone(), None).await;
+    let task_id = "0123456789abcdef0123456789abcd12";
+    seed_task(
+        &rig.journal,
+        task_id,
+        "user",
+        Some(RELEASE),
+        1_800_000_000.0,
+    )
+    .await;
+    let task = || {
+        let journal = rig.journal.clone();
+        async move {
+            journal
+                .read_task(task_id)
+                .await
+                .expect("task reads")
+                .expect("task exists")
+        }
+    };
+    let mut pass = 0;
+    let mut look = || {
+        pass += 1;
+        let worker = rig.worker.clone();
+        async move {
+            worker.run_once(pass).await;
+            looks_settle(&worker).await;
+        }
+    };
+
+    look().await;
+    let first = task().await.search_job_id.expect("parked on its look");
+
+    mock.refuse_while(Some("Disconnected"));
+    clock.advance(25 * HOUR);
+    look().await;
+    let kept = task().await;
+    assert_eq!(
+        kept.search_job_id.as_deref(),
+        Some(first.as_str()),
+        "still parked on the earlier list"
+    );
+    assert_eq!(kept.candidate_index, None);
+    let owner = principal("u1");
+    let view = rig.jobs.get(&owner, &first).await.expect("job reads");
+    assert_eq!(view.row.status, JobStatus::Completed, "the list stays open");
+
+    mock.refuse_while(None);
+    let searched = mock.search_texts().len();
+    clock.advance(24 * HOUR);
+    look().await;
+    assert_eq!(
+        mock.search_texts().len(),
+        searched,
+        "the next wait runs from the failed look"
+    );
+
+    let picked = rig.jobs.pick(&owner, &first, 0, true).await;
+    assert_eq!(picked.as_deref().ok(), Some(task_id), "{picked:?}");
+    assert_eq!(task().await.candidate_index, Some(0));
+    drop(rig.staging);
+}
+
+/// A look again that records nothing (here the task's plan does not read)
+/// holds only the next look again, for a day: a pick from the list the
+/// album is still parked on is fetched on the next pass.
+#[tokio::test]
+async fn a_pick_after_a_look_again_that_recorded_nothing_starts_at_once() {
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    const HOUR: i64 = 3_600 * 1_000;
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![peer(
+        "halfway",
+        "@@music\\Massive Attack\\Blue Lines",
+        &[0, 1],
+    )]);
+    let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+    let rig = rig_with(&mock, true, Arc::new(fixed_albums()), clock.clone(), None).await;
+    let task_id = "0123456789abcdef0123456789abcd13";
+    seed_task(
+        &rig.journal,
+        task_id,
+        "user",
+        Some(RELEASE),
+        1_800_000_000.0,
+    )
+    .await;
+    rig.worker.run_once(1).await;
+    looks_settle(&rig.worker).await;
+    let first = rig
+        .journal
+        .read_task(task_id)
+        .await
+        .expect("task reads")
+        .expect("task exists")
+        .search_job_id
+        .expect("parked on its look");
+    let plan = rig
+        .journal
+        .read("test.plan", move |store| store.task_plan(task_id))
+        .await
+        .expect("plan reads");
+
+    crate::common::library::TestSql::run_sql(
+        rig.journal.db().db(),
+        &format!("UPDATE download_tasks SET plan_json = 'unreadable' WHERE id = '{task_id}'"),
+    )
+    .expect("the plan is spoiled");
+    let searched = mock.search_texts().len();
+    clock.advance(25 * HOUR);
+    rig.worker.run_once(2).await;
+    looks_settle(&rig.worker).await;
+    rig.journal
+        .run("test.plan", move |store| {
+            store.set_task_plan(task_id, &plan, 1_800_000_000.0)
+        })
+        .await
+        .expect("the plan is put back");
+    clock.advance(HOUR);
+    rig.worker.run_once(3).await;
+    looks_settle(&rig.worker).await;
+    assert_eq!(
+        mock.search_texts().len(),
+        searched,
+        "the next look again waits a day"
+    );
+
+    let owner = principal("u1");
+    let picked = rig.jobs.pick(&owner, &first, 0, true).await;
+    assert_eq!(picked.as_deref().ok(), Some(task_id), "{picked:?}");
+    rig.worker.run_once(4).await;
+    let handles = rig
+        .journal
+        .read_source_handles(
+            task_id,
+            &droppedneedle_acquire::downloads::SourceTag::Soulseek,
+        )
+        .await
+        .expect("handles read");
+    assert_eq!(handles.len(), 1, "the pick is fetched at once: {handles:?}");
+    drop(rig.staging);
+}
+
 /// The mirror the other-edition test's catalog reads MusicBrainz at.
 const MIRROR: &str = "http://mb.test/ws/2";
 
@@ -1222,6 +1469,7 @@ async fn park_on_search(journal: &Journal, task_id: &'static str, job_id: &str) 
             },
             task_id,
             ReviewOutcome::Park,
+            None,
         )
         .await
         .expect("review records");

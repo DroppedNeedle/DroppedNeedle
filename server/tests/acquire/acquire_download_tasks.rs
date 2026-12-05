@@ -1200,7 +1200,7 @@ async fn queued_past_the_wait(
         Chosen::Reviewed => {
             let take = ReviewOutcome::Take(0, "soulseek".to_owned(), peer);
             assert!(
-                jobs.record_review(job(), payload(), "t-slow", take)
+                jobs.record_review(job(), payload(), "t-slow", take, None)
                     .await
                     .unwrap()
             );
@@ -1208,7 +1208,7 @@ async fn queued_past_the_wait(
         Chosen::Picked => {
             let park = ReviewOutcome::Park;
             assert!(
-                jobs.record_review(job(), payload(), "t-slow", park)
+                jobs.record_review(job(), payload(), "t-slow", park, None)
                     .await
                     .unwrap()
             );
