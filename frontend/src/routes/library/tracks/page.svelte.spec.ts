@@ -64,7 +64,8 @@ const stats: RouteData<'GET /api/v3/library/stats'> = {
 	not_found_count: 0
 };
 
-beforeEach(() => {
+beforeEach(async () => {
+	await page.viewport(1280, 800);
 	localStorage.clear();
 	testPage.url = new URL('http://localhost/library/tracks');
 	authStore.setUser(
@@ -81,6 +82,27 @@ beforeEach(() => {
 });
 
 describe('library tracks page', () => {
+	it('keeps track context, sorting and actions in a compact list', async () => {
+		await page.viewport(390, 844);
+		fakeApi({
+			'GET /api/v3/library/tracks': {
+				items: [track('t1', 'First Song', 'Aurora')],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/stats': stats
+		});
+		await renderWithQuery(TracksPage, {});
+		await expect.element(page.getByText('Aurora · Album t1')).toBeVisible();
+		await expect.element(page.getByRole('combobox', { name: 'Sort tracks' })).toBeVisible();
+		const play = page.getByRole('button', { name: 'Play First Song' });
+		await expect.element(play).toBeVisible();
+		const cell = play.element().parentElement;
+		expect(cell?.nextElementSibling?.getBoundingClientRect().right).toBeLessThanOrEqual(
+			window.innerWidth
+		);
+	});
+
 	it('sorts by artist, reading the list from its first position', async () => {
 		const api = fakeApi({
 			'GET /api/v3/library/tracks': {
