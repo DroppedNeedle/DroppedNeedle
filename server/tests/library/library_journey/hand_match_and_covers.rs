@@ -458,13 +458,12 @@ async fn a_translating_profile_writes_english_artist_names() {
                 crate::library_tags::vorbis_values(&file, "ALBUMARTISTS"),
                 owned(&["Ryūichi Sakamoto", "Shiro Takatani"])
             );
-        } else if file == managed.path(&tracks[2]) {
-            // ID3v2.3 holds the list as one "/"-joined value.
-            assert_eq!(
-                id3_user_values(&file, "ALBUMARTISTS"),
-                vec![owned(&["Ryūichi Sakamoto/Shiro Takatani"])]
-            );
         } else if name.ends_with(".mp3") {
+            assert_eq!(
+                crate::library_tags::id3_frames(&file).0,
+                4,
+                "{name}: multi-valued album artists upgrade pure v2.3 to ID3v2.4"
+            );
             assert_eq!(
                 id3_user_values(&file, "ALBUMARTISTS"),
                 vec![owned(&["Ryūichi Sakamoto", "Shiro Takatani"])]
@@ -538,20 +537,10 @@ async fn a_translating_profile_writes_english_artist_names() {
         )
         .expect("undo queued");
     assert!(management_step(&managed.library).await, "undo runs");
-    // ID3v2.3 puts a list back as one "/"-joined value.
-    let joined = |tags: &std::collections::BTreeMap<TagField, Vec<String>>| {
-        tags.iter()
-            .map(|(field, values)| (*field, values.join("/")))
-            .collect::<Vec<_>>()
-    };
+    // Every format (including the upgraded MP3) restores exact separate values.
     for (path, tags) in &before {
         let restored = read_fields(track_file(path)).expect("restored file reads");
-        assert_eq!(
-            joined(&restored),
-            joined(tags),
-            "{} is back",
-            path.display()
-        );
+        assert_eq!(&restored, tags, "{} is back", path.display());
     }
 }
 

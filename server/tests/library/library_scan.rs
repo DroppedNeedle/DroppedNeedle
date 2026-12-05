@@ -14240,3 +14240,279 @@ async fn held_scopes_chunks_remember_and_keeps_holds_on_judge_error() {
     );
     assert_eq!(owed_pass(&rig, &run.id), None, "the pass moved on");
 }
+
+/// Running `RescanFiles` over pure ID3v2.3 MP3s that already hold slash-joined
+/// `ALBUMARTISTS` + matching MusicBrainz artist IDs recovers all 3 individual
+/// artists in `local_album_artists` without writing any file, allows the artist
+/// link sweep to prove and link all 3 against the matched release, removes the
+/// emptied `"A/B/C"` row from credited Artists, and lists an emptied row in
+/// Duplicate artists only when it had user favorites/ratings/plays.
+#[tokio::test]
+async fn rescan_files_recovers_slashed_id3v23_artists_and_links_them() {
+    use crate::library_tags::{id3v23_raw, mp3_audio_tail};
+    use droppedneedle_library::identify::sqlite::SqliteIdentifyStore;
+    use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseTrack};
+    use droppedneedle_library::reconcile::groups::build;
+    use droppedneedle_library::reconcile::store::inputs;
+
+    const U1: &str = "40000000-0000-4000-8000-000000000001";
+    const U2: &str = "40000000-0000-4000-8000-000000000002";
+    const U3: &str = "40000000-0000-4000-8000-000000000003";
+    const U4: &str = "40000000-0000-4000-8000-000000000004";
+    const U5: &str = "40000000-0000-4000-8000-000000000005";
+    const RELEASE: &str = "40000000-0000-4000-8000-0000000000e1";
+    const GROUP: &str = "40000000-0000-4000-8000-0000000000e2";
+
+    let latin1 = |parts: &[&str]| -> Vec<u8> {
+        let mut p = vec![0u8];
+        p.extend_from_slice(parts.join("\0").as_bytes());
+        p
+    };
+    let audio =
+        mp3_audio_tail(&std::fs::read(fixture("management_full.mp3")).expect("fixture")).to_vec();
+    let write_mp3 = |path: &Path, frames: &[(&str, Vec<u8>)]| {
+        let refs: Vec<(&str, &[u8])> = frames.iter().map(|(id, p)| (*id, p.as_slice())).collect();
+        let mut bytes = id3v23_raw(&refs);
+        bytes.extend_from_slice(&audio);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, &bytes).expect("mp3 written");
+        bytes
+    };
+
+    let rig = ArtistRig::new("rescan-slashed-v23");
+    let path_a = rig.root.join("Aladdin/01.mp3");
+    let path_b = rig.root.join("History/01.mp3");
+
+    // 1. Seed the pre-fix catalog state: two albums whose files hold slashed
+    // `ALBUMARTISTS` without MBIDs so the initial scan creates two Local-only
+    // `"A/B/..."` artist rows.
+    write_mp3(
+        &path_a,
+        &[
+            ("TIT2", latin1(&["Arabian Nights"])),
+            ("TALB", latin1(&["Aladdin"])),
+            ("TPE1", latin1(&["Alan Menken"])),
+            ("TPE2", latin1(&["Alan Menken, Howard Ashman & Tim Rice"])),
+            (
+                "TXXX",
+                latin1(&["ALBUMARTISTS", "Alan Menken/Howard Ashman/Tim Rice"]),
+            ),
+            ("TYER", latin1(&["1992"])),
+        ],
+    );
+    write_mp3(
+        &path_b,
+        &[
+            ("TIT2", latin1(&["Duet"])),
+            ("TALB", latin1(&["Duet Album"])),
+            ("TPE1", latin1(&["LEA & Casper"])),
+            ("TPE2", latin1(&["LEA & Casper"])),
+            ("TXXX", latin1(&["ALBUMARTISTS", "LEA/Casper"])),
+            ("TYER", latin1(&["2022"])),
+        ],
+    );
+    rig.scan().await;
+
+    let (bogus_clean, _) = rig.album_artist("Aladdin/01.mp3");
+    let (bogus_with_history, _) = rig.album_artist("History/01.mp3");
+    assert_eq!(rig.name(&bogus_clean), "Alan Menken/Howard Ashman/Tim Rice");
+    assert_eq!(rig.name(&bogus_with_history), "LEA/Casper");
+
+    // Match the Aladdin album to its 3-artist release; before recovery, credit
+    // counts disagree (1 != 3), so the artist-link sweep proves zero links.
+    let album_a = rig
+        .text("SELECT local_album_id FROM local_tracks WHERE relative_path = 'Aladdin/01.mp3'")
+        .expect("album a");
+    rig.run(&format!(
+        "INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) \
+         VALUES ('{album_a}', 'musicbrainz', '{GROUP}', '{RELEASE}', 'automatic', 1); \
+         INSERT INTO local_track_external_identities (local_track_id, provider, \
+         recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+         SELECT id, 'musicbrainz', 'rec-1', '{RELEASE}', 'rt-1', 'automatic', 1 \
+         FROM local_tracks WHERE local_album_id = '{album_a}';"
+    ));
+    let three_artists = vec![
+        CreditedArtist {
+            id: U1.to_owned(),
+            name: "Alan Menken".to_owned(),
+            sort_name: None,
+            join: ", ".to_owned(),
+            disambiguation: None,
+        },
+        CreditedArtist {
+            id: U2.to_owned(),
+            name: "Howard Ashman".to_owned(),
+            sort_name: None,
+            join: " & ".to_owned(),
+            disambiguation: None,
+        },
+        CreditedArtist {
+            id: U3.to_owned(),
+            name: "Tim Rice".to_owned(),
+            sort_name: None,
+            join: String::new(),
+            disambiguation: None,
+        },
+    ];
+    SqliteIdentifyStore::new(
+        droppedneedle_kernel::db::Db::open_for_tests(&rig.scratch.join("app.db"))
+            .expect("store opens"),
+        Arc::new(SystemClock),
+    )
+    .save_release(
+        &Release {
+            id: RELEASE.to_owned(),
+            release_group_id: GROUP.to_owned(),
+            title: "Aladdin".to_owned(),
+            artists: three_artists.clone(),
+            tracks: vec![ReleaseTrack {
+                id: "rt-1".to_owned(),
+                recording_id: "rec-1".to_owned(),
+                title: "Arabian Nights".to_owned(),
+                artists: vec![three_artists[0].clone()],
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                ..ReleaseTrack::default()
+            }],
+            ..Release::default()
+        },
+        droppedneedle_kernel::db::Lane::Background,
+    )
+    .expect("release saved");
+    rig.sweep_artist_links();
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT COUNT(*) FROM local_album_artists c \
+             JOIN local_artist_external_identities e ON e.local_artist_id = c.local_artist_id \
+             WHERE c.local_album_id = '{album_a}'"
+        )),
+        0,
+        "pre-recovery single slashed album credit cannot line up with 3 release artists"
+    );
+
+    // Give only the second album's bogus row user history (favorite + play).
+    rig.listen("listener", &bogus_with_history);
+
+    // 2. Put the real slashed ID3v2.3 files carrying slashed MBIDs in place and
+    // sync `local_tracks`'s stat_revision to match on-disk stats so only
+    // `ScanKind::RescanFiles` (`force = true`) will re-read them.
+    let bytes_a = write_mp3(
+        &path_a,
+        &[
+            ("TIT2", latin1(&["Arabian Nights"])),
+            ("TALB", latin1(&["Aladdin"])),
+            ("TPE1", latin1(&["Alan Menken"])),
+            ("TPE2", latin1(&["Alan Menken, Howard Ashman & Tim Rice"])),
+            (
+                "TXXX",
+                latin1(&["ALBUMARTISTS", "Alan Menken/Howard Ashman/Tim Rice"]),
+            ),
+            (
+                "TXXX",
+                latin1(&["MusicBrainz Album Artist Id", &format!("{U1}/{U2}/{U3}")]),
+            ),
+            ("TYER", latin1(&["1992"])),
+        ],
+    );
+    let bytes_b = write_mp3(
+        &path_b,
+        &[
+            ("TIT2", latin1(&["Duet"])),
+            ("TALB", latin1(&["Duet Album"])),
+            ("TPE1", latin1(&["LEA & Casper"])),
+            ("TPE2", latin1(&["LEA & Casper"])),
+            ("TXXX", latin1(&["ALBUMARTISTS", "LEA/Casper"])),
+            (
+                "TXXX",
+                latin1(&["MusicBrainz Album Artist Id", &format!("{U4}/{U5}")]),
+            ),
+            ("TYER", latin1(&["2022"])),
+        ],
+    );
+    for (rel, path) in [("Aladdin/01.mp3", &path_a), ("History/01.mp3", &path_b)] {
+        let meta = std::fs::metadata(path).expect("stat");
+        let size = meta.len() as i64;
+        let mtime = droppedneedle_library::scan::mtime_ns_from_metadata(&meta);
+        let stat_rev = droppedneedle_library::scan::exact_stat_revision(meta.len(), mtime);
+        rig.run(&format!(
+            "UPDATE local_tracks SET file_size_bytes = {size}, file_mtime_ns = {mtime}, \
+             stat_revision = '{stat_rev}' WHERE relative_path = '{rel}'"
+        ));
+    }
+
+    // 3. Run `ScanKind::RescanFiles` (zero file writes) and sweep artist links.
+    let mut rescan_req = request(&rig.root);
+    rescan_req.kind = ScanKind::RescanFiles;
+    rig.coordinator
+        .request_run(&rescan_req)
+        .expect("rescan requested");
+    let paths = HashMap::from([("music".to_owned(), rig.root.clone())]);
+    let run = rig.coordinator.run_once(&paths).await.expect("rescan runs");
+    assert_eq!(run.state.scan_state(), ScanState::Completed);
+    assert_eq!(
+        std::fs::read(&path_a).expect("read a"),
+        bytes_a,
+        "RescanFiles must not write files"
+    );
+    assert_eq!(
+        std::fs::read(&path_b).expect("read b"),
+        bytes_b,
+        "RescanFiles must not write files"
+    );
+
+    // `local_album_artists` for Aladdin now has 3 rows with matching MBIDs.
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT COUNT(*) FROM local_album_artists \
+             WHERE local_album_id = '{album_a}' \
+               AND artist_mbid IN ('{U1}', '{U2}', '{U3}')"
+        )),
+        3
+    );
+
+    // Artist link sweep now proves and links all 3 Aladdin artists.
+    rig.sweep_artist_links();
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT COUNT(*) FROM local_album_artists c \
+             JOIN local_artist_external_identities e ON e.local_artist_id = c.local_artist_id \
+             WHERE c.local_album_id = '{album_a}' \
+               AND e.provider = 'musicbrainz' \
+               AND e.provider_artist_id IN ('{U1}', '{U2}', '{U3}')"
+        )),
+        3,
+        "artist link sweep must prove and link all 3 recovered artists"
+    );
+
+    // Both old slashed rows now hold zero credits (disappearing from Artists).
+    for old_id in [&bogus_clean, &bogus_with_history] {
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT (SELECT COUNT(*) FROM local_album_artists WHERE local_artist_id = '{old_id}') \
+                      + (SELECT COUNT(*) FROM local_track_artists WHERE local_artist_id = '{old_id}') \
+                      + (SELECT COUNT(*) FROM local_albums WHERE album_artist_id = '{old_id}')"
+            )),
+            0,
+            "{old_id} must hold zero credits after recovery"
+        );
+    }
+
+    // Duplicate artists lists ONLY the emptied row that had user history, never
+    // the clean emptied row.
+    let groups = build(&inputs(&rig.db()).expect("reconcile inputs"));
+    let has_member = |artist_id: &str| {
+        groups
+            .iter()
+            .any(|group| group.members.iter().any(|m| m.id == artist_id))
+    };
+    assert!(
+        !has_member(&bogus_clean),
+        "emptied row without user history must not clutter Duplicate artists: {groups:?}"
+    );
+    assert!(
+        has_member(&bogus_with_history),
+        "emptied row with favorites/plays must stay recoverable in Duplicate artists: {groups:?}"
+    );
+}

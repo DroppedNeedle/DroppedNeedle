@@ -1323,7 +1323,17 @@ fn plan_file(
     item.diff.deferred_sources.dedup();
     item.diff.field_mutations = tag_plan.mutations;
     item.diff.tags_changed = !tag_plan.updates.is_empty() || normalize_file;
-    if (item.diff.tags_changed || item.diff.artwork_changed) && !normalize_file {
+    let has_tag_edits = !tag_plan.updates.is_empty();
+    let normalize_preserves_v23 = normalize_file
+        && inspections
+            .inspected(&track.id, file, check_healing)
+            .is_ok_and(|inspected| {
+                inspected.id3_v23_header_intact()
+                    && (has_tag_edits || inspected.id3_v23_has_v24_frames())
+            });
+    if ((item.diff.tags_changed || item.diff.artwork_changed) && !normalize_file)
+        || normalize_preserves_v23
+    {
         let pictures = if tag_plan.updates.pictures().is_some() {
             tags::save::PicturesPlan::Written
         } else {
@@ -1335,14 +1345,16 @@ fn plan_file(
                 tracing::info!(%error, track = track.id, "tags unreadable at preview");
                 reasons::file_unreadable()
             })?;
-        let kept = inspected.tags_kept(pictures).map_err(|error| {
-            tracing::info!(%error, track = track.id, "tags unreadable at preview");
-            reasons::file_unreadable()
-        })?;
+        let edits = crate::publish::staging::tag_edits(&tag_plan.updates);
+        let kept = inspected
+            .tags_kept_for_edits(pictures, &edits)
+            .map_err(|error| {
+                tracing::info!(%error, track = track.id, "tags unreadable at preview");
+                reasons::file_unreadable()
+            })?;
         if let Some(message) = kept.refusal {
             return Err(reasons::tags_not_kept(&message));
         }
-        let edits = crate::publish::staging::tag_edits(&tag_plan.updates);
         let check_pictures = tag_plan.updates.pictures().map(|_| &[][..]);
         if let Err(error) = inspected.check_writable(&edits, check_pictures) {
             return Err(match error {

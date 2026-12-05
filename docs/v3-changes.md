@@ -176,15 +176,17 @@ and the callback addresses and settings to change first are under
   "Name (instrument)", and an instrument list in ID3. The first time v3
   writes performer credits to an album v2 managed, it rewrites the ones v2
   wrote in that form. Like every managed change, the run can be undone.
-- **MP3 tags that mix ID3v2.3 and v2.4.** An MP3 keeps its ID3 version,
-  except an ID3v2.3 tag that also holds ID3v2.4 frames. Picard and iTunes
-  write sort names that way, so most MP3s they tagged count as mixed. So
-  does an ID3v2.3 genre tag that holds several genres. The first time v3
-  writes such a file it saves the whole tag as ID3v2.4, so every tag
-  keeps its own frame; the preview says so for each file. There
-  is no switch to keep ID3v2.3, and a few old players read only ID3v2.3.
-  Undo and "Restore original state" put the values back; the tag stays
-  ID3v2.4.
+- **MP3 tags upgraded from ID3v2.3 to ID3v2.4.** A pure ID3v2.3 MP3 keeps
+  its version when every written text tag holds a single value (including
+  multiple ISRCs and involved-people credits). An ID3v2.3 tag that already
+  holds ID3v2.4 or multi-valued text frames (Picard and iTunes write sort
+  names that way, so most MP3s they tagged count as mixed), or any write that
+  saves multiple values in a text tag (such as multiple artists, album
+  artists, genres, composers, labels, or artist IDs), saves the whole tag as
+  ID3v2.4 so every value keeps its own entry; the preview says so for each
+  file. There is no switch to keep ID3v2.3, and a few old players read only
+  ID3v2.3. Undo and "Restore original state" put the values back; the tag
+  stays ID3v2.4.
 - **Other people's public playlists in music apps.** In v2 Subsonic and
   Jellyfin apps listed them next to your own. In v3 apps list your own
   playlists only, for every user, until you turn on the switch under

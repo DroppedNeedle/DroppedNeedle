@@ -37,10 +37,10 @@
 //! cannot be worked out, and any post-save delta outside the edit, the
 //! audio included (see [`audio`]).
 //!
-//! An MP3 keeps its ID3 version, except an ID3v2.3 tag that also holds
-//! ID3v2.4 frames or several genres in one `TCON`: lofty's v2.3 writer
-//! would drop the frames and fold the genres into one, so such a tag is
-//! read and saved whole as ID3v2.4 (see [`id3_upgrade`]).
+//! An MP3 keeps its ID3 version, except an ID3v2.3 tag that already holds
+//! ID3v2.4 frames or multi-valued text frames, or receives a write setting
+//! multiple values on a text or `TXXX` frame other than `TSRC`: such a tag is
+//! saved whole as ID3v2.4 so every value stays separate (see [`id3_upgrade`]).
 //!
 //! `WAV` and `AAC` are read-only (the ID3-chunk fork and the never-persist
 //! APE tag, per the measured format matrix), and WMA is unrecognized like everywhere.
@@ -429,6 +429,11 @@ trait TagFormat {
         Ok(truth)
     }
 
+    /// Edit-aware variant of [`Self::prepare`]; defaults to [`Self::prepare`].
+    fn prepare_for_edits(truth: Self::Truth, _edits: &[TagEdit]) -> Result<Self::Truth, Refusal> {
+        Self::prepare(truth)
+    }
+
     /// Whether a save that does `pictures` can keep this tag whole, in
     /// words, and the items it leaves as they are.
     fn kept(truth: Self::Truth, pictures: PicturesPlan) -> Result<TagsKept, Refusal>;
@@ -522,15 +527,15 @@ fn save_as<F: TagFormat>(
         .map_err(|refusal| refused(path, refusal))?;
     drop(original_bytes);
 
-    snapshot.truth = snapshot
-        .truth
-        .take()
-        .map(F::prepare)
-        .transpose()
-        .map_err(|refusal| refused(path, refusal))?;
     for edit in edits {
         check_edit(edit).map_err(|refusal| refused(path, refusal))?;
     }
+    snapshot.truth = snapshot
+        .truth
+        .take()
+        .map(|truth| F::prepare_for_edits(truth, edits))
+        .transpose()
+        .map_err(|refusal| refused(path, refusal))?;
     let native = resolve_edits::<F>(snapshot.truth.as_ref(), edits)
         .map_err(|refusal| refused(path, refusal))?;
     F::check_edits(snapshot.truth.as_ref(), &native, pictures.is_some())

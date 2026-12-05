@@ -8,7 +8,9 @@ use super::helpers::*;
 /// edition: a second plan asks MusicBrainz nothing and changes nothing.
 #[tokio::test]
 async fn the_picard_profile_writes_musicbrainz_credits() {
-    use crate::library_tags::{id3_people, id3_txxx_values, mp4_freeform, vorbis_key_values};
+    use crate::library_tags::{
+        id3_frames, id3_people, id3_txxx_values, mp4_freeform, vorbis_key_values,
+    };
     use droppedneedle_library::management::models::SelectionKind;
     use droppedneedle_library::tags::{TagField, read_fields};
     use droppedneedle_library::test_support::ScriptedEnrichment;
@@ -100,7 +102,10 @@ async fn the_picard_profile_writes_musicbrainz_credits() {
             match index {
                 0 => assert_eq!(vorbis_key_values(&file, "PERFORMER"), performer),
                 1 => assert_eq!(id3_people(&file, "TMCL"), musicians),
-                2 => assert_eq!(id3_people(&file, "IPLS"), musicians),
+                2 => {
+                    assert_eq!(id3_frames(&file).0, 3, "{name}: single-valued stays v2.3");
+                    assert_eq!(id3_people(&file, "IPLS"), musicians);
+                }
                 _ => {}
             }
             assert_eq!(
@@ -116,10 +121,11 @@ async fn the_picard_profile_writes_musicbrainz_credits() {
                 "{name}"
             );
         } else if index < 8 {
-            // ID3v2.3 holds several names in one frame, joined by "/".
+            // Multiple composers upgrade the pure v2.3 file to ID3v2.4 so
+            // every format keeps each credit separate.
             assert_eq!(
-                get(TagField::Producer).join("/"),
-                "Lady Gaga/RedOne",
+                get(TagField::Producer),
+                owned(&["Lady Gaga", "RedOne"]),
                 "{name}"
             );
             assert_eq!(
@@ -128,10 +134,17 @@ async fn the_picard_profile_writes_musicbrainz_credits() {
                 "{name}"
             );
             assert_eq!(
-                get(TagField::Composer).join("/"),
-                "Lady Gaga/RedOne",
+                get(TagField::Composer),
+                owned(&["Lady Gaga", "RedOne"]),
                 "{name}"
             );
+            if index == 6 {
+                assert_eq!(
+                    id3_frames(&file).0,
+                    4,
+                    "{name}: multi-composer upgrades to v2.4"
+                );
+            }
             assert_eq!(get(TagField::Work), owned(&["Alejandro"]), "{name}");
         } else {
             // "Release credits" style writes the work's writers as
@@ -151,19 +164,17 @@ async fn the_picard_profile_writes_musicbrainz_credits() {
                     assert_eq!(vorbis_key_values(&file, "WRITER"), owned(&writers));
                 }
                 9 | 10 => {
-                    let (frame, writer) = if index == 9 {
-                        ("TIPL", owned(&writers))
-                    } else {
-                        ("IPLS", vec![writers.join("/")])
-                    };
-                    let pairs = id3_people(&file, frame);
+                    // Five writers in `TXXX:Writer` upgrade the pure v2.3 track
+                    // (index 10) to ID3v2.4 alongside the existing v2.4 track.
+                    assert_eq!(id3_frames(&file).0, 4, "{name}");
+                    let pairs = id3_people(&file, "TIPL");
                     for pair in [("engineer", engineer), ("mix", mixer)] {
                         assert!(
                             pairs.contains(&(pair.0.to_owned(), pair.1.to_owned())),
                             "{name}: {pairs:?}"
                         );
                     }
-                    assert_eq!(id3_txxx_values(&file, "Writer"), writer, "{name}");
+                    assert_eq!(id3_txxx_values(&file, "Writer"), owned(&writers), "{name}");
                 }
                 _ => {
                     assert_eq!(mp4_freeform(&file, "ENGINEER"), owned(&[engineer]));
@@ -176,8 +187,7 @@ async fn the_picard_profile_writes_musicbrainz_credits() {
     }
 
     // The credits are on the stored edition now; a second plan asks
-    // nothing and finds nothing to change. ID3v2.3 holds several names
-    // as one "/"-joined value; read back that way, it is no change.
+    // nothing and finds nothing to change.
     let (_, again) = managed
         .preview(SelectionKind::Albums, &[&album], "credits-again")
         .await;
