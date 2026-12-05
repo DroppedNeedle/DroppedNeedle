@@ -1268,7 +1268,10 @@ Run from the repo root. `make help` lists every target.
   `SelectionBar` (a flat bar for bulk actions on a ticked list: the count,
   Clear and right-aligned actions, a working state with progress; sticky
   under the list's toolbar on a desktop and docked at the foot of a phone,
-  clear of the bottom bar and the player), `StatusChip`,
+  clear of the bottom bar and the player), `Board` (an ordered snap-flow
+  grid a person arranges, its editor loaded only while arranging) and
+  `ArrangeBar` (the pinned bar while arranging: the change count, Add
+  widgets, Reset, Cancel and Done), `StatusChip`,
   `SectionHead` (a shelf's title row), `ColumnHeading` (a table's column
   heading; with `onsort` a 44px button that sorts by it, its arrow and
   `aria-sort` showing the order), `ListPageHeader` (a browse page's
@@ -1309,7 +1312,8 @@ Run from the repo root. `make help` lists every target.
   crate, tag boxes and fingerprint),
   `HalftoneArt` (a record, crowd or map printed in dots, for an empty card's
   corner), the Counter's pieces `Tape` (a torn tape label: `acid`, `ink`,
-  `warn` with its warning sign, `embossed` for a pick found by sound),
+  `warn` with its warning sign, `embossed` for a pick found by sound,
+  `inverse` in the page's text colour for a shared layout's tapes),
   `Panel` (hardware with an edge: `metal` plate with screws, `mat` counter,
   `tray` inset tray), `ReceiptStrip` (`flat` sits flush inside a paper card
   or ticket) and `Receipt` (a till strip of figures;

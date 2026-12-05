@@ -3,8 +3,10 @@
 	"NEW TO YOU" on a pick card. `acid` is the main label, `ink` a second one
 	beside it ("FURTHER OUT", "EXTRA", or both on one tape, so a card never
 	holds three), `warn` an amber notice that always carries its warning
-	sign (heard as "Warning"), and `embossed` a raised black label with white letters and a small
-	trace, the mark of something found by sound. `sm` is a small label for a
+	sign (heard as "Warning"), `embossed` a raised black label with white letters and a small
+	trace, the mark of something found by sound, and `inverse` a tape in the
+	page's own text colour, which reads on any slip in every theme: a shared
+	layout's tapes, so it looks unlike a person's own. `sm` is a small label for a
 	row or a player bar. The tilt goes under reduced motion and the torn ends
 	under high contrast.
 -->
@@ -13,7 +15,7 @@
 	import { TriangleAlert } from 'lucide-svelte';
 
 	interface Props {
-		look?: 'acid' | 'ink' | 'warn' | 'embossed';
+		look?: 'acid' | 'ink' | 'warn' | 'embossed' | 'inverse';
 		size?: 'md' | 'sm';
 		/** Layout only: margin, flex. */
 		class?: string;
@@ -65,6 +67,12 @@
 		background-color: var(--dn-paper-content);
 		color: var(--dn-paper);
 		rotate: 3deg;
+	}
+
+	.dn-tape[data-look='inverse'] {
+		background-color: var(--color-base-content);
+		color: var(--color-base-100);
+		rotate: 2deg;
 	}
 
 	.dn-tape[data-look='warn'],
