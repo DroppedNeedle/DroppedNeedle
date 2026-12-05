@@ -590,6 +590,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0204_page_layouts.sql",
         "56cbe5bc1795fa80609d5d75804614b7b7c4fa6c30b55beb4b4486df19810e26",
     ),
+    (
+        "0205_format_stats_codec.sql",
+        "8a7fa7d8ddce36287e6a193e5d6e204dcf9af3d511619cc2fd3cb53811e9d297",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -9773,5 +9777,124 @@ fn upgrade_0203_to_0204_migrates_home_section_prefs_cleanly() {
     assert_eq!(
         updated_by, None,
         "deleting the admin sets updated_by_user_id to NULL"
+    );
+}
+
+/// 0205 keys catalog_track_format_stats by codec (ALAC m4a with bit_depth vs
+/// lossy m4a with bit_depth IS NULL) across both backfill and live triggers.
+#[test]
+fn upgrade_0204_to_0205_keys_format_stats_by_codec() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 205)
+        .expect("migration 0205 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('a1', 'Artist', 'artist', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_name, album_artist_name_folded, album_artist_id,
+                 grouping_source, created_at, updated_at)
+             VALUES ('al1', 'r1', 'g1', 'Album', 'album', 'Artist', 'artist', 'a1',
+                 'automatic', 1, 1);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                 album_title, album_title_folded, disc_number, track_number, file_format,
+                 bit_depth, availability, ingest_source, imported_at, membership_source) VALUES
+                 ('t_alac', 'al1', 'r1', '/m/alac.m4a', 'alac.m4a', 'h1', 3000, 1, 's1',
+                  'ALAC', 'alac', 'Album', 'album', 1, 1, 'm4a', 16, 'indexed', 'scan', 1, 'automatic'),
+                 ('t_aac',  'al1', 'r1', '/m/aac.m4a',  'aac.m4a',  'h2', 1000, 1, 's2',
+                  'AAC',  'aac',  'Album', 'album', 1, 2, 'm4a', NULL, 'indexed', 'scan', 1, 'automatic'),
+                 ('t_flac', 'al1', 'r1', '/m/f.flac',   'f.flac',   'h3', 4000, 1, 's3',
+                  'FLAC', 'flac', 'Album', 'album', 1, 3, 'flac', 24, 'indexed', 'scan', 1, 'automatic');",
+        )
+        .unwrap();
+
+    // Before 0205, both m4a tracks were lumped into 'm4a'.
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT indexed_tracks FROM catalog_track_format_stats WHERE file_format = 'm4a'"
+        ),
+        2
+    );
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 205);
+
+    let stats = |conn: &Connection| -> BTreeMap<String, (i64, i64)> {
+        conn.prepare(
+            "SELECT file_format, indexed_tracks, indexed_bytes \
+             FROM catalog_track_format_stats WHERE indexed_tracks > 0",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    };
+
+    assert_eq!(
+        stats(&connection),
+        BTreeMap::from([
+            ("alac".to_owned(), (1, 3000)),
+            ("flac".to_owned(), (1, 4000)),
+            ("m4a".to_owned(), (1, 1000)),
+        ]),
+        "backfill splits ALAC m4a (bit_depth IS NOT NULL) from lossy m4a"
+    );
+
+    // Live trigger check: flipping bit_depth moves the track between m4a and alac.
+    connection
+        .execute(
+            "UPDATE local_tracks SET bit_depth = 24 WHERE id = 't_aac'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        stats(&connection),
+        BTreeMap::from([
+            ("alac".to_owned(), (2, 4000)),
+            ("flac".to_owned(), (1, 4000)),
+        ]),
+        "setting bit_depth moves m4a track to alac"
+    );
+
+    // Changing bit_depth between two non-NULL values keeps alac counts exact.
+    connection
+        .execute(
+            "UPDATE local_tracks SET bit_depth = 16 WHERE id = 't_aac'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        stats(&connection),
+        BTreeMap::from([
+            ("alac".to_owned(), (2, 4000)),
+            ("flac".to_owned(), (1, 4000)),
+        ])
+    );
+
+    // Clearing bit_depth moves it back to m4a; deleting ALAC decrements alac cleanly.
+    connection
+        .execute(
+            "UPDATE local_tracks SET bit_depth = NULL WHERE id = 't_aac'",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute("DELETE FROM local_tracks WHERE id = 't_alac'", [])
+        .unwrap();
+    assert_eq!(
+        stats(&connection),
+        BTreeMap::from([
+            ("flac".to_owned(), (1, 4000)),
+            ("m4a".to_owned(), (1, 1000)),
+        ])
     );
 }

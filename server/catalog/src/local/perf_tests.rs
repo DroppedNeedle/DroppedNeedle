@@ -191,8 +191,9 @@ async fn ground_totals(db: &Db) -> (u64, i64, HashMap<String, u64>) {
     .await;
     let formats: Vec<(String, i64)> = fetch(
         db,
-        "SELECT file_format, COUNT(*) FROM local_tracks \
-         WHERE availability = 'indexed' GROUP BY file_format",
+        "SELECT CASE WHEN LOWER(file_format) = 'm4a' AND bit_depth IS NOT NULL \
+                THEN 'alac' ELSE LOWER(file_format) END AS codec, COUNT(*) \
+         FROM local_tracks WHERE availability = 'indexed' GROUP BY codec",
         Vec::new(),
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
@@ -1300,6 +1301,51 @@ async fn stats_maintained_totals_track_mutations() {
     check(&fixture, "delete with extinction").await;
     let stats = fixture.catalog.stats().await.expect("stats read");
     assert!(!stats.format_breakdown.contains_key("ogg"));
+
+    // ALAC (.m4a with bit_depth) and lossy AAC (.m4a without bit_depth) key
+    // separately by codec across inserts, bit_depth transitions, and deletes.
+    write_batch(
+        &fixture,
+        "insert alac and aac m4a tracks",
+        "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \
+         file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, album_title, \
+         album_title_folded, disc_number, track_number, duration_seconds, file_format, bit_depth, \
+         availability, ingest_source, imported_at, membership_source) VALUES \
+         ('m_alac', 'al1', 'r1', '/m/alac.m4a', 'alac.m4a', 'hmalac', 5000000, 1, 'smalac', 'Lossless', 'lossless', \
+         'First Light', 'first light', 1, 12, 200.0, 'm4a', 16, 'indexed', 'scan', 3003000, 'automatic'), \
+         ('m_aac', 'al1', 'r1', '/m/aac.m4a', 'aac.m4a', 'hmaac', 1200000, 1, 'smaac', 'Lossy', 'lossy', \
+         'First Light', 'first light', 1, 13, 200.0, 'm4a', NULL, 'indexed', 'scan', 3004000, 'automatic');"
+            .to_owned(),
+    )
+    .await;
+    check(&fixture, "insert alac and aac").await;
+    let stats = fixture.catalog.stats().await.expect("stats read");
+    assert_eq!(stats.format_breakdown.get("alac"), Some(&1));
+    assert_eq!(stats.format_breakdown.get("m4a"), Some(&1));
+
+    write_batch(
+        &fixture,
+        "promote m4a to alac via bit_depth",
+        "UPDATE local_tracks SET bit_depth = 24 WHERE id = 'm_aac';".to_owned(),
+    )
+    .await;
+    check(&fixture, "m4a to alac").await;
+    let stats = fixture.catalog.stats().await.expect("stats read");
+    assert_eq!(stats.format_breakdown.get("alac"), Some(&2));
+    assert!(!stats.format_breakdown.contains_key("m4a"));
+
+    write_batch(
+        &fixture,
+        "demote back to lossy m4a and delete alac",
+        "UPDATE local_tracks SET bit_depth = NULL WHERE id = 'm_aac'; \
+         DELETE FROM local_tracks WHERE id = 'm_alac';"
+            .to_owned(),
+    )
+    .await;
+    check(&fixture, "alac delete and m4a demote").await;
+    let stats = fixture.catalog.stats().await.expect("stats read");
+    assert!(!stats.format_breakdown.contains_key("alac"));
+    assert_eq!(stats.format_breakdown.get("m4a"), Some(&1));
 }
 
 /// The store's hot statements stay index-driven: the artist credit
