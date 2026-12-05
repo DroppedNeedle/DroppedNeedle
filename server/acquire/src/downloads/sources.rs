@@ -20,7 +20,9 @@ use crate::target::SearchTarget;
 /// Client correlation handle: soulseek fills
 /// username plus filenames (no batch id); usenet fills the job name before
 /// enqueue so a crash between enqueue and journaling stays recoverable.
-/// Serializes into the attempt journal's `handle_json` at enqueue time.
+/// Serializes into the attempt journal's `handle_json` at enqueue time. The
+/// leftover sweep adds one more key to the stored handle of a finished
+/// Soulseek attempt, `leftovers_checked`, which this struct ignores.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceHandle {
     /// The source that holds the job.
@@ -236,6 +238,39 @@ pub trait DownloadSource: Send + Sync {
     /// Notify the source of an attempt failure so sources with per-peer state
     /// (such as Soulseek peer cooldowns) can demote the failing peer.
     fn note_attempt_failure(&self, _handle: &SourceHandle, _reason: Reason) {}
+
+    /// Remove the files an earlier download of `settled` left that no
+    /// attempt in `claimed` can still read, when a copy with the same bytes
+    /// stays. `settled` are the handles of attempts whose cleanup is done and
+    /// whose landing read their files, `claimed` those of every other attempt of the source. A source may
+    /// stop early to bound the work of one pass: it answers, for each of
+    /// `settled` from the first that it looked at, whether it checked the
+    /// download through, and is handed the rest later. Failures are logged
+    /// and leave the files; one after the files were read is answered
+    /// `Failed`.
+    fn sweep_leftovers<'a>(
+        &'a self,
+        settled: &'a [SourceHandle],
+        _claimed: &'a [SourceHandle],
+    ) -> BoxFuture<'a, Vec<LeftoverCheck>> {
+        Box::pin(async move { vec![LeftoverCheck::Done; settled.len()] })
+    }
+}
+
+/// How far the leftover sweep got with one finished download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftoverCheck {
+    /// Every file it named was looked at, and nothing went wrong: the
+    /// download is not looked at again.
+    Done,
+    /// A file it named was left out (a name another attempt holds, or a
+    /// folder it could not list, or one with more entries than it walks), so
+    /// it is looked at again later.
+    Skipped,
+    /// Its files were read, and then a copy could not be removed (the
+    /// folder is read-only, say). Reading them again would not help, so the
+    /// caller does not hand it over again until it starts anew.
+    Failed,
 }
 
 /// Ownership lookups the orphan reconciler needs. Kept as a trait (rather

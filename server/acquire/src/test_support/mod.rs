@@ -35,6 +35,16 @@ pub fn statement_files() -> Vec<StatementFile> {
     ]
 }
 
+/// `source` with another read budget for its leftover sweep, so a test can
+/// reach the budget with small files.
+pub fn with_leftover_read_budget(
+    mut source: crate::sources::SlskdSource,
+    bytes: u64,
+) -> crate::sources::SlskdSource {
+    source.leftover_read_budget = bytes;
+    source
+}
+
 /// A settings store for tests over `settings.db` in `dir`, with a fixed
 /// test key. Opening the same `dir` again reopens the same rows.
 pub fn scratch_settings(dir: &std::path::Path) -> Result<ConfigStore, String> {

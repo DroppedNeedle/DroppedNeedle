@@ -1536,6 +1536,46 @@ impl<'conn> DownloadStore<'conn> {
         })
     }
 
+    /// Stored handles of Soulseek attempts whose files are cleaned up (at or
+    /// before `completed_before`, seconds) and whose landing decided on them
+    /// (not one that never started) that the leftover sweep has not checked
+    /// through, with their row ids, in row order after `after`, at most
+    /// `limit`.
+    pub fn slskd_settled_handles(
+        &self,
+        after: i64,
+        limit: i64,
+        completed_before: f64,
+    ) -> Result<Vec<(i64, String)>, StoreError> {
+        let rows = self.rows(
+            sql::SLSKD_SETTLED_HANDLES.text(),
+            rusqlite::params![after, limit, ms(completed_before)],
+            sql::SettledHandleRow::read,
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.rowid, row.handle_json))
+            .collect())
+    }
+
+    /// Mark the finished Soulseek attempts at `rows` as checked by the
+    /// leftover sweep, so it never reads their files again. Sets one key in
+    /// each stored handle and leaves the others as they are.
+    pub fn mark_leftovers_checked(&self, rows: &[i64]) -> Result<(), StoreError> {
+        let mut mark = self
+            .conn
+            .prepare_cached(sql::MARK_LEFTOVERS_CHECKED.text())?;
+        for row in rows {
+            mark.execute(rusqlite::params![row])?;
+        }
+        Ok(())
+    }
+
+    /// Stored handles of the Soulseek attempts that are not cleaned up.
+    pub fn slskd_claiming_handles(&self) -> Result<Vec<String>, StoreError> {
+        self.rows(sql::SLSKD_CLAIMING_HANDLES.text(), [], |row| row.get(0))
+    }
+
     /// One page of live quarantine groups inside the 7-day blocklist window,
     /// newest first, after keyset cursor `(quarantined_at_ms, id)`, fetching up
     /// to `limit + 1` rows for `Page::cut`, plus the total count of live

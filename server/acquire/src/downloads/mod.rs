@@ -53,7 +53,8 @@ pub use recovery::{RetrySpawn, StartupAction, classify_startup, plan_retry};
 pub use search_http::search_routes;
 pub use source_tag::{SourceTag, UnknownSource};
 pub use sources::{
-    DownloadSource, Materialization, OrphanOwnership, SourceError, SourceHandle, TransferProgress,
+    DownloadSource, LeftoverCheck, Materialization, OrphanOwnership, SourceError, SourceHandle,
+    TransferProgress,
 };
 pub use state::{AttemptState, TaskStatus, can_transition, is_terminal};
 pub use store::{DownloadStore, StoreError, TaskDetails};

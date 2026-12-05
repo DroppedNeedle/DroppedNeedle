@@ -10,6 +10,9 @@
 //! track under a numbered name).
 
 mod aliases;
+mod leftovers;
+pub use leftovers::{ExtraCopies, ExtraCopy};
+pub(crate) use leftovers::{same_folder_name, without_number_suffix};
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -23,7 +26,7 @@ use crate::landing::confine::{self, FolderFault, Place};
 use aliases::pick_identical;
 use aliases::{
     AliasOutcome, AliasQuery, FailKind, FuzzyHits, find_aliases_in_directory,
-    find_sanitised_leaf_aliases, fuzzy_file_key, log_unlocatable, walk_find_aliases,
+    find_sanitised_leaf_aliases, fuzzy_file_key, is_link, log_unlocatable, walk_find_aliases,
 };
 
 /// Shared cap for normalized fallback directory entries.
@@ -1188,12 +1191,6 @@ fn walk_find_preferring_parents(
         }
     }
     best.map(|(_, path)| path)
-}
-
-/// Whether `path` is itself a symbolic link. A finished download is never
-/// read through one: the target could be another download's file.
-fn is_link(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
 #[cfg(test)]

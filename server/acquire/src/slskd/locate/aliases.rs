@@ -13,13 +13,11 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::landing::confine;
 
-use super::{
-    EntryBudget, is_link, matches_sanitised_folder, normalised_filename, parent_suffix_rank,
-};
+use super::{EntryBudget, matches_sanitised_folder, normalised_filename, parent_suffix_rank};
 
 /// Most candidates compared byte by byte to see whether they are copies of one
 /// file; more stay ambiguous.
-const MAX_IDENTICAL_CANDIDATES: usize = 8;
+pub(super) const MAX_IDENTICAL_CANDIDATES: usize = 8;
 
 /// Largest file read for that comparison; a bigger one stays ambiguous.
 const MAX_COMPARE_BYTES: u64 = 512 * 1024 * 1024;
@@ -436,7 +434,7 @@ pub(super) fn pick_identical(mount: &Path, matches: HashSet<PathBuf>) -> AliasOu
 /// (no-follow, non-blocking, regular files only), checks all lengths up front,
 /// deduplicates hardlinks on Unix, and compares the remaining open handles in
 /// lockstep chunks. Any I/O or confinement error is logged and answers `false`.
-fn all_byte_identical(mount: &Path, paths: &[PathBuf]) -> bool {
+pub(super) fn all_byte_identical(mount: &Path, paths: &[PathBuf]) -> bool {
     if paths.len() < 2 || paths.len() > MAX_IDENTICAL_CANDIDATES {
         return false;
     }
@@ -572,6 +570,12 @@ fn fill_chunk(file: &mut std::fs::File, chunk: &mut [u8]) -> std::io::Result<usi
         }
     }
     Ok(filled)
+}
+
+/// Whether `path` is itself a symbolic link. A finished download is never
+/// read through one: the target could be another download's file.
+pub(super) fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
 /// Log a fail-closed miss with the minimal shape:

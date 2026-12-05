@@ -37,7 +37,8 @@ use super::downloads::plan::ExpectedTrack;
 use super::downloads::quarantine::{Blocklist, QUARANTINE_TTL_SECONDS, QuarantineReason};
 use super::downloads::source_tag::SourceTag;
 use super::downloads::sources::{
-    DownloadSource, Materialization, OrphanOwnership, SourceError, SourceHandle, TransferProgress,
+    DownloadSource, LeftoverCheck, Materialization, OrphanOwnership, SourceError, SourceHandle,
+    TransferProgress,
 };
 use super::downloads::store::{TaskOutcome, TaskRow};
 use super::landing::ports::LandingLibrary;
@@ -59,6 +60,8 @@ use super::usenet::policy::{QualityTier, UsenetPolicy};
 use super::usenet::queue::{UsenetClients, UsenetError, client_for_id};
 use super::usenet::sabnzbd::{NzbGrab, SabnzbdError};
 use droppedneedle_providers::RequestPriority;
+
+mod leftovers;
 
 /// How many offline peers one enqueue passes over before it waits like an
 /// outage: each costs slskd a lookup on the Soulseek server.
@@ -317,6 +320,8 @@ pub struct SlskdSource {
     /// Each task's edition to rank against; single tracks are fetched as
     /// part of their album.
     targets: Arc<Targets>,
+    /// Bytes the leftover sweep may read in one pass to compare copies.
+    pub(crate) leftover_read_budget: u64,
 }
 
 impl SlskdSource {
@@ -331,6 +336,7 @@ impl SlskdSource {
             repo,
             journal,
             targets,
+            leftover_read_budget: leftovers::LEFTOVER_READ_BUDGET,
         }
     }
 
@@ -1234,6 +1240,14 @@ impl DownloadSource for SlskdSource {
         {
             self.repo.record_peer_cooldown(&handle.username);
         }
+    }
+
+    fn sweep_leftovers<'a>(
+        &'a self,
+        settled: &'a [SourceHandle],
+        claimed: &'a [SourceHandle],
+    ) -> BoxFuture<'a, Vec<LeftoverCheck>> {
+        Box::pin(self.remove_leftover_copies(settled, claimed))
     }
 }
 
