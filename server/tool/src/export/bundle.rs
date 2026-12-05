@@ -542,7 +542,7 @@ fn copy_management_blobs(
                 continue;
             }
         };
-        if format!("{:x}", Sha256::digest(&bytes)) != sha256 {
+        if hex::encode(Sha256::digest(&bytes)) != sha256 {
             bad += 1;
             continue;
         }
@@ -716,5 +716,5 @@ pub fn file_sha256(path: &Path) -> std::io::Result<(String, u64)> {
         hasher.update(&buffer[..read]);
         total += read as u64;
     }
-    Ok((format!("{:x}", hasher.finalize()), total))
+    Ok((hex::encode(hasher.finalize()), total))
 }

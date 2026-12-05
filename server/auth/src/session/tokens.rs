@@ -34,7 +34,7 @@ pub fn mint_token() -> Result<String, TokenError> {
 
 /// Storage hash for a raw token: lowercase SHA-256 hex.
 pub fn hash_token(raw: &str) -> String {
-    format!("{:x}", Sha256::digest(raw.as_bytes()))
+    hex::encode(Sha256::digest(raw.as_bytes()))
 }
 
 /// Absolute expiry for a session issued at `now_unix`.

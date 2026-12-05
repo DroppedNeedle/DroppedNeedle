@@ -398,7 +398,7 @@ fn read_hashed(path: &Path) -> Result<(Vec<u8>, String), TagsError> {
         path: path.display().to_string(),
         source,
     })?;
-    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let sha256 = hex::encode(Sha256::digest(&bytes));
     Ok((bytes, sha256))
 }
 

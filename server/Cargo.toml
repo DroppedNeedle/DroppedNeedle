@@ -49,7 +49,7 @@ rusty-chromaprint = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 socket2 = "0.6"
-sha2 = "0.10"
+sha2 = "0.11"
 subtle = "2"
 symphonia = { version = "0.6", features = ["aac", "alac", "isomp4", "mp3"] }
 symphonia-adapter-libopus = "0.3"
@@ -70,9 +70,9 @@ utoipa = "5"
 utoipa-axum = "=0.2.0"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
-aes = "0.8"
-cbc = { version = "0.1", features = ["alloc"] }
-hmac = "0.12"
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+hmac = "0.13"
 toml = "1"
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "macros", "parsing"] }
 # Daily scans run at local time in the server's time zone. Reads IANA zones

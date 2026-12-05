@@ -310,10 +310,11 @@ impl Opener {
 }
 
 fn digest_mac(key: &[u8; KEY_LEN]) -> Result<Hmac<Sha256>, SealError> {
-    let mut label = <Hmac<Sha256> as Mac>::new_from_slice(key).map_err(|_| SealError::KdfFailed)?;
+    let mut label =
+        <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).map_err(|_| SealError::KdfFailed)?;
     label.update(DIGEST_LABEL);
     let mac_key = label.finalize().into_bytes();
-    <Hmac<Sha256> as Mac>::new_from_slice(&mac_key).map_err(|_| SealError::KdfFailed)
+    <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&mac_key).map_err(|_| SealError::KdfFailed)
 }
 
 /// Digest of `doc` as a reader will see it: serialized and parsed back

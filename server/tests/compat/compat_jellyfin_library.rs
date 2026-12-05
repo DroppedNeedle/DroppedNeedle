@@ -1702,7 +1702,7 @@ async fn token_transports_and_the_older_item_address() {
 /// made elsewhere could be: the Jellyfin API finds a token by its hash.
 async fn retoken(rig: &CompatApp, secret: &str, token: &str) {
     use sha2::{Digest, Sha256};
-    let hash = |raw: &str| format!("{:x}", Sha256::digest(raw.as_bytes()));
+    let hash = |raw: &str| hex::encode(Sha256::digest(raw.as_bytes()));
     let changed = rig
         .app
         .seed_with(

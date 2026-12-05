@@ -2750,11 +2750,7 @@ async fn jellyfin_addresses_carry_the_base_path() {
 /// artist ids were keyed, and still the id of a track.
 fn unkeyed_id(kind: &str, internal: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!(
-        "{:x}",
-        Sha256::digest(format!("{kind}:{internal}").as_bytes())
-    )[..32]
-        .to_owned()
+    hex::encode(Sha256::digest(format!("{kind}:{internal}").as_bytes()))[..32].to_owned()
 }
 
 /// Jellyfin ids of the covered album: what a signed-in app is handed for

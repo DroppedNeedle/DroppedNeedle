@@ -77,7 +77,7 @@ fn snapshot(root: &Path) -> BTreeMap<String, (u64, i64, String)> {
                 (
                     bytes.len() as u64,
                     droppedneedle_library::scan::mtime_ns_from_metadata(&meta),
-                    format!("{digest:x}"),
+                    hex::encode(digest),
                 ),
             );
         }
@@ -4065,9 +4065,9 @@ async fn an_undone_copy_join_holds_after_its_files_moved() {
     droppedneedle_library::tags::save::save_tags(&to, &CopyRig::id_tags(2)).expect("tagged");
     rig.run(&format!(
         "UPDATE local_tracks SET relative_path = '{moved}', file_path = '{}', \
-         path_hash = '{:x}' WHERE id = '{}'",
+         path_hash = '{}' WHERE id = '{}'",
         to.display(),
-        Sha256::digest(moved.as_bytes()),
+        hex::encode(Sha256::digest(moved.as_bytes())),
         rig.track_at(&copy_file),
     ));
 
@@ -6822,9 +6822,9 @@ async fn first_half_moved_away_leaves_a_pair() {
         std::fs::rename(rig.root.join(relative), rig.root.join(&moved)).expect("file moved");
         rig.reader.retag(&moved, &after);
         rig.run(&format!(
-            "UPDATE local_tracks SET relative_path = '{moved}', path_hash = '{:x}', \
+            "UPDATE local_tracks SET relative_path = '{moved}', path_hash = '{}', \
              file_path = '{}' WHERE relative_path = '{relative}'",
-            Sha256::digest(moved.as_bytes()),
+            hex::encode(Sha256::digest(moved.as_bytes())),
             rig.root.join(&moved).display()
         ));
     }

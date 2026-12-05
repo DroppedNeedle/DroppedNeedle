@@ -1166,7 +1166,7 @@ pub fn album_input_revisions<'a>(
     let digest = |parts: Vec<String>| -> String {
         let mut hasher = Sha256::new();
         hasher.update(parts.join("|").as_bytes());
-        format!("{:x}", hasher.finalize())
+        hex::encode(hasher.finalize())
     };
     let tag = digest(
         ordered

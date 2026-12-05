@@ -118,7 +118,7 @@ fn write_ascii_string(text: &str, out: &mut String) {
 pub fn stable_hash(value: &serde_json::Value) -> String {
     let mut hasher = Sha256::new();
     hasher.update(canonical_json(value).as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 /// Lexically clean an absolute path (normpath equivalent): collapse

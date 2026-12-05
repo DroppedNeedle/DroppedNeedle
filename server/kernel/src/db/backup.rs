@@ -1752,10 +1752,21 @@ pub fn file_sha256(path: &Path) -> std::io::Result<(String, u64)> {
 
 /// The SHA-256 (lower-case hex) of everything `reader` holds, and its
 /// length.
-pub fn read_sha256(reader: impl std::io::Read) -> std::io::Result<(String, u64)> {
-    let mut reader = std::io::BufReader::with_capacity(64 * 1024, reader);
+pub fn read_sha256(mut reader: impl std::io::Read) -> std::io::Result<(String, u64)> {
     let mut hasher = Sha256::new();
-    let total = std::io::copy(&mut reader, &mut hasher)?;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut total = 0_u64;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                hasher.update(&buffer[..read]);
+                total += read as u64;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
     Ok((hex_digest(&hasher.finalize()), total))
 }
 

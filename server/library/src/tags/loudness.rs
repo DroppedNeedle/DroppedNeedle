@@ -531,10 +531,19 @@ pub fn analyse_cached(at: TrackFile<'_>, deadline: Instant) -> Result<TrackLoudn
 
 fn file_sha256(at: TrackFile<'_>) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
+    use std::io::Read as _;
     let mut file = at.open()?;
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Most time one album's analysis may take before it is deferred.

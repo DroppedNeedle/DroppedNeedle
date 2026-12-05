@@ -16,6 +16,7 @@ base64.workspace = true
 caseless.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
+hex.workspace = true
 md5.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true
