@@ -46,6 +46,7 @@
 	import {
 		albumWarnings,
 		changeKindsSentence,
+		managementScopeCounts,
 		profileChangeKinds,
 		sharedWarnings,
 		undoUntilDate
@@ -273,7 +274,7 @@
 				.reduce((sum, album) => sum + album.items.length, 0);
 		}
 		if (selectedAlbumCount === readyTotalCount && preview?.summary) {
-			const total = preview.summary.eligible_count + preview.summary.warning_count;
+			const total = managementScopeCounts(preview.summary).changing;
 			if (total > 0) return total;
 		}
 		return null;

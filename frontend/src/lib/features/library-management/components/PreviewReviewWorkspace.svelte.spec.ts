@@ -94,6 +94,7 @@ const h = vi.hoisted(() => ({
 				eligible_count: 2,
 				warning_count: 0,
 				blocked_count: 1,
+				no_change_count: 0,
 				organized_album_count: 10,
 				ready_bundle_count: 2,
 				needs_call_bundle_count: 1,
@@ -107,7 +108,7 @@ const h = vi.hoisted(() => ({
 	},
 	albumsPages: {
 		data: {
-			pages: [{ items: [] as unknown[], total: 2, next_cursor: null }]
+			pages: [{ items: [] as unknown[], total: 2, next_cursor: null as string | null }]
 		},
 		isPending: false,
 		isError: false,
@@ -196,6 +197,7 @@ beforeEach(() => {
 			eligible_count: 2,
 			warning_count: 0,
 			blocked_count: 1,
+			no_change_count: 0,
 			organized_album_count: 10,
 			ready_bundle_count: 2,
 			needs_call_bundle_count: 1,
@@ -506,5 +508,25 @@ describe('PreviewReviewWorkspace', () => {
 
 		await page.getByRole('button', { name: /Routine \(1\)/ }).click();
 		await expect.element(page.getByText('In Rainbows', { exact: true })).toBeVisible();
+	});
+
+	it('excludes no_change_count from the fallback selected file count', async () => {
+		h.preview.data = {
+			...h.preview.data,
+			summary: {
+				...h.preview.data.summary,
+				eligible_count: 14,
+				warning_count: 0,
+				no_change_count: 12,
+				ready_bundle_count: 2
+			}
+		};
+		// Simulate paginated ready list (only 1 of 2 ready albums loaded) so fallback summary count runs.
+		h.albumsPages.data = {
+			pages: [{ items: [worthAlbum], total: 2, next_cursor: 'cursor-2' }]
+		};
+		await render(PreviewReviewWorkspace, { jobId: 'prev-1' });
+
+		await expect.element(page.getByText(/2 albums · 2 files/)).toBeVisible();
 	});
 });
