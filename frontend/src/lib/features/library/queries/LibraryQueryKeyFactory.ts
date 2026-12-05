@@ -176,6 +176,15 @@ export const LibraryQueryKeyFactory = {
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'album-search', q] as const,
 		stats: (userId: LibraryV3UserId) =>
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'stats'] as const,
+		// The library's genres, most tracks first.
+		genres: (userId: LibraryV3UserId) =>
+			[...LibraryQueryKeyFactory.catalog.root(userId), 'genres'] as const,
+		// An artist's albums the library lacks, from what is already kept.
+		artistGap: (userId: LibraryV3UserId, artistId: string) =>
+			[...LibraryQueryKeyFactory.catalog.root(userId), 'artist-gap', artistId] as const,
+		// One of Home's library shelves: its list and the query it reads it with.
+		homeShelf: (userId: LibraryV3UserId, entity: string, query: Record<string, unknown>) =>
+			[...LibraryQueryKeyFactory.catalog.root(userId), 'home-shelf', entity, query] as const,
 		edition: (userId: LibraryV3UserId, albumId: string) =>
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'edition', albumId] as const,
 		editionPlanPrefix: (userId: LibraryV3UserId, albumId: string) =>

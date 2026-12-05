@@ -46,10 +46,10 @@ function sameAccount(asked: string, action: 'saved' | 'deleted') {
 	}
 }
 
-export const getSmartPlaylistsQuery = () =>
+export const getSmartPlaylistsQuery = (getEnabled: () => boolean = () => true) =>
 	createQuery(() => ({
 		queryKey: keys.smartList(userId()),
-		enabled: Boolean(userId()),
+		enabled: Boolean(userId()) && getEnabled(),
 		staleTime: STALE_LIVE,
 		queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/smart-playlists'), { signal })
 	}));

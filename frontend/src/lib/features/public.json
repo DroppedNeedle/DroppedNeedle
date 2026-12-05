@@ -26,9 +26,14 @@
 		"queries/types.ts"
 	],
 	"discover": [
+		"components/DiscoverTeaserBand.svelte",
 		"components/FoundOnDiscover.svelte",
+		"components/HomeSection.svelte",
+		"components/NewFromYourArtists.svelte",
 		"components/PlaylistDiscoveryModal.svelte",
 		"components/SampleButton.svelte",
+		"components/WeeklyExploration.svelte",
+		"components/sectionRows.ts",
 		"queries/DiscoverDemand.svelte.ts",
 		"queries/later.svelte.ts",
 		"queries/types.ts",
@@ -60,9 +65,13 @@
 		"queries/AdminApprovalsMutations.svelte.ts",
 		"queries/AdminApprovalsQueries.svelte.ts"
 	],
-	"genre": ["components/GenreAlbumCard.svelte"],
+	"genre": [
+		"components/GenreAlbumCard.svelte",
+		"components/GenreGrid.svelte",
+		"components/GenreTile.svelte"
+	],
 	"health": ["components/problemText.ts", "queries/problems.svelte.ts"],
-	"home": ["queries/home.svelte.ts"],
+	"home": ["queries/home.svelte.ts", "queries/layouts.svelte.ts"],
 	"library": [
 		"components/AlbumHistory.svelte",
 		"components/ArtistAppearancesSection.svelte",
@@ -150,8 +159,10 @@
 	],
 	"playlists": [
 		"components/AddToPlaylistModal.svelte",
+		"components/PlaylistPlayButtons.svelte",
 		"queries/PlaylistV3Queries.svelte.ts",
 		"queries/playlistV3Adapter.ts",
+		"queries/smart.svelte.ts",
 		"queries/spotify.svelte.ts",
 		"state/playlistModal.svelte.ts"
 	],
@@ -177,6 +188,7 @@
 		"components/AlbumRequestButton.svelte",
 		"queries/RequestMutations.svelte.ts",
 		"queries/RequestQueries.svelte.ts",
+		"queries/RequestQueryKeyFactory.ts",
 		"queries/types.ts"
 	],
 	"search": [

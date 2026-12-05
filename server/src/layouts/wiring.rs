@@ -46,6 +46,7 @@ pub fn routes() -> Routes<LayoutsSetup> {
             h::put_my_layout,
             h::delete_my_layout
         ))
+        .user(routes!(h::get_inherited_layout))
         .admin(routes!(
             h::get_shared_layout,
             h::put_shared_layout,

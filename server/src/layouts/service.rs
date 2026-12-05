@@ -15,7 +15,7 @@ use droppedneedle_kernel::runtime_config::sections::{
 
 use super::models::{
     BoardItem, BuiltinHomeWidget, BuiltinRequirement, BuiltinWidgetInfo, CustomWidgetConfig,
-    EditTarget, LayoutSource, PageLayoutDocument, PageLayoutResponse,
+    EditTarget, InheritedPageLayoutResponse, LayoutSource, PageLayoutDocument, PageLayoutResponse,
     ResetAllPersonalLayoutsResponse, ResolvedBoardItem, ResolvedPageLayoutDocument,
     SavePageLayoutRequest, SharedPageLayoutResponse, UnavailableReason, default_document,
     merge_missing_builtins,
@@ -146,6 +146,44 @@ impl LayoutService {
         let stored = self.store.read_effective(caller.user_id(), page).await?;
         self.build_personal_response(page, mode, caller, stored)
             .await
+    }
+
+    /// Read the layout the caller would see once their own is dropped: the
+    /// house layout under `house_default` or `force` when one is saved,
+    /// otherwise the built-in default, projected for the caller.
+    pub async fn get_inherited(
+        &self,
+        caller: &Principal,
+        page: PageKey,
+    ) -> Result<InheritedPageLayoutResponse, LayoutError> {
+        let mode = self.read_mode_lenient();
+        let stored = self.store.read_effective(caller.user_id(), page).await?;
+        let viewer = ViewerRoles::from_principal(caller);
+        let services = self.service_availability(stored.listenbrainz_linked);
+        let (house, decoded) = match (mode, stored.shared) {
+            (PersonalizationMode::HouseDefault | PersonalizationMode::Force, Some(row)) => {
+                (true, decode_lenient(page, &row.document_json))
+            }
+            _ => (
+                false,
+                DecodedLayout {
+                    document: default_document(page),
+                    auto_merged: HashSet::new(),
+                },
+            ),
+        };
+        let live = self
+            .store
+            .check_live_sources(
+                caller.user_id(),
+                house,
+                SourceRefs::collect(&decoded.document),
+            )
+            .await?;
+        Ok(InheritedPageLayoutResponse {
+            page,
+            document: project_document(decoded.document, viewer, services, &live),
+        })
     }
 
     /// Validate and save the caller's personal layout for `page`.

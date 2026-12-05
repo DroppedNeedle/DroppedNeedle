@@ -1,21 +1,28 @@
 <!--
 	Home's genres as printed tiles: the first nine and a "More" tile that
 	opens the rest in place. Fills alternate paper and acid in a checker, so
-	no two neighbours match at any column count.
+	no two neighbours match at any column count. On Home's board (`board`)
+	the tiles across follow the widget's look (1, 2, 3 or 5) and `rows` sets
+	how many tile rows show before "More".
 -->
 <script lang="ts">
 	import { ArrowRight, ArrowUp } from 'lucide-svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
+	import type { BoardLook } from '$lib/ui/board/layout';
 	import GenreTile from './GenreTile.svelte';
 
 	interface Props {
 		title: string;
 		genres: { name: string; listen_count?: number | null }[];
+		board?: { look: BoardLook; rows: number } | null;
 	}
 
-	let { title, genres }: Props = $props();
+	let { title, genres, board = null }: Props = $props();
 
-	const FIRST = 9;
+	const ACROSS: Record<BoardLook, number> = { narrow: 1, medium: 2, wide: 3, full: 5 };
+	const across = $derived(board ? ACROSS[board.look] : null);
+	// the More tile takes the last place of the last row
+	const FIRST = $derived(across && board ? Math.max(1, across * board.rows - 1) : 9);
 	const all = $derived(genres.slice(0, 20));
 	// a "More" that would open one tile is not worth the tap
 	const folds = $derived(all.length > FIRST + 1);
@@ -31,7 +38,13 @@
 
 <section>
 	<SectionHead {title} />
-	<div class="genre-grid grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-5">
+	<div
+		class="genre-grid grid gap-2.5 sm:gap-3 {across
+			? 'is-board'
+			: 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'}"
+		data-even={across !== null && across % 2 === 0 ? '' : undefined}
+		style:--dn-across={across}
+	>
 		{#each shown as genre (genre.name)}
 			<GenreTile
 				name={genre.name}
@@ -55,19 +68,31 @@
 <style>
 	/* acid tiles in a checker: 2 columns on phones, odd counts above */
 	@media (max-width: 639px) {
-		.genre-grid > :global(.genre-tile:nth-child(4n + 2)),
-		.genre-grid > :global(.genre-tile:nth-child(4n + 3)) {
+		.genre-grid:not(.is-board) > :global(.genre-tile:nth-child(4n + 2)),
+		.genre-grid:not(.is-board) > :global(.genre-tile:nth-child(4n + 3)) {
 			--tile-bg: var(--dn-action);
 			--tile-ink: var(--dn-action-content);
 			--tile-edge: var(--dn-action-edge);
 		}
 	}
 	@media (min-width: 640px) {
-		.genre-grid > :global(.genre-tile:nth-child(even)) {
+		.genre-grid:not(.is-board) > :global(.genre-tile:nth-child(even)) {
 			--tile-bg: var(--dn-action);
 			--tile-ink: var(--dn-action-content);
 			--tile-edge: var(--dn-action-edge);
 		}
+	}
+
+	/* on the board the widget sets the tiles across, and the checker follows */
+	.genre-grid.is-board {
+		grid-template-columns: repeat(var(--dn-across, 2), minmax(0, 1fr));
+	}
+	.genre-grid.is-board:not([data-even]) > :global(.genre-tile:nth-child(even)),
+	.genre-grid.is-board[data-even] > :global(.genre-tile:nth-child(4n + 2)),
+	.genre-grid.is-board[data-even] > :global(.genre-tile:nth-child(4n + 3)) {
+		--tile-bg: var(--dn-action);
+		--tile-ink: var(--dn-action-content);
+		--tile-edge: var(--dn-action-edge);
 	}
 
 	.genre-more {

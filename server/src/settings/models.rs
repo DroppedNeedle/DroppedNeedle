@@ -497,7 +497,7 @@ pub struct SectionPrefItem {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct SectionPrefsResponse {
-    /// Sections per page (`home`, `discover`, `sidebar`).
+    /// Sections per page (`discover`, `sidebar`).
     pub pages: BTreeMap<String, Vec<SectionPrefItem>>,
 }
 
@@ -514,8 +514,6 @@ pub struct SectionPrefUpdateItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SectionPage {
-    /// The home page.
-    Home,
     /// The discover page.
     Discover,
     /// The sidebar's service entries.
@@ -524,12 +522,11 @@ pub enum SectionPage {
 
 impl SectionPage {
     /// Every page, in the order the settings show them.
-    pub const ALL: [Self; 3] = [Self::Home, Self::Discover, Self::Sidebar];
+    pub const ALL: [Self; 2] = [Self::Discover, Self::Sidebar];
 
     /// The stored and wire spelling.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Home => "home",
             Self::Discover => "discover",
             Self::Sidebar => "sidebar",
         }

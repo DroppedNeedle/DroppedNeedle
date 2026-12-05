@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { replaceState } from '$app/navigation';
+	import { goto, replaceState } from '$app/navigation';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import SettingsTabContent from '$lib/features/settings/components/SettingsTabContent.svelte';
 	import { isSettingsTabVisible } from '$lib/features/settings/components/settingsTabs';
@@ -16,7 +16,7 @@
 		Search,
 		Info,
 		Globe,
-		House,
+		LayoutDashboard,
 		Compass,
 		Users,
 		ShieldCheck,
@@ -46,6 +46,7 @@
 	import '$lib/features/settings/components/settings.css';
 	import UnsavedChangesGuard from '$lib/ui/UnsavedChangesGuard.svelte';
 	import { confirmLeave } from '$lib/ui/settingsSection.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 
 	const integration = useIntegrationStatus();
 
@@ -90,10 +91,15 @@
 		{ id: 'events', label: 'Live Events', tier: 'setup', icon: CalendarClock },
 		{ id: 'get-it', label: 'Get it', tier: 'setup', icon: ShoppingBag },
 		{ id: 'settings', label: 'Release Types', tier: 'personalize', icon: Settings2 },
-		{ id: 'home', label: 'Home', tier: 'personalize', icon: House },
 		{ id: 'discover', label: 'Discover', tier: 'personalize', icon: Compass },
 		{ id: 'sidebar', label: 'Sidebar', tier: 'personalize', icon: PanelLeft },
 		{ id: 'appearance', label: 'Appearance', tier: 'personalize', icon: Palette },
+		{
+			id: 'personalization',
+			label: 'Personalization',
+			tier: 'personalize',
+			icon: LayoutDashboard
+		},
 		{ id: 'health', label: 'Health', tier: 'system', icon: HeartPulse },
 		{ id: 'cache', label: 'Cache', tier: 'system', icon: Database },
 		{ id: 'musicbrainz', label: 'MusicBrainz', tier: 'system', icon: Globe },
@@ -132,6 +138,13 @@
 			activeTab = tabParam;
 		}
 	});
+
+	// Home's layout is arranged on Home now: an old link to its tab opens it there.
+	$effect(() => {
+		if (page.url.searchParams.get('tab') === 'home') {
+			void goto(withBasePath('/?customise=1'), { replaceState: true });
+		}
+	});
 </script>
 
 <svelte:head><title>Settings - DroppedNeedle</title></svelte:head>
@@ -167,7 +180,10 @@
 		</aside>
 
 		<main class="dn-set-pane min-w-0 flex-1 lg:min-h-0 lg:overflow-y-auto lg:pb-8">
-			<SettingsTabContent tab={activeTab} isAdmin={authStore.isAdmin} />
+			<!-- an old link to the Home tab is on its way to Home: open no tab for it -->
+			{#if page.url.searchParams.get('tab') !== 'home'}
+				<SettingsTabContent tab={activeTab} isAdmin={authStore.isAdmin} />
+			{/if}
 		</main>
 	</div>
 </div>

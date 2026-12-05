@@ -27,13 +27,33 @@ Home, Discover, radio and mixes, where covers and artist pictures come from, and
 
 Home shows your library first: recently added albums, your albums, Latest Releases (albums in your library, newest release year first), the artists you have the most albums by, what you played lately in DroppedNeedle, Milestone Anniversaries and a Browse Genres grid. These come straight from the database, so the page is up as soon as you open it. Milestone Anniversaries lists library albums turning 10, 20, 25, 30, 40, 50 or 60 this year, oldest first. Your Top Albums are the albums you played most in DroppedNeedle over the last 30 days, once you have played at least three; until then they are your top albums this month from ListenBrainz.
 
-**New from your artists** shows new music from artists you play, own or follow, and from similar artists. It uses release dates from the last 90 days and links to the full list. You can switch it off under Settings > Home.
+**New from your artists** shows new music from artists you play, own or follow, and from similar artists. It uses release dates from the last 90 days and links to the full list. Hide it with Customise if you don't want it.
 
 Trending artists and popular albums (from ListenBrainz), loved tracks, your own genres and your ListenBrainz weekly exploration load in the background and slide in a few seconds later. They are saved, so they survive a restart, and are rebuilt when they are more than five minutes old. The cards asking to connect a download client or Jellyfin show only to admins, who set those up.
 
 Between the charts and your own shelves is the way into Discover: the first pick of your weekly set you have not answered, with its cover, its reason and its place in the week ("Discover - 3 of 8 this week"). Once every pick is answered it says so, with the week's covers and the day the next set is out. While a new set is due but not out yet, it shows last week's next open pick, as Discover shows last week's set. With no set it is not shown. It reads only what the server already keeps, so it never holds Home up. The whole strip opens Discover.
 
-Settings > Home lists Home's cards first: Your Music, Import music (for trusted users and admins, who see that card), Now Playing, the Discover preview and Year in Review, each with its own switch, then the shelves. Turn everything off and Home keeps only the greeting and the Customise link, to turn things back on. Setup tips have no switch: each one has its own dismiss, and the card saying requests wait until a download source is set up stays until one is.
+Setup tips are not widgets: each one has its own dismiss, and the card saying requests wait until a download source is set up stays until one is.
+
+### Arranging Home
+
+Home is a board of widgets: Your Music, the drop zone (for trusted users and admins), Now Playing, the Discover teaser and every shelf above. Press **Customise** in Home's header to arrange it in place:
+
+- Drag a widget by its tape to move it, or pick it up with Space and move it with the arrow keys. Drag the folded corner, or use Shift and the arrow keys, to change its width (a quarter, half, three-quarters or the full width) and, for shelves, its rows (one to three).
+- **Hide** takes a widget off with an Undo. **Add widgets** lists every widget, hidden ones included, and the year ticket's switch. A new widget goes where you are looking.
+- **Reset** puts back the starting layout, also with an Undo. **Cancel** asks before it throws changes away. **Done** saves.
+
+Nothing changes until Done. A widget that has nothing to show (Now Playing while nobody plays, Weekly Exploration without a ListenBrainz link) takes no space, and while you arrange it keeps its place and says why. On a phone each widget is a short slip with Move up, Move down and Options.
+
+Add widgets also makes your own widgets, up to 12 on a board and 30 widgets in all: pinned playlists, smart playlists, a library shelf (albums, artists or tracks, filtered by format, genre and release years), an artist spotlight (with the albums the library lacks, from what DroppedNeedle already knows), a genre spotlight, quick links, a stat ticket, your requests and, for admins, the download queue. Each shows a live preview while you set it up. None of them asks MusicBrainz, ListenBrainz or any other outside service.
+
+Admins choose how Home is laid out for everyone under **Settings > Personalization**:
+
+- **Allow** (the default): everyone arranges their own Home, starting from the default.
+- **House default**: people who haven't arranged Home start from the house layout and can still change theirs. **Reset everyone to the house layout** clears everyone's own layout, after saying how many.
+- **Force**: everyone sees the house layout and can't change it; their own layouts are kept for when the mode changes back. Home shows "Layout set by your admin" in place of Customise.
+
+**Edit house layout** there opens the house layout in Arrange mode. On Home, an admin's Customise is a menu under House default (**My Home** or **House layout**) and opens the house layout directly under Force. Any admin can edit it without touching their own Home. Smart playlists stay on people's own Homes, and only public playlists can be pinned on the house layout. A widget someone's role can't use (the drop zone, the download queue) is skipped for them and kept in the layout. Old links to Settings > Home open Customise on Home.
 
 ## Discover
 
@@ -51,7 +71,7 @@ The top of Discover is your weekly set, laid out as a record shop counter (see [
 
 Then Past weeks, and the page ends with "That is everything this week." and one link, What is popular on ListenBrainz, which opens the charts at `/popular`. There is no chart on Discover itself. Settings > Discover switches each shelf on or off, and New set on there chooses your set day.
 
-What left the page: Top Picks and the Listening Lounge (the weekly set took their place), Because You Listened, Artists You Might Like, Popular in Your Genres, Genres to Explore and Globally Trending. Fresh Releases and New From Artists You Follow became New from your artists, Missing Essentials became Gaps in artists you collect and Rediscover became From your shelves. Milestone Anniversaries moved to Home. The upgrade, from an earlier v3 or from v2, carried your switches over: a switch for a renamed shelf keeps its place, Anniversaries' moved to Settings > Home, New from your artists is off only if you had both shelves it replaces off, and a switch for a shelf that left is gone.
+What left the page: Top Picks and the Listening Lounge (the weekly set took their place), Because You Listened, Artists You Might Like, Popular in Your Genres, Genres to Explore and Globally Trending. Fresh Releases and New From Artists You Follow became New from your artists, Missing Essentials became Gaps in artists you collect and Rediscover became From your shelves. Milestone Anniversaries moved to Home. The upgrade, from an earlier v3 or from v2, carried your switches over: a switch for a renamed shelf keeps its place, Anniversaries' moved to Home, New from your artists is off only if you had both shelves it replaces off, and a switch for a shelf that left is gone.
 
 ### How the page is built
 

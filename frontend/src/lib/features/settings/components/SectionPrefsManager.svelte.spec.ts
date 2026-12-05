@@ -18,15 +18,19 @@ it('counts only the switches a person can use', async () => {
 	fakeApi({
 		'GET /api/v3/me/section-prefs': {
 			pages: {
-				home: [
-					pref('recently_added', true),
-					pref('library_albums', false),
-					pref('weekly_exploration', true, false)
+				discover: [
+					pref('weekly_set', true),
+					pref('daily_mixes', false),
+					pref('sound_bench', true, false)
 				]
 			}
 		}
 	});
-	await renderWithQuery(SectionPrefsManager, { page: 'home', title: 'Home', description: '' });
+	await renderWithQuery(SectionPrefsManager, {
+		page: 'discover',
+		title: 'Discover',
+		description: ''
+	});
 
 	await expect.element(page.getByText('1 of 2 sections shown')).toBeVisible();
 });
