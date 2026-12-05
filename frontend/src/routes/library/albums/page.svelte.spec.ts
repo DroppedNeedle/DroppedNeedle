@@ -77,10 +77,13 @@ describe('library albums page', () => {
 		);
 		expect(labels).toEqual([
 			'Recently Added',
+			'Oldest Added',
 			'Release Date (Newest)',
 			'Release Date (Oldest)',
 			'Title A-Z',
-			'Artist A-Z'
+			'Title Z-A',
+			'Artist A-Z',
+			'Artist Z-A'
 		]);
 		expect(api.calls('GET /api/v3/library/albums').at(-1)?.query.get('sort')).toBe('date_added');
 		expect(api.calls('GET /api/v3/library/albums').at(-1)?.query.get('order')).toBe('desc');
@@ -110,6 +113,35 @@ describe('library albums page', () => {
 			sort: 'release_date_asc'
 		});
 		expect(api.calls('GET /api/v3/library/albums/letters')).toHaveLength(0);
+	});
+
+	it('sorts the album table through its headings and keeps the grid sort in sync', async () => {
+		const api = fakeApi({
+			'GET /api/v3/library/albums': {
+				items: [album('a1', 'First Light', 2024)],
+				total: 1,
+				next: null
+			},
+			'GET /api/v3/library/albums/formats': { items: [] },
+			'GET /api/v3/library/albums/letters': { letters: [] }
+		});
+		await renderWithQuery(AlbumsPage, {});
+		await userEvent.click(page.getByRole('button', { name: 'Show album list' }));
+		await expect.element(page.getByRole('table', { name: 'All albums' })).toBeVisible();
+		expect(page.getByRole('combobox', { name: 'Sort albums' }).elements()).toHaveLength(0);
+		await userEvent.click(page.getByRole('button', { name: 'Album', exact: true }));
+		await expect
+			.element(page.getByRole('columnheader', { name: 'Album' }))
+			.toHaveAttribute('aria-sort', 'ascending');
+		await userEvent.click(page.getByRole('button', { name: 'Album', exact: true }));
+		await expect
+			.poll(() => api.calls('GET /api/v3/library/albums').at(-1)?.query.get('order'))
+			.toBe('desc');
+		expect(api.calls('GET /api/v3/library/albums').at(-1)?.query.get('sort')).toBe('name');
+		await userEvent.click(page.getByRole('button', { name: 'Show album grid' }));
+		await expect
+			.element(page.getByRole('combobox', { name: 'Sort albums' }))
+			.toHaveValue('title_desc');
 	});
 
 	it('honours ?sort=release_date from the URL', async () => {
