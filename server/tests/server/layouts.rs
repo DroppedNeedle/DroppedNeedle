@@ -1819,3 +1819,107 @@ async fn the_inherited_layout_is_the_house_or_the_default_as_the_caller_sees_it(
 
     app.stop().await;
 }
+
+fn placed_item(widget: &str, width: &str, col: u8, row: u16) -> Value {
+    let mut item = builtin_item(widget, width, None);
+    item["col"] = json!(col);
+    item["row"] = json!(row);
+    item
+}
+
+/// Widgets keep the desktop cell a person put them in, gaps included; the
+/// default board comes placed; a place off the grid, too deep, half set or
+/// on another widget is refused.
+#[tokio::test]
+async fn desktop_places_are_kept_and_bad_places_are_refused() {
+    let app = TestApp::start("layouts-places").await;
+    let ada = app.login_user("ada").await;
+
+    let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let place = |item: &Value| {
+        (
+            item["widget"].clone(),
+            item["col"].clone(),
+            item["row"].clone(),
+        )
+    };
+    let items = body["document"]["items"].as_array().expect("items");
+    assert_eq!(
+        items.iter().take(3).map(place).collect::<Vec<_>>(),
+        vec![
+            (json!("your_music_card"), json!(0), json!(0)),
+            (json!("import_card"), json!(3), json!(0)),
+            (json!("now_playing_card"), json!(0), json!(1)),
+        ]
+    );
+
+    let visible = [
+        "your_music_card",
+        "popular_albums",
+        "trending_artists",
+        "recently_added",
+    ];
+    let doc = |items: Vec<Value>| {
+        json!({
+            "expected_revision": 0,
+            "document": {
+                "version": 1,
+                "show_year_in_review": false,
+                "items": items,
+                "hidden": all_hidden_except(&visible),
+            }
+        })
+    };
+
+    for (case, items) in [
+        (
+            "past the last column",
+            vec![placed_item("your_music_card", "half", 3, 0)],
+        ),
+        (
+            "too deep",
+            vec![placed_item("your_music_card", "half", 0, 201)],
+        ),
+        (
+            "on another widget",
+            vec![
+                placed_item("your_music_card", "half", 1, 2),
+                placed_item("popular_albums", "half", 2, 2),
+            ],
+        ),
+        ("col without row", {
+            let mut item = builtin_item("your_music_card", "half", None);
+            item["col"] = json!(0);
+            vec![item]
+        }),
+    ] {
+        let (status, body) = call(&app, &ada.authorization, "PUT", ME_HOME, Some(doc(items))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {body}");
+        assert_eq!(body["error"]["code"], json!("INVALID_LAYOUT"), "{case}");
+    }
+
+    // a quarter on the right of an otherwise empty row, a half in the
+    // middle, an empty row and a widget the board flows itself
+    let sparse = vec![
+        placed_item("your_music_card", "quarter", 3, 0),
+        placed_item("popular_albums", "half", 1, 1),
+        placed_item("trending_artists", "full", 0, 3),
+        builtin_item("recently_added", "full", None),
+    ];
+    let (status, body) = call(&app, &ada.authorization, "PUT", ME_HOME, Some(doc(sparse))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["document"]["items"].as_array().expect("items");
+    assert_eq!(
+        items.iter().map(place).collect::<Vec<_>>(),
+        vec![
+            (json!("your_music_card"), json!(3), json!(0)),
+            (json!("popular_albums"), json!(1), json!(1)),
+            (json!("trending_artists"), json!(0), json!(3)),
+            (json!("recently_added"), Value::Null, Value::Null),
+        ]
+    );
+}

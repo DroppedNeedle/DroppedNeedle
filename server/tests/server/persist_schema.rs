@@ -9716,6 +9716,8 @@ fn upgrade_0203_to_0204_migrates_home_section_prefs_cleanly() {
             widget: BuiltinHomeWidget::YourMusicCard,
             width: WidgetWidth::ThreeQuarter,
             rows: None,
+            col: None,
+            row: None,
         }
     );
     assert!(doc.items.contains(&BoardItem::Builtin {
@@ -9723,6 +9725,8 @@ fn upgrade_0203_to_0204_migrates_home_section_prefs_cleanly() {
         widget: BuiltinHomeWidget::GenreList,
         width: WidgetWidth::Full,
         rows: Some(2),
+        col: None,
+        row: None,
     }));
 
     // u_year_only: all 17 items present, hidden empty (year_in_review_card never in hidden).

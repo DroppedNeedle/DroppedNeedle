@@ -1,14 +1,19 @@
 <!--
 	Arranging a Board, loaded only when a board is first arranged. The board
-	becomes a cutting mat and each widget a slip with a tape carrying its name
-	and size: the tape is the handle (drag it, or Space to pick it up), the
-	X disc hides, the pencil edits a custom widget and the folded corner
-	resizes. Under 768px each widget folds into a 56px slip with Move up,
-	Move down and Options. The widget's own content is inert while arranging.
-	A move shows live while it is carried and reaches `onchange` once, on the
-	drop; a resize once, on release. One quiet status line says what
-	happened. Measured once per gesture and once per reflow, never while the
-	pointer moves; everything still under reduced motion.
+	becomes a cutting mat over the desktop's four tracks (a tablet arranges
+	the same grid) and each widget a slip with a tape carrying its name and
+	size: the tape is the handle (drag it, or Space to pick it up), the X disc
+	hides, the pencil edits a custom widget and the folded corner resizes. A
+	widget goes where it is dropped: into free tracks on a row, nothing else
+	moving, or onto a new row between two others; a widget it lands on moves
+	down out of its way. Every row keeps its place while arranging, an empty
+	one included, with an open row below the last. Under 768px each widget
+	folds into a 56px slip with Move up, Move down and Options. The widget's
+	own content is inert while arranging. A pointer carries a small slip and
+	shows where it would land, and the board changes once, on the drop; a
+	resize once, on release. One quiet status line says what happened. The
+	board is measured once per gesture, never while the pointer moves;
+	everything is still under reduced motion.
 -->
 <script lang="ts" generics="T extends BoardItemMeta">
 	import { tick, type Snippet } from 'svelte';
@@ -25,19 +30,20 @@
 		EASE_SPRING,
 		MOTION_MS,
 		SLIP_HOLD_MS,
+		applyDrop,
 		autoScrollStep,
 		blendVelocity,
 		canResize,
-		closeGate,
 		computeResizeSnap,
-		findInsertIndex,
-		mayRetarget,
-		moveInList,
-		openGate,
+		findDropTarget,
+		moveToIndex,
+		placeWords,
 		reduceKeyboard,
 		reduceSlips,
 		resizeOptions,
 		resizeReadout,
+		resizeTo,
+		sameLayout,
 		sizeWords,
 		slipSize,
 		stepSize,
@@ -45,17 +51,20 @@
 		tapeSize,
 		widthChoices,
 		type Carried,
+		type DropGeometry,
+		type DropTarget,
 		type KeyboardAction,
 		type ResizeOption,
 		type ResizeSnap,
-		type RetargetGate,
-		type SlipAction,
-		type SlotBox
+		type RowBand,
+		type SlipAction
 	} from './boardEngine';
 	import {
+		DESKTOP_TRACKS,
+		desktopSpan,
 		packBoard,
 		perRowFor,
-		tracksFor,
+		placeGrid,
 		type BoardBreakpoint,
 		type BoardItemMeta,
 		type BoardWidgetContext,
@@ -82,10 +91,15 @@
 
 	const helpId = $props.id();
 	const FLIP = 'dn-board-flip';
+	// Where the pointer holds the carried slip: on its tape.
+	const GRAB_X = 20;
+	const GRAB_Y = 22;
+	// The bar above the first row sits clear of its tapes, in the mat's top margin.
+	const ROW_ZERO_BAR_PX = 22;
 
-	// The list as a gesture shows it, before it reaches onchange.
+	// The board as a keyboard move shows it, before it reaches onchange.
 	let draft = $state.raw<readonly T[] | null>(null);
-	// The DOM order held still while a gesture runs; CSS `order` shows the draft.
+	// The DOM order held still while a keyboard move runs, so focus stays.
 	let stableIds = $state.raw<string[] | null>(null);
 	let carried = $state.raw<Carried<T> | null>(null);
 	let landingId = $state<string | null>(null);
@@ -100,6 +114,18 @@
 		limit: boolean;
 		give: boolean;
 	} | null>(null);
+	// Where a carried widget would land, in the mat's own coordinates.
+	let dropMark = $state<{
+		kind: DropTarget['kind'];
+		top: number;
+		height: number;
+		left: number;
+		width: number;
+		barLeft: number;
+		barWidth: number;
+	} | null>(null);
+	// The line between phone slips where a carried one would go.
+	let slipMark = $state<number | null>(null);
 	let openOptions = $state<string | null>(null);
 	let announcement = $state('');
 	let entering = $state(!prefersReducedMotion.current);
@@ -107,13 +133,21 @@
 	let root = $state<HTMLElement | null>(null);
 	let boardEl = $state<HTMLElement | null>(null);
 
-	const shown = $derived(draft ?? items);
+	const shown = $derived(placeGrid(draft ?? items));
 	const phone = $derived(breakpoint === 'phone');
-	const tracks = $derived(tracksFor(breakpoint));
-	const packed = $derived(packBoard(shown, breakpoint, true));
+	const tracks = $derived(phone ? 2 : DESKTOP_TRACKS);
+	const packed = $derived(packBoard(shown, phone ? 'phone' : 'desktop', true));
 	const byId = $derived(new Map(packed.map((entry) => [entry.item.id, entry])));
+	const lastRow = $derived(shown.reduce((deepest, item) => Math.max(deepest, item.row ?? 0), -1));
+	const emptyRows = $derived.by(() => {
+		const rows: number[] = [];
+		for (let row = 0; row < lastRow; row += 1) {
+			if (!shown.some((item) => item.row === row)) rows.push(row);
+		}
+		return rows;
+	});
 	const domIds = $derived.by(() => {
-		const ids = shown.map((item) => item.id);
+		const ids = packed.map((entry) => entry.item.id);
 		if (!stableIds) return ids;
 		const kept = stableIds.filter((id) => byId.has(id));
 		return [...kept, ...ids.filter((id) => !kept.includes(id))];
@@ -140,16 +174,23 @@
 		announceFrame = requestAnimationFrame(() => (announcement = message));
 	}
 
-	function place(id: string): string {
-		return `${shown.findIndex((item) => item.id === id) + 1} of ${shown.length}`;
-	}
-
 	function titleOf(id: string): string {
 		return shown.find((item) => item.id === id)?.title ?? '';
 	}
 
+	function listPlace(list: readonly T[], id: string): string {
+		return `${list.findIndex((item) => item.id === id) + 1} of ${list.length}`;
+	}
+
+	function placeIn(list: readonly T[], id: string): string {
+		const item = list.find((each) => each.id === id);
+		if (!item) return '';
+		return phone ? listPlace(list, id) : placeWords(item);
+	}
+
 	function handleLabel(entry: PackedItem<T>): string {
-		return `${entry.item.title}, ${sizeWords(entry.item, entry.fillsRow)}, ${entry.index + 1} of ${packed.length}`;
+		const where = phone ? `${entry.index + 1} of ${packed.length}` : placeWords(entry.item);
+		return `${entry.item.title}, ${sizeWords(entry.item)}, ${where}`;
 	}
 
 	function focusHandle(id: string) {
@@ -166,7 +207,7 @@
 		}
 	}
 
-	// ---- reflow: neighbours glide from where they were (FLIP, translate only) ----
+	// ---- after a change: widgets glide from where they were (FLIP, translate only) ----
 
 	let flipBefore: Map<string, DOMRect> | null = null;
 	let flipBreakpoint: BoardBreakpoint | null = null;
@@ -241,11 +282,6 @@
 		if (focus && focus.isConnected && document.activeElement !== focus) {
 			focus.focus({ preventScroll: true });
 		}
-		// Layout reads first, then the animations that would make them stale.
-		if (carry?.started) {
-			cacheSlots(carry);
-			if (carry.slip) placeLifted(carry);
-		}
 		if (before && sameScreen && !prefersReducedMotion.current) flipFrom(before);
 		const added = knownIds ? ids.filter((id) => !knownIds?.has(id)) : [];
 		knownIds = new Set(ids);
@@ -273,7 +309,7 @@
 	function applyKey(action: KeyboardAction) {
 		const result = reduceKeyboard({ items: shown, carried }, action);
 		if (result.carried) {
-			if (!carried) stableIds = shown.map((item) => item.id);
+			if (!carried) stableIds = domIds.slice();
 			draft = result.items;
 		} else {
 			if (result.committed) onchange?.(result.items.slice());
@@ -284,11 +320,11 @@
 		announce(result.announcement);
 	}
 
-	const KEY_STEP: Record<string, number> = {
-		ArrowLeft: -1,
-		ArrowUp: -1,
-		ArrowRight: 1,
-		ArrowDown: 1
+	const KEY_MOVE: Record<string, [number, number]> = {
+		ArrowLeft: [-1, 0],
+		ArrowRight: [1, 0],
+		ArrowUp: [0, -1],
+		ArrowDown: [0, 1]
 	};
 
 	function handleKey(event: KeyboardEvent, id: string) {
@@ -311,13 +347,12 @@
 			applyKey({ type: 'cancel' });
 		} else if (key === 'Tab') {
 			applyKey({ type: 'drop' });
-		} else if (key in KEY_STEP) {
+		} else if (key in KEY_MOVE) {
 			event.preventDefault();
-			const delta = KEY_STEP[key];
-			if (!event.shiftKey) applyKey({ type: 'move', delta });
-			else if (key === 'ArrowLeft' || key === 'ArrowRight')
-				applyKey({ type: 'resizeWidth', delta });
-			else applyKey({ type: 'resizeRows', delta });
+			const [dx, dy] = KEY_MOVE[key];
+			if (!event.shiftKey) applyKey({ type: 'move', dx, dy });
+			else if (dx) applyKey({ type: 'resizeWidth', delta: dx });
+			else applyKey({ type: 'resizeRows', delta: dy });
 		} else if (key === 'Home' || key === 'End') {
 			event.preventDefault();
 			applyKey({ type: 'moveEdge', edge: key === 'Home' ? 'start' : 'end' });
@@ -329,11 +364,11 @@
 	}
 
 	function cornerKey(event: KeyboardEvent, id: string) {
-		const delta = KEY_STEP[event.key];
-		if (delta === undefined) return;
+		const move = KEY_MOVE[event.key];
+		if (!move) return;
 		event.preventDefault();
-		const axis = event.key === 'ArrowLeft' || event.key === 'ArrowRight' ? 'width' : 'rows';
-		const step = stepSize(shown, id, axis, delta);
+		const [dx, dy] = move;
+		const step = stepSize(shown, id, dx ? 'width' : 'rows', dx || dy);
 		announce(step.announcement);
 		if (!step.changed) return;
 		resizedId = id;
@@ -357,7 +392,6 @@
 		vx: number;
 		tilt: number;
 		lift: number;
-		grabX: number;
 		grabY: number;
 		boardLeft: number;
 		boardTop: number;
@@ -365,11 +399,16 @@
 		boardHeight: number;
 		viewHeight: number;
 		scrollAtCache: number;
-		scroll: number;
+		// the board's place in the mat, and its rows and tracks
+		originLeft: number;
+		originTop: number;
+		rowGap: number;
+		geometry: DropGeometry;
+		target: DropTarget | null;
+		// a phone slip's place, and the other slips' boxes
 		slipTop: number;
-		boxes: SlotBox[];
-		ids: string[];
-		gate: RetargetGate;
+		slips: { top: number; bottom: number }[];
+		to: number;
 		origin: readonly T[];
 		ghost: HTMLElement | null;
 		frame: number;
@@ -398,7 +437,6 @@
 			vx: 0,
 			tilt: 0,
 			lift: 0,
-			grabX: 0,
 			grabY: 0,
 			boardLeft: 0,
 			boardTop: 0,
@@ -406,11 +444,14 @@
 			boardHeight: 0,
 			viewHeight: 0,
 			scrollAtCache: 0,
-			scroll: 0,
+			originLeft: 0,
+			originTop: 0,
+			rowGap: 0,
+			geometry: { rows: [], trackPx: 0, gapPx: 0 },
+			target: null,
 			slipTop: 0,
-			boxes: [],
-			ids: [],
-			gate: openGate(),
+			slips: [],
+			to: -1,
 			origin: shown,
 			ghost: null,
 			frame: 0
@@ -433,55 +474,77 @@
 
 	function beginCarry(c: PointerCarry) {
 		const el = slotEls.get(c.id);
-		if (!el) {
+		if (!el || !boardEl) {
 			carry = null;
 			return;
 		}
 		c.started = true;
-		const rect = el.getBoundingClientRect();
-		c.grabX = c.x - rect.left;
-		c.grabY = c.y - rect.top;
 		c.origin = shown;
+		c.to = shown.findIndex((item) => item.id === c.id);
 		c.t = performance.now();
-		stableIds = shown.map((item) => item.id);
-		draft = shown;
-		cacheSlots(c);
+		measureBoard(c, boardEl);
 		if (c.slip) {
+			c.grabY = c.y - el.getBoundingClientRect().top;
 			liftedId = c.id;
 		} else {
-			c.ghost = makeGhost(el, rect);
+			c.ghost = makeCarrySlip(
+				el,
+				shown.find((item) => item.id === c.id)
+			);
 			landingId = c.id;
 		}
 		document.documentElement.classList.add('dn-board-dragging');
-		announce(`${titleOf(c.id)} picked up. ${place(c.id)}.`);
+		announce(`${titleOf(c.id)} picked up. ${placeIn(shown, c.id)}.`);
 		c.frame = requestAnimationFrame(carryFrame);
 	}
 
-	function cacheSlots(c: PointerCarry) {
-		if (!boardEl) return;
-		const board = boardEl.getBoundingClientRect();
-		c.boardLeft = board.left;
-		c.boardTop = board.top;
-		c.boardWidth = board.width;
-		c.boardHeight = board.height;
+	// Rows and tracks measured once, in the board's own coordinates, so a
+	// scroll while carrying never needs a new measure.
+	function measureBoard(c: PointerCarry, board: HTMLElement) {
+		const rect = board.getBoundingClientRect();
+		c.boardLeft = rect.left;
+		c.boardTop = rect.top;
+		c.boardWidth = rect.width;
+		c.boardHeight = rect.height;
 		c.viewHeight = window.innerHeight;
 		c.scrollAtCache = window.scrollY;
-		c.scroll = c.scrollAtCache;
-		c.ids = packed.map((entry) => entry.item.id);
-		c.boxes = packed.map((entry) => {
-			const el = slotEls.get(entry.item.id);
-			return {
-				left: el?.offsetLeft ?? 0,
-				top: el?.offsetTop ?? 0,
-				width: el?.offsetWidth ?? 0,
-				height: el?.offsetHeight ?? 0,
-				fullRow: c.slip || entry.effectiveSpan >= tracks
-			};
-		});
-		c.slipTop = slotEls.get(c.id)?.offsetTop ?? 0;
+		if (c.slip) {
+			c.slipTop = slotEls.get(c.id)?.offsetTop ?? 0;
+			c.slips = packed
+				.filter((entry) => entry.item.id !== c.id)
+				.map((entry) => {
+					const el = slotEls.get(entry.item.id);
+					const top = el?.offsetTop ?? 0;
+					return { top, bottom: top + (el?.offsetHeight ?? 0) };
+				});
+			return;
+		}
+		const style = getComputedStyle(board);
+		const gap = parseFloat(style.columnGap) || 0;
+		const bands = new Map<number, RowBand>(); // eslint-disable-line svelte/prefer-svelte-reactivity
+		for (const el of board.querySelectorAll<HTMLElement>('[data-row]')) {
+			const row = Number(el.dataset.row);
+			const top = el.offsetTop;
+			const bottom = top + el.offsetHeight;
+			const band = bands.get(row);
+			bands.set(
+				row,
+				band
+					? { row, top: Math.min(band.top, top), bottom: Math.max(band.bottom, bottom) }
+					: { row, top, bottom }
+			);
+		}
+		c.originLeft = board.offsetLeft;
+		c.originTop = board.offsetTop;
+		c.rowGap = parseFloat(style.rowGap) || 0;
+		c.geometry = {
+			rows: [...bands.values()].sort((a, b) => a.row - b.row),
+			trackPx: (board.clientWidth - gap * (DESKTOP_TRACKS - 1)) / DESKTOP_TRACKS,
+			gapPx: gap
+		};
 	}
 
-	// A copy of a slot for the floating ghost, built element by element: a
+	// A copy of a node for the carried slip, built element by element: a
 	// cloned style attribute is an inline style the page's policy refuses, so
 	// inline styles cross through the CSSOM, which it allows. Ids are left
 	// behind so nothing in the page is named twice.
@@ -511,21 +574,28 @@
 		return copy;
 	}
 
-	function makeGhost(slot: HTMLElement, rect: DOMRect): HTMLElement {
+	// The small slip a pointer carries, outside the board: the widget's tape
+	// and its width on four cells, so every row stays in sight under it.
+	function makeCarrySlip(slot: HTMLElement, item: T | undefined): HTMLElement {
 		const layer = document.createElement('div');
 		layer.className = 'dn-board-ghost';
 		layer.setAttribute('aria-hidden', 'true');
 		const theme = slot.closest('[data-theme]')?.getAttribute('data-theme');
 		if (theme) layer.dataset.theme = theme;
-		const copy = quietCopy(slot) as HTMLElement;
-		copy.inert = true;
-		copy.style.removeProperty('order');
-		copy.classList.remove('is-carried', 'is-landing');
-		copy.classList.add('is-lifted');
-		layer.style.width = `${rect.width}px`;
-		layer.style.height = `${rect.height}px`;
-		layer.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
-		layer.append(copy);
+		const slip = document.createElement('div');
+		slip.className = 'dn-board-carry';
+		const tape = slot.querySelector('.dn-board-tape')?.firstElementChild;
+		if (tape) slip.append(quietCopy(tape));
+		const cells = document.createElement('span');
+		cells.className = 'dn-board-carry-cells';
+		const span = item ? desktopSpan(item.width) : DESKTOP_TRACKS;
+		for (let cell = 0; cell < DESKTOP_TRACKS; cell += 1) {
+			const mark = document.createElement('i');
+			if (cell < span) mark.dataset.on = '';
+			cells.append(mark);
+		}
+		slip.append(cells);
+		layer.append(slip);
 		document.body.append(layer);
 		return layer;
 	}
@@ -554,12 +624,13 @@
 	}
 
 	function boardTopNow(c: PointerCarry): number {
-		return c.boardTop - (c.scroll - c.scrollAtCache);
+		// read now, so a frame that scrolled is never a frame behind
+		return c.boardTop - (window.scrollY - c.scrollAtCache);
 	}
 
 	function pose(c: PointerCarry): { tilt: string; scale: number } {
 		const reduced = prefersReducedMotion.current;
-		return { tilt: (c.tilt * c.lift).toFixed(2), scale: reduced ? 1 : 1 + 0.015 * c.lift };
+		return { tilt: (c.tilt * c.lift).toFixed(2), scale: reduced ? 1 : 1 + 0.03 * c.lift };
 	}
 
 	function placeLifted(c: PointerCarry) {
@@ -573,8 +644,8 @@
 	function placeGhost(c: PointerCarry) {
 		if (!c.ghost) return;
 		const { tilt, scale } = pose(c);
-		const x = c.x - c.grabX;
-		const y = c.y - c.grabY - 4 * c.lift;
+		const x = c.x - GRAB_X;
+		const y = c.y - GRAB_Y - 4 * c.lift;
 		c.ghost.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(${tilt}deg) scale(${scale})`;
 	}
 
@@ -593,19 +664,62 @@
 		c.frame = requestAnimationFrame(carryFrame);
 	}
 
+	function sameTarget(a: DropTarget | null, b: DropTarget | null): boolean {
+		if (!a || !b) return a === b;
+		if (a.kind === 'cell' && b.kind === 'cell') return a.row === b.row && a.col === b.col;
+		if (a.kind === 'insert-row' && b.kind === 'insert-row') {
+			return a.beforeRow === b.beforeRow && a.col === b.col;
+		}
+		return false;
+	}
+
+	function markFor(c: PointerCarry, target: DropTarget | null): typeof dropMark {
+		const item = shown.find((each) => each.id === c.id);
+		const { rows, trackPx, gapPx } = c.geometry;
+		if (!target || !item || rows.length === 0) return null;
+		const span = desktopSpan(item.width);
+		const left = c.originLeft + target.col * (trackPx + gapPx);
+		const width = span * trackPx + (span - 1) * gapPx;
+		const mark = { left, width, barLeft: c.originLeft, barWidth: c.boardWidth };
+		if (target.kind === 'cell') {
+			const band = rows.find((each) => each.row === target.row);
+			if (!band) return null;
+			return {
+				kind: 'cell',
+				top: c.originTop + band.top,
+				height: band.bottom - band.top,
+				...mark
+			};
+		}
+		const at = rows.findIndex((each) => each.row === target.beforeRow);
+		const y =
+			at === 0
+				? rows[0].top - ROW_ZERO_BAR_PX
+				: at < 0
+					? rows[rows.length - 1].bottom + c.rowGap / 2
+					: (rows[at - 1].bottom + rows[at].top) / 2;
+		return { kind: 'insert-row', top: c.originTop + y, height: 0, ...mark };
+	}
+
 	function retarget(c: PointerCarry) {
-		// In the board's own coordinates, so a scroll under a still pointer
-		// counts as travel and opens the gate.
-		const width = c.boxes[0]?.width ?? 0;
-		const x = c.slip ? Math.min(Math.max(c.x - c.boardLeft, 1), width - 1) : c.x - c.boardLeft;
+		const x = c.x - c.boardLeft;
 		const y = c.y - boardTopNow(c);
-		const now = performance.now();
-		if (!mayRetarget(c.gate, x, y, now)) return;
-		const from = c.ids.indexOf(c.id);
-		const to = findInsertIndex(c.boxes, x, y, from);
-		if (to === null) return;
-		c.gate = closeGate(x, y, now);
-		draft = moveInList(shown, from, to);
+		if (c.slip) {
+			const from = c.origin.findIndex((item) => item.id === c.id);
+			const to = c.slips.filter((box) => (box.top + box.bottom) / 2 < y).length;
+			if (to === c.to) return;
+			c.to = to;
+			const listTop = boardEl?.offsetTop ?? 0;
+			slipMark =
+				to === from
+					? null
+					: listTop + (to === 0 ? (c.slips[0]?.top ?? 0) - 4 : c.slips[to - 1].bottom + 4);
+			return;
+		}
+		const target = offBoard(c) ? null : findDropTarget(c.geometry, c.origin, c.id, x, y);
+		if (sameTarget(target, c.target)) return;
+		c.target = target;
+		dropMark = markFor(c, target);
 	}
 
 	function offBoard(c: PointerCarry): boolean {
@@ -634,53 +748,45 @@
 		if (!c.started) return;
 		document.documentElement.classList.remove('dn-board-dragging');
 		const keep = commit && (c.slip || !offBoard(c));
-		const next = shown;
-		const moved = next.some((item, i) => item.id !== c.origin[i]?.id);
 		const title = titleOf(c.id);
-		const at = next.findIndex((item) => item.id === c.id) + 1;
-		const back = c.origin.findIndex((item) => item.id === c.id) + 1;
+		let next: T[] = c.origin.slice();
+		if (keep && c.slip) next = moveToIndex(c.origin, c.id, c.to);
+		else if (keep && c.target) next = applyDrop(c.origin, c.id, c.target);
 
 		const lifted = c.slip ? slotEls.get(c.id) : null;
 		const liftedAt = lifted ? lifted.getBoundingClientRect() : null;
 		if (lifted) lifted.style.transform = '';
-		const fromX = liftedAt ? liftedAt.left : c.x - c.grabX;
-		const fromY = liftedAt ? liftedAt.top : c.y - c.grabY - 4 * c.lift;
 		const tilt = c.tilt * c.lift;
 
-		if (keep && moved) onchange?.(next.slice());
-		draft = null;
-		stableIds = null;
+		if (keep && !sameLayout(next, c.origin)) onchange?.(next.slice());
 		landingId = null;
 		liftedId = null;
+		dropMark = null;
+		slipMark = null;
+		c.ghost?.remove();
 		announce(
 			keep
-				? `${title} dropped at ${at} of ${next.length}.`
-				: `Move cancelled. ${title} is back at ${back} of ${c.origin.length}.`
+				? `${title} dropped at ${placeIn(next, c.id)}.`
+				: `Move cancelled. ${title} is back at ${placeIn(c.origin, c.id)}.`
 		);
 
 		await tick();
 		const el = slotEls.get(c.id);
-		if (el && !prefersReducedMotion.current) {
-			cancelFlip(el);
-			const now = el.getBoundingClientRect();
-			const settle = el.animate(
-				[
-					{
-						transform: `translate3d(${fromX - now.left}px, ${fromY - now.top}px, 0) rotate(${tilt}deg) scale(${keep ? 1.02 : 1.015})`
-					},
-					{ transform: 'none' }
-				],
-				keep
-					? { duration: MOTION_MS.standard, easing: EASE_OVERSHOOT }
-					: { duration: MOTION_MS.slow, easing: EASE_SPRING }
-			);
-			settle.id = FLIP;
-		}
-		c.ghost?.remove();
-	}
-
-	function onScroll() {
-		if (carry?.started) carry.scroll = window.scrollY;
+		if (!liftedAt || !el || prefersReducedMotion.current) return;
+		cancelFlip(el);
+		const now = el.getBoundingClientRect();
+		const settle = el.animate(
+			[
+				{
+					transform: `translate3d(${liftedAt.left - now.left}px, ${liftedAt.top - now.top}px, 0) rotate(${tilt}deg)`
+				},
+				{ transform: 'none' }
+			],
+			keep
+				? { duration: MOTION_MS.standard, easing: EASE_OVERSHOOT }
+				: { duration: MOTION_MS.slow, easing: EASE_SPRING }
+		);
+		settle.id = FLIP;
 	}
 
 	function onWindowKey(event: KeyboardEvent) {
@@ -720,7 +826,6 @@
 		dx: number;
 		dy: number;
 		moved: boolean;
-		startSpan: number;
 		options: ResizeOption[];
 		startWidth: number;
 		startHeight: number;
@@ -752,8 +857,7 @@
 			dx: 0,
 			dy: 0,
 			moved: false,
-			startSpan: entry.effectiveSpan,
-			options: resizeOptions(item, breakpoint, boardEl.clientWidth, gap),
+			options: resizeOptions(item, 'desktop', boardEl.clientWidth, gap),
 			startWidth: el.offsetWidth,
 			startHeight: el.offsetHeight,
 			rowStep: el.offsetHeight / Math.max(1, item.rows),
@@ -769,11 +873,8 @@
 		paintResize();
 	}
 
-	// A snap that lands on the span the widget already shows keeps its stored
-	// width: pulling the corner of a half that fills its row does not make it
-	// a full one.
 	function snapFor(r: ResizeDrag): ResizeSnap {
-		const snap = computeResizeSnap({
+		return computeResizeSnap({
 			width: r.item.width,
 			options: r.options,
 			startWidthPx: r.startWidth,
@@ -786,8 +887,6 @@
 			rowStepPx: r.rowStep,
 			reduced: prefersReducedMotion.current
 		});
-		const span = r.options.find((option) => option.width === snap.width)?.span;
-		return span === r.startSpan ? { ...snap, width: r.item.width } : snap;
 	}
 
 	function paintResize() {
@@ -796,6 +895,7 @@
 		r.frame = 0;
 		const snap = snapFor(r);
 		const snapped = snap.ghostWidthPx - Math.max(0, snap.overflowPx);
+		// a widget too wide for its column steps left, as the drop will
 		const left = Math.max(0, Math.min(r.left, r.boardWidth - snapped));
 		resizeGhost = {
 			left: r.originLeft + left - 10,
@@ -835,9 +935,7 @@
 		if (!commit || !r.moved) return;
 		const snap = snapFor(r);
 		if (snap.width === r.item.width && snap.rows === r.item.rows) return;
-		const next = shown.map((item) =>
-			item.id === r.item.id ? { ...item, width: snap.width, rows: snap.rows } : item
-		);
+		const next = resizeTo(shown, r.item.id, snap.width, snap.rows);
 		resizedId = r.item.id;
 		onchange?.(next);
 		const resized = next.find((item) => item.id === r.item.id);
@@ -947,6 +1045,8 @@
 			liftedId = null;
 			resizingId = null;
 			resizeGhost = null;
+			dropMark = null;
+			slipMark = null;
 		};
 	});
 
@@ -955,7 +1055,7 @@
 	});
 </script>
 
-<svelte:window onkeydown={onWindowKey} onscroll={onScroll} />
+<svelte:window onkeydown={onWindowKey} />
 
 <div class="dn-board-editor" bind:this={root}>
 	{#if phone}
@@ -1073,6 +1173,9 @@
 				{/if}
 			{/each}
 		</ol>
+		{#if slipMark !== null}
+			<div class="dn-board-slip-drop" aria-hidden="true" style:top="{slipMark}px"></div>
+		{/if}
 	{:else}
 		<div class="dn-board-mat" data-entering={entering || undefined}>
 			<div class="dn-board-guides dn-decor" aria-hidden="true">
@@ -1091,11 +1194,12 @@
 							class:is-landing={landingId === id}
 							class:is-carried={carried?.id === id}
 							role="listitem"
-							data-span={entry.effectiveSpan}
+							data-row={item.row ?? 0}
 							data-look={entry.look}
 							data-unavailable={item.available ? undefined : ''}
 							data-discs={(editable ? 1 : 0) + (onhide ? 1 : 0)}
-							style:order={entry.index}
+							style:grid-column="{entry.col + 1} / span {entry.span}"
+							style:grid-row={entry.displayRow + 1}
 							style:--dn-i={entry.index}
 							{@attach track(id)}
 						>
@@ -1118,7 +1222,7 @@
 								<Tape look={tapeLook} class="min-w-0 max-w-full">
 									<span class="dn-board-tape-text">
 										<span class="dn-board-tape-name">{item.title}</span>
-										<span class="dn-board-tape-size">{tapeSize(item, entry.fillsRow)}</span>
+										<span class="dn-board-tape-size">{tapeSize(item)}</span>
 									</span>
 								</Tape>
 							</button>
@@ -1144,14 +1248,13 @@
 									<span><X class="size-4" aria-hidden="true" /></span>
 								</button>
 							{/if}
-							{#if canResize(item, breakpoint)}
+							{#if canResize(item, 'desktop')}
 								<button
 									type="button"
 									class="dn-board-corner"
 									data-active={resizingId === id || undefined}
 									aria-label="Resize {item.title}. Now {sizeWords(
-										item,
-										entry.fillsRow
+										item
 									)}. Arrow keys change the size."
 									onpointerdown={(event) => startResize(event, entry)}
 									onpointermove={moveResize}
@@ -1168,8 +1271,7 @@
 									{@render widget({
 										item,
 										look: entry.look,
-										perRow: perRowFor(across, entry.effectiveSpan, tracks),
-										fillsRow: entry.fillsRow,
+										perRow: perRowFor(across, entry.span, tracks),
 										arranging: true
 									})}
 								</div>
@@ -1191,7 +1293,41 @@
 						</div>
 					{/if}
 				{/each}
+				{#each emptyRows as row (row)}
+					<div
+						class="dn-board-empty-row"
+						data-row={row}
+						aria-hidden="true"
+						style:grid-row={row + 1}
+					></div>
+				{/each}
+				<div class="dn-board-open-row" aria-hidden="true" style:grid-row={lastRow + 2}>New row</div>
 			</div>
+			{#if dropMark?.kind === 'insert-row'}
+				<div
+					class="dn-board-insert"
+					aria-hidden="true"
+					style:left="{dropMark.barLeft}px"
+					style:top="{dropMark.top}px"
+					style:width="{dropMark.barWidth}px"
+				>
+					<span
+						class="dn-board-insert-foot"
+						style:left="{dropMark.left - dropMark.barLeft}px"
+						style:width="{dropMark.width}px"
+					></span>
+					<span class="dn-board-insert-pill"><Tape look="acid" size="sm">Insert row</Tape></span>
+				</div>
+			{:else if dropMark}
+				<div
+					class="dn-board-footprint"
+					aria-hidden="true"
+					style:left="{dropMark.left}px"
+					style:top="{dropMark.top}px"
+					style:width="{dropMark.width}px"
+					style:height="{dropMark.height}px"
+				></div>
+			{/if}
 			{#if resizeGhost}
 				<div
 					class="dn-board-resize-ghost"
@@ -1210,7 +1346,8 @@
 		</div>
 	{/if}
 	<p class="sr-only" id={helpId}>
-		Space picks up. Arrow keys move. Shift and arrow keys resize. Space drops. Escape cancels.
+		Space picks up. Arrow keys move a column or a row. Shift and arrow keys resize. Space drops.
+		Escape cancels.
 	</p>
 	<p class="sr-only" role="status">{announcement}</p>
 </div>

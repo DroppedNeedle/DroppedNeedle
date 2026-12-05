@@ -1,9 +1,9 @@
 /* The board's grid, which Board draws in view mode and BoardEditor while
    arranging. The breakpoints are the viewport widths in layout.ts: two
-   half-tracks on a phone, two tracks from 768px, four from 1280px. A slot is
-   the grid item and holds no container: its body is the named container a
-   widget's own @container rules read, so the editor's chrome and a carried
-   widget's floating copy are never caught inside it. */
+   half-tracks on a phone, two tracks from 768px, four from 1280px. Each slot
+   is placed by its own grid-column and grid-row. A slot is the grid item
+   and holds no container: its body is the named container a widget's own
+   @container rules read, so the editor's chrome is never caught inside it. */
 
 .dn-board-frame {
 	position: relative;
@@ -36,19 +36,6 @@
 .dn-widget-slot {
 	position: relative;
 	min-width: 0;
-	grid-column: span 2;
-}
-
-.dn-widget-slot[data-span='1'] {
-	grid-column: span 1;
-}
-
-.dn-widget-slot[data-span='3'] {
-	grid-column: span 3;
-}
-
-.dn-widget-slot[data-span='4'] {
-	grid-column: span 4;
 }
 
 .dn-widget-body {

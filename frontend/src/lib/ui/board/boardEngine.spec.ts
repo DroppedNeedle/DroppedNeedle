@@ -1,24 +1,26 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+	applyDrop,
 	autoScrollStep,
 	canResize,
-	closeGate,
 	computeResizeSnap,
-	findInsertIndex,
-	mayRetarget,
-	openGate,
+	findDropTarget,
+	insertRow,
+	placeCell,
 	reduceKeyboard,
 	reduceSlips,
 	resizeOptions,
+	resizeTo,
 	stepTilt,
 	tiltTarget,
-	type SlotBox
+	type DropGeometry
 } from './boardEngine';
 import {
 	coversAcross,
 	packBoard,
 	perRowFor,
+	placeGrid,
 	resolveLook,
 	type BoardItemMeta,
 	type BoardWidth
@@ -26,7 +28,12 @@ import {
 
 const ALL: BoardWidth[] = ['quarter', 'half', 'three_quarter', 'full'];
 
-function widget(id: string, width: BoardWidth, more: Partial<BoardItemMeta> = {}): BoardItemMeta {
+function widget(
+	id: string,
+	width: BoardWidth,
+	place: [number, number] | null = null,
+	more: Partial<BoardItemMeta> = {}
+): BoardItemMeta {
 	return {
 		id,
 		title: id,
@@ -36,100 +43,125 @@ function widget(id: string, width: BoardWidth, more: Partial<BoardItemMeta> = {}
 		minRows: 1,
 		maxRows: 3,
 		available: true,
+		...(place ? { col: place[0], row: place[1] } : {}),
 		...more
 	};
 }
 
-const spans = (packed: ReturnType<typeof packBoard>) =>
-	packed.map((p) => [p.item.id, p.effectiveSpan, p.row]);
+/** Each widget as [id, col, row]. */
+const cells = (items: readonly BoardItemMeta[]) =>
+	items.map((item) => [item.id, item.col, item.row]);
 
-describe('packing', () => {
-	it('places widgets in list order on four desktop tracks and never reorders for fit', () => {
+/** Each packed widget as [id, col, span, displayRow]. */
+const packedCells = (packed: ReturnType<typeof packBoard>) =>
+	packed.map((p) => [p.item.id, p.col, p.span, p.displayRow]);
+
+describe('placing on the desktop grid', () => {
+	it('flows unplaced widgets in list order without stretching any to fill a row', () => {
 		const packed = packBoard(
 			[
 				widget('music', 'three_quarter'),
 				widget('import', 'quarter'),
-				widget('a', 'half'),
 				widget('wide', 'full'),
+				widget('a', 'half'),
 				widget('b', 'half')
 			],
 			'desktop',
 			false
 		);
-		expect(spans(packed)).toEqual([
-			['music', 3, 0],
-			['import', 1, 0],
-			['a', 4, 1],
-			['wide', 4, 2],
-			['b', 4, 3]
+		expect(packedCells(packed)).toEqual([
+			['music', 0, 3, 0],
+			['import', 3, 1, 0],
+			['wide', 0, 4, 1],
+			['a', 0, 2, 2],
+			['b', 2, 2, 2]
 		]);
+		expect(packed.map((p) => p.look)).toEqual(['wide', 'narrow', 'full', 'medium', 'medium']);
 	});
 
-	it('lets a short row’s last widget fill only as far as its widest allowed width, keeping its stored width', () => {
-		const [lone] = packBoard([widget('half', 'half')], 'desktop', false);
-		expect(lone).toMatchObject({ span: 2, effectiveSpan: 4, fillsRow: true, look: 'full' });
-		expect(lone.item.width).toBe('half');
-
-		const [capped] = packBoard(
-			[widget('genre', 'half', { allowedWidths: ['quarter', 'half'] })],
-			'desktop',
-			false
-		);
-		expect(capped).toMatchObject({ effectiveSpan: 2, fillsRow: false, look: 'medium' });
-	});
-
-	it('leaves a widget that cannot show out before packing in view mode, and keeps its slot while arranging', () => {
+	it('keeps each placed widget in its cell with its gaps, and closes a row with nothing to show only in view mode', () => {
 		const items = [
-			widget('music', 'three_quarter'),
-			widget('import', 'quarter', { available: false }),
-			widget('popular', 'full')
+			widget('right', 'quarter', [3, 0]),
+			widget('idle', 'full', [0, 1], { available: false }),
+			widget('middle', 'half', [1, 2])
 		];
-		const view = packBoard(items, 'desktop', false);
-		expect(spans(view)).toEqual([
-			['music', 4, 0],
-			['popular', 4, 1]
+		expect(packedCells(packBoard(items, 'desktop', false))).toEqual([
+			['right', 3, 1, 0],
+			['middle', 1, 2, 1]
 		]);
-		expect(view[0].fillsRow).toBe(true);
-
-		const arranging = packBoard(items, 'desktop', true);
-		expect(spans(arranging)).toEqual([
-			['music', 3, 0],
-			['import', 1, 0],
-			['popular', 4, 1]
+		expect(packedCells(packBoard(items, 'desktop', true))).toEqual([
+			['right', 3, 1, 0],
+			['idle', 0, 4, 1],
+			['middle', 1, 2, 2]
 		]);
 	});
 
-	it('pairs consecutive quarters 2-up on a phone and runs a lone quarter the full width', () => {
+	it('in view mode runs a widget into tracks held only by widgets that cannot show, never into a free track', () => {
+		const items = [
+			widget('music', 'three_quarter', [0, 0]),
+			widget('import', 'quarter', [3, 0], { available: false }),
+			widget('idle', 'half', [0, 1], { available: false }),
+			widget('shelf', 'half', [2, 1]),
+			widget('alone', 'quarter', [0, 2]),
+			widget('capped', 'quarter', [0, 3], { allowedWidths: ['quarter', 'half'] }),
+			widget('gone', 'three_quarter', [1, 3], { available: false })
+		];
+		const packed = packBoard(items, 'desktop', false);
+		expect(packedCells(packed)).toEqual([
+			['music', 0, 4, 0],
+			['shelf', 2, 2, 1],
+			['alone', 0, 1, 2],
+			['capped', 0, 2, 3]
+		]);
+		expect(packed[0].look).toBe('full');
+		expect(packedCells(packBoard(items, 'desktop', true)).slice(0, 2)).toEqual([
+			['music', 0, 3, 0],
+			['import', 3, 1, 0]
+		]);
+	});
+
+	it('flows a widget whose stored cell another holds into the first free cell after the one before it', () => {
+		expect(cells(placeGrid([widget('a', 'half', [0, 0]), widget('b', 'half', [1, 0])]))).toEqual([
+			['a', 0, 0],
+			['b', 2, 0]
+		]);
+	});
+
+	it('reads the rows left to right on a tablet, a right-hand widget keeping to the right track', () => {
+		const items = [
+			widget('music', 'three_quarter', [0, 0]),
+			widget('import', 'quarter', [3, 0]),
+			widget('q', 'quarter', [3, 1]),
+			widget('h', 'half', [0, 2]),
+			widget('h2', 'half', [2, 2])
+		];
+		expect(packedCells(packBoard(items, 'tablet', false))).toEqual([
+			['music', 0, 2, 0],
+			['import', 0, 1, 1],
+			['q', 1, 1, 2],
+			['h', 0, 1, 3],
+			['h2', 1, 1, 3]
+		]);
+	});
+
+	it('pairs quarters side by side on one desktop row on a phone, and runs the rest full width', () => {
 		const packed = packBoard(
 			[
-				widget('q1', 'quarter'),
-				widget('q2', 'quarter'),
-				widget('q3', 'quarter'),
-				widget('half', 'half', { allowedWidths: ['quarter', 'half'] })
+				widget('a', 'quarter', [0, 0]),
+				widget('b', 'quarter', [1, 0]),
+				widget('c', 'quarter', [3, 1]),
+				widget('d', 'half', [0, 2])
 			],
 			'phone',
 			false
 		);
-		expect(packed.map((p) => [p.item.id, p.effectiveSpan, p.paired, p.look])).toEqual([
-			['q1', 1, true, 'narrow'],
-			['q2', 1, true, 'narrow'],
-			['q3', 2, false, 'medium'],
-			['half', 2, false, 'medium']
+		expect(packedCells(packed)).toEqual([
+			['a', 0, 1, 0],
+			['b', 1, 1, 0],
+			['c', 0, 2, 1],
+			['d', 0, 2, 2]
 		]);
-		expect(packed[2].fillsRow).toBe(true);
-	});
-
-	it('gives quarters and halves one of two tablet tracks', () => {
-		const packed = packBoard(
-			[widget('q', 'quarter'), widget('h', 'half'), widget('t', 'three_quarter')],
-			'tablet',
-			false
-		);
-		expect(packed.map((p) => [p.item.id, p.effectiveSpan, p.look])).toEqual([
-			['q', 1, 'medium'],
-			['h', 1, 'medium'],
-			['t', 2, 'full']
-		]);
+		expect(packed.map((p) => p.look)).toEqual(['narrow', 'narrow', 'medium', 'medium']);
 	});
 });
 
@@ -157,35 +189,140 @@ describe('looks and covers per row', () => {
 	});
 });
 
+describe('moving widgets', () => {
+	it('drops into free tracks with every other widget staying put', () => {
+		const items = [
+			widget('x', 'full', [0, 0]),
+			widget('h', 'half', [0, 1]),
+			widget('q', 'quarter', [0, 2])
+		];
+		expect(cells(placeCell(items, 'q', 1, 2))).toEqual([
+			['x', 0, 0],
+			['h', 0, 1],
+			['q', 2, 1]
+		]);
+	});
+
+	it('moves only what a dropped widget covers down, and what those then cover', () => {
+		const items = [
+			widget('a', 'half', [0, 0]),
+			widget('b', 'half', [2, 0]),
+			widget('c', 'full', [0, 1]),
+			widget('d', 'quarter', [0, 2]),
+			widget('e', 'quarter', [3, 2]),
+			widget('m', 'quarter', [3, 3])
+		];
+		expect(cells(placeCell(items, 'm', 0, 1))).toEqual([
+			['m', 1, 0],
+			['b', 2, 0],
+			['a', 0, 1],
+			['c', 0, 2],
+			['d', 0, 3],
+			['e', 3, 3]
+		]);
+	});
+
+	it('puts a full-width widget on a new row between two others and closes the row it left', () => {
+		const items = ['x', 'y', 'z', 'w'].map((id, row) => widget(id, 'full', [0, row]));
+		expect(cells(insertRow(items, 'y', 3, 0))).toEqual([
+			['x', 0, 0],
+			['z', 0, 1],
+			['y', 0, 2],
+			['w', 0, 3]
+		]);
+	});
+
+	it('takes a narrow widget off a shared row onto a new one, its row-mate staying where it was', () => {
+		const items = [
+			widget('a', 'half', [0, 0]),
+			widget('b', 'half', [2, 0]),
+			widget('c', 'full', [0, 1])
+		];
+		expect(cells(insertRow(items, 'b', 1, 1))).toEqual([
+			['a', 0, 0],
+			['b', 1, 1],
+			['c', 0, 2]
+		]);
+	});
+
+	it('moves nothing when a widget narrows, and steps a widening one left, moving down only what it covers', () => {
+		const stacked = [widget('a', 'full', [0, 0]), widget('b', 'full', [0, 1])];
+		expect(cells(resizeTo(stacked, 'a', 'quarter', 1))).toEqual(cells(stacked));
+
+		const row = [widget('b', 'quarter', [1, 0]), widget('a', 'quarter', [3, 0])];
+		expect(cells(resizeTo(row, 'a', 'half', 1))).toEqual([
+			['b', 1, 0],
+			['a', 2, 0]
+		]);
+		expect(cells(resizeTo(row, 'a', 'full', 1))).toEqual([
+			['a', 0, 0],
+			['b', 1, 1]
+		]);
+	});
+});
+
 describe('carrying a widget', () => {
-	// Two halves on the first row, a full one under them.
-	const slots: SlotBox[] = [
-		{ left: 0, top: 0, width: 400, height: 200, fullRow: false },
-		{ left: 428, top: 0, width: 400, height: 200, fullRow: false },
-		{ left: 0, top: 232, width: 828, height: 300, fullRow: true }
-	];
+	// three rows, 44px apart; tracks 250px with 28px gaps
+	const geometry: DropGeometry = {
+		rows: [
+			{ row: 0, top: 0, bottom: 200 },
+			{ row: 1, top: 244, bottom: 544 },
+			{ row: 2, top: 588, bottom: 700 }
+		],
+		trackPx: 250,
+		gapPx: 28
+	};
 
-	it('takes a new place only once the pointer crosses a slot’s midpoint', () => {
-		expect(findInsertIndex(slots, 500, 100, 0)).toBeNull();
-		expect(findInsertIndex(slots, 700, 100, 0)).toBe(1);
-		expect(findInsertIndex(slots, 100, 100, 0)).toBeNull();
-		expect(findInsertIndex(slots, 100, 100, 2)).toBe(0);
+	it('always puts a full-width widget between rows, by which half of a row the pointer is over', () => {
+		const items = ['x', 'y', 'z'].map((id, row) => widget(id, 'full', [0, row]));
+		const at = (y: number) => findDropTarget(geometry, items, 'z', 500, y);
+		expect(at(-30)).toEqual({ kind: 'insert-row', beforeRow: 0, col: 0 });
+		expect(at(80)).toEqual({ kind: 'insert-row', beforeRow: 0, col: 0 });
+		expect(at(150)).toEqual({ kind: 'insert-row', beforeRow: 1, col: 0 });
+		expect(at(222)).toEqual({ kind: 'insert-row', beforeRow: 1, col: 0 });
+		expect(at(300)).toEqual({ kind: 'insert-row', beforeRow: 1, col: 0 });
+		expect(at(400)).toBeNull();
+		expect(at(690)).toBeNull();
+		expect(cells(applyDrop(items, 'z', { kind: 'insert-row', beforeRow: 1, col: 0 }))).toEqual([
+			['x', 0, 0],
+			['z', 0, 1],
+			['y', 0, 2]
+		]);
 	});
 
-	it('reads a full-row slot’s vertical midpoint, and goes first above the board and last below it', () => {
-		expect(findInsertIndex(slots, 600, 300, 0)).toBe(1);
-		expect(findInsertIndex(slots, 600, 450, 0)).toBe(2);
-		expect(findInsertIndex(slots, 414, 100, 0)).toBeNull();
-		expect(findInsertIndex(slots, 600, -40, 2)).toBe(0);
-		expect(findInsertIndex(slots, 600, 900, 0)).toBe(2);
+	it('puts a narrow widget between rows near a row’s edge and into the tracks under the pointer elsewhere', () => {
+		const items = [
+			widget('x', 'full', [0, 0]),
+			widget('h', 'half', [0, 1]),
+			widget('q', 'quarter', [0, 2])
+		];
+		const at = (x: number, y: number) => findDropTarget(geometry, items, 'q', x, y);
+		expect(at(600, 10)).toEqual({ kind: 'insert-row', beforeRow: 0, col: 2 });
+		expect(at(600, 100)).toEqual({ kind: 'cell', row: 0, col: 2 });
+		expect(at(600, 190)).toEqual({ kind: 'insert-row', beforeRow: 1, col: 2 });
+		expect(at(600, 400)).toEqual({ kind: 'cell', row: 1, col: 2 });
+		expect(at(10, 650)).toBeNull();
+		expect(at(10, 800)).toBeNull();
+		expect(at(900, 800)).toEqual({ kind: 'insert-row', beforeRow: 3, col: 3 });
 	});
 
-	it('holds the next target back for 140ms and until the pointer moves 6px', () => {
-		expect(mayRetarget(openGate(), 0, 0, 0)).toBe(true);
-		const gate = closeGate(100, 100, 1000);
-		expect(mayRetarget(gate, 140, 100, 1100)).toBe(false);
-		expect(mayRetarget(gate, 103, 103, 1200)).toBe(false);
-		expect(mayRetarget(gate, 110, 100, 1200)).toBe(true);
+	it('drops a widget of any width straight into an empty row', () => {
+		const items = [widget('x', 'full', [0, 0]), widget('z', 'full', [0, 2])];
+		const open: DropGeometry = {
+			rows: [
+				{ row: 0, top: 0, bottom: 200 },
+				{ row: 1, top: 244, bottom: 308 },
+				{ row: 2, top: 352, bottom: 452 }
+			],
+			trackPx: 250,
+			gapPx: 28
+		};
+		expect(findDropTarget(open, items, 'z', 500, 276)).toEqual({ kind: 'cell', row: 1, col: 0 });
+		expect(findDropTarget(open, items, 'z', 500, 250)).toEqual({
+			kind: 'insert-row',
+			beforeRow: 1,
+			col: 0
+		});
 	});
 
 	it('leans with the pointer’s speed, rests at -0.6deg, stops at 2.5deg, and stays level under reduced motion', () => {
@@ -197,16 +334,16 @@ describe('carrying a widget', () => {
 		expect(stepTilt(2, 5, true)).toBe(0);
 	});
 
-	it('scrolls up to 16px a frame within 64px of the view’s edges', () => {
+	it('scrolls up to 20px a frame within 88px of the view’s edges', () => {
 		expect(autoScrollStep(400, 0, 800)).toBe(0);
-		expect(autoScrollStep(0, 0, 800)).toBe(-16);
-		expect(autoScrollStep(768, 0, 800)).toBe(8);
-		expect(autoScrollStep(900, 0, 800)).toBe(16);
+		expect(autoScrollStep(0, 0, 800)).toBe(-20);
+		expect(autoScrollStep(756, 0, 800)).toBe(10);
+		expect(autoScrollStep(900, 0, 800)).toBe(20);
 	});
 });
 
 describe('pulling the resize corner', () => {
-	const genre = widget('genre', 'half', { allowedWidths: ['quarter', 'half'], rows: 2 });
+	const genre = widget('genre', 'half', null, { allowedWidths: ['quarter', 'half'], rows: 2 });
 	const options = resizeOptions(genre, 'desktop', 1072, 28);
 	const base = {
 		width: 'half' as const,
@@ -262,45 +399,62 @@ describe('pulling the resize corner', () => {
 			'quarter',
 			'full'
 		]);
-		const card = widget('import', 'quarter', { allowedWidths: ['quarter', 'half'], maxRows: 1 });
+		const card = widget('import', 'quarter', null, {
+			allowedWidths: ['quarter', 'half'],
+			maxRows: 1
+		});
 		expect(canResize(card, 'tablet')).toBe(false);
 		expect(canResize(card, 'desktop')).toBe(true);
 	});
 });
 
 describe('the keyboard', () => {
-	const items = [
-		widget('Your Music', 'three_quarter', { maxRows: 1 }),
-		widget('Drop to import', 'quarter', { allowedWidths: ['quarter', 'half'], maxRows: 1 }),
+	const items = placeGrid([
+		widget('Your Music', 'three_quarter', null, { maxRows: 1 }),
+		widget('Drop to import', 'quarter', null, { allowedWidths: ['quarter', 'half'], maxRows: 1 }),
 		widget('Popular Now', 'full'),
 		widget('Recently Added', 'full')
-	];
+	]);
 
-	it('picks up, moves, resizes and drops with one sentence each', () => {
+	it('picks up, moves by rows and columns, resizes and drops with one sentence each', () => {
 		let state = reduceKeyboard({ items, carried: null }, { type: 'grab', id: 'Popular Now' });
-		expect(state.announcement).toBe('Popular Now picked up. 3 of 4.');
+		expect(state.announcement).toBe('Popular Now picked up. Row 2, column 1.');
 
-		state = reduceKeyboard(state, { type: 'move', delta: -1 });
-		expect(state.announcement).toBe('Moved to 2 of 4.');
-		expect(state.items.map((i) => i.id)).toEqual([
-			'Your Music',
-			'Popular Now',
-			'Drop to import',
-			'Recently Added'
+		state = reduceKeyboard(state, { type: 'move', dx: 0, dy: -1 });
+		expect(state.announcement).toBe('Row 1, column 1.');
+		expect(cells(state.items)).toEqual([
+			['Popular Now', 0, 0],
+			['Your Music', 0, 1],
+			['Drop to import', 3, 1],
+			['Recently Added', 0, 2]
 		]);
 
 		state = reduceKeyboard(state, { type: 'resizeWidth', delta: -1 });
 		expect(state.announcement).toBe('Three-quarter width, 1 row.');
 		state = reduceKeyboard(state, { type: 'resizeRows', delta: 1 });
 		expect(state.announcement).toBe('Three-quarter width, 2 rows.');
+		state = reduceKeyboard(state, { type: 'move', dx: 1, dy: 0 });
+		expect(state.announcement).toBe('Row 1, column 2.');
+		expect(reduceKeyboard(state, { type: 'move', dx: 1, dy: 0 }).announcement).toBe(
+			'Already at the right edge.'
+		);
 
 		state = reduceKeyboard(state, { type: 'drop' });
 		expect(state).toMatchObject({
 			carried: null,
 			committed: true,
-			announcement: 'Popular Now dropped at 2 of 4.'
+			announcement: 'Popular Now dropped at row 1, column 2.'
 		});
-		expect(state.items[1]).toMatchObject({ width: 'three_quarter', rows: 2 });
+		expect(state.items[0]).toMatchObject({ width: 'three_quarter', rows: 2, col: 1, row: 0 });
+	});
+
+	it('swaps places with the widget beside it, keeping the row', () => {
+		let state = reduceKeyboard({ items, carried: null }, { type: 'grab', id: 'Drop to import' });
+		state = reduceKeyboard(state, { type: 'move', dx: -1, dy: 0 });
+		expect(cells(state.items).slice(0, 2)).toEqual([
+			['Drop to import', 0, 0],
+			['Your Music', 1, 0]
+		]);
 	});
 
 	it('puts a cancelled widget back where and how it was', () => {
@@ -309,37 +463,52 @@ describe('the keyboard', () => {
 		state = reduceKeyboard(state, { type: 'resizeWidth', delta: -1 });
 		state = reduceKeyboard(state, { type: 'cancel' });
 		expect(state.items).toBe(items);
-		expect(state.announcement).toBe('Move cancelled. Popular Now is back at 3 of 4.');
+		expect(state.announcement).toBe('Move cancelled. Popular Now is back at row 2, column 1.');
 		expect(state.committed).toBe(false);
 	});
 
-	it('says where a widget cannot go instead of moving it', () => {
+	it('says where a widget cannot go, and widening moves down only what it now covers', () => {
 		let state = reduceKeyboard({ items, carried: null }, { type: 'grab', id: 'Your Music' });
-		expect(reduceKeyboard(state, { type: 'move', delta: -1 }).announcement).toBe('Already first.');
+		expect(reduceKeyboard(state, { type: 'move', dx: -1, dy: 0 }).announcement).toBe(
+			'Already at the left edge.'
+		);
 		expect(reduceKeyboard(state, { type: 'resizeRows', delta: 1 }).announcement).toBe(
 			'This one has one row.'
 		);
-		state = reduceKeyboard({ items, carried: null }, { type: 'grab', id: 'Drop to import' });
-		expect(reduceKeyboard(state, { type: 'resizeWidth', delta: 1 }).announcement).toBe(
-			'Half width.'
+		state = reduceKeyboard({ items, carried: null }, { type: 'grab', id: 'Recently Added' });
+		expect(reduceKeyboard(state, { type: 'move', dx: 0, dy: 1 }).announcement).toBe(
+			'Already at the bottom.'
 		);
+		state = reduceKeyboard({ items, carried: null }, { type: 'grab', id: 'Drop to import' });
 		expect(reduceKeyboard(state, { type: 'resizeWidth', delta: -1 }).announcement).toBe(
 			'Already as narrow as it goes.'
 		);
+		const wider = reduceKeyboard(state, { type: 'resizeWidth', delta: 1 });
+		expect(wider.announcement).toBe('Half width.');
+		expect(cells(wider.items)).toEqual([
+			['Drop to import', 2, 0],
+			['Your Music', 0, 1],
+			['Popular Now', 0, 2],
+			['Recently Added', 0, 3]
+		]);
 		expect(reduceKeyboard(state, { type: 'drop' }).committed).toBe(false);
 	});
 });
 
 describe('phone slips', () => {
-	const items = [
+	const items = placeGrid([
 		widget('a', 'full'),
-		widget('b', 'quarter', { allowedWidths: ['quarter', 'half'] }),
+		widget('b', 'quarter', null, { allowedWidths: ['quarter', 'half'] }),
 		widget('c', 'full')
-	];
+	]);
 
 	it('moves a slip up and down one place, and not past the ends', () => {
 		const up = reduceSlips(items, { type: 'moveUp', id: 'b' });
-		expect(up.items.map((i) => i.id)).toEqual(['b', 'a', 'c']);
+		expect(cells(up.items)).toEqual([
+			['b', 0, 0],
+			['a', 0, 1],
+			['c', 0, 2]
+		]);
 		expect(up.announcement).toBe('b moved to 1 of 3.');
 		expect(reduceSlips(items, { type: 'moveDown', id: 'c' })).toMatchObject({
 			changed: false,

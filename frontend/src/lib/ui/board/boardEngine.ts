@@ -1,23 +1,31 @@
 // The arranging rules, with no Svelte and no DOM in them: where a carried
-// widget lands, how it tilts, how a pulled corner snaps to an allowed size,
-// and what each key and each phone slip button does to the list and says out
-// loud. BoardEditor feeds it numbers it measured once and writes back what it
-// returns, so nothing here reads layout.
+// widget would land and what that does to the others, how it tilts, how a
+// pulled corner snaps to an allowed size, and what each key and each phone
+// slip button does to the board and says out loud. BoardEditor feeds it
+// numbers it measured once and writes back what it returns, so nothing here
+// reads layout. Every list it takes and gives back is placed (each widget
+// has its desktop `col` and `row`) and in reading order.
 
-import { BOARD_WIDTHS, spanFor, tracksFor, type BoardBreakpoint } from './layout';
+import {
+	BOARD_WIDTHS,
+	DESKTOP_TRACKS,
+	byPlace,
+	desktopSpan,
+	spanFor,
+	tracksFor,
+	type BoardBreakpoint
+} from './layout';
 import type { BoardItemMeta, BoardWidth } from './layout';
 
 /** A mouse or pen picks a widget up after this much travel; a touch at once. */
 export const DRAG_THRESHOLD_PX = 4;
 /** A phone slip's body picks up after this long a hold. */
 export const SLIP_HOLD_MS = 350;
-/** After a reflow, no new target until the pointer moved this far... */
-export const RETARGET_HYSTERESIS_PX = 6;
-/** ...and this long has passed. */
-export const SWAP_COOLDOWN_MS = 140;
 /** Auto-scroll starts this close to the top or bottom of the view. */
-export const AUTO_SCROLL_EDGE_PX = 64;
-export const AUTO_SCROLL_MAX_PX = 16;
+export const AUTO_SCROLL_EDGE_PX = 88;
+export const AUTO_SCROLL_MAX_PX = 20;
+/** A narrow widget carried this close to a row's top or bottom edge goes between rows. */
+export const ROW_EDGE_PX = 20;
 
 export const REST_TILT_DEG = -0.6;
 export const MAX_TILT_DEG = 2.5;
@@ -74,19 +82,22 @@ function hasRowChoice(item: BoardItemMeta): boolean {
 }
 
 /** "half width, 2 rows"; a widget with one row leaves the rows out. */
-export function sizeWords(item: BoardItemMeta, fillsRow = false): string {
+export function sizeWords(item: BoardItemMeta): string {
 	let words = WIDTH_WORDS[item.width];
 	if (hasRowChoice(item)) words += `, ${rowsWord(item.rows)}`;
-	if (fillsRow) words += ', fills its row';
 	return words;
 }
 
-/** What a tape prints after the name: "1/2 · 2R · Fills row". */
-export function tapeSize(item: BoardItemMeta, fillsRow: boolean): string {
+/** What a tape prints after the name: "1/2 · 2R". */
+export function tapeSize(item: BoardItemMeta): string {
 	const parts = [WIDTH_SHORT[item.width]];
 	if (hasRowChoice(item)) parts.push(`${item.rows}R`);
-	if (fillsRow) parts.push('Fills row');
 	return parts.join(DOT);
+}
+
+/** "row 2, column 3", counted from 1. */
+export function placeWords(item: Pick<BoardItemMeta, 'col' | 'row'>): string {
+	return `row ${(item.row ?? 0) + 1}, column ${(item.col ?? 0) + 1}`;
 }
 
 /** A phone slip's size line: "Full · 1 row", "1/4 · Paired". */
@@ -114,74 +125,241 @@ export function widthChoices(item: BoardItemMeta): { value: BoardWidth; label: s
 	}));
 }
 
-// ---- carrying a widget with the pointer ----
+// ---- the board's moves ----
 
-/** A slot's layout box, in the board's own coordinates. */
-export interface SlotBox {
-	left: number;
-	top: number;
-	width: number;
-	height: number;
-	/** It spans every track, so before and after go by height, not width. */
-	fullRow: boolean;
+const colOf = (item: BoardItemMeta) => item.col ?? 0;
+const rowOf = (item: BoardItemMeta) => item.row ?? 0;
+const spanOf = (item: BoardItemMeta) => desktopSpan(item.width);
+
+function overlaps(a: BoardItemMeta, b: BoardItemMeta): boolean {
+	return colOf(a) < colOf(b) + spanOf(b) && colOf(b) < colOf(a) + spanOf(a);
+}
+
+function alone<T extends BoardItemMeta>(items: readonly T[], item: T): boolean {
+	return !items.some((each) => each.id !== item.id && rowOf(each) === rowOf(item));
+}
+
+function lastRow(items: readonly BoardItemMeta[]): number {
+	return items.reduce((deepest, item) => Math.max(deepest, rowOf(item)), -1);
+}
+
+/** Whether `item` would fit at this row and column with nothing under it. */
+export function fitsAt<T extends BoardItemMeta>(
+	items: readonly T[],
+	item: T,
+	row: number,
+	col: number
+): boolean {
+	const probe = { ...item, row, col };
+	return !items.some((each) => each.id !== item.id && rowOf(each) === row && overlaps(each, probe));
+}
+
+/** Whether two placed lists lay out the same board. */
+export function sameLayout<T extends BoardItemMeta>(a: readonly T[], b: readonly T[]): boolean {
+	if (a.length !== b.length) return false;
+	const before = new Map(b.map((item) => [item.id, item]));
+	return a.every((item) => {
+		const was = before.get(item.id);
+		return (
+			was !== undefined &&
+			was.width === item.width &&
+			was.rows === item.rows &&
+			colOf(was) === colOf(item) &&
+			rowOf(was) === rowOf(item)
+		);
+	});
+}
+
+// Each widget `moved` now covers goes down a row, and each those then
+// cover, row by row; nothing it does not cover moves.
+function pushDown<T extends BoardItemMeta>(list: T[], moved: T) {
+	let row = rowOf(moved);
+	let going = list.filter(
+		(each) => each.id !== moved.id && rowOf(each) === row && overlaps(each, moved)
+	);
+	while (going.length > 0) {
+		row += 1;
+		const below = list.filter(
+			(each) =>
+				each.id !== moved.id &&
+				rowOf(each) === row &&
+				!going.includes(each) &&
+				going.some((mover) => overlaps(each, mover))
+		);
+		for (const each of going) each.row = row;
+		going = below;
+	}
+}
+
+function closeRow<T extends BoardItemMeta>(list: T[], row: number) {
+	if (list.some((each) => rowOf(each) === row)) return;
+	for (const each of list) if (rowOf(each) > row) each.row = rowOf(each) - 1;
+}
+
+function edit<T extends BoardItemMeta>(items: readonly T[], id: string) {
+	const list = items.map((item) => ({ ...item }));
+	const moved = list.find((item) => item.id === id);
+	return { list, moved };
 }
 
 /**
- * The place a carried widget would take, from where the pointer is over the
- * slots' boxes, measured once and kept: crossing a slot's midpoint (its
- * horizontal one, or its vertical one for a slot that spans the row) puts the
- * carried widget on that side of it. Above every slot is first, below every
- * slot is last. Null when nothing would change.
+ * A new row before `beforeRow` holding only the widget, at `col`: every
+ * widget on that row and below goes down one, keeping its column. A row the
+ * widget leaves empty closes up.
  */
-export function findInsertIndex(
-	slots: readonly SlotBox[],
+export function insertRow<T extends BoardItemMeta>(
+	items: readonly T[],
+	id: string,
+	beforeRow: number,
+	col: number
+): T[] {
+	const { list, moved } = edit(items, id);
+	if (!moved) return items.slice();
+	const was = rowOf(moved);
+	for (const each of list)
+		if (each !== moved && rowOf(each) >= beforeRow) each.row = rowOf(each) + 1;
+	moved.row = beforeRow;
+	moved.col = Math.min(Math.max(col, 0), DESKTOP_TRACKS - spanOf(moved));
+	closeRow(list, was >= beforeRow ? was + 1 : was);
+	return list.sort(byPlace);
+}
+
+/**
+ * The widget at this row and column. Into empty tracks nothing else moves;
+ * a widget it covers goes down out of its way. With `tidy`, a row it leaves
+ * empty closes up; without, the row stays while arranging, so nothing below
+ * jumps.
+ */
+export function placeCell<T extends BoardItemMeta>(
+	items: readonly T[],
+	id: string,
+	row: number,
+	col: number,
+	tidy = false
+): T[] {
+	const { list, moved } = edit(items, id);
+	if (!moved) return items.slice();
+	const was = rowOf(moved);
+	moved.row = row;
+	moved.col = Math.min(Math.max(col, 0), DESKTOP_TRACKS - spanOf(moved));
+	pushDown(list, moved);
+	if (tidy && was !== row) closeRow(list, was);
+	return list.sort(byPlace);
+}
+
+/** A new width and rows: a wider widget steps left to fit and moves what it now covers down. */
+export function resizeTo<T extends BoardItemMeta>(
+	items: readonly T[],
+	id: string,
+	width: BoardWidth,
+	rows: number
+): T[] {
+	const { list, moved } = edit(items, id);
+	if (!moved) return items.slice();
+	moved.width = width;
+	moved.rows = rows;
+	moved.col = Math.min(colOf(moved), DESKTOP_TRACKS - spanOf(moved));
+	pushDown(list, moved);
+	return list.sort(byPlace);
+}
+
+/**
+ * The widget moved to `to` in reading order, as a phone slip moves: onto a
+ * row of its own just above the widget it now comes before, or just below
+ * the row of the one it now comes after.
+ */
+export function moveToIndex<T extends BoardItemMeta>(
+	items: readonly T[],
+	id: string,
+	to: number
+): T[] {
+	const from = items.findIndex((item) => item.id === id);
+	if (from < 0 || to === from) return items.slice();
+	const item = items[from];
+	const others = items.filter((each) => each.id !== id);
+	if (to < from) return insertRow(items, id, rowOf(others[to]), colOf(item));
+	return insertRow(items, id, rowOf(others[to - 1]) + 1, colOf(item));
+}
+
+// ---- carrying a widget with the pointer ----
+
+/** One desktop row's band, in the board's own coordinates. */
+export interface RowBand {
+	row: number;
+	top: number;
+	bottom: number;
+}
+
+/** The board as measured when a widget was picked up. */
+export interface DropGeometry {
+	/** Every row from 0 to the last, empty ones included, top to bottom. */
+	rows: readonly RowBand[];
+	trackPx: number;
+	gapPx: number;
+}
+
+export type DropTarget =
+	| { kind: 'insert-row'; beforeRow: number; col: number }
+	| { kind: 'cell'; row: number; col: number };
+
+/**
+ * Where a carried widget would land, from the pointer over the board. A
+ * full-width widget goes between rows: the top half of a row puts it above,
+ * the bottom half below. A narrower one goes between rows within 20px of a
+ * row's edge, and into that row's tracks under the pointer anywhere else,
+ * as does any widget over an empty row; below the last row is a new row.
+ * Null when nothing would change.
+ */
+export function findDropTarget<T extends BoardItemMeta>(
+	geometry: DropGeometry,
+	items: readonly T[],
+	id: string,
 	x: number,
-	y: number,
-	from: number
-): number | null {
-	if (from < 0 || from >= slots.length) return null;
-	let top = Infinity;
-	let bottom = -Infinity;
-	for (let i = 0; i < slots.length; i += 1) {
-		const slot = slots[i];
-		top = Math.min(top, slot.top);
-		bottom = Math.max(bottom, slot.top + slot.height);
-		const inside =
-			x >= slot.left && x <= slot.left + slot.width && y >= slot.top && y <= slot.top + slot.height;
-		if (!inside) continue;
-		if (i === from) return null;
-		const before = slot.fullRow ? y < slot.top + slot.height / 2 : x < slot.left + slot.width / 2;
-		let to = i + (before ? 0 : 1);
-		if (from < to) to -= 1;
-		return to === from ? null : to;
+	y: number
+): DropTarget | null {
+	const item = items.find((each) => each.id === id);
+	const { rows } = geometry;
+	if (!item || rows.length === 0) return null;
+	const span = spanOf(item);
+	const col = Math.min(
+		Math.max(Math.floor(x / (geometry.trackPx + geometry.gapPx)), 0),
+		DESKTOP_TRACKS - span
+	);
+	let target: DropTarget = { kind: 'insert-row', beforeRow: rows[rows.length - 1].row + 1, col };
+	for (const band of rows) {
+		// an empty row takes a widget of any width straight into it
+		const open = !items.some((each) => each.id !== id && rowOf(each) === band.row);
+		const edge =
+			span >= DESKTOP_TRACKS && !open
+				? (band.bottom - band.top) / 2
+				: Math.min(ROW_EDGE_PX, (band.bottom - band.top) / 4);
+		if (y < band.top + edge) {
+			target = { kind: 'insert-row', beforeRow: band.row, col };
+			break;
+		}
+		if ((open || span < DESKTOP_TRACKS) && y <= band.bottom - edge) {
+			target = { kind: 'cell', row: band.row, col };
+			break;
+		}
 	}
-	if (y < top) return from === 0 ? null : 0;
-	if (y > bottom) return from === slots.length - 1 ? null : slots.length - 1;
-	return null;
+	const row = rowOf(item);
+	const same =
+		col === colOf(item) &&
+		(target.kind === 'cell'
+			? target.row === row
+			: alone(items, item) && (target.beforeRow === row || target.beforeRow === row + 1));
+	return same ? null : target;
 }
 
-/** Holds a new target back for a moment after each reflow. */
-export interface RetargetGate {
-	lockedUntil: number;
-	x: number;
-	y: number;
-	armed: boolean;
-}
-
-export function openGate(): RetargetGate {
-	return { lockedUntil: 0, x: 0, y: 0, armed: false };
-}
-
-/** A new target may be taken once the cooldown is over and the pointer moved. */
-export function mayRetarget(gate: RetargetGate, x: number, y: number, now: number): boolean {
-	if (now < gate.lockedUntil) return false;
-	if (gate.armed && Math.hypot(x - gate.x, y - gate.y) < RETARGET_HYSTERESIS_PX) return false;
-	return true;
-}
-
-/** Closes the gate after a reflow, at the pointer's place and time. */
-export function closeGate(x: number, y: number, now: number): RetargetGate {
-	return { lockedUntil: now + SWAP_COOLDOWN_MS, x, y, armed: true };
+/** The board once a carried widget lands on its target. */
+export function applyDrop<T extends BoardItemMeta>(
+	items: readonly T[],
+	id: string,
+	target: DropTarget
+): T[] {
+	return target.kind === 'insert-row'
+		? insertRow(items, id, target.beforeRow, target.col)
+		: placeCell(items, id, target.row, target.col);
 }
 
 /** The pointer's sideways speed in px/ms, smoothed over the last moves. */
@@ -212,14 +390,6 @@ export function autoScrollStep(y: number, viewTop: number, viewBottom: number): 
 		return Math.min(AUTO_SCROLL_MAX_PX, depth * AUTO_SCROLL_MAX_PX);
 	}
 	return 0;
-}
-
-/** A copy of the list with one entry moved from one place to another. */
-export function moveInList<T>(list: readonly T[], from: number, to: number): T[] {
-	const next = list.slice();
-	const [moved] = next.splice(from, 1);
-	next.splice(to, 0, moved);
-	return next;
 }
 
 // ---- pulling the corner ----
@@ -357,7 +527,7 @@ export function computeResizeSnap(input: ResizeInput): ResizeSnap {
 
 // ---- the keyboard ----
 
-/** The widget picked up from the keyboard, and the list as it was. */
+/** The widget picked up from the keyboard, and the board as it was. */
 export interface Carried<T extends BoardItemMeta> {
 	id: string;
 	origin: readonly T[];
@@ -365,7 +535,7 @@ export interface Carried<T extends BoardItemMeta> {
 
 export type KeyboardAction =
 	| { type: 'grab'; id: string }
-	| { type: 'move'; delta: number }
+	| { type: 'move'; dx: number; dy: number }
 	| { type: 'moveEdge'; edge: 'start' | 'end' }
 	| { type: 'resizeWidth'; delta: number }
 	| { type: 'resizeRows'; delta: number }
@@ -380,15 +550,8 @@ export interface KeyboardState<T extends BoardItemMeta> {
 export interface KeyboardResult<T extends BoardItemMeta> extends KeyboardState<T> {
 	/** One sentence for the board's status line; empty when nothing happened. */
 	announcement: string;
-	/** On a drop that changed something: `items` is the list to keep. */
+	/** On a drop that changed something: `items` is the board to keep. */
 	committed: boolean;
-}
-
-function sameList<T extends BoardItemMeta>(a: readonly T[], b: readonly T[]): boolean {
-	if (a.length !== b.length) return false;
-	return a.every(
-		(item, i) => item.id === b[i].id && item.width === b[i].width && item.rows === b[i].rows
-	);
 }
 
 export interface SizeStep<T extends BoardItemMeta> {
@@ -408,12 +571,12 @@ export function stepSize<T extends BoardItemMeta>(
 	axis: 'width' | 'rows',
 	delta: number
 ): SizeStep<T> {
-	const index = items.findIndex((item) => item.id === id);
-	if (index < 0) return { items, changed: false, announcement: '' };
-	const item = items[index];
-	let next: T;
+	const item = items.find((each) => each.id === id);
+	if (!item) return { items, changed: false, announcement: '' };
+	let width = item.width;
+	let rows = item.rows;
 	if (axis === 'width') {
-		const widths = BOARD_WIDTHS.filter((width) => item.allowedWidths.includes(width));
+		const widths = BOARD_WIDTHS.filter((each) => item.allowedWidths.includes(each));
 		if (widths.length < 2)
 			return { items, changed: false, announcement: 'This one has one width.' };
 		const at = widths.indexOf(item.width) + delta;
@@ -421,32 +584,74 @@ export function stepSize<T extends BoardItemMeta>(
 		if (at >= widths.length) {
 			return { items, changed: false, announcement: 'Already as wide as it goes.' };
 		}
-		next = { ...item, width: widths[at] };
+		width = widths[at];
 	} else {
 		if (!hasRowChoice(item))
 			return { items, changed: false, announcement: 'This one has one row.' };
-		const rows = item.rows + delta;
+		rows = item.rows + delta;
 		if (rows < item.minRows) {
 			return { items, changed: false, announcement: `Already ${rowsWord(item.minRows)}.` };
 		}
 		if (rows > item.maxRows) {
 			return { items, changed: false, announcement: `Already ${rowsWord(item.maxRows)}.` };
 		}
-		next = { ...item, rows };
 	}
-	const list = items.slice();
-	list[index] = next;
+	const list = resizeTo(items, id, width, rows);
+	const next = list.find((each) => each.id === id) ?? item;
 	return { items: list, changed: true, announcement: `${sentence(sizeWords(next))}.` };
 }
 
+// One column left or right: into free tracks, or past the widget beside it,
+// the two swapping places.
+function stepSideways<T extends BoardItemMeta>(items: readonly T[], item: T, dx: number): T[] {
+	const col = colOf(item) + dx;
+	if (fitsAt(items, item, rowOf(item), col)) return placeCell(items, item.id, rowOf(item), col);
+	const { list, moved } = edit(items, item.id);
+	const beside = list.find(
+		(each) =>
+			each.id !== item.id &&
+			rowOf(each) === rowOf(item) &&
+			(dx > 0
+				? colOf(each) === colOf(item) + spanOf(item)
+				: colOf(each) + spanOf(each) === colOf(item))
+	);
+	if (!moved || !beside) return items.slice();
+	if (dx > 0) {
+		beside.col = colOf(item);
+		moved.col = colOf(item) + spanOf(beside);
+	} else {
+		moved.col = colOf(beside);
+		beside.col = colOf(beside) + spanOf(item);
+	}
+	return list.sort(byPlace);
+}
+
+// One row up or down: into the free tracks under it on the next row, else
+// onto a row of its own past that row.
+function stepVertical<T extends BoardItemMeta>(items: readonly T[], item: T, dy: number): T[] {
+	const row = rowOf(item);
+	const col = colOf(item);
+	const only = alone(items, item);
+	const to = row + dy;
+	if (to < 0 || to > lastRow(items)) {
+		if (only) return items.slice();
+		return insertRow(items, item.id, dy < 0 ? 0 : row + 1, col);
+	}
+	if (fitsAt(items, item, to, col)) return placeCell(items, item.id, to, col, true);
+	if (dy > 0) return insertRow(items, item.id, only ? row + 2 : row + 1, col);
+	return insertRow(items, item.id, only ? row - 1 : row, col);
+}
+
 function placeOf<T extends BoardItemMeta>(items: readonly T[], id: string): string {
-	return `${items.findIndex((item) => item.id === id) + 1} of ${items.length}`;
+	const item = items.find((each) => each.id === id);
+	return item ? placeWords(item) : '';
 }
 
 /**
  * The keyboard on a widget's tape: Space or Enter picks it up and drops it,
- * the arrows move it one place, Home and End to the ends, Shift and the
- * arrows resize it, and Escape puts it back where and how it was.
+ * the arrows move it a column or a row, Home and End to the top and bottom,
+ * Shift and the arrows resize it, and Escape puts it back where and how it
+ * was.
  */
 export function reduceKeyboard<T extends BoardItemMeta>(
 	state: KeyboardState<T>,
@@ -461,31 +666,40 @@ export function reduceKeyboard<T extends BoardItemMeta>(
 		return {
 			items,
 			carried: { id: item.id, origin: items },
-			announcement: `${item.title} picked up. ${placeOf(items, item.id)}.`,
+			announcement: `${item.title} picked up. ${sentence(placeWords(item))}.`,
 			committed: false
 		};
 	}
 	if (!carried) return quiet;
-	const from = items.findIndex((item) => item.id === carried.id);
-	if (from < 0) return { ...quiet, carried: null };
-	const title = items[from].title;
+	const item = items.find((each) => each.id === carried.id);
+	if (!item) return { ...quiet, carried: null };
+	const title = item.title;
 
 	switch (action.type) {
 		case 'move':
 		case 'moveEdge': {
-			const to =
-				action.type === 'move'
-					? clamp(from + action.delta, 0, items.length - 1)
-					: action.edge === 'start'
-						? 0
-						: items.length - 1;
-			if (to === from) {
-				return { ...quiet, announcement: to === 0 ? 'Already first.' : 'Already last.' };
+			let next: T[];
+			let stuck: string;
+			if (action.type === 'moveEdge') {
+				const top = action.edge === 'start';
+				next = insertRow(items, item.id, top ? 0 : lastRow(items) + 1, colOf(item));
+				stuck = top ? 'Already at the top.' : 'Already at the bottom.';
+			} else if (action.dx !== 0) {
+				const col = colOf(item) + action.dx;
+				const edgeWord = action.dx < 0 ? 'Already at the left edge.' : 'Already at the right edge.';
+				if (col < 0 || col + spanOf(item) > DESKTOP_TRACKS)
+					return { ...quiet, announcement: edgeWord };
+				next = stepSideways(items, item, action.dx);
+				stuck = edgeWord;
+			} else {
+				next = stepVertical(items, item, action.dy);
+				stuck = action.dy < 0 ? 'Already at the top.' : 'Already at the bottom.';
 			}
+			if (sameLayout(next, items)) return { ...quiet, announcement: stuck };
 			return {
-				items: moveInList(items, from, to),
+				items: next,
 				carried,
-				announcement: `Moved to ${to + 1} of ${items.length}.`,
+				announcement: `${sentence(placeOf(next, item.id))}.`,
 				committed: false
 			};
 		}
@@ -504,7 +718,7 @@ export function reduceKeyboard<T extends BoardItemMeta>(
 				items,
 				carried: null,
 				announcement: `${title} dropped at ${placeOf(items, carried.id)}.`,
-				committed: !sameList(items, carried.origin)
+				committed: !sameLayout(items, carried.origin)
 			};
 		case 'cancel':
 			return {
@@ -550,20 +764,20 @@ export function reduceSlips<T extends BoardItemMeta>(
 			const to = index + (action.type === 'moveUp' ? -1 : 1);
 			if (to < 0) return { items, changed: false, announcement: 'Already first.' };
 			if (to >= items.length) return { items, changed: false, announcement: 'Already last.' };
+			const list = moveToIndex(items, item.id, to);
+			const at = list.findIndex((each) => each.id === item.id);
 			return {
-				items: moveInList(items, index, to),
+				items: list,
 				changed: true,
-				announcement: `${item.title} moved to ${to + 1} of ${items.length}.`
+				announcement: `${item.title} moved to ${at + 1} of ${items.length}.`
 			};
 		}
 		case 'setWidth': {
 			if (!item.allowedWidths.includes(action.width) || action.width === item.width) {
 				return { items, changed: false, announcement: '' };
 			}
-			const list = items.slice();
-			list[index] = { ...item, width: action.width };
 			return {
-				items: list,
+				items: resizeTo(items, item.id, action.width, item.rows),
 				changed: true,
 				announcement: `${item.title}: ${WIDTH_WORDS[action.width]}.`
 			};

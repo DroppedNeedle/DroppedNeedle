@@ -11,11 +11,17 @@ use utoipa::ToSchema;
 /// Current page layout document schema version.
 pub const DOCUMENT_VERSION: u8 = 1;
 
+/// Tracks across a desktop board, the grid `col` is counted on.
+pub const DESKTOP_TRACKS: usize = 4;
+
+/// The deepest desktop row a widget may be placed on.
+pub const MAX_ROW: u16 = 200;
+
 fn default_true() -> bool {
     true
 }
 
-/// Desktop track width of a widget on the 4-track snap-flow board.
+/// Desktop track width of a widget on the 4-track board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WidgetWidth {
@@ -27,6 +33,19 @@ pub enum WidgetWidth {
     ThreeQuarter,
     /// Full 4 tracks on desktop, 2 of 2 on tablet, full width on phone.
     Full,
+}
+
+impl WidgetWidth {
+    /// Desktop tracks this width spans.
+    #[must_use]
+    pub const fn desktop_tracks(self) -> usize {
+        match self {
+            Self::Quarter => 1,
+            Self::Half => 2,
+            Self::ThreeQuarter => 3,
+            Self::Full => 4,
+        }
+    }
 }
 
 /// Built-in Home board widgets (4 entry cards and 13 catalog shelves).
@@ -164,7 +183,7 @@ impl BuiltinHomeWidget {
         }
     }
 
-    /// Default board item for this built-in widget.
+    /// Default board item for this built-in widget, unplaced.
     #[must_use]
     pub fn default_item(self) -> BoardItem {
         BoardItem::Builtin {
@@ -172,6 +191,8 @@ impl BuiltinHomeWidget {
             widget: self,
             width: self.default_width(),
             rows: self.default_rows(),
+            col: None,
+            row: None,
         }
     }
 }
@@ -361,6 +382,14 @@ pub enum BoardItem {
         width: WidgetWidth,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<u8>,
+        /// Desktop column the widget starts on (`0..=3`), set with `row`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 3)]
+        col: Option<u8>,
+        /// Desktop grid row (`0..=200`), set with `col`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 200)]
+        row: Option<u16>,
     },
     /// A user- or admin-configured custom widget.
     Custom {
@@ -368,6 +397,14 @@ pub enum BoardItem {
         width: WidgetWidth,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<u8>,
+        /// Desktop column the widget starts on (`0..=3`), set with `row`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 3)]
+        col: Option<u8>,
+        /// Desktop grid row (`0..=200`), set with `col`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 200)]
+        row: Option<u16>,
         config: CustomWidgetConfig,
     },
 }
@@ -397,6 +434,28 @@ impl BoardItem {
         }
     }
 
+    /// Desktop column and row, when the widget is placed.
+    #[must_use]
+    pub const fn place(&self) -> (Option<u8>, Option<u16>) {
+        match self {
+            Self::Builtin { col, row, .. } | Self::Custom { col, row, .. } => (*col, *row),
+        }
+    }
+
+    /// Sets or clears the desktop column and row together.
+    pub const fn set_place(&mut self, place: Option<(u8, u16)>) {
+        let (new_col, new_row) = match place {
+            Some((col, row)) => (Some(col), Some(row)),
+            None => (None, None),
+        };
+        match self {
+            Self::Builtin { col, row, .. } | Self::Custom { col, row, .. } => {
+                *col = new_col;
+                *row = new_row;
+            }
+        }
+    }
+
     /// Annotate this item with viewer availability without removing saved slots.
     #[must_use]
     pub fn resolve(
@@ -410,11 +469,15 @@ impl BoardItem {
                 widget,
                 width,
                 rows,
+                col,
+                row,
             } => ResolvedBoardItem::Builtin {
                 id,
                 widget,
                 width,
                 rows,
+                col,
+                row,
                 available,
                 unavailable_reason,
             },
@@ -422,11 +485,15 @@ impl BoardItem {
                 id,
                 width,
                 rows,
+                col,
+                row,
                 config,
             } => ResolvedBoardItem::Custom {
                 id,
                 width,
                 rows,
+                col,
+                row,
                 config,
                 available,
                 unavailable_reason,
@@ -477,6 +544,14 @@ pub enum ResolvedBoardItem {
         width: WidgetWidth,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<u8>,
+        /// Desktop column the widget starts on (`0..=3`), set with `row`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 3)]
+        col: Option<u8>,
+        /// Desktop grid row (`0..=200`), set with `col`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 200)]
+        row: Option<u16>,
         available: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unavailable_reason: Option<UnavailableReason>,
@@ -487,6 +562,14 @@ pub enum ResolvedBoardItem {
         width: WidgetWidth,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<u8>,
+        /// Desktop column the widget starts on (`0..=3`), set with `row`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 3)]
+        col: Option<u8>,
+        /// Desktop grid row (`0..=200`), set with `col`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(maximum = 200)]
+        row: Option<u16>,
         config: CustomWidgetConfig,
         available: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -630,16 +713,30 @@ pub struct ResetAllPersonalLayoutsResponse {
     pub cleared_users: u64,
 }
 
-/// Built-in default Home layout matching the factory order and default widths.
+/// Built-in default Home layout matching the factory order and default widths:
+/// Your Music beside the drop zone on the first row, then one widget a row.
 #[must_use]
 pub fn default_home_document() -> PageLayoutDocument {
+    let mut items: Vec<BoardItem> = BuiltinHomeWidget::ALL
+        .into_iter()
+        .map(BuiltinHomeWidget::default_item)
+        .collect();
+    let mut row: u16 = 0;
+    let mut used = 0usize;
+    for item in &mut items {
+        let span = item.width().desktop_tracks();
+        if used + span > DESKTOP_TRACKS {
+            row += 1;
+            used = 0;
+        }
+        let col = u8::try_from(used).unwrap_or(0);
+        item.set_place(Some((col, row)));
+        used += span;
+    }
     PageLayoutDocument {
         version: DOCUMENT_VERSION,
         show_year_in_review: true,
-        items: BuiltinHomeWidget::ALL
-            .into_iter()
-            .map(BuiltinHomeWidget::default_item)
-            .collect(),
+        items,
         hidden: Vec::new(),
     }
 }
@@ -654,8 +751,17 @@ pub fn default_document(page: PageKey) -> PageLayoutDocument {
 
 /// Auto-merge any built-in widget in [`BuiltinHomeWidget::ALL`] that appears in
 /// neither `doc.items` nor `doc.hidden` into its registry anchor position.
+/// On a board whose widgets are placed, each one merged goes on a new row of
+/// its own below the last, so it covers nothing a person placed; on an
+/// unplaced board it stays unplaced and the board flows it in list order.
 /// Returns the set of built-in widgets that were inserted.
 pub fn merge_missing_builtins(doc: &mut PageLayoutDocument) -> HashSet<BuiltinHomeWidget> {
+    let mut next_row = doc
+        .items
+        .iter()
+        .filter_map(|item| item.place().1)
+        .max()
+        .map(|last| last.saturating_add(1));
     let mut present: HashSet<BuiltinHomeWidget> = doc
         .items
         .iter()
@@ -674,12 +780,18 @@ pub fn merge_missing_builtins(doc: &mut PageLayoutDocument) -> HashSet<BuiltinHo
         }
         let id = unique_builtin_id(widget, &used_ids);
         used_ids.insert(id.clone());
-        let item = BoardItem::Builtin {
+        let mut item = BoardItem::Builtin {
             id,
             widget,
             width: widget.default_width(),
             rows: widget.default_rows(),
+            col: None,
+            row: None,
         };
+        if let Some(row) = next_row.filter(|row| *row <= MAX_ROW) {
+            item.set_place(Some((0, row)));
+            next_row = Some(row + 1);
+        }
 
         // Anchor immediately after the nearest preceding registry built-in
         // already on the board; else immediately before the nearest following

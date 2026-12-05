@@ -87,7 +87,7 @@
 		});
 	}
 
-	// ---- the board's slots, in the draft's order while nothing is carried ----
+	// ---- the board's slots, in reading order while nothing is carried ----
 
 	function slots(): HTMLElement[] {
 		const root = board();
@@ -97,12 +97,12 @@
 		];
 	}
 
-	/** The first widget whose slot is in view; the top of the board near the page's top. */
-	function firstInView(): number {
+	/** The desktop row of the first widget in view; the top row near the page's top. */
+	function firstRowInView(): number {
 		if (window.scrollY < 160) return 0;
-		const all = slots();
-		const at = all.findIndex((slot) => slot.getBoundingClientRect().bottom > 96);
-		return at === -1 ? all.length : at;
+		const at = slots().findIndex((slot) => slot.getBoundingClientRect().bottom > 96);
+		const last = session.items.reduce((deepest, item) => Math.max(deepest, item.row ?? 0), -1);
+		return at === -1 ? last + 1 : (session.items[at]?.row ?? last + 1);
 	}
 
 	function slotOf(id: string): HTMLElement | null {
@@ -252,7 +252,7 @@
 	{session}
 	isAdmin={authStore.isAdmin}
 	{editing}
-	{firstInView}
+	{firstRowInView}
 	{offerUndo}
 	onfind={(id) => void find(id)}
 	onclose={() => void closeSheet()}

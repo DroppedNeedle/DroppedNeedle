@@ -46,8 +46,8 @@
 		isAdmin: boolean;
 		/** A custom widget to edit: the sheet opens on its builder. */
 		editing: HomeBoardItem | null;
-		/** Where a new widget goes: the first place in view. */
-		firstInView: () => number;
+		/** Where a new widget goes: the desktop row of the first widget in view. */
+		firstRowInView: () => number;
 		/** Says what changed with an Undo that lasts as long as arranging. */
 		offerUndo: (message: string, undo: () => void) => void;
 		/** Shows a widget already on the board. */
@@ -55,7 +55,7 @@
 		onclose: () => void;
 	}
 
-	let { open, session, isAdmin, editing, firstInView, offerUndo, onfind, onclose }: Props =
+	let { open, session, isAdmin, editing, firstRowInView, offerUndo, onfind, onclose }: Props =
 		$props();
 
 	const house = $derived(session.target === 'house');
@@ -127,7 +127,7 @@
 		`${allowed.map((width) => WIDTH_SHORT[width]).join(' · ')} · ${maxRows > 1 ? `1-${maxRows} rows` : '1 row'}`;
 
 	function add(widget: BuiltinHomeWidget) {
-		session.showBuiltin(widget, firstInView());
+		session.showBuiltin(widget, firstRowInView());
 		status = `${BUILTIN_RULES[widget].title} added`;
 	}
 
@@ -185,7 +185,7 @@
 			session.editCustom(editingId, draft.config, draft.width, draft.rows);
 			status = `${title} saved`;
 		} else {
-			session.addCustom(draft.config, draft.width, draft.rows, firstInView());
+			session.addCustom(draft.config, draft.width, draft.rows, firstRowInView());
 			status = `${title} added`;
 		}
 		if (direct) {

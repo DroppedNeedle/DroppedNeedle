@@ -45,7 +45,7 @@
 	import CardTitle from '$lib/ui/CardTitle.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import LazySection from '$lib/ui/LazySection.svelte';
-	import type { BoardItemMeta, BoardWidgetContext } from '$lib/ui/board/layout';
+	import { placeGrid, type BoardItemMeta, type BoardWidgetContext } from '$lib/ui/board/layout';
 
 	type ArrangeModule = typeof import('$lib/features/home/arrange');
 	interface Chrome {
@@ -124,12 +124,13 @@
 		if (session) {
 			return session.items.map((item) => ({ ...item, ...readiness(item.entry) }));
 		}
-		return saved.items
-			.filter((entry) => !hiddenForRole(entry, viewer))
-			.map((entry) => {
-				const ready = readiness(entry);
-				return toHomeItem(entry, ready.available, ready);
-			});
+		// one this viewer's role cannot use is never shown, but holds its cell,
+		// so the widget beside it can run into its tracks
+		return placeGrid(saved.items).map((entry) => {
+			if (hiddenForRole(entry, viewer)) return toHomeItem(entry, false);
+			const ready = readiness(entry);
+			return toHomeItem(entry, ready.available, ready);
+		});
 	});
 	// the first two shelves are in the first screen: their covers load at once
 	const eager = $derived(
