@@ -672,6 +672,7 @@ pub fn spawn_sound_analysis(
     droppedneedle_library::sound::spawn_on(
         supervisor,
         library.sound.clone(),
+        droppedneedle_sound::MusicnnEngine::new(),
         &library.setup.wakeups,
         move || transcodes() > 0,
     )

@@ -2,7 +2,7 @@
 //! run one patch at a time on tract, a pure-Rust ONNX runtime, on one
 //! thread.
 //!
-//! The two model files beside this crate (`server/library/models/`) are our
+//! The two model files beside this crate (`server/sound/models/`) are our
 //! own export of the ISC-licensed checkpoint in
 //! `github.com/jordipons/musicnn` at commit
 //! `516acb2a0ff5ef73f64547898e018e793152c506` (TensorFlow CPU 2.21.0,
@@ -25,73 +25,13 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 use tract_onnx::prelude::*;
 
-use super::front::{N_MELS, PATCH_FRAMES};
+use droppedneedle_library::sound::{EMBEDDING, TAG_COUNT};
 
-/// The model's name, as rows and the status say it.
-pub const MODEL: &str = "MSD_musicnn";
-/// Values in a track vector.
-pub const EMBEDDING: usize = 200;
-/// Tag scores.
-pub const TAG_COUNT: usize = 50;
+use crate::front::{N_MELS, PATCH_FRAMES};
 
-/// The tags the head scores, in its output order (musicnn's
-/// `MSD_LABELS`).
-pub const TAGS: [&str; TAG_COUNT] = [
-    "rock",
-    "pop",
-    "alternative",
-    "indie",
-    "electronic",
-    "female vocalists",
-    "dance",
-    "00s",
-    "alternative rock",
-    "jazz",
-    "beautiful",
-    "metal",
-    "chillout",
-    "male vocalists",
-    "classic rock",
-    "soul",
-    "indie rock",
-    "Mellow",
-    "electronica",
-    "80s",
-    "folk",
-    "90s",
-    "chill",
-    "instrumental",
-    "punk",
-    "oldies",
-    "blues",
-    "hard rock",
-    "ambient",
-    "acoustic",
-    "experimental",
-    "female vocalist",
-    "guitar",
-    "Hip-Hop",
-    "70s",
-    "party",
-    "country",
-    "easy listening",
-    "sexy",
-    "catchy",
-    "funk",
-    "electro",
-    "heavy metal",
-    "Progressive rock",
-    "60s",
-    "rnb",
-    "indie pop",
-    "sad",
-    "House",
-    "happy",
-];
-
-const EMBEDDING_FILE: &[u8] = include_bytes!("../../models/MSD_musicnn_embedding.onnx");
+const EMBEDDING_FILE: &[u8] = include_bytes!("../models/MSD_musicnn_embedding.onnx");
 const EMBEDDING_SHA256: &str = "8db5a23bf9dfcbdb295ddbc14fe5e357b4ec63f419fb0030bd38ce60f616ac80";
-const HEAD_FILE: &[u8] = include_bytes!("../../models/MSD_musicnn_head.onnx");
+const HEAD_FILE: &[u8] = include_bytes!("../models/MSD_musicnn_head.onnx");
 const HEAD_SHA256: &str = "636812f247686ed06d687d6dacc05124868b4b5f0193cb4aada1385e8d44f64d";
 
 /// The model could not be loaded or run.

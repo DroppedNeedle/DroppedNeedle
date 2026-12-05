@@ -3097,9 +3097,10 @@ async fn each_track_is_analysed_once_when_sound_analysis_is_on() {
         min_rest: std::time::Duration::ZERO,
         rest_per_spent: 0.0,
     };
+    let mut engine = droppedneedle_sound::MusicnnEngine::new();
     let mut pass = |busy: &dyn Fn() -> bool, rest: &dyn Fn(std::time::Duration) -> bool| {
         sound
-            .pass(&mut sweep, &unpaced, &|| false, busy, rest)
+            .pass(&mut sweep, &mut engine, &unpaced, &|| false, busy, rest)
             .expect("pass runs")
     };
     let idle = || false;
@@ -3184,6 +3185,7 @@ async fn each_track_is_analysed_once_when_sound_analysis_is_on() {
         .sound
         .pass(
             &mut Sweep::default(),
+            &mut droppedneedle_sound::MusicnnEngine::new(),
             &droppedneedle_library::sound::PACE,
             &|| false,
             &idle,
@@ -3320,9 +3322,17 @@ async fn old_sound_rows_answer_until_the_new_version_covers_the_library() {
         min_rest: std::time::Duration::ZERO,
         rest_per_spent: 0.0,
     };
+    let mut engine = droppedneedle_sound::MusicnnEngine::new();
     let mut pass = |rest: &dyn Fn(std::time::Duration) -> bool| {
         sound
-            .pass(&mut sweep, &unpaced, &|| false, &|| false, rest)
+            .pass(
+                &mut sweep,
+                &mut engine,
+                &unpaced,
+                &|| false,
+                &|| false,
+                rest,
+            )
             .expect("pass runs")
     };
     assert_eq!(pass(&|_: std::time::Duration| true).kept, 3);
@@ -3439,10 +3449,17 @@ async fn sound_analysis_stops_inside_a_file() {
     };
     let report = library
         .sound
-        .pass(&mut Sweep::default(), &unpaced, &|| false, &busy, &|_| {
-            asked_since_rest.set(Some(0));
-            true
-        })
+        .pass(
+            &mut Sweep::default(),
+            &mut droppedneedle_sound::MusicnnEngine::new(),
+            &unpaced,
+            &|| false,
+            &busy,
+            &|_| {
+                asked_since_rest.set(Some(0));
+                true
+            },
+        )
         .expect("pass runs");
     assert_eq!((report.read, report.kept), (1, 1));
     assert!(

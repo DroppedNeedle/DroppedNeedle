@@ -8,7 +8,8 @@
 //! Each stage was checked against the reference on 2026-11-27 (largest
 //! log-mel difference 9.5e-7 on 20 real files); the golden tests in
 //! `server/tests/library/library_sound.rs` hold it. A change to anything
-//! here changes the vectors: bump [`super::ANALYSIS_VERSION`] with it.
+//! here changes the vectors: bump
+//! [`droppedneedle_library::sound::ANALYSIS_VERSION`] with it.
 
 use std::sync::Arc;
 

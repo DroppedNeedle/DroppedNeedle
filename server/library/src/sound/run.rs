@@ -11,7 +11,7 @@ use droppedneedle_kernel::jobs::{
 };
 use tokio::runtime::Handle;
 
-use super::{PACE, SoundAnalysis, SoundError, Sweep};
+use super::{PACE, SoundAnalysis, SoundEngine, SoundError, Sweep};
 use crate::scan::watcher::WorkWakeups;
 
 /// The loop's name on the supervisor, as the admin jobs view shows it.
@@ -34,11 +34,12 @@ const SOUND_FAILED: &str = "SOUND_ANALYSIS_FAILED";
 /// Row code of a pass that panicked.
 const SOUND_PANICKED: &str = "SOUND_ANALYSIS_PANICKED";
 
-/// Start the loop. `busy` answers true while someone plays through a
-/// transcode; the loop waits then.
+/// Start the loop. `engine` works out each file's sound; `busy` answers
+/// true while someone plays through a transcode, and the loop waits then.
 pub fn spawn_on(
     supervisor: &Supervisor,
     analysis: SoundAnalysis,
+    engine: impl SoundEngine + 'static,
     wakeups: &WorkWakeups,
     busy: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<(), AlreadyRunning> {
@@ -51,7 +52,7 @@ pub fn spawn_on(
             .with_initial_delay(FIRST)
             .with_jitter(JITTER)
             .with_backoff(BUSY_RETRY, BUSY_CAP),
-        tick(analysis, wakeups.clone(), Handle::current(), busy),
+        tick(analysis, engine, wakeups.clone(), Handle::current(), busy),
     )
 }
 
@@ -60,6 +61,7 @@ pub fn spawn_on(
 /// seconds, keeps the results it holds and asks for the next turn.
 fn tick(
     analysis: SoundAnalysis,
+    mut engine: impl SoundEngine + 'static,
     wakeups: WorkWakeups,
     handle: Handle,
     busy: impl Fn() -> bool + Send + Sync + 'static,
@@ -86,7 +88,14 @@ fn tick(
             )
         };
         let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            analysis.pass(&mut sweep, &PACE, &|| stop.is_cancelled(), &busy, &rest)
+            analysis.pass(
+                &mut sweep,
+                &mut engine,
+                &PACE,
+                &|| stop.is_cancelled(),
+                &busy,
+                &rest,
+            )
         }))
         .map_err(|_| TickError::new(SOUND_PANICKED, "sound analysis pass panicked"))?;
         finished = None;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "acquire", "auth", "catalog", "compat", "gates", "kernel", "library", "media", "plugins", "providers", "testkit", "tool"]
+members = [".", "acquire", "auth", "catalog", "compat", "gates", "kernel", "library", "media", "plugins", "providers", "sound", "testkit", "tool"]
 
 [workspace.package]
 version = "3.4.0"
@@ -18,6 +18,7 @@ droppedneedle-library = { path = "library", version = "3.4.0" }
 droppedneedle-media = { path = "media", version = "3.4.0" }
 droppedneedle-plugins = { path = "plugins", version = "3.4.0" }
 droppedneedle-providers = { path = "providers", version = "3.4.0" }
+droppedneedle-sound = { path = "sound", version = "3.4.0" }
 droppedneedle-tool = { path = "tool", version = "3.4.0" }
 argon2 = { version = "0.6", features = ["alloc"] }
 axum = { version = "0.8", features = ["json", "query", "http1", "matched-path", "multipart"] }
@@ -124,6 +125,7 @@ droppedneedle-library.workspace = true
 droppedneedle-media.workspace = true
 droppedneedle-plugins.workspace = true
 droppedneedle-providers.workspace = true
+droppedneedle-sound.workspace = true
 axum.workspace = true
 base64.workspace = true
 bcrypt.workspace = true
@@ -157,6 +159,7 @@ test-support = [
     "droppedneedle-acquire/test-support",
     "droppedneedle-compat/test-support",
     "droppedneedle-plugins/test-support",
+    "droppedneedle-sound/test-support",
 ]
 
 [dev-dependencies]

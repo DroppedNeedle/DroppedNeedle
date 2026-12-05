@@ -15,9 +15,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use droppedneedle_library::sound::front::{MelStream, PATCH_LEN};
-use droppedneedle_library::sound::{Analyser, Models, analyse_file};
 use droppedneedle_library::tags::TrackFile;
+use droppedneedle_sound::front::{MelStream, PATCH_LEN};
+use droppedneedle_sound::{Analyser, Models, MusicnnEngine, analyse_file};
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library")
@@ -195,8 +195,8 @@ fn a_file_gives_the_references_vector_and_tags() {
     }
 }
 
-/// When a sound pass finds no due tracks (`finish_pass`), it releases the
-/// resident ONNX models from `Sweep` so idle installs do not keep them in RAM.
+/// When a sound pass finds no due tracks (`finish_pass`), it releases
+/// the engine's resident ONNX models so idle installs do not keep them in RAM.
 #[tokio::test]
 async fn sweep_unloads_onnx_models_when_caught_up() {
     use droppedneedle_kernel::db::Db;
@@ -219,17 +219,23 @@ async fn sweep_unloads_onnx_models_when_caught_up() {
     let analysis = library.sound.clone();
 
     let mut sweep = Sweep::default();
-    assert!(!sweep.models_loaded());
-    // Simulate models already loaded from a previous analysis batch.
-    sweep.preload_models_for_test(Models::load().expect("models load"));
-    assert!(sweep.models_loaded());
+    // Models already loaded by an earlier analysis batch.
+    let mut engine = MusicnnEngine::from_models(Models::load().expect("models load"));
+    assert!(engine.is_loaded());
 
     let report = analysis
-        .pass(&mut sweep, &PACE, &|| false, &|| false, &|_| true)
+        .pass(
+            &mut sweep,
+            &mut engine,
+            &PACE,
+            &|| false,
+            &|| false,
+            &|_| true,
+        )
         .expect("empty pass succeeds");
     assert!(report.finished);
     assert!(
-        !sweep.models_loaded(),
+        !engine.is_loaded(),
         "models must be unloaded once caught up"
     );
 }
@@ -244,8 +250,8 @@ fn sound_index_evicts_after_idle_ttl_and_reloads_cleanly() {
     use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
     use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
     use droppedneedle_library::sound::ANALYSIS_VERSION;
-    use droppedneedle_library::sound::net::{EMBEDDING, TAG_COUNT};
     use droppedneedle_library::sound::search::SoundSearch;
+    use droppedneedle_library::sound::{EMBEDDING, TAG_COUNT};
 
     let dir = crate::common::ScratchDir::new("sound-idle-evict");
     let db_path = dir.join("app.db");

@@ -1523,6 +1523,7 @@ const LAYERS: &[(&str, &str)] = &[
     ("acquire", "droppedneedle-acquire"),
     ("compat", "droppedneedle-compat"),
     ("tool", "droppedneedle-tool"),
+    ("sound", "droppedneedle-sound"),
     (".", "droppedneedle"),
 ];
 
@@ -1642,7 +1643,7 @@ const NARRATION_SKIPPED: &[(&str, &str)] = &[
         "recorded third-party answers, kept as they were sent",
     ),
     (
-        "server/library/models",
+        "server/sound/models",
         "the sound analysis model files, binary, and their licence as written",
     ),
 ];

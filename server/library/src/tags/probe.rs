@@ -267,7 +267,7 @@ fn decode_count_duration(
 
 /// How a streamed decode ended, short of a hard error.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct StreamEnd {
+pub struct StreamEnd {
     /// A read stopped before the stream's end: the file is shorter than
     /// it says, or reading it failed on the way.
     pub cut_short: bool,
@@ -279,7 +279,7 @@ pub(crate) struct StreamEnd {
 /// samples (scaled to -1..1) to `sink` with the sample rate and channel
 /// count. Nothing larger than one packet is held. `sink` answers false to
 /// stop early.
-pub(crate) fn decode_stream(
+pub fn decode_stream(
     at: TrackFile<'_>,
     format: AudioFormat,
     mut sink: impl FnMut(u32, u32, &[f32]) -> bool,

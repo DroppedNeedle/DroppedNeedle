@@ -117,13 +117,14 @@ RUN --mount=type=cache,id=droppedneedle-sccache,target=/sccache,sharing=locked \
 FROM dependencies AS notices
 COPY --from=about /usr/local/cargo/bin/cargo-about /usr/local/cargo/bin/cargo-about
 COPY server/about.toml server/about.hbs ./server/
-COPY server/library/models/MSD_musicnn-LICENSE ./server/library/models/MSD_musicnn-LICENSE
-# The tool links the server, so its graph holds every crate of both binaries.
-# A clarification in about.toml that cannot be fetched or checked only warns,
-# and its crate falls back to a placeholder copyright line, so that warning
-# fails the build.
+COPY server/sound/models/MSD_musicnn-LICENSE ./server/sound/models/MSD_musicnn-LICENSE
+# The workspace graph holds every crate either binary links: the server's
+# (compat and sound included) and the tool's. about.toml skips build and dev
+# dependencies and our own private crates. A clarification in about.toml that
+# cannot be fetched or checked only warns, and its crate falls back to a
+# placeholder copyright line, so that warning fails the build.
 RUN mkdir /notices \
-    && cargo about generate --locked --fail --manifest-path server/tool/Cargo.toml --config server/about.toml \
+    && cargo about generate --locked --fail --workspace --manifest-path server/Cargo.toml --config server/about.toml \
         --output-file /notices/NOTICES-server.txt server/about.hbs 2>/notices/log \
     && ! grep -q clarification /notices/log \
     || { cat /notices/log >&2; exit 1; }
@@ -132,7 +133,7 @@ RUN mkdir /notices \
 RUN printf '\n%s\nMSD_musicnn sound analysis model\n\n' \
         '--------------------------------------------------------------------------------' \
         >> /notices/NOTICES-server.txt \
-    && cat server/library/models/MSD_musicnn-LICENSE >> /notices/NOTICES-server.txt
+    && cat server/sound/models/MSD_musicnn-LICENSE >> /notices/NOTICES-server.txt
 
 # The notices alone, so a build that needs only them (the release files)
 # pulls this small layer from a remote cache, not cargo-about's.

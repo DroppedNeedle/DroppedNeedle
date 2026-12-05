@@ -725,6 +725,7 @@ dependencies = [
  "droppedneedle-media",
  "droppedneedle-plugins",
  "droppedneedle-providers",
+ "droppedneedle-sound",
  "droppedneedle-testkit",
  "droppedneedle-tool",
  "flate2",
@@ -943,7 +944,6 @@ dependencies = [
  "lofty",
  "percent-encoding",
  "quick-xml",
- "realfft",
  "regex",
  "rubato",
  "rusqlite",
@@ -957,7 +957,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
- "tract-onnx",
  "unicode-normalization",
  "utoipa",
  "uuid",
@@ -1042,6 +1041,19 @@ dependencies = [
  "tracing",
  "unicode-normalization",
  "utoipa",
+]
+
+[[package]]
+name = "droppedneedle-sound"
+version = "3.4.0"
+dependencies = [
+ "droppedneedle-library",
+ "hex",
+ "realfft",
+ "rubato",
+ "sha2",
+ "thiserror",
+ "tract-onnx",
 ]
 
 [[package]]
