@@ -19,7 +19,7 @@ droppedneedle-media = { path = "media", version = "3.3.0" }
 droppedneedle-plugins = { path = "plugins", version = "3.3.0" }
 droppedneedle-providers = { path = "providers", version = "3.3.0" }
 droppedneedle-tool = { path = "tool", version = "3.3.0" }
-argon2 = { version = "0.5", features = ["alloc"] }
+argon2 = { version = "0.6", features = ["alloc"] }
 axum = { version = "0.8", features = ["json", "query", "http1", "matched-path", "multipart"] }
 base64 = "0.22"
 bcrypt = "0.19"
