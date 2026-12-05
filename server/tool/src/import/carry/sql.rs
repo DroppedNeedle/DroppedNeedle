@@ -139,6 +139,50 @@ droppedneedle_kernel::sql! {
     pub(super) INSERT_CONNECTION = "INSERT INTO user_connections (user_id, service, connection_data, enabled, \
              created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
+    /// Non-Home section switches in the bundle, sorted into total, new and
+    /// identical counts against `main.app_section_prefs`.
+    pub(super) SECTION_PREFS_NON_HOME_COUNTS = "SELECT \
+             COUNT(*) AS total, \
+             COALESCE(SUM(NOT EXISTS (SELECT 1 FROM main.app_section_prefs t \
+                 WHERE t.user_id = b.user_id AND t.page = b.page \
+                   AND t.section_key = b.section_key)), 0) AS new, \
+             COALESCE(SUM(EXISTS (SELECT 1 FROM main.app_section_prefs t \
+                 WHERE t.user_id = b.user_id AND t.page = b.page \
+                   AND t.section_key = b.section_key \
+                   AND t.enabled IS b.enabled AND t.updated_at IS b.updated_at)), 0) AS identical \
+             FROM bundle.\"section_pref\" AS b WHERE b.page <> 'home'";
+    /// Non-Home section switch counts.
+    pub(super) row NonHomeSectionPrefCounts for [SECTION_PREFS_NON_HOME_COUNTS] {
+        total: i64,
+        new: i64,
+        identical: i64,
+    }
+    /// Carry non-Home (`discover`, `sidebar`) section switches into `app_section_prefs`.
+    pub(super) SECTION_PREFS_INSERT_NON_HOME = "INSERT OR IGNORE INTO main.app_section_prefs \
+             (user_id, page, section_key, enabled, updated_at) \
+             SELECT b.user_id, b.page, b.section_key, b.enabled, b.updated_at \
+             FROM bundle.\"section_pref\" AS b \
+             WHERE b.page <> 'home'";
+    /// Carried Home section switches from the bundle, to fold disabled ones
+    /// into `app_page_layouts` rather than writing dead `app_section_prefs` rows.
+    pub(super) SECTION_PREFS_HOME_ROWS = "SELECT b.user_id, b.section_key, b.enabled, \
+             b.updated_at FROM bundle.\"section_pref\" AS b WHERE b.page = 'home' \
+             ORDER BY b.user_id, b.section_key";
+    /// One carried Home section switch row.
+    pub(super) row HomeSectionPrefRow for [SECTION_PREFS_HOME_ROWS] {
+        user_id: String,
+        section_key: String,
+        enabled: i64,
+        updated_at: i64,
+    }
+    /// Existing Home page layout JSON for user `?1`, if already present in v3.
+    pub(super) GET_HOME_PAGE_LAYOUT = "SELECT document_json FROM main.app_page_layouts \
+             WHERE user_id = ?1 AND page = 'home'";
+    /// Seed a user's Home page layout from their disabled v2 Home switches.
+    pub(super) INSERT_HOME_PAGE_LAYOUT = "INSERT OR IGNORE INTO main.app_page_layouts \
+             (user_id, page, revision, document_json, updated_at) \
+             VALUES (?1, 'home', 1, ?2, ?3)";
+
     /// Every carried v2 baseline.
     pub(super) BASELINE_CANDIDATES = "SELECT local_track_id, original_root_id, original_relative_path, format, \
              semantic_snapshot_blob_sha256, CAST(created_at AS INTEGER) AS created_at, \

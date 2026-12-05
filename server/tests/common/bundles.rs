@@ -752,6 +752,8 @@ pub fn settings_at(
             Arc::new(droppedneedle_kernel::test_support::NoopKick),
             Arc::new(|| {}),
             Arc::new(|| {}),
+            platform.events.clone(),
+            store.live(),
         )),
     );
     droppedneedle::settings::wiring::SettingsSetup::build(

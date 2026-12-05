@@ -11,6 +11,7 @@ pub fn statement_files() -> Vec<StatementFile> {
     vec![
         crate::admin::sql::registered(),
         crate::appearance::sql::registered(),
+        crate::layouts::sql::registered(),
         crate::settings::sql::registered(),
         crate::upgrade_mode::sql::registered(),
     ]

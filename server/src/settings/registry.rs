@@ -24,8 +24,8 @@ use droppedneedle_kernel::runtime_config::secret_sections::{
 };
 use droppedneedle_kernel::runtime_config::sections::{
     AppConnect, Backups, ConnectApps, DeemixConnection, EditionPreferences, FilesystemWatcher,
-    GetIt, ImportFolder, ListenBrainzSettings, LyricsSettings, PlainSection, PublicAddress,
-    SecuritySettings, SoundAnalysisSettings, UserPreferences, WantedWatcher,
+    GetIt, ImportFolder, ListenBrainzSettings, LyricsSettings, Personalization, PlainSection,
+    PublicAddress, SecuritySettings, SoundAnalysisSettings, UserPreferences, WantedWatcher,
 };
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
 use droppedneedle_kernel::runtime_config::{Masked, SecretSection, Section};
@@ -282,6 +282,12 @@ section_routes! {
             => "Deemix connection";
         put put_deemix: "Save the Deemix connection."
             => "Saved connection";
+    }
+    plain Personalization at "/api/v3/settings/personalization", read admin, write admin {
+        get get_personalization: "Read the page personalization policy."
+            => "Personalization policy";
+        put put_personalization: "Save the page personalization policy and notify connected tabs."
+            => "Saved personalization policy";
     }
     secret AdvancedSettings at "/api/v3/settings/advanced", read admin, write admin {
         get get_advanced: "Read the advanced tunables (AudioDB key masked unless unset)."

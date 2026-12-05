@@ -510,6 +510,7 @@ async fn user_data_carries_resumes_and_repeats_as_noop() {
         ("user_listening_prefs", 1),
         ("personal_mix_approvals", 1),
         ("app_section_prefs", 1),
+        ("app_page_layouts", 0),
         ("media_navidrome_folder_preferences", 1),
         ("catalog_new_release_seen_marks", 1),
         ("compat_play_queues", 1),
@@ -930,9 +931,11 @@ async fn run_pipeline_with(
 /// v2's Discover switches carry over the section changes as v3's own rows
 /// did: the deck is the weekly set, the two renamed shelves keep their
 /// switch, New from your artists is off only for someone who had both of
-/// the shelves it replaces off, Milestone Anniversaries' switch moves to
-/// Home, and the switches of shelves that left stay behind. Other rows land
-/// as they were.
+/// the shelves it replaces off, switches of shelves that left stay behind,
+/// Sidebar switches stay in `app_section_prefs`, and disabled Home switches
+/// (including Milestone Anniversaries moved from Discover) become an
+/// `app_page_layouts` document instead of `app_section_prefs` rows while
+/// users with only enabled Home switches stay rowless.
 #[tokio::test]
 async fn discover_switches_carry_over_the_section_changes() {
     let root = scratch_dir("section-switches");
@@ -942,25 +945,29 @@ async fn discover_switches_carry_over_the_section_changes() {
     delete_orphan_rows(&v2_db).expect("repair runs");
     let (alice, bob) = (fixture.alice_id.clone(), fixture.bob_id.clone());
     let v2 = rusqlite::Connection::open(&v2_db).expect("v2 opens");
-    for (user, key, enabled) in [
-        (&alice, "discover_queue", 0),
-        (&alice, "missing_essentials", 0),
-        (&alice, "rediscover", 0),
-        (&alice, "fresh_releases", 0),
-        (&alice, "new_from_followed", 0),
-        (&alice, "anniversaries", 0),
-        (&alice, "top_picks", 0),
-        (&alice, "globally_trending", 0),
-        (&alice, "lastfm_weekly_album_chart", 0),
-        (&alice, "genre_list", 0),
-        (&bob, "fresh_releases", 1),
-        (&bob, "new_from_followed", 0),
-        (&bob, "discover_queue", 1),
+    for (user, page, key, enabled) in [
+        (&alice, "discover", "discover_queue", 0),
+        (&alice, "discover", "missing_essentials", 0),
+        (&alice, "discover", "rediscover", 0),
+        (&alice, "discover", "fresh_releases", 0),
+        (&alice, "discover", "new_from_followed", 0),
+        (&alice, "discover", "anniversaries", 0),
+        (&alice, "discover", "top_picks", 0),
+        (&alice, "discover", "globally_trending", 0),
+        (&alice, "discover", "lastfm_weekly_album_chart", 0),
+        (&alice, "discover", "genre_list", 0),
+        (&alice, "home", "popular_albums", 0),
+        (&alice, "home", "year_in_review_card", 0),
+        (&bob, "discover", "fresh_releases", 1),
+        (&bob, "discover", "new_from_followed", 0),
+        (&bob, "discover", "discover_queue", 1),
+        (&bob, "home", "popular_albums", 1),
+        (&bob, "sidebar", "youtube", 0),
     ] {
         v2.execute(
             "INSERT INTO user_section_prefs (user_id, page, section_key, enabled, updated_at) \
-             VALUES (?1, 'discover', ?2, ?3, '2024-01-01T00:00:00')",
-            rusqlite::params![user, key, enabled],
+             VALUES (?1, ?2, ?3, ?4, '2024-01-01T00:00:00')",
+            rusqlite::params![user, page, key, enabled],
         )
         .expect("v2 switch stored");
     }
@@ -996,10 +1003,65 @@ async fn discover_switches_carry_over_the_section_changes() {
             "alice discover genre_list 0",
             "alice discover new_from_your_artists 0",
             "alice discover weekly_set 0",
-            "alice home anniversaries 0",
-            "alice home recently_played 1",
+            "alice sidebar youtube 0",
             "bob discover weekly_set 1",
+            "bob sidebar youtube 0",
         ]
+    );
+
+    let mut layout_stmt = target
+        .prepare("SELECT user_id, page, revision, document_json FROM app_page_layouts ORDER BY 1")
+        .expect("prepares layouts");
+    let layouts: Vec<(String, String, i64, String)> = layout_stmt
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .expect("reads layouts")
+        .collect::<Result<_, _>>()
+        .expect("layout rows");
+    assert_eq!(
+        layouts.len(),
+        1,
+        "only alice had disabled Home switches; bob stays rowless: {layouts:?}"
+    );
+    assert_eq!(layouts[0].0, alice);
+    assert_eq!(layouts[0].1, "home");
+    assert_eq!(layouts[0].2, 1);
+    let doc: serde_json::Value =
+        serde_json::from_str(&layouts[0].3).expect("valid layout document_json");
+    assert_eq!(doc["version"], 1);
+    assert_eq!(doc["show_year_in_review"], false);
+    assert_eq!(
+        doc["hidden"],
+        serde_json::json!(["popular_albums", "anniversaries"])
+    );
+    let items = doc["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 15);
+    assert_eq!(
+        items[0],
+        serde_json::json!({
+            "id": "bi_your_music_card",
+            "kind": "builtin",
+            "widget": "your_music_card",
+            "width": "three_quarter",
+        })
+    );
+    assert!(items.contains(&serde_json::json!({
+        "id": "bi_genre_list",
+        "kind": "builtin",
+        "widget": "genre_list",
+        "width": "full",
+        "rows": 2,
+    })));
+    assert!(
+        items.iter().any(|item| item["widget"] == "recently_played"),
+        "enabled Home switch stays on the board"
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|item| item["widget"] == "popular_albums" || item["widget"] == "anniversaries"),
+        "disabled Home widgets are omitted from items"
     );
 }
 

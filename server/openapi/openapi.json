@@ -1216,6 +1216,258 @@
         ]
       }
     },
+    "/api/v3/admin/layouts/{page}": {
+      "get": {
+        "tags": [
+          "layouts"
+        ],
+        "summary": "Read the shared admin house layout and personal override count for one page.",
+        "operationId": "get_shared_layout",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "path",
+            "description": "Customizable board page",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PageKey"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Shared house layout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedPageLayoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown layout page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "layouts"
+        ],
+        "summary": "Save the shared admin house layout for one page and notify connected tabs.",
+        "operationId": "put_shared_layout",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "path",
+            "description": "Customizable board page",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PageKey"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavePageLayoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved shared house layout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedPageLayoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid layout (`INVALID_LAYOUT`), missing playlist (`INVALID_WIDGET_REFERENCE`), or private/personal widget (`PRIVATE_WIDGET_NOT_SHARED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision (`STALE_REVISION`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "layouts"
+        ],
+        "summary": "Reset the shared admin house layout for one page back to the built-in default.",
+        "operationId": "delete_shared_layout",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "path",
+            "description": "Customizable board page",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PageKey"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Built-in default after clearing the shared house layout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedPageLayoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown layout page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/layouts/{page}/reset-all": {
+      "post": {
+        "tags": [
+          "layouts"
+        ],
+        "summary": "Clear every user's personal layout for one page so everyone starts from the\nshared house layout. Allowed only while personalization mode is `house_default`.",
+        "operationId": "reset_all_layouts",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "path",
+            "description": "Customizable board page",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PageKey"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Number of users whose personal layouts were cleared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetAllPersonalLayoutsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown layout page or personalization mode is not `house_default`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/admin/precache/run": {
       "post": {
         "tags": [
@@ -26631,6 +26883,219 @@
         ]
       }
     },
+    "/api/v3/me/layouts/{page}": {
+      "get": {
+        "tags": [
+          "layouts"
+        ],
+        "summary": "Read the caller's effective layout for one page.",
+        "operationId": "get_my_layout",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "path",
+            "description": "Customizable board page",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PageKey"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Effective page layout with per-item availability",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageLayoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown layout page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "layouts"
+        ],
+        "summary": "Save the caller's personal layout for one page with optimistic concurrency.",
+        "operationId": "put_my_layout",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "path",
+            "description": "Customizable board page",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PageKey"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavePageLayoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved personal page layout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageLayoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid layout document (`INVALID_LAYOUT`) or unreadable widget reference (`INVALID_WIDGET_REFERENCE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Layout locked by admin (`LAYOUT_LOCKED`) or admin-only widget forbidden (`ADMIN_WIDGET_FORBIDDEN`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision (`STALE_REVISION`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "layouts"
+        ],
+        "summary": "Reset the caller's personal layout for one page back to the inherited house\nor built-in default.",
+        "operationId": "delete_my_layout",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "path",
+            "description": "Customizable board page",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PageKey"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Inherited page layout after clearing the caller's personal override",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageLayoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown layout page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Layout locked by admin (`LAYOUT_LOCKED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/me/listening-history": {
       "get": {
         "tags": [
@@ -39699,6 +40164,70 @@
         ]
       }
     },
+    "/api/v3/settings/personalization": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Read the page personalization policy.",
+        "operationId": "get_personalization",
+        "responses": {
+          "200": {
+            "description": "Personalization policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Personalization"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Save the page personalization policy and notify connected tabs.",
+        "operationId": "put_personalization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Personalization"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved personalization policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Personalization"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/settings/plex": {
       "get": {
         "tags": [
@@ -47510,6 +48039,81 @@
           "removed"
         ]
       },
+      "BoardItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A built-in widget from the page's registry.",
+            "required": [
+              "id",
+              "widget",
+              "width",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "builtin"
+                ]
+              },
+              "rows": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "widget": {
+                "$ref": "#/components/schemas/BuiltinHomeWidget"
+              },
+              "width": {
+                "$ref": "#/components/schemas/WidgetWidth"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A user- or admin-configured custom widget.",
+            "required": [
+              "id",
+              "width",
+              "config",
+              "kind"
+            ],
+            "properties": {
+              "config": {
+                "$ref": "#/components/schemas/CustomWidgetConfig"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "custom"
+                ]
+              },
+              "rows": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "width": {
+                "$ref": "#/components/schemas/WidgetWidth"
+              }
+            }
+          }
+        ],
+        "description": "One widget placed on a customizable board (persisted and submitted on PUT)."
+      },
       "BrainzmashActiveBinding": {
         "type": "object",
         "description": "Active BrainzMash binding (kept; the pending proposal is transient).",
@@ -47591,6 +48195,82 @@
             "type": "boolean",
             "description": "Endpoint verified.",
             "default": false
+          }
+        }
+      },
+      "BuiltinHomeWidget": {
+        "type": "string",
+        "description": "Built-in Home board widgets (4 entry cards and 13 catalog shelves).\n\n`year_in_review_card` is a seasonal header ticket controlled by\n[`PageLayoutDocument::show_year_in_review`] rather than a board tile.",
+        "enum": [
+          "your_music_card",
+          "import_card",
+          "now_playing_card",
+          "popular_albums",
+          "trending_artists",
+          "discover_preview_card",
+          "weekly_exploration",
+          "your_top_albums",
+          "recently_played",
+          "recently_added",
+          "new_from_your_artists",
+          "genre_list",
+          "favorite_artists",
+          "library_artists",
+          "library_albums",
+          "latest_releases",
+          "anniversaries"
+        ]
+      },
+      "BuiltinRequirement": {
+        "type": "string",
+        "description": "External or local service required for a built-in widget to populate.",
+        "enum": [
+          "listenbrainz",
+          "library"
+        ]
+      },
+      "BuiltinWidgetInfo": {
+        "type": "object",
+        "description": "Availability and catalog metadata for one built-in Home widget, returned\nfor every built-in regardless of whether it is currently placed or hidden.",
+        "required": [
+          "widget",
+          "available",
+          "is_new"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Whether this widget can currently render for the viewer."
+          },
+          "is_new": {
+            "type": "boolean",
+            "description": "True when this built-in was absent from both `items` and `hidden` in\nthe stored layout and was automatically merged into the active board."
+          },
+          "requires": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BuiltinRequirement"
+              }
+            ],
+            "description": "External or local service required by this widget, if any."
+          },
+          "unavailable_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UnavailableReason"
+              }
+            ],
+            "description": "Why this widget is unavailable, when `available` is `false`."
+          },
+          "widget": {
+            "$ref": "#/components/schemas/BuiltinHomeWidget",
+            "description": "Built-in widget identifier."
           }
         }
       },
@@ -50161,6 +50841,267 @@
             "description": "A MusicBrainz release of the group the files are kept under."
           }
         }
+      },
+      "CustomWidgetConfig": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Pinned playlists shelf (`1..=12` unique playlist ids).",
+            "required": [
+              "playlist_ids",
+              "widget"
+            ],
+            "properties": {
+              "playlist_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "playlist_shelf"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Personal smart playlists shelf (`1..=12` unique smart playlist ids; never shared).",
+            "required": [
+              "smart_playlist_ids",
+              "widget"
+            ],
+            "properties": {
+              "smart_playlist_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "smart_playlist_shelf"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filtered library shelf over local albums, artists or tracks.",
+            "required": [
+              "entity",
+              "sort",
+              "widget"
+            ],
+            "properties": {
+              "entity": {
+                "$ref": "#/components/schemas/LibraryShelfEntity"
+              },
+              "format": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "genre": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "lossless": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "sort": {
+                "$ref": "#/components/schemas/LibraryShelfSort"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "library_shelf"
+                ]
+              },
+              "year_from": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32"
+              },
+              "year_to": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Spotlight on one library artist, with optional cached discography gaps.",
+            "required": [
+              "artist_id",
+              "widget"
+            ],
+            "properties": {
+              "artist_id": {
+                "type": "string"
+              },
+              "show_gap": {
+                "type": "boolean"
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "artist_spotlight"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Spotlight tile for one local library genre.",
+            "required": [
+              "genre",
+              "widget"
+            ],
+            "properties": {
+              "genre": {
+                "type": "string"
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "genre_spotlight"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Quick links to `2..=6` unique internal destinations.",
+            "required": [
+              "targets",
+              "widget"
+            ],
+            "properties": {
+              "targets": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ShortcutTarget"
+                }
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "shortcuts"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Receipt-style ticket showing `1..=4` unique library/play metrics.",
+            "required": [
+              "metrics",
+              "widget"
+            ],
+            "properties": {
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/StatMetric"
+                }
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "stat_ticket"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The caller's own active music requests.",
+            "required": [
+              "widget"
+            ],
+            "properties": {
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "my_requests"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Admin-only live download queue summary.",
+            "required": [
+              "widget"
+            ],
+            "properties": {
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "admin_downloads"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Configuration for one of the custom board widgets."
       },
       "CutoffUnmetItem": {
         "type": "object",
@@ -53180,6 +54121,14 @@
             "description": "The first copy's title, to name the group by."
           }
         }
+      },
+      "EditTarget": {
+        "type": "string",
+        "description": "Which layout target a caller may edit from the page chrome (e.g. the Home\nArrange button). Admins can always edit the shared house layout from\nSettings in every personalization mode (`allow`, `house_default`, and\n`force`).",
+        "enum": [
+          "own",
+          "house"
+        ]
       },
       "EditionAcquireResponse": {
         "type": "object",
@@ -58274,6 +59223,47 @@
           }
         }
       },
+      "LayoutPolicyChanged": {
+        "type": "object",
+        "description": "`layout.policy_changed`: an admin saved the personalization mode. Sent to\neveryone so open tabs refresh their effective layout and edit affordances.",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/PersonalizationMode",
+            "description": "The active personalization mode."
+          }
+        }
+      },
+      "LayoutSharedChanged": {
+        "type": "object",
+        "description": "`layout.shared_changed`: an admin saved or reset the shared house layout,\nor reset everyone to the house layout. Sent to everyone so open tabs\nrefresh their effective layout.",
+        "required": [
+          "page",
+          "revision"
+        ],
+        "properties": {
+          "page": {
+            "$ref": "#/components/schemas/PageKey",
+            "description": "The page whose shared layout changed."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Current revision of the shared layout (`0` after reset to built-in default)."
+          }
+        }
+      },
+      "LayoutSource": {
+        "type": "string",
+        "description": "Where the caller's effective layout came from.",
+        "enum": [
+          "own",
+          "house",
+          "default"
+        ]
+      },
       "LeaveUnmanagedBody": {
         "type": "object",
         "description": "Leave the album unmanaged.",
@@ -60150,6 +61140,27 @@
             "description": "Full candidate settings (a masked AcoustID key keeps the stored one)."
           }
         }
+      },
+      "LibraryShelfEntity": {
+        "type": "string",
+        "description": "Entity shown by a custom `library_shelf` widget.",
+        "enum": [
+          "albums",
+          "artists",
+          "tracks"
+        ]
+      },
+      "LibraryShelfSort": {
+        "type": "string",
+        "description": "Sort order for a custom `library_shelf` widget.",
+        "enum": [
+          "recently_added",
+          "release_year_desc",
+          "name_asc",
+          "most_played",
+          "random",
+          "rediscover"
+        ]
       },
       "LibraryStatusTrack": {
         "allOf": [
@@ -65931,6 +66942,117 @@
           }
         }
       },
+      "PageKey": {
+        "type": "string",
+        "description": "A customizable board page stored in `app_page_layouts` and\n`app_shared_page_layouts`.",
+        "enum": [
+          "home"
+        ]
+      },
+      "PageLayoutDocument": {
+        "type": "object",
+        "description": "Persisted page layout document (`document_json`, version 1).",
+        "required": [
+          "version",
+          "items"
+        ],
+        "properties": {
+          "hidden": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinHomeWidget"
+            },
+            "description": "Explicitly hidden built-in widgets (strictly disjoint from `items`)."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardItem"
+            },
+            "description": "Ordered list of active widgets on the board."
+          },
+          "show_year_in_review": {
+            "type": "boolean",
+            "description": "Whether the seasonal Year in Review header ticket is shown."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Document schema version. Must be 1.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "PageLayoutResponse": {
+        "type": "object",
+        "description": "Effective page layout answer for `GET / PUT / DELETE /api/v3/me/layouts/{page}`.",
+        "required": [
+          "page",
+          "mode",
+          "source",
+          "edit_targets",
+          "has_personal_layout",
+          "revision",
+          "shared_revision",
+          "document",
+          "builtins"
+        ],
+        "properties": {
+          "builtins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinWidgetInfo"
+            },
+            "description": "Availability and catalog metadata for every built-in widget on this page."
+          },
+          "document": {
+            "$ref": "#/components/schemas/ResolvedPageLayoutDocument",
+            "description": "Resolved layout document with per-item availability."
+          },
+          "edit_targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditTarget"
+            },
+            "description": "Layout targets this viewer may edit from the page chrome. Admins can\nalso edit the shared house layout from Settings in every mode."
+          },
+          "has_personal_layout": {
+            "type": "boolean",
+            "description": "True when the caller currently has a saved personal row."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/PersonalizationMode",
+            "description": "Active instance-wide personalization policy."
+          },
+          "page": {
+            "$ref": "#/components/schemas/PageKey",
+            "description": "Board page."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Optimistic concurrency revision of the caller's personal row (`0` when none)."
+          },
+          "shared_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Optimistic concurrency revision of the shared house row (`0` when none)."
+          },
+          "source": {
+            "$ref": "#/components/schemas/LayoutSource",
+            "description": "Where `document` came from (`own`, `house`, or `default`)."
+          },
+          "updated_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the displayed layout was last saved (unix ms), or null for default."
+          }
+        }
+      },
       "PageSection": {
         "type": "object",
         "description": "One section of a page.",
@@ -68427,6 +69549,26 @@
             "minimum": 0
           }
         }
+      },
+      "Personalization": {
+        "type": "object",
+        "description": "Admin personalization settings (`personalization` section).",
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/PersonalizationMode",
+            "description": "How personal layouts and the shared house layout apply."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PersonalizationMode": {
+        "type": "string",
+        "description": "How personal page layouts and the admin shared house layout interact across\nthe instance.",
+        "enum": [
+          "allow",
+          "house_default",
+          "force"
+        ]
       },
       "PhotoCredit": {
         "type": "object",
@@ -74802,6 +75944,26 @@
           }
         }
       },
+      "ResetAllPersonalLayoutsResponse": {
+        "type": "object",
+        "description": "Answer for `POST /api/v3/admin/layouts/{page}/reset-all`.",
+        "required": [
+          "page",
+          "cleared_users"
+        ],
+        "properties": {
+          "cleared_users": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of users whose personal rows were removed.",
+            "minimum": 0
+          },
+          "page": {
+            "$ref": "#/components/schemas/PageKey",
+            "description": "Board page whose personal overrides were cleared."
+          }
+        }
+      },
       "ResolveSourcesResponse": {
         "type": "object",
         "description": "Source-resolution answer: each track id maps to its known sources.",
@@ -74879,6 +76041,145 @@
               "$ref": "#/components/schemas/ResolvedTrack"
             },
             "description": "One answer per asked position (first 200)."
+          }
+        }
+      },
+      "ResolvedBoardItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A built-in widget with viewer availability.",
+            "required": [
+              "id",
+              "widget",
+              "width",
+              "available",
+              "kind"
+            ],
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "builtin"
+                ]
+              },
+              "rows": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "unavailable_reason": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/UnavailableReason"
+                  }
+                ]
+              },
+              "widget": {
+                "$ref": "#/components/schemas/BuiltinHomeWidget"
+              },
+              "width": {
+                "$ref": "#/components/schemas/WidgetWidth"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A custom widget with viewer availability.",
+            "required": [
+              "id",
+              "width",
+              "config",
+              "available",
+              "kind"
+            ],
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "config": {
+                "$ref": "#/components/schemas/CustomWidgetConfig"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "custom"
+                ]
+              },
+              "rows": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "unavailable_reason": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/UnavailableReason"
+                  }
+                ]
+              },
+              "width": {
+                "$ref": "#/components/schemas/WidgetWidth"
+              }
+            }
+          }
+        ],
+        "description": "A board item returned on GET/PUT/DELETE responses, annotated with viewer\navailability while keeping saved slots intact across role changes."
+      },
+      "ResolvedPageLayoutDocument": {
+        "type": "object",
+        "description": "Resolved layout document returned to callers with per-item availability.",
+        "required": [
+          "version",
+          "show_year_in_review",
+          "items",
+          "hidden"
+        ],
+        "properties": {
+          "hidden": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinHomeWidget"
+            },
+            "description": "Explicitly hidden built-in widgets."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResolvedBoardItem"
+            },
+            "description": "Ordered board items annotated with viewer availability."
+          },
+          "show_year_in_review": {
+            "type": "boolean",
+            "description": "Whether the seasonal Year in Review header ticket is shown."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Document schema version (`1`).",
+            "minimum": 0
           }
         }
       },
@@ -76414,6 +77715,26 @@
             "minimum": 0
           }
         }
+      },
+      "SavePageLayoutRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v3/me/layouts/{page}` and `PUT /api/v3/admin/layouts/{page}`.",
+        "required": [
+          "expected_revision",
+          "document"
+        ],
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/PageLayoutDocument",
+            "description": "Complete page layout document to store."
+          },
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Must match the current stored revision (`0` when creating the first row)."
+          }
+        },
+        "additionalProperties": false
       },
       "ScanControlBody": {
         "type": "object",
@@ -79326,6 +80647,70 @@
           }
         }
       },
+      "SharedPageLayoutResponse": {
+        "type": "object",
+        "description": "Shared house layout answer for `GET / PUT / DELETE /api/v3/admin/layouts/{page}`.",
+        "required": [
+          "page",
+          "mode",
+          "is_customized",
+          "revision",
+          "personal_override_count",
+          "document",
+          "builtins"
+        ],
+        "properties": {
+          "builtins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinWidgetInfo"
+            },
+            "description": "Availability and catalog metadata for every built-in widget on this page."
+          },
+          "document": {
+            "$ref": "#/components/schemas/ResolvedPageLayoutDocument",
+            "description": "Resolved house layout document."
+          },
+          "is_customized": {
+            "type": "boolean",
+            "description": "True when an admin has saved a house layout row; false when showing default."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/PersonalizationMode",
+            "description": "Active instance-wide personalization policy."
+          },
+          "page": {
+            "$ref": "#/components/schemas/PageKey",
+            "description": "Board page."
+          },
+          "personal_override_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of users currently holding personal layout overrides for this page.",
+            "minimum": 0
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Optimistic concurrency revision of the shared row (`0` when none)."
+          },
+          "updated_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the shared layout was last saved (unix ms), or null when not customized."
+          },
+          "updated_by_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Admin user id who last saved the shared layout, when known."
+          }
+        }
+      },
       "ShelfSource": {
         "type": "string",
         "description": "Where a shelf's rows came from.",
@@ -79345,6 +80730,25 @@
           "shelves_only",
           "rest_known",
           "not_checked"
+        ]
+      },
+      "ShortcutTarget": {
+        "type": "string",
+        "description": "Closed allowlist of internal navigation destinations for the `shortcuts`\ncustom widget (derived from `navItems.ts` plus `your_year`).",
+        "enum": [
+          "library",
+          "listening_room",
+          "discover",
+          "playlists",
+          "following",
+          "requests",
+          "downloads",
+          "your_year",
+          "approvals",
+          "check_albums",
+          "library_management",
+          "recycle_bin",
+          "settings"
         ]
       },
       "SimilarAlbumsResponse": {
@@ -80204,6 +81608,18 @@
           }
         }
       },
+      "StatMetric": {
+        "type": "string",
+        "description": "Closed list of library and listening figures for the `stat_ticket` custom\nwidget.",
+        "enum": [
+          "albums",
+          "artists",
+          "tracks",
+          "library_size",
+          "lossless_tracks",
+          "your_plays"
+        ]
+      },
       "StatedArtist": {
         "type": "object",
         "description": "One artist the caller named as one they love.",
@@ -80577,6 +81993,46 @@
                 "type": "string",
                 "enum": [
                   "cache.sync"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To everyone: the page personalization policy changed.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/LayoutPolicyChanged",
+                "description": "To everyone: the page personalization policy changed."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "layout.policy_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To everyone: the shared house layout changed or users were reset to it.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/LayoutSharedChanged",
+                "description": "To everyone: the shared house layout changed or users were reset to it."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "layout.shared_changed"
                 ]
               }
             }
@@ -82634,6 +84090,16 @@
           "phase",
           "less_of_kind",
           "not_this_source"
+        ]
+      },
+      "UnavailableReason": {
+        "type": "string",
+        "description": "Why a widget cannot currently render for the viewing user.",
+        "enum": [
+          "role",
+          "service",
+          "source_gone",
+          "plugin_off"
         ]
       },
       "UndoMode": {
@@ -84734,6 +86200,16 @@
             "description": "Of those, the ones played after their first 30 days (within the\nfirst 90); null while `month_on` is."
           }
         }
+      },
+      "WidgetWidth": {
+        "type": "string",
+        "description": "Desktop track width of a widget on the 4-track snap-flow board.",
+        "enum": [
+          "quarter",
+          "half",
+          "three_quarter",
+          "full"
+        ]
       },
       "WorkEffect": {
         "type": "string",

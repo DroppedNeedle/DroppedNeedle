@@ -314,6 +314,7 @@ mod tests {
             "appearance",
             "deemix",
             "backups",
+            "personalization",
             // This install's own id.
             "instance_id",
         ];

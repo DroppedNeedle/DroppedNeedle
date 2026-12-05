@@ -25,6 +25,7 @@ pub mod appearance;
 pub mod bootstrap;
 pub mod docs;
 pub mod handlers;
+pub mod layouts;
 pub mod middleware;
 pub mod security_headers;
 pub mod settings;

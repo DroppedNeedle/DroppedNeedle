@@ -90,6 +90,8 @@ media_scrobble_status kept: scrobble delivery health for their linked Last.fm an
 compat_user_settings kept: their music app settings
 media_navidrome_folder_preferences kept: the Navidrome folders they chose
 app_section_prefs kept: which Discover and Home sections they switched off
+app_page_layouts kept: their customizable page layout preferences, not listening history
+app_shared_page_layouts kept: the admin shared house layout; updated_by_user_id clears via SET NULL
 app_user_appearances kept: their theme and look
 app_custom_css_saves kept: their saved custom CSS
 

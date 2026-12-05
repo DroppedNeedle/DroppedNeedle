@@ -723,6 +723,9 @@ const CALLER_KEYED_OPERATIONS: &[(&str, &str)] = &[
     ("DELETE", "/api/v3/discover/stated-artists/{artist_mbid}"),
     ("PUT", "/api/v3/library/albums/{album_id}/looks-wrong"),
     ("GET", "/api/v3/me/year-in-review/{year}"),
+    ("GET", "/api/v3/me/layouts/{page}"),
+    ("PUT", "/api/v3/me/layouts/{page}"),
+    ("DELETE", "/api/v3/me/layouts/{page}"),
 ];
 
 /// Operations that take a user-owned id in the body, each driven by
@@ -732,6 +735,7 @@ const BODY_ID_OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/api/v3/held/recheck"),
     ("POST", "/api/v3/held/bulk"),
     ("POST", "/api/v3/discover/playlist-suggestions"),
+    ("PUT", "/api/v3/me/layouts/{page}"),
 ];
 
 /// Resource families whose reads (GET and HEAD) hold nothing one user
@@ -2694,6 +2698,54 @@ async fn caller_keyed_state_stays_with_its_caller() {
     ok(status, &body, "A lists its CSS saves");
     assert_eq!(body.as_array().map(Vec::len), Some(1), "{body}");
 
+    // Page layouts: A's personal layout stays isolated from B's reads, writes and resets.
+    let layout_uri = "/api/v3/me/layouts/home";
+    let adas_layout = json!({
+        "expected_revision": 0,
+        "document": {
+            "version": 1,
+            "show_year_in_review": false,
+            "items": [
+                {"kind": "builtin", "id": "bi_your_music_card", "widget": "your_music_card", "width": "full"}
+            ],
+            "hidden": [
+                "import_card", "now_playing_card", "popular_albums", "trending_artists",
+                "discover_preview_card", "weekly_exploration", "your_top_albums",
+                "recently_played", "recently_added", "new_from_your_artists", "genre_list",
+                "favorite_artists", "library_artists", "library_albums", "latest_releases",
+                "anniversaries"
+            ]
+        }
+    });
+    let (status, body) = call(&app, &ada, "PUT", layout_uri, Some(adas_layout)).await;
+    ok(status, &body, "A saves a home layout");
+    let (status, body) = call(&app, &bob, "GET", layout_uri, None).await;
+    ok(status, &body, "B reads its home layout");
+    assert_eq!(
+        body["has_personal_layout"],
+        json!(false),
+        "B sees A's layout: {body}"
+    );
+    assert_eq!(
+        body["document"]["show_year_in_review"],
+        json!(true),
+        "{body}"
+    );
+    let (status, body) = call(&app, &bob, "DELETE", layout_uri, None).await;
+    ok(status, &body, "B resets its own home layout");
+    let (status, body) = call(&app, &ada, "GET", layout_uri, None).await;
+    ok(status, &body, "A reads its home layout after B's reset");
+    assert_eq!(
+        body["has_personal_layout"],
+        json!(true),
+        "B's reset cleared A's layout: {body}"
+    );
+    assert_eq!(
+        body["document"]["show_year_in_review"],
+        json!(false),
+        "{body}"
+    );
+
     // Clearing finished watches: B's reaches only B's, an admin's everyone's.
     let ids = seed(&app, Owned::Wanted, &ada, 900).await;
     let stop = fill("/api/v3/requests/wanted/{musicbrainz_id}/stop", &ids);
@@ -2808,6 +2860,84 @@ async fn body_ids_never_reach_another_users_resources() {
     assert_eq!(status, StatusCode::NOT_FOUND, "admin: {body}");
     let (status, body) = call(&app, &ada, "POST", uri, suggest).await;
     assert!(answered(status, ADMITTED), "owner: {status} {body}");
+
+    // Pinning another user's private playlist or smart playlist in a personal layout.
+    let smart_ids = seed(&app, Owned::SmartPlaylist, &ada, 3).await;
+    let layout_uri = "/api/v3/me/layouts/home";
+    let with_private_playlist = json!({
+        "expected_revision": 0,
+        "document": {
+            "version": 1,
+            "show_year_in_review": true,
+            "items": [{
+                "kind": "custom",
+                "id": "cw_pl",
+                "width": "full",
+                "config": {"widget": "playlist_shelf", "playlist_ids": [ids["playlist_id"]]}
+            }],
+            "hidden": []
+        }
+    });
+    for who in [&bob, &admin] {
+        let (status, body) = call(
+            &app,
+            who,
+            "PUT",
+            layout_uri,
+            Some(with_private_playlist.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "private playlist in layout for {}: {body}",
+            who.username
+        );
+    }
+    let with_smart_playlist = json!({
+        "expected_revision": 0,
+        "document": {
+            "version": 1,
+            "show_year_in_review": true,
+            "items": [{
+                "kind": "custom",
+                "id": "cw_sp",
+                "width": "full",
+                "config": {"widget": "smart_playlist_shelf", "smart_playlist_ids": [smart_ids["playlist_id"]]}
+            }],
+            "hidden": []
+        }
+    });
+    for who in [&bob, &admin] {
+        let (status, body) = call(
+            &app,
+            who,
+            "PUT",
+            layout_uri,
+            Some(with_smart_playlist.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "smart playlist in layout for {}: {body}",
+            who.username
+        );
+    }
+    let (status, body) = call(&app, &ada, "PUT", layout_uri, Some(with_private_playlist)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "owner pins own private playlist: {body}"
+    );
+    let mut with_smart_rev1 = with_smart_playlist;
+    with_smart_rev1["expected_revision"] = json!(1);
+    let (status, body) = call(&app, &ada, "PUT", layout_uri, Some(with_smart_rev1)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "owner pins own smart playlist: {body}"
+    );
     app.stop().await;
 }
 
