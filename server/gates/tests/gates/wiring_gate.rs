@@ -233,6 +233,16 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "the same client, handed to the constructor",
     ),
     (
+        "catalog/src/local/store.rs",
+        "last",
+        "the cached missing-tracks list, none until its first pass finishes; not a port",
+    ),
+    (
+        "catalog/src/local/store.rs",
+        "result",
+        "the missing-tracks pass's outcome handed to its drop guard, none if it panicked; not a port",
+    ),
+    (
         "compat/src/jellyfin/ids/mod.rs",
         "exceptions",
         "the fill loop's exception list, none until its first pass loads it",
