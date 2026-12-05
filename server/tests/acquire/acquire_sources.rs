@@ -811,11 +811,13 @@ async fn a_copy_turned_down_as_not_better_is_not_picked_again() {
     );
 }
 
-/// A discography pack whose title names the album ties with the right
-/// release on title and file count (this indexer sends no file count), and
-/// the indexer lists it first. The search lists the album before it, which
-/// is the order the automatic pick and the search review follow, and the
-/// pack is still there to pick.
+/// A pack of albums whose title names the album, and no edition marker such
+/// as "discography" or "box set", ties with the right release on title, and
+/// the indexer lists it first. The right release reports 45 files (the audio,
+/// PAR2 files and RAR volumes), a count that fits no ten-track list, and the
+/// indexer sends none for the pack. The search lists the album before it,
+/// which is the order the automatic pick and the search review follow, and
+/// the pack is still there to pick.
 #[tokio::test]
 async fn a_pack_listed_first_comes_after_the_album_it_ties_with() {
     use droppedneedle_acquire::downloads::plan::ExpectedTrack;
@@ -823,20 +825,27 @@ async fn a_pack_listed_first_comes_after_the_album_it_ties_with() {
     const MIB: u64 = 1024 * 1024;
     let mock = SabnzbdMock::new();
     let (sab, _sab_server) = serve_loopback(mock.router()).await.expect("mock serves");
-    let item = |title: &str, size: u64| {
+    let item = |title: &str, size: u64, files: Option<u32>| {
+        let files = files
+            .map(|files| format!(r#"<newznab:attr name="files" value="{files}"/>"#))
+            .unwrap_or_default();
         format!(
             r#"<item><title>{title}</title><guid>{title}</guid>
    <enclosure url="{sab}/nzb/good" length="{size}" type="application/x-nzb"/>
    <newznab:attr name="category" value="3040"/>
-   <newznab:attr name="size" value="{size}"/></item>"#
+   <newznab:attr name="size" value="{size}"/>{files}</item>"#
         )
     };
     let body = format!(
         r#"<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
  <channel>{}{}</channel>
 </rss>"#,
-        item("Portishead - Dummy [Discography] [FLAC]", 2400 * MIB),
-        item("Portishead - Dummy (1994) [FLAC]", 340 * MIB),
+        item(
+            "Portishead - Dummy + Third + Portishead [FLAC]",
+            1100 * MIB,
+            None,
+        ),
+        item("Portishead - Dummy (1994) [FLAC]", 340 * MIB, Some(45)),
     );
     let (indexer, _indexer_server) = serve_loopback(Router::new().route(
         "/api",
@@ -879,7 +888,7 @@ async fn a_pack_listed_first_comes_after_the_album_it_ties_with() {
         titles,
         [
             "Portishead - Dummy (1994) [FLAC]",
-            "Portishead - Dummy [Discography] [FLAC]",
+            "Portishead - Dummy + Third + Portishead [FLAC]",
         ]
     );
     assert!(
