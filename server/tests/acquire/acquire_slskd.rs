@@ -1118,6 +1118,199 @@ async fn a_refill_past_an_offline_peer_waits_rather_than_ends() {
     assert!(matches!(err, SourceError::Unavailable(_)), "{err:?}");
 }
 
+/// A folder a landing turned down as the wrong album comes back from
+/// another peer with the same files (names and sizes). That copy would end
+/// the same way, so it is passed over for a different folder, and with no
+/// other folder the task ends with no source (#897).
+#[tokio::test]
+async fn a_wrong_album_copy_from_another_peer_is_passed_over() {
+    use droppedneedle_acquire::downloads::sources::SourceError;
+    use droppedneedle_acquire::reason::Reason;
+    use droppedneedle_acquire::sources::SlskdSource;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    // "other" differs in one file's size and ranks after "twin" on its queue.
+    let mut other = album_peer("other", "flac");
+    other["queueLength"] = 5.into();
+    other["files"][1]["size"] = 31_000_000.into();
+    mock.script_responses(vec![album_peer("twin", "flac"), other]);
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    let journal = Arc::new(Journal::new(db, quiet_ticks()));
+    seed_album_task(&journal, "t1").await;
+    seed_album_task(&journal, "t2").await;
+    let source = SlskdSource::new(
+        Arc::new(repository(&mock)),
+        journal.clone(),
+        no_targets(&journal).await,
+    );
+
+    let control = source.enqueue("t1", 0).await.expect("enqueues");
+    assert_eq!(
+        control.username, "twin",
+        "with nothing turned down, twin ranks first"
+    );
+
+    // An earlier task fetched the same files from "first", and its landing
+    // turned them down as the wrong album; the worker blocklisted them.
+    turn_down_as_wrong_album(&journal, control.filenames).await;
+
+    let handle = source.enqueue("t2", 0).await.expect("enqueues");
+    assert_eq!(handle.username, "other", "twin holds the turned-down copy");
+
+    mock.script_responses(vec![album_peer("twin", "flac")]);
+    let err = source
+        .enqueue("t2", 0)
+        .await
+        .expect_err("only the turned-down copy is left");
+    assert!(
+        matches!(
+            &err,
+            SourceError::Rejected {
+                reason: Reason::NoSource,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+/// The search review's own pick of that copy from another peer is passed
+/// over the same way, for the next folder of a fresh search. A person's
+/// pick of it is asked as it is.
+#[tokio::test]
+async fn a_wrong_album_copy_the_search_review_took_is_passed_over() {
+    use droppedneedle_acquire::search_jobs::candidates::Pin;
+    use droppedneedle_acquire::search_jobs::store::{JobPayload, JobStatus, JobStore, NewJob};
+    use droppedneedle_acquire::sources::SlskdSource;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let mut other = album_peer("other", "flac");
+    other["queueLength"] = 5.into();
+    other["files"][1]["size"] = 31_000_000.into();
+    mock.script_responses(vec![album_peer("twin", "flac"), other]);
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    let journal = Arc::new(Journal::new(db, quiet_ticks()));
+    for task in ["t1", "t2", "t3"] {
+        seed_album_task(&journal, task).await;
+    }
+    let source = SlskdSource::new(
+        Arc::new(repository(&mock)),
+        journal.clone(),
+        no_targets(&journal).await,
+    );
+    let target = SearchTarget {
+        artist: "Artist".to_owned(),
+        album_title: "Album".to_owned(),
+        year: None,
+        tracklist: Vec::new(),
+        barcode: None,
+        wanted: Vec::new(),
+        track: None,
+        release_preferred: false,
+        tracklist_unread: false,
+    };
+    let candidates = source.search(&target).await.expect("search runs");
+    let Pin::Soulseek {
+        username, files, ..
+    } = &candidates[0].pin
+    else {
+        panic!("a Soulseek folder comes first: {:?}", candidates[0].pin);
+    };
+    assert_eq!(username, "twin");
+    let filenames = files.iter().map(|file| file.filename.clone()).collect();
+    let jobs = JobStore::new(journal.db().clone());
+    jobs.insert(NewJob {
+        id: "job-1".to_owned(),
+        user_id: "u1".to_owned(),
+        artist_name: "Artist".to_owned(),
+        album_title: "Album".to_owned(),
+        year: None,
+        release_group_mbid: Some("33333333-3333-4333-8333-333333333333".to_owned()),
+        release_mbid: None,
+    })
+    .await
+    .expect("job inserts");
+    let payload = JobPayload {
+        candidates,
+        ..JobPayload::default()
+    };
+    jobs.finish("job-1", JobStatus::Completed, payload, None)
+        .await
+        .expect("job finishes");
+    turn_down_as_wrong_album(&journal, filenames).await;
+    for (task, person) in [("t2", false), ("t3", true)] {
+        journal
+            .run("test.link", move |store| {
+                store.link_candidate(task, "soulseek", Some("twin"), "job-1", 0, person, 1.0)
+            })
+            .await
+            .expect("pick links");
+    }
+
+    let review = source.enqueue("t2", 0).await.expect("enqueues");
+    assert_eq!(review.username, "other", "twin holds the turned-down copy");
+    let picked = source.enqueue("t3", 0).await.expect("enqueues");
+    assert_eq!(picked.username, "twin", "a person's pick is asked as it is");
+}
+
+/// Records that task t1 fetched `filenames` from peer "first" and its
+/// landing turned them down as the wrong album, blocklisting each file.
+async fn turn_down_as_wrong_album(journal: &Journal, filenames: Vec<String>) {
+    use droppedneedle_acquire::downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
+    use droppedneedle_acquire::downloads::quarantine::canonical_soulseek_identity;
+    use droppedneedle_acquire::downloads::state::AttemptState;
+    use droppedneedle_acquire::reason::Reason;
+
+    let first = SourceHandle {
+        username: "first".to_owned(),
+        sizes: vec![30_000_000; filenames.len()],
+        filenames,
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let json = serde_json::to_string(&first).expect("handle encodes");
+    journal
+        .run("test.rejected", move |store| {
+            store.insert_attempt(
+                "t1-a9",
+                "t1",
+                "soulseek",
+                0,
+                "",
+                &json,
+                AttemptState::Complete,
+                1.0,
+            )?;
+            store.record_import_decision(&ImportDecisionRow {
+                task_id: "t1".to_owned(),
+                attempt_id: Some("t1-a9".to_owned()),
+                outcome: ImportOutcome::Rejected,
+                reason_code: Some(Reason::WrongAlbum),
+                checks_json: "[]".to_owned(),
+                missing_positions: "[]".to_owned(),
+                decided_at: 1_000.0,
+                ..Default::default()
+            })?;
+            for file in &first.filenames {
+                store.record_quarantine(
+                    "soulseek",
+                    &canonical_soulseek_identity(&format!("first/{file}")),
+                    "verify_failed",
+                    None,
+                    Some("33333333-3333-4333-8333-333333333333"),
+                    1.0e12,
+                    86_400.0,
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("rejection records");
+}
+
 /// When every album rung finds nothing, the artist-only rungs ask slskd
 /// for at most 30 peers and 2,000 files and the album rungs for slskd's own
 /// limits, and every search is deleted once read, so none piles up in

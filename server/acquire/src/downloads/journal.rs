@@ -178,6 +178,19 @@ impl Journal {
         .await
     }
 
+    /// Stored handles of Soulseek copies a landing turned down as the wrong
+    /// album for one album (see [`DownloadStore::album_wrong_album_copies`]).
+    pub async fn read_wrong_album_copies(
+        &self,
+        release_group_mbid: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        let group = release_group_mbid.to_owned();
+        self.read("downloads.wrong_album_copies", move |store| {
+            store.album_wrong_album_copies(&group)
+        })
+        .await
+    }
+
     /// The attempts holding one client item against a caller's task (see
     /// [`DownloadStore::item_holders`]).
     pub async fn read_item_holders(
