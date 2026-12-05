@@ -26,7 +26,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use argon2::password_hash::SaltString;
 use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher as _, PasswordVerifier as _};
 use thiserror::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -147,7 +146,7 @@ impl Passwords {
     /// Build with `slots` hashing slots (at least one), each caller waiting
     /// at most `slot_wait` for one. Construction is infallible: the pinned
     /// constants are valid, and the crate default (identical OWASP values
-    /// in argon2 0.5) is the unreachable fallback.
+    /// in argon2 0.6) is the unreachable fallback.
     pub fn bounded(slots: usize, slot_wait: Duration) -> Self {
         let params =
             Params::new(OWASP_M_COST_KIB, OWASP_T_COST, OWASP_P_COST, None).unwrap_or_default();
@@ -215,11 +214,8 @@ impl Passwords {
         if getrandom::fill(&mut salt_bytes).is_err() {
             return Err(HashError::RngUnavailable);
         }
-        let Ok(salt) = SaltString::encode_b64(&salt_bytes) else {
-            return Err(HashError::HashFailed);
-        };
         self.argon2
-            .hash_password(password.as_bytes(), &salt)
+            .hash_password_with_salt(password.as_bytes(), &salt_bytes)
             .map(|hash| hash.to_string())
             .map_err(|_| HashError::HashFailed)
     }
@@ -318,7 +314,7 @@ impl Passwords {
 /// True when an Argon2 hash is weaker than the pin: another algorithm, a
 /// version below 0x13, or less memory or fewer iterations. Parallelism is
 /// not compared. Parameters that cannot be read count as weaker.
-fn below_pin(hash: &PasswordHash<'_>) -> bool {
+fn below_pin(hash: &PasswordHash) -> bool {
     if hash.algorithm != argon2::ARGON2ID_IDENT {
         return true;
     }
@@ -442,10 +438,9 @@ mod tests {
     #[test]
     fn dummy_vector_regenerates() {
         let passwords = Passwords::new();
-        let salt = SaltString::encode_b64(b"dn-dummy-salt-01").unwrap();
         let regenerated = passwords
             .argon2
-            .hash_password(DUMMY_PASSWORD.as_bytes(), &salt)
+            .hash_password_with_salt(DUMMY_PASSWORD.as_bytes(), b"dn-dummy-salt-01")
             .unwrap()
             .to_string();
         assert_eq!(regenerated, DUMMY_HASH);
