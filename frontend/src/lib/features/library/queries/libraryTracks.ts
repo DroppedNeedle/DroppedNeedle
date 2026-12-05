@@ -8,12 +8,28 @@ import type { LibraryV3TracksParams } from './LibraryQueryKeyFactory';
  * Track list orders the v3 catalog serves. `hearted` is the favourites' own
  * order, the newest heart first.
  */
-export type LibraryTrackSort = 'recent' | 'title' | 'artist' | 'album' | 'random' | 'hearted';
+type NamedSort = 'title' | 'artist' | 'album';
+export type LibraryTrackSort =
+	'recent' | 'oldest' | NamedSort | `${NamedSort}-desc` | 'random' | 'hearted';
+const orders: Record<
+	Exclude<LibraryTrackSort, 'hearted'>,
+	Pick<LibraryV3TracksParams, 'sort' | 'order'>
+> = {
+	recent: { sort: 'date_added', order: 'desc' },
+	oldest: { sort: 'date_added', order: 'asc' },
+	title: { sort: 'title', order: 'asc' },
+	'title-desc': { sort: 'title', order: 'desc' },
+	artist: { sort: 'artist', order: 'asc' },
+	'artist-desc': { sort: 'artist', order: 'desc' },
+	album: { sort: 'album', order: 'asc' },
+	'album-desc': { sort: 'album', order: 'desc' },
+	random: { sort: 'random', order: 'asc' }
+};
 
 /** One page of the track list; `next` reads the page after it. */
 export type LibraryTrackPage = Pick<
 	components['schemas']['TrackListPage'],
-	'items' | 'total' | 'next'
+	'items' | 'total' | 'next' | 'play_stats'
 >;
 
 /** The track list's format and rating filters. */
@@ -32,12 +48,7 @@ export function libraryTrackParams(
 ): LibraryV3TracksParams {
 	return {
 		limit,
-		...(sort === 'hearted'
-			? {}
-			: {
-					sort: sort === 'recent' ? 'date_added' : sort,
-					order: sort === 'recent' ? 'desc' : 'asc'
-				}),
+		...(sort === 'hearted' ? {} : orders[sort]),
 		...(q ? { q } : {}),
 		...(filters.formats?.length
 			? {
