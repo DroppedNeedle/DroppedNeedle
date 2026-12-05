@@ -6714,13 +6714,13 @@ fn id3v2_recovers_joined_artist_lists_only_when_mbids_align() {
             &latin1(&["MusicBrainz Artist Id", &format!("{u1}/{u2}")]),
         ),
     ]);
-    if wav_with_id3.len() % 2 != 0 {
+    if !wav_with_id3.len().is_multiple_of(2) {
         wav_with_id3.push(0);
     }
     wav_with_id3.extend_from_slice(b"id3 ");
     wav_with_id3.extend_from_slice(&(id3_chunk.len() as u32).to_le_bytes());
     wav_with_id3.extend_from_slice(&id3_chunk);
-    if id3_chunk.len() % 2 != 0 {
+    if !id3_chunk.len().is_multiple_of(2) {
         wav_with_id3.push(0);
     }
     let riff_size = (wav_with_id3.len() - 8) as u32;
