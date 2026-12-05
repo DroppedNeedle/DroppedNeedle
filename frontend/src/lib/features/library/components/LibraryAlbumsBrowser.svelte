@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { Disc3, Search, X } from 'lucide-svelte';
+	import { Disc3, LayoutGrid, List, Search, X } from 'lucide-svelte';
 	import {
 		getLibraryAlbumBlocksQuery,
 		getLibraryAlbumFormatsQuery,
@@ -21,8 +21,13 @@
 	} from '$lib/features/library/state/rememberedFilters.svelte';
 	import type { LibraryV3AlbumsParams } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
+	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import LibraryAlbumCard from '$lib/features/library/components/LibraryAlbumCard.svelte';
+	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
+	import LibraryFormatBadge from './LibraryFormatBadge.svelte';
+	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import Input from '$lib/ui/Input.svelte';
@@ -30,6 +35,8 @@
 	import ScrollRail from '$lib/ui/ScrollRail.svelte';
 	import VirtualRows, { type VirtualRange } from '$lib/ui/VirtualRows.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
+	import { libraryAlbumHref, localAlbumHref } from '$lib/utils/entityRoutes';
+	import { trackCountLabel } from '$lib/utils/trackCount';
 
 	interface Props {
 		mode: 'all' | 'favorites';
@@ -46,14 +53,51 @@
 	const LINE_PITCH = 290;
 	const SEARCH_DEBOUNCE_MS = 300;
 	// `hearted` is the favourites' own order: the newest heart first.
-	type Sort = 'recent' | 'release_date' | 'release_date_asc' | 'title' | 'artist' | 'hearted';
-	const VALID_SORTS: Sort[] = ['recent', 'release_date', 'release_date_asc', 'title', 'artist'];
+	const SORTS = {
+		recent: 'Recently Added',
+		added_asc: 'Oldest Added',
+		release_date: 'Release Date (Newest)',
+		release_date_asc: 'Release Date (Oldest)',
+		title: 'Title A-Z',
+		title_desc: 'Title Z-A',
+		artist: 'Artist A-Z',
+		artist_desc: 'Artist Z-A'
+	} as const;
+	type Sort = keyof typeof SORTS | 'hearted';
+	const VALID_SORTS = Object.keys(SORTS) as (keyof typeof SORTS)[];
 
 	function isSort(value: string | null): value is Sort {
 		return VALID_SORTS.some((sort) => sort === value);
 	}
 
 	const initialMode = untrack(() => mode);
+	const tableLayout = $derived(page.url.searchParams.get('layout') === 'list');
+	const labels = {
+		artist: 'Artist',
+		year: 'Release year',
+		format: 'Format',
+		tracks: 'Tracks',
+		added: 'Date added'
+	};
+	type Column = keyof typeof labels;
+	const columns = $derived(
+		readColumns<Column>(page.url.searchParams.get('columns'), labels, [
+			'artist',
+			'year',
+			'format',
+			'tracks',
+			'added'
+		])
+	);
+	const tableColumns = $derived(
+		`minmax(12rem, 2fr) ${columns.map(() => 'minmax(6.5rem, 1fr)').join(' ')}`
+	);
+	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+	const columnSorts: Partial<Record<Column, readonly [Sort, Sort]>> = {
+		artist: ['artist', 'artist_desc'],
+		year: ['release_date_asc', 'release_date'],
+		added: ['added_asc', 'recent']
+	};
 
 	// All Albums starts on the sort this browser last chose here, in place before the
 	// first render; the favourites view has its own order and never writes this.
@@ -65,8 +109,7 @@
 		const sp = page.url.searchParams;
 		const favorites = mode === 'favorites' || sp.get('favorites') === '1';
 		const rawSort = sp.get('sort') as Sort | null;
-		const valid =
-			rawSort && (VALID_SORTS.includes(rawSort) || (favorites && rawSort === 'hearted'));
+		const valid = isSort(rawSort) || (favorites && rawSort === 'hearted');
 		return {
 			sort: valid ? rawSort : favorites ? 'hearted' : defaultSort,
 			q: sp.get('q') ?? '',
@@ -89,10 +132,13 @@
 	// onto the v3 catalog sorts one row below.
 	const SORT_MAP: Record<Sort, Pick<LibraryV3AlbumsParams, 'sort' | 'order'>> = {
 		recent: { sort: 'date_added', order: 'desc' },
+		added_asc: { sort: 'date_added', order: 'asc' },
 		release_date: { sort: 'year', order: 'desc' },
 		release_date_asc: { sort: 'year', order: 'asc' },
 		title: { sort: 'name', order: 'asc' },
+		title_desc: { sort: 'name', order: 'desc' },
 		artist: { sort: 'artist', order: 'asc' },
+		artist_desc: { sort: 'artist', order: 'desc' },
 		hearted: {}
 	};
 
@@ -113,7 +159,7 @@
 		...(params.favorites ? { favorites: true } : {}),
 		...(params.missingTracks ? { missingTracks: true } : {})
 	});
-	const named = $derived(params.sort === 'title' || params.sort === 'artist');
+	const named = $derived(albumParams.sort === 'name' || albumParams.sort === 'artist');
 
 	let range = $state<VirtualRange>({ start: 0, end: 0, top: 0 });
 	// The blocks the mounted tiles fall in, and always the first, which
@@ -143,7 +189,9 @@
 		'tracks_mode',
 		'missing_tracks',
 		'rating',
-		'rating_mode'
+		'rating_mode',
+		'layout',
+		'columns'
 	]);
 	const filtered = $derived(
 		params.formats.length > 0 || params.minTracks > 1 || params.rating > 0 || params.missingTracks
@@ -160,7 +208,7 @@
 	// A new search, order or filter starts the list at the top.
 	let shownList = '';
 	$effect(() => {
-		const key = JSON.stringify(albumParams);
+		const key = JSON.stringify([albumParams, tableLayout]);
 		if (shownList && key !== shownList) {
 			untrack(() => {
 				if (range.top > 0) list?.scrollToIndex(0);
@@ -211,6 +259,20 @@
 		}
 	}
 
+	function sortColumn([ascending, descending]: readonly [Sort, Sort], newestFirst = false) {
+		setSort(
+			params.sort === ascending
+				? descending
+				: params.sort === descending || !newestFirst
+					? ascending
+					: descending
+		);
+	}
+
+	function columnOrder([ascending, descending]: readonly [Sort, Sort]) {
+		return params.sort === ascending ? 'asc' : params.sort === descending ? 'desc' : undefined;
+	}
+
 	function resetFilters() {
 		setParams({
 			min_tracks: null,
@@ -258,19 +320,37 @@
 				/>
 			{/if}
 		</div>
-		<select
-			class="select dn-toolbar__select"
-			value={params.sort}
-			onchange={(e) => setSort((e.target as HTMLSelectElement).value)}
-			aria-label="Sort albums"
-		>
-			{#if params.favorites}<option value="hearted">Recently Favourited</option>{/if}
-			<option value="recent">Recently Added</option>
-			<option value="release_date">Release Date (Newest)</option>
-			<option value="release_date_asc">Release Date (Oldest)</option>
-			<option value="title">Title A-Z</option>
-			<option value="artist">Artist A-Z</option>
-		</select>
+		{#if !tableLayout}
+			<select
+				class="select dn-toolbar__select"
+				value={params.sort}
+				onchange={(e) => setSort((e.target as HTMLSelectElement).value)}
+				aria-label="Sort albums"
+			>
+				{#if params.favorites}<option value="hearted">Recently Favourited</option>{/if}
+				{#each VALID_SORTS as sort (sort)}
+					<option value={sort}>{SORTS[sort]}</option>
+				{/each}
+			</select>
+		{:else if params.favorites && params.sort !== 'hearted'}
+			<Button variant="ghost" size="sm" onclick={() => setSort('hearted')}>
+				Recently Favourited
+			</Button>
+		{/if}
+		<IconButton
+			variant="ghost"
+			icon={tableLayout ? LayoutGrid : List}
+			label={tableLayout ? 'Show album grid' : 'Show album list'}
+			onclick={() => setParams({ layout: tableLayout ? null : 'list' })}
+		/>
+		{#if tableLayout}
+			<LibraryColumns
+				title="Album columns"
+				{labels}
+				selected={columns}
+				onchange={(next) => setParams({ columns: next.join(',') || 'none' })}
+			/>
+		{/if}
 		<LibraryFilterMenu
 			minTracks={params.minTracks}
 			tracksMode={params.tracksMode}
@@ -329,14 +409,45 @@
 			/>
 		{/snippet}
 		<div class="flex items-start gap-2">
-			<div class="min-w-0 flex-1">
+			<div
+				class="min-w-0 flex-1"
+				class:overflow-x-auto={tableLayout}
+				role={tableLayout ? 'region' : undefined}
+				aria-label={tableLayout ? 'Album columns' : undefined}
+			>
+				{#snippet tableHeader()}
+					<div
+						role="row"
+						aria-rowindex={1}
+						class="grid gap-3 rounded-t-xl border border-b-0 border-line bg-base-300 px-3 text-xs"
+						style:grid-template-columns={tableColumns}
+					>
+						<ColumnHeading
+							label="Album"
+							order={columnOrder(['title', 'title_desc'])}
+							onsort={() => sortColumn(['title', 'title_desc'])}
+						/>
+						{#each columns as column (column)}
+							{@const sorts = columnSorts[column]}
+							<ColumnHeading
+								label={labels[column]}
+								order={sorts && columnOrder(sorts)}
+								onsort={sorts ? () => sortColumn(sorts, column !== 'artist') : undefined}
+							/>
+						{/each}
+					</div>
+				{/snippet}
 				<VirtualRows
 					bind:this={list}
 					count={total}
-					pitch={LINE_PITCH}
-					layout="grid"
+					pitch={tableLayout ? 49 : LINE_PITCH}
+					layout={tableLayout ? 'rows' : 'grid'}
+					header={tableLayout ? tableHeader : undefined}
+					minWidth={tableLayout ? `${14 + columns.length * 7}rem` : undefined}
 					label={params.favorites ? 'Favourite albums' : 'All albums'}
-					class="dn-list-grid"
+					class={tableLayout
+						? 'divide-y divide-line/60 overflow-hidden rounded-b-xl border border-line bg-base-200'
+						: 'dn-list-grid'}
 					onrange={(next) => {
 						range = next;
 						ontopchange?.(next.top);
@@ -344,8 +455,59 @@
 				>
 					{#snippet item(index)}
 						{@const album = albumAt(index)}
-						{#if album}
+						{#if album && tableLayout}
+							<div
+								role="presentation"
+								class="grid h-12 items-center gap-3 px-3 text-sm"
+								style:grid-template-columns={tableColumns}
+							>
+								<div role="cell" class="min-w-0">
+									<a
+										class="flex items-center gap-2 hover:underline"
+										href={album.unowned_count ? localAlbumHref(album.id) : libraryAlbumHref(album)}
+									>
+										<AlbumImage
+											albumId={album.id}
+											mbid={album.release_group_mbid ?? ''}
+											available={album.cover_available}
+											artMissing={album.art_missing}
+											alt=""
+											size="full"
+											requestSize={250}
+											className="size-8 shrink-0 rounded"
+										/>
+										<span class="truncate">{album.title}</span>
+									</a>
+								</div>
+								{#each columns as column (column)}
+									<div role="cell" class="truncate text-muted">
+										{#if column === 'artist'}{album.artist_name}
+										{:else if column === 'year'}{album.year ?? '—'}
+										{:else if column === 'format'}<LibraryFormatBadge
+												format={album.format}
+												bitrate={album.bit_rate}
+											/>
+										{:else if column === 'tracks'}
+											{trackCountLabel(album.track_count, album.expected_track_count)}
+											{#if album.unowned_count}<span> · {album.unowned_count} missing</span>{/if}
+										{:else}{album.date_added == null ? '—' : date.format(album.date_added * 1000)}
+										{/if}
+									</div>
+								{/each}
+							</div>
+						{:else if album}
 							<LibraryAlbumCard {album} />
+						{:else if tableLayout}
+							<div
+								role="cell"
+								class="h-12 px-3 py-2"
+								data-placeholder
+								tabindex="-1"
+								aria-busy="true"
+								aria-label="Loading"
+							>
+								<div class="skeleton h-8 w-40"></div>
+							</div>
 						{:else}
 							<div data-placeholder tabindex="-1" aria-busy="true" aria-label="Loading">
 								<MediaTileSkeleton />
