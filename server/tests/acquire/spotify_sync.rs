@@ -779,6 +779,17 @@ fn requests_of(app: &TestApp, who: &Login) -> (Vec<String>, usize) {
     (rows.into_iter().map(|(key, _)| key).collect(), waiting)
 }
 
+/// The album title the request for `key` was filed under.
+fn requested_album(app: &TestApp, key: &str) -> String {
+    app.db()
+        .query_row(
+            "SELECT album_title FROM request_history WHERE musicbrainz_id_lower = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 /// `songs` as `who`'s Spotify playlist `spotify_id`, imported and synced,
 /// its first pass run.
 async fn synced(rig: &Rig, who: &Login, spotify_id: &str, songs: Vec<Value>) -> String {
@@ -1496,6 +1507,11 @@ async fn a_moved_song_can_be_kept_on_spotifys_album(rig: &Rig, admin: &Login) {
     );
     let song = format!("track:{ON_THE_ALBUM}");
     assert_eq!(requests_of(&rig.app, &tess).0, std::slice::from_ref(&song));
+    assert_eq!(
+        requested_album(&rig.app, &song),
+        "A Night at the Opera",
+        "asked for under its own album's title, in the pass that moved it"
+    );
     let (status, state) = rig
         .call(
             &tess,
@@ -1654,6 +1670,11 @@ async fn a_song_on_a_compilation_musicbrainz_lacks_goes_to_the_artists_album(
     assert_eq!(
         requests_of(&rig.app, &tess).0,
         [format!("track:{ON_THE_ALBUM}")]
+    );
+    assert_eq!(
+        requested_album(&rig.app, &format!("track:{ON_THE_ALBUM}")),
+        "A Night at the Opera",
+        "asked for under its own album's title, in the pass that moved it"
     );
 
     let entry: String = rig
