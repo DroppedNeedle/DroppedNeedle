@@ -578,6 +578,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0201_multi_album_artist_ownership.sql",
         "f6e1230ad6cc9ac2fcc20bc08985d1d05dd032d3da9178a8db5d687891bab09b",
     ),
+    (
+        "0202_download_tasks_cleared_at.sql",
+        "28817c9f4f981afa6e2a386d34eadf485f8f4edf788609dcd3aa3b2b6ae0ed84",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -9433,4 +9437,78 @@ fn multi_album_artist_ownership_upgrade_backfills_and_tracks_credits() {
         credits(&connection),
         ["alan:al1:1:1:0", "howard:al1:1:1:1", "robin:al1:1:1:1"]
     );
+}
+
+/// 0202 adds `cleared_at` to `download_tasks`: tasks from before stay
+/// shown, the shown ones get a partial index, and hiding or showing a task
+/// moves the activity revisions once, as a delete did.
+#[test]
+fn download_tasks_cleared_at_upgrade_keeps_tasks_shown() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 202)
+        .expect("migration 0202 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'One', 1);
+             INSERT INTO download_tasks (id, user_id, release_group_mbid, artist_name,
+                 album_title, status, created_at, updated_at)
+             VALUES ('t1', 'u1', 'rg-1', 'Band', 'LP', 'failed', 1, 1);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 202);
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM download_tasks WHERE cleared_at IS NULL"
+        ),
+        1,
+        "a task from before is shown"
+    );
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT sql FROM sqlite_master WHERE name = 'idx_download_tasks_shown'",
+            [],
+        )
+        .len(),
+        1
+    );
+
+    let revisions = |conn: &Connection| {
+        (
+            scalar(
+                conn,
+                "SELECT revision FROM download_activity_global_revision WHERE singleton = 1",
+            ),
+            scalar(
+                conn,
+                "SELECT revision FROM download_activity_user_revisions WHERE user_id = 'u1'",
+            ),
+        )
+    };
+    let before = revisions(&connection);
+    let hide = "UPDATE download_tasks SET cleared_at = 5 WHERE id = 't1'";
+    connection.execute(hide, []).unwrap();
+    assert_eq!(revisions(&connection), (before.0 + 1, before.1 + 1));
+    connection.execute(hide, []).unwrap();
+    assert_eq!(
+        revisions(&connection),
+        (before.0 + 1, before.1 + 1),
+        "no change, no bump"
+    );
+    connection
+        .execute(
+            "UPDATE download_tasks SET cleared_at = NULL WHERE id = 't1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(revisions(&connection), (before.0 + 2, before.1 + 2));
 }

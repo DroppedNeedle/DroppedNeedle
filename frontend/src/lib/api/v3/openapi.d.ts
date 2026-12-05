@@ -2475,8 +2475,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Remove finished (completed and cancelled) downloads from the queue.
-         *     Admins clear every user's. `POST /api/v3/downloads/clear`.
+         * Hide finished, stopped, partly imported and failed downloads that will
+         *     not run again from the queue. Downloads that will still retry and
+         *     downloads with files in Held files stay. Nothing is deleted, and Retry
+         *     import shows a hidden download again. Answers 409, hiding nothing, while
+         *     the download settings cannot be read. Admins clear every user's.
+         *     `POST /api/v3/downloads/clear`.
          */
         post: operations["clear_handler"];
         delete?: never;
@@ -14504,7 +14508,7 @@ export interface components {
         ClearDownloadsResponse: {
             /**
              * Format: int64
-             * @description Finished tasks removed.
+             * @description Downloads hidden.
              */
             cleared: number;
         };

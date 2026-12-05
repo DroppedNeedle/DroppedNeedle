@@ -166,7 +166,7 @@ droppedneedle_kernel::sql! {
     /// A failed or partial task back to processing for a reimport.
     pub(super) BEGIN_REIMPORT = "UPDATE download_tasks SET status = 'processing', \
              error_message = NULL, outcome_code = NULL, completed_at = NULL, last_polled_at = ?1, \
-             updated_at = ?1 WHERE id = ?2 AND status IN ('failed', 'partial')";
+             cleared_at = NULL, updated_at = ?1 WHERE id = ?2 AND status IN ('failed', 'partial')";
     /// Claim an idempotency key; nothing when it is taken.
     pub(super) CLAIM_KEY = "INSERT OR IGNORE INTO download_idempotency_keys \
              (key, task_id, operation, created_at) VALUES (?1, ?2, ?3, ?4)";
@@ -303,10 +303,11 @@ droppedneedle_kernel::sql! {
     pub(super) DELETE_EDITION_REFUSALS_FOR_ALBUM = "DELETE FROM download_quarantine \
              WHERE lower(release_group_mbid) = lower(?1) AND reason_code = 'not_pinned_edition'";
     /// Retryable tasks: failed or partial, under the retry ceiling (`?1`),
-    /// with no newer task for the same ask.
+    /// not hidden by Clear, with no newer task, hidden or not, for the same
+    /// ask. `RETRY_ANCHOR` picks one task by the same rule.
     pub(super) RETRYABLE = TASK_ROW + " t \
              WHERE t.status IN ('failed', 'partial') \
-               AND t.origin != 'upgrade' \
+               AND t.origin != 'upgrade' AND t.cleared_at IS NULL \
                AND t.retry_count < ?1 \
                AND NOT EXISTS ( \
                  SELECT 1 FROM download_tasks n \
@@ -336,10 +337,12 @@ droppedneedle_kernel::sql! {
                         AND (n.created_at > t.created_at \
                              OR (n.created_at = t.created_at AND n.rowid > t.rowid)))) \
              ORDER BY t.completed_at ASC NULLS LAST";
-    /// The retry anchor of one task (`?1`) while it is still the newest task
-    /// for its ask.
+    /// The retry anchor of one task (`?1`) while it is not hidden by Clear
+    /// and is still the newest task, hidden or not, for its ask: the rule
+    /// `RETRYABLE` lists by.
     pub(super) RETRY_ANCHOR = "SELECT t.status, t.retry_count, t.completed_at, t.updated_at \
              FROM download_tasks t WHERE t.id = ?1 AND t.origin != 'upgrade' \
+             AND t.cleared_at IS NULL \
              AND NOT EXISTS (SELECT 1 FROM download_tasks n \
                WHERE n.user_id = t.user_id AND n.download_type = t.download_type \
                  AND (t.download_type = 'track' \
@@ -359,9 +362,11 @@ droppedneedle_kernel::sql! {
     pub(super) UNPOLLED_ACTIVE = TASK_ROW + " WHERE status IN ('downloading', 'processing') \
              AND COALESCE(last_polled_at, started_at, created_at, 0) < ?1";
     /// A viewer's (`?1`, NULL for all) tasks, filtered by status (`?2`) and
-    /// album (`?3`), one page (`?4` rows from `?5`), newest first.
+    /// album (`?3`), one page (`?4` rows from `?5`), newest first, leaving
+    /// out tasks Clear hid.
     pub(super) QUEUE_PAGE = TASK_ROW + " WHERE (?1 IS NULL OR user_id = ?1) \
              AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR release_group_mbid = ?3) \
+             AND cleared_at IS NULL \
              ORDER BY created_at DESC, rowid DESC LIMIT ?4 OFFSET ?5";
     /// Attempt counts and cleanup summaries per task.
     family ATTEMPT_FACTS = attempt_facts;
@@ -375,10 +380,11 @@ droppedneedle_kernel::sql! {
     /// One user's (`?1`) activity revision.
     pub(super) USER_REVISION = "SELECT revision FROM download_activity_user_revisions \
              WHERE user_id = ?1";
-    /// Live and failed task counts for a viewer (`?1`, NULL for all).
+    /// Live and failed task counts for a viewer (`?1`, NULL for all); a
+    /// failure Clear hid is not counted.
     pub(super) ACTIVITY_COUNTS = "SELECT \
              COALESCE(SUM(status IN ('queued', 'downloading', 'processing')), 0), \
-             COALESCE(SUM(status = 'failed'), 0) \
+             COALESCE(SUM(status = 'failed' AND cleared_at IS NULL), 0) \
              FROM download_tasks WHERE (?1 IS NULL OR user_id = ?1)";
     /// The 20 albums that landed most recently for a viewer (`?1`).
     pub(super) LANDED_ALBUMS = "SELECT release_group_mbid FROM download_tasks \
@@ -387,10 +393,12 @@ droppedneedle_kernel::sql! {
              GROUP BY release_group_mbid \
              ORDER BY MAX(COALESCE(completed_at, updated_at)) DESC, release_group_mbid ASC \
              LIMIT 20";
-    /// A viewer's (`?1`) failed and short tasks that are still the newest for
-    /// their album or track, oldest first.
+    /// A viewer's (`?1`) failed and short tasks not hidden by Clear that are
+    /// still the newest, hidden or not, for their album or track, oldest
+    /// first.
     pub(super) NEWEST_UNSETTLED = TASK_ROW + " t \
              WHERE t.status IN ('failed', 'partial') AND (?1 IS NULL OR t.user_id = ?1) \
+               AND t.cleared_at IS NULL \
                AND NOT EXISTS ( \
                  SELECT 1 FROM download_tasks n \
                  WHERE n.user_id = t.user_id AND n.download_type = t.download_type \
@@ -475,18 +483,15 @@ droppedneedle_kernel::sql! {
     pub(super) STOP_WATCH = "UPDATE wanted_watches SET state = 'stopped' \
              WHERE release_group_mbid_lower = lower(?1) AND user_id = ?2 \
                AND state = 'watching'";
-    /// Delete finished tasks of one owner (`?1`, NULL for everyone).
-    pub(super) CLEAR_FINISHED = "DELETE FROM download_tasks \
-             WHERE status IN ('completed', 'cancelled') AND (?1 IS NULL OR user_id = ?1)";
-    /// Delete completed attempt rows belonging to the finished tasks of owner
-    /// (`?1`, NULL for everyone) right before [`CLEAR_FINISHED`] removes those
-    /// tasks. Attempts with open cleanup debt stay until cleanup finishes them.
-    pub(super) DELETE_FINISHED_TASK_COMPLETE_ATTEMPTS = "DELETE FROM download_attempts \
-             WHERE state = 'complete' \
-               AND task_id IN ( \
-                 SELECT id FROM download_tasks \
-                 WHERE status IN ('completed', 'cancelled') AND (?1 IS NULL OR user_id = ?1) \
-               )";
+    /// The settled tasks of one owner (`?1`, NULL for everyone) that the
+    /// Downloads page still shows.
+    pub(super) SHOWN_SETTLED_TASK_IDS = "SELECT id FROM download_tasks \
+             WHERE status IN ('completed', 'cancelled', 'partial', 'failed') \
+               AND cleared_at IS NULL AND (?1 IS NULL OR user_id = ?1)";
+    /// Hide one settled task (`?1`) from the Downloads page at `?2`.
+    pub(super) HIDE_TASK = "UPDATE download_tasks SET cleared_at = ?2 \
+             WHERE id = ?1 AND cleared_at IS NULL \
+               AND status IN ('completed', 'cancelled', 'partial', 'failed')";
     /// Delete up to 500 completed orphaned attempt rows in one background chunk.
     pub(crate) PRUNE_ORPHANED_COMPLETE_ATTEMPTS_CHUNK = "DELETE FROM download_attempts \
              WHERE id IN (SELECT id FROM download_attempts \

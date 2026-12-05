@@ -1414,7 +1414,8 @@ impl<'conn> DownloadStore<'conn> {
 
     /// Retryable tasks: the newest task per target (album, or track plus
     /// user) when that newest task is terminal `failed`/`partial` under
-    /// the retry ceiling. Oldest first so the most overdue retry goes
+    /// the retry ceiling and not hidden by Clear; a hidden newer task still
+    /// counts as the newest. Oldest first so the most overdue retry goes
     /// first. Upgrades are excluded on both sides: a failed upgrade never
     /// auto-retries, and a newer upgrade cannot suppress a user task's
     /// legitimate retry.

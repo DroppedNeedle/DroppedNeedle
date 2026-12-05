@@ -1,13 +1,15 @@
 //! Journal rows behind the download queue view.
 //!
 //! Writes run on the writer lane through [`DownloadStore`]: live progress,
-//! cancel and stop-retrying, retry successors, clearing finished rows and
+//! cancel and stop-retrying, retry successors, hiding settled rows and
 //! removing quarantine entries. Reads run on the read pool through
 //! [`super::journal::Journal`]: the scoped task list, the per-task attempt
 //! and decision summaries the cards show, and the activity summary.
 //!
 //! "Scoped" means an admin sees every user's tasks, anyone
 //! else only their own.
+
+use std::collections::HashSet;
 
 use droppedneedle_kernel::db::statement::ListLen;
 use rusqlite::{OptionalExtension as _, Row, params};
@@ -20,6 +22,10 @@ use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms};
 use crate::held::store::{FileState, HeldRows};
 use crate::reason::Reason;
 use crate::requests::settle::relink;
+
+/// Tasks asked about held files per statement while clearing, well under
+/// SQLite's limit on bound values.
+const HELD_CHECK_CHUNK: usize = 500;
 
 /// Why a failed task's retries stopped by themselves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,19 +311,49 @@ impl DownloadStore<'_> {
         Ok(true)
     }
 
-    /// Delete finished (completed and cancelled) tasks, for one owner or,
-    /// with `None`, for everyone. Completed attempt rows belonging to those
-    /// tasks are deleted in the same transaction; attempts with open cleanup
-    /// debt stay until the cleanup sweep finishes them.
-    pub fn clear_finished(&self, owner: Option<&str>) -> Result<i64, StoreError> {
-        self.conn.execute(
-            sql::DELETE_FINISHED_TASK_COMPLETE_ATTEMPTS.text(),
-            params![owner],
-        )?;
-        let removed = self
+    /// Hide at `now` the settled tasks Downloads > History shows that will
+    /// not run again, for one owner or, with `None`, for everyone. Answers
+    /// how many were hidden.
+    ///
+    /// Completed, cancelled, partial and failed tasks are hidden, upgrades
+    /// included, except a task waiting on a held file (its own, or for a
+    /// failure its ask's) and a task the retry pass will pick up again
+    /// (listed by [`Self::list_retryable`] under `retry_max` and passing
+    /// `retries`). Nothing is deleted: the rows stay for what reads them as
+    /// memory (copies a landing turned down, the storage quota, the upgrade
+    /// sweep's spacing, the retry pass's newest task per ask), and their
+    /// attempts and kept files are left alone.
+    pub fn clear_history(
+        &self,
+        owner: Option<&str>,
+        retry_max: i64,
+        retries: impl Fn(&TaskRow) -> bool,
+        now: f64,
+    ) -> Result<i64, StoreError> {
+        let shown: Vec<String> = self
             .conn
-            .execute(sql::CLEAR_FINISHED.text(), params![owner])?;
-        Ok(removed as i64)
+            .prepare_cached(sql::SHOWN_SETTLED_TASK_IDS.text())?
+            .query_map(params![owner], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let rows = HeldRows::new(self.conn);
+        let mut stays = HashSet::new();
+        for chunk in shown.chunks(HELD_CHECK_CHUNK) {
+            stays.extend(rows.asks_holding(chunk)?);
+        }
+        if retry_max > 0 {
+            stays.extend(
+                self.list_retryable(retry_max)?
+                    .into_iter()
+                    .filter(|task| retries(task))
+                    .map(|task| task.id),
+            );
+        }
+        let mut hide = self.conn.prepare_cached(sql::HIDE_TASK.text())?;
+        let mut hidden = 0;
+        for task_id in shown.iter().filter(|id| !stays.contains(*id)) {
+            hidden += hide.execute(params![task_id, ms(now)])? as i64;
+        }
+        Ok(hidden)
     }
 
     /// Remove one quarantine entry, so its release may be tried again.

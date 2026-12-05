@@ -7955,7 +7955,7 @@
         "tags": [
           "downloads"
         ],
-        "summary": "Remove finished (completed and cancelled) downloads from the queue.\nAdmins clear every user's. `POST /api/v3/downloads/clear`.",
+        "summary": "Hide finished, stopped, partly imported and failed downloads that will\nnot run again from the queue. Downloads that will still retry and\ndownloads with files in Held files stay. Nothing is deleted, and Retry\nimport shows a hidden download again. Answers 409, hiding nothing, while\nthe download settings cannot be read. Admins clear every user's.\n`POST /api/v3/downloads/clear`.",
         "operationId": "clear_handler",
         "responses": {
           "200": {
@@ -49109,7 +49109,7 @@
           "cleared": {
             "type": "integer",
             "format": "int64",
-            "description": "Finished tasks removed."
+            "description": "Downloads hidden."
           }
         }
       },

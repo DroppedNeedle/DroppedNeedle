@@ -150,9 +150,17 @@ async fn soulseek_worker(journal: &Arc<Journal>, mock: &MockSlskd) -> Arc<Downlo
     worker
 }
 
-async fn send(journal: &Arc<Journal>, (req, who): (Request<Body>, Who)) -> (StatusCode, Value) {
+async fn send(journal: &Arc<Journal>, request: (Request<Body>, Who)) -> (StatusCode, Value) {
+    send_to(idle_worker(journal).await, request).await
+}
+
+/// [`send`] through the routes over `worker`.
+async fn send_to(
+    worker: Arc<DownloadWorker>,
+    (req, who): (Request<Body>, Who),
+) -> (StatusCode, Value) {
     let principal = test_principal(who.0, who.1, "sess-test", SessionKind::Standard);
-    let router = downloads_router(idle_worker(journal).await).expect("router builds");
+    let router = downloads_router(worker).expect("router builds");
     let response = with_test_principal(router, principal)
         .oneshot(req)
         .await
@@ -566,7 +574,8 @@ fn get(uri: &str, who: Who) -> (Request<Body>, Who) {
 // The queue journey: a user sees only their own tasks, each failure
 // carries one plain reason from the import decision, a retry clears the
 // album's blocklist and starts a successor, cancel stops it, clear removes
-// finished rows, the blocklist stays admin only and an admin clears it.
+// what won't run again, the blocklist stays admin only and an admin clears
+// it.
 #[tokio::test]
 async fn queue_journey_scopes_explains_retries_and_clears() {
     use droppedneedle_acquire::downloads::QUARANTINE_TTL_SECONDS;
@@ -675,11 +684,267 @@ async fn queue_journey_scopes_explains_retries_and_clears() {
     assert_eq!(status, StatusCode::OK);
     let (status, body) = send(&journal, post("/api/v3/downloads/clear", USER)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["cleared"], 2, "the done task and the cancelled retry");
+    assert_eq!(
+        body["cleared"], 3,
+        "the done task, the cancelled retry and the failure it retried"
+    );
 
     let (_, body) = send(&journal, get("/api/v3/downloads/activity-summary", USER)).await;
-    assert_eq!(body["failed_count"], 1);
+    assert_eq!(body["failed_count"], 0);
     assert_eq!(body["active_count"], 0);
+}
+
+// Clear hides what History lists that won't run again: a failure out of
+// retries, a partial download, a stopped one, a finished one and a failed
+// upgrade. A failure the retry pass will retry, a failure whose files wait
+// in Held files, live downloads and other people's stay shown. Hidden tasks
+// leave the list, its album filter and the failed count, and Retry all
+// failed skips them, but nothing is deleted: a hidden failure's turned-down
+// copy is still remembered and its kept files stay. Retry import shows a
+// hidden task again. An admin's Clear covers everyone.
+#[tokio::test]
+async fn clear_hides_what_will_not_run_again() {
+    use TaskStatus::{Cancelled, Completed, Failed, Partial};
+    use droppedneedle_acquire::downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
+
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    db.add_user("u-bob", "Bob", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let now = now_f64();
+    journal
+        .run("test.seed", move |store| {
+            for (id, user, group, origin, retries, age, status) in [
+                ("c-spent", "u-ada", "rg-spent", "user", 99, 50.0, Failed),
+                ("c-short", "u-ada", "rg-short", "user", 99, 45.0, Partial),
+                ("c-stopped", "u-ada", "rg-stop", "user", 0, 40.0, Cancelled),
+                ("c-done", "u-ada", "rg-done", "user", 0, 35.0, Completed),
+                ("c-upgrade", "u-ada", "rg-up", "upgrade", 99, 30.0, Failed),
+                ("c-hunting", "u-ada", "rg-chain", "user", 1, 20.0, Failed),
+                ("c-held", "u-ada", "rg-held", "user", 99, 10.0, Failed),
+                ("c-bob", "u-bob", "rg-bob", "user", 99, 10.0, Failed),
+            ] {
+                let row = NewTask {
+                    user_id: user.to_owned(),
+                    release_group_mbid: group.to_owned(),
+                    origin: origin.to_owned(),
+                    retry_count: retries,
+                    ..task(id)
+                };
+                store.insert_task(&row, now - age)?;
+                store.transition_task(
+                    id,
+                    status,
+                    now - age,
+                    Some(TaskOutcome::new(Reason::DownloadFailed, "x")),
+                )?;
+            }
+            store.insert_task(
+                &NewTask {
+                    release_group_mbid: "rg-live".to_owned(),
+                    ..task("c-live")
+                },
+                now,
+            )?;
+            // The failure out of retries kept its files and turned down the
+            // copy as the wrong track.
+            store.insert_attempt(
+                "a-kept",
+                "c-spent",
+                "soulseek",
+                0,
+                "",
+                r#"{"source":"soulseek","username":"peer","filenames":["a.flac"],"job_name":""}"#,
+                AttemptState::Preserved,
+                now - 50.0,
+            )?;
+            store.record_import_decision(&ImportDecisionRow {
+                task_id: "c-spent".to_owned(),
+                attempt_id: Some("a-kept".to_owned()),
+                outcome: ImportOutcome::Rejected,
+                reason_code: Some(Reason::WrongTrack),
+                checks_json: "[]".to_owned(),
+                missing_positions: "[]".to_owned(),
+                decided_at: now - 50.0,
+                ..Default::default()
+            })
+        })
+        .await
+        .unwrap();
+    let now_ms = (now * 1000.0) as i64;
+    db.write("test.seed_held", move |tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
+               release_group_mbid, state, created_at, expires_at) \
+             VALUES (1, 'u-ada', 'download', 'album:rg-held', 'rg-held', 'held', \
+               {now_ms}, {now_ms} + 86400000); \
+             INSERT INTO acquire_held_files (entry_id, root, path, original_name, source, \
+               reason, state, created_at, source_task_id) \
+             VALUES (1, 'held', 'h.flac', '01.flac', 'soulseek', 'weak_match', 'held', \
+               {now_ms}, 'c-held');"
+        ))?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let listed = |body: &Value| {
+        let mut ids: Vec<String> = body["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a list: {body}"))
+            .iter()
+            .map(|item| item["id"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    let (status, body) = send(&journal, post("/api/v3/downloads/clear", USER)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"], 5, "{body}");
+    let (_, body) = send(&journal, get("/api/v3/downloads/tasks", USER)).await;
+    assert_eq!(listed(&body), ["c-held", "c-hunting", "c-live"]);
+    let uri = "/api/v3/downloads/tasks?release_group_mbid=rg-spent";
+    let (_, body) = send(&journal, get(uri, USER)).await;
+    assert!(listed(&body).is_empty(), "the album filter hides it too");
+    let (_, body) = send(&journal, get("/api/v3/downloads/activity-summary", USER)).await;
+    assert_eq!(body["failed_count"], 2, "{body}");
+    assert_eq!(task_count(&db), 9, "nothing deleted");
+    let remembered = journal
+        .run("test.rejected", |store| {
+            Ok(store
+                .album_rejected_copies("rg-spent", false)?
+                .pairs()
+                .count())
+        })
+        .await
+        .unwrap();
+    assert_eq!(remembered, 1, "the turned-down copy is still remembered");
+    let released = journal
+        .run("test.release_kept", |store| {
+            store.release_kept(now_f64(), 0.0)
+        })
+        .await
+        .unwrap();
+    assert!(released.is_empty(), "the kept files stay: {released:?}");
+    let (status, body) = send(&journal, post("/api/v3/downloads/retry-all-failed", USER)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["retried"], 0,
+        "hidden failures are not retried: {body}"
+    );
+
+    journal
+        .run("test.reimport", move |store| {
+            store.begin_reimport("c-spent", "a-kept", now_f64())
+        })
+        .await
+        .unwrap();
+    let (_, body) = send(&journal, get("/api/v3/downloads/tasks", USER)).await;
+    assert!(
+        listed(&body).contains(&"c-spent".to_owned()),
+        "Retry import shows it again: {body}"
+    );
+
+    let (status, body) = send(&journal, post("/api/v3/downloads/clear", ADMIN)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"], 1, "Bob's failure: {body}");
+}
+
+// A hidden retry still masks the failure it retried: with only the newer
+// retry hidden, the older failure stays off the retry pass's list, shows no
+// retry due, and the pass starts nothing. A hidden failure of its own shows
+// no retry due either, even with auto-retry on.
+#[tokio::test]
+async fn a_hidden_retry_still_masks_the_failure_it_retried() {
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    journal
+        .run("test.seed", |store| {
+            for (id, group, retries, at, status) in [
+                ("r-first", "rg-1", 0, 1_000.0, TaskStatus::Failed),
+                ("r-retry", "rg-1", 1, 2_000.0, TaskStatus::Cancelled),
+                ("r-hidden", "rg-2", 0, 1_000.0, TaskStatus::Failed),
+            ] {
+                let row = NewTask {
+                    release_group_mbid: group.to_owned(),
+                    retry_count: retries,
+                    ..task(id)
+                };
+                store.insert_task(&row, at)?;
+                store.transition_task(
+                    id,
+                    status,
+                    at,
+                    Some(TaskOutcome::new(Reason::NoSource, "no peers")),
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    db.write("test.hide", |tx| {
+        tx.execute_batch(
+            "UPDATE download_tasks SET cleared_at = 3000000 \
+             WHERE id IN ('r-retry', 'r-hidden')",
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let worker = idle_worker(&journal).await;
+    let dispatch = dispatch_over(journal.clone());
+
+    let retryable = journal
+        .run("test.retryable", |store| store.list_retryable(6))
+        .await
+        .unwrap();
+    let ids: Vec<&str> = retryable.iter().map(|task| task.id.as_str()).collect();
+    assert!(ids.is_empty(), "nothing is retryable: {ids:?}");
+    assert!(
+        dispatch.retry_schedule("r-first").await.unwrap().is_none(),
+        "the masked failure shows no retry due"
+    );
+    assert!(
+        dispatch.retry_schedule("r-hidden").await.unwrap().is_none(),
+        "a hidden failure shows no retry due"
+    );
+    worker.run_once(1).await;
+    assert_eq!(task_count(&db), 3, "the retry pass starts nothing");
+}
+
+// While the download settings don't read, Clear refuses and hides nothing:
+// which failures still retry can't be told.
+#[tokio::test]
+async fn clear_refuses_while_the_download_settings_do_not_read() {
+    let journal = journal().await;
+    journal
+        .run("test.seed_done", |store| {
+            store.insert_task(&task("t-done"), now_f64())?;
+            store.transition_task("t-done", TaskStatus::Completed, now_f64(), None)
+        })
+        .await
+        .unwrap();
+    let dir = staging_for(&journal).with_file_name("broken-settings");
+    let broken = crate::acquire_requests::unreadable_policy_store(&dir);
+    let (worker, _) = worker_over(
+        journal.db(),
+        journal.clone(),
+        &broken,
+        staging_for(&journal).join("slskd"),
+        Arc::new(FixedAlbums::default()),
+        None,
+        droppedneedle_kernel::events::EventHub::new(),
+    )
+    .await;
+
+    let (status, body) = send_to(worker, post("/api/v3/downloads/clear", USER)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let hidden: i64 = journal.db().db().one(
+        "SELECT COUNT(*) FROM download_tasks WHERE cleared_at IS NOT NULL",
+        [],
+    );
+    assert_eq!((task_count(journal.db()), hidden), (4, 0), "nothing hidden");
 }
 
 // A settled task's file counts say what landed, not what the last poll
@@ -1614,12 +1879,11 @@ async fn an_album_asked_without_an_edition_prefers_the_page_edition() {
     assert_eq!(plan("t-held").await, Default::default());
 }
 
-/// Clearing finished tasks removes their `complete` download attempts while
-/// preserving attempts with open cleanup debt, and acquire operational
-/// retention prunes orphaned `complete` attempts, >180d feed rows, and >180d
-/// settled drop-import jobs without touching active or held work.
+/// Acquire operational retention prunes orphaned `complete` attempts, >180d
+/// feed rows, and >180d settled drop-import jobs without touching active or
+/// held work.
 #[tokio::test]
-async fn clear_finished_and_retention_clean_attempts_feed_and_drop_jobs() {
+async fn retention_cleans_orphaned_attempts_feed_and_drop_jobs() {
     use droppedneedle_acquire::flows::retention::{RETENTION_DAYS, prune_operational_history};
 
     const DAY_MS: i64 = 86_400_000;
@@ -1629,15 +1893,6 @@ async fn clear_finished_and_retention_clean_attempts_feed_and_drop_jobs() {
     let recent_ms: i64 = now_ms - (RETENTION_DAYS - 5) * DAY_MS;
 
     let journal = journal().await;
-    journal
-        .run("test.seed_done", |store| {
-            let now = now_f64();
-            store.insert_task(&task("t-done"), now)?;
-            store.transition_task("t-done", TaskStatus::Completed, now, None)?;
-            Ok(())
-        })
-        .await
-        .unwrap();
     let db = journal.db();
     let seed_attempt = move |id: &str, task_id: &str, state: &str| {
         format!(
@@ -1675,45 +1930,9 @@ async fn clear_finished_and_retention_clean_attempts_feed_and_drop_jobs() {
                (id, user_id, origin, group_key, drop_item_id, state, created_at, expires_at)
              VALUES
                (201, 'u-1', 'upload', 'g-held', 102, 'held', {old_ms}, {now_ms});",
-            // On completed task `t-done`: one complete attempt (deleted on clear)
-            // and one with open cleanup debt (must survive clear).
-            seed_attempt("att-done-clear", "t-done", "complete"),
-            seed_attempt("att-debt-keep", "t-done", "cleanup_pending"),
-            // On live task `t-live`: complete attempt must survive both clear & retention.
+            // On live task `t-live`: a complete attempt retention keeps.
             seed_attempt("att-live-keep", "t-live", "complete"),
-        ))?;
-        Ok(())
-    })
-    .await
-    .unwrap();
-
-    // Clear finished tasks (`t-done` is completed).
-    let cleared = journal
-        .run("test.clear", |store| store.clear_finished(None))
-        .await
-        .unwrap();
-    assert_eq!(cleared, 1);
-    let remaining_after_clear: Vec<String> = db
-        .db()
-        .read("read.attempts", |c| {
-            let mut stmt = c.prepare("SELECT id FROM download_attempts ORDER BY id")?;
-            let rows = stmt
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok::<_, droppedneedle_kernel::db::DbError>(rows)
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        remaining_after_clear,
-        vec!["att-debt-keep", "att-live-keep", "t-linked-a0"]
-    );
-
-    // Seed pre-existing orphans (no parent task): complete is swept by
-    // retention, needs_attention stays.
-    db.write("seed.orphans", move |tx| {
-        tx.execute_batch(&format!(
-            "{}{}",
+            // With no task: complete is swept, needs_attention stays.
             seed_attempt("att-orphan-done", "t-gone", "complete"),
             seed_attempt("att-orphan-attn", "t-gone", "needs_attention"),
         ))?;
@@ -1722,8 +1941,6 @@ async fn clear_finished_and_retention_clean_attempts_feed_and_drop_jobs() {
     .await
     .unwrap();
 
-    // Retention sweep prunes orphaned `complete` attempts, old feed rows, and
-    // old terminal non-held drop-import jobs.
     let report = prune_operational_history(db, now_secs).await.unwrap();
     assert_eq!(report.orphaned_download_attempts, 1);
     assert_eq!(report.new_release_feed, 1);
@@ -1750,12 +1967,7 @@ async fn clear_finished_and_retention_clean_attempts_feed_and_drop_jobs() {
         .unwrap();
     assert_eq!(
         attempts,
-        vec![
-            "att-debt-keep",
-            "att-live-keep",
-            "att-orphan-attn",
-            "t-linked-a0"
-        ]
+        vec!["att-live-keep", "att-orphan-attn", "t-linked-a0"]
     );
     assert_eq!(feed, vec!["rg-new"]);
     assert_eq!(jobs, vec!["dj-old-held", "dj-old-live", "dj-recent"]);
