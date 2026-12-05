@@ -25,6 +25,7 @@
 //! drop, including the drop of a blocking task a runtime never ran.
 
 use std::{
+    any::Any,
     collections::VecDeque,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc},
@@ -609,21 +610,34 @@ struct Checkout {
 }
 
 impl Checkout {
-    /// Run one closure inside one deferred transaction: in WAL mode the
+    /// Open the deferred transaction one closure runs in: in WAL mode the
     /// snapshot is taken at its first statement and held to its end.
-    fn run<R, E>(self, op: impl FnOnce(&Connection) -> Result<R, E>) -> Result<R, E>
-    where
-        E: From<DbError>,
-    {
+    fn begin(&self) -> Result<&Connection, DbError> {
         let Some(connection) = self.connection.as_ref() else {
-            return Err(DbError::LaneClosed.into());
+            return Err(DbError::LaneClosed);
         };
         connection
             .prepare_cached("BEGIN DEFERRED")
             .and_then(|mut begin| begin.execute([]))
             .map_err(DbError::Rusqlite)?;
+        Ok(connection)
+    }
+
+    /// Run one closure that borrows from its caller inside one deferred
+    /// transaction. The closure keeps its own result.
+    fn run_erased(self, op: &mut dyn FnMut(&Connection)) -> Result<(), DbError> {
+        let connection = self.begin()?;
         let _inside = scope::enter_read(self.pool.database);
-        op(connection)
+        op(connection);
+        Ok(())
+    }
+
+    /// Run one boxed closure inside one deferred transaction, on the
+    /// blocking pool.
+    fn run_boxed(self, op: BoxedReadOp) -> Result<BoxedReadResult, DbError> {
+        let connection = self.begin()?;
+        let _inside = scope::enter_read(self.pool.database);
+        Ok(op(connection))
     }
 }
 
@@ -746,22 +760,8 @@ impl ReadPools {
         R: Send + 'static,
         E: From<DbError> + Send + 'static,
     {
-        let checkout = self.requests.acquire(name).await?;
-        // Started from this task, never from a drop. If the runtime is going
-        // down and drops the closure unrun, the checkout inside it passes
-        // its connection on. A closure that has started is the runtime's to
-        // wait for: dropping a runtime joins its blocking threads.
-        match tokio::task::spawn_blocking(move || checkout.run(op)).await {
-            Ok(result) => result,
-            Err(stopped) if stopped.is_panic() => {
-                tracing::error!(operation = name, "read closure panicked");
-                Err(DbError::ReadPanicked {
-                    operation: name.to_owned(),
-                }
-                .into())
-            }
-            Err(_) => Err(DbError::LaneClosed.into()),
-        }
+        let answer = self.read_erased(name, None, boxed_read(op)).await?;
+        unboxed_read(name, answer)
     }
 
     /// [`ReadPools::read`] whose wait for a connection ends with `Busy`
@@ -777,18 +777,61 @@ impl ReadPools {
         R: Send + 'static,
         E: From<DbError> + Send + 'static,
     {
-        let checkout = self.requests.acquire_within(name, within).await?;
-        match tokio::task::spawn_blocking(move || checkout.run(op)).await {
+        let answer = self.read_erased(name, Some(within), boxed_read(op)).await?;
+        unboxed_read(name, answer)
+    }
+
+    /// The request read itself, compiled once for every closure.
+    async fn read_erased(
+        &self,
+        name: &'static str,
+        within: Option<Duration>,
+        op: BoxedReadOp,
+    ) -> Result<BoxedReadResult, DbError> {
+        let checkout = match within {
+            Some(within) => self.requests.acquire_within(name, within).await?,
+            None => self.requests.acquire(name).await?,
+        };
+        // Started from this task, never from a drop. If the runtime is going
+        // down and drops the closure unrun, the checkout inside it passes
+        // its connection on. A closure that has started is the runtime's to
+        // wait for: dropping a runtime joins its blocking threads.
+        match tokio::task::spawn_blocking(move || checkout.run_boxed(op)).await {
             Ok(result) => result,
             Err(stopped) if stopped.is_panic() => {
                 tracing::error!(operation = name, "read closure panicked");
                 Err(DbError::ReadPanicked {
                     operation: name.to_owned(),
-                }
-                .into())
+                })
             }
-            Err(_) => Err(DbError::LaneClosed.into()),
+            Err(_) => Err(DbError::LaneClosed),
         }
+    }
+
+    /// One long read from async code, on a blocking thread so async workers
+    /// stay free. It waits for a connection for as long as it takes.
+    pub(crate) async fn read_long_erased(
+        &self,
+        name: &'static str,
+        op: BoxedReadOp,
+    ) -> Result<BoxedReadResult, DbError> {
+        let long = Arc::clone(&self.long);
+        tokio::task::spawn_blocking(move || {
+            long.acquire_blocking(name, Some(&CancelFlag::never()))?
+                .run_boxed(op)
+        })
+        .await
+        .map_err(|error| {
+            if error.is_cancelled() {
+                DbError::ReadCancelled {
+                    operation: name.to_owned(),
+                }
+            } else {
+                DbError::ReadPanicked {
+                    operation: name.to_owned(),
+                }
+            }
+        })?
     }
 
     pub(crate) fn read_blocking<R, E, F>(&self, name: &'static str, op: F) -> Result<R, E>
@@ -796,7 +839,7 @@ impl ReadPools {
         F: FnOnce(&Connection) -> Result<R, E>,
         E: From<DbError>,
     {
-        self.requests.acquire_blocking(name, None)?.run(op)
+        run_borrowed(name, self.requests.acquire_blocking(name, None), op)
     }
 
     pub(crate) fn read_long<R, E, F>(
@@ -809,8 +852,68 @@ impl ReadPools {
         F: FnOnce(&Connection) -> Result<R, E>,
         E: From<DbError>,
     {
-        self.long.acquire_blocking(name, Some(cancel))?.run(op)
+        run_borrowed(name, self.long.acquire_blocking(name, Some(cancel)), op)
     }
+}
+
+/// A read closure on its way to the blocking pool, with its types erased so
+/// the pool's async path compiles once for every caller.
+pub(crate) type BoxedReadOp = Box<dyn FnOnce(&Connection) -> BoxedReadResult + Send>;
+/// What a [`BoxedReadOp`] returned: the closure's own `Result<R, E>`.
+pub(crate) type BoxedReadResult = Box<dyn Any + Send>;
+
+/// Box a read closure and the result it will return.
+pub(crate) fn boxed_read<R, E, F>(op: F) -> BoxedReadOp
+where
+    F: FnOnce(&Connection) -> Result<R, E> + Send + 'static,
+    R: Send + 'static,
+    E: Send + 'static,
+{
+    Box::new(move |connection| Box::new(op(connection)) as BoxedReadResult)
+}
+
+/// A boxed read answer whose type did not match its caller, or a sync read
+/// whose closure did not fill its result slot. Neither can happen today.
+fn missing_read_result(name: &'static str) -> DbError {
+    tracing::error!(operation = name, "read closure left no matching result");
+    DbError::ReadPanicked {
+        operation: name.to_owned(),
+    }
+}
+
+/// The closure's own result back out of its box. Only [`boxed_read`] fills
+/// one, so another type cannot arrive; it would answer `ReadPanicked`.
+pub(crate) fn unboxed_read<R, E>(name: &'static str, answer: BoxedReadResult) -> Result<R, E>
+where
+    R: 'static,
+    E: From<DbError> + 'static,
+{
+    match answer.downcast::<Result<R, E>>() {
+        Ok(result) => *result,
+        Err(_) => Err(missing_read_result(name).into()),
+    }
+}
+
+/// Run a closure that may borrow on a checkout, on the calling thread. The
+/// closure and its result stay on this stack; only the transaction code
+/// behind [`Checkout::run_erased`] is shared by every caller.
+fn run_borrowed<R, E, F>(
+    name: &'static str,
+    checkout: Result<Checkout, DbError>,
+    op: F,
+) -> Result<R, E>
+where
+    F: FnOnce(&Connection) -> Result<R, E>,
+    E: From<DbError>,
+{
+    let mut op = Some(op);
+    let mut out = None;
+    checkout?.run_erased(&mut |connection| {
+        if let Some(op) = op.take() {
+            out = Some(op(connection));
+        }
+    })?;
+    out.unwrap_or_else(|| Err(missing_read_result(name).into()))
 }
 
 /// Open one read-only connection. No pragma that only matters to a
