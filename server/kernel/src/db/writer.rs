@@ -64,6 +64,7 @@
 //! cancellation check between chunks.
 
 use std::{
+    any::Any,
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
@@ -393,17 +394,18 @@ impl WaitTimes {
 }
 
 /// What one transaction did, before its failure is mapped for the caller.
-struct Outcome<R, E> {
-    value: Result<R, Failure<E>>,
+/// The closure's own value or error stays in its [`WriteOp`].
+struct Outcome {
+    value: Result<(), Failure>,
     changes: u64,
     elapsed: Duration,
     topics: Vec<&'static str>,
 }
 
 /// Why a transaction committed nothing.
-enum Failure<E> {
-    /// The closure returned its own error.
-    Op(E),
+enum Failure {
+    /// The closure returned its own error, which its [`WriteOp`] holds.
+    Op,
     /// `BEGIN`, the lane's commit or the durable pragma failed.
     Sql(rusqlite::Error),
     /// The abort fired while the closure ran.
@@ -467,9 +469,110 @@ impl<E> From<DbError> for TxError<E> {
     }
 }
 
-/// What a queued async write tells its caller.
-enum Answer<R, E> {
-    Ran(Outcome<R, E>),
+/// A write closure and the slot its result goes in, seen without their
+/// types. [`SlotOp`] is the one implementation: the trait is there so the
+/// queue and the transaction code compile once for every caller instead of
+/// once per closure.
+trait WriteOp {
+    /// Run the closure on `tx` and keep what it returned. True if it
+    /// returned `Ok`. A second call runs nothing and answers false.
+    fn run(&mut self, tx: &Transaction) -> bool;
+
+    /// The closure's own error as text, if it returned one. Formatted only
+    /// when asked, for the log line of a transaction that ended inside it.
+    fn error_text(&self) -> Option<String>;
+}
+
+/// A [`WriteOp`] that can be queued for the lane's thread and handed back
+/// to its caller. [`SlotOp`] is the one implementation: the trait gives
+/// the boxed write back as `Any`, so the caller can take its result out.
+trait AsyncWriteOp: WriteOp + Send {
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send>;
+}
+
+/// One write closure and, once it has run, what it returned.
+struct SlotOp<R, E, F> {
+    op: Option<F>,
+    result: Option<Result<R, E>>,
+}
+
+impl<R, E, F> SlotOp<R, E, F> {
+    fn new(op: F) -> Self {
+        Self {
+            op: Some(op),
+            result: None,
+        }
+    }
+
+    /// What the closure returned, once [`finish`] has said it stands: a
+    /// value that committed, or its own error, which rolled back.
+    fn answer(self, name: &'static str) -> Result<R, TxError<E>> {
+        match self.result {
+            Some(Ok(value)) => Ok(value),
+            Some(Err(error)) => Err(TxError::Op(error)),
+            None => Err(TxError::Lane(lost_result(name))),
+        }
+    }
+}
+
+impl<R: 'static, E: 'static, F: 'static> SlotOp<R, E, F> {
+    /// The slot back out of the box the lane's thread returned.
+    fn unbox(done: Box<dyn AsyncWriteOp>, name: &'static str) -> Result<Self, DbError> {
+        done.into_any()
+            .downcast::<Self>()
+            .map(|slot| *slot)
+            .map_err(|_| lost_result(name))
+    }
+}
+
+impl<R, E, F> WriteOp for SlotOp<R, E, F>
+where
+    E: std::fmt::Display,
+    F: FnOnce(&Transaction) -> Result<R, E>,
+{
+    fn run(&mut self, tx: &Transaction) -> bool {
+        let Some(op) = self.op.take() else {
+            return false;
+        };
+        let result = op(tx);
+        let ok = result.is_ok();
+        self.result = Some(result);
+        ok
+    }
+
+    fn error_text(&self) -> Option<String> {
+        match &self.result {
+            Some(Err(error)) => Some(error.to_string()),
+            _ => None,
+        }
+    }
+}
+
+impl<R, E, F> AsyncWriteOp for SlotOp<R, E, F>
+where
+    R: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+    F: FnOnce(&Transaction) -> Result<R, E> + Send + 'static,
+{
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
+        self
+    }
+}
+
+/// A write whose closure ran but whose result did not come back. Only a
+/// [`SlotOp`] is ever queued and it is always run, so this does not happen.
+fn lost_result(name: &'static str) -> DbError {
+    tracing::error!(operation = name, "write closure left no result");
+    DbError::WriteFailed {
+        operation: name.to_owned(),
+        cause: "the write closure left no result".to_owned(),
+    }
+}
+
+/// What a queued async write tells its caller. A write that ran hands its
+/// closure back with the result in it.
+enum Answer {
+    Ran(Outcome, Box<dyn AsyncWriteOp>),
     Panicked,
     Refused(Refused),
 }
@@ -1096,14 +1199,14 @@ impl Turn {
     /// Run the turn's transaction and log what its caller may no longer be
     /// there to hear: a queued write runs even when its future was dropped,
     /// so these lines are written here, on the thread that ran it.
-    fn transact<R, E: std::fmt::Display>(
+    fn transact(
         &mut self,
         lane: Lane,
         budget: Budget,
         name: &'static str,
         durable: bool,
-        op: impl FnOnce(&Transaction) -> Result<R, E>,
-    ) -> Outcome<R, E> {
+        op: &mut dyn WriteOp,
+    ) -> Outcome {
         let Some(connection) = self.connection.as_mut() else {
             return Outcome {
                 value: Err(Failure::Connection(DbError::WriteFailed {
@@ -1366,19 +1469,38 @@ impl WriteLane {
         R: Send + 'static,
         E: std::fmt::Display + Send + 'static,
     {
+        let done = self
+            .write_queued_erased(lane, name, cancel, Box::new(SlotOp::new(op)))
+            .await?;
+        SlotOp::<R, E, F>::unbox(done, name)?.answer(name)
+    }
+
+    /// The queued write itself, compiled once for every closure. A write
+    /// that ran and whose result stands hands its closure back.
+    async fn write_queued_erased(
+        &self,
+        lane: Lane,
+        name: &'static str,
+        cancel: Option<CancelFlag>,
+        op: Box<dyn AsyncWriteOp>,
+    ) -> Result<Box<dyn AsyncWriteOp>, DbError> {
         let budget = self.shared.limits.budget(lane);
-        let (reply, answer) = oneshot::channel();
+        let (reply, answer) = oneshot::channel::<Answer>();
         let write: AsyncWrite = Box::new(move |granted| {
             let answer = match granted {
                 Ok(mut turn) => {
-                    let outcome = catch_unwind(AssertUnwindSafe(|| {
-                        turn.transact(lane, budget, name, false, op)
+                    // The closure is moved in, so a panic drops it inside
+                    // the catch; the turn stays out here.
+                    let ran = catch_unwind(AssertUnwindSafe(|| {
+                        let mut op = op;
+                        let outcome = turn.transact(lane, budget, name, false, &mut *op);
+                        (outcome, op)
                     }));
                     // The turn goes back before the caller hears, so a
                     // caller that was just answered finds the lane idle.
                     drop(turn);
-                    match outcome {
-                        Ok(outcome) => Answer::Ran(outcome),
+                    match ran {
+                        Ok((outcome, op)) => Answer::Ran(outcome, op),
                         Err(_) => {
                             tracing::error!(
                                 operation = name,
@@ -1390,18 +1512,25 @@ impl WriteLane {
                 }
                 Err(refused) => Answer::Refused(refused),
             };
-            let _ = reply.send(answer);
+            if let Err(unheard) = reply.send(answer)
+                && catch_unwind(AssertUnwindSafe(move || drop(unheard))).is_err()
+            {
+                tracing::error!(
+                    operation = name,
+                    "dropping an unheard write result panicked"
+                );
+            }
         });
         self.shared
             .enqueue(lane, name, false, cancel, Grantee::Async(write))?;
         match answer.await {
-            Ok(Answer::Ran(outcome)) => finish(name, outcome),
-            Ok(Answer::Panicked) => Err(TxError::Lane(DbError::WriteFailed {
+            Ok(Answer::Ran(outcome, op)) => finish(name, outcome).map(|()| op),
+            Ok(Answer::Panicked) => Err(DbError::WriteFailed {
                 operation: name.to_owned(),
                 cause: "the write closure panicked".to_owned(),
-            })),
-            Ok(Answer::Refused(refused)) => Err(TxError::Lane(refused.into_error(name))),
-            Err(_) => Err(TxError::Lane(DbError::LaneClosed)),
+            }),
+            Ok(Answer::Refused(refused)) => Err(refused.into_error(name)),
+            Err(_) => Err(DbError::LaneClosed),
         }
     }
 
@@ -1474,6 +1603,7 @@ impl WriteLane {
     }
 
     /// Wait for the turn on the calling thread and run the closure there.
+    /// The closure and its result stay on this stack.
     fn write_parked<R, E, F>(
         &self,
         lane: Lane,
@@ -1486,14 +1616,29 @@ impl WriteLane {
         F: FnOnce(&Transaction) -> Result<R, E>,
         E: std::fmt::Display,
     {
+        let mut slot = SlotOp::new(op);
+        self.write_parked_erased(lane, name, durable, cancel, &mut slot)?;
+        slot.answer(name)
+    }
+
+    /// The parked write itself, compiled once for every closure. `Ok` when
+    /// the closure's own result stands.
+    fn write_parked_erased(
+        &self,
+        lane: Lane,
+        name: &'static str,
+        durable: bool,
+        cancel: Option<CancelFlag>,
+        op: &mut dyn WriteOp,
+    ) -> Result<(), DbError> {
         let budget = self.shared.limits.budget(lane);
         let (parked, granted) = mpsc::channel();
         self.shared
             .enqueue(lane, name, durable, cancel, Grantee::Blocking(parked))?;
         let mut turn = match granted.recv() {
             Ok(Ok(turn)) => turn,
-            Ok(Err(refused)) => return Err(TxError::Lane(refused.into_error(name))),
-            Err(_) => return Err(TxError::Lane(DbError::LaneClosed)),
+            Ok(Err(refused)) => return Err(refused.into_error(name)),
+            Err(_) => return Err(DbError::LaneClosed),
         };
         let outcome = turn.transact(lane, budget, name, durable, op);
         drop(turn);
@@ -1716,11 +1861,12 @@ fn chunk_answer<E: From<DbError>>(
     }
 }
 
-/// Map one transaction's outcome for its caller.
-fn finish<R, E>(name: &'static str, outcome: Outcome<R, E>) -> Result<R, TxError<E>> {
+/// Map one transaction's outcome for its caller: `Ok` when the closure's
+/// own result stands (it committed, or the closure's error rolled it back),
+/// else the lane's failure, which discards whatever the closure returned.
+fn finish(name: &'static str, outcome: Outcome) -> Result<(), DbError> {
     let lane = match outcome.value {
-        Ok(value) => return Ok(value),
-        Err(Failure::Op(error)) => return Err(TxError::Op(error)),
+        Ok(()) | Err(Failure::Op) => return Ok(()),
         Err(Failure::TimedOut) => DbError::TxTimeout {
             operation: name.to_owned(),
             changes: outcome.changes,
@@ -1731,7 +1877,7 @@ fn finish<R, E>(name: &'static str, outcome: Outcome<R, E>) -> Result<R, TxError
         Err(Failure::Connection(error)) => error,
         Err(Failure::Sql(error)) => map_write_error(name, outcome.changes, error),
     };
-    Err(TxError::Lane(lane))
+    Err(lane)
 }
 
 /// Open a dedicated rusqlite connection with the canonical pragma set: WAL,
@@ -1812,13 +1958,13 @@ impl WriterConnection {
     /// One turn, one transaction. The abort clock is armed for exactly the
     /// transaction; commit follows `Ok`, rollback follows anything else,
     /// a panic included.
-    fn transact<R, E: std::fmt::Display>(
+    fn transact(
         &mut self,
         budget: Budget,
         name: &'static str,
         durable: bool,
-        op: impl FnOnce(&Transaction) -> Result<R, E>,
-    ) -> Outcome<R, E> {
+        op: &mut dyn WriteOp,
+    ) -> Outcome {
         let started = Instant::now();
         if let Err(error) = self.start_in_autocommit() {
             return Outcome {
@@ -1843,7 +1989,7 @@ impl WriterConnection {
             run_transaction(&mut self.connection, clock, budget.abort, watch, lane, op)
         };
         let (value, topics) = match ran {
-            Ok((value, topics)) => (Ok(value), topics),
+            Ok(topics) => (Ok(()), topics),
             Err(error) => (Err(error), Vec::new()),
         };
         Outcome {
@@ -1916,14 +2062,14 @@ impl Drop for FullSync<'_> {
 /// Run the closure between the lane's `BEGIN IMMEDIATE` and the lane's
 /// commit. The abort and the transaction's own fate are judged first:
 /// either one discards what the closure returned.
-fn run_transaction<R, E: std::fmt::Display>(
+fn run_transaction(
     connection: &mut Connection,
     clock: &AbortClock,
     abort_after: Duration,
     watch: &TxWatch,
     lane: LaneId,
-    op: impl FnOnce(&Transaction) -> Result<R, E>,
-) -> Result<(R, Vec<&'static str>), Failure<E>> {
+    op: &mut dyn WriteOp,
+) -> Result<Vec<&'static str>, Failure> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(Failure::Sql)?;
@@ -1931,25 +2077,27 @@ fn run_transaction<R, E: std::fmt::Display>(
     // file lock.
     let armed = clock.arm(abort_after);
     watch.begin();
-    let (value, hooks, topics) = {
+    let (ok, hooks, topics) = {
         let mut inside = scope::enter_write(lane);
-        let value = op(&transaction);
+        let ok = op.run(&transaction);
         let (hooks, topics) = inside.take_commit_actions();
-        (value, hooks, topics)
+        (ok, hooks, topics)
     };
     if armed.fired() {
         return Err(Failure::TimedOut);
     }
     if watch.rolled_back() || transaction.is_autocommit() {
-        return Err(Failure::Ended(value.err().map(|error| error.to_string())));
+        return Err(Failure::Ended(op.error_text()));
     }
-    let value = value.map_err(Failure::Op)?;
+    if !ok {
+        return Err(Failure::Op);
+    }
     let _allowed = watch.allow_commit();
     transaction.commit().map_err(Failure::Sql)?;
     for hook in hooks {
         hook();
     }
-    Ok((value, topics))
+    Ok(topics)
 }
 
 /// What the commit and rollback hooks on the write connection share with
