@@ -40,7 +40,7 @@ md5 = "0.7"
 reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls"] }
 ring = "0.17"
 sha1 = "0.10"
-rubato = "0.16"
+rubato = { version = "0.16", default-features = false }
 realfft = "3.5"
 percent-encoding = "2"
 # fallible_uint keeps the u64 and usize conversions, which fail out of i64 range.
@@ -55,7 +55,7 @@ symphonia = { version = "0.6", features = ["aac", "alac", "isomp4", "mp3"] }
 symphonia-adapter-libopus = "0.3"
 thiserror = "2"
 # Sound analysis runs its two small ONNX models on this pure-Rust runtime.
-tract-onnx = "0.23.10"
+tract-onnx = { version = "0.23.10", default-features = false }
 unicode-normalization = "0.1"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7"
@@ -184,6 +184,78 @@ zip.workspace = true
 strip = true
 lto = "thin"
 
+# Size-heavy crates off the hot paths build for size. rustfft alone adds
+# about 15 MB of AVX and SSE code at opt-level 3, and the tag parsers,
+# decoders, OpenAPI schema code and ONNX graph loaders are cold. The model
+# runtime's kernels (tract-linalg, tract-core, tract-data, tract-extra),
+# ndarray, SQLite, the password hashes, brotli and the resampler stay at
+# opt-level 3.
+[profile.release.package.rustfft]
+opt-level = "s"
+
+[profile.release.package.utoipa]
+opt-level = "s"
+
+[profile.release.package.lofty]
+opt-level = "s"
+
+[profile.release.package.tract-onnx]
+opt-level = "s"
+
+[profile.release.package.tract-hir]
+opt-level = "s"
+
+[profile.release.package.tract-nnef]
+opt-level = "s"
+
+[profile.release.package.tract-onnx-opl]
+opt-level = "s"
+
+[profile.release.package.symphonia-adapter-libopus]
+opt-level = "s"
+
+[profile.release.package.symphonia-bundle-flac]
+opt-level = "s"
+
+[profile.release.package.symphonia-bundle-mp3]
+opt-level = "s"
+
+[profile.release.package.symphonia-codec-aac]
+opt-level = "s"
+
+[profile.release.package.symphonia-codec-adpcm]
+opt-level = "s"
+
+[profile.release.package.symphonia-codec-alac]
+opt-level = "s"
+
+[profile.release.package.symphonia-codec-pcm]
+opt-level = "s"
+
+[profile.release.package.symphonia-codec-vorbis]
+opt-level = "s"
+
+[profile.release.package.symphonia-common]
+opt-level = "s"
+
+[profile.release.package.symphonia-core]
+opt-level = "s"
+
+[profile.release.package.symphonia-format-isomp4]
+opt-level = "s"
+
+[profile.release.package.symphonia-format-mkv]
+opt-level = "s"
+
+[profile.release.package.symphonia-format-ogg]
+opt-level = "s"
+
+[profile.release.package.symphonia-format-riff]
+opt-level = "s"
+
+[profile.release.package.symphonia-metadata]
+opt-level = "s"
+
 # Release without link-time optimisation, which builds much quicker and with
 # less memory: what `make image` builds by default.
 [profile.local]
@@ -260,9 +332,6 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.tract-extra]
-opt-level = 3
-
-[profile.dev.package.tract-transformers]
 opt-level = 3
 
 [profile.dev.package.rubato]
