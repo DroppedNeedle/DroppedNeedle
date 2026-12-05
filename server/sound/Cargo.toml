@@ -1,0 +1,24 @@
+[package]
+name = "droppedneedle-sound"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "DroppedNeedle sound analysis engine: audio preparation and MusiCNN ONNX inference"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+droppedneedle-library.workspace = true
+hex.workspace = true
+realfft.workspace = true
+rubato.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tract-onnx.workspace = true
+
+[features]
+# Test constructors and inspection helpers for integration tests above.
+test-support = []

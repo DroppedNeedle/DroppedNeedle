@@ -1,58 +1,23 @@
-//! One track's sound: its audio, prepared as [`super::front`] says, through
+//! One track's sound: its audio, prepared as [`crate::front`] says, through
 //! the model one patch at a time. The track vector is the plain mean of
 //! every patch's 200 values (not normalised); a tag's score is the mean
 //! over patches of that patch's sigmoid, kept as a byte.
 
 use std::time::Instant;
 
-use super::front::{FrontError, MOST_PATCHES, MOST_SECONDS, MelStream, Resample};
-use super::net::{EMBEDDING, ModelError, Models, TAG_COUNT};
-use crate::tags::TrackFile;
+use droppedneedle_library::sound::{EMBEDDING, TAG_COUNT, TrackSound, Unanalysed};
+use droppedneedle_library::tags::probe::decode_stream;
+use droppedneedle_library::tags::{TrackFile, format_for_path};
 
-/// What a track sounds like.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TrackSound {
-    /// The mean of every patch's 200 values.
-    pub vector: Vec<f32>,
-    /// Each of the 50 tags' scores, 0 to 255.
-    pub tags: Vec<u8>,
-    /// Patches analysed.
-    pub patches: usize,
-    /// Seconds of audio analysed (at most [`MOST_SECONDS`]).
-    pub seconds: f64,
+use crate::front::{FrontError, MOST_PATCHES, MOST_SECONDS, MelStream, Resample};
+use crate::net::{ModelError, Models};
+
+fn model_failed(error: ModelError) -> Unanalysed {
+    Unanalysed::Model(error.0)
 }
 
-impl TrackSound {
-    /// The vector as stored: 200 little-endian 32-bit floats.
-    #[must_use]
-    pub fn vector_bytes(&self) -> Vec<u8> {
-        self.vector
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect()
-    }
-}
-
-/// Why a file gave no sound.
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum Unanalysed {
-    /// It could not be decoded, or stopped early.
-    #[error("the file would not decode")]
-    Undecodable,
-    /// Shorter than one patch, about 3 seconds.
-    #[error("the file is shorter than 3 seconds")]
-    TooShort,
-    /// It took longer than a file may.
-    #[error("the file took too long to read")]
-    OverTime,
-    /// Asked to stop.
-    #[error("stopped")]
-    Stopped,
-    /// The model or the preparation failed, whatever the file.
-    #[error(transparent)]
-    Model(#[from] ModelError),
-    #[error(transparent)]
-    Front(#[from] FrontError),
+fn front_failed(error: FrontError) -> Unanalysed {
+    Unanalysed::Front(error.0)
 }
 
 /// Mono samples at one rate in, a [`TrackSound`] out, holding only the
@@ -106,7 +71,9 @@ impl<'a> Analyser<'a> {
         let take = &mono[..mono.len().min(usize::try_from(room).unwrap_or(usize::MAX))];
         self.frames += take.len() as u64;
         self.resampled.clear();
-        self.resample.push(take, &mut self.resampled)?;
+        self.resample
+            .push(take, &mut self.resampled)
+            .map_err(front_failed)?;
         self.frame()
     }
 
@@ -118,23 +85,25 @@ impl<'a> Analyser<'a> {
             &mut self.patches,
             &mut self.failed,
         );
-        self.mel.push(&self.resampled, &mut |patch| {
-            if *patches >= MOST_PATCHES {
-                return false;
-            }
-            match embed(models, patch, sums, tag_sums) {
-                Ok(()) => {
-                    *patches += 1;
-                    true
+        self.mel
+            .push(&self.resampled, &mut |patch| {
+                if *patches >= MOST_PATCHES {
+                    return false;
                 }
-                Err(error) => {
-                    *failed = Some(error);
-                    false
+                match embed(models, patch, sums, tag_sums) {
+                    Ok(()) => {
+                        *patches += 1;
+                        true
+                    }
+                    Err(error) => {
+                        *failed = Some(error);
+                        false
+                    }
                 }
-            }
-        })?;
+            })
+            .map_err(front_failed)?;
         match self.failed.take() {
-            Some(error) => Err(error.into()),
+            Some(error) => Err(model_failed(error)),
             None => Ok(()),
         }
     }
@@ -143,7 +112,9 @@ impl<'a> Analyser<'a> {
     /// shorter than one patch is [`Unanalysed::TooShort`].
     pub fn finish(mut self) -> Result<TrackSound, Unanalysed> {
         self.resampled.clear();
-        self.resample.finish(&mut self.resampled)?;
+        self.resample
+            .finish(&mut self.resampled)
+            .map_err(front_failed)?;
         self.frame()?;
         if self.patches == 0 {
             return Err(Unanalysed::TooShort);
@@ -198,18 +169,18 @@ pub fn analyse_file(
     deadline: Instant,
     stop: &dyn Fn() -> bool,
 ) -> Result<TrackSound, Unanalysed> {
-    let format = crate::tags::format_for_path(at.path()).map_err(|_| Unanalysed::Undecodable)?;
+    let format = format_for_path(at.path()).map_err(|_| Unanalysed::Undecodable)?;
     let mut analyser: Option<Analyser<'_>> = None;
     let mut ended: Option<Unanalysed> = None;
     let mut mono: Vec<f32> = Vec::new();
     let mut packets = 0u32;
-    let decoded = crate::tags::probe::decode_stream(at, format, |rate, channels, block| {
+    let decoded = decode_stream(at, format, |rate, channels, block| {
         let current = match analyser.as_mut() {
             Some(current) => current,
             None => match Analyser::new(models, rate) {
                 Ok(started) => analyser.insert(started),
                 Err(error) => {
-                    ended = Some(error.into());
+                    ended = Some(front_failed(error));
                     return false;
                 }
             },

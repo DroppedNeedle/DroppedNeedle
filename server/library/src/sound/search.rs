@@ -29,8 +29,7 @@ use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::net::{EMBEDDING, TAG_COUNT, TAGS};
-use super::{ANALYSIS_VERSION, SoundError, SoundMark, sql};
+use super::{ANALYSIS_VERSION, EMBEDDING, SoundError, SoundMark, TAG_COUNT, TAGS, sql};
 use crate::scan::naming::artist_name_key;
 
 /// Drop the cached in-memory sound index after this much idle time without

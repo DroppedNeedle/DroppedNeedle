@@ -14,12 +14,14 @@ Maintainers may keep a gitignored local file that adds to this one.
 
 - `server/` is a Cargo workspace. Each area is a crate in `server/<name>`,
   from the bottom: `kernel`, `providers`, `auth`, `library`, `plugins`,
-  `media`, `catalog`, `acquire`, `compat`. Then the server crate in
-  `server/src` (router, startup, state, admin and settings routes, the API
-  document, the web UI), the migration tool in `server/tool` on top, and
-  the mock servers in `server/testkit`. Integration tests are in
-  `server/tests/<binary>/`, sharing `server/tests/common`; the gates that
-  read the source as text are the test-only crate `server/gates`.
+  `media`, `catalog`, `acquire`, `compat`. Then the migration tool in
+  `server/tool`, the sound analysis engine in `server/sound` (the ONNX
+  model, kept out of the tool), the server crate in `server/src` (router,
+  startup, state, admin and settings routes, the API document, the web
+  UI) on top, and the mock servers in `server/testkit`. Integration tests
+  are in `server/tests/<binary>/`, sharing `server/tests/common`; the
+  gates that read the source as text are the test-only crate
+  `server/gates`.
   `frontend/` is the SvelteKit SPA, `sdk/python/` and `examples/plugins/`
   the plugin helper and examples.
 - User-facing docs: `README.md`, `PLUGINS.md`, `docs/`, `CONTRIBUTING.md`.
@@ -134,12 +136,13 @@ Run from the repo root. `make help` lists every target.
   pre-routing service and the layer order. `route_gate.rs` and
   `route_walk.rs` enforce it.
 - Areas are crates, from the bottom: kernel, providers, auth, library,
-  plugins, media, catalog, acquire, compat, then the server crate and the
-  tool. A crate uses only crates below it, and Cargo refuses an upward
-  import. A new `droppedneedle-*` dependency in a crate's `Cargo.toml` is
-  an architecture change and the maintainer's call. Two test-only crates
-  sit outside the layers: the mock servers (`testkit`) and the source-text
-  gates (`gates`), which depend on no `droppedneedle-*` crate.
+  plugins, media, catalog, acquire, compat, then the tool, sound and the
+  server crate. A crate uses only crates below it, and Cargo refuses an
+  upward import. A new `droppedneedle-*` dependency in a crate's
+  `Cargo.toml` is an architecture change and the maintainer's call. Two
+  test-only crates sit outside the layers: the mock servers (`testkit`)
+  and the source-text gates (`gates`), which depend on no
+  `droppedneedle-*` crate.
 - `/api/v3` is snake_case with no duty to v2 shapes. Types are generated,
   never hand-copied: after a route or type change run `make contract-write`,
   commit both generated files and update the frontend query hooks in the same
@@ -838,21 +841,22 @@ Run from the repo root. `make help` lists every target.
   `GET /api/v3/library/tracks/{id}/loudness`, measured first, tags second,
   and an album's loudness is worked out there from its tracks' rows, never
   stored.
-- Sound analysis (`library/src/sound/`) is an admin's opt-in, off by
-  default. It reads only the library's own files, beneath their library
-  folder through the no-follow opener, never a preview, a stream or other
-  music the library does not hold, and never writes a file. Its rows live
-  in `library_sound_analyses`, written only by that module: a row counts
-  only while its stat revision is its track's, and carries its analysis
-  version, bumped when the model or the audio preparation changes; a new
-  version's rows replace the old only once they cover every indexed track
-  under a library folder, and a read takes one version. It gives way to
-  scans, to the loudness loop while it has files due that it can read, and
-  to anyone playing through a transcode. A sound vector is never a track's
-  identity: nothing merges, links or de-duplicates tracks by it (a list of
-  similar tracks may still leave out a near copy), and only
-  `library/src/sound/` reads its table (`source_gates.rs`,
-  `nothing_joins_tracks_on_a_sound_vector`).
+- Sound analysis (`library/src/sound/`: storage, the loop and search;
+  `sound/src/`: the audio preparation and the ONNX model) is an admin's
+  opt-in, off by default. It reads only the library's own files, beneath
+  their library folder through the no-follow opener, never a preview, a
+  stream or other music the library does not hold, and never writes a
+  file. Its rows live in `library_sound_analyses`, written only by
+  `library/src/sound/`: a row counts only while its stat revision is its
+  track's, and carries its analysis version, bumped when the model or the
+  audio preparation changes; a new version's rows replace the old only
+  once they cover every indexed track under a library folder, and a read
+  takes one version. It gives way to scans, to the loudness loop while it
+  has files due that it can read, and to anyone playing through a
+  transcode. A sound vector is never a track's identity: nothing merges,
+  links or de-duplicates tracks by it (a list of similar tracks may still
+  leave out a near copy), and only `library/src/sound/` reads its table
+  (`source_gates.rs`, `nothing_joins_tracks_on_a_sound_vector`).
 
 **Identity** (product rules, not up for debate)
 - An edition a person chose is the album's identity; a v2 pin carries as

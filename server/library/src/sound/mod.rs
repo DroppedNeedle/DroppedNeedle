@@ -5,10 +5,11 @@
 //! The sound analysis loop reads only the library's own files, beneath
 //! their library folder through the no-follow opener, never a preview, a
 //! stream or any other music, and never writes a file. Each file is
-//! decoded as a stream, prepared as [`front`] says and run through the
-//! `MSD_musicnn` model ([`net`]) one patch at a time; the result is a
-//! row in `library_sound_analyses`: the track vector (the mean of the
-//! patches' 200 values) and the 50 tag scores, at the analysis version.
+//! decoded as a stream and handed to the [`SoundEngine`], which prepares it
+//! and runs it through the `MSD_musicnn` model one patch at a time; the
+//! result is a row in `library_sound_analyses`: the track vector (the mean
+//! of the patches' 200 values) and the 50 tag scores, at the analysis
+//! version.
 //!
 //! It is opt-in and off by default, and gives way: it rests after each
 //! file as long as the file took, never runs while the loudness loop has
@@ -45,15 +46,10 @@ use crate::scan::{legacy_mtime_eps_seconds, mtime_ns_from_metadata};
 use crate::tags::TrackFile;
 use crate::wiring::{LibraryCore, ScanCoordinator};
 
-pub mod analyse;
-pub mod front;
-pub mod net;
 mod run;
 pub mod search;
 pub(crate) mod sql;
 
-pub use analyse::{Analyser, TrackSound, Unanalysed, analyse_file};
-pub use net::{MODEL, Models, TAGS};
 pub use run::{SOUND_JOB, spawn_on};
 pub use search::{Closeness, Neighbour, SoundIndex, SoundSearch, SoundTrack};
 
@@ -61,6 +57,134 @@ pub use search::{Closeness, Neighbour, SoundIndex, SoundSearch, SoundTrack};
 /// anything in the audio preparation changes, the resampler's settings for
 /// any rate included.
 pub const ANALYSIS_VERSION: i64 = 1;
+
+/// The model's name, as rows and the status say it.
+pub const MODEL: &str = "MSD_musicnn";
+/// Values in a track vector.
+pub const EMBEDDING: usize = 200;
+/// Tag scores.
+pub const TAG_COUNT: usize = 50;
+
+/// The tags the model scores, in its output order (musicnn's
+/// `MSD_LABELS`).
+pub const TAGS: [&str; TAG_COUNT] = [
+    "rock",
+    "pop",
+    "alternative",
+    "indie",
+    "electronic",
+    "female vocalists",
+    "dance",
+    "00s",
+    "alternative rock",
+    "jazz",
+    "beautiful",
+    "metal",
+    "chillout",
+    "male vocalists",
+    "classic rock",
+    "soul",
+    "indie rock",
+    "Mellow",
+    "electronica",
+    "80s",
+    "folk",
+    "90s",
+    "chill",
+    "instrumental",
+    "punk",
+    "oldies",
+    "blues",
+    "hard rock",
+    "ambient",
+    "acoustic",
+    "experimental",
+    "female vocalist",
+    "guitar",
+    "Hip-Hop",
+    "70s",
+    "party",
+    "country",
+    "easy listening",
+    "sexy",
+    "catchy",
+    "funk",
+    "electro",
+    "heavy metal",
+    "Progressive rock",
+    "60s",
+    "rnb",
+    "indie pop",
+    "sad",
+    "House",
+    "happy",
+];
+
+/// What a track sounds like.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackSound {
+    /// The mean of every patch's 200 values.
+    pub vector: Vec<f32>,
+    /// Each of the 50 tags' scores, 0 to 255.
+    pub tags: Vec<u8>,
+    /// Patches analysed.
+    pub patches: usize,
+    /// Seconds of audio analysed (at most the first 600).
+    pub seconds: f64,
+}
+
+impl TrackSound {
+    /// The vector as stored: 200 little-endian 32-bit floats.
+    #[must_use]
+    pub fn vector_bytes(&self) -> Vec<u8> {
+        self.vector
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    }
+}
+
+/// Why a file gave no sound.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum Unanalysed {
+    /// It could not be decoded, or stopped early.
+    #[error("the file would not decode")]
+    Undecodable,
+    /// Shorter than one patch, about 3 seconds.
+    #[error("the file is shorter than 3 seconds")]
+    TooShort,
+    /// It took longer than a file may.
+    #[error("the file took too long to read")]
+    OverTime,
+    /// Asked to stop.
+    #[error("stopped")]
+    Stopped,
+    /// The model failed, whatever the file.
+    #[error("sound model: {0}")]
+    Model(String),
+    /// The audio preparation failed, whatever the file.
+    #[error("audio preparation: {0}")]
+    Front(String),
+}
+
+/// What works out one file's sound. The one implementation lives in the
+/// `droppedneedle-sound` crate: keeping the ONNX runtime out of this crate
+/// keeps its models and static constructors out of `droppedneedle-tool`,
+/// which links the library but never analyses sound.
+pub trait SoundEngine: Send {
+    /// Load the model plans if they are not already resident.
+    fn ensure_loaded(&mut self) -> Result<(), String>;
+    /// Release resident model plans when caught up or switched off.
+    fn unload(&mut self);
+    /// Analyse one library audio file up to `deadline` or until `stop()`
+    /// returns true.
+    fn analyse_file(
+        &self,
+        file: TrackFile<'_>,
+        deadline: Instant,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<TrackSound, Unanalysed>;
+}
 
 /// Seconds one track takes, rest included, before the loop has timed any
 /// file here: 5.28 s of work for a 4-minute track on one core of a fast
@@ -225,15 +349,13 @@ struct Found {
 
 /// What the loop keeps between passes: results the database was too busy
 /// to take; files waiting out a failed read, by track and stat revision;
-/// library folders left alone while their files are not there; and the
-/// models, loaded on first use and released when caught up or switched off.
+/// and library folders left alone while their files are not there.
 #[derive(Debug, Default)]
 pub struct Sweep {
     held: Vec<Found>,
     waiting: HashMap<(String, String), Instant>,
     roots_waiting: HashMap<String, Instant>,
     missing: HashMap<String, usize>,
-    pub(crate) models: Option<Models>,
 }
 
 /// What one pass did.
@@ -392,7 +514,7 @@ fn coverage_of(row: &sql::Coverage) -> Coverage {
 }
 
 fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
-    (bytes.len() == net::EMBEDDING * 4).then(|| {
+    (bytes.len() == EMBEDDING * 4).then(|| {
         let (chunks, _) = bytes.as_chunks::<4>();
         chunks
             .iter()
@@ -403,7 +525,7 @@ fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
 
 fn stored(row: sql::Vector) -> Option<StoredSound> {
     let vector = decode_vector(&row.vector);
-    if vector.is_none() || row.tags.len() != net::TAG_COUNT {
+    if vector.is_none() || row.tags.len() != TAG_COUNT {
         tracing::warn!(
             track_id = row.track_id,
             "a stored track sound does not read; it is left out"
@@ -411,7 +533,7 @@ fn stored(row: sql::Vector) -> Option<StoredSound> {
     }
     Some(StoredSound {
         vector: vector?,
-        tags: (row.tags.len() == net::TAG_COUNT).then_some(row.tags)?,
+        tags: (row.tags.len() == TAG_COUNT).then_some(row.tags)?,
         track_id: row.track_id,
     })
 }
@@ -469,10 +591,12 @@ impl SoundAnalysis {
     /// someone plays through a transcode. After each file it calls `rest`
     /// with how long to rest, which answers false to stop. Results are kept
     /// after every [`BATCH`] files; a busy database holds them in `sweep`
-    /// for a later write. Blocking.
+    /// for a later write. `engine` loads its models before the first file
+    /// and lets them go once caught up or switched off. Blocking.
     pub fn pass(
         &self,
         sweep: &mut Sweep,
+        engine: &mut dyn SoundEngine,
         pace: &Pace,
         stop: &dyn Fn() -> bool,
         busy: &dyn Fn() -> bool,
@@ -489,7 +613,7 @@ impl SoundAnalysis {
             Err(error) => return Err(error),
         }
         loop {
-            if let Flow::Stop(reason) = self.holds_back(stop, busy, sweep)? {
+            if let Flow::Stop(reason) = self.holds_back(stop, busy, engine)? {
                 report.held_back = reason;
                 return Ok(report);
             }
@@ -502,19 +626,17 @@ impl SoundAnalysis {
                 )));
             }
             if due.is_empty() {
-                self.finish_pass(&mut report, sweep)?;
+                self.finish_pass(&mut report, sweep, engine)?;
                 return Ok(report);
             }
-            if sweep.models.is_none() {
-                sweep.models =
-                    Some(Models::load().map_err(|error| SoundError::Failed(error.to_string()))?);
-            }
+            engine.ensure_loaded().map_err(SoundError::Failed)?;
             self.note(|activity| {
                 activity.waiting = None;
                 activity.done = false;
             });
             let mut batch = PassReport::default();
-            let flow = self.analyse_batch(due, sweep, pace, stop, busy, rest, &mut batch)?;
+            let flow =
+                self.analyse_batch(due, sweep, engine, pace, stop, busy, rest, &mut batch)?;
             let kept = self.keep_held(sweep);
             if let Ok(count) = kept {
                 batch.kept += count;
@@ -542,9 +664,14 @@ impl SoundAnalysis {
     /// left under a folder that is not there (or is left alone while its
     /// files are not). Files waiting out a failed read do not count: they are
     /// tried again by themselves.
-    fn finish_pass(&self, report: &mut PassReport, sweep: &mut Sweep) -> Result<(), SoundError> {
+    fn finish_pass(
+        &self,
+        report: &mut PassReport,
+        sweep: &mut Sweep,
+        engine: &mut dyn SoundEngine,
+    ) -> Result<(), SoundError> {
         report.finished = true;
-        sweep.models = None;
+        engine.unload();
         let serving = self.db.read_blocking("library.sound_serving", |conn| {
             conn.prepare_cached(sql::SERVING_VERSION.text())?
                 .query_row([ANALYSIS_VERSION], |row| row.get::<_, i64>(0))
@@ -614,7 +741,7 @@ impl SoundAnalysis {
         &self,
         stop: &dyn Fn() -> bool,
         busy: &dyn Fn() -> bool,
-        sweep: &mut Sweep,
+        engine: &mut dyn SoundEngine,
     ) -> Result<Flow, SoundError> {
         if stop() {
             return Ok(Flow::Stop(None));
@@ -624,7 +751,7 @@ impl SoundAnalysis {
             switch @ (Switch::Off | Switch::Paused) => {
                 let off = matches!(switch, Switch::Off);
                 if off {
-                    sweep.models = None;
+                    engine.unload();
                 }
                 self.note(|activity| {
                     activity.waiting = None;
@@ -693,6 +820,7 @@ impl SoundAnalysis {
         &self,
         due: Vec<sql::DueTrack>,
         sweep: &mut Sweep,
+        engine: &mut dyn SoundEngine,
         pace: &Pace,
         stop: &dyn Fn() -> bool,
         busy: &dyn Fn() -> bool,
@@ -703,15 +831,12 @@ impl SoundAnalysis {
             if sweep.roots_waiting.contains_key(&track.root_id) {
                 continue;
             }
-            if let Flow::Stop(reason) = self.holds_back(stop, busy, sweep)? {
+            if let Flow::Stop(reason) = self.holds_back(stop, busy, engine)? {
                 return Ok(Flow::Stop(reason));
             }
-            let Some(models) = sweep.models.as_ref() else {
-                return Ok(Flow::Stop(None));
-            };
             let started = Instant::now();
             let polls = std::cell::Cell::new(0u32);
-            let read = read_one(&track, models, &|| {
+            let read = read_one(&track, engine, &|| {
                 // The scan check reads the run list, so it is asked less
                 // often: about every 2 seconds of audio.
                 polls.set(polls.get().wrapping_add(1));
@@ -1014,7 +1139,7 @@ enum Read {
 /// Analyse one due track's file, read beneath its library folder. Its
 /// size and modification time are read before and after and must be the
 /// ones the scan read; a file that changed on the way gives no result.
-fn read_one(track: &sql::DueTrack, models: &Models, stop: &dyn Fn() -> bool) -> Read {
+fn read_one(track: &sql::DueTrack, engine: &dyn SoundEngine, stop: &dyn Fn() -> bool) -> Read {
     let Some(file) = TrackFile::in_library(Path::new(&track.file_path), &track.relative_path)
     else {
         return Read::Wait {
@@ -1037,7 +1162,7 @@ fn read_one(track: &sql::DueTrack, models: &Models, stop: &dyn Fn() -> bool) -> 
             missing: false,
         };
     }
-    let found = analyse_file(file, models, Instant::now() + FILE_BUDGET, stop);
+    let found = engine.analyse_file(file, Instant::now() + FILE_BUDGET, stop);
     if matches!(found, Err(Unanalysed::Stopped)) {
         return Read::Stopped;
     }

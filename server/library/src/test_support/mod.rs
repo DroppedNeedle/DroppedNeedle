@@ -79,19 +79,6 @@ impl crate::contrib::sqlite::SqliteContributions {
     }
 }
 
-impl crate::sound::Sweep {
-    /// Whether the ONNX models are currently resident in memory.
-    #[must_use]
-    pub fn models_loaded(&self) -> bool {
-        self.models.is_some()
-    }
-
-    /// Seed already-loaded models for unload tests without decoding audio.
-    pub fn preload_models_for_test(&mut self, models: crate::sound::Models) {
-        self.models = Some(models);
-    }
-}
-
 impl crate::sound::search::SoundSearch {
     /// Idle eviction TTL for sound search index tests.
     #[must_use]

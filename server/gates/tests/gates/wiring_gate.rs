@@ -328,7 +328,7 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "the open session's sandbox, none once it closes",
     ),
     (
-        "library/src/sound/analyse.rs",
+        "sound/src/analyse.rs",
         "analyser",
         "one file's analyser, made at its first block, once the stream's rate is known",
     ),
