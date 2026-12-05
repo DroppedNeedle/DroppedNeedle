@@ -334,6 +334,42 @@ impl SlskdSource {
         } else {
             blocked.clone()
         };
+        // A folder whose every file (name and size) was in a folder a landing
+        // turned down for this album as the wrong album is that copy again,
+        // from another peer: it would end the same way. Only while that
+        // copy's files stay blocklisted, so a manual retry clears it too. A
+        // single track is never turned down as the wrong album, so album
+        // verdicts never hold one back.
+        let copies = if target.track.is_none() {
+            self.journal
+                .read_wrong_album_copies(&task.release_group_mbid)
+                .await
+                .map_err(|error| SourceError::LocalFault(error.to_string()))?
+        } else {
+            Vec::new()
+        };
+        let mut wrong_album: Vec<HashSet<(String, i64)>> = Vec::new();
+        for json in copies {
+            match serde_json::from_str::<SourceHandle>(&json) {
+                Ok(handle)
+                    if handle
+                        .filenames
+                        .iter()
+                        .any(|file| blocked.blocks_file(&handle.username, file)) =>
+                {
+                    wrong_album.push(file_keys(
+                        handle.filenames.iter().zip(handle.sizes.iter().copied()),
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(task_id, %error, "stored slskd handle does not decode");
+                }
+            }
+        }
+        let turned_down = |keys: &HashSet<(String, i64)>| {
+            !keys.is_empty() && wrong_album.iter().any(|copy| keys.is_subset(copy))
+        };
         let mut tried = Vec::new();
         for json in self
             .journal
@@ -382,8 +418,10 @@ impl SlskdSource {
                 .map(|&(disc, track)| TrackPosition { disc, track })
                 .collect();
         }
-        // The folder a person picked from a manual search goes first,
-        // minus any file blocklisted since.
+        // The folder picked from a manual search goes first, minus any file
+        // blocklisted since. A pin the search review took by itself is
+        // checked against the wrong-album copies too; a person's pick is
+        // not.
         let picked = match pinned(&self.journal, &task, &SourceTag::Soulseek, candidate_index).await
         {
             Some(Pin::Soulseek {
@@ -399,8 +437,16 @@ impl SlskdSource {
                 .collect(),
             _ => Vec::new(),
         };
+        let picked = if !task.picked_by_person
+            && turned_down(&file_keys(
+                picked.iter().map(|file| (&file.filename, file.size)),
+            )) {
+            Vec::new() // the search below takes over, passing over the twin too
+        } else {
+            picked
+        };
         let pinned_pick = !picked.is_empty();
-        let mut choices = if pinned_pick {
+        let choices = if pinned_pick {
             Vec::new()
         } else {
             let keep = |hit: &super::slskd::SearchResult| {
@@ -415,7 +461,24 @@ impl SlskdSource {
                     }
                 })?
         }
-        .into_iter();
+        .into_iter()
+        .filter(|choice| {
+            !turned_down(&file_keys(
+                choice
+                    .pick
+                    .files
+                    .iter()
+                    .map(|hit| (&hit.filename, hit.size)),
+            ))
+        })
+        .collect::<Vec<_>>();
+        if !pinned_pick && choices.is_empty() {
+            return Err(SourceError::rejected(
+                Reason::NoSource,
+                "slskd has only copies already turned down as the wrong album",
+            ));
+        }
+        let mut choices = choices.into_iter();
         // A person's pick is asked as it is. Otherwise a peer slskd finds
         // offline passes to the next folder of the same search.
         let mut picked = pinned_pick.then_some(picked);
@@ -735,6 +798,18 @@ impl DownloadSource for SlskdSource {
     fn abort<'a>(&'a self, handle: &'a SourceHandle) -> BoxFuture<'a, Result<bool, SourceError>> {
         Box::pin(self.abort_job(handle))
     }
+}
+
+/// Each file as its name in the folder (after the last `\` or `/`) and its
+/// advertised size, leaving out files with no size.
+fn file_keys<'a>(files: impl Iterator<Item = (&'a String, i64)>) -> HashSet<(String, i64)> {
+    files
+        .filter(|(_, size)| *size > 0)
+        .map(|(name, size)| {
+            let base = name.rsplit(['\\', '/']).next().unwrap_or(name);
+            (base.to_owned(), size)
+        })
+        .collect()
 }
 
 /// Build the deduplicated `(filename, positive_size)` list to clean up from

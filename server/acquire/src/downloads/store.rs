@@ -1363,6 +1363,22 @@ impl<'conn> DownloadStore<'conn> {
         })))
     }
 
+    /// The stored handles of Soulseek copies a landing turned down as the
+    /// wrong album for one album.
+    pub fn album_wrong_album_copies(
+        &self,
+        release_group_mbid: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        if release_group_mbid.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        self.rows(
+            sql::ALBUM_WRONG_ALBUM_COPIES.text(),
+            [release_group_mbid.trim()],
+            |row| row.get(0),
+        )
+    }
+
     /// Every quarantine row, newest first (for the review surface).
     pub fn list_quarantine(&self) -> Result<Vec<QuarantineRow>, StoreError> {
         self.rows(sql::QUARANTINE_ALL.text(), [], QuarantineRow::from_row)

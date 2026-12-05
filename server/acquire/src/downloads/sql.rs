@@ -54,6 +54,15 @@ droppedneedle_kernel::sql! {
                AND d.outcome = 'rejected' AND a.handle_json != '' \
                AND (d.reason_code = 'wrong_track' \
                     OR (?2 AND d.reason_code = 'not_an_upgrade'))";
+    /// Soulseek copies a landing turned down as the wrong album for album
+    /// `?1` (any case), each as the handle of the attempt that fetched it.
+    pub(super) ALBUM_WRONG_ALBUM_COPIES = "SELECT DISTINCT a.handle_json \
+             FROM download_tasks t \
+             JOIN download_import_decisions d ON d.task_id = t.id \
+             JOIN download_attempts a ON a.id = d.attempt_id \
+             WHERE t.release_group_mbid != '' AND lower(t.release_group_mbid) = lower(?1) \
+               AND d.outcome = 'rejected' AND d.reason_code = 'wrong_album' \
+               AND a.source = 'soulseek' AND a.handle_json != ''";
     /// One copy `ALBUM_REJECTED_COPIES` reads.
     pub(super) row RejectedCopyRow for [ALBUM_REJECTED_COPIES] {
         handle_json: String,
