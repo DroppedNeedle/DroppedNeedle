@@ -16,6 +16,8 @@
 //! What cannot be fetched at all (blocklisted, password-protected, past
 //! retention, nothing importable) is never listed.
 
+use std::collections::HashSet;
+
 use droppedneedle_library::tags::format_for_extension;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -27,6 +29,7 @@ use crate::downloads::plan::ExpectedTrack;
 use crate::downloads::quarantine::RejectedCopies;
 use crate::downloads::source_tag::SourceTag;
 use crate::edition::EditionMode;
+use crate::landing::specs::EditionMarkerSeverity;
 use crate::plugin_source::{Band, ScoredRelease, release_identity};
 use crate::reason::Reason;
 use crate::slskd::folders::{FolderPick, RankRequest, rank_listing};
@@ -243,6 +246,7 @@ pub(crate) struct ListedFolder {
     /// Complete raw hits from the peer folder (unfiltered by `only_paired`).
     pub hits: Vec<SearchResult>,
     pub policy: DownloadPolicy,
+    pub artist_name: String,
     pub album_title: String,
     pub single_track: bool,
 }
@@ -330,12 +334,14 @@ impl Candidate {
     pub fn from_listed_folder(
         pick: FolderPick,
         policy: &DownloadPolicy,
+        artist_name: &str,
         album_title: &str,
         single_track: bool,
     ) -> Self {
         let listed = ListedFolder {
             hits: pick.folder_hits.clone(),
             policy: policy.clone(),
+            artist_name: artist_name.to_owned(),
             album_title: album_title.to_owned(),
             single_track,
         };
@@ -385,12 +391,15 @@ impl Candidate {
         edition_mode: EditionMode,
     ) -> Option<usize> {
         let listed = self.listed.as_ref()?;
+        let no_cooldown = HashSet::new();
         let request = RankRequest {
             tracklist,
             wanted: &[],
             single_track: listed.single_track,
+            artist_name: &listed.artist_name,
             album_title: &listed.album_title,
             edition_mode,
+            cooled_down_peers: &no_cooldown,
         };
         let mut picks = rank_listing(&listed.hits, request, &listed.policy);
         if picks.len() != 1 {
@@ -738,6 +747,12 @@ fn folder_note(pick: &FolderPick) -> (CandidateTier, CandidateNote) {
     let possible = |code: CandidateNoteCode, text: String| {
         (CandidateTier::Possible, CandidateNote::new(code, text))
     };
+    if let Some(EditionMarkerSeverity::Hard(marker)) = pick.edition_marker {
+        return possible(
+            CandidateNoteCode::TitleUnclear,
+            format!("Folder name looks like a {marker} copy."),
+        );
+    }
     if pick.total == 0 {
         return possible(
             CandidateNoteCode::NoTracklist,
@@ -920,19 +935,23 @@ mod tests {
             })
             .collect();
         let policy = DownloadPolicy::default();
+        let no_cooldown = HashSet::new();
         let request = RankRequest {
             tracklist: &tracklist,
             wanted: &[],
             single_track: false,
+            artist_name: "Artist",
             album_title: "Album",
             edition_mode: EditionMode::AnyOfGroup,
+            cooled_down_peers: &no_cooldown,
         };
         let picks = rank_listing(&hits, request, &policy);
         assert_eq!(picks.len(), 1);
         assert_eq!(picks[0].coverage, 11);
         assert_eq!(picks[0].title_conflicts.len(), 1);
 
-        let candidate = Candidate::from_listed_folder(picks[0].clone(), &policy, "Album", false);
+        let candidate =
+            Candidate::from_listed_folder(picks[0].clone(), &policy, "Artist", "Album", false);
         assert_eq!(candidate.view.tier, CandidateTier::Possible);
         assert_eq!(candidate.view.note.code, CandidateNoteCode::TitleConflict);
         assert!(

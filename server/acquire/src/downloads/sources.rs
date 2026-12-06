@@ -232,6 +232,10 @@ pub trait DownloadSource: Send + Sync {
     fn mount_healthy<'a>(&'a self, _handle: &'a SourceHandle) -> BoxFuture<'a, Option<bool>> {
         Box::pin(async { None })
     }
+
+    /// Notify the source of an attempt failure so sources with per-peer state
+    /// (such as Soulseek peer cooldowns) can demote the failing peer.
+    fn note_attempt_failure(&self, _handle: &SourceHandle, _reason: Reason) {}
 }
 
 /// Ownership lookups the orphan reconciler needs. Kept as a trait (rather

@@ -9,8 +9,10 @@
 use super::SearchTarget;
 use super::reasons::TrackReason;
 use crate::client_error::ClientError;
+use crate::landing::specs::EditionMarkerSeverity;
 use crate::reason::Reason;
 use crate::slskd::folders::{FolderPick, RankRequest, rank_folders, rank_listing};
+use crate::slskd::query::LadderStage;
 use crate::slskd::{DownloadPolicy, SearchResult, SlskdHttp, SlskdRepository};
 
 /// The folder chosen, and why a lone-track share was used when it was.
@@ -33,27 +35,39 @@ pub enum SoulseekMiss {
 
 const NO_FOLDER: &str = "slskd has no untried folder for this album";
 
-/// Why no folder could be picked: the settings refused a folder that holds
-/// some of the release, or else `reason`.
-fn miss(
+/// Why no folder could be picked: the settings refused a relevant folder that
+/// holds some of the release (excluding hard edition-marked copies), or else
+/// `reason`.
+pub(crate) fn miss(
     hits: &[SearchResult],
     request: RankRequest<'_>,
     policy: &DownloadPolicy,
     reason: Reason,
     detail: &str,
 ) -> SoulseekMiss {
-    if rank_listing(hits, request, policy)
+    let listed = rank_listing(hits, request, policy);
+    let relevant: Vec<&FolderPick> = listed
         .iter()
-        .all(FolderPick::holds_nothing)
-    {
+        .filter(|pick| {
+            !pick.holds_nothing()
+                && !matches!(pick.edition_marker, Some(EditionMarkerSeverity::Hard(_)))
+        })
+        .collect();
+    if relevant.is_empty() {
         return SoulseekMiss::Nothing {
             reason,
             detail: detail.to_owned(),
         };
     }
+    if relevant.iter().any(|pick| pick.out_of_band) {
+        return SoulseekMiss::Nothing {
+            reason: Reason::NothingAllowed,
+            detail: "slskd has folders for this, but none in your quality settings".to_owned(),
+        };
+    }
     SoulseekMiss::Nothing {
-        reason: Reason::NothingAllowed,
-        detail: "slskd has folders for this, but none in your quality settings".to_owned(),
+        reason,
+        detail: detail.to_owned(),
     }
 }
 
@@ -66,12 +80,15 @@ pub async fn choose<H: SlskdHttp>(
     target: &SearchTarget,
     keep: impl Fn(&SearchResult) -> bool,
 ) -> Result<Vec<SoulseekChoice>, SoulseekMiss> {
+    let cooled_down_peers = repo.active_cooldown_peers();
     let request = RankRequest {
         tracklist: &target.tracklist,
         wanted: &target.wanted,
         single_track: target.track.is_some(),
+        artist_name: &target.artist,
         album_title: &target.album_title,
         edition_mode: target.edition_mode,
+        cooled_down_peers: &cooled_down_peers,
     };
     let policy = repo.policy();
     let whole = |picks: Vec<FolderPick>| {
@@ -86,7 +103,31 @@ pub async fn choose<H: SlskdHttp>(
     let mut hits: Vec<SearchResult> = Vec::new();
     if target.has_album() {
         hits = repo
-            .search_album(&target.artist, &target.album_title, target.year)
+            .search_album_until(
+                &target.artist,
+                &target.album_title,
+                target.year,
+                |accumulated, stage| {
+                    let filtered: Vec<SearchResult> = accumulated
+                        .iter()
+                        .filter(|hit| keep(hit))
+                        .cloned()
+                        .collect();
+                    let ranked = rank_folders(&filtered, request, policy);
+                    match stage {
+                        LadderStage::Specific => ranked.first().is_some_and(|best| {
+                            if target.track.is_some() {
+                                !best.lone_track
+                            } else if !target.wanted.is_empty() {
+                                best.held >= target.wanted.len()
+                            } else {
+                                best.total == 0 || best.coverage == best.total
+                            }
+                        }),
+                        LadderStage::ArtistOnly => !ranked.is_empty(),
+                    }
+                },
+            )
             .await
             .map_err(SoulseekMiss::Search)?
             .into_iter()
@@ -113,7 +154,16 @@ pub async fn choose<H: SlskdHttp>(
     // results can still turn up an album folder, which wins as usual.
     let album = target.has_album().then_some(target.album_title.as_str());
     let more = repo
-        .search_track(&track.artist, &track.title, album)
+        .search_track_until(&track.artist, &track.title, album, |accumulated| {
+            let filtered: Vec<SearchResult> = accumulated
+                .iter()
+                .filter(|hit| keep(hit))
+                .cloned()
+                .collect();
+            let ranked = rank_folders(&filtered, request, policy);
+            ranked.first().is_some_and(|best| !best.lone_track)
+                || (!target.has_album() && !ranked.is_empty())
+        })
         .await
         .map_err(SoulseekMiss::Search)?;
     for hit in more {
@@ -176,12 +226,15 @@ mod tests {
             upload_speed: 1,
             queue_length: 0,
         };
+        let no_cooldown = std::collections::HashSet::new();
         let request = RankRequest {
             tracklist: &tracklist,
             wanted: &[],
             single_track: false,
+            artist_name: "Artist",
             album_title: "Album",
             edition_mode: crate::edition::EditionMode::Pinned,
+            cooled_down_peers: &no_cooldown,
         };
         let SoulseekMiss::Nothing { reason, .. } = miss(
             &[stranger],

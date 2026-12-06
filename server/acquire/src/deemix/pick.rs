@@ -672,7 +672,7 @@ fn title_fits(target: Option<&str>, album_title: &str, track: &Track) -> bool {
 
 /// Whether `deezer` names each version word as often as `target`, leaving
 /// out the words `album_title` names ("Live at Leeds").
-fn versions_agree(target: &str, album_title: &str, deezer: &str) -> bool {
+pub(crate) fn versions_agree(target: &str, album_title: &str, deezer: &str) -> bool {
     let album = version_words(album_title);
     let wanted = version_words(target);
     let seen = version_words(deezer);

@@ -6,7 +6,7 @@
 //! protocol types. slskd has no batch id: a task is correlated to its
 //! transfers by `TaskHandle(source="soulseek", username, filenames)`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +21,7 @@ use super::models::{
     SlskdEnqueueResponse, SlskdServerState, SlskdTransfer, SlskdUserSearchResponse,
 };
 use super::policy::DownloadPolicy;
-use super::query::{album_query_ladder, artist_only_queries, track_query_ladder};
+use super::query::{LadderStage, album_query_rungs, track_query_ladder};
 use crate::client_error::{ClientError, Service};
 use crate::landing::DownloadsFolder;
 
@@ -46,9 +46,67 @@ const NOT_LOGGED_IN: &str = "slskd is running but not logged in to the Soulseek 
 const SEARCH_CACHE_TTL_MS: i64 = 5 * 60 * 1_000;
 /// Cap on cached slskd query rungs before opportunistic eviction.
 const SEARCH_CACHE_CAP: usize = 128;
+/// Cap on deferred search IDs waiting for cleanup after cancellation or transport failure.
+const PENDING_DELETES_CAP: usize = 64;
+/// How long a peer that failed, stalled, went offline, or gave way is demoted in ranking.
+const PEER_COOLDOWN_MS: i64 = 30 * 60 * 1_000;
 
 type SearchCacheKey = (String, Option<SearchLimits>);
 type SearchCacheEntry = (i64, Vec<SearchResult>);
+
+/// Synchronous RAII guard that queues an undeleted slskd search id for
+/// best-effort deletion on the next search whenever `run_search` returns early
+/// or is cancelled mid-flight.
+struct DeleteGuard<'a> {
+    id: Option<String>,
+    pending: &'a Mutex<VecDeque<String>>,
+    requeue_front: bool,
+}
+
+impl<'a> DeleteGuard<'a> {
+    fn new(id: String, pending: &'a Mutex<VecDeque<String>>) -> Self {
+        Self {
+            id: Some(id),
+            pending,
+            requeue_front: false,
+        }
+    }
+
+    fn requeue_front(id: String, pending: &'a Mutex<VecDeque<String>>) -> Self {
+        Self {
+            id: Some(id),
+            pending,
+            requeue_front: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.id = None;
+    }
+}
+
+impl Drop for DeleteGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let mut queue = self
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !queue.iter().any(|existing| existing == &id) {
+                if self.requeue_front {
+                    if queue.len() < PENDING_DELETES_CAP {
+                        queue.push_front(id);
+                    }
+                } else {
+                    while queue.len() >= PENDING_DELETES_CAP {
+                        queue.pop_front();
+                    }
+                    queue.push_back(id);
+                }
+            }
+        }
+    }
+}
 
 /// Whether the `server` block of slskd's application status says it is
 /// logged in; none when the block is missing or doesn't say.
@@ -175,6 +233,8 @@ pub struct SlskdRepository<T: SlskdHttp> {
     policy: DownloadPolicy,
     clock: Arc<dyn Clock>,
     search_cache: Mutex<HashMap<SearchCacheKey, SearchCacheEntry>>,
+    pending_deletes: Mutex<VecDeque<String>>,
+    peer_cooldowns: Mutex<HashMap<String, i64>>,
 }
 
 impl<T: SlskdHttp> SlskdRepository<T> {
@@ -199,6 +259,8 @@ impl<T: SlskdHttp> SlskdRepository<T> {
             policy,
             clock,
             search_cache: Mutex::new(HashMap::new()),
+            pending_deletes: Mutex::new(VecDeque::new()),
+            peer_cooldowns: Mutex::new(HashMap::new()),
         }
     }
 
@@ -226,6 +288,50 @@ impl<T: SlskdHttp> SlskdRepository<T> {
     #[must_use]
     pub fn policy(&self) -> &DownloadPolicy {
         &self.policy
+    }
+
+    /// Demote `username` in folder ranking for `PEER_COOLDOWN_MS`.
+    pub fn record_peer_cooldown(&self, username: &str) {
+        if username.is_empty() {
+            return;
+        }
+        let now_ms = self.clock.now_ms();
+        let expires_at_ms = now_ms.saturating_add(PEER_COOLDOWN_MS);
+        let mut map = self
+            .peer_cooldowns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if map.len() >= 256 {
+            map.retain(|_, until| *until > now_ms);
+        }
+        map.insert(username.to_lowercase(), expires_at_ms);
+    }
+
+    /// Whether `username` is currently within its cooldown window.
+    #[must_use]
+    pub fn peer_in_cooldown(&self, username: &str) -> bool {
+        if username.is_empty() {
+            return false;
+        }
+        let now_ms = self.clock.now_ms();
+        let map = self
+            .peer_cooldowns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.get(&username.to_lowercase())
+            .is_some_and(|&until| until > now_ms)
+    }
+
+    /// Snapshot of lowercased peer usernames currently in cooldown.
+    #[must_use]
+    pub fn active_cooldown_peers(&self) -> HashSet<String> {
+        let now_ms = self.clock.now_ms();
+        let mut map = self
+            .peer_cooldowns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.retain(|_, until| *until > now_ms);
+        map.keys().cloned().collect()
     }
 
     pub async fn health_check(&self) -> ServiceStatus {
@@ -293,6 +399,47 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         }
     }
 
+    /// Album acquisition search: escalating query breadth, accumulating
+    /// deduplicated hits across rungs until `stop` reports a satisfactory
+    /// result. Gates `ArtistOnly` rungs before running them so broad searches
+    /// do not execute when specific rungs already produced a viable folder.
+    pub async fn search_album_until<F>(
+        &self,
+        artist_name: &str,
+        album_title: &str,
+        year: Option<i32>,
+        mut stop: F,
+    ) -> Result<Vec<SearchResult>, ClientError>
+    where
+        F: FnMut(&[SearchResult], LadderStage) -> bool,
+    {
+        let mut accumulated: Vec<SearchResult> = Vec::new();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        for rung in album_query_rungs(artist_name, album_title, year) {
+            if rung.stage == LadderStage::ArtistOnly
+                && !accumulated.is_empty()
+                && stop(&accumulated, LadderStage::ArtistOnly)
+            {
+                break;
+            }
+            let limits = rung.bounded.then_some(ARTIST_ONLY_LIMITS);
+            let results = self.run_search(&rung.query, limits).await?;
+            for hit in results {
+                if seen.insert((hit.username.clone(), hit.filename.clone())) {
+                    accumulated.push(hit);
+                }
+            }
+            if !accumulated.is_empty() && stop(&accumulated, rung.stage) {
+                return Ok(accumulated);
+            }
+        }
+        if accumulated.is_empty() {
+            self.nothing_found().await
+        } else {
+            Ok(accumulated)
+        }
+    }
+
     /// Album acquisition search: escalating query breadth.
     /// Returns the first rung with results.
     pub async fn search_album(
@@ -301,15 +448,40 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         album_title: &str,
         year: Option<i32>,
     ) -> Result<Vec<SearchResult>, ClientError> {
-        let artist_only = artist_only_queries(artist_name);
-        for query in album_query_ladder(artist_name, album_title, year) {
-            let limits = artist_only.contains(&query).then_some(ARTIST_ONLY_LIMITS);
-            let results = self.run_search(&query, limits).await?;
-            if !results.is_empty() {
-                return Ok(results);
+        self.search_album_until(artist_name, album_title, year, |hits, _| !hits.is_empty())
+            .await
+    }
+
+    /// Track acquisition search: escalating query breadth, accumulating
+    /// deduplicated hits until `stop` reports a satisfactory result.
+    pub async fn search_track_until<F>(
+        &self,
+        artist_name: &str,
+        track_title: &str,
+        album_title: Option<&str>,
+        mut stop: F,
+    ) -> Result<Vec<SearchResult>, ClientError>
+    where
+        F: FnMut(&[SearchResult]) -> bool,
+    {
+        let mut accumulated: Vec<SearchResult> = Vec::new();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        for query in track_query_ladder(artist_name, track_title, album_title) {
+            let results = self.run_search(&query, None).await?;
+            for hit in results {
+                if seen.insert((hit.username.clone(), hit.filename.clone())) {
+                    accumulated.push(hit);
+                }
+            }
+            if !accumulated.is_empty() && stop(&accumulated) {
+                return Ok(accumulated);
             }
         }
-        self.nothing_found().await
+        if accumulated.is_empty() {
+            self.nothing_found().await
+        } else {
+            Ok(accumulated)
+        }
     }
 
     /// Track acquisition search: like [`Self::search_album`] but every rung
@@ -321,13 +493,10 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         track_title: &str,
         album_title: Option<&str>,
     ) -> Result<Vec<SearchResult>, ClientError> {
-        for query in track_query_ladder(artist_name, track_title, album_title) {
-            let results = self.run_search(&query, None).await?;
-            if !results.is_empty() {
-                return Ok(results);
-            }
-        }
-        self.nothing_found().await
+        self.search_track_until(artist_name, track_title, album_title, |hits| {
+            !hits.is_empty()
+        })
+        .await
     }
 
     /// No search found anything. A slskd logged out of the Soulseek
@@ -741,13 +910,57 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         guard.insert(key, (expires_at_ms, results));
     }
 
+    async fn drain_pending_deletes(&self) {
+        let initial_len = {
+            let queue = self
+                .pending_deletes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            queue.len()
+        };
+        for _ in 0..initial_len {
+            let next_id = {
+                let mut queue = self
+                    .pending_deletes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                queue.pop_front()
+            };
+            let Some(stale_id) = next_id else {
+                break;
+            };
+            let mut guard = DeleteGuard::requeue_front(stale_id.clone(), &self.pending_deletes);
+            match self.client.delete_search(&stale_id).await {
+                Ok(()) => guard.disarm(),
+                Err(error @ ClientError::Unavailable { .. }) => {
+                    tracing::warn!(
+                        search_id = %stale_id,
+                        %error,
+                        "deferred slskd search delete hit unavailable client; keeping remaining ids"
+                    );
+                    break;
+                }
+                Err(error) => {
+                    guard.disarm();
+                    tracing::warn!(
+                        search_id = %stale_id,
+                        %error,
+                        "deferred slskd search delete failed"
+                    );
+                }
+            }
+        }
+    }
+
     /// Run one query rung: check the short-TTL memory cache first (without
-    /// waiting on the search semaphore), then start the search and poll past
-    /// the search window by the completion grace. Once slskd has finished it
-    /// and its responses are read, delete it, so searches don't pile up in
-    /// slskd's search database (#735). Complete, non-empty results are cached
-    /// until `SEARCH_CACHE_TTL_MS`; errors, empty responses, and incomplete
-    /// timed-out searches are never cached.
+    /// waiting on the search semaphore), drain any deferred deletes, then
+    /// start the search and poll past the search window by the completion
+    /// grace. Always deletes the search on slskd once read (or defers deletion
+    /// via `DeleteGuard` on cancellation, transport error, or failed delete)
+    /// so searches do not accumulate in slskd's search database (#735).
+    /// Complete, non-empty results are cached until `SEARCH_CACHE_TTL_MS`;
+    /// errors, empty responses, and incomplete timed-out salvages are never
+    /// cached.
     async fn run_search(
         &self,
         query: &str,
@@ -765,25 +978,46 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         if let Some(cached) = self.cached_search(&key) {
             return Ok(cached);
         }
+        self.drain_pending_deletes().await;
         let timeout = self.policy.search_timeout;
         let search = self.client.start_search(query, timeout, limits).await?;
-        let (results, complete) = self.read_search(&search.id, timeout).await?;
-        if !complete {
-            return Ok(results);
+        let mut guard = DeleteGuard::new(search.id.clone(), &self.pending_deletes);
+        let outcome = self.read_search(&search.id, timeout).await;
+        match outcome {
+            Err(err @ ClientError::Unavailable { .. }) => {
+                // Skip inline delete while slskd is unreachable; `guard` queues
+                // the search id for cleanup on the next search.
+                Err(err)
+            }
+            Err(err) => {
+                match self.client.delete_search(&search.id).await {
+                    Ok(()) => guard.disarm(),
+                    Err(error) => {
+                        tracing::warn!(search_id = %search.id, %error, "slskd search not deleted");
+                    }
+                }
+                Err(err)
+            }
+            Ok((results, complete)) => {
+                match self.client.delete_search(&search.id).await {
+                    Ok(()) => guard.disarm(),
+                    Err(error) => {
+                        tracing::warn!(search_id = %search.id, %error, "slskd search not deleted");
+                    }
+                }
+                if complete && !results.is_empty() {
+                    self.store_cached_search(key, results.clone());
+                }
+                Ok(results)
+            }
         }
-        if let Err(error) = self.client.delete_search(&search.id).await {
-            tracing::warn!(search_id = %search.id, %error, "slskd search not deleted");
-        }
-        if !results.is_empty() {
-            self.store_cached_search(key, results.clone());
-        }
-        Ok(results)
     }
 
     /// Poll one started search until it completes and read its responses,
-    /// returning `(results, true)` on completion or `(Vec::new(), false)` when
-    /// its window and grace pass first: slskd restarts a search's timeout on
-    /// every answer, so a slow trickle can outlast it.
+    /// returning `(results, true)` on completion or salvaging partial
+    /// responses as `(results, false)` when its window and grace pass first:
+    /// slskd restarts a search's timeout on every answer, so a slow trickle
+    /// can outlast it.
     async fn read_search(
         &self,
         search_id: &str,
@@ -795,9 +1029,19 @@ impl<T: SlskdHttp> SlskdRepository<T> {
                 tracing::warn!(
                     %search_id,
                     waited_secs = (timeout + self.policy.completion_grace).as_secs(),
-                    "slskd search did not complete in time"
+                    "slskd search did not complete in time; salvaging partial responses"
                 );
-                return Ok((Vec::new(), false));
+                return match self.client.get_search_responses(search_id).await {
+                    Ok(responses) => Ok((parse_search_responses(&responses), false)),
+                    Err(error) => {
+                        tracing::warn!(
+                            %search_id,
+                            %error,
+                            "failed to read partial responses for timed-out slskd search"
+                        );
+                        Ok((Vec::new(), false))
+                    }
+                };
             }
             let state = self.client.get_search_state(search_id).await?;
             if state.is_complete {
@@ -819,6 +1063,9 @@ pub fn parse_search_responses(responses: &[SlskdUserSearchResponse]) -> Vec<Sear
     let mut seen: HashSet<(&str, &str)> = HashSet::new();
     for response in responses {
         for file in &response.files {
+            if file.is_locked || file.size <= 0 {
+                continue;
+            }
             if !seen.insert((response.username.as_str(), file.filename.as_str())) {
                 continue;
             }
@@ -847,43 +1094,7 @@ pub fn parse_search_responses(responses: &[SlskdUserSearchResponse]) -> Vec<Sear
 }
 
 fn is_disc_dir(name: &str) -> bool {
-    // `\b(?:Disc|CD)\s*\d+\b`, case-insensitive.
-    let lower = name.to_lowercase();
-    let bytes = lower.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        let rest = &lower[index..];
-        let after_keyword = rest.strip_prefix("disc").or_else(|| {
-            // `cd` must not match inside a longer word: require a
-            // non-alphanumeric boundary before it.
-            rest.strip_prefix("cd")
-                .filter(|_| index == 0 || !bytes[index - 1].is_ascii_alphanumeric())
-        });
-        if let Some(after) = after_keyword {
-            let digits = after.trim_start_matches(|ch: char| ch.is_whitespace());
-            let digit_len = digits
-                .chars()
-                .take_while(|ch| ch.is_numeric())
-                .map(char::len_utf8)
-                .sum::<usize>();
-            if digit_len > 0 {
-                let after_digits = &digits[digit_len..];
-                let boundary_after = after_digits
-                    .chars()
-                    .next()
-                    .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_');
-                let boundary_before = index == 0 || {
-                    let prev = lower[..index].chars().next_back();
-                    prev.is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
-                };
-                if boundary_before && boundary_after {
-                    return true;
-                }
-            }
-        }
-        index += lower[index..].chars().next().map_or(1, |ch| ch.len_utf8());
-    }
-    false
+    super::folders::is_whole_disc_dir(name)
 }
 
 /// Lowercase extension parsed from the filename (slskd's `extension`
