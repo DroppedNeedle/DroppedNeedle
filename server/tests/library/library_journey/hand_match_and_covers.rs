@@ -3935,3 +3935,1312 @@ async fn a_lasting_warning_still_counts_as_organized() {
     assert_eq!(managed.queue_row(&album), None, "nothing to retry");
     assert!(!managed.folder_plans(&album, "organized").await);
 }
+
+// ---------------------------------------------------------------------------
+// Local folder cover pickup, non-looping hash advancement, and unmatched
+// local folder cover embedding.
+// ---------------------------------------------------------------------------
+
+/// A solid PNG of `width` x `height` in `colour`.
+fn cover_png_sized(width: u32, height: u32, colour: [u8; 3]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::RgbImage::from_pixel(width, height, image::Rgb(colour))
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("png");
+    bytes
+}
+
+fn bytes_sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Scripted enrichment whose front cover (live and cache-only) can be updated
+/// between runs in a test.
+struct DynamicCoverEnrichment {
+    cover: std::sync::Mutex<Option<droppedneedle_library::management::enrich::Cover>>,
+    cached_cover: std::sync::Mutex<
+        Option<
+            droppedneedle_library::management::enrich::CachePeek<
+                Option<droppedneedle_library::management::enrich::Cover>,
+            >,
+        >,
+    >,
+    cached_lyrics: std::sync::Mutex<
+        Option<
+            droppedneedle_library::management::enrich::CachePeek<
+                Option<droppedneedle_library::management::enrich::LyricsFound>,
+            >,
+        >,
+    >,
+    relations: std::sync::Mutex<Option<droppedneedle_library::matching::model::ReleaseRelations>>,
+}
+
+impl DynamicCoverEnrichment {
+    fn new(initial: Option<Vec<u8>>) -> Arc<Self> {
+        let cover = initial.map(|bytes| droppedneedle_library::management::enrich::Cover {
+            bytes,
+            mime: "image/png".to_owned(),
+        });
+        Arc::new(Self {
+            cover: std::sync::Mutex::new(cover),
+            cached_cover: std::sync::Mutex::new(None),
+            cached_lyrics: std::sync::Mutex::new(None),
+            relations: std::sync::Mutex::new(None),
+        })
+    }
+
+    fn set_cover(&self, bytes: Option<Vec<u8>>) {
+        *self.cover.lock().expect("cover") =
+            bytes.map(|bytes| droppedneedle_library::management::enrich::Cover {
+                bytes,
+                mime: "image/png".to_owned(),
+            });
+    }
+
+    fn set_cached_cover(
+        &self,
+        peek: Option<
+            droppedneedle_library::management::enrich::CachePeek<
+                Option<droppedneedle_library::management::enrich::Cover>,
+            >,
+        >,
+    ) {
+        *self.cached_cover.lock().expect("cached cover") = peek;
+    }
+}
+
+impl droppedneedle_library::management::enrich::EnrichmentPort for DynamicCoverEnrichment {
+    fn listenbrainz_genres<'a>(
+        &'a self,
+        _release_group_mbid: &'a str,
+        _background: bool,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<droppedneedle_library::management::enrich::GenreAnswer, String>,
+    > {
+        Box::pin(async { Ok(droppedneedle_library::management::enrich::GenreAnswer::Off) })
+    }
+
+    fn lyrics<'a>(
+        &'a self,
+        _query: &'a droppedneedle_library::management::enrich::LyricsQuery,
+        _background: bool,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<Option<droppedneedle_library::management::enrich::LyricsFound>, String>,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn peek_lyrics<'a>(
+        &'a self,
+        _query: &'a droppedneedle_library::management::enrich::LyricsQuery,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        droppedneedle_library::management::enrich::CachePeek<
+            Option<droppedneedle_library::management::enrich::LyricsFound>,
+        >,
+    > {
+        let answer = self
+            .cached_lyrics
+            .lock()
+            .expect("cached lyrics")
+            .clone()
+            .unwrap_or(droppedneedle_library::management::enrich::CachePeek::Uncached);
+        Box::pin(async move { answer })
+    }
+
+    fn front_cover<'a>(
+        &'a self,
+        _release_mbid: &'a str,
+        _release_group_mbid: &'a str,
+        _background: bool,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<Option<droppedneedle_library::management::enrich::Cover>, String>,
+    > {
+        let answer = self.cover.lock().expect("cover").clone();
+        Box::pin(async move { Ok(answer) })
+    }
+
+    fn peek_front_cover<'a>(
+        &'a self,
+        _release_mbid: &'a str,
+        _release_group_mbid: &'a str,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        droppedneedle_library::management::enrich::CachePeek<
+            Option<droppedneedle_library::management::enrich::Cover>,
+        >,
+    > {
+        let answer = self
+            .cached_cover
+            .lock()
+            .expect("cached cover")
+            .clone()
+            .unwrap_or(droppedneedle_library::management::enrich::CachePeek::Uncached);
+        Box::pin(async move { answer })
+    }
+
+    fn edition_cover<'a>(
+        &'a self,
+        _release_mbid: &'a str,
+        _background: bool,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<Option<droppedneedle_library::management::enrich::Cover>, String>,
+    > {
+        let answer = self.cover.lock().expect("cover").clone();
+        Box::pin(async move { Ok(answer) })
+    }
+
+    fn release_extras<'a>(
+        &'a self,
+        _release_mbid: &'a str,
+        wants: droppedneedle_library::management::enrich::ExtrasWanted,
+        _background: bool,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<droppedneedle_library::matching::model::ReleaseExtras, String>,
+    > {
+        let relations = self
+            .relations
+            .lock()
+            .expect("relations")
+            .clone()
+            .filter(|_| wants.relations);
+        Box::pin(async move {
+            Ok(droppedneedle_library::matching::model::ReleaseExtras {
+                relations,
+                names: None,
+            })
+        })
+    }
+
+    fn acoustid_lookup<'a>(
+        &'a self,
+        _prints: &'a [droppedneedle_library::management::enrich::AcoustIdPrint],
+        _background: bool,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        droppedneedle_library::management::enrich::AcoustIdAnswer,
+    > {
+        Box::pin(async { droppedneedle_library::management::enrich::AcoustIdAnswer::NoKey })
+    }
+}
+
+/// Replacing a scanned `cover.png` invalidates `already_organized` when
+/// embedding local art (`embedded_enabled && !use_edition_cover &&
+/// prefer_local_cover_art`), and leaves the album organized when any of those
+/// three conditions is off.
+#[tokio::test]
+async fn already_organized_rechecks_on_folder_cover_change_only_when_embedding_local_art() {
+    use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
+
+    let cover_v1 = cover_png_sized(16, 16, [200, 30, 30]);
+    let cover_v2 = cover_png_sized(24, 24, [30, 200, 30]);
+    let hash_v1 = bytes_sha256(&cover_v1);
+
+    // 1. Embedded enabled, edition cover off, prefer_local_cover_art on (default).
+    let dynamic = DynamicCoverEnrichment::new(Some(cover_v1.clone()));
+    let managed = ManagedLibrary::start_with(
+        "lm-folder-art-recheck",
+        |profile| {
+            profile.organization.rename_enabled = false;
+            profile.organization.move_enabled = false;
+            profile.artwork.embedded_enabled = true;
+            profile.artwork.external_enabled = false;
+            profile.artwork.use_edition_cover = false;
+        },
+        Some(dynamic.clone()),
+    )
+    .await;
+    let (album, tracks) = managed.add_album("tracked", 1).await;
+    let cover_path = managed.music.join("tracked/cover.png");
+    std::fs::write(&cover_path, &cover_v1).unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+
+    managed.run_album(&album, "initial").await;
+    let recorded_hash: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT applied_folder_artwork_hash FROM library_track_management_state \
+             WHERE local_track_id = ?1",
+            [&tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("hash reads");
+    assert_eq!(recorded_hash.as_deref(), Some(hash_v1.as_str()));
+    assert!(
+        !managed.folder_plans(&album, "steady-v1").await,
+        "steady state stays organized"
+    );
+
+    // Drop a newer cover.png and sweep artwork.
+    std::fs::write(&cover_path, &cover_v2).unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    dynamic.set_cover(Some(cover_v2.clone()));
+
+    assert!(
+        managed
+            .folder_plans(&album, "changed-prefer-local-on")
+            .await,
+        "newer folder cover must trigger recheck when tracking local art"
+    );
+
+    // Turning prefer_local_cover_art off leaves already_organized true (no profile_revision bump).
+    managed
+        .library
+        .settings
+        .store()
+        .update_secret_blocking::<AdvancedSettings, String, _>(|stored| {
+            let mut next = stored.into_inner();
+            next.prefer_local_cover_art = false;
+            Ok(next)
+        })
+        .expect("advanced settings saved");
+    assert!(
+        !managed
+            .folder_plans(&album, "changed-prefer-local-off")
+            .await,
+        "prefer_local_cover_art = false must not invalidate on folder cover change"
+    );
+
+    // 2. embedded_enabled = false never invalidates on folder cover change.
+    let no_embed = ManagedLibrary::start("lm-folder-art-no-embed", |profile| {
+        profile.organization.rename_enabled = false;
+        profile.organization.move_enabled = false;
+        profile.artwork.embedded_enabled = false;
+        profile.artwork.external_enabled = false;
+        profile.artwork.use_edition_cover = false;
+    })
+    .await;
+    let (album_ne, _) = no_embed.add_album("no-embed", 1).await;
+    std::fs::write(no_embed.music.join("no-embed/cover.png"), &cover_v1).unwrap();
+    no_embed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    no_embed.run_album(&album_ne, "initial-ne").await;
+    assert!(!no_embed.folder_plans(&album_ne, "steady-ne").await);
+    std::fs::write(no_embed.music.join("no-embed/cover.png"), &cover_v2).unwrap();
+    no_embed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    assert!(
+        !no_embed.folder_plans(&album_ne, "after-change-ne").await,
+        "embedded_enabled = false stays organized after folder cover change"
+    );
+
+    // 3. use_edition_cover = true never invalidates on folder cover change.
+    let edition_only = ManagedLibrary::scripted(
+        "lm-folder-art-edition-only",
+        |profile| {
+            profile.organization.rename_enabled = false;
+            profile.organization.move_enabled = false;
+            profile.artwork.embedded_enabled = true;
+            profile.artwork.external_enabled = false;
+            profile.artwork.use_edition_cover = true;
+        },
+        edition_sources(Ok(Some(cover_v1.clone()))),
+    )
+    .await;
+    let (album_ed, _) = edition_only.add_album("edition-only", 1).await;
+    std::fs::write(edition_only.music.join("edition-only/cover.png"), &cover_v1).unwrap();
+    edition_only
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    edition_only.run_album(&album_ed, "initial-ed").await;
+    assert!(!edition_only.folder_plans(&album_ed, "steady-ed").await);
+    std::fs::write(edition_only.music.join("edition-only/cover.png"), &cover_v2).unwrap();
+    edition_only
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    assert!(
+        !edition_only
+            .folder_plans(&album_ed, "after-change-ed")
+            .await,
+        "use_edition_cover = true stays organized after folder cover change"
+    );
+}
+
+/// Writing an external `cover.*` during apply records that file's `blob_sha256`
+/// as `applied_folder_artwork_hash`, so the subsequent artwork sweep discovering
+/// the newly written folder cover never self-invalidates `already_organized`
+/// and never resets an automatic run's retry backoff.
+#[tokio::test]
+async fn external_cover_write_records_blob_sha256_and_avoids_post_apply_self_invalidation() {
+    use droppedneedle_kernel::clock::Clock as _;
+    use droppedneedle_kernel::runtime_config::sections::GenreSource;
+    use droppedneedle_library::management::enrich::Cover;
+    use droppedneedle_library::test_support::ScriptedEnrichment;
+
+    let archive = cover_png_sized(16, 16, [30, 80, 220]);
+    let expected_hash = bytes_sha256(&archive);
+    let scripted = Arc::new(ScriptedEnrichment {
+        cover: Some(Cover {
+            bytes: archive.clone(),
+            mime: "image/png".to_owned(),
+        }),
+        ..Default::default()
+    });
+    let flaky = Arc::new(FlakyGenres {
+        scripted: scripted.clone(),
+        listenbrainz: std::sync::Mutex::new(None),
+        on_read: std::sync::Mutex::new(None),
+    });
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        droppedneedle_kernel::clock::SystemClock.now_ms(),
+    ));
+    let managed = ManagedLibrary::start_on(
+        "lm-external-cover-no-self-inv",
+        |profile| {
+            profile.organization.rename_enabled = false;
+            profile.organization.move_enabled = false;
+            profile.artwork.embedded_enabled = true;
+            profile.artwork.external_enabled = true;
+            profile.artwork.use_edition_cover = false;
+            profile.genres.enabled = true;
+            profile.genres.sources = vec![GenreSource::Listenbrainz];
+        },
+        Some(flaky.clone()),
+        clock.clone(),
+    )
+    .await;
+
+    let (album, tracks) = managed.add_album("deferred-ext", 1).await;
+    *scripted.relations.lock().expect("script") =
+        Some(managed.scripted_credits(&tracks, |_| concerto_credits()));
+    // Sweep before management: no folder cover exists yet.
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    managed.activate().await;
+    managed.look(&album).await;
+    assert_eq!(managed.automatic_runs().len(), 1);
+    assert_eq!(managed.outcome(&tracks[0]).as_deref(), Some("managed"));
+    let (code, tries, due) = managed.queue_row(&album).expect("waiting on genres");
+    assert_eq!((code.as_deref(), tries), (Some("SOURCES_DEFERRED"), 0));
+
+    let applied_hash: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT applied_folder_artwork_hash FROM library_track_management_state \
+             WHERE local_track_id = ?1",
+            [&tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("applied hash");
+    assert_eq!(
+        applied_hash.as_deref(),
+        Some(expected_hash.as_str()),
+        "external cover blob_sha256 must be stored on apply"
+    );
+
+    // Rescan + artwork sweep discovers the newly written cover.png as source='folder'.
+    rescan(&managed.library).await;
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    let folder_art: (String, String) = managed
+        .db()
+        .query_row(
+            "SELECT source, content_hash FROM local_album_artwork WHERE local_album_id = ?1",
+            [&album],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("folder art scanned");
+    assert_eq!(folder_art.0, "folder");
+    assert_eq!(folder_art.1, expected_hash);
+
+    // Backoff is preserved (no early re-run, tries/due untouched).
+    managed.worker_looks().await;
+    assert_eq!(managed.automatic_runs().len(), 1);
+    let (code_after, tries_after, due_after) = managed.queue_row(&album).expect("still waiting");
+    assert_eq!(
+        (code_after.as_deref(), tries_after),
+        (Some("SOURCES_DEFERRED"), 0)
+    );
+    assert!((due_after - due).abs() <= 1);
+
+    // Now test the clean succeeded path: once genres succeed, post-apply sweep keeps
+    // already_organized = true.
+    *flaky.listenbrainz.lock().expect("script") = Some(rock());
+    let (album2, tracks2) = managed.add_album("clean-ext", 1).await;
+    *scripted.relations.lock().expect("script") =
+        Some(managed.scripted_credits(&tracks2, |_| concerto_credits()));
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    managed.run_album(&album2, "clean-run").await;
+    assert_eq!(managed.outcome(&tracks2[0]).as_deref(), Some("succeeded"));
+
+    rescan(&managed.library).await;
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    assert!(
+        !managed.folder_plans(&album2, "after-external-sweep").await,
+        "post-apply discovery of written cover.png must not self-invalidate"
+    );
+}
+
+/// Under a `LocalCacheOnly` wide preview (`fetch_online = false`), an album
+/// whose folder cover changed to a smaller image (rejected by
+/// `never_replace_with_smaller`) and whose lyrics are deferred (`deferred_sources`
+/// contains `"lyrics"`, not `"cover"`) re-checks once, advances
+/// `applied_folder_artwork_hash`, and is skipped on the very next wide preview.
+#[tokio::test]
+async fn wide_preview_advances_folder_artwork_hash_without_looping_under_deferred_sources_or_warnings()
+ {
+    use droppedneedle_library::management::enrich::{CachePeek, Cover};
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::service::PreviewRequest;
+
+    let large = cover_png_sized(64, 64, [20, 40, 200]);
+    let small = cover_png_sized(8, 8, [200, 40, 20]);
+    let small_hash = bytes_sha256(&small);
+    let dynamic = DynamicCoverEnrichment::new(Some(large.clone()));
+    let managed = ManagedLibrary::start_with(
+        "lm-folder-art-no-loop",
+        |profile| {
+            profile.organization.rename_enabled = false;
+            profile.organization.move_enabled = false;
+            profile.genres.enabled = false;
+            profile.artwork.embedded_enabled = true;
+            profile.artwork.external_enabled = false;
+            profile.artwork.use_edition_cover = false;
+            profile.artwork.never_replace_with_smaller = true;
+            profile.enrichment.lyrics.enabled = true;
+        },
+        Some(dynamic.clone()),
+    )
+    .await;
+
+    let (album, tracks) = managed.add_album("no-loop", 1).await;
+    *dynamic.relations.lock().expect("relations") =
+        Some(managed.scripted_credits(&tracks, |_| concerto_credits()));
+    // Initial run embeds the 64x64 cover cleanly (fetch_online = true, lyrics returns Ok(None)).
+    managed.run_album(&album, "embed-large").await;
+    assert_eq!(managed.outcome(&tracks[0]).as_deref(), Some("succeeded"));
+
+    // Now drop a smaller 8x8 cover.png in the folder and sweep it.
+    std::fs::write(managed.music.join("no-loop/cover.png"), &small).unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    // In LocalCacheOnly mode, cover is a cache hit (the 8x8 cover) while lyrics is uncached.
+    dynamic.set_cover(Some(small.clone()));
+    dynamic.set_cached_cover(Some(CachePeek::Hit(Some(Cover {
+        bytes: small.clone(),
+        mime: "image/png".to_owned(),
+    }))));
+
+    let wide_local_cache_preview = |key: &str| {
+        let managed = &managed;
+        let management = managed.management();
+        let request = PreviewRequest {
+            selection: Selection {
+                kind: SelectionKind::Roots,
+                ids: vec!["music".to_owned()],
+                catalog_filter: None,
+            },
+            profile_id: Some(
+                droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID.to_owned(),
+            ),
+            expected_settings_revision: managed.settings_revision(),
+            expected_policy_revision: managed
+                .library
+                .core
+                .policy_revision()
+                .expect("policy revision"),
+            idempotency_key: Some(key.to_owned()),
+            target_root_id: None,
+            overrides: None,
+            include_organized: false,
+            fetch_online: false,
+            stale_rules_only: false,
+        };
+        async move {
+            let handle = management
+                .create_preview(request, "admin")
+                .expect("preview queued");
+            assert!(management_step(&managed.library).await, "planning runs");
+            let detail = management.detail(&handle.job_id).expect("detail");
+            let items = management
+                .items(&handle.job_id, -1, 100, &Default::default())
+                .expect("items")
+                .items;
+            (detail, items)
+        }
+    };
+
+    // First wide preview re-plans the album because folder cover changed.
+    // Artwork is unchanged (never_replace_with_smaller kept 64x64), lyrics is deferred,
+    // and applied_folder_artwork_hash advances to small_hash.
+    let (_, first_items) = wide_local_cache_preview("wide-1").await;
+    assert_eq!(
+        first_items.len(),
+        1,
+        "first wide preview inspects album once"
+    );
+    assert!(!first_items[0].diff.artwork_changed);
+    assert!(
+        first_items[0]
+            .diff
+            .deferred_sources
+            .iter()
+            .any(|source| source == "lrclib"),
+        "expected lrclib lyrics deferred, got {:?}",
+        first_items[0].diff.deferred_sources
+    );
+    assert!(
+        !first_items[0]
+            .diff
+            .deferred_sources
+            .iter()
+            .any(|source| source == "cover"),
+        "cover must not be deferred"
+    );
+    let advanced_hash: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT applied_folder_artwork_hash FROM library_track_management_state \
+             WHERE local_track_id = ?1",
+            [&tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("advanced hash");
+    assert_eq!(advanced_hash.as_deref(), Some(small_hash.as_str()));
+
+    // Second wide preview skips the album instead of looping.
+    let (second_detail, second_items) = wide_local_cache_preview("wide-2").await;
+    assert!(
+        second_items.is_empty(),
+        "second wide preview must skip album: {second_items:?}"
+    );
+    assert_eq!(second_detail.summary.organized_album_count, 1);
+
+    // Warning branch: cached_lyrics = Hit(None) (no deferred sources) while a
+    // lasting AcoustID warning yields Eligibility::Warning with zero artwork work.
+    *dynamic.cached_lyrics.lock().expect("cached lyrics") = Some(CachePeek::Hit(None));
+    managed.strip_acoustid(&tracks).await;
+    managed.seed_print(&tracks[0], None);
+    // Re-run once so the track's stat_revision and written_sha256 match after stripping AcoustID.
+    dynamic.set_cover(Some(large.clone()));
+    managed.run_album(&album, "re-embed-after-acoustid").await;
+    assert_eq!(managed.outcome(&tracks[0]).as_deref(), Some("succeeded"));
+
+    let smaller_2 = cover_png_sized(10, 10, [180, 50, 50]);
+    let smaller_2_hash = bytes_sha256(&smaller_2);
+    std::fs::write(managed.music.join("no-loop/cover.png"), &smaller_2).unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    dynamic.set_cover(Some(smaller_2.clone()));
+    dynamic.set_cached_cover(Some(CachePeek::Hit(Some(Cover {
+        bytes: smaller_2.clone(),
+        mime: "image/png".to_owned(),
+    }))));
+
+    let (_, warn_items) = wide_local_cache_preview("wide-warn-1").await;
+    assert_eq!(warn_items.len(), 1);
+    assert_eq!(
+        warn_items[0].eligibility,
+        droppedneedle_library::management::models::Eligibility::Warning,
+        "expected Warning eligibility from AcoustID warning: {:?}",
+        warn_items[0].facts.warnings
+    );
+    assert!(warn_items[0].diff.deferred_sources.is_empty());
+    assert!(!warn_items[0].diff.artwork_changed);
+    let advanced_warn_hash: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT applied_folder_artwork_hash FROM library_track_management_state \
+             WHERE local_track_id = ?1",
+            [&tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("advanced warn hash");
+    assert_eq!(advanced_warn_hash.as_deref(), Some(smaller_2_hash.as_str()));
+
+    let (warn_second_detail, warn_second_items) = wide_local_cache_preview("wide-warn-2").await;
+    assert!(
+        warn_second_items.is_empty(),
+        "second wide preview after Warning must skip album: {warn_second_items:?}"
+    );
+    assert_eq!(warn_second_detail.summary.organized_album_count, 1);
+}
+
+/// Previewing an album organized under Profile P1 (`embedded_enabled = true`)
+/// with a different Profile P2 (`embedded_enabled = false`) after a folder cover
+/// change must NOT advance `applied_folder_artwork_hash`, so P1 still detects
+/// the new cover on its next wide preview.
+#[tokio::test]
+async fn wide_preview_with_non_embedding_profile_does_not_advance_other_profiles_folder_artwork_hash()
+ {
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::service::PreviewRequest;
+    use droppedneedle_library::management::settings as lm;
+
+    let cover_v1 = cover_png_sized(16, 16, [200, 30, 30]);
+    let cover_v2 = cover_png_sized(24, 24, [30, 200, 30]);
+    let hash_v1 = bytes_sha256(&cover_v1);
+    let dynamic = DynamicCoverEnrichment::new(Some(cover_v1.clone()));
+    let managed = ManagedLibrary::start_with(
+        "lm-folder-art-other-profile",
+        |profile| {
+            profile.organization.rename_enabled = false;
+            profile.organization.move_enabled = false;
+            profile.genres.enabled = false;
+            profile.artwork.embedded_enabled = true;
+            profile.artwork.external_enabled = false;
+            profile.artwork.use_edition_cover = false;
+        },
+        Some(dynamic.clone()),
+    )
+    .await;
+
+    const NON_EMBED_PROFILE_ID: &str = lm::TAG_FILES_ONLY_PROFILE_ID;
+    const OTHER_EMBED_PROFILE_ID: &str = lm::EVERYTHING_PROFILE_ID;
+    managed.edit_settings(|settings| {
+        for profile in settings
+            .profiles
+            .iter_mut()
+            .filter(|profile| profile.id == NON_EMBED_PROFILE_ID)
+        {
+            profile.organization.rename_enabled = false;
+            profile.organization.move_enabled = false;
+            profile.genres.enabled = false;
+            profile.artwork.embedded_enabled = false;
+            profile.artwork.external_enabled = false;
+            profile.artwork.use_edition_cover = false;
+            // Deferred lyrics keeps `record_organized` false so the preview
+            // reaches `advance_folder_artwork_hash` (with P1's state intact).
+            profile.enrichment.lyrics.enabled = true;
+        }
+        for profile in settings
+            .profiles
+            .iter_mut()
+            .filter(|profile| profile.id == OTHER_EMBED_PROFILE_ID)
+        {
+            profile.organization.rename_enabled = false;
+            profile.organization.move_enabled = false;
+            profile.genres.enabled = false;
+            profile.artwork.embedded_enabled = true;
+            profile.artwork.external_enabled = false;
+            profile.artwork.use_edition_cover = false;
+            profile.artwork.never_replace_with_smaller = true;
+            profile.enrichment.lyrics.enabled = true;
+        }
+    });
+
+    let (album, tracks) = managed.add_album("cross-profile", 1).await;
+    *dynamic.relations.lock().expect("relations") =
+        Some(managed.scripted_credits(&tracks, |_| concerto_credits()));
+    let cover_path = managed.music.join("cross-profile/cover.png");
+    std::fs::write(&cover_path, &cover_v1).unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+
+    // Organize under Profile P1 (embedded_enabled = true).
+    managed.run_album(&album, "p1-initial").await;
+    let stored_after_p1: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT applied_folder_artwork_hash FROM library_track_management_state \
+             WHERE local_track_id = ?1",
+            [&tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("hash reads");
+    assert_eq!(stored_after_p1.as_deref(), Some(hash_v1.as_str()));
+
+    // Drop a newer cover.png and sweep artwork.
+    std::fs::write(&cover_path, &cover_v2).unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    dynamic.set_cover(Some(cover_v2.clone()));
+
+    // Wide preview with Profile P2 (embedded_enabled = false): plans zero artwork
+    // changes, and must NOT advance P1's applied_folder_artwork_hash.
+    let management = managed.management();
+    let p2_handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: Some(NON_EMBED_PROFILE_ID.to_owned()),
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: managed
+                    .library
+                    .core
+                    .policy_revision()
+                    .expect("policy revision"),
+                idempotency_key: Some("p2-wide-preview".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: false,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("p2 preview queued");
+    assert!(management_step(&managed.library).await, "p2 planning runs");
+    let p2_items = management
+        .items(&p2_handle.job_id, -1, 100, &Default::default())
+        .expect("p2 items")
+        .items;
+    assert_eq!(p2_items.len(), 1);
+    assert!(!p2_items[0].diff.artwork_changed);
+
+    let stored_after_p2: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT applied_folder_artwork_hash FROM library_track_management_state \
+             WHERE local_track_id = ?1",
+            [&tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("hash reads after p2");
+    assert_eq!(
+        stored_after_p2.as_deref(),
+        Some(hash_v1.as_str()),
+        "Profile P2 must not advance Profile P1's applied_folder_artwork_hash"
+    );
+
+    // Wide preview with Profile P3 (different profile ID, embedded_enabled = true,
+    // smaller cover cached so artwork_changed = false): `same_profile` check must
+    // still refuse to advance P1's applied_folder_artwork_hash.
+    let smaller_v2 = cover_png_sized(8, 8, [30, 200, 30]);
+    std::fs::write(&cover_path, &smaller_v2).unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    dynamic.set_cached_cover(Some(
+        droppedneedle_library::management::enrich::CachePeek::Hit(Some(
+            droppedneedle_library::management::enrich::Cover {
+                bytes: smaller_v2.clone(),
+                mime: "image/png".to_owned(),
+            },
+        )),
+    ));
+    let p3_handle = management
+        .create_preview(
+            PreviewRequest {
+                selection: Selection {
+                    kind: SelectionKind::Roots,
+                    ids: vec!["music".to_owned()],
+                    catalog_filter: None,
+                },
+                profile_id: Some(OTHER_EMBED_PROFILE_ID.to_owned()),
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: managed
+                    .library
+                    .core
+                    .policy_revision()
+                    .expect("policy revision"),
+                idempotency_key: Some("p3-wide-preview".to_owned()),
+                target_root_id: None,
+                overrides: None,
+                include_organized: false,
+                fetch_online: false,
+                stale_rules_only: false,
+            },
+            "admin",
+        )
+        .expect("p3 preview queued");
+    assert!(management_step(&managed.library).await, "p3 planning runs");
+    let p3_items = management
+        .items(&p3_handle.job_id, -1, 100, &Default::default())
+        .expect("p3 items")
+        .items;
+    assert_eq!(p3_items.len(), 1);
+    assert!(!p3_items[0].diff.artwork_changed);
+
+    let stored_after_p3: Option<String> = managed
+        .db()
+        .query_row(
+            "SELECT applied_folder_artwork_hash FROM library_track_management_state \
+             WHERE local_track_id = ?1",
+            [&tracks[0]],
+            |row| row.get(0),
+        )
+        .expect("hash reads after p3");
+    assert_eq!(
+        stored_after_p3.as_deref(),
+        Some(hash_v1.as_str()),
+        "Profile P3 (different profile_id) must not advance Profile P1's applied_folder_artwork_hash"
+    );
+
+    // Restore cover_v2 and verify Profile P1's next wide preview still detects it.
+    std::fs::write(&cover_path, &cover_v2).unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    assert!(
+        managed.folder_plans(&album, "p1-detects-v2").await,
+        "Profile P1 must still recheck the album after P2 and P3 wide previews"
+    );
+}
+
+/// Under automatic management with `tracks_local_folder_artwork`, replacing a
+/// scanned folder cover changes the automatic run's idempotency key so a later
+/// queued run executes instead of deduplicating against the earlier run.
+#[tokio::test]
+async fn automatic_run_idempotency_key_changes_when_folder_cover_changes() {
+    use droppedneedle_library::tags::read_cover_art;
+
+    let cover_v1 = cover_png_sized(16, 16, [220, 20, 20]);
+    let cover_v2 = cover_png_sized(24, 24, [20, 220, 20]);
+    let dynamic = DynamicCoverEnrichment::new(Some(cover_v1.clone()));
+    let managed = ManagedLibrary::start_with(
+        "lm-auto-folder-art-key",
+        |profile| {
+            profile.organization.rename_enabled = false;
+            profile.organization.move_enabled = false;
+            profile.genres.enabled = false;
+            profile.artwork.embedded_enabled = true;
+            profile.artwork.external_enabled = false;
+            profile.artwork.use_edition_cover = false;
+        },
+        Some(dynamic.clone()),
+    )
+    .await;
+
+    let (album, tracks) = managed.add_album("auto-art", 1).await;
+    *dynamic.relations.lock().expect("relations") =
+        Some(managed.scripted_credits(&tracks, |_| concerto_credits()));
+    let cover_path = managed.music.join("auto-art/cover.png");
+    std::fs::write(&cover_path, &cover_v1).unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    managed.activate().await;
+    managed.look(&album).await;
+    assert_eq!(managed.automatic_runs().len(), 1);
+    let art_after_v1 = read_cover_art(track_file(&managed.path(&tracks[0])))
+        .expect("cover reads")
+        .expect("cover v1 embedded");
+    let keys_v1 = texts(
+        &managed.db(),
+        "SELECT idempotency_key FROM library_operation_jobs \
+         WHERE idempotency_key LIKE 'automatic:%' ORDER BY created_at ASC",
+    );
+    assert_eq!(keys_v1.len(), 1);
+
+    // Replace cover.png, sweep, and queue automatic management again.
+    std::fs::write(&cover_path, &cover_v2).unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    dynamic.set_cover(Some(cover_v2.clone()));
+    managed.look(&album).await;
+
+    assert_eq!(
+        managed.automatic_runs().len(),
+        2,
+        "folder cover change must produce a new automatic run instead of deduplicating"
+    );
+    let keys_v2 = texts(
+        &managed.db(),
+        "SELECT idempotency_key FROM library_operation_jobs \
+         WHERE idempotency_key LIKE 'automatic:%' ORDER BY created_at ASC",
+    );
+    assert_eq!(keys_v2.len(), 2);
+    assert_ne!(keys_v2[0], keys_v2[1], "idempotency keys must differ");
+    let art_after_v2 = read_cover_art(track_file(&managed.path(&tracks[0])))
+        .expect("cover reads")
+        .expect("cover v2 embedded");
+    assert_ne!(
+        art_after_v1, art_after_v2,
+        "new folder cover must be embedded into the track"
+    );
+}
+
+/// Unmatched (`local:`) albums embed their scanned `cover.*` safely via
+/// `beneath.rs` (`source == "local_files"`, zero redundant external `cover.*`),
+/// skip during `tag_edit`, reject symlinks / stale outside locators / `.recycle`,
+/// work across multiple roots, honour `never_replace_with_smaller`, and support
+/// Undo back to the original embedded pictures.
+#[tokio::test]
+async fn unmatched_local_album_embeds_folder_cover_safely_and_supports_undo() {
+    use droppedneedle_library::management::models::{SelectionKind, TagEditMode};
+    use droppedneedle_library::management::tag_edit::TagEditRequest;
+    use droppedneedle_library::tags::read_cover_art;
+
+    let managed = ManagedLibrary::start("lm-unmatched-folder-cover", |profile| {
+        profile.organization.rename_enabled = false;
+        profile.organization.move_enabled = false;
+        profile.genres.enabled = false;
+        profile.artwork.embedded_enabled = true;
+        // Explicitly enable external art to prove unmatched albums never
+        // generate a duplicate external cover.* beside their own folder cover.
+        profile.artwork.external_enabled = true;
+        profile.artwork.never_replace_with_smaller = true;
+    })
+    .await;
+
+    let plant_unmatched = |folder: &str| {
+        let managed = &managed;
+        let folder = folder.to_owned();
+        async move {
+            let rel = format!("{folder}/01.flac");
+            let file = plant(&managed.music, &rel, "flac_full_01.flac");
+            // Give each unmatched album a distinct album title so they never merge.
+            droppedneedle_library::tags::save_tags(
+                &file,
+                &[
+                    droppedneedle_library::tags::TagEdit::verbatim(
+                        droppedneedle_library::tags::TagField::Album,
+                        vec![folder.clone()],
+                    ),
+                    droppedneedle_library::tags::TagEdit::verbatim(
+                        droppedneedle_library::tags::TagField::MusicBrainzReleaseId,
+                        Vec::new(),
+                    ),
+                    droppedneedle_library::tags::TagEdit::verbatim(
+                        droppedneedle_library::tags::TagField::MusicBrainzReleaseGroupId,
+                        Vec::new(),
+                    ),
+                ],
+            )
+            .expect("retagged");
+            rescan(&managed.library).await;
+            let track = managed
+                .library
+                .scan_store
+                .track_at("music", &rel)
+                .unwrap()
+                .expect("track indexed");
+            let album = managed
+                .library
+                .scan_store
+                .album_for_track(&track)
+                .unwrap()
+                .expect("album");
+            managed.scratch.identify.set_recall(RecallResult::default());
+            while managed.library.identification.identify_tick().await > 0 {}
+            (album, track, file)
+        }
+    };
+
+    let cover_large = cover_png_sized(64, 64, [40, 120, 220]);
+    let cover_small = cover_png_sized(8, 8, [220, 120, 40]);
+
+    // 1. Happy path: unmatched album embeds folder cover with source == "local_files",
+    //    writes zero duplicate external cover.*, and supports Undo back to original art.
+    let (album, track, file) = plant_unmatched("unmatched-happy").await;
+    let orig_cover = read_cover_art(track_file(&file)).expect("orig art reads");
+    std::fs::write(
+        managed.music.join("unmatched-happy/cover.png"),
+        &cover_large,
+    )
+    .unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+
+    // Tag edit must NOT silently embed folder art (`ctx.tag_edit.is_some()` guard).
+    let policy = managed.library.core.policy_revision().expect("policy");
+    let edit_handle = managed
+        .management()
+        .create_tag_edit(
+            TagEditRequest {
+                local_track_id: track.clone(),
+                mode: TagEditMode::WriteOnce,
+                expected_settings_revision: managed.settings_revision(),
+                expected_policy_revision: policy,
+                fields: vec![("title".to_owned(), json!("Edited Unmatched Title"))],
+                idempotency_key: Some("unmatched-tag-edit".to_owned()),
+            },
+            "admin",
+        )
+        .expect("tag edit queued");
+    assert!(management_step(&managed.library).await, "tag edit plans");
+    let edit_items = managed
+        .management()
+        .items(&edit_handle.job_id, -1, 10, &Default::default())
+        .expect("edit items")
+        .items;
+    assert_eq!(edit_items.len(), 1);
+    assert!(
+        !edit_items[0].diff.artwork_changed,
+        "tag_edit must not embed local folder cover"
+    );
+
+    // Album preview embeds folder cover with source == "local_files" and zero generated files.
+    let (handle, items) = managed
+        .preview(SelectionKind::Albums, &[&album], "unmatched-embed")
+        .await;
+    assert_eq!(items.len(), 1);
+    assert!(items[0].diff.artwork_changed, "folder cover should embed");
+    assert!(
+        items[0].diff.generated.is_empty(),
+        "must not generate duplicate external cover.*: {:?}",
+        items[0].diff.generated
+    );
+    assert!(
+        items[0]
+            .desired
+            .artwork
+            .iter()
+            .any(|choice| choice.output_kind == "embedded_art" && choice.source == "local_files"),
+        "expected ArtworkChoice.source == local_files, got {:?}",
+        items[0].desired.artwork
+    );
+
+    let applied = management_apply(&managed.library, &handle).await;
+    assert_eq!(applied.job.state.as_str(), "succeeded");
+    let embedded_after = read_cover_art(track_file(&file))
+        .expect("embedded art reads")
+        .expect("folder cover embedded");
+    assert_ne!(Some(embedded_after.clone()), orig_cover);
+
+    // 2. never_replace_with_smaller keeps the 64x64 embedded cover when cover.png shrinks to 8x8.
+    std::fs::write(
+        managed.music.join("unmatched-happy/cover.png"),
+        &cover_small,
+    )
+    .unwrap();
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+    let (_, smaller_items) = managed
+        .preview(SelectionKind::Albums, &[&album], "unmatched-smaller")
+        .await;
+    assert!(
+        !smaller_items[0].diff.artwork_changed,
+        "never_replace_with_smaller must keep larger embedded art"
+    );
+
+    // 3. Undo restores the original embedded cover state cleanly.
+    // Put the 64x64 cover back only for tidy state; undo uses stored baseline blobs.
+    managed.undo_run(&handle.job_id, "unmatched-undo").await;
+    let after_undo = read_cover_art(track_file(&file)).expect("after undo art reads");
+    assert_eq!(
+        after_undo, orig_cover,
+        "Undo must restore original embedded pictures"
+    );
+
+    // 4. Security checks: symlink, stale locator outside album folder, and .recycle path.
+    let (sec_album, _, _) = plant_unmatched("unmatched-sec").await;
+    let outside_cover = managed.scratch.to_path_buf().join("outside-cover.png");
+    std::fs::write(&outside_cover, &cover_large).unwrap();
+    let symlink_cover = managed.music.join("unmatched-sec/cover.png");
+    std::os::unix::fs::symlink(&outside_cover, &symlink_cover).unwrap();
+    let symlink_str = symlink_cover.to_string_lossy().into_owned();
+    managed
+        .db()
+        .execute(
+            "INSERT OR REPLACE INTO local_album_artwork \
+         (local_album_id, source, source_locator, content_hash, version, updated_at) \
+         VALUES (?1, 'folder', ?2, 'sym-hash', 1, 1)",
+            rusqlite::params![&sec_album, &symlink_str],
+        )
+        .expect("seed symlink artwork row");
+    let (_, sym_items) = managed
+        .preview(SelectionKind::Albums, &[&sec_album], "unmatched-symlink")
+        .await;
+    assert!(
+        !sym_items[0].diff.artwork_changed,
+        "symlinked cover.png must be rejected by beneath.rs"
+    );
+
+    // Stale source_locator pointing to a sibling album folder under the same root.
+    let sibling_dir = managed.music.join("sibling-other");
+    std::fs::create_dir_all(&sibling_dir).unwrap();
+    let sibling_cover = sibling_dir.join("cover.png");
+    std::fs::write(&sibling_cover, &cover_large).unwrap();
+    let sibling_str = sibling_cover.to_string_lossy().into_owned();
+    managed
+        .db()
+        .execute(
+            "UPDATE local_album_artwork SET source_locator = ?1, content_hash = 'sib-hash' \
+         WHERE local_album_id = ?2",
+            rusqlite::params![&sibling_str, &sec_album],
+        )
+        .expect("seed sibling artwork row");
+    let (_, sib_items) = managed
+        .preview(SelectionKind::Albums, &[&sec_album], "unmatched-sibling")
+        .await;
+    assert!(
+        !sib_items[0].diff.artwork_changed,
+        "stale source_locator outside album track directories must be rejected"
+    );
+
+    // source_locator inside .recycle must be rejected even if placed under the root.
+    let bin_dir = managed.music.join(".recycle/deleted-album");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let bin_cover = bin_dir.join("cover.png");
+    std::fs::write(&bin_cover, &cover_large).unwrap();
+    let bin_str = bin_cover.to_string_lossy().into_owned();
+    managed
+        .db()
+        .execute(
+            "UPDATE local_album_artwork SET source_locator = ?1, content_hash = 'bin-hash' \
+         WHERE local_album_id = ?2",
+            rusqlite::params![&bin_str, &sec_album],
+        )
+        .expect("seed bin artwork row");
+    let (_, bin_items) = managed
+        .preview(SelectionKind::Albums, &[&sec_album], "unmatched-bin")
+        .await;
+    assert!(
+        !bin_items[0].diff.artwork_changed,
+        "source_locator inside .recycle must be rejected"
+    );
+
+    // 5. Multi-root unmatched album: track 1 in 'music', track 2 in 'music2' with cover.png in 'music2'.
+    let music2 = managed.scratch.to_path_buf().join("music2");
+    std::fs::create_dir_all(&music2).unwrap();
+    managed
+        .library
+        .scans
+        .add_root(
+            Some("music2".to_owned()),
+            music2.to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .expect("add second root");
+    drain_scans(&managed.library).await;
+
+    let r1_file = plant(&managed.music, "multi-root/01.flac", "flac_full_01.flac");
+    let r2_file = plant(&music2, "multi-root/02.flac", "flac_full_02.flac");
+    for (num, path) in [(1, &r1_file), (2, &r2_file)] {
+        droppedneedle_library::tags::save_tags(
+            path,
+            &[
+                droppedneedle_library::tags::TagEdit::verbatim(
+                    droppedneedle_library::tags::TagField::Album,
+                    vec!["Multi Root Unmatched".to_owned()],
+                ),
+                droppedneedle_library::tags::TagEdit::verbatim(
+                    droppedneedle_library::tags::TagField::TrackNumber,
+                    vec![num.to_string()],
+                ),
+                droppedneedle_library::tags::TagEdit::verbatim(
+                    droppedneedle_library::tags::TagField::MusicBrainzReleaseId,
+                    Vec::new(),
+                ),
+                droppedneedle_library::tags::TagEdit::verbatim(
+                    droppedneedle_library::tags::TagField::MusicBrainzReleaseGroupId,
+                    Vec::new(),
+                ),
+            ],
+        )
+        .expect("retagged multi-root");
+    }
+    let multi_cover = music2.join("multi-root/cover.png");
+    std::fs::write(&multi_cover, &cover_large).unwrap();
+    rescan(&managed.library).await;
+    let t1 = managed
+        .library
+        .scan_store
+        .track_at("music", "multi-root/01.flac")
+        .unwrap()
+        .expect("t1");
+    let t2 = managed
+        .library
+        .scan_store
+        .track_at("music2", "multi-root/02.flac")
+        .unwrap()
+        .expect("t2");
+    let multi_album = managed
+        .library
+        .scan_store
+        .album_for_track(&t1)
+        .unwrap()
+        .expect("multi album");
+    // Merge track 2 onto the same album row to simulate a multi-root album.
+    managed
+        .db()
+        .execute(
+            "UPDATE local_tracks SET local_album_id = ?1 WHERE id = ?2",
+            rusqlite::params![&multi_album, &t2],
+        )
+        .expect("merge tracks onto multi-root album");
+    managed.scratch.identify.set_recall(RecallResult::default());
+    while managed.library.identification.identify_tick().await > 0 {}
+    managed
+        .library
+        .scan_store
+        .refresh_album_sweeps(&|| false)
+        .unwrap();
+
+    let (_, multi_items) = managed
+        .preview(
+            SelectionKind::Albums,
+            &[&multi_album],
+            "unmatched-multi-root",
+        )
+        .await;
+    assert_eq!(multi_items.len(), 2);
+    assert!(
+        multi_items.iter().all(|item| item.diff.artwork_changed),
+        "multi-root unmatched album must resolve cover.png in second root: {multi_items:?}"
+    );
+    assert!(
+        multi_items.iter().all(|item| item
+            .desired
+            .artwork
+            .iter()
+            .any(|choice| choice.source == "local_files")),
+        "multi-root album artwork source must be local_files"
+    );
+}

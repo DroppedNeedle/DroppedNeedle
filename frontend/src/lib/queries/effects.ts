@@ -250,6 +250,19 @@ export const EFFECTS = {
 	albumHeaderChanged: (userId: UserId, albumId: string): Sweep[] => [
 		{ key: AlbumQueryKeyFactory.basic(userId, albumId) }
 	],
+	/**
+	 * An album's cover was refreshed from Cover Art Archive: reload its local
+	 * detail and copy strip immediately and mark library lists stale so any
+	 * cached `art_missing: true` flag clears.
+	 */
+	albumCoverRefreshed: (userId: UserId, localAlbumId?: string): Sweep[] => [
+		...(localAlbumId
+			? [{ key: LibraryQueryKeyFactory.catalog.albumDetail(userId, localAlbumId) }]
+			: []),
+		{ key: LibraryQueryKeyFactory.catalog.albumCopiesPrefix(userId) },
+		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
+		{ everyScope: [LOCAL_KEYS.feature] }
+	],
 	/** The caller's app passwords. */
 	appPasswordsChanged: (userId: string): Sweep[] => [
 		{ key: ConnectAppsQueryKeyFactory.appPasswords(userId) }
@@ -719,6 +732,7 @@ export const userImportCandidatesChanged = fact('userImportCandidatesChanged');
 export const userQuotaChanged = fact('userQuotaChanged');
 export const albumReread = fact('albumReread');
 export const albumHeaderChanged = fact('albumHeaderChanged');
+export const albumCoverRefreshed = fact('albumCoverRefreshed');
 export const appPasswordsChanged = fact('appPasswordsChanged');
 export const sharesChanged = fact('sharesChanged');
 export const appPasswordRosterChanged = fact('appPasswordRosterChanged');

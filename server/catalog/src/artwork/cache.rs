@@ -56,6 +56,8 @@ const KEYS_DIR: &str = "keys";
 const AUDIODB_KEYS_DIR: &str = "keys-audiodb";
 /// Keys that live in [`AUDIODB_KEYS_DIR`].
 pub const AUDIODB_KEY_PREFIX: &str = "audiodb:";
+/// Shards serializing key-file mutations for the same key.
+const KEY_LOCK_SHARDS: usize = 16;
 
 const MIB: u64 = 1024 * 1024;
 /// What an automatic bound starts from before any album is counted.
@@ -189,6 +191,42 @@ struct Index {
     held: HashMap<KeyId, Digest>,
     /// Images a write is storing or naming right now, by how many writes.
     writing: HashMap<Digest, u32>,
+    /// Keys explicitly forgotten while a full pass's walk was running;
+    /// `walk_keys` skips merging these so a stale disk read never resurrects
+    /// them.
+    forgotten_during_clean: HashSet<KeyId>,
+}
+
+/// Monotonic per-key generations, used so an older in-flight fetch cannot
+/// overwrite a key that was forgotten or cleared since the fetch began.
+#[derive(Debug, Default)]
+struct KeyGenerations {
+    floor: u64,
+    per_key: HashMap<KeyId, u64>,
+}
+
+impl KeyGenerations {
+    fn get(&self, id: &KeyId) -> u64 {
+        self.per_key.get(id).copied().unwrap_or(self.floor)
+    }
+
+    fn bump(&mut self, id: KeyId) -> u64 {
+        let next = self.get(&id).saturating_add(1);
+        self.per_key.insert(id, next);
+        next
+    }
+
+    fn bump_all(&mut self) {
+        let max = self
+            .per_key
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(self.floor)
+            .max(self.floor);
+        self.floor = max.saturating_add(1);
+        self.per_key.clear();
+    }
 }
 
 impl Index {
@@ -262,6 +300,12 @@ pub struct ArtworkCache {
     /// Set once a key walk's read error has been logged, until a walk reads
     /// cleanly.
     walk_error_logged: Arc<AtomicBool>,
+    /// Monotonic generation per key, preventing stale fetches from writing
+    /// over a key after `forget_keys` or `clear`.
+    generations: Arc<Mutex<KeyGenerations>>,
+    /// Sharded locks serializing key-file mutations for the same key.
+    /// Lock order everywhere: `key_io[shard]` -> `generations` -> `index`.
+    key_io: Arc<[Mutex<()>; KEY_LOCK_SHARDS]>,
 }
 
 impl std::fmt::Debug for ArtworkCache {
@@ -348,6 +392,8 @@ impl ArtworkCache {
             load_started: Arc::new(AtomicBool::new(false)),
             pass_running: Arc::new(AtomicBool::new(false)),
             walk_error_logged: Arc::new(AtomicBool::new(false)),
+            generations: Arc::new(Mutex::new(KeyGenerations::default())),
+            key_io: Arc::new(std::array::from_fn(|_| Mutex::new(()))),
         }
     }
 
@@ -402,6 +448,56 @@ impl ArtworkCache {
         u64::try_from(self.clock.now_unix()).unwrap_or(0)
     }
 
+    /// Current monotonic generation of `key`. Capture before an outbound fetch
+    /// and pass to [`Self::put_if_generation`],
+    /// [`Self::put_miss_if_generation`], or
+    /// [`Self::put_unreachable_if_generation`] so a stale fetch cannot
+    /// overwrite a key forgotten or cleared since the fetch began.
+    pub fn key_generation(&self, key: &str) -> u64 {
+        let id = key_id(key);
+        lock_generations(&self.generations).get(&id)
+    }
+
+    /// Drop the named key records from memory and disk without touching any
+    /// image blobs (which other keys may still share; the next full clean
+    /// reaps unreferenced blobs). Bumps each key's generation so an older
+    /// in-flight fetch cannot write back over the forgotten entry.
+    pub async fn forget_keys(&self, keys: &[String]) {
+        if keys.is_empty() {
+            return;
+        }
+        self.ensure_index().await;
+        let ids: Vec<KeyId> = keys.iter().map(|key| key_id(key)).collect();
+        let root = self.root.clone();
+        let index = Arc::clone(&self.index);
+        let generations = Arc::clone(&self.generations);
+        let key_io = Arc::clone(&self.key_io);
+        let pass_running = Arc::clone(&self.pass_running);
+        let done = blocking(move || {
+            for id in ids {
+                let _io = lock_key_io(&key_io, &id);
+                lock_generations(&generations).bump(id);
+                let path = key_file(&root, &id);
+                if let Err(error) = std::fs::remove_file(&path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%error, path = %path.display(), "cover cache key not forgotten");
+                }
+                if let Some(index) = lock_index(&index).as_mut() {
+                    index.held.remove(&id);
+                    index.misses.remove(&id);
+                    if pass_running.load(Ordering::Acquire) {
+                        index.forgotten_during_clean.insert(id);
+                    }
+                }
+            }
+        })
+        .await;
+        if done.is_none() {
+            tracing::warn!("cover cache forget task failed");
+        }
+    }
+
     /// Read a key record.
     pub async fn key(&self, key: &str) -> Option<KeyEntry> {
         self.ensure_index().await;
@@ -452,6 +548,28 @@ impl ArtworkCache {
         self.put_credited(key, bytes, content_type, None).await
     }
 
+    /// Store image bytes under `key` only if `key`'s generation is still
+    /// `expected_generation`. Returns `Some(hash)` when the generation
+    /// matched, or `None` when the key was forgotten or cleared since the
+    /// generation was read (leaving both the key record and the index
+    /// untouched).
+    pub async fn put_if_generation(
+        &self,
+        key: &str,
+        expected_generation: u64,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Option<String> {
+        self.put_inner(
+            Some(key),
+            Some(expected_generation),
+            bytes,
+            content_type,
+            None,
+        )
+        .await
+    }
+
     /// [`ArtworkCache::put`], with `credit` kept in the key record beside
     /// the image.
     pub async fn put_credited(
@@ -461,13 +579,33 @@ impl ArtworkCache {
         content_type: &str,
         credit: Option<&ImageCredit>,
     ) -> String {
+        let fallback = sha256_hex(&bytes);
+        self.put_inner(key, None, bytes, content_type, credit)
+            .await
+            .unwrap_or(fallback)
+    }
+
+    async fn put_inner(
+        &self,
+        key: Option<&str>,
+        expected_generation: Option<u64>,
+        bytes: Vec<u8>,
+        content_type: &str,
+        credit: Option<&ImageCredit>,
+    ) -> Option<String> {
+        let id = key.map(key_id);
+        if let (Some(id), Some(expected)) = (id, expected_generation)
+            && lock_generations(&self.generations).get(&id) != expected
+        {
+            return None;
+        }
         let digest = sha256(&bytes);
         let hash = to_hex(&digest);
         let size = bytes.len() as u64;
         let blob = blob_path(&self.root, &digest);
-        let id = key.map(key_id);
         let record = id.map(|id| {
             (
+                id,
                 key_file(&self.root, &id),
                 hit_record(&hash, content_type, credit),
             )
@@ -478,46 +616,89 @@ impl ArtworkCache {
         if let Some(index) = self.lock().as_mut() {
             index.begin_write(&digest);
         }
-        let written = blocking(move || -> std::io::Result<()> {
+        let index_arc = Arc::clone(&self.index);
+        let generations = Arc::clone(&self.generations);
+        let key_io = Arc::clone(&self.key_io);
+        let outcome = blocking(move || -> std::io::Result<bool> {
+            let mut wrote_blob = false;
             if !blob.exists() {
                 write_atomic(&blob, &bytes)?;
+                wrote_blob = true;
             }
-            if let Some((path, text)) = record {
+            if let Some((id, path, text)) = record {
+                let _io = lock_key_io(&key_io, &id);
+                if let Some(expected) = expected_generation
+                    && lock_generations(&generations).get(&id) != expected
+                {
+                    if let Some(index) = lock_index(&index_arc).as_mut() {
+                        index.end_write(&digest);
+                        if wrote_blob {
+                            index.clock += 1;
+                            let used = BlobUse {
+                                size,
+                                last_used: index.clock,
+                            };
+                            if index.blobs.insert(digest, used).is_none() {
+                                index.total += size;
+                            }
+                        }
+                    }
+                    return Ok(false);
+                }
                 write_atomic(&path, text.as_bytes())?;
+                if let Some(index) = lock_index(&index_arc).as_mut() {
+                    index.end_write(&digest);
+                    index.clock += 1;
+                    let used = BlobUse {
+                        size,
+                        last_used: index.clock,
+                    };
+                    if index.blobs.insert(digest, used).is_none() {
+                        index.total += size;
+                    }
+                    index.misses.remove(&id);
+                    index.held.insert(id, digest);
+                }
+            } else if let Some(index) = lock_index(&index_arc).as_mut() {
+                index.end_write(&digest);
+                index.clock += 1;
+                let used = BlobUse {
+                    size,
+                    last_used: index.clock,
+                };
+                if index.blobs.insert(digest, used).is_none() {
+                    index.total += size;
+                }
             }
-            Ok(())
+            Ok(true)
         })
         .await;
-        if let Some(Err(error)) = &written {
-            tracing::warn!(%error, "cover cache write failed; serving without caching");
+        match outcome {
+            Some(Ok(true)) => {
+                let over = self
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|index| index.total > self.limit().bytes);
+                if over {
+                    self.make_room(digest).await;
+                }
+                Some(hash)
+            }
+            Some(Ok(false)) => None,
+            Some(Err(error)) => {
+                tracing::warn!(%error, "cover cache write failed; serving without caching");
+                if let Some(index) = self.lock().as_mut() {
+                    index.end_write(&digest);
+                }
+                Some(hash)
+            }
+            None => {
+                if let Some(index) = self.lock().as_mut() {
+                    index.end_write(&digest);
+                }
+                Some(hash)
+            }
         }
-        let over = {
-            let mut guard = self.lock();
-            let Some(index) = guard.as_mut() else {
-                return hash;
-            };
-            index.end_write(&digest);
-            if !matches!(written, Some(Ok(()))) {
-                return hash;
-            }
-            index.clock += 1;
-            let used = BlobUse {
-                size,
-                last_used: index.clock,
-            };
-            if index.blobs.insert(digest, used).is_none() {
-                index.total += size;
-            }
-            if let Some(id) = id {
-                index.misses.remove(&id);
-                index.held.insert(id, digest);
-            }
-            index.total > self.limit().bytes
-        };
-        if over {
-            self.make_room(digest).await;
-        }
-        hash
     }
 
     /// Point `key` at a blob already stored under `hash`, without reading
@@ -544,16 +725,32 @@ impl ArtworkCache {
         }
         let text = hit_record(hash, content_type, None);
         let target = key_file(&self.root, &id);
-        let written = blocking(move || write_atomic(&target, text.as_bytes())).await;
-        if let Some(Err(error)) = &written {
-            tracing::warn!(%error, "cover cache key not written");
-        }
-        if let Some(index) = self.lock().as_mut() {
-            index.end_write(&digest);
-            if matches!(written, Some(Ok(()))) {
+        let index_arc = Arc::clone(&self.index);
+        let key_io = Arc::clone(&self.key_io);
+        let written = blocking(move || -> std::io::Result<()> {
+            let _io = lock_key_io(&key_io, &id);
+            write_atomic(&target, text.as_bytes())?;
+            if let Some(index) = lock_index(&index_arc).as_mut() {
+                index.end_write(&digest);
                 index.touch(&digest);
                 index.misses.remove(&id);
                 index.held.insert(id, digest);
+            }
+            Ok(())
+        })
+        .await;
+        match written {
+            Some(Ok(())) => {}
+            Some(Err(error)) => {
+                tracing::warn!(%error, "cover cache key not written");
+                if let Some(index) = self.lock().as_mut() {
+                    index.end_write(&digest);
+                }
+            }
+            None => {
+                if let Some(index) = self.lock().as_mut() {
+                    index.end_write(&digest);
+                }
             }
         }
     }
@@ -562,56 +759,116 @@ impl ArtworkCache {
     /// that already holds an image still on disk keeps it: a failed fetch
     /// running beside one that succeeded never blanks the stored image.
     pub async fn put_miss(&self, key: &str, ttl_secs: u64) {
-        self.put_marker(key, Marker::Miss, ttl_secs).await;
+        self.put_marker_inner(key, None, Marker::Miss, ttl_secs)
+            .await;
+    }
+
+    /// Like [`Self::put_miss`], but only writes when `key`'s generation is
+    /// still `expected_generation`. Returns `true` when written.
+    pub async fn put_miss_if_generation(
+        &self,
+        key: &str,
+        expected_generation: u64,
+        ttl_secs: u64,
+    ) -> bool {
+        self.put_marker_inner(key, Some(expected_generation), Marker::Miss, ttl_secs)
+            .await
     }
 
     /// Record that the source could not be asked about `key`, for
     /// `ttl_secs`. Like [`ArtworkCache::put_miss`], a stored image is kept.
     pub async fn put_unreachable(&self, key: &str, ttl_secs: u64) {
-        self.put_marker(key, Marker::Unreachable, ttl_secs).await;
+        self.put_marker_inner(key, None, Marker::Unreachable, ttl_secs)
+            .await;
     }
 
-    async fn put_marker(&self, key: &str, marker: Marker, ttl_secs: u64) {
-        if let Some(KeyEntry::Hit { hash, .. }) = self.key(key).await
-            && self.has_blob(&hash).await
-        {
-            return;
-        }
+    /// Like [`Self::put_unreachable`], but only writes when `key`'s
+    /// generation is still `expected_generation`. Returns `true` when written.
+    pub async fn put_unreachable_if_generation(
+        &self,
+        key: &str,
+        expected_generation: u64,
+        ttl_secs: u64,
+    ) -> bool {
+        self.put_marker_inner(
+            key,
+            Some(expected_generation),
+            Marker::Unreachable,
+            ttl_secs,
+        )
+        .await
+    }
+
+    async fn put_marker_inner(
+        &self,
+        key: &str,
+        expected_generation: Option<u64>,
+        marker: Marker,
+        ttl_secs: u64,
+    ) -> bool {
         let id = key_id(key);
+        if let Some(expected) = expected_generation
+            && lock_generations(&self.generations).get(&id) != expected
+        {
+            return false;
+        }
+        self.ensure_index().await;
         let until = self.unix_now() + ttl_secs;
         let kind = match marker {
             Marker::Miss => "miss",
             Marker::Unreachable => "unreachable",
         };
         let text = format!("{kind}\n{until}\n");
-        let target = key_file(&self.root, &id);
-        let written = match blocking(move || write_atomic(&target, text.as_bytes())).await {
-            Some(Ok(())) => true,
-            Some(Err(error)) => {
-                tracing::warn!(%error, "cover cache miss marker not written");
-                false
+        let root = self.root.clone();
+        let index_arc = Arc::clone(&self.index);
+        let generations = Arc::clone(&self.generations);
+        let key_io = Arc::clone(&self.key_io);
+        let written = blocking(move || -> bool {
+            let _io = lock_key_io(&key_io, &id);
+            if let Some(expected) = expected_generation
+                && lock_generations(&generations).get(&id) != expected
+            {
+                return false;
             }
-            None => false,
-        };
-        if let Some(index) = self.lock().as_mut() {
-            index.held.remove(&id);
-            match marker {
-                Marker::Miss if written => {
-                    index.misses.insert(id, until);
+            let target = key_file(&root, &id);
+            if let Ok(existing) = std::fs::read_to_string(&target)
+                && let Some(KeyEntry::Hit { hash, .. }) = parse_key(&existing)
+                && parse_hex(&hash).is_some_and(|digest| blob_path(&root, &digest).is_file())
+            {
+                return false;
+            }
+            let ok = match write_atomic(&target, text.as_bytes()) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "cover cache miss marker not written");
+                    false
                 }
-                _ => {
-                    index.misses.remove(&id);
+            };
+            if let Some(index) = lock_index(&index_arc).as_mut() {
+                index.held.remove(&id);
+                match marker {
+                    Marker::Miss if ok => {
+                        index.misses.insert(id, until);
+                    }
+                    _ => {
+                        index.misses.remove(&id);
+                    }
                 }
             }
-        }
-        let due = self.lock().as_ref().is_some_and(|index| {
-            index
-                .last_full_clean
-                .is_none_or(|last| last.elapsed() >= FULL_CLEAN_EVERY)
-        });
+            ok
+        })
+        .await
+        .unwrap_or(false);
+        let due = written
+            && self.lock().as_ref().is_some_and(|index| {
+                index
+                    .last_full_clean
+                    .is_none_or(|last| last.elapsed() >= FULL_CLEAN_EVERY)
+            });
         if due {
             self.full_clean().await;
         }
+        written
     }
 
     /// Images held and their total size in bytes.
@@ -627,6 +884,7 @@ impl ArtworkCache {
     /// images went.
     pub async fn clear(&self) -> u64 {
         self.ensure_index().await;
+        lock_generations(&self.generations).bump_all();
         let cleared = {
             let mut guard = self.lock();
             let count = guard.as_ref().map_or(0, |index| index.blobs.len() as u64);
@@ -718,6 +976,9 @@ impl ArtworkCache {
     /// held images and misses are never left out of the index for an hour.
     /// `None` if the walk's task failed.
     async fn walk_keys(&self, snapshot: Snapshot) -> Option<Walk> {
+        if let Some(index) = self.lock().as_mut() {
+            index.forgotten_during_clean.clear();
+        }
         let root = self.root.clone();
         let now = self.unix_now();
         let walked = blocking(move || {
@@ -731,21 +992,27 @@ impl ArtworkCache {
         let Some((snapshot, mut pass)) = walked else {
             if let Some(index) = self.lock().as_mut() {
                 index.last_full_clean = Some(Instant::now());
+                index.forgotten_during_clean.clear();
             }
             return None;
         };
         if let Some(index) = self.lock().as_mut() {
             index.last_full_clean = Some(Instant::now());
             // Merged, never replaced: a write made while the pass ran has
-            // already updated the index, and an image it stored wins.
+            // already updated the index, an image it stored wins, and any key
+            // explicitly forgotten during the walk is never resurrected from
+            // the stale disk read.
+            let forgotten = std::mem::take(&mut index.forgotten_during_clean);
             index.misses.retain(|_, until| *until > now);
             for (id, until) in pass.misses {
-                if !index.held.contains_key(&id) {
+                if !forgotten.contains(&id) && !index.held.contains_key(&id) {
                     index.misses.entry(id).or_insert(until);
                 }
             }
             for (id, digest) in &pass.held {
-                index.held.entry(*id).or_insert(*digest);
+                if !forgotten.contains(id) {
+                    index.held.entry(*id).or_insert(*digest);
+                }
             }
         }
         let named = std::mem::take(&mut pass.held)
@@ -954,10 +1221,12 @@ impl ArtworkCache {
             return;
         }
         let root = self.root.clone();
+        let key_io = Arc::clone(&self.key_io);
         let done = blocking(move || {
             // Only records still pointing at their evicted blob go; a key
             // may have moved on to newer art since.
             for (id, digest) in victims {
+                let _io = lock_key_io(&key_io, &id);
                 let path = key_file(&root, &id);
                 let points_here = std::fs::read_to_string(&path)
                     .ok()
@@ -1021,6 +1290,19 @@ impl Drop for ClearOnDrop<'_> {
 
 fn lock_index(index: &Mutex<Option<Index>>) -> MutexGuard<'_, Option<Index>> {
     index
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_generations(generations: &Mutex<KeyGenerations>) -> MutexGuard<'_, KeyGenerations> {
+    generations
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_key_io<'a>(shards: &'a [Mutex<()>; KEY_LOCK_SHARDS], id: &KeyId) -> MutexGuard<'a, ()> {
+    let shard = (id.name[0] as usize) & (KEY_LOCK_SHARDS - 1);
+    shards[shard]
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -1221,6 +1503,7 @@ fn clean_key_files(
                 Ok(kind) if kind.is_dir() => shard.path(),
                 // Not one of ours, such as a file a share's client leaves.
                 Ok(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
                     pass.failed(&shard.path(), &error);
                     continue;
@@ -1233,6 +1516,7 @@ fn clean_key_files(
         };
         let files = match std::fs::read_dir(&shard) {
             Ok(files) => files,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
                 pass.failed(&shard, &error);
                 continue;
@@ -1261,6 +1545,7 @@ fn clean_key_files(
             let path = file.path();
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
                     pass.failed(&path, &error);
                     continue;
@@ -1607,5 +1892,163 @@ mod tests {
                 automatic: false
             }
         );
+    }
+
+    /// `forget_keys` removes `:full`, `:1200`, `:500`, `:250`, `:miss`, and
+    /// `Unreachable` markers from memory and disk without deleting blobs that
+    /// another key may share, and bumps generations so stale writes are dropped.
+    #[tokio::test]
+    async fn forget_keys_evicts_album_keys_preserves_shared_blobs_and_rejects_stale_writes() {
+        let root = temp_root("forget-keys");
+        let cache = manual_cache(&root, 1024 * 1024);
+        let shared_bytes = b"shared-cover-bytes".to_vec();
+        let other_key = "caa:release:other-album:500";
+        let shared_hash = cache
+            .put(Some(other_key), shared_bytes.clone(), "image/jpeg")
+            .await;
+
+        let keys: Vec<String> = [
+            "caa:release:rel-1:full",
+            "caa:release:rel-1:1200",
+            "caa:release:rel-1:500",
+            "caa:release:rel-1:250",
+            "caa:release:rel-1:miss",
+            "caa:release-group:rg-1:500",
+            "caa:release-group:rg-1:miss",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+
+        cache
+            .put(Some(&keys[0]), shared_bytes.clone(), "image/jpeg")
+            .await;
+        cache
+            .put(Some(&keys[1]), b"1200-bytes".to_vec(), "image/jpeg")
+            .await;
+        cache
+            .put(Some(&keys[2]), b"500-bytes".to_vec(), "image/jpeg")
+            .await;
+        cache.put_unreachable(&keys[3], 60).await;
+        cache.put_miss(&keys[4], 600).await;
+        cache.put_miss(&keys[5], 600).await;
+        cache.put_miss(&keys[6], 600).await;
+
+        let pre_gens: Vec<u64> = keys.iter().map(|k| cache.key_generation(k)).collect();
+        assert!(cache.holds(&keys[0]));
+        assert!(cache.knows_missing(&keys[4]));
+        assert!(cache.knows_missing(&keys[5]));
+
+        cache.forget_keys(&keys).await;
+
+        for (key, pre_gen) in keys.iter().zip(&pre_gens) {
+            assert_eq!(cache.key(key).await, None, "{key} removed from disk");
+            assert!(!cache.holds(key), "{key} removed from held index");
+            assert!(!cache.knows_missing(key), "{key} removed from miss index");
+            assert!(
+                cache.key_generation(key) > *pre_gen,
+                "{key} generation bumped"
+            );
+        }
+        assert!(
+            cache.has_blob(&shared_hash).await,
+            "shared blob stays on disk"
+        );
+        assert!(
+            cache.holds(other_key),
+            "other album key referencing shared blob stays intact"
+        );
+        assert_eq!(
+            cache.key(other_key).await,
+            Some(KeyEntry::Hit {
+                hash: shared_hash,
+                content_type: "image/jpeg".to_owned()
+            })
+        );
+
+        // Stale writes using pre-forget generations are rejected cleanly.
+        assert_eq!(
+            cache
+                .put_if_generation(&keys[0], pre_gens[0], b"stale-bytes".to_vec(), "image/jpeg")
+                .await,
+            None
+        );
+        assert!(
+            !cache
+                .put_miss_if_generation(&keys[4], pre_gens[4], 600)
+                .await
+        );
+        assert!(
+            !cache
+                .put_unreachable_if_generation(&keys[3], pre_gens[3], 60)
+                .await
+        );
+        assert_eq!(cache.key(&keys[0]).await, None);
+        assert_eq!(cache.key(&keys[4]).await, None);
+        assert_eq!(cache.key(&keys[3]).await, None);
+
+        // A write using the post-forget generation succeeds.
+        let fresh_gen = cache.key_generation(&keys[0]);
+        let fresh_hash = cache
+            .put_if_generation(&keys[0], fresh_gen, b"fresh-bytes".to_vec(), "image/jpeg")
+            .await
+            .expect("post-forget write accepted");
+        assert!(cache.holds(&keys[0]));
+        assert_eq!(
+            cache.key(&keys[0]).await,
+            Some(KeyEntry::Hit {
+                hash: fresh_hash,
+                content_type: "image/jpeg".to_owned()
+            })
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `forget_keys` running concurrently with `full_clean` / `walk_keys`
+    /// neither resurrects forgotten keys into the index nor makes `walk.clean`
+    /// false (`ErrorKind::NotFound` on unlinked key files is ignored).
+    #[tokio::test]
+    async fn forget_keys_during_walk_keys_neither_resurrects_nor_breaks_clean() {
+        let root = temp_root("forget-walk-race");
+        let cache = manual_cache(&root, 10 * 1024 * 1024);
+
+        let mut targets = Vec::new();
+        for n in 0..120u32 {
+            let key = format!("caa:release:race-{n}:500");
+            cache
+                .put(Some(&key), format!("img-{n}").into_bytes(), "image/jpeg")
+                .await;
+            if n < 60 {
+                targets.push(key);
+            }
+        }
+        let orphan = cache.put(None, b"orphan-blob".to_vec(), "image/jpeg").await;
+        let miss_key = "caa:release-group:race-miss:500".to_owned();
+        cache.put_miss(&miss_key, 600).await;
+        targets.push(miss_key.clone());
+
+        let snapshot = cache.pass_snapshot().expect("index loaded");
+        cache.pass_running.store(true, Ordering::Release);
+        let (walk, ()) = tokio::join!(cache.walk_keys(snapshot), cache.forget_keys(&targets));
+        cache.pass_running.store(false, Ordering::Release);
+        let walk = walk.expect("walk finished");
+        assert!(
+            walk.clean,
+            "concurrent unlink during walk must not break clean pass"
+        );
+        for key in &targets {
+            assert!(!cache.holds(key), "{key} must not resurrect in held");
+            assert!(
+                !cache.knows_missing(key),
+                "{key} must not resurrect in misses"
+            );
+            assert_eq!(cache.key(key).await, None, "{key} removed on disk");
+        }
+        cache.remove_orphans(walk.snapshot, walk.named).await;
+        assert!(
+            !on_disk(&cache, &orphan),
+            "clean walk still reaps orphan blobs"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

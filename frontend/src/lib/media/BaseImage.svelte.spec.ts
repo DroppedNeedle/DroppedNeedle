@@ -1,5 +1,6 @@
 import { page } from 'vitest/browser';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { bumpCoverRefresh, clearCoverRefresh } from '$lib/media/coverRefresh.svelte';
 import { fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -21,6 +22,10 @@ const REMOTE_COVER_PATH = '/covers/remote/navidrome/al-4f8b92c7e1a03d651209ab';
 const RELEASE_GROUP = 'b1392450-e666-3926-a536-22c65f834433';
 
 describe('BaseImage', () => {
+	beforeEach(() => {
+		clearCoverRefresh();
+	});
+
 	it('renders a placeholder instead of a cover request when a non-UUID album or artist has no customUrl', async () => {
 		fakeApi({});
 
@@ -122,5 +127,178 @@ describe('BaseImage', () => {
 		img.element().dispatchEvent(new Event('error'));
 
 		await expect.element(img).not.toBeInTheDocument();
+	});
+
+	it('swaps a loaded priority cover to &_r=<token> in place without blanking via BLANK_GIF or opacity-0', async () => {
+		fakeApi({});
+		document.body.style.width = '300px';
+		onTestFinished(() => {
+			document.body.style.removeProperty('width');
+		});
+
+		const { container } = await renderWithQuery(BaseImage, {
+			mbid: RELEASE_GROUP,
+			alt: 'Priority Album Cover',
+			imageType: 'album',
+			size: 'full',
+			requestSize: 500,
+			priority: true
+		});
+
+		await vi.waitFor(() => {
+			const el = container.querySelector('img');
+			expect(el).not.toBeNull();
+			expect(el?.getAttribute('src')).toContain(
+				`/api/v3/covers/release-group/${RELEASE_GROUP}?size=500`
+			);
+		});
+
+		const imgEl = container.querySelector('img') as HTMLImageElement;
+		imgEl.dispatchEvent(new Event('load'));
+		await vi.waitFor(() => expect(imgEl.classList.contains('opacity-0')).toBe(false));
+
+		const observedSrcs: string[] = [];
+		const observedOpacityZero: boolean[] = [];
+		const observer = new MutationObserver(() => {
+			observedSrcs.push(imgEl.getAttribute('src') ?? '');
+			observedOpacityZero.push(imgEl.classList.contains('opacity-0'));
+		});
+		observer.observe(imgEl, { attributes: true, attributeFilter: ['src', 'srcset', 'class'] });
+		onTestFinished(() => observer.disconnect());
+
+		bumpCoverRefresh([RELEASE_GROUP], 'deadbeef1234');
+
+		await vi.waitFor(() => {
+			expect(imgEl.getAttribute('src')).toContain(
+				`/api/v3/covers/release-group/${RELEASE_GROUP}?size=500&_r=deadbeef1234`
+			);
+		});
+		const srcset = imgEl.getAttribute('srcset') ?? '';
+		expect(srcset).toContain(`size=250&_r=deadbeef1234 250w`);
+		expect(srcset).toContain(`size=375&_r=deadbeef1234 375w`);
+		expect(srcset).toContain(`size=500&_r=deadbeef1234 500w`);
+		expect(observedSrcs.every((src) => !src.startsWith('data:image/gif'))).toBe(true);
+		expect(observedOpacityZero.every((hidden) => !hidden)).toBe(true);
+		expect(imgEl.classList.contains('opacity-0')).toBe(false);
+	});
+
+	it('bypasses direct remoteUrl and uses the covers route with &_r=<token> after refresh', async () => {
+		fakeApi({});
+
+		await renderWithQuery(BaseImage, {
+			mbid: RELEASE_GROUP,
+			alt: 'Remote Override Cover',
+			imageType: 'album',
+			requestSize: 500,
+			remoteUrl: 'https://cdn.example.invalid/old-cover.jpg'
+		});
+
+		const img = page.getByRole('img', { name: 'Remote Override Cover' });
+		await expect
+			.element(img)
+			.toHaveAttribute(
+				'data-src',
+				expect.stringContaining('https://cdn.example.invalid/old-cover.jpg')
+			);
+
+		bumpCoverRefresh([RELEASE_GROUP], 'fresh99');
+
+		await expect
+			.element(page.getByRole('img', { name: 'Remote Override Cover' }))
+			.toHaveAttribute(
+				'data-src',
+				expect.stringContaining(`/api/v3/covers/release-group/${RELEASE_GROUP}?size=500&_r=fresh99`)
+			);
+	});
+
+	it('resets imgLoaded when navigating to a different mbid or across artMissing while keeping same-mbid refresh flash-free', async () => {
+		const RELEASE_GROUP_B = 'c2492450-e666-3926-a536-22c65f834444';
+		const RELEASE_GROUP_C = 'd3592450-e666-3926-a536-22c65f834455';
+		fakeApi({});
+		document.body.style.width = '300px';
+		onTestFinished(() => {
+			document.body.style.removeProperty('width');
+		});
+
+		const view = await renderWithQuery(BaseImage, {
+			mbid: RELEASE_GROUP,
+			alt: 'Album A',
+			imageType: 'album',
+			size: 'full',
+			requestSize: 500,
+			priority: true,
+			available: true
+		});
+
+		await vi.waitFor(() => {
+			const img = view.container.querySelector('img');
+			expect(img?.getAttribute('src')).toContain(
+				`/api/v3/covers/release-group/${RELEASE_GROUP}?size=500`
+			);
+		});
+		const imgA = view.container.querySelector('img') as HTMLImageElement;
+		imgA.dispatchEvent(new Event('load'));
+		await vi.waitFor(() => expect(imgA.classList.contains('opacity-0')).toBe(false));
+
+		// 1. Same-mbid refresh keeps imgLoaded = true without blanking.
+		bumpCoverRefresh([RELEASE_GROUP], 'same01');
+		await vi.waitFor(() => {
+			expect(imgA.getAttribute('src')).toContain(
+				`/api/v3/covers/release-group/${RELEASE_GROUP}?size=500&_r=same01`
+			);
+		});
+		expect(imgA.classList.contains('opacity-0')).toBe(false);
+
+		// 2. Navigating Album A -> Album B resets imgLoaded so Album A does not stay painted.
+		await view.rerender({
+			mbid: RELEASE_GROUP_B,
+			alt: 'Album B',
+			imageType: 'album',
+			size: 'full',
+			requestSize: 500,
+			priority: true,
+			available: true
+		});
+		await vi.waitFor(() => {
+			const img = view.container.querySelector('img') as HTMLImageElement;
+			expect(img.getAttribute('src')).toContain(
+				`/api/v3/covers/release-group/${RELEASE_GROUP_B}?size=500`
+			);
+			expect(img.classList.contains('opacity-0')).toBe(true);
+		});
+
+		// Load Album B, then navigate Album B -> artMissing (available=false) -> Album C.
+		const imgB = view.container.querySelector('img') as HTMLImageElement;
+		imgB.dispatchEvent(new Event('load'));
+		await vi.waitFor(() => expect(imgB.classList.contains('opacity-0')).toBe(false));
+
+		await view.rerender({
+			mbid: RELEASE_GROUP_B,
+			alt: 'Missing Album',
+			imageType: 'album',
+			size: 'full',
+			requestSize: 500,
+			priority: true,
+			available: false
+		});
+		await vi.waitFor(() => expect(view.container.querySelector('img')).toBeNull());
+
+		await view.rerender({
+			mbid: RELEASE_GROUP_C,
+			alt: 'Album C',
+			imageType: 'album',
+			size: 'full',
+			requestSize: 500,
+			priority: true,
+			available: true
+		});
+		await vi.waitFor(() => {
+			const imgC = view.container.querySelector('img') as HTMLImageElement;
+			expect(imgC).not.toBeNull();
+			expect(imgC.getAttribute('src')).toContain(
+				`/api/v3/covers/release-group/${RELEASE_GROUP_C}?size=500`
+			);
+			expect(imgC.classList.contains('opacity-0')).toBe(true);
+		});
 	});
 });

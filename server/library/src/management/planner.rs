@@ -1469,6 +1469,7 @@ fn plan_file(
     let may_receive_album_cover = defer_cover
         && extras.cover_owner.as_deref() == Some(track.id.as_str())
         && ctx.pinned.profile.artwork.external_enabled
+        && !extras.local_cover
         && extras.cover.is_some();
     if !item.diff.changes_anything() && !may_receive_album_cover {
         return Ok(());
@@ -1802,7 +1803,12 @@ fn plan_pictures(
         item.desired.artwork.push(ArtworkChoice {
             output_kind: "embedded_art".to_owned(),
             image_type: "front".to_owned(),
-            source: "cover_art_archive".to_owned(),
+            source: if extras.local_cover {
+                "local_files"
+            } else {
+                "cover_art_archive"
+            }
+            .to_owned(),
             mime_type: rendered.mime.clone(),
             blob_sha256: picture.sha256,
             width: rendered.width,
@@ -1900,7 +1906,7 @@ fn cover_file(
     target_folder: Option<(&str, &str)>,
 ) -> Result<Option<crate::publish::GeneratedOutput>, ItemReason> {
     let art = &ctx.pinned.profile.artwork;
-    if !art.external_enabled {
+    if !art.external_enabled || extras.local_cover {
         return Ok(None);
     }
     let Some(cover) = &extras.cover else {
@@ -4207,6 +4213,7 @@ pub(super) fn plan_album_raw(
         ctx.enrichment_mode,
         ctx.persist_side_effects,
     );
+    load_local_folder_cover(ctx, &scope.album_id, &release, tracks, &mut extras);
     // Link the album's artists from its match, with any names the lookup
     // just stored, so a run that writes their ids and new names keeps
     // them. No merge here: it would move the album's revision under the
@@ -4404,6 +4411,13 @@ pub fn plan_one(
                 ctx.enrichment_mode,
                 ctx.persist_side_effects,
             );
+            load_local_folder_cover(
+                ctx,
+                &scope.album_id,
+                &release,
+                std::slice::from_ref(track),
+                &mut extras,
+            );
             let mut inspections = TrackInspectionCache::default();
             let prepared_cover = prepare_embedded_cover(ctx, &extras);
             measure_replaygain(
@@ -4453,6 +4467,153 @@ pub fn plan_one(
         }
     }
     Ok(item)
+}
+
+/// Largest local folder cover read when embedding art for an unmatched album
+/// (matches the scan's and artwork reader's 25 MiB cap).
+const MAX_LOCAL_COVER_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Load a scanned `source = 'folder'` cover for an unmatched (`local:`) album
+/// safely through `beneath.rs`, verifying it still lives inside one of the
+/// album's current track folders (or their common parent for multi-disc
+/// albums) and never inside a recycle bin.
+fn load_local_folder_cover(
+    ctx: &PlanContext<'_>,
+    album_id: &str,
+    release: &Release,
+    tracks: &[CatalogTrack],
+    extras: &mut super::enrich::AlbumExtras,
+) {
+    use droppedneedle_kernel::beneath::{RootLinks, open_file_beneath};
+    use std::io::Read as _;
+    use std::path::Component;
+
+    if ctx.tag_edit.is_some()
+        || !super::custom::is_local(release)
+        || !ctx.pinned.profile.artwork.embedded_enabled
+        || extras.cover.is_some()
+        || tracks.is_empty()
+    {
+        return;
+    }
+
+    let lookup = ctx
+        .parts
+        .db
+        .read_blocking("management.local_folder_cover", |conn| {
+            let Some(locator) = super::store::album_folder_artwork_file(conn, album_id)? else {
+                return Ok::<_, ManagementError>(None);
+            };
+            let extra_paths: Vec<(String, String)> = conn
+                .prepare_cached(super::sql::ALBUM_TRACK_PATHS.text())?
+                .query_map(params![album_id], super::sql::TrackPath::read)?
+                .filter_map(Result::ok)
+                .map(|row| (row.root_id, row.relative_path))
+                .collect();
+            Ok(Some((locator, extra_paths)))
+        });
+    let Some((locator_str, extra_paths)) = (match lookup {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::debug!(%error, album_id, "local folder cover lookup failed");
+            return;
+        }
+    }) else {
+        return;
+    };
+
+    let locator = Path::new(&locator_str);
+    if !locator.is_absolute()
+        || locator
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return;
+    }
+    if ctx.sandbox.in_a_bin(locator) {
+        return;
+    }
+
+    let mut root_ids: Vec<&str> = Vec::new();
+    for root_id in tracks
+        .iter()
+        .map(|track| track.root_id.as_str())
+        .chain(extra_paths.iter().map(|(root_id, _)| root_id.as_str()))
+    {
+        if !root_ids.contains(&root_id) {
+            root_ids.push(root_id);
+        }
+    }
+    let Some(root_dir) = root_ids
+        .into_iter()
+        .filter_map(|root_id| ctx.sandbox.root_dir(root_id).ok())
+        .find(|dir| locator.starts_with(dir))
+    else {
+        return;
+    };
+
+    let Some(locator_parent) = locator.parent() else {
+        return;
+    };
+    let mut track_dirs: Vec<PathBuf> = Vec::new();
+    let mut push_track = |root_id: &str, relative_path: &str| {
+        if let Ok(resolved) = ctx.sandbox.resolve(root_id, relative_path)
+            && let Some(parent) = resolved.parent()
+            && !track_dirs.iter().any(|dir| dir == parent)
+        {
+            track_dirs.push(parent.to_path_buf());
+        }
+    };
+    for track in tracks {
+        push_track(&track.root_id, &track.relative_path);
+    }
+    for (root_id, relative_path) in &extra_paths {
+        push_track(root_id, relative_path);
+    }
+    if track_dirs.len() > 1 {
+        let mut parents = track_dirs.iter().filter_map(|dir| dir.parent());
+        if let Some(first) = parents.next()
+            && parents.all(|other| other == first)
+            && first.file_name().is_some()
+            && first.starts_with(root_dir)
+            && !track_dirs.iter().any(|dir| dir == first)
+        {
+            track_dirs.push(first.to_path_buf());
+        }
+    }
+    if !track_dirs.iter().any(|dir| dir == locator_parent) {
+        return;
+    }
+
+    let Ok(file) = open_file_beneath(root_dir, locator, RootLinks::Follow) else {
+        return;
+    };
+    let Ok(meta) = file.metadata() else {
+        return;
+    };
+    let len = meta.len();
+    if len == 0 || len > MAX_LOCAL_COVER_BYTES {
+        return;
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    if file
+        .take(MAX_LOCAL_COVER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return;
+    }
+    if bytes.is_empty() || bytes.len() as u64 > MAX_LOCAL_COVER_BYTES {
+        return;
+    }
+    let Some(mime) = droppedneedle_providers::coverart::sniff_image_content_type(&bytes) else {
+        return;
+    };
+    extras.cover = Some(super::enrich::Cover {
+        bytes,
+        mime: mime.to_owned(),
+    });
+    extras.local_cover = true;
 }
 
 /// Block a planned file whose destination is taken, as album planning

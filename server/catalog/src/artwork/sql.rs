@@ -37,6 +37,24 @@ droppedneedle_kernel::sql! {
     pub(super) ALBUM_GROUP = "SELECT ae.release_group_mbid FROM local_albums a \
          LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id \
          WHERE a.id = ?1 AND a.retired_into_album_id IS NULL";
+    /// A live album's MusicBrainz identities and whether it has servable local
+    /// art, using the same servability predicate as `ART_SELECT`.
+    pub(super) ALBUM_COVER_IDENTITIES = "SELECT ae.release_mbid AS release_mbid, \
+         ae.release_group_mbid AS release_group_mbid, \
+         EXISTS(SELECT 1 FROM local_album_artwork w \
+          LEFT JOIN local_tracks t ON t.id = w.source_locator AND w.source = 'embedded' \
+          AND t.availability = 'indexed' \
+          WHERE w.local_album_id = a.id \
+          AND ((w.source = 'folder' AND w.source_locator IS NOT NULL) \
+           OR (w.source = 'embedded' AND t.file_path IS NOT NULL))) AS has_local_art \
+         FROM local_albums a \
+         LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id \
+         WHERE a.id = ?1 AND a.retired_into_album_id IS NULL";
+    pub(super) row AlbumCoverIdentityRow for [ALBUM_COVER_IDENTITIES] {
+        release_mbid: Option<String>,
+        release_group_mbid: Option<String>,
+        has_local_art: bool,
+    }
     /// One album's art.
     pub(super) ART_OF_ALBUM = ART_SELECT + " WHERE w.local_album_id = ?1";
     /// The art of the albums identified as one release group.

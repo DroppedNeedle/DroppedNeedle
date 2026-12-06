@@ -18,7 +18,9 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 
 import LocalAlbumPage from './LocalAlbumPage.svelte';
 import { goto } from '$app/navigation';
+import { clearCoverRefresh } from '$lib/media/coverRefresh.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
+import { toastStore } from '$lib/stores/toast';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 
 const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
@@ -114,6 +116,7 @@ function fakeLibrary(options: { downloadAllowed: boolean }): FakeApi {
 
 beforeEach(() => {
 	localStorage.clear();
+	clearCoverRefresh();
 	authStore.setUser(
 		toAuthUser({
 			id: 'user-1',
@@ -535,5 +538,117 @@ describe('organizing a single album from the local album menu', () => {
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Organize this album...' }))
 			.not.toBeInTheDocument();
+	});
+});
+
+describe('refreshing album cover from the local album menu', () => {
+	const RG_MBID = 'b1392450-e666-3926-a536-22c65f834433';
+	const signIn = (role: 'admin' | 'trusted') =>
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Someone',
+				role,
+				email: null,
+				avatar_url: null,
+				username: 'someone',
+				username_display: 'Someone'
+			})
+		);
+
+	it('shows Refresh cover for admins on linked albums, invalidates art_missing, and busts cover URL', async () => {
+		signIn('admin');
+		const toastSpy = vi.spyOn(toastStore, 'show');
+		let refreshed = false;
+		const linkedAlbum: RouteData<'GET /api/v3/library/albums/{id}'> = {
+			...album,
+			identity_state: 'matched',
+			release_group_mbid: RG_MBID,
+			release_mbid: '11111111-1111-4111-8111-111111111111',
+			cover_available: false,
+			art_missing: true
+		};
+
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}': () => ({
+				...linkedAlbum,
+				art_missing: !refreshed
+			}),
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
+			'POST /api/v3/covers/refresh': () => {
+				refreshed = true;
+				return {
+					outcome: 'found',
+					cover_hash: 'cafe0123',
+					has_local_art: false,
+					prefer_local_cover_art: true
+				};
+			}
+		});
+
+		const { container } = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		// art_missing = true renders no <img> initially.
+		expect(container.querySelector('img')).toBeNull();
+
+		await page.getByLabelText('More album actions').click();
+		const refreshItem = page.getByRole('menuitem', { name: 'Refresh cover' });
+		await expect.element(refreshItem).toBeVisible();
+		await refreshItem.click();
+
+		await vi.waitFor(() => expect(api.calls('POST /api/v3/covers/refresh')).toHaveLength(1));
+		expect(api.calls('POST /api/v3/covers/refresh')[0].body).toEqual({
+			local_album_id: album.id,
+			release_mbid: null,
+			release_group_mbid: null
+		});
+		// Named effect `albumCoverRefreshed` invalidates album detail so art_missing flips to false.
+		await vi.waitFor(() =>
+			expect(api.calls('GET /api/v3/library/albums/{id}').length).toBeGreaterThanOrEqual(2)
+		);
+		await vi.waitFor(() => {
+			const img = container.querySelector('img');
+			expect(img).not.toBeNull();
+			expect(img?.getAttribute('data-src') ?? img?.getAttribute('src') ?? '').toContain(
+				`/api/v3/covers/release-group/${RG_MBID}?size=500&_r=cafe0123`
+			);
+		});
+		expect(toastSpy).toHaveBeenCalledWith({
+			message: 'Cover refreshed from Cover Art Archive.',
+			type: 'success'
+		});
+		toastSpy.mockRestore();
+	});
+
+	it('hides Refresh cover on unlinked local-only albums and for non-admins', async () => {
+		signIn('admin');
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 }
+		});
+		const unlinkedView = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Refresh cover' }))
+			.not.toBeInTheDocument();
+		unlinkedView.unmount();
+
+		signIn('trusted');
+		api.use({
+			'GET /api/v3/library/albums/{id}': {
+				...album,
+				identity_state: 'matched',
+				release_group_mbid: RG_MBID
+			}
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		await expect.element(page.getByLabelText('More album actions')).not.toBeInTheDocument();
 	});
 });

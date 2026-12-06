@@ -25,6 +25,7 @@
 	import { ApiError } from '$lib/api/errors';
 	import { applyEffectsIn, catalogChanged } from '$lib/queries/effects';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
@@ -32,6 +33,11 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { createUuid } from '$lib/utils/uuid';
+	import {
+		albumCoverRefreshToast,
+		createRefreshAlbumCoverMutation,
+		type RefreshCoverResult
+	} from '$lib/features/library/queries/LibraryMutations.svelte';
 	import {
 		createApplyLibraryManagementPreviewMutation,
 		createDiscardLibraryManagementPreviewMutation,
@@ -79,6 +85,8 @@
 		open?: boolean;
 		albumId: string;
 		albumTitle?: string;
+		hasMusicBrainzLink?: boolean;
+		releaseGroupMbid?: string | null;
 		onclose?: () => void;
 	}
 
@@ -101,7 +109,14 @@
 
 	const TERMINAL_STATES = new Set(['succeeded', 'failed', 'cancelled', 'stopped', 'discarded']);
 
-	let { open = $bindable(false), albumId, albumTitle = '', onclose }: Props = $props();
+	let {
+		open = $bindable(false),
+		albumId,
+		albumTitle = '',
+		hasMusicBrainzLink = true,
+		releaseGroupMbid = null,
+		onclose
+	}: Props = $props();
 
 	const queryClient = useQueryClient();
 
@@ -115,6 +130,7 @@
 	const discardPreview = createDiscardLibraryManagementPreviewMutation();
 	const applyPreview = createApplyLibraryManagementPreviewMutation({ silent: true });
 	const reissuePreview = createReissueLibraryManagementPreviewMutation();
+	const refreshCover = createRefreshAlbumCoverMutation();
 
 	let selectedProfileId = $state('');
 	let initialSelection = $state<InitialProfileSelection | null>(null);
@@ -125,6 +141,8 @@
 	let applyJobId = $state<string | null>(null);
 	let createError = $state<string | null>(null);
 	let applyError = $state<string | null>(null);
+	let refreshError = $state<string | null>(null);
+	let lastRefresh = $state<RefreshCoverResult | null>(null);
 	let keepPreviewOnClose = $state(false);
 	let appliedRefreshedFor = $state('');
 	let requestGeneration = 0;
@@ -159,11 +177,22 @@
 			label: profile.name
 		}))
 	);
-	const activeProfileName = $derived(
-		settings?.profiles.find((profile) => profile.id === selectedProfileId)?.name ??
-			preview?.profile_name ??
-			''
+	const selectedProfile = $derived(
+		settings?.profiles.find((profile) => profile.id === selectedProfileId) ?? null
 	);
+	const effectiveOverrides = $derived(
+		initialSelection && selectedProfileId === initialSelection.profileId
+			? initialSelection.overrides
+			: null
+	);
+	const artworkEnabled = $derived(
+		Boolean(
+			selectedProfile &&
+			((effectiveOverrides?.embedded_artwork_enabled ?? selectedProfile.artwork.embedded_enabled) ||
+				(effectiveOverrides?.external_artwork_enabled ?? selectedProfile.artwork.external_enabled))
+		)
+	);
+	const activeProfileName = $derived(selectedProfile?.name ?? preview?.profile_name ?? '');
 
 	const scopeCounts = $derived(managementScopeCounts(preview?.summary));
 	const writableChangeCount = $derived(scopeCounts.changing);
@@ -180,13 +209,40 @@
 			blockedCount === 0
 		)
 	);
+	const showRefreshCover = $derived(
+		Boolean(
+			artworkEnabled &&
+			hasMusicBrainzLink &&
+			preview &&
+			preview.state === 'ready' &&
+			!preview.stale &&
+			!preview.expired &&
+			!applyJobId
+		)
+	);
+	const localArtKeptAfterRefresh = $derived(
+		Boolean(
+			lastRefresh?.outcome === 'found' &&
+			preview &&
+			preview.state === 'ready' &&
+			!preview.stale &&
+			!preview.expired &&
+			!applyJobId &&
+			preview.summary.artwork_change_count === 0 &&
+			(alreadyOrganized || writableChangeCount > 0) &&
+			lastRefresh.has_local_art &&
+			lastRefresh.prefer_local_cover_art &&
+			selectedProfile &&
+			!selectedProfile.artwork.use_edition_cover
+		)
+	);
 	const previewBusy = $derived(
 		Boolean(
 			createPreview.isPending ||
 			(previewJobId && (!preview || ['queued', 'running', 'paused'].includes(preview.state)))
 		)
 	);
-	const canApply = $derived(
+	const showApplyAction = $derived(
 		Boolean(
 			preview &&
 			preview.ready_for_confirmation &&
@@ -197,6 +253,7 @@
 			!applyJobId
 		)
 	);
+	const canApply = $derived(Boolean(showApplyAction && !refreshCover.isPending));
 	const operationTerminal = $derived(Boolean(operation && TERMINAL_STATES.has(operation.state)));
 	const applyingInFlight = $derived(Boolean(applyJobId && !operationTerminal));
 
@@ -272,6 +329,8 @@
 		applyJobId = null;
 		createError = null;
 		applyError = null;
+		refreshError = null;
+		lastRefresh = null;
 		keepPreviewOnClose = false;
 		appliedRefreshedFor = '';
 		requestGeneration += 1;
@@ -359,6 +418,8 @@
 		}
 		untrack(() => {
 			discardActivePreview();
+			lastRefresh = null;
+			refreshError = null;
 			lastRequestedProfileId = nextProfileId;
 			const overrides =
 				initialSelection && nextProfileId === initialSelection.profileId
@@ -381,8 +442,12 @@
 		discardActivePreview();
 	});
 
-	async function retryPreview(): Promise<void> {
-		if (!selectedProfileId) return;
+	async function replanPreview(preserveRefresh = false): Promise<void> {
+		if (!selectedProfileId || Boolean(applyJobId)) return;
+		if (!preserveRefresh) {
+			lastRefresh = null;
+			refreshError = null;
+		}
 		discardActivePreview();
 		const overrides =
 			initialSelection && selectedProfileId === initialSelection.profileId
@@ -391,8 +456,48 @@
 		await startPreview(selectedProfileId, overrides);
 	}
 
+	async function retryPreview(): Promise<void> {
+		await replanPreview(false);
+	}
+
+	async function handleRefreshCover(): Promise<void> {
+		if (
+			!albumId ||
+			!selectedProfileId ||
+			refreshCover.isPending ||
+			applyPreview.isPending ||
+			Boolean(applyJobId)
+		) {
+			return;
+		}
+		const gen = ++requestGeneration;
+		refreshError = null;
+		lastRefresh = null;
+		try {
+			const result = await refreshCover.mutateAsync({
+				localAlbumId: albumId,
+				bustMbids: releaseGroupMbid ? [releaseGroupMbid] : undefined
+			});
+			if (gen !== requestGeneration || !open || Boolean(applyJobId)) return;
+			lastRefresh = result;
+			if (result.outcome !== 'found') {
+				toastStore.show(albumCoverRefreshToast(result));
+				return;
+			}
+			if (gen !== requestGeneration || !open || Boolean(applyJobId)) return;
+			await replanPreview(true);
+		} catch (cause) {
+			if (gen !== requestGeneration || !open || Boolean(applyJobId)) return;
+			refreshError =
+				cause instanceof Error && cause.message
+					? cause.message
+					: 'Could not refresh cover from Cover Art Archive.';
+		}
+	}
+
 	async function applyChanges(): Promise<void> {
 		if (!preview || !previewJobId || !previewToken || !canApply) return;
+		requestGeneration += 1;
 		applyError = null;
 		const jobId = previewJobId;
 		const idempotencyKey = createUuid();
@@ -785,43 +890,105 @@
 					</div>
 				{:else if alreadyOrganized}
 					<div
-						class="flex items-center gap-3 rounded-box border border-success/25 bg-success/10 p-4 text-sm"
+						class="flex flex-wrap items-center justify-between gap-3 rounded-box border border-success/25 bg-success/10 p-4 text-sm sm:flex-nowrap"
 						role="status"
 					>
-						<CheckCircle2 class="h-5 w-5 shrink-0 text-success" aria-hidden="true" />
-						<div>
-							<p class="font-semibold">Already organized</p>
-							<p class="text-xs text-muted">
-								All {managementQuantity(preview.summary.item_count, 'file')} already match this rule set.
-							</p>
+						<div class="flex min-w-0 items-center gap-3">
+							<CheckCircle2 class="h-5 w-5 shrink-0 text-success" aria-hidden="true" />
+							<div class="min-w-0">
+								<p class="font-semibold">Already organized</p>
+								<p class="text-xs text-muted">
+									All {managementQuantity(preview.summary.item_count, 'file')} already match this rule
+									set.
+								</p>
+							</div>
 						</div>
+						{#if showRefreshCover}
+							<AsyncButton
+								variant="outline"
+								size="sm"
+								icon={RefreshCw}
+								pending={refreshCover.isPending}
+								pendingLabel="Refreshing..."
+								onclick={handleRefreshCover}
+							>
+								Refresh cover
+							</AsyncButton>
+						{/if}
 					</div>
+					{#if localArtKeptAfterRefresh}
+						<div
+							class="flex flex-wrap items-center justify-between gap-2 rounded-box border border-info/30 bg-info/10 px-4 py-2.5 text-xs"
+							role="status"
+						>
+							<span>Archive cover fetched, but this rule set keeps existing local art.</span>
+							<a
+								class="link shrink-0 font-medium"
+								href={managementSettingsHref}
+								onclick={closeModal}
+							>
+								Rules
+							</a>
+						</div>
+					{/if}
 				{:else}
-					<div class="flex flex-wrap items-center gap-2" aria-label="Change summary">
-						<StatusChip size="sm" tone={writableChangeCount > 0 ? 'action' : 'neutral'}>
-							{managementQuantity(writableChangeCount, 'file')} to update
-						</StatusChip>
-						{#if preview.summary.path_change_count > 0}
-							<StatusChip size="sm" icon={FolderCog}>
-								{managementQuantity(preview.summary.path_change_count, 'path')}
+					<div
+						class="flex flex-wrap items-center justify-between gap-2"
+						aria-label="Change summary"
+					>
+						<div class="flex flex-wrap items-center gap-2">
+							<StatusChip size="sm" tone={writableChangeCount > 0 ? 'action' : 'neutral'}>
+								{managementQuantity(writableChangeCount, 'file')} to update
 							</StatusChip>
-						{/if}
-						{#if preview.summary.tag_change_count > 0}
-							<StatusChip size="sm" icon={Tags}>
-								{managementQuantity(preview.summary.tag_change_count, 'tag update')}
-							</StatusChip>
-						{/if}
-						{#if preview.summary.artwork_change_count > 0}
-							<StatusChip size="sm" icon={ImageIcon}>
-								{managementQuantity(preview.summary.artwork_change_count, 'artwork update')}
-							</StatusChip>
-						{/if}
-						{#if preview.summary.sidecar_change_count > 0}
-							<StatusChip size="sm" icon={Layers}>
-								{managementQuantity(preview.summary.sidecar_change_count, 'sidecar')}
-							</StatusChip>
+							{#if preview.summary.path_change_count > 0}
+								<StatusChip size="sm" icon={FolderCog}>
+									{managementQuantity(preview.summary.path_change_count, 'path')}
+								</StatusChip>
+							{/if}
+							{#if preview.summary.tag_change_count > 0}
+								<StatusChip size="sm" icon={Tags}>
+									{managementQuantity(preview.summary.tag_change_count, 'tag update')}
+								</StatusChip>
+							{/if}
+							{#if preview.summary.artwork_change_count > 0}
+								<StatusChip size="sm" icon={ImageIcon}>
+									{managementQuantity(preview.summary.artwork_change_count, 'artwork update')}
+								</StatusChip>
+							{/if}
+							{#if preview.summary.sidecar_change_count > 0}
+								<StatusChip size="sm" icon={Layers}>
+									{managementQuantity(preview.summary.sidecar_change_count, 'sidecar')}
+								</StatusChip>
+							{/if}
+						</div>
+						{#if showRefreshCover && writableChangeCount > 0 && preview.summary.artwork_change_count === 0}
+							<AsyncButton
+								variant="outline"
+								size="sm"
+								icon={RefreshCw}
+								pending={refreshCover.isPending}
+								pendingLabel="Refreshing..."
+								onclick={handleRefreshCover}
+							>
+								Refresh cover
+							</AsyncButton>
 						{/if}
 					</div>
+					{#if localArtKeptAfterRefresh}
+						<div
+							class="flex flex-wrap items-center justify-between gap-2 rounded-box border border-info/30 bg-info/10 px-4 py-2.5 text-xs"
+							role="status"
+						>
+							<span>Archive cover fetched, but this rule set keeps existing local art.</span>
+							<a
+								class="link shrink-0 font-medium"
+								href={managementSettingsHref}
+								onclick={closeModal}
+							>
+								Rules
+							</a>
+						</div>
+					{/if}
 
 					{#if dedupedWarnings.length > 0}
 						<div class="alert alert-warning items-start text-sm" role="status">
@@ -1005,6 +1172,12 @@
 				{/if}
 			{/if}
 
+			{#if refreshError}
+				<div class="alert alert-error text-sm" role="alert">
+					<span>{refreshError}</span>
+				</div>
+			{/if}
+
 			{#if applyError}
 				<div class="alert alert-error text-sm" role="alert">
 					<span>{applyError}</span>
@@ -1031,9 +1204,10 @@
 				<Button variant="ghost" disabled={applyPreview.isPending} onclick={closeModal}>
 					{applyJobId && operationTerminal ? 'Done' : 'Close'}
 				</Button>
-				{#if canApply}
+				{#if showApplyAction}
 					<AsyncButton
 						variant="primary"
+						disabled={!canApply}
 						pending={applyPreview.isPending}
 						pendingLabel="Applying..."
 						onclick={applyChanges}

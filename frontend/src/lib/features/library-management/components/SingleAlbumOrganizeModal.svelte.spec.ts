@@ -549,4 +549,515 @@ describe('SingleAlbumOrganizeModal', () => {
 			.element(page.getByRole('link', { name: /View operation/i }))
 			.toHaveAttribute('href', expect.stringContaining('/library/management/operations/op-42'));
 	});
+
+	it('respects folder artwork overrides and hasMusicBrainzLink for Refresh cover visibility', async () => {
+		const emptyDetail = previewDetail({
+			job_id: 'preview-empty',
+			summary: {
+				...previewDetail().summary,
+				item_count: 1,
+				eligible_count: 1,
+				no_change_count: 1,
+				tag_change_count: 0,
+				artwork_change_count: 0,
+				path_change_count: 0,
+				sidecar_change_count: 0
+			}
+		});
+		const base = baseSettings();
+		const artOffProfile = {
+			...base.profiles[0],
+			artwork: {
+				...base.profiles[0].artwork,
+				embedded_enabled: false,
+				external_enabled: false
+			}
+		};
+
+		// 1. Profile has artwork OFF, but folder override turns embedded artwork ON -> visible.
+		const api = fakeApi({
+			'GET /api/v3/settings/library-management': {
+				...base,
+				profiles: [artOffProfile],
+				root_assignments: [
+					makeAssignment('root-1', profileId, {
+						...rootOverrides,
+						embedded_artwork_enabled: true,
+						external_artwork_enabled: false
+					})
+				]
+			},
+			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
+			'POST /api/v3/library/management/previews': {
+				job_id: 'preview-empty',
+				preview_token: 'token-empty',
+				created_at: 1700000000,
+				expires_at: 1700086400,
+				existing: false
+			},
+			'GET /api/v3/library/management/previews/{job_id}': emptyDetail,
+			'GET /api/v3/library/management/previews/{job_id}/items': planItems([]),
+			'POST /api/v3/library/management/previews/{job_id}/discard': emptyDetail
+		});
+
+		const overrideOnView = await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'Kid A',
+			hasMusicBrainzLink: true
+		});
+		await expect.element(page.getByText('Already organized')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Refresh cover' })).toBeVisible();
+		overrideOnView.unmount();
+
+		// 2. Profile has artwork ON, but folder override disables both embedded & external -> hidden.
+		api.use({
+			'GET /api/v3/settings/library-management': {
+				...base,
+				root_assignments: [
+					makeAssignment('root-1', profileId, {
+						...rootOverrides,
+						embedded_artwork_enabled: false,
+						external_artwork_enabled: false
+					})
+				]
+			}
+		});
+		const overrideOffView = await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'Kid A',
+			hasMusicBrainzLink: true
+		});
+		await expect.element(page.getByText('Already organized')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Refresh cover' }))
+			.not.toBeInTheDocument();
+		overrideOffView.unmount();
+
+		// 3. Unlinked album (hasMusicBrainzLink = false) -> hidden even when artwork is ON.
+		api.use({
+			'GET /api/v3/settings/library-management': base
+		});
+		const unlinkedView = await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'Kid A',
+			hasMusicBrainzLink: false
+		});
+		await expect.element(page.getByText('Already organized')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Refresh cover' }))
+			.not.toBeInTheDocument();
+		unlinkedView.unmount();
+
+		// 4. Shown beside change summary chips when writable changes exist without artwork changes,
+		//    and hidden once artwork_change_count > 0.
+		api.use({
+			'GET /api/v3/library/management/previews/{job_id}': previewDetail({
+				job_id: 'preview-tags-only',
+				summary: {
+					...previewDetail().summary,
+					tag_change_count: 1,
+					artwork_change_count: 0,
+					path_change_count: 0,
+					sidecar_change_count: 0
+				}
+			}),
+			'POST /api/v3/library/management/previews': {
+				job_id: 'preview-tags-only',
+				preview_token: 'token-tags',
+				created_at: 1700000000,
+				expires_at: 1700086400,
+				existing: false
+			},
+			'GET /api/v3/library/management/previews/{job_id}/items': planItems([
+				{ ...samplePlanItem, diff: { ...samplePlanItem.diff, artwork_changed: false } }
+			])
+		});
+		const tagsOnlyView = await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'OK Computer'
+		});
+		await expect.element(page.getByRole('button', { name: 'Refresh cover' })).toBeVisible();
+		tagsOnlyView.unmount();
+
+		api.use({
+			'GET /api/v3/library/management/previews/{job_id}': previewDetail({
+				job_id: 'preview-art-change',
+				summary: { ...previewDetail().summary, artwork_change_count: 1 }
+			}),
+			'POST /api/v3/library/management/previews': {
+				job_id: 'preview-art-change',
+				preview_token: 'token-art',
+				created_at: 1700000000,
+				expires_at: 1700086400,
+				existing: false
+			},
+			'GET /api/v3/library/management/previews/{job_id}/items': planItems([samplePlanItem])
+		});
+		await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'OK Computer'
+		});
+		await expect.element(page.getByRole('button', { name: 'Apply changes' })).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Refresh cover' }))
+			.not.toBeInTheDocument();
+	});
+
+	it('refreshes cover, re-plans preview, and shows the local-art-kept info bar when local art stays', async () => {
+		let previewSeq = 0;
+		const emptyDetail = (jobId: string) =>
+			previewDetail({
+				job_id: jobId,
+				summary: {
+					...previewDetail().summary,
+					item_count: 1,
+					eligible_count: 1,
+					no_change_count: 1,
+					tag_change_count: 0,
+					artwork_change_count: 0,
+					path_change_count: 0,
+					sidecar_change_count: 0
+				}
+			});
+		const api = fakeApi({
+			'GET /api/v3/settings/library-management': baseSettings(),
+			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
+			'POST /api/v3/library/management/previews': () => {
+				previewSeq += 1;
+				return {
+					job_id: `preview-${previewSeq}`,
+					preview_token: `token-${previewSeq}`,
+					created_at: 1700000000,
+					expires_at: 1700086400,
+					existing: false
+				};
+			},
+			'GET /api/v3/library/management/previews/{job_id}': ({ params }) =>
+				emptyDetail(params.job_id),
+			'GET /api/v3/library/management/previews/{job_id}/items': planItems([]),
+			'POST /api/v3/library/management/previews/{job_id}/discard': ({ params }) =>
+				emptyDetail(params.job_id),
+			'POST /api/v3/covers/refresh': {
+				outcome: 'found',
+				cover_hash: 'abc12345',
+				has_local_art: true,
+				prefer_local_cover_art: true
+			}
+		});
+
+		await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'Kid A',
+			releaseGroupMbid: 'b1392450-e666-3926-a536-22c65f834433'
+		});
+
+		await expect.element(page.getByText('Already organized')).toBeVisible();
+		await page.getByRole('button', { name: 'Refresh cover' }).click();
+
+		await vi.waitFor(() => expect(api.calls('POST /api/v3/covers/refresh')).toHaveLength(1));
+		expect(api.calls('POST /api/v3/covers/refresh')[0].body).toEqual({
+			local_album_id: 'album-1',
+			release_mbid: null,
+			release_group_mbid: null
+		});
+		await vi.waitFor(() =>
+			expect(api.calls('POST /api/v3/library/management/previews')).toHaveLength(2)
+		);
+		await expect
+			.element(page.getByText('Archive cover fetched, but this rule set keeps existing local art.'))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Rules', exact: true }))
+			.toHaveAttribute('href', expect.stringContaining('/library/management?tab=rules'));
+	});
+
+	it('guards against zombie previews when switching rule sets or closing mid-refresh', async () => {
+		let previewSeq = 0;
+		let resolveRefresh: ((value: unknown) => void) | null = null;
+		const emptyDetail = (jobId: string, pid: string) =>
+			previewDetail({
+				job_id: jobId,
+				profile_id: pid,
+				summary: {
+					...previewDetail().summary,
+					item_count: 1,
+					eligible_count: 1,
+					no_change_count: 1,
+					tag_change_count: 0,
+					artwork_change_count: 0,
+					path_change_count: 0,
+					sidecar_change_count: 0
+				}
+			});
+		const api = fakeApi({
+			'GET /api/v3/settings/library-management': twoProfileSettings(),
+			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
+			'POST /api/v3/library/management/previews': () => {
+				previewSeq += 1;
+				return {
+					job_id: `preview-${previewSeq}`,
+					preview_token: `token-${previewSeq}`,
+					created_at: 1700000000,
+					expires_at: 1700086400,
+					existing: false
+				};
+			},
+			'GET /api/v3/library/management/previews/{job_id}': ({ params }) =>
+				emptyDetail(params.job_id, params.job_id === 'preview-1' ? profileId : SECOND_PROFILE_ID),
+			'GET /api/v3/library/management/previews/{job_id}/items': planItems([]),
+			'POST /api/v3/library/management/previews/{job_id}/discard': ({ params }) =>
+				emptyDetail(params.job_id, profileId),
+			'POST /api/v3/covers/refresh': () =>
+				new Promise((resolve) => {
+					resolveRefresh = resolve;
+				}) as unknown as RouteData<'POST /api/v3/covers/refresh'>
+		});
+
+		const view = await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'Kid A'
+		});
+		await expect.element(page.getByText('Already organized')).toBeVisible();
+		await page.getByRole('button', { name: 'Refresh cover' }).click();
+		await vi.waitFor(() => expect(resolveRefresh).not.toBeNull());
+
+		// Switch rule set while refresh is still in flight -> starts preview-2.
+		await page.getByLabelText('Rule set').selectOptions(SECOND_PROFILE_ID);
+		await vi.waitFor(() =>
+			expect(api.calls('POST /api/v3/library/management/previews')).toHaveLength(2)
+		);
+
+		// Resolve the stale refresh -> must NOT trigger a 3rd preview!
+		resolveRefresh!({
+			outcome: 'found',
+			cover_hash: 'stale123',
+			has_local_art: false,
+			prefer_local_cover_art: true
+		});
+		await new Promise((r) => setTimeout(r, 50));
+		expect(api.calls('POST /api/v3/library/management/previews')).toHaveLength(2);
+
+		// Now start another refresh and close the modal mid-flight -> must NOT trigger a preview!
+		resolveRefresh = null;
+		await page.getByRole('button', { name: 'Refresh cover' }).click();
+		await vi.waitFor(() => expect(resolveRefresh).not.toBeNull());
+		await view.rerender({
+			open: false,
+			albumId: 'album-1',
+			albumTitle: 'Kid A'
+		});
+		resolveRefresh!({
+			outcome: 'found',
+			cover_hash: 'closed123',
+			has_local_art: false,
+			prefer_local_cover_art: true
+		});
+		await new Promise((r) => setTimeout(r, 50));
+		expect(api.calls('POST /api/v3/library/management/previews')).toHaveLength(2);
+	});
+
+	it('disables Apply changes while Refresh cover is pending and prevents an in-flight refresh from resetting applyJobId', async () => {
+		let previewSeq = 0;
+		let resolveRefresh: ((value: unknown) => void) | null = null;
+		const tagsOnlyDetail = (jobId: string) =>
+			previewDetail({
+				job_id: jobId,
+				summary: {
+					...previewDetail().summary,
+					tag_change_count: 1,
+					artwork_change_count: 0,
+					path_change_count: 0,
+					sidecar_change_count: 0
+				}
+			});
+		const api = fakeApi({
+			'GET /api/v3/settings/library-management': baseSettings(),
+			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
+			'POST /api/v3/library/management/previews': () => {
+				previewSeq += 1;
+				return {
+					job_id: `preview-${previewSeq}`,
+					preview_token: `token-${previewSeq}`,
+					created_at: 1700000000,
+					expires_at: 1700086400,
+					existing: false
+				};
+			},
+			'GET /api/v3/library/management/previews/{job_id}': ({ params }) =>
+				tagsOnlyDetail(params.job_id),
+			'GET /api/v3/library/management/previews/{job_id}/items': planItems([
+				{ ...samplePlanItem, diff: { ...samplePlanItem.diff, artwork_changed: false } }
+			]),
+			'POST /api/v3/library/management/previews/{job_id}/discard': ({ params }) =>
+				tagsOnlyDetail(params.job_id),
+			'POST /api/v3/covers/refresh': () =>
+				new Promise((resolve) => {
+					resolveRefresh = resolve;
+				}) as unknown as RouteData<'POST /api/v3/covers/refresh'>,
+			'POST /api/v3/library/management/previews/{job_id}/apply': {
+				id: 'op-99',
+				kind: 'library_management',
+				state: 'queued',
+				row_revision: 1,
+				created_at: 1700000010,
+				updated_at: 1700000010,
+				progress: null
+			} as unknown as RouteData<'POST /api/v3/library/management/previews/{job_id}/apply'>,
+			'GET /api/v3/library/management/operations/{job_id}': previewDetail({
+				job_id: 'op-99',
+				mode: 'apply',
+				phase: 'complete',
+				state: 'succeeded',
+				ready_for_confirmation: false,
+				completed_count: 1,
+				expected_work_count: 1
+			})
+		});
+
+		await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'OK Computer'
+		});
+
+		const applyButton = page.getByRole('button', { name: 'Apply changes' });
+		await expect.element(applyButton).toBeEnabled();
+
+		await page.getByRole('button', { name: 'Refresh cover' }).click();
+		await vi.waitFor(() => expect(resolveRefresh).not.toBeNull());
+		// While Refresh cover is in flight, Apply changes must stay disabled.
+		await expect.element(applyButton).toBeDisabled();
+
+		// Finish refresh with `missing` (no re-plan), then Apply changes becomes enabled again.
+		resolveRefresh!({
+			outcome: 'missing',
+			cover_hash: null,
+			has_local_art: false,
+			prefer_local_cover_art: true
+		});
+		await expect.element(applyButton).toBeEnabled();
+
+		// Once Apply changes runs, Refresh cover disappears and cannot reset applyJobId.
+		await applyButton.click();
+		await expect.element(page.getByText('Organized', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Refresh cover' }))
+			.not.toBeInTheDocument();
+		expect(api.calls('POST /api/v3/library/management/previews')).toHaveLength(1);
+	});
+
+	it('shows the local-art-kept banner on writable 0-artwork previews and hides it on blocked previews', async () => {
+		let previewSeq = 0;
+		let blockedAfterRefresh = false;
+		const makeDetail = (jobId: string) =>
+			blockedAfterRefresh
+				? previewDetail({
+						job_id: jobId,
+						ready_for_confirmation: false,
+						summary: {
+							...previewDetail().summary,
+							item_count: 1,
+							eligible_count: 0,
+							warning_count: 0,
+							blocked_count: 1,
+							tag_change_count: 0,
+							artwork_change_count: 0,
+							path_change_count: 0,
+							sidecar_change_count: 0,
+							reasons: { PATH_COLLISION_DIFFERENT: 1 }
+						}
+					})
+				: previewDetail({
+						job_id: jobId,
+						summary: {
+							...previewDetail().summary,
+							tag_change_count: 1,
+							artwork_change_count: 0,
+							path_change_count: 0,
+							sidecar_change_count: 0
+						}
+					});
+
+		const api = fakeApi({
+			'GET /api/v3/settings/library-management': baseSettings(),
+			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
+			'POST /api/v3/library/management/previews': () => {
+				previewSeq += 1;
+				return {
+					job_id: `preview-${previewSeq}`,
+					preview_token: `token-${previewSeq}`,
+					created_at: 1700000000,
+					expires_at: 1700086400,
+					existing: false
+				};
+			},
+			'GET /api/v3/library/management/previews/{job_id}': ({ params }) => makeDetail(params.job_id),
+			'GET /api/v3/library/management/previews/{job_id}/items': () =>
+				blockedAfterRefresh
+					? planItems([
+							{
+								...samplePlanItem,
+								eligibility: 'blocked',
+								diff: { ...samplePlanItem.diff, artwork_changed: false },
+								reason_code: 'PATH_COLLISION_DIFFERENT',
+								reason: {
+									code: 'PATH_COLLISION_DIFFERENT',
+									message: 'A different file is already at that path.',
+									action: 'Open the full preview to resolve the collision.'
+								}
+							}
+						])
+					: planItems([
+							{ ...samplePlanItem, diff: { ...samplePlanItem.diff, artwork_changed: false } }
+						]),
+			'POST /api/v3/library/management/previews/{job_id}/discard': ({ params }) =>
+				makeDetail(params.job_id),
+			'POST /api/v3/covers/refresh': {
+				outcome: 'found',
+				cover_hash: 'keptlocal1',
+				has_local_art: true,
+				prefer_local_cover_art: true
+			}
+		});
+
+		// 1. Writable preview with 0 artwork changes -> banner IS shown after refresh.
+		const writableView = await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'OK Computer'
+		});
+		await expect.element(page.getByRole('button', { name: 'Refresh cover' })).toBeVisible();
+		await page.getByRole('button', { name: 'Refresh cover' }).click();
+		await vi.waitFor(() =>
+			expect(api.calls('POST /api/v3/library/management/previews')).toHaveLength(2)
+		);
+		await expect
+			.element(page.getByText('Archive cover fetched, but this rule set keeps existing local art.'))
+			.toBeVisible();
+		writableView.unmount();
+
+		// 2. When the post-refresh preview is blocked (writableChangeCount === 0, blockedCount > 0),
+		//    the local-art-kept banner must NOT appear.
+		previewSeq = 0;
+		const blockedView = await renderWithQuery(SingleAlbumOrganizeModal, {
+			open: true,
+			albumId: 'album-1',
+			albumTitle: 'OK Computer'
+		});
+		await expect.element(page.getByRole('button', { name: 'Refresh cover' })).toBeVisible();
+		blockedAfterRefresh = true;
+		await page.getByRole('button', { name: 'Refresh cover' }).click();
+		await vi.waitFor(() => expect(page.getByText('1 file blocked')).toBeVisible());
+		await expect
+			.element(page.getByText('Archive cover fetched, but this rule set keeps existing local art.'))
+			.not.toBeInTheDocument();
+		blockedView.unmount();
+	});
 });

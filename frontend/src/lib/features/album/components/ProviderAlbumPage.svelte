@@ -761,6 +761,8 @@
 		bind:open={organizeFilesOpen}
 		albumId={organizeFilesAlbumId}
 		albumTitle={organizeFilesAlbumTitle}
+		hasMusicBrainzLink={Boolean(albumState.album?.musicbrainz_id)}
+		releaseGroupMbid={albumState.album?.musicbrainz_id ?? null}
 	/>
 {/if}
 

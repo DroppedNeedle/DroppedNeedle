@@ -13,6 +13,7 @@ pub struct FakeCoverArt {
     release_groups: std::collections::HashMap<(String, Option<String>), CoverBytes>,
     albums: std::collections::HashMap<String, CoverBytes>,
     warming_release_groups: std::collections::HashSet<(String, Option<String>)>,
+    refresh_result: Option<Result<RefreshCoverResult, RefreshCoverError>>,
 }
 
 impl FakeCoverArt {
@@ -32,6 +33,15 @@ impl FakeCoverArt {
     pub fn warming_release_group(mut self, id: &str, size: Option<&str>) -> Self {
         self.warming_release_groups
             .insert((id.to_owned(), size.map(str::to_owned)));
+        self
+    }
+
+    /// Script the answer of [`CoverArt::refresh_album_cover`].
+    pub fn with_refresh_result(
+        mut self,
+        result: Result<RefreshCoverResult, RefreshCoverError>,
+    ) -> Self {
+        self.refresh_result = Some(result);
         self
     }
 }
@@ -98,5 +108,20 @@ impl CoverArt for FakeCoverArt {
         _size: Option<&'a str>,
     ) -> BoxFuture<'a, Option<CoverBytes>> {
         Box::pin(async { None })
+    }
+
+    fn refresh_album_cover<'a>(
+        &'a self,
+        _target: RefreshCoverTarget,
+    ) -> BoxFuture<'a, Result<RefreshCoverResult, RefreshCoverError>> {
+        let scripted = self.refresh_result.clone().unwrap_or_else(|| {
+            Ok(RefreshCoverResult {
+                outcome: CoverRefreshOutcome::Missing,
+                has_local_art: false,
+                prefer_local_cover_art: true,
+                cover_hash: None,
+            })
+        });
+        Box::pin(async move { scripted })
     }
 }

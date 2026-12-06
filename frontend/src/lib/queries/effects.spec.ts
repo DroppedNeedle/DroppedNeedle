@@ -93,6 +93,12 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'library', 'album', 'job')
 	],
 	albumHeaderChanged: [key(U, 'albums', 'basic', 'job')],
+	albumCoverRefreshed: [
+		key(U, 'library', 'catalog', 'album-detail', 'job'),
+		key(U, 'library', 'catalog', 'album-copies'),
+		{ key: [U, 'library', 'catalog'], mark: true },
+		every('local')
+	],
 	appPasswordsChanged: [key(U, 'connect-apps', 'app-passwords')],
 	sharesChanged: [key(U, 'connect-apps', 'shares')],
 	appPasswordRosterChanged: [key('admin', 'connect-apps', 'app-passwords')],

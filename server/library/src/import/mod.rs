@@ -2271,6 +2271,20 @@ impl Imports {
                     "SUCCEEDED",
                     bundle.items.len() as i64,
                 )?;
+                let written_external_cover_hash = bundle
+                    .items
+                    .iter()
+                    .flat_map(|item| item.outputs.iter())
+                    .find(|output| {
+                        output.kind == crate::publish::OutputKind::Artwork
+                            && !output.sha256.is_empty()
+                    })
+                    .map(|output| output.sha256.clone());
+                let folder_artwork_hash = match written_external_cover_hash {
+                    Some(hash) => Some(hash),
+                    None => super::management::store::album_folder_artwork(tx, album_id)?
+                        .map(|art| art.content_hash),
+                };
                 for (item, path_rev) in bundle.items.iter().zip(path_revisions) {
                     let track_identity =
                         crate::identify::sqlite::read_track_identity(tx, &item.track_id)?;
@@ -2297,6 +2311,7 @@ impl Imports {
                             path_revision: path_rev,
                             found_sha256: None,
                             sources_deferred: false,
+                            applied_folder_artwork_hash: folder_artwork_hash.as_deref(),
                         },
                         now,
                     )?;

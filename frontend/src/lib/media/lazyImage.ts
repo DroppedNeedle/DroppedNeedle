@@ -229,3 +229,20 @@ export function resetLazyImage(img: HTMLImageElement, newSrc: string, newSrcset?
 		watcher.observe(img);
 	}
 }
+
+/**
+ * Swap an eager/priority image directly to a new URL and optional srcset
+ * without blanking it via `BLANK_GIF` or hiding it with `opacity-0` first.
+ */
+export function swapEagerImage(img: HTMLImageElement, newSrc: string, newSrcset?: string) {
+	img.dataset.src = newSrc;
+	if (newSrcset) {
+		img.dataset.srcset = newSrcset;
+		applySrcset(img);
+	} else {
+		delete img.dataset.srcset;
+		img.removeAttribute('srcset');
+		if (measuredSizes.delete(img)) img.removeAttribute('sizes');
+	}
+	img.src = newSrc;
+}

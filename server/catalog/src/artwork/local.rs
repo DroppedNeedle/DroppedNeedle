@@ -57,6 +57,18 @@ pub struct AlbumArtContext {
     pub local: Option<LocalArt>,
 }
 
+/// A live local album's MusicBrainz identities and whether it has servable
+/// local art (folder image or embedded art on an indexed track).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AlbumCoverIdentities {
+    /// Release MBID linked to the album, if any.
+    pub release_mbid: Option<String>,
+    /// Release-group MBID linked to the album, if any.
+    pub release_group_mbid: Option<String>,
+    /// Whether the album has servable local art.
+    pub has_local_art: bool,
+}
+
 /// Lookups over the catalog tables.
 #[derive(Debug, Clone)]
 pub struct LocalArtwork {
@@ -112,6 +124,30 @@ impl LocalArtwork {
         Ok(Some(AlbumArtContext {
             release_group_mbid,
             local,
+        }))
+    }
+
+    /// A live album's MusicBrainz identities and whether it has servable local
+    /// art. `Ok(None)` when the album does not exist or has been retired.
+    pub async fn album_cover_identities(
+        &self,
+        album_id: &str,
+    ) -> Result<Option<AlbumCoverIdentities>, DbError> {
+        let id = album_id.to_owned();
+        let row = self
+            .db
+            .read("album cover identities", move |conn| {
+                let row = conn
+                    .prepare(sql::ALBUM_COVER_IDENTITIES.text())?
+                    .query_row(params![id], sql::AlbumCoverIdentityRow::read)
+                    .optional()?;
+                Ok::<_, DbError>(row)
+            })
+            .await?;
+        Ok(row.map(|row| AlbumCoverIdentities {
+            release_mbid: row.release_mbid,
+            release_group_mbid: row.release_group_mbid,
+            has_local_art: row.has_local_art,
         }))
     }
 
