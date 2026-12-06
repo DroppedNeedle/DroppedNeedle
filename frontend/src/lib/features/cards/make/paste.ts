@@ -60,7 +60,7 @@ function fencedBlocks(lines: readonly string[]): Block[] {
 }
 
 function looksLikeCard(text: string): boolean {
-	return /id\s*=\s*["']?dn-card/i.test(text);
+	return /id\s*=\s*["']?dn-(?:card|block)/i.test(text);
 }
 
 /**

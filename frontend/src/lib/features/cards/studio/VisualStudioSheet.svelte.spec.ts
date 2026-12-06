@@ -5,7 +5,9 @@ import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
+import { getTransferableCardFonts } from '../bridge/fonts';
 import { parseCodeCardManifest } from '../runtime/manifest';
+import { cardSafeStart } from '../runtime/safeStart.svelte';
 import StudioTestHarness from './StudioTestHarness.svelte';
 
 type Detail = RouteData<'GET /api/v3/custom-cards/{card_id}'>;
@@ -99,7 +101,14 @@ function routes(extra: FakeRoutes = {}) {
 	});
 }
 
-async function openStudio(props: Partial<{ cardId: string }> = {}) {
+async function openStudio(
+	props: Partial<{
+		cardId: string;
+		codeOn: boolean;
+		cspEnforced: boolean;
+		codePlaceBlocked: string;
+	}> = {}
+) {
 	const onsaved = vi.fn();
 	const onejected = vi.fn();
 	await renderWithQuery(
@@ -602,5 +611,172 @@ describe('the Card Studio', () => {
 		await page.getByRole('radio', { name: '1/4' }).click();
 		await expect.element(page.getByText(/blocks? hidden at 1\/4/)).toBeVisible();
 		await expect.element(page.getByText('Too tall', { exact: true }).first()).toBeVisible();
+	});
+
+	it('hides Custom code in Add block when codeOn is false', async () => {
+		routes();
+		await openStudio({ codeOn: false });
+		await startPick();
+
+		await page.getByRole('button', { name: 'Add block', exact: true }).click();
+		await expect.element(page.getByRole('button', { name: 'Rule', exact: true })).toBeVisible();
+		expect(page.getByRole('button', { name: 'Custom code', exact: true }).query()).toBeNull();
+	});
+
+	it('adds a Custom code block at 112px, drags it, and edits code & access in the mini Code Studio with zero overflow at 1280px', async () => {
+		await page.viewport(1280, 900);
+		const api = routes();
+		const { onsaved } = await openStudio({ codeOn: true, cspEnforced: false });
+
+		await page.getByRole('button', { name: /^Blank/ }).click();
+		await page.getByRole('button', { name: 'Add block', exact: true }).click();
+		await expect
+			.element(page.getByRole('button', { name: 'Custom code', exact: true }))
+			.toBeVisible();
+		await page.getByRole('button', { name: 'Custom code', exact: true }).click();
+		await expect.element(status()).toHaveTextContent('Custom code added.');
+
+		// Custom block renders at 112px in Studio and can be clicked and dragged.
+		const customNode = document.querySelector<HTMLElement>('.dn-vc [data-kind="custom"]')!;
+		expect(customNode).not.toBeNull();
+		expect(Math.round(customNode.getBoundingClientRect().height)).toBe(112);
+
+		// Add a Note block below it and drag the Custom block below the Note to verify pointer drag works.
+		await page.getByRole('button', { name: 'Add block', exact: true }).click();
+		await page.getByRole('button', { name: 'Note', exact: true }).click();
+		const order = () =>
+			Array.from(document.querySelectorAll<HTMLElement>('.dn-vc [data-block]')).map(
+				(node) => node.dataset.kind
+			);
+		expect(order()).toEqual(['custom', 'note']);
+
+		const cr = customNode.getBoundingClientRect();
+		const noteNode = document.querySelector<HTMLElement>('.dn-vc [data-kind="note"]')!;
+		const nr = noteNode.getBoundingClientRect();
+		customNode.dispatchEvent(
+			new PointerEvent('pointerdown', {
+				pointerId: 31,
+				pointerType: 'mouse',
+				button: 0,
+				clientX: cr.left + cr.width / 2,
+				clientY: cr.top + cr.height / 2,
+				bubbles: true
+			})
+		);
+		window.dispatchEvent(
+			new PointerEvent('pointermove', {
+				pointerId: 31,
+				pointerType: 'mouse',
+				clientX: nr.left + nr.width / 2,
+				clientY: nr.bottom + 4,
+				bubbles: true
+			})
+		);
+		window.dispatchEvent(
+			new PointerEvent('pointerup', {
+				pointerId: 31,
+				pointerType: 'mouse',
+				clientX: nr.left + nr.width / 2,
+				clientY: nr.bottom + 4,
+				bubbles: true
+			})
+		);
+		await expect.poll(() => order()).toEqual(['note', 'custom']);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+
+		// Click the Custom block and press Edit code to open BlockCodeEditor.
+		customNode.click();
+		await expect.element(page.getByRole('button', { name: 'Edit code' })).toBeVisible();
+		await page.getByRole('button', { name: 'Edit code' }).click();
+
+		await expect.element(page.getByRole('button', { name: 'Back to card' })).toBeVisible();
+		await expect.element(page.getByRole('tab', { name: 'Code' })).toBeVisible();
+		await expect.element(page.getByRole('tab', { name: 'Access' })).toBeVisible();
+		await expect.element(page.getByRole('tab', { name: /^Console/ })).toBeVisible();
+		// Zero horizontal overflow at 1280px.
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+			document.documentElement.clientWidth
+		);
+
+		// Toggle a read in Access tab, verify zero horizontal overflow, then return to card.
+		await page.getByRole('tab', { name: 'Access' }).click();
+		await page.getByRole('checkbox', { name: /Library totals/ }).click();
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+			document.documentElement.clientWidth
+		);
+
+		await page.getByRole('button', { name: 'Back to card' }).click();
+		await expect.element(page.getByText('112px · 1 read')).toBeVisible();
+
+		// Saving sends the custom block with its toggled read intact.
+		await page.getByRole('button', { name: 'Add to Home' }).click();
+		await expect.poll(() => onsaved.mock.calls.length).toBe(1);
+		const body = api.calls('POST /api/v3/custom-cards')[0]?.body as {
+			definition: {
+				bands: { columns: { blocks: { kind: string; code?: { reads?: string[] } }[] }[] }[];
+			};
+		};
+		const savedCustom = body.definition.bands[0]!.columns[0]!.blocks.find(
+			(b) => b.kind === 'custom'
+		);
+		expect(savedCustom?.code?.reads).toEqual(['library.stats']);
+	});
+
+	it('keeps a live Custom block iframe ready across Proof theme and rows switches without watchdog faults', async () => {
+		window.sessionStorage.clear();
+		cardSafeStart.reset();
+		// Pre-warm the frame's font cache from the dev server before fakeApi stubs fetch.
+		await getTransferableCardFonts();
+		routes();
+		await openStudio({ codeOn: true, cspEnforced: true });
+
+		await page.getByRole('button', { name: /^Blank/ }).click();
+		await page.getByRole('button', { name: 'Add block', exact: true }).click();
+		await page.getByRole('button', { name: 'Custom code', exact: true }).click();
+
+		// Wait for the real sealed iframe inside CustomBlock to finish booting.
+		await expect
+			.poll(() => {
+				const frame = document.querySelector<HTMLIFrameElement>('.dn-vc iframe.dn-code-iframe');
+				return Boolean(frame && !frame.classList.contains('dn-code-iframe--hidden'));
+			})
+			.toBe(true);
+
+		const initialFrame = document.querySelector<HTMLIFrameElement>('.dn-vc iframe.dn-code-iframe')!;
+		expect(initialFrame).not.toBeNull();
+
+		// Toggle Proof theme Dark -> Light and Rows 1 -> 2; iframe must stay mounted and ready.
+		await page.getByRole('radio', { name: 'Light', exact: true }).click();
+		await page.getByRole('radio', { name: '2', exact: true }).click();
+		await new Promise((resolve) => setTimeout(resolve, 150));
+
+		const afterFrame = document.querySelector<HTMLIFrameElement>('.dn-vc iframe.dn-code-iframe');
+		expect(afterFrame).toBe(initialFrame);
+		expect(afterFrame?.classList.contains('dn-code-iframe--hidden')).toBe(false);
+		expect(document.querySelector('.dn-vc .dn-code-plate-state')).toBeNull();
+
+		// Verify Escape inside CodeMirror stays in BlockCodeEditor without closing the modal,
+		// while Escape outside CodeMirror returns cleanly to the Studio card.
+		await page.getByRole('button', { name: 'Edit code' }).click();
+		await expect.element(page.getByRole('button', { name: 'Back to card' })).toBeVisible();
+		await expect
+			.poll(() =>
+				Boolean(
+					document
+						.querySelector<HTMLElement>('.dn-bce .code-host')
+						?.shadowRoot?.querySelector('.cm-content')
+				)
+			)
+			.toBe(true);
+		const cmContent = document
+			.querySelector<HTMLElement>('.dn-bce .code-host')!
+			.shadowRoot!.querySelector<HTMLElement>('.cm-content')!;
+		cmContent.focus();
+		await userEvent.keyboard('{Escape}');
+		await expect.element(page.getByRole('button', { name: 'Back to card' })).toBeVisible();
+
+		(page.getByRole('button', { name: 'Back to card' }).element() as HTMLElement).focus();
+		await userEvent.keyboard('{Escape}');
+		await expect.element(page.getByRole('tab', { name: 'Inspector' })).toBeVisible();
 	});
 });

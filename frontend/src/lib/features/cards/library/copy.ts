@@ -8,6 +8,11 @@ export const IMPORT_HINT = 'Drop or choose a card file, or paste one.';
 /** Each kind of card in a word, as its row and its tape on the board say it. */
 export const KIND_WORDS = { code: 'Code card', visual: 'Studio card' } as const;
 
+export const IMPORT_CUSTOM_OFF =
+	'Code cards are off. This Studio card includes custom code blocks.';
+export const IMPORT_CUSTOM_ADMIN_ONLY =
+	'Code cards are admin-only here. This Studio card includes custom code blocks.';
+
 /** The line under My cards, or Your cards while arranging the house layout. */
 export function libraryLede(house: boolean): string {
 	return house ? 'Placing one here makes a house copy.' : 'Taking a card off Home keeps it here.';

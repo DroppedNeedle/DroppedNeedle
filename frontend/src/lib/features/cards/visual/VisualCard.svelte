@@ -16,6 +16,7 @@
 	import type { BoardLook, BoardWidth } from '$lib/ui/board/layout';
 	import type { CardStock } from '../queries/cards.svelte';
 	import Block from './blocks/Block.svelte';
+	import type { CustomBlockHost } from './blocks/CustomBlock.svelte';
 	import { blockDataFor, emptySource, textOption, type BlockData } from './blockData';
 	import type { VisualData } from './data.svelte';
 	import {
@@ -57,6 +58,24 @@
 		height: string;
 		data: VisualData;
 		editor?: VisualEditor | null;
+		/** Saved card id (or draft id) for sealed Custom code blocks. */
+		cardId?: string;
+		/** Optional Console bucket prefix for Custom code blocks (defaults to `cardId`). */
+		consoleCardId?: string;
+		/** Spot id on Home for Custom code blocks. */
+		spotId?: string;
+		/** Card row height (1..=3) forwarded to Custom code blocks. */
+		rows?: number;
+		/** True when page CSP is enforced so Custom code blocks may run. */
+		cspEnforced?: boolean;
+		/** True while arranging on Home so Custom block iframes stay click-through. */
+		arranging?: boolean;
+		/** Theme key for Studio proofs switching themes live. */
+		themeKey?: string;
+		/** True for an unsaved draft card (blocks `dn.storage`). */
+		draft?: boolean;
+		/** Incremented to force-reload Custom code blocks. */
+		runEpoch?: number;
 		/** How many blocks the plate hides, which ids, clipped shelf items, and any empty source. */
 		onstate?: (state: {
 			hidden: number;
@@ -76,6 +95,15 @@
 		height,
 		data,
 		editor = null,
+		cardId = 'studio-draft',
+		consoleCardId,
+		spotId,
+		rows = 1,
+		cspEnforced = false,
+		arranging = false,
+		themeKey = '',
+		draft = false,
+		runEpoch = 0,
 		onstate
 	}: Props = $props();
 
@@ -94,6 +122,21 @@
 	const surface = $derived<CardStock>(
 		!phone && width === 'full' && !allowsFull(stock) ? 'plain' : stock
 	);
+	const customHost = $derived<CustomBlockHost>({
+		cardId,
+		consoleCardId,
+		spotId,
+		stock: surface,
+		width,
+		rows,
+		phone,
+		cspEnforced,
+		arranging: Boolean(editor) || arranging,
+		themeKey,
+		draft,
+		eager: Boolean(editor),
+		runEpoch
+	});
 
 	interface ShelfMetric {
 		rowHeight: number;
@@ -370,6 +413,9 @@
 												aria-label={editor.name(each.block)}
 												onpointerdown={(event) => editor.pointerdown(event, id)}
 												onclick={() => editor.select(id)}
+												ondblclick={() => {
+													if (each.block.kind === 'custom') editor.onopen?.(id);
+												}}
 												onkeydown={(event) => editor.keydown(event, id)}
 												bind:offsetHeight={null, (value: number) => measure(id, value)}
 											>
@@ -380,7 +426,7 @@
 													</span>
 												{/if}
 												<div class="dn-vc__inner" inert>
-													<Block block={each.block} data={blockData} {maxItems} />
+													<Block block={each.block} data={blockData} {maxItems} {customHost} />
 												</div>
 											</div>
 										{:else}
@@ -392,7 +438,7 @@
 												aria-hidden={hidden.has(id) ? 'true' : undefined}
 												bind:offsetHeight={null, (value: number) => measure(id, value)}
 											>
-												<Block block={each.block} data={blockData} {maxItems} />
+												<Block block={each.block} data={blockData} {maxItems} {customHost} />
 											</div>
 										{/if}
 									{/if}

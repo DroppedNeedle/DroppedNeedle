@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
 	blankDefinition,
 	definitionProblem,
+	hasCustomCode,
 	needsBinding,
 	parsePortableCard,
+	usesPersonalSources,
 	visualCapabilities,
 	type VisualCardDefinition
 } from './document';
@@ -137,5 +139,114 @@ describe('a shuffle that changes each day or week', () => {
 		expect(morning.seed).toBe(fnv1a32('2026-12-06'));
 		expect(readParams(source, new Date(2026, 11, 7)).seed).not.toBe(morning.seed);
 		expect(readParams({ params: { sort: 'name', changes: 'day' } }).seed).toBeUndefined();
+	});
+});
+
+describe('custom code blocks inside a Studio card', () => {
+	const withCustom = (
+		overrides: Partial<
+			NonNullable<VisualCardDefinition['bands'][0]['columns'][0]['blocks'][0]['code']>
+		> = {}
+	): VisualCardDefinition => ({
+		version: 1,
+		sources: [{ id: 'a', read: 'library.albums', params: { limit: 1 } }],
+		bands: [
+			{
+				id: 'band1',
+				ratio: '1',
+				columns: [
+					{
+						blocks: [
+							{
+								id: 'c1',
+								kind: 'custom',
+								text: 'Live ticker',
+								code: {
+									html: '<div>Hello</div>',
+									height: 112,
+									reads: ['player.now'],
+									does: ['play', 'open'],
+									storage: true,
+									plugins: [{ plugin: 'demo', method: 'GET', path: 'status' }],
+									feeds: ['radio-news'],
+									...overrides
+								}
+							}
+						]
+					}
+				]
+			}
+		]
+	});
+
+	it('rolls up reads, actions, storage, plugins, feeds, has_custom_code and personal sources', () => {
+		const def = withCustom({ reads: ['player.now', 'smart_playlists.list'] });
+		expect(definitionProblem(def)).toBeNull();
+		expect(hasCustomCode(def)).toBe(true);
+		expect(usesPersonalSources(def)).toBe(true);
+		const caps = visualCapabilities(def, 'plain');
+		expect(caps.has_custom_code).toBe(true);
+		expect(caps.uses_personal_sources).toBe(true);
+		expect(caps.reads).toEqual(['library.albums', 'player.now', 'smart_playlists.list']);
+		expect(caps.does).toEqual(['play', 'open']);
+		expect(caps.storage).toBe(true);
+		expect(caps.plugins).toEqual([{ plugin: 'demo', method: 'GET', path: 'status' }]);
+		expect(caps.feeds).toEqual(['radio-news']);
+		expect(visualCapabilities(blankDefinition(), 'plain').has_custom_code).toBe(false);
+	});
+
+	it('enforces 3-block cap, 16 KB cap, height bounds, and rejects code on non-custom blocks', () => {
+		const four = blankDefinition();
+		four.bands[0]!.columns[0]!.blocks = Array.from({ length: 4 }, (_, i) => ({
+			id: `c${i + 1}`,
+			kind: 'custom' as const,
+			code: { html: '<p>ok</p>', height: 112 }
+		}));
+		expect(definitionProblem(four)).toMatch(/at most 3 custom code blocks/);
+
+		expect(definitionProblem(withCustom({ html: '   ' }))).toMatch(/cannot be empty/);
+		expect(definitionProblem(withCustom({ html: 'x'.repeat(16_385) }))).toMatch(/16384-byte limit/);
+		expect(definitionProblem(withCustom({ html: 'ok\x00bad' }))).toMatch(/control characters/);
+		expect(definitionProblem(withCustom({ height: 39 }))).toMatch(/between 40 and 480/);
+		expect(definitionProblem(withCustom({ height: 481 }))).toMatch(/between 40 and 480/);
+		expect(definitionProblem(withCustom({ reads: ['bad.read'] }))).toMatch(/Unknown read feed/);
+		expect(definitionProblem(withCustom({ feeds: ['Bad Slug!'] }))).toMatch(/Invalid feed slug/);
+
+		const strayCode = blankDefinition();
+		strayCode.bands[0]!.columns[0]!.blocks = [
+			{ id: 'k1', kind: 'note', text: 'hi', code: { html: '<p>no</p>' } }
+		];
+		expect(definitionProblem(strayCode)).toMatch(/Only custom blocks may carry a code payload/);
+	});
+
+	it('parses and validates custom blocks inside portable .dncard.json files', () => {
+		const validFile = JSON.stringify({
+			format: 'droppedneedle.card',
+			version: 1,
+			title: 'With block',
+			description: '',
+			stock: 'plain',
+			default_width: 'half',
+			default_rows: 1,
+			definition: withCustom()
+		});
+		const parsed = parsePortableCard(validFile);
+		expect(parsed.ok, parsed.ok ? '' : parsed.message).toBe(true);
+		if (parsed.ok) {
+			expect(parsed.card.definition.bands[0]?.columns[0]?.blocks[0]?.code?.height).toBe(112);
+		}
+
+		const badCode = JSON.stringify({
+			format: 'droppedneedle.card',
+			version: 1,
+			title: 'Bad',
+			definition: {
+				version: 1,
+				bands: [
+					{ id: 'b', columns: [{ blocks: [{ id: 'c1', kind: 'custom', code: { html: 123 } }] }] }
+				]
+			}
+		});
+		expect(parsePortableCard(badCode).ok).toBe(false);
 	});
 });

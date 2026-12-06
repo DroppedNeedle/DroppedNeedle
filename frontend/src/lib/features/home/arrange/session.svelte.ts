@@ -76,6 +76,13 @@ export type PlaceableCard = Pick<
 
 type CardEntry = Extract<ResolvedBoardItem, { kind: 'card' }>;
 
+function entryRunsCode(entry: ResolvedBoardItem): boolean {
+	return (
+		entry.kind === 'card' &&
+		(entry.card_kind === 'code' || entry.card_capabilities?.has_custom_code === true)
+	);
+}
+
 /**
  * A widget this viewer's role cannot use, kept off their board. It follows
  * the widgets beside it on its row, or, alone on its row, the widgets after
@@ -205,13 +212,11 @@ export class HomeArrangeSession {
 		return this.items.length + this.#kept.length;
 	}
 
-	/** Code card spots on the board, the kept ones included; at most four. */
+	/** Code card spots on the board (including Studio cards with custom code), at most four. */
 	get codeCardSpotCount(): number {
-		const isCode = (entry: ResolvedBoardItem) =>
-			entry.kind === 'card' && entry.card_kind === 'code';
 		return (
-			this.items.filter((item) => isCode(item.entry)).length +
-			this.#kept.filter(({ entry }) => isCode(entry)).length
+			this.items.filter((item) => entryRunsCode(item.entry)).length +
+			this.#kept.filter(({ entry }) => entryRunsCode(entry)).length
 		);
 	}
 
@@ -443,11 +448,12 @@ export class HomeArrangeSession {
 		const entry = item.entry;
 		if (entry.kind !== 'card') return {};
 		const code = entry.card_kind === 'code';
-		const errors = code ? cardConsole.errorCount(entry.card_id) : 0;
+		const runsCode = entryRunsCode(entry);
+		const errors = runsCode ? cardConsole.errorCount(entry.card_id) : 0;
 		const sources = this.sources;
 		// with code cards off nothing runs, so no source is singled out as off
 		const off =
-			code && this.codeCards.policy !== 'off' && entry.available && sources
+			runsCode && this.codeCards.policy !== 'off' && entry.available && sources
 				? offNote(entry.card_capabilities, sources.routes, sources.feeds, this.#viewer.isAdmin)
 				: '';
 		const note = [errors ? `${errors} ${errors === 1 ? 'error' : 'errors'} - Console` : '', off]
@@ -466,15 +472,16 @@ export class HomeArrangeSession {
 	}
 
 	/**
-	 * Whether this person may change the card itself from here. A Studio
-	 * card runs no code, so the code card policy never stops its edit.
+	 * Whether this person may change the card itself from here. A pure Studio
+	 * card runs no code, so the code card policy never stops its edit; a Studio
+	 * card with custom code blocks follows the code card policy.
 	 */
 	canEditCard(entry: ResolvedBoardItem): boolean {
 		if (entry.kind !== 'card') return false;
-		const code = entry.card_kind === 'code';
-		if (code && this.codeCards.policy === 'off') return false;
+		const runsCode = entryRunsCode(entry);
+		if (runsCode && this.codeCards.policy === 'off') return false;
 		if (entry.card_scope === 'house') return this.target === 'house' && this.#viewer.isAdmin;
-		return this.target === 'own' && (!code || this.codeCards.canAuthor);
+		return this.target === 'own' && (!runsCode || this.codeCards.canAuthor);
 	}
 
 	/** Puts the inherited layout back in the draft. Returns its Undo. */

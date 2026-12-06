@@ -3,11 +3,12 @@
 // and each block a few lines that fill it in. It is a copy to keep
 // working on by hand or with an agent; the Studio card stays as it was.
 import type { BoardWidth } from '$lib/ui/board/layout';
-import type { CardStock } from '../queries/cards.svelte';
+import type { CardAction, CardPluginCapability, CardStock } from '../queries/cards.svelte';
 import { buttonsOf } from '../visual/blockData';
 import {
 	BREAKPOINTS,
 	RATIO_COLUMNS,
+	VISUAL_LIMITS,
 	allBlocks,
 	allowsFull,
 	type VisualBlock,
@@ -57,7 +58,65 @@ function fixedText(block: VisualBlock): string | null {
 	return null;
 }
 
-function blockMarkup(block: VisualBlock): string {
+interface ExtractedCustomBlock {
+	styles: string[];
+	scripts: string[];
+	markup: string;
+}
+
+const STYLE_TAG_RE = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
+const SCRIPT_TAG_RE = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+const SCRIPT_TYPE_ATTR_RE = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+const JS_SCRIPT_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript']);
+
+function isJsScriptTag(attrs: string): boolean {
+	const match = SCRIPT_TYPE_ATTR_RE.exec(attrs);
+	if (!match) return true;
+	const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim().toLowerCase();
+	return JS_SCRIPT_TYPES.has(raw);
+}
+
+function extractCustomBlockParts(rawHtml: string): ExtractedCustomBlock {
+	const styles: string[] = [];
+	const scripts: string[] = [];
+	const keptDataScripts: string[] = [];
+	let markup = rawHtml.replace(STYLE_TAG_RE, (_m, body: string) => {
+		const trimmed = body.trim();
+		if (trimmed) styles.push(trimmed);
+		return '';
+	});
+	markup = markup.replace(SCRIPT_TAG_RE, (full, attrs: string, body: string) => {
+		if (!isJsScriptTag(attrs)) {
+			const token = `__DN_DATA_SCRIPT_${keptDataScripts.length}__`;
+			keptDataScripts.push(full);
+			return token;
+		}
+		const trimmed = body.trim();
+		if (trimmed) scripts.push(trimmed);
+		return '';
+	});
+	// Guard against stray closing script tags in markup that could break the outer file.
+	markup = markup.replace(/<\/script/gi, '&lt;/script').trim();
+	for (let i = 0; i < keptDataScripts.length; i++) {
+		const token = `__DN_DATA_SCRIPT_${i}__`;
+		const preserved = keptDataScripts[i]!;
+		markup = markup.replace(token, () => preserved);
+	}
+	return { styles, scripts, markup };
+}
+
+function customHeightOf(block: VisualBlock): number {
+	const raw = block.code?.height ?? VISUAL_LIMITS.customDefaultHeight;
+	return Math.min(
+		VISUAL_LIMITS.customMaxHeight,
+		Math.max(VISUAL_LIMITS.customMinHeight, Math.round(raw))
+	);
+}
+
+function blockMarkup(
+	block: VisualBlock,
+	customParts: ReadonlyMap<string, ExtractedCustomBlock>
+): string {
 	// only known words reach the markup, whatever a hand-edited file holds
 	const sizes = (block.show_at ?? []).filter((each) => BREAKPOINTS.includes(each));
 	const at = sizes.length ? ` data-at="${sizes.join(' ')}"` : '';
@@ -74,17 +133,27 @@ function blockMarkup(block: VisualBlock): string {
 			return `<hr class="blk rule${block.options?.look === 'dotted' ? ' dotted' : ''}"${id}${at}>`;
 		case 'cover':
 			return `<img class="dn-cover blk cover ${coverSize(block)}"${id}${at} alt="" data-empty="yes">`;
+		case 'custom': {
+			const h = customHeightOf(block);
+			const body = customParts.get(block.id)?.markup ?? '';
+			return `<div class="blk custom"${id}${at} style="height: ${h}px">${body}</div>`;
+		}
 		default:
 			return `<div class="blk ${block.kind.replace('_', '-')}"${id}${at}></div>`;
 	}
 }
 
-function markup(def: VisualCardDefinition): string {
+function markup(
+	def: VisualCardDefinition,
+	customParts: ReadonlyMap<string, ExtractedCustomBlock>
+): string {
 	return def.bands
 		.map((band) => {
 			const columns = band.columns
 				.map((column) => {
-					const blocks = column.blocks.map((block) => `      ${blockMarkup(block)}`).join('\n');
+					const blocks = column.blocks
+						.map((block) => `      ${blockMarkup(block, customParts)}`)
+						.join('\n');
 					return `    <div class="col">\n${blocks}\n    </div>`;
 				})
 				.join('\n');
@@ -127,6 +196,7 @@ const STYLE = `<style>
   .shelf li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .gig { display: flex; gap: 12px; padding: 8px 12px; border: 1px solid var(--dn-line); border-radius: 12px; }
   .gig b { font-family: var(--font-display); font-weight: 400; font-size: 2rem; line-height: 1; }
+  .custom { overflow: hidden; }
 </style>`;
 
 /** How each read's answer turns into the items blocks show. */
@@ -357,7 +427,7 @@ function fit() {
   const nodes = Array.from(card.querySelectorAll('.blk'));
   for (const node of nodes) {
     const sizes = node.dataset.at ? node.dataset.at.split(' ') : null;
-    const empty = node.dataset.empty === 'yes' || (node.tagName !== 'IMG' && node.tagName !== 'HR' && !node.textContent.trim());
+    const empty = node.dataset.empty === 'yes' || (node.tagName !== 'IMG' && node.tagName !== 'HR' && !node.classList.contains('custom') && !node.textContent.trim());
     node.hidden = (sizes && !sizes.includes(at)) || empty;
   }
   const shown = nodes.filter((node) => !node.hidden);
@@ -380,7 +450,7 @@ function blockPlan(def: VisualCardDefinition) {
 	let primaryTaken = false;
 	return allBlocks(def).flatMap((block) => {
 		const fixed = fixedText(block);
-		if (fixed !== null || block.kind === 'rule') return [];
+		if (fixed !== null || block.kind === 'rule' || block.kind === 'custom') return [];
 		const plan: Record<string, unknown> = { id: block.id, source: block.source ?? null };
 		switch (block.kind) {
 			case 'kicker':
@@ -415,18 +485,47 @@ export function openAsCode(card: EjectInput): string {
 	const sizes: BoardWidth[] = allowsFull(stock)
 		? ['quarter', 'half', 'three_quarter', 'full']
 		: ['quarter', 'half', 'three_quarter'];
-	const reads = [...new Set(def.sources.map((source) => source.read))].sort();
+	const customBlocks = allBlocks(def).filter((block) => block.kind === 'custom' && block.code);
+	const customParts = new Map<string, ExtractedCustomBlock>();
+	const extraStyles: string[] = [];
+	const extraScripts: { id: string; code: string }[] = [];
+
+	const readSet = new Set<string>(def.sources.map((source) => source.read));
 	const buttons = allBlocks(def)
 		.filter((block) => block.kind === 'buttons')
 		.flatMap((block) => buttonsOf(block));
-	const does = [
-		...(buttons.some((each) => each !== 'open') ? ['play'] : []),
-		...(buttons.includes('open') ? ['open'] : [])
-	];
+	const doesSet = new Set<CardAction>([
+		...(buttons.some((each) => each !== 'open') ? (['play'] as const) : []),
+		...(buttons.includes('open') ? (['open'] as const) : [])
+	]);
+	let storage = false;
+	const pluginMap = new Map<string, CardPluginCapability>();
+	const feedSet = new Set<string>();
+
+	for (const block of customBlocks) {
+		const code = block.code;
+		if (!code) continue;
+		for (const read of code.reads ?? []) readSet.add(read);
+		for (const action of code.does ?? []) doesSet.add(action);
+		if (code.storage) storage = true;
+		for (const plugin of code.plugins ?? []) {
+			pluginMap.set(`${plugin.plugin}:${plugin.method}:${plugin.path}`, { ...plugin });
+		}
+		for (const feed of code.feeds ?? []) feedSet.add(feed);
+		const parts = extractCustomBlockParts(code.html);
+		customParts.set(block.id, parts);
+		for (const css of parts.styles) extraStyles.push(`/* Custom block ${block.id} */\n${css}`);
+		for (const js of parts.scripts) extraScripts.push({ id: block.id, code: js });
+	}
+
+	const reads = [...readSet].sort();
+	const does = [...doesSet];
+	const plugins = [...pluginMap.values()];
+	const feeds = [...feedSet].sort();
 	const name = Array.from(card.title.trim() || 'Studio card')
 		.slice(0, TITLE_MAX)
 		.join('');
-	const manifest = {
+	const manifest: Record<string, unknown> = {
 		api: 1,
 		name,
 		description: `Made from the Studio card ${name}.`,
@@ -438,6 +537,10 @@ export function openAsCode(card: EjectInput): string {
 		reads,
 		does
 	};
+	if (storage) manifest.storage = true;
+	if (plugins.length > 0) manifest.plugins = plugins;
+	if (feeds.length > 0) manifest.feeds = feeds;
+
 	const sources = Object.fromEntries(
 		def.sources.map((source) => [
 			source.id,
@@ -449,13 +552,24 @@ export function openAsCode(card: EjectInput): string {
 	);
 	const readers = kinds.map((kind) => READERS[kind]).join('\n');
 	const json = (value: unknown) => JSON.stringify(value, null, 2).replace(/</g, '\\u003c');
+	const styleBlock = extraStyles.length
+		? STYLE.replace('</style>', () => `${extraStyles.join('\n')}\n</style>`)
+		: STYLE;
+	const customScriptSection = extraScripts.length
+		? `\n\n// Custom blocks from Card Studio\n${extraScripts
+				.map(
+					(entry) =>
+						`// Custom block: ${entry.id}\nawait (async () => {\n${entry.code.replace(/<\/script/gi, '<\\/script')}\n})().catch(report);`
+				)
+				.join('\n\n')}`
+		: '';
 
 	return `<script type="application/json" id="dn-card">
 ${json(manifest)}
 </script>
-${STYLE}
+${styleBlock}
 <div class="card" id="card">
-${markup(def)}
+${markup(def, customParts)}
 </div>
 <script type="module">
 const sources = ${json(sources)};
@@ -463,7 +577,7 @@ const blocks = ${json(blockPlan(def))};
 const readers = {
 ${readers}
 };
-${RUNTIME}
+${RUNTIME}${customScriptSection}
 </script>
 `;
 }

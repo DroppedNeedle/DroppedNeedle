@@ -106,10 +106,10 @@
 	const houseCopy = $derived(house && card.scope === 'personal');
 	const settings = $derived(resolveCardSettings(specs, values));
 
+	const runsCode = $derived(card.kind === 'code' || caps.has_custom_code === true);
+
 	// a house card runs for each member as that member: what only admins get, members go without
-	const missed = $derived(
-		house && card.kind === 'code' ? membersMiss(caps, pluginRoutes, adminFeeds) : []
-	);
+	const missed = $derived(house && runsCode ? membersMiss(caps, pluginRoutes, adminFeeds) : []);
 	const intro = $derived(
 		spot ? 'These settings are for this spot only.' : placeIntro({ houseCopy, house, spots })
 	);
@@ -120,7 +120,7 @@
 			? error
 			: spot
 				? ''
-				: card.kind === 'code'
+				: runsCode
 					? `Spot ${spots + 1} of ${card.title} · ${codeSpots + 1} of 4 code cards on ${house ? 'the house layout' : 'this Home'}.`
 					: `Spot ${spots + 1} of ${card.title}.`;
 		bar.disabled = busy;

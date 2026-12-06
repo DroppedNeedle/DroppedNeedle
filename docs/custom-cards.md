@@ -56,8 +56,19 @@ Click a block on the card (or in the **Hierarchy** list on the right) to expand 
 | Gig         | The next show as a ticket: the date in Anton, the artist, venue and city                       | Date and city     |
 | Buttons     | Up to two of Play, Shuffle and Open                                                            | The first         |
 | Rule        | A hairline, a dotted line, or the card's one barcode                                           | The same          |
+| Custom code | A sealed HTML/CSS/JS block (40-480px tall, up to 16 KB) when Code cards are enabled            | The same          |
 
 A card has one acid button: its first Play or Shuffle. Every other button is an outline. A second barcode rule draws as a hairline.
+
+### Custom blocks
+
+When Code cards are enabled for you, **Add block > Pieces > Custom code** adds up to three sealed HTML/CSS/JS blocks (at most 16 KB each, 40-480px tall, 112px by default) inside any Studio card. Double-click the block on the card or click **Edit code** in the Inspector to open the mini Code Studio for that block:
+
+- **Code**: HTML/CSS/JS editor with a 16 KB readout, **Copy skill**, **Replace from paste** (auto-importing any `dn-block` or `dn-card` capability JSON and stripping its `<script>` tag), **Run** (Cmd+Enter or Ctrl+Enter) and the SDK cheat sheet.
+- **Access**: checkboxes for the reads, click-gated actions, storage, plugin routes and named feeds that block may call, plus a one-click **Use card sources** button.
+- **Console**: logs, errors and bridge refusals for that block, with **Copy errors for agent**.
+
+Custom blocks run in the same opaque-origin sealed frame and `window.dn` bridge as Code cards. A Studio card that holds a Custom block follows the same **Code cards** policy, counts toward the 4-code-card limit per board, respects `?nocustomcards=1`, and shows a Trust Receipt during import. Pure Studio cards with no Custom blocks run no code and are unaffected.
 
 ### Sources: one sentence
 
@@ -266,7 +277,7 @@ The frame has its own opaque origin and a content-security policy with nothing t
 
 Calls are limited per card: 30 a minute in bursts of up to 10 and at most 4 at once, covers at 60 a minute, actions at 2 a second, 64 KB a request and 512 KB an answer. A board holds at most four Code cards. A card that doesn't start within 5 seconds, navigates or keeps crashing is stopped with a note and a way to start it again.
 
-If a card breaks Home, open it with `?nocustomcards=1` (for example `https://music.example.com/?nocustomcards=1`): every Code card waits for **Start them**, so you can take the bad one off. Studio cards run no code and are not paused.
+If a card breaks Home, open it with `?nocustomcards=1` (for example `https://music.example.com/?nocustomcards=1`): every Code card and Custom block waits for **Start them**, so you can take the bad one off. Pure Studio cards run no code and are not paused.
 
 ## For admins
 

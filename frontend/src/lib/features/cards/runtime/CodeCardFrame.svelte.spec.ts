@@ -349,9 +349,12 @@ it('permits dn.player.play when triggered by a real click inside the sandboxed i
 		true,
 		expect.any(AbortSignal)
 	);
-	expect(cardConsole.lines('sandbox-click-1').some((line) => line.message === 'clicked=ok')).toBe(
-		true
-	);
+	await expect
+		.poll(
+			() => cardConsole.lines('sandbox-click-1').some((line) => line.message === 'clicked=ok'),
+			{ timeout: 5_000 }
+		)
+		.toBe(true);
 });
 
 it('rejects a forged user_gesture: true when the user clicks a host button outside the card', async () => {

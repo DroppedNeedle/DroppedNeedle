@@ -5,9 +5,12 @@
 // would refuse.
 import type { BoardWidth } from '$lib/ui/board/layout';
 import type {
+	CardAction,
 	CardCapabilities,
+	CardPluginCapability,
 	CardSettingValue,
 	CardStock,
+	CustomBlockCode,
 	VisualBandRatio,
 	VisualBlock,
 	VisualBlockKind,
@@ -17,7 +20,16 @@ import type {
 } from '../queries/cards.svelte';
 import { isCanonicalReadId } from '../runtime/manifest';
 
-export type { VisualBandRatio, VisualBlock, VisualBlockKind, VisualBreakpoint, VisualSource };
+export type {
+	CardAction,
+	CardPluginCapability,
+	CustomBlockCode,
+	VisualBandRatio,
+	VisualBlock,
+	VisualBlockKind,
+	VisualBreakpoint,
+	VisualSource
+};
 
 // The wire leaves out what the server defaults (a band's ratio, a column's
 // blocks, the sources); the Studio works on a copy with every part there.
@@ -53,7 +65,24 @@ export function fromWire(wire: WireDefinition): VisualCardDefinition {
 		bands: wire.bands.map((band) => ({
 			id: band.id,
 			ratio: band.ratio ?? '1',
-			columns: band.columns.map((column) => ({ blocks: [...(column.blocks ?? [])] }))
+			columns: band.columns.map((column) => ({
+				blocks: (column.blocks ?? []).map((block) => ({
+					...block,
+					...(block.code
+						? {
+								code: {
+									html: block.code.html,
+									height: block.code.height ?? VISUAL_LIMITS.customDefaultHeight,
+									reads: [...(block.code.reads ?? [])],
+									does: [...(block.code.does ?? [])],
+									storage: Boolean(block.code.storage),
+									plugins: (block.code.plugins ?? []).map((entry) => ({ ...entry })),
+									feeds: [...(block.code.feeds ?? [])]
+								}
+							}
+						: {})
+				}))
+			}))
 		}))
 	};
 }
@@ -67,7 +96,18 @@ export const VISUAL_LIMITS = {
 	options: 8,
 	text: 200,
 	label: 80,
-	field: 40
+	field: 40,
+	customBlocks: 3,
+	customHtmlBytes: 16_384,
+	customMinHeight: 40,
+	customMaxHeight: 480,
+	customDefaultHeight: 112,
+	maxDefinitionBytes: 65_536,
+	maxStoredDefinitionBytes: 131_200,
+	reads: 8,
+	actions: 6,
+	plugins: 8,
+	feeds: 4
 } as const;
 
 export const RATIOS: readonly VisualBandRatio[] = ['1', '1:1', '2:1', '1:2', '1:1:1'];
@@ -148,6 +188,40 @@ export const INSTANCE_PARAMS: readonly string[] = [
 const LOWER_IDENT = /^[a-z][a-z0-9_]*$/;
 const SAFE_ID = /^[A-Za-z0-9_-]+$/;
 const FIELD = /^[a-z0-9_.]+$/;
+const PLUGIN_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const PLUGIN_PATH = /^[a-z0-9][a-z0-9/_-]{0,63}$/;
+const FEED_SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const VALID_ACTIONS: readonly CardAction[] = [
+	'play',
+	'queue',
+	'control',
+	'open',
+	'favorite',
+	'rate'
+];
+const VALID_ACTION_SET = new Set<string>(VALID_ACTIONS);
+const VALID_METHODS = new Set<string>(['GET', 'POST', 'DELETE']);
+
+function hasDisallowedHtmlControl(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+			if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
+			return true;
+		}
+	}
+	return false;
+}
+
+function isValidPluginPath(path: string): boolean {
+	if (!PLUGIN_PATH.test(path)) return false;
+	if (path.endsWith('/') || path.includes('//')) return false;
+	return path.split('/').every((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+}
+
+function utf8Bytes(text: string): number {
+	return new TextEncoder().encode(text).length;
+}
 
 export function isLowerIdent(raw: string, max: number): boolean {
 	return raw.length >= 1 && raw.length <= max && LOWER_IDENT.test(raw);
@@ -178,6 +252,14 @@ export function allBlocks(def: VisualCardDefinition): VisualBlock[] {
 
 export function blockCount(def: VisualCardDefinition): number {
 	return allBlocks(def).length;
+}
+
+export function customBlockCount(def: VisualCardDefinition): number {
+	return allBlocks(def).filter((block) => block.kind === 'custom').length;
+}
+
+export function hasCustomCode(def: VisualCardDefinition): boolean {
+	return allBlocks(def).some((block) => block.kind === 'custom');
 }
 
 export function placeOf(def: VisualCardDefinition, id: string): BlockPlace | null {
@@ -377,7 +459,12 @@ export function readsPersonal(source: Pick<VisualSource, 'read' | 'params'>): bo
 }
 
 export function usesPersonalSources(def: VisualCardDefinition): boolean {
-	return def.sources.some(readsPersonal);
+	if (def.sources.some(readsPersonal)) return true;
+	return allBlocks(def).some(
+		(block) =>
+			block.kind === 'custom' &&
+			(block.code?.reads ?? []).some((read) => read.startsWith('smart_playlists.'))
+	);
 }
 
 /** Stocks that may sit at full width: paper and torn stay off it. */
@@ -385,20 +472,47 @@ export const allowsFull = (stock: CardStock) => stock !== 'paper' && stock !== '
 
 /** What the server works out for a Studio card. */
 export function visualCapabilities(def: VisualCardDefinition, stock: CardStock): CardCapabilities {
-	const reads = [...new Set(def.sources.map((source) => source.read))].sort();
+	const readSet = new Set<string>(def.sources.map((source) => source.read));
+	const doesSet = new Set<CardAction>();
+	const pluginMap = new Map<string, CardPluginCapability>();
+	const feedSet = new Set<string>();
+	let storage = false;
+	let hasCustom = false;
+
+	for (const block of allBlocks(def)) {
+		if (block.kind !== 'custom') continue;
+		hasCustom = true;
+		const code = block.code;
+		if (!code) continue;
+		for (const read of code.reads ?? []) readSet.add(read);
+		for (const action of code.does ?? []) doesSet.add(action);
+		if (code.storage) storage = true;
+		for (const plugin of code.plugins ?? []) {
+			pluginMap.set(`${plugin.plugin}\0${plugin.method}\0${plugin.path}`, { ...plugin });
+		}
+		for (const feed of code.feeds ?? []) feedSet.add(feed);
+	}
+
+	const reads = [...readSet].sort();
+	const does = VALID_ACTIONS.filter((action) => doesSet.has(action));
+	const plugins = [...pluginMap.entries()]
+		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+		.map(([, entry]) => entry);
+	const feeds = [...feedSet].sort();
 	const sizes: BoardWidth[] = allowsFull(stock)
 		? ['quarter', 'half', 'three_quarter', 'full']
 		: ['quarter', 'half', 'three_quarter'];
 	return {
 		reads,
-		does: [],
-		storage: false,
-		plugins: [],
-		feeds: [],
+		does,
+		storage,
+		plugins,
+		feeds,
 		settings: [],
 		sizes,
 		rows: [1, 2, 3],
-		uses_personal_sources: usesPersonalSources(def)
+		uses_personal_sources: usesPersonalSources(def),
+		has_custom_code: hasCustom
 	};
 }
 
@@ -427,6 +541,7 @@ export function definitionProblem(def: VisualCardDefinition): string | null {
 		return `A visual card must have 1 to ${VISUAL_LIMITS.bands} bands.`;
 	}
 	const sourceIds = new Set<string>();
+	const rollupReads = new Set<string>();
 	for (const source of sources) {
 		if (!isLowerIdent(source.id, 16)) return `Invalid visual source id '${source.id}'.`;
 		if (sourceIds.has(source.id)) return `Duplicate source id '${source.id}'.`;
@@ -440,10 +555,15 @@ export function definitionProblem(def: VisualCardDefinition): string | null {
 		if (source.label && Array.from(source.label.trim()).length > VISUAL_LIMITS.label) {
 			return 'Source label must be at most 80 characters.';
 		}
+		rollupReads.add(source.read);
 	}
 	const bandIds = new Set<string>();
 	const blockIds = new Set<string>();
+	const rollupDoes = new Set<string>();
+	const rollupPlugins = new Set<string>();
+	const rollupFeeds = new Set<string>();
 	let total = 0;
+	let customCount = 0;
 	for (const band of def.bands) {
 		if (!isSafeId(band.id, 32)) return `Invalid band id '${band.id}'.`;
 		if (bandIds.has(band.id)) return `Duplicate band id '${band.id}'.`;
@@ -487,8 +607,99 @@ export function definitionProblem(def: VisualCardDefinition): string | null {
 				}
 				const options = valueProblem(block.options ?? {}, VISUAL_LIMITS.options);
 				if (options) return options;
+				if (block.kind === 'custom') {
+					const code = block.code;
+					if (!code) return `Custom block '${block.id}' must include a code payload.`;
+					customCount += 1;
+					if (customCount > VISUAL_LIMITS.customBlocks) {
+						return `A visual card may hold at most ${VISUAL_LIMITS.customBlocks} custom code blocks.`;
+					}
+					if (code.html.trim().length === 0) {
+						return `Custom block '${block.id}' HTML cannot be empty.`;
+					}
+					if (utf8Bytes(code.html) > VISUAL_LIMITS.customHtmlBytes) {
+						return `Custom block '${block.id}' HTML exceeds the ${VISUAL_LIMITS.customHtmlBytes}-byte limit.`;
+					}
+					if (hasDisallowedHtmlControl(code.html)) {
+						return `Custom block '${block.id}' HTML may not contain control characters other than tab or newline.`;
+					}
+					if (code.height !== undefined && code.height !== null) {
+						if (
+							!Number.isInteger(code.height) ||
+							code.height < VISUAL_LIMITS.customMinHeight ||
+							code.height > VISUAL_LIMITS.customMaxHeight
+						) {
+							return `Custom block '${block.id}' height must be between ${VISUAL_LIMITS.customMinHeight} and ${VISUAL_LIMITS.customMaxHeight} pixels.`;
+						}
+					}
+					const seenReads = new Set<string>();
+					for (const read of code.reads ?? []) {
+						if (!isCanonicalReadId(read)) return `Unknown read feed '${read}'.`;
+						if (seenReads.has(read)) {
+							return `Duplicate read feed '${read}' in custom block '${block.id}'.`;
+						}
+						seenReads.add(read);
+						rollupReads.add(read);
+					}
+					if (rollupReads.size > VISUAL_LIMITS.reads) {
+						return `A visual card may declare at most ${VISUAL_LIMITS.reads} reads.`;
+					}
+					const seenDoes = new Set<string>();
+					for (const action of code.does ?? []) {
+						if (!VALID_ACTION_SET.has(action)) return `Unknown action '${String(action)}'.`;
+						if (seenDoes.has(action)) {
+							return `Custom block '${block.id}' must not repeat actions.`;
+						}
+						seenDoes.add(action);
+						rollupDoes.add(action);
+					}
+					if (rollupDoes.size > VISUAL_LIMITS.actions) {
+						return `A visual card may declare at most ${VISUAL_LIMITS.actions} actions.`;
+					}
+					const seenPlugins = new Set<string>();
+					for (const entry of code.plugins ?? []) {
+						if (!PLUGIN_NAME.test(entry.plugin)) {
+							return `Invalid plugin name '${entry.plugin}'.`;
+						}
+						if (!VALID_METHODS.has(entry.method)) {
+							return `Invalid plugin method '${String(entry.method)}'.`;
+						}
+						if (!isValidPluginPath(entry.path)) {
+							return `Invalid plugin path '${entry.path}'.`;
+						}
+						const key = `${entry.plugin}:${entry.method}:${entry.path}`;
+						if (seenPlugins.has(key)) {
+							return `Custom block '${block.id}' must not repeat the same plugin route.`;
+						}
+						seenPlugins.add(key);
+						rollupPlugins.add(key);
+					}
+					if (rollupPlugins.size > VISUAL_LIMITS.plugins) {
+						return `A visual card may declare at most ${VISUAL_LIMITS.plugins} plugin routes.`;
+					}
+					const seenFeeds = new Set<string>();
+					for (const slug of code.feeds ?? []) {
+						if (!FEED_SLUG.test(slug)) return `Invalid feed slug '${slug}'.`;
+						if (seenFeeds.has(slug)) {
+							return `Duplicate feed slug '${slug}' in custom block '${block.id}'.`;
+						}
+						seenFeeds.add(slug);
+						rollupFeeds.add(slug);
+					}
+					if (rollupFeeds.size > VISUAL_LIMITS.feeds) {
+						return `A visual card may declare at most ${VISUAL_LIMITS.feeds} named feeds.`;
+					}
+				} else if (block.code !== undefined && block.code !== null) {
+					return 'Only custom blocks may carry a code payload.';
+				}
 			}
 		}
+	}
+	const maxJsonBytes =
+		customCount > 0 ? VISUAL_LIMITS.maxStoredDefinitionBytes : VISUAL_LIMITS.maxDefinitionBytes;
+	const serializedBytes = utf8Bytes(JSON.stringify({ kind: 'visual', ...cleanDefinition(def) }));
+	if (serializedBytes > maxJsonBytes) {
+		return `Card definition exceeds the ${maxJsonBytes}-byte storage limit.`;
 	}
 	return null;
 }
@@ -514,6 +725,19 @@ export function cleanDefinition(def: VisualCardDefinition): VisualCardDefinition
 			delete block.show_at;
 		}
 		if (block.options && Object.keys(block.options).length === 0) delete block.options;
+		if (block.kind !== 'custom') {
+			delete block.code;
+		} else if (block.code) {
+			block.code = {
+				html: block.code.html,
+				height: block.code.height ?? VISUAL_LIMITS.customDefaultHeight,
+				reads: [...(block.code.reads ?? [])],
+				does: [...(block.code.does ?? [])],
+				storage: Boolean(block.code.storage),
+				plugins: (block.code.plugins ?? []).map((entry) => ({ ...entry })),
+				feeds: [...(block.code.feeds ?? [])]
+			};
+		}
 	}
 	return copy;
 }
@@ -569,6 +793,36 @@ const isValueMap = (value: unknown) =>
 const isOptionalText = (value: unknown) =>
 	value === undefined || value === null || typeof value === 'string';
 
+const isStringArray = (value: unknown) =>
+	value === undefined ||
+	(Array.isArray(value) && value.every((entry) => typeof entry === 'string'));
+
+function isCustomCodeShape(value: unknown): boolean {
+	if (value === undefined || value === null) return true;
+	if (!isRecord(value) || typeof value.html !== 'string') return false;
+	if (value.height !== undefined && value.height !== null && typeof value.height !== 'number') {
+		return false;
+	}
+	if (!isStringArray(value.reads) || !isStringArray(value.does) || !isStringArray(value.feeds)) {
+		return false;
+	}
+	if (value.storage !== undefined && typeof value.storage !== 'boolean') return false;
+	if (value.plugins !== undefined) {
+		if (!Array.isArray(value.plugins)) return false;
+		for (const entry of value.plugins) {
+			if (
+				!isRecord(entry) ||
+				typeof entry.plugin !== 'string' ||
+				typeof entry.method !== 'string' ||
+				typeof entry.path !== 'string'
+			) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 /** What is wrong with the shape of a file's layout, before any of it is read; null when nothing. */
 function shapeProblem(wire: unknown): string | null {
 	if (!isRecord(wire) || !Array.isArray(wire.bands)) return 'This card has no layout.';
@@ -618,6 +872,9 @@ function shapeProblem(wire: unknown): string | null {
 						block.show_at.some((at) => !BREAKPOINTS.includes(at as VisualBreakpoint)))
 				) {
 					return "This card's blocks can't be read.";
+				}
+				if (!isCustomCodeShape(block.code)) {
+					return "This card's custom block can't be read.";
 				}
 			}
 		}

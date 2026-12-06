@@ -26,8 +26,14 @@
 
 	let { draft, at, onedit }: Props = $props();
 
-	const summary = (block: VisualBlock) =>
-		block.text?.trim() || (block.source ? `Source ${block.source.toUpperCase()}` : '');
+	const summary = (block: VisualBlock) => {
+		if (block.kind === 'custom') {
+			const h = block.code?.height ?? 112;
+			const reads = block.code?.reads?.length ?? 0;
+			return `${h}px · ${reads === 0 ? 'No reads' : `${reads} ${reads === 1 ? 'read' : 'reads'}`}`;
+		}
+		return block.text?.trim() || (block.source ? `Source ${block.source.toUpperCase()}` : '');
+	};
 </script>
 
 <div class="dn-studio-slips">

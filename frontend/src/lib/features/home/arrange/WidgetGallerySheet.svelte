@@ -216,7 +216,9 @@
 	}
 
 	function placeBlockedFor(card: PlaceableCard): string {
-		if (card.kind === 'code' && codeSpotsFull) return codeSpotsFull;
+		if ((card.kind === 'code' || card.capabilities.has_custom_code === true) && codeSpotsFull) {
+			return codeSpotsFull;
+		}
 		return boardFull;
 	}
 
@@ -549,7 +551,11 @@
 							scope={house ? 'house' : 'personal'}
 							spots={view.cardId ? session.cardSpots(view.cardId) : 0}
 							placeBlocked={view.cardId ? '' : boardFull}
+							codePlaceBlocked={view.cardId ? '' : codeSpotsFull || boardFull}
 							codeOn={codeCards.canAuthor && codeCards.policy !== 'off'}
+							cspEnforced={codeCards.cspEnforced}
+							pluginRoutes={cardRoutes}
+							namedFeeds={cardFeeds}
 							onsaved={cardSaved}
 							onejected={cardEjected}
 						/>

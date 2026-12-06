@@ -13,6 +13,7 @@ import {
 	blockCount,
 	cleanDefinition,
 	copyOf,
+	customBlockCount,
 	duplicateBlock,
 	insertBlock,
 	moveAcross,
@@ -28,6 +29,7 @@ import {
 	sourceById,
 	sourceLetter,
 	type BlockPlace,
+	type CustomBlockCode,
 	type VisualBandRatio,
 	type VisualBlock,
 	type VisualBlockKind,
@@ -85,6 +87,41 @@ export const RATIO_LABELS: Record<VisualBandRatio, string> = {
 
 export const suits = (block: VisualBlockKind, kind: SourceKind | null) =>
 	Boolean(kind && READS_FOR[block]?.(kind));
+
+export const DEFAULT_CUSTOM_BLOCK_HTML = `<style>
+  .blk-box {
+    display: grid;
+    gap: 4px;
+    align-content: center;
+    height: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--dn-line);
+    border-radius: var(--radius-field, 8px);
+    box-sizing: border-box;
+  }
+  .blk-meta {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--dn-muted);
+  }
+</style>
+<div class="blk-box">
+  <p class="dn-kicker">Custom block</p>
+  <p class="dn-title" id="heading">Ready to code</p>
+  <p class="blk-meta" id="meta"></p>
+</div>
+<script type="module">
+  const meta = document.getElementById('meta');
+  function draw() {
+    const { w, h, look } = dn.size;
+    meta.textContent = w + ' x ' + h + ' · ' + look + ' · ' + dn.theme.name;
+  }
+  dn.on('size', draw);
+  dn.on('theme', draw);
+  draw();
+</script>`;
 
 /** The fields a card is saved with, as the server compares them. */
 export interface StudioFields {
@@ -293,6 +330,18 @@ export class StudioDraft {
 			case 'rule':
 				block.options = { look: 'hairline' };
 				break;
+			case 'custom':
+				block.text = 'Custom block';
+				block.code = {
+					html: DEFAULT_CUSTOM_BLOCK_HTML,
+					height: VISUAL_LIMITS.customDefaultHeight,
+					reads: [],
+					does: [],
+					storage: false,
+					plugins: [],
+					feeds: []
+				};
+				break;
 		}
 		return block;
 	}
@@ -308,6 +357,10 @@ export class StudioDraft {
 	add(kind: VisualBlockKind, at?: BlockPlace): VisualBlock | null {
 		if (blockCount(this.definition) >= VISUAL_LIMITS.blocks) {
 			this.status = `A card holds ${VISUAL_LIMITS.blocks} blocks. Delete one first.`;
+			return null;
+		}
+		if (kind === 'custom' && customBlockCount(this.definition) >= VISUAL_LIMITS.customBlocks) {
+			this.status = `A Studio card holds ${VISUAL_LIMITS.customBlocks} custom blocks at most.`;
 			return null;
 		}
 		const place = at ?? this.#below();
@@ -335,6 +388,14 @@ export class StudioDraft {
 	}
 
 	duplicate(id: string) {
+		const target = blockById(this.definition, id);
+		if (
+			target?.kind === 'custom' &&
+			customBlockCount(this.definition) >= VISUAL_LIMITS.customBlocks
+		) {
+			this.status = `A Studio card holds ${VISUAL_LIMITS.customBlocks} custom blocks at most.`;
+			return;
+		}
 		const copy = duplicateBlock(this.definition, id);
 		if (!copy) {
 			this.status = 'No room for a copy in that column.';
@@ -449,6 +510,21 @@ export class StudioDraft {
 		if (value === null) delete options[key];
 		else options[key] = value;
 		block.options = options;
+	}
+
+	updateCustomCode(id: string, patch: Partial<CustomBlockCode>) {
+		const block = blockById(this.definition, id);
+		if (!block || block.kind !== 'custom') return;
+		const current: CustomBlockCode = block.code ?? {
+			html: DEFAULT_CUSTOM_BLOCK_HTML,
+			height: VISUAL_LIMITS.customDefaultHeight,
+			reads: [],
+			does: [],
+			storage: false,
+			plugins: [],
+			feeds: []
+		};
+		block.code = { ...current, ...patch };
 	}
 
 	// ---- bands ----

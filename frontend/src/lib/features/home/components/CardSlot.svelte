@@ -27,12 +27,15 @@
 
 	interface VisualWidgetProps {
 		cardId: string;
+		spotId?: string;
 		contentHash: string | null;
 		title: string;
 		stock: NonNullable<CardSpotEntry['card_stock']>;
 		width: CardSpotEntry['width'];
 		rows: number;
 		look: BoardLook;
+		cspEnforced?: boolean;
+		arranging?: boolean;
 	}
 
 	interface Props {
@@ -124,12 +127,15 @@
 	{#if VisualWidget}
 		<VisualWidget
 			cardId={entry.card_id}
+			spotId={entry.id}
 			contentHash={entry.card_hash ?? null}
 			{title}
 			stock={entry.card_stock ?? 'plain'}
 			width={entry.width}
 			rows={clampedRows}
 			{look}
+			{cspEnforced}
+			{arranging}
 		/>
 	{:else if loadFailed}
 		<div class="dn-slot-fallback" style:height={slotHeight} role="alert">

@@ -27,6 +27,7 @@
 	import { createStudioChoices } from '../studio/choices.svelte';
 	import { createVisualData } from '../visual/data.svelte';
 	import {
+		hasCustomCode,
 		needsBinding,
 		parsePortableCard,
 		sourceById,
@@ -34,7 +35,13 @@
 	} from '../visual/document';
 	import ReviewCard from './ReviewCard.svelte';
 	import ReviewStudioCard, { type Binding } from './ReviewStudioCard.svelte';
-	import { CARD_FILES, IMPORT_HINT, PASTED_NAME } from './copy';
+	import {
+		CARD_FILES,
+		IMPORT_CUSTOM_ADMIN_ONLY,
+		IMPORT_CUSTOM_OFF,
+		IMPORT_HINT,
+		PASTED_NAME
+	} from './copy';
 	import type { SkillNamedFeed } from '../make/agentSkill';
 	import type { CardRouteState } from '../state/sources';
 
@@ -112,6 +119,10 @@
 		const found = parsePortableCard(text);
 		if (!found.ok) {
 			status = found.message;
+			return;
+		}
+		if (hasCustomCode(found.card.definition) && !codeCards.canAuthor) {
+			status = codeCards.policy === 'off' ? IMPORT_CUSTOM_OFF : IMPORT_CUSTOM_ADMIN_ONLY;
 			return;
 		}
 		const bindings: Binding[] = found.card.definition.sources.flatMap((source) => {
@@ -192,7 +203,7 @@
 		bar.run = keep;
 	});
 
-	onDestroy(() => cardConsole.clear(reviewId));
+	onDestroy(() => cardConsole.clearPrefix(reviewId));
 </script>
 
 <svelte:window
@@ -212,6 +223,11 @@
 		bindings={studio.bindings}
 		data={studioData}
 		smartLists={choices.smartLists}
+		consoleCardId={reviewId}
+		{cspEnforced}
+		{isAdmin}
+		{pluginRoutes}
+		{namedFeeds}
 		onbind={bind}
 	/>
 {:else if review && parsed}

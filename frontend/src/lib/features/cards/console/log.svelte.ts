@@ -60,17 +60,26 @@ function createCardConsoleStore() {
 		},
 
 		errorCount(cardId: string): number {
-			const list = buckets.get(cardId);
-			if (!list) return 0;
 			let count = 0;
-			for (const entry of list) {
-				if (entry.level === 'error') count += 1;
+			const prefix = `${cardId}:`;
+			for (const [key, list] of buckets) {
+				if (key !== cardId && !key.startsWith(prefix)) continue;
+				for (const entry of list) {
+					if (entry.level === 'error') count += 1;
+				}
 			}
 			return count;
 		},
 
 		clear(cardId: string): void {
 			buckets.delete(cardId);
+		},
+
+		clearPrefix(prefix: string): void {
+			const colon = `${prefix}:`;
+			for (const key of Array.from(buckets.keys())) {
+				if (key === prefix || key.startsWith(colon)) buckets.delete(key);
+			}
 		},
 
 		clearAll(): void {

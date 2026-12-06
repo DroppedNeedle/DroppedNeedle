@@ -56,6 +56,10 @@
 		phone?: boolean;
 		/** Changes when a proof switches its own theme, so the frame takes it. */
 		themeKey?: string;
+		/** Optional explicit host height CSS (e.g. "112px" for a custom Studio block). */
+		heightCss?: string;
+		/** Optional Console bucket key (defaults to `cardId`). */
+		consoleId?: string;
 		onready?: () => void;
 		onfault?: (reason: string) => void;
 	}
@@ -78,6 +82,8 @@
 		bridgeDeps,
 		phone,
 		themeKey = '',
+		heightCss,
+		consoleId,
 		onready,
 		onfault
 	}: Props = $props();
@@ -93,9 +99,12 @@
 
 	const effectiveRuntimeUrl = $derived(runtimeUrl ?? cardRuntimeUrl());
 	const plateHeight = $derived(plateHeightCss(rows));
+	const hostHeight = $derived(heightCss ?? plateHeight);
 	const readsPlayerNow = $derived((capabilities.reads ?? []).includes('player.now'));
 	const capsKey = $derived(JSON.stringify(capabilities));
-	const contentRevisionKey = $derived(`${cardId}\0${spotId}\0${html}\0${capsKey}`);
+	const contentRevisionKey = $derived(
+		`${cardId}\0${consoleId ?? ''}\0${spotId}\0${html}\0${capsKey}`
+	);
 	const iframeKey = $derived(`${reloadEpoch}:${contentRevisionKey}`);
 
 	let port: MessagePort | null = null;
@@ -282,20 +291,24 @@
 	});
 
 	// Lifecycle for one iframe boot epoch (handshake + watchdog + bridge host).
+	// Read only `reloadEpoch`, `iframeKey`, `shouldMount`, and `fault` reactively
+	// so parent wrapper prop re-evaluations (e.g. theme/rows switches) never tear
+	// down a live MessagePort without `{#key iframeKey}` also remounting the iframe.
 	$effect(() => {
 		const _epoch = reloadEpoch;
 		const _frameKey = iframeKey;
 		const mount = shouldMount;
 		const hasFault = fault !== null;
-		const currentCardId = cardId;
-		const currentSpotId = spotId;
-		const timeoutMs = bootTimeoutMs;
 		void _epoch;
 		void _frameKey;
 
 		if (!mount || hasFault) return;
 
 		return untrack(() => {
+			const currentCardId = cardId;
+			const currentConsoleId = consoleId;
+			const currentSpotId = spotId;
+			const timeoutMs = bootTimeoutMs;
 			const currentCaps = capabilities;
 			if (!cardSafeStart.beginBoot(currentSpotId)) {
 				pausedForCrash = true;
@@ -308,6 +321,7 @@
 
 			const hostBridge = createCardBridgeHost({
 				cardId: currentCardId,
+				consoleId: currentConsoleId,
 				capabilities: currentCaps,
 				hasRecentHostGesture,
 				deps: bridgeDeps,
@@ -380,6 +394,7 @@
 		void _r;
 		void _l;
 		void phone;
+		void hostHeight;
 		if (!el || !isReady) return;
 
 		return untrack(() => {
@@ -478,7 +493,7 @@
 	});
 </script>
 
-<div bind:this={containerEl} class="dn-code-frame-host" style:height={plateHeight}>
+<div bind:this={containerEl} class="dn-code-frame-host" style:height={hostHeight}>
 	{#if pausedForCrash}
 		<div class="dn-code-plate-state" role="status">
 			<p class="dn-code-plate-title">{title}</p>
@@ -586,7 +601,7 @@
 	.dn-code-skeleton-bar {
 		height: 0.875rem;
 		border-radius: var(--radius-selector, 0.25rem);
-		background: color-mix(in oklab, var(--color-base-content) 10%, transparent);
+		background: color-mix(in oklab, currentColor 10%, transparent);
 	}
 
 	.dn-code-skeleton-bar--short {

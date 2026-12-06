@@ -72,9 +72,12 @@
 		return answer.items.filter((card) => card.scope === 'house').length >= answer.limits.max_house;
 	});
 
-	/** Why a Code card does not run for this viewer here. */
+	const runsCode = (card: CustomCardSummary) =>
+		card.kind === 'code' || card.capabilities.has_custom_code === true;
+
+	/** Why a Code card (or Studio card with custom code) does not run for this viewer here. */
 	function offLine(card: CustomCardSummary): string {
-		if (card.kind !== 'code') return '';
+		if (!runsCode(card)) return '';
 		if (codeCards.policy === 'off') return 'Code cards are off';
 		if (codeCards.policy === 'admins_only' && !isAdmin && card.scope === 'personal') {
 			return 'Admin-only here';
@@ -89,23 +92,23 @@
 		if (house && card.capabilities.uses_personal_sources) {
 			return 'Personal smart lists stay on your own Home.';
 		}
-		if (card.kind === 'code' && codeSpots >= 4) {
+		if (runsCode(card) && codeSpots >= 4) {
 			return `4 of 4 code cards on ${house ? 'the house layout' : 'this Home'}. Take one off first.`;
 		}
 		if (house && card.scope === 'personal' && houseFull) {
 			return 'The house holds all the cards it can. Delete one to place another.';
 		}
-		// a house Code card a member places runs their own copy of code; a Studio card runs none
-		if (card.kind === 'code' && card.scope === 'house' && !house && !isAdmin) {
+		// a house card that runs code needs code permission or presence on the house layout
+		if (runsCode(card) && card.scope === 'house' && !house && !isAdmin) {
 			const allowed = codeCards.policy === 'all_users' || houseCardIds.has(card.id);
 			if (!allowed) return 'Only an admin can place this one.';
 		}
 		return '';
 	}
 
-	/** A Studio card runs no code, so the code card policy never stops its edit. */
+	/** A pure Studio card runs no code; one with custom code follows the code card policy. */
 	function canEdit(card: CustomCardSummary): boolean {
-		const code = card.kind === 'code';
+		const code = runsCode(card);
 		if (code && codeCards.policy === 'off') return false;
 		if (card.scope === 'house') return house && isAdmin;
 		return !code || codeCards.canAuthor;

@@ -6,7 +6,13 @@
 -->
 <script lang="ts">
 	import Button from '$lib/ui/Button.svelte';
-	import { BLOCK_LABELS, type BlockPlace, type VisualBlockKind } from '../visual/document';
+	import {
+		BLOCK_LABELS,
+		VISUAL_LIMITS,
+		customBlockCount,
+		type BlockPlace,
+		type VisualBlockKind
+	} from '../visual/document';
 	import { BLOCK_ICONS } from './blockIcons';
 	import type { StudioDraft } from './studio.svelte';
 
@@ -14,18 +20,24 @@
 		draft: StudioDraft;
 		/** Optional target slot; defaults to right below the selected block. */
 		at?: BlockPlace;
+		/** Code cards are allowed for this viewer; shows the Custom code block. */
+		codeOn?: boolean;
 		/** Called once a block is added (closes the tray or phone sub-view). */
 		onadded?: () => void;
 	}
 
-	let { draft, at = undefined, onadded }: Props = $props();
+	let { draft, at = undefined, codeOn = false, onadded }: Props = $props();
 
-	const GROUPS: { label: string; cols: 2 | 3; kinds: VisualBlockKind[] }[] = [
+	const customFull = $derived(customBlockCount(draft.definition) >= VISUAL_LIMITS.customBlocks);
+
+	const groups = $derived<{ label: string; cols: 2 | 3; kinds: VisualBlockKind[] }[]>([
 		{ label: 'Words', cols: 3, kinds: ['kicker', 'headline', 'note'] },
 		{ label: 'Figures', cols: 3, kinds: ['figure', 'meter', 'tags'] },
 		{ label: 'Music', cols: 2, kinds: ['cover', 'shelf', 'now_playing', 'gig'] },
-		{ label: 'Pieces', cols: 2, kinds: ['buttons', 'rule'] }
-	];
+		codeOn
+			? { label: 'Pieces', cols: 3, kinds: ['buttons', 'rule', 'custom'] }
+			: { label: 'Pieces', cols: 2, kinds: ['buttons', 'rule'] }
+	]);
 
 	function add(kind: VisualBlockKind) {
 		if (draft.add(kind, at)) onadded?.();
@@ -33,7 +45,7 @@
 </script>
 
 <div class="dn-studio-picker">
-	{#each GROUPS as group (group.label)}
+	{#each groups as group (group.label)}
 		<div class="dn-studio-picker__group">
 			<p class="dn-studio-group">{group.label}</p>
 			<div class="dn-studio-picker__blocks" class:is-three={group.cols === 3}>
@@ -43,6 +55,7 @@
 						size="xs"
 						icon={BLOCK_ICONS[kind]}
 						class="justify-start"
+						disabled={kind === 'custom' && customFull}
 						onclick={() => add(kind)}
 					>
 						{BLOCK_LABELS[kind]}

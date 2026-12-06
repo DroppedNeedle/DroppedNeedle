@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { StudioDraft } from './studio.svelte';
+import { clampPatchToCardCaps, parseBlockPaste } from './blockPaste';
+import { DEFAULT_CUSTOM_BLOCK_HTML, StudioDraft } from './studio.svelte';
 
 function threeBlockDraft(): StudioDraft {
 	const draft = new StudioDraft();
@@ -104,5 +105,135 @@ describe('StudioDraft new Shelf source default', () => {
 		expect(cover?.source).toBe('a');
 		expect(coverDraft.definition.sources[0]?.read).toBe('library.albums');
 		expect(coverDraft.definition.sources[0]?.params?.limit).toBe(1);
+	});
+});
+
+describe('StudioDraft custom code blocks', () => {
+	it('adds and duplicates custom blocks up to the 3-block cap and updates code reactively', () => {
+		const draft = new StudioDraft();
+		const b1 = draft.add('custom');
+		expect(b1?.kind).toBe('custom');
+		expect(b1?.text).toBe('Custom block');
+		expect(b1?.code?.html).toBe(DEFAULT_CUSTOM_BLOCK_HTML);
+		expect(b1?.code?.height).toBe(112);
+
+		draft.updateCustomCode(b1!.id, {
+			height: 168,
+			reads: ['library.stats'],
+			does: ['play'],
+			storage: true
+		});
+		expect(draft.block?.code?.height).toBe(168);
+		expect(draft.block?.code?.reads).toEqual(['library.stats']);
+		expect(draft.block?.code?.does).toEqual(['play']);
+		expect(draft.block?.code?.storage).toBe(true);
+
+		expect(draft.add('custom')).not.toBeNull();
+		draft.duplicate(b1!.id);
+		expect(draft.definition.bands[0]!.columns[0]!.blocks).toHaveLength(3);
+
+		// Fourth add or duplicate is refused with the clear cap message.
+		expect(draft.add('custom')).toBeNull();
+		expect(draft.status).toBe('A Studio card holds 3 custom blocks at most.');
+		draft.duplicate(b1!.id);
+		expect(draft.definition.bands[0]!.columns[0]!.blocks).toHaveLength(3);
+		expect(draft.status).toBe('A Studio card holds 3 custom blocks at most.');
+	});
+
+	it('imports capabilities from a pasted dn-block manifest and strips the script tag', () => {
+		const pasted = `Here is your block:
+\`\`\`html
+<script type="application/json" id="dn-block">
+{
+  "height": 168,
+  "reads": ["library.stats", "smart_playlists.list", "admin.health"],
+  "does": ["play"],
+  "storage": true,
+  "feeds": ["news"]
+}
+</script>
+<div id="out">Hi</div>
+\`\`\``;
+
+		const res = parseBlockPaste(pasted, { house: true, isAdmin: false });
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+		expect(res.importedManifest).toBe(true);
+		expect(res.html).toBe('<div id="out">Hi</div>');
+		expect(res.patch.height).toBe(168);
+		// House + non-admin strips smart_playlists.* and admin.* automatically.
+		expect(res.patch.reads).toEqual(['library.stats']);
+		expect(res.patch.does).toEqual(['play']);
+		expect(res.patch.storage).toBe(true);
+		expect(res.patch.feeds).toEqual(['news']);
+	});
+
+	it('clamps pasted reads, plugins, and feeds to card-wide caps without over-counting duplicate sources', () => {
+		const clamped = clampPatchToCardCaps(
+			{
+				reads: [
+					'library.stats',
+					'library.artists',
+					'library.tracks',
+					'library.genres',
+					'library.decades',
+					'library.formats',
+					'player.now',
+					'discover.pick'
+				],
+				plugins: Array.from({ length: 4 }, (_, i) => ({
+					plugin: 'demo',
+					method: 'GET' as const,
+					path: `p${i}`
+				})),
+				feeds: ['f1', 'f2', 'f3', 'f4']
+			},
+			{
+				version: 1,
+				// Two sources both read `library.albums`; deduplicated they take 1 of 8 read slots.
+				sources: [
+					{ id: 'a', read: 'library.albums', params: {} },
+					{ id: 'b', read: 'library.albums', params: {} }
+				],
+				bands: [
+					{
+						id: 'band1',
+						ratio: '1',
+						columns: [
+							{
+								blocks: [
+									{
+										id: 'c1',
+										kind: 'custom',
+										code: {
+											html: '<div>other</div>',
+											height: 112,
+											reads: [],
+											does: [],
+											storage: false,
+											plugins: Array.from({ length: 6 }, (_, i) => ({
+												plugin: 'other',
+												method: 'GET' as const,
+												path: `o${i}`
+											})),
+											feeds: ['existing-a', 'existing-b']
+										}
+									},
+									{ id: 'c2', kind: 'custom', code: { html: '<div>target</div>', height: 112 } }
+								]
+							}
+						]
+					}
+				]
+			},
+			'c2'
+		);
+
+		// 1 unique read from sources -> 7 new reads fit (out of 8 pasted).
+		expect(clamped.reads).toHaveLength(7);
+		// 6 plugins on c1 -> 2 new plugins fit (cap 8).
+		expect(clamped.plugins).toHaveLength(2);
+		// 2 feeds on c1 -> 2 new feeds fit (cap 4).
+		expect(clamped.feeds).toEqual(['f1', 'f2']);
 	});
 });
