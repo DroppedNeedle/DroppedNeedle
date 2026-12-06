@@ -80,6 +80,8 @@ function routes(answer: Layout) {
 		'GET /api/v3/library/stats': LOADING,
 		'GET /api/v3/library/activity': LOADING,
 		'GET /api/v3/me/year-in-review': LOADING,
+		'GET /api/v3/plugins/card-routes': { routes: [] },
+		'GET /api/v3/custom-cards/feeds': { feeds: [] },
 		'POST /api/v3/discover/activity': LOADING
 	});
 }

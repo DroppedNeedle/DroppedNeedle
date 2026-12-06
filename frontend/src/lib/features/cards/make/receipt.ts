@@ -5,17 +5,26 @@
 import type { ReceiptSection } from '$lib/ui/Receipt.svelte';
 import type { CardAction, CardCapabilities } from '../queries/cards.svelte';
 import { ACTION_REGISTRY, READ_FEED_REGISTRY, isCanonicalReadId } from '../runtime/manifest';
-import type { SkillNamedFeed, SkillPluginRoute } from './agentSkill';
+import type { SkillNamedFeed } from './agentSkill';
+import { pluginStatus, type CardRouteState, type PluginRouteStatus } from '../state/sources';
 
 export interface ReceiptContext {
 	isAdmin: boolean;
 	/** A house card: personal reads answer nothing on it. */
 	house: boolean;
-	/** Plugin routes an admin allowed for cards; none until they are listed. */
-	pluginRoutes?: readonly SkillPluginRoute[];
+	/** Plugin routes offered to cards, as this viewer sees them; none until they are listed. */
+	pluginRoutes?: readonly CardRouteState[];
 	/** Named feeds this viewer may read; none until they are listed. */
 	namedFeeds?: readonly SkillNamedFeed[];
 }
+
+/** The mark on a plugin row the card cannot use here. */
+export const ROUTE_MARKS: Record<Exclude<PluginRouteStatus, 'ok'>, string> = {
+	off: 'OFF',
+	not_allowed: 'NOT ALLOWED',
+	admins_only: 'ADMINS ONLY',
+	unavailable: 'UNAVAILABLE'
+};
 
 export const CANT_LINES = [
 	'Reach the internet itself',
@@ -59,17 +68,14 @@ export function receiptSections(caps: CardCapabilities, ctx: ReceiptContext): Re
 
 	const plugins = caps.plugins ?? [];
 	if (plugins.length) {
-		const allowed = new Set(
-			(ctx.pluginRoutes ?? []).map((route) => `${route.plugin}:${route.method}:${route.path}`)
-		);
 		sections.push({
 			head: 'Plugin',
 			rows: plugins.map((route) => {
 				const verb = PLUGIN_VERBS[route.method as keyof typeof PLUGIN_VERBS] ?? 'calls';
-				const ok = allowed.has(`${route.plugin}:${route.method}:${route.path}`);
+				const status = pluginStatus(route, ctx.pluginRoutes ?? [], ctx.isAdmin);
 				return {
 					label: `${route.plugin}: ${verb} ${route.path}`,
-					values: ok ? [] : ['NOT ALLOWED']
+					values: status === 'ok' ? [] : [ROUTE_MARKS[status]]
 				};
 			})
 		});
@@ -91,6 +97,13 @@ export function receiptSections(caps: CardCapabilities, ctx: ReceiptContext): Re
 
 	sections.push({ head: "Can't", rows: CANT_LINES.map((label) => ({ label, values: [] })) });
 	return sections;
+}
+
+/** A plugin row an admin can put right by allowing its route in Settings. */
+export function receiptNeedsAllow(sections: readonly ReceiptSection[]): boolean {
+	return sections.some((section) =>
+		(section.rows ?? []).some((row) => row.values.includes(ROUTE_MARKS.not_allowed))
+	);
 }
 
 /** True when a row says this viewer or server cannot give the card something it asks for. */

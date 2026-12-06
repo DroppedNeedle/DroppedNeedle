@@ -34,7 +34,8 @@
 		"queries/cards.svelte.ts",
 		"runtime/CodeCardWidget.svelte",
 		"runtime/plate.ts",
-		"state/sheetBar.svelte.ts"
+		"state/sheetBar.svelte.ts",
+		"state/sources.ts"
 	],
 	"discover": [
 		"components/DiscoverTeaserBand.svelte",

@@ -5,6 +5,7 @@
 // the person's library sits in a spot of its own, with its own settings; a
 // card deleted while arranging leaves every spot at once.
 import { cardConsole } from '$lib/features/cards/console/log.svelte';
+import { offNote, type CardSources } from '$lib/features/cards/state/sources';
 import type {
 	CardSettingValue,
 	CodeCardsPolicy,
@@ -107,6 +108,8 @@ export class HomeArrangeSession {
 	readonly #viewer: ArrangeStart['viewer'];
 
 	items = $state.raw<HomeBoardItem[]>([]);
+	/** The plugin routes and named feeds cards may call, as this viewer sees them; unknown until read. */
+	sources = $state.raw<CardSources | null>(null);
 	hidden = $state.raw<BuiltinHomeWidget[]>([]);
 	showYear = $state(true);
 	/** Widgets added since the sheet opened, to slap in when it closes. */
@@ -441,9 +444,18 @@ export class HomeArrangeSession {
 		if (entry.kind !== 'card') return {};
 		const code = entry.card_kind === 'code';
 		const errors = code ? cardConsole.errorCount(entry.card_id) : 0;
+		const sources = this.sources;
+		// with code cards off nothing runs, so no source is singled out as off
+		const off =
+			code && this.codeCards.policy !== 'off' && entry.available && sources
+				? offNote(entry.card_capabilities, sources.routes, sources.feeds, this.#viewer.isAdmin)
+				: '';
+		const note = [errors ? `${errors} ${errors === 1 ? 'error' : 'errors'} - Console` : '', off]
+			.filter(Boolean)
+			.join(' · ');
 		return {
 			tapeTag: code ? 'Code card' : 'Studio card',
-			tapeNote: errors ? `${errors} ${errors === 1 ? 'error' : 'errors'} - Console` : undefined,
+			tapeNote: note || undefined,
 			editableCustom: this.spotHasSettings(entry) || this.canEditCard(entry)
 		};
 	}

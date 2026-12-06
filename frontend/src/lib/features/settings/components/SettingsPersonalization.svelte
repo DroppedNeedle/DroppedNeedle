@@ -4,11 +4,13 @@
 	layout in a line of real facts with the way to edit it, and, while House
 	default is the saved mode, resetting everyone who arranged their own Home
 	back to the house layout. Below it, custom cards: who may make Code
-	cards, saved on their own.
+	cards and the plugin routes they may call, saved on their own, then
+	the named feeds cards read, each saved on its own.
 -->
 <script lang="ts">
 	import { LayoutDashboard, RotateCcw } from 'lucide-svelte';
 	import CustomCardsSection from './CustomCardsSection.svelte';
+	import NamedFeedsCard from './NamedFeedsCard.svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import {
 		createResetEveryoneMutation,
@@ -138,6 +140,7 @@
 	</Card>
 
 	<CustomCardsSection />
+	<NamedFeedsCard />
 </div>
 
 <ConfirmDialog

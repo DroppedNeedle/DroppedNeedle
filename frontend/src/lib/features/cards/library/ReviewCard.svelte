@@ -11,6 +11,8 @@
 	import TrustReceipt from '../make/TrustReceipt.svelte';
 	import { cardBytes } from '../make/paste';
 	import { themeOfPage, type ProofView } from '../make/proof';
+	import type { SkillNamedFeed } from '../make/agentSkill';
+	import type { CardRouteState } from '../state/sources';
 	import type { ManifestParseResult } from '../runtime/manifest';
 
 	interface Props {
@@ -22,9 +24,12 @@
 		reviewId: string;
 		/** The page's content-security policy is on; without it the card does not run. */
 		cspEnforced: boolean;
+		pluginRoutes: readonly CardRouteState[];
+		namedFeeds: readonly SkillNamedFeed[];
 	}
 
-	let { html, filename, parsed, isAdmin, reviewId, cspEnforced }: Props = $props();
+	let { html, filename, parsed, isAdmin, reviewId, cspEnforced, pluginRoutes, namedFeeds }: Props =
+		$props();
 
 	const kb = $derived((cardBytes(html) / 1024).toFixed(1));
 	// one review per file: it opens at the card's own size
@@ -68,7 +73,7 @@
 				title={parsed.manifest.name}
 				size="{kb} KB"
 				capabilities={parsed.manifest.capabilities}
-				context={{ isAdmin, house: false }}
+				context={{ isAdmin, house: false, pluginRoutes, namedFeeds }}
 			/>
 		</div>
 	{:else}

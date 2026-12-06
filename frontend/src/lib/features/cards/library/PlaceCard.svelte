@@ -15,6 +15,7 @@
 	import SpotSettings from '../make/SpotSettings.svelte';
 	import { fitView, themeOfPage, type ProofView } from '../make/proof';
 	import { cleanSpotSettings } from '../make/spotValues';
+	import { membersMiss, type CardRouteState } from '../state/sources';
 	import type { SheetBar } from '../state/sheetBar.svelte';
 	import {
 		getCardQuery,
@@ -50,6 +51,10 @@
 		busy?: boolean;
 		/** Why the last place was refused, kept on the bar until the next try. */
 		error?: string;
+		/** Plugin routes offered to cards, for what members of a house card go without. */
+		pluginRoutes?: readonly CardRouteState[];
+		/** The admin's feeds, for which ones members may not read. */
+		adminFeeds?: readonly { slug: string; allow_members: boolean }[];
 		/** One spot to change: its settings, width and rows as they are. */
 		spot?: { settings: Record<string, CardSettingValue>; width: BoardWidth; rows: number } | null;
 		onplace: (choice: {
@@ -68,6 +73,8 @@
 		cspEnforced,
 		busy = false,
 		error = '',
+		pluginRoutes = [],
+		adminFeeds = [],
 		spot = null,
 		onplace
 	}: Props = $props();
@@ -99,6 +106,10 @@
 	const houseCopy = $derived(house && card.scope === 'personal');
 	const settings = $derived(resolveCardSettings(specs, values));
 
+	// a house card runs for each member as that member: what only admins get, members go without
+	const missed = $derived(
+		house && card.kind === 'code' ? membersMiss(caps, pluginRoutes, adminFeeds) : []
+	);
 	const intro = $derived(
 		spot ? 'These settings are for this spot only.' : placeIntro({ houseCopy, house, spots })
 	);
@@ -126,6 +137,9 @@
 	<div class="dn-place__form">
 		<h3 class="text-base font-semibold">{spot ? card.title : `Place ${card.title}`}</h3>
 		<p class="dn-place__intro">{intro}</p>
+		{#if missed.length}
+			<p class="dn-place__intro">Members see it without: {missed.join(', ')}.</p>
+		{/if}
 		{#if specs.length}
 			<SpotSettings {specs} bind:values {house} />
 		{/if}
