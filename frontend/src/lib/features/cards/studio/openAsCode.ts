@@ -4,7 +4,7 @@
 // working on by hand or with an agent; the Studio card stays as it was.
 import type { BoardWidth } from '$lib/ui/board/layout';
 import type { CardAction, CardPluginCapability, CardStock } from '../queries/cards.svelte';
-import { buttonsOf } from '../visual/blockData';
+import { buttonsOf, hidesWhenEmpty } from '../visual/blockData';
 import {
 	BREAKPOINTS,
 	RATIO_COLUMNS,
@@ -379,15 +379,21 @@ const draw = {
   },
   now(node, block) {
     const first = items(block.source)[0];
-    node.innerHTML = first ? '<p class="dn-kicker"></p><p></p>' : '';
-    if (!first) return;
+    if (!first) {
+      node.innerHTML = block.hideEmpty ? '' : '<p class="dn-kicker">Now playing</p><p>Nothing playing</p>';
+      return;
+    }
+    node.innerHTML = '<p class="dn-kicker"></p><p></p>';
     node.querySelector('.dn-kicker').textContent = first.place || 'Now playing';
     node.querySelector('p:last-child').textContent = first.title + ' · ' + first.artist;
   },
   gig(node, block) {
     const first = items(block.source)[0];
-    node.innerHTML = first ? '<b></b><div><p></p><p class="dn-kicker"></p></div>' : '';
-    if (!first) return;
+    if (!first) {
+      node.innerHTML = block.hideEmpty ? '' : '<b>--</b><div><p>No upcoming gigs</p><p class="dn-kicker">Next show from artists you follow</p></div>';
+      return;
+    }
+    node.innerHTML = '<b></b><div><p></p><p class="dn-kicker"></p></div>';
     node.querySelector('b').textContent = first.date.slice(8);
     node.querySelector('p').textContent = first.title;
     node.querySelector('.dn-kicker').textContent = [first.venue, first.city].filter(Boolean).join(' · ');
@@ -452,6 +458,7 @@ function blockPlan(def: VisualCardDefinition) {
 		const fixed = fixedText(block);
 		if (fixed !== null || block.kind === 'rule' || block.kind === 'custom') return [];
 		const plan: Record<string, unknown> = { id: block.id, source: block.source ?? null };
+		if (hidesWhenEmpty(block)) plan.hideEmpty = true;
 		switch (block.kind) {
 			case 'kicker':
 			case 'headline':

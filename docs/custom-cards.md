@@ -5,7 +5,7 @@ Your own cards for Home, beside the built-in widgets. There are two kinds:
 - **Studio cards** are built from blocks in the Card Studio. No code, and anyone can make one.
 - **Code cards** are one small HTML file that runs in a sealed frame. An admin decides who may make them.
 
-Both are made under **Customise > Add widgets > Custom**, kept in **My cards** (up to 20 each person, 20 more on the house layout), and placed, edited, exported and deleted the same way. Taking a card off Home keeps it in My cards; deleting it takes it off every spot, after saying how many. A card is a fixed height on Home, one to three rows, at a quarter, half, three-quarters or the full width.
+Both are made under **Customise > Add widgets > Custom**, kept in **My cards** (up to 20 each person, 20 more on the house layout), and placed, edited, exported and deleted the same way. Taking a card off Home keeps it in My cards; deleting it takes it off every spot, after saying how many. A card sits on Home at a quarter, half, three-quarters or the full width, up to one to three rows tall (Studio cards hug their content up to their row ceiling; Code cards keep a fixed height).
 
 [Arranging Home](discovery.md#arranging-home) covers the board itself.
 
@@ -36,7 +36,7 @@ A card is up to four **bands**, stacked top to bottom. A band is one, two or thr
 
 - Three columns stack into one below three-quarter width; two stack at a quarter.
 - **Show at** on a block (1/4, 1/2, 3/4, Full, Phone, all on at first) leaves it out at the sizes you turn off.
-- A card never grows. Blocks that don't fit drop whole from the end of each column, and the proof says how many ("2 blocks hidden at 1/4").
+- A card never grows past its row ceiling. On Home, Studio cards hug their visible content vertically and collapse empty bands or columns; blocks that exceed the row ceiling drop whole from the end of each column, and the proof says how many ("2 blocks hidden at 1/4").
 
 Click a block on the card (or in the **Hierarchy** list on the right) to expand its settings in place, or click and drag it anywhere on the card: between blocks, across columns, onto a band's left or right edge to place blocks side by side, or onto the drop strip below to start a new band. You can also drag rows directly inside the right-hand **Hierarchy** list to reorder them across bands and columns. Press Escape mid-drag to cancel. Band column layouts, the wide **Add block** button, and each expanded block's Move up, Move down, Duplicate and Delete actions all sit in the right-hand **Inspector** rail. With the keyboard, Space picks a block up on the card, the arrow keys move it (up and down in reading order, left and right to the next column), Enter drops it and Escape puts it back. On a phone the blocks are a list of slips under the proof, with **Add block** and **Card settings**.
 
@@ -52,13 +52,13 @@ Click a block on the card (or in the **Hierarchy** list on the right) to expand 
 | Tags        | Format (acid when lossless), genre, year, In library                                           | The first two     |
 | Cover       | The album cover, small, medium or large, in its sleeve from 1/2 up if you ask; an artist round | No sleeve         |
 | Shelf       | The source's items as a numbered list, or a strip of covers                                    | The list          |
-| Now playing | The cover, the song and "TRACK 3 OF 9"; nothing while nothing plays                            | The song          |
+| Now playing | The cover, the song and "TRACK 3 OF 9", or a quiet empty frame while nothing plays             | The song          |
 | Gig         | The next show as a ticket: the date in Anton, the artist, venue and city                       | Date and city     |
 | Buttons     | Up to two of Play, Shuffle and Open                                                            | The first         |
 | Rule        | A hairline, a dotted line, or the card's one barcode                                           | The same          |
 | Custom code | A sealed HTML/CSS/JS block (40-480px tall, up to 16 KB) when Code cards are enabled            | The same          |
 
-A card has one acid button: its first Play or Shuffle. Every other button is an outline. A second barcode rule draws as a hairline.
+A card has one acid button: its first Play or Shuffle. Every other button is an outline. A second barcode rule draws as a hairline. Data-bound blocks show a quiet empty state on Home by default; turn on **Hide when empty** in the Inspector to collapse a block (and its column, band or card when nothing else shows) while its source is empty.
 
 ### Custom blocks
 

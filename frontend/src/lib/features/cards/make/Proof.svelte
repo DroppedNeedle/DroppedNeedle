@@ -24,6 +24,8 @@
 		strip?: boolean;
 		/** Stretch the mat to fill a full-height workspace pane on desktop. */
 		fill?: boolean;
+		/** Use a dashed canvas guide instead of a solid card outline for plain stock. */
+		plain?: boolean;
 		/** Layout only. */
 		class?: string;
 	}
@@ -36,6 +38,7 @@
 		foot,
 		strip = true,
 		fill = false,
+		plain = false,
 		class: className = ''
 	}: Props = $props();
 
@@ -59,6 +62,7 @@
 			<div class="dn-proof__fit" style:width="{scaledW}px" style:height="{scaledH}px">
 				<div
 					class="dn-proof__plate"
+					class:is-plain={plain}
 					data-look={box.look}
 					style:width="{box.w}px"
 					style:height="{box.h}px"
@@ -143,6 +147,10 @@
 		border-radius: var(--radius-box, 0.75rem);
 		outline: 1px solid var(--dn-edge);
 		background: var(--color-base-100);
+	}
+	.dn-proof__plate.is-plain {
+		border-radius: 0.25rem;
+		outline: 1px dashed var(--dn-line);
 	}
 	.dn-proof__foot {
 		font-family: var(--font-mono);

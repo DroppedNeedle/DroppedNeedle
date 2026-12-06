@@ -3,7 +3,7 @@
 	smaller in a narrow card. Its own words, or the field it shows.
 -->
 <script lang="ts">
-	import { headlineText, type BlockData } from '../blockData';
+	import { headlineText, hidesWhenEmpty, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
 	import BlockStub from './BlockStub.svelte';
 
@@ -17,6 +17,6 @@
 	<h3 class="dn-vc-headline" data-look={data.look}>
 		{#if href}<a {href}>{text}</a>{:else}{text}{/if}
 	</h3>
-{:else if data.editing}
+{:else if data.editing || (data.source && !hidesWhenEmpty(block))}
 	<BlockStub {block} {data} />
 {/if}

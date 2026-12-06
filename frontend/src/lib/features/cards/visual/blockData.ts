@@ -17,6 +17,7 @@ import {
 	KIND_LABELS,
 	gapMeter,
 	kindOf,
+	type Figure,
 	type Meter,
 	type SourceAnswer,
 	type VisualItem
@@ -48,6 +49,10 @@ export const textOption = (block: VisualBlock, key: string, fallback: string): s
 	return typeof value === 'string' && value ? value : fallback;
 };
 
+/** True when a block opts to collapse on Home instead of showing an empty state. */
+export const hidesWhenEmpty = (block: VisualBlock): boolean =>
+	option(block, 'hide_when_empty') === true;
+
 /** The two buttons a Buttons block holds, the second maybe none. */
 export function buttonsOf(block: VisualBlock): ('play' | 'shuffle' | 'open')[] {
 	const pick = (key: string, fallback: string) => {
@@ -58,6 +63,47 @@ export function buttonsOf(block: VisualBlock): ('play' | 'shuffle' | 'open')[] {
 		(value, index, list): value is 'play' | 'shuffle' | 'open' =>
 			value !== null && list.indexOf(value) === index
 	);
+}
+
+/** The buttons a Buttons block actually draws for one item at one look. */
+export function shownButtonsOf(
+	block: VisualBlock,
+	item: VisualItem | null,
+	look: BoardLook
+): ('play' | 'shuffle' | 'open')[] {
+	if (!item) return [];
+	const list = buttonsOf(block).filter((button) =>
+		button === 'open' ? Boolean(item.href) : Boolean(item.play)
+	);
+	return look === 'narrow' ? list.slice(0, 1) : list;
+}
+
+export interface VisualTag {
+	text: string;
+	lossless: boolean;
+}
+
+/** The tags a Tags block draws for one item at one look. */
+export function tagsOf(item: VisualItem | null, look: BoardLook): VisualTag[] {
+	if (!item) return [];
+	const list: VisualTag[] = [];
+	if (item.format) list.push({ text: item.format.toUpperCase(), lossless: item.lossless });
+	if (item.genre) list.push({ text: item.genre, lossless: false });
+	if (item.year) list.push({ text: String(item.year), lossless: false });
+	if (item.inLibrary && item.kind !== 'album' && item.kind !== 'track') {
+		list.push({ text: 'In library', lossless: false });
+	}
+	// a genre tagged the same as the format or year shows once
+	const unique = list.filter(
+		(tag, index) => list.findIndex((other) => other.text === tag.text) === index
+	);
+	return look === 'narrow' ? unique.slice(0, 2) : unique;
+}
+
+/** The figure a Figure block draws from its source's answer, or null. */
+export function figureOf(block: VisualBlock, data: Pick<BlockData, 'answer'>): Figure | null {
+	const figures = data.answer?.figures ?? {};
+	return figures[block.field ?? ''] ?? Object.values(figures)[0] ?? null;
 }
 
 /** The source's name, for a kicker that names its source. */
@@ -78,7 +124,7 @@ export function fieldText(item: VisualItem | null, field: string | null | undefi
 /** What a Kicker prints: its words, else the field it shows, else its source's name. */
 export function kickerText(block: VisualBlock, data: Pick<BlockData, 'item' | 'source'>): string {
 	if (block.text?.trim()) return block.text.trim();
-	if (block.field && data.item) return fieldText(data.item, block.field);
+	if (block.field) return fieldText(data.item, block.field);
 	return data.source ? sourceName(data.source) : '';
 }
 
@@ -86,6 +132,57 @@ export function kickerText(block: VisualBlock, data: Pick<BlockData, 'item' | 's
 export function headlineText(block: VisualBlock, item: VisualItem | null): string {
 	if (block.text?.trim()) return block.text.trim();
 	return fieldText(item, block.field);
+}
+
+/** True when a block has real content to draw (not an empty or missing state). */
+export function blockHasContent(block: VisualBlock, data: BlockData): boolean {
+	switch (block.kind) {
+		case 'custom':
+		case 'rule':
+			return true;
+		case 'note':
+			return Boolean(block.text?.trim());
+		case 'headline':
+			return Boolean(headlineText(block, data.item));
+		case 'kicker':
+			if (data.source && !block.text?.trim() && hidesWhenEmpty(block) && !data.item) {
+				return false;
+			}
+			return Boolean(kickerText(block, data));
+		case 'now_playing':
+			return Boolean(data.item);
+		case 'gig':
+			return Boolean(data.item?.gig);
+		case 'shelf':
+			return Boolean(data.answer && data.answer.items.length > 0);
+		case 'cover':
+			return Boolean(data.item?.art);
+		case 'figure':
+			return Boolean(figureOf(block, data));
+		case 'meter':
+			return Boolean(data.meter);
+		case 'tags':
+			return tagsOf(data.item, data.look).length > 0;
+		case 'buttons':
+			return shownButtonsOf(block, data.item, data.look).length > 0;
+	}
+}
+
+/**
+ * True when a block collapses completely out of flow on live Home instead of
+ * drawing content, a loading skeleton, or a quiet empty state.
+ */
+export function isBlockCollapsedEmpty(block: VisualBlock, data: BlockData): boolean {
+	if (data.editing) return false;
+	if (block.kind === 'custom' || block.kind === 'rule') return false;
+	if (block.kind === 'note') return !block.text?.trim();
+	if ((block.kind === 'headline' || block.kind === 'kicker') && !data.source) {
+		return !block.text?.trim();
+	}
+	if (!data.source) return true;
+	if (data.status === 'loading') return false;
+	if (blockHasContent(block, data)) return false;
+	return hidesWhenEmpty(block);
 }
 
 /**
@@ -145,19 +242,31 @@ export function blockDataFor(
 }
 
 /**
- * The source the whole card is empty on, or null: every block that reads
- * a source reads one that answered nothing (or still needs its artist or
- * list), and at least one does.
+ * The source the whole card is empty on, or null: only for single-source cards
+ * without custom blocks or visible Now playing / Gig blocks, where at least one
+ * bound block stays visible when empty and every bound block's source answered
+ * nothing (or still needs its artist or list).
  */
 export function emptySource(
 	def: VisualCardDefinition,
-	blocks: ReadonlyMap<string, BlockData>
+	blocks: ReadonlyMap<string, BlockData>,
+	at?: VisualBreakpoint
 ): VisualSource | null {
 	let first: VisualSource | null = null;
+	const boundSources = new Set<string>();
+	let anyVisibleWhenEmpty = false;
+
 	for (const block of allBlocks(def)) {
+		if (at && !shownAt(block, at)) continue;
 		if (block.kind === 'custom') return null;
+		if ((block.kind === 'now_playing' || block.kind === 'gig') && !hidesWhenEmpty(block)) {
+			return null;
+		}
 		const data = blocks.get(block.id);
 		if (!data?.source) continue;
+		boundSources.add(data.source.id);
+		if (boundSources.size > 1) return null;
+		if (!hidesWhenEmpty(block)) anyVisibleWhenEmpty = true;
 		const nothing =
 			data.status === 'unbound' ||
 			(data.status === 'ready' &&
@@ -171,5 +280,6 @@ export function emptySource(
 		if (!nothing) return null;
 		first ??= data.source;
 	}
+	if (!first || !anyVisibleWhenEmpty) return null;
 	return first;
 }

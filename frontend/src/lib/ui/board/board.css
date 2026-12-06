@@ -40,6 +40,11 @@
 	min-width: 0;
 }
 
+.dn-widget-slot.is-collapsed,
+.dn-widget-slot:has(> .dn-widget-body > .dn-vc.is-collapsed) {
+	display: none;
+}
+
 .dn-widget-body {
 	position: relative;
 	min-width: 0;

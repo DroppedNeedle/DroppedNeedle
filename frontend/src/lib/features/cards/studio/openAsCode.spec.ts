@@ -117,4 +117,20 @@ describe('Open as code', () => {
 		expect(html).toContain('<script type="application/json" id="seed">{"count":42}</script>');
 		expect(html).not.toContain('await (async () => {\n{"count":42}');
 	});
+
+	it('preserves hide_when_empty on blocks without breaking manifest or lint checks', () => {
+		const start = TEMPLATES.find((template) => template.id === 'blank')!.build({ artist });
+		start.definition.sources.push({ id: 'a', read: 'following.concerts', params: { limit: 1 } });
+		start.definition.bands[0]!.columns[0]!.blocks.push({
+			id: 'g1',
+			kind: 'gig',
+			source: 'a',
+			options: { hide_when_empty: true }
+		});
+		const html = openAsCode(start);
+		const parsed = parseCodeCardManifest(html);
+		expect(parsed.ok, parsed.ok ? '' : parsed.message).toBe(true);
+		expect(lintCardCode(html)).toEqual([]);
+		expect(html).toContain('"hideEmpty": true');
+	});
 });

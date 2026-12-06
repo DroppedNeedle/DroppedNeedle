@@ -6,7 +6,7 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import VinylSleeve from '$lib/ui/VinylSleeve.svelte';
-	import { option, textOption, type BlockData } from '../blockData';
+	import { hidesWhenEmpty, option, textOption, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
 	import BlockStub from './BlockStub.svelte';
 
@@ -58,6 +58,6 @@
 			{@render image()}
 		{/if}
 	</svelte:element>
-{:else if data.editing}
+{:else if data.editing || (data.source && !hidesWhenEmpty(block))}
 	<BlockStub {block} {data} />
 {/if}

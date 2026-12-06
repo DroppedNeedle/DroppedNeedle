@@ -29,7 +29,12 @@
 	import type { CardRouteState } from '../state/sources';
 	import VisualCard from '../visual/VisualCard.svelte';
 	import type { VisualData } from '../visual/data.svelte';
-	import { sourceLetter, visualCapabilities, type PortableVisualCard } from '../visual/document';
+	import {
+		allowsFull,
+		sourceLetter,
+		visualCapabilities,
+		type PortableVisualCard
+	} from '../visual/document';
 	import type { ChipOption } from '../visual/sources';
 
 	interface Props {
@@ -71,6 +76,9 @@
 			theme: themeOfPage()
 		}))
 	);
+	const effectiveStock = $derived(
+		!view.phone && view.width === 'full' && !allowsFull(card.stock) ? 'plain' : card.stock
+	);
 </script>
 
 <div class="dn-review">
@@ -79,7 +87,7 @@
 		<p class="dn-review__file">{filename} · Studio card</p>
 	</div>
 	<div class="dn-review__body">
-		<Proof bind:view sizes={caps.sizes} rows={caps.rows}>
+		<Proof bind:view sizes={caps.sizes} rows={caps.rows} plain={effectiveStock === 'plain'}>
 			{#snippet plate(box, shown)}
 				<VisualCard
 					definition={card.definition}

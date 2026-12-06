@@ -5,6 +5,7 @@ import {
 	hasCustomCode,
 	needsBinding,
 	parsePortableCard,
+	removeSource,
 	usesPersonalSources,
 	visualCapabilities,
 	type VisualCardDefinition
@@ -248,5 +249,43 @@ describe('custom code blocks inside a Studio card', () => {
 			}
 		});
 		expect(parsePortableCard(badCode).ok).toBe(false);
+	});
+
+	it('clears hide_when_empty on non-data blocks when removeSource unbinds them', () => {
+		const def: VisualCardDefinition = {
+			version: 1,
+			sources: [{ id: 'a', read: 'library.albums', params: { limit: 1 } }],
+			bands: [
+				{
+					id: 'band1',
+					ratio: '1',
+					columns: [
+						{
+							blocks: [
+								{
+									id: 'k1',
+									kind: 'kicker',
+									source: 'a',
+									field: 'artist',
+									options: { hide_when_empty: true }
+								},
+								{
+									id: 's1',
+									kind: 'shelf',
+									source: 'a',
+									options: { hide_when_empty: true }
+								}
+							]
+						}
+					]
+				}
+			]
+		};
+		removeSource(def, 'a');
+		const [kicker, shelf] = def.bands[0]!.columns[0]!.blocks;
+		expect(kicker?.source).toBeUndefined();
+		expect(kicker?.options).toBeUndefined();
+		expect(shelf?.source).toBeUndefined();
+		expect(shelf?.options).toEqual({ hide_when_empty: true });
 	});
 });

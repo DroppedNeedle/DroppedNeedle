@@ -503,13 +503,14 @@ export class StudioDraft {
 		Object.assign(block, patch);
 	}
 
-	setOption(id: string, key: string, value: CardSettingValue | null) {
+	setOption(id: string, key: string, value: CardSettingValue | null | undefined) {
 		const block = blockById(this.definition, id);
 		if (!block) return;
 		const options = { ...(block.options ?? {}) };
-		if (value === null) delete options[key];
+		if (value === null || value === undefined) delete options[key];
 		else options[key] = value;
-		block.options = options;
+		if (Object.keys(options).length === 0) delete block.options;
+		else block.options = options;
 	}
 
 	updateCustomCode(id: string, patch: Partial<CustomBlockCode>) {

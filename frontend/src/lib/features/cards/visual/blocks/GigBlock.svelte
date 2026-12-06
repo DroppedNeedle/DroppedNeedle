@@ -4,7 +4,7 @@
 	the date and the city.
 -->
 <script lang="ts">
-	import type { BlockData } from '../blockData';
+	import { hidesWhenEmpty, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
 	import BlockStub from './BlockStub.svelte';
 
@@ -13,6 +13,8 @@
 	const item = $derived(data.item);
 	const gig = $derived(item?.gig ?? null);
 	const narrow = $derived(data.look === 'narrow');
+	const hideOnHome = $derived(hidesWhenEmpty(block));
+	const hiddenCue = $derived(data.editing && hideOnHome);
 </script>
 
 {#if item && gig}
@@ -34,19 +36,21 @@
 			<span class="dn-vc-kicker">{gig.place}</span>
 		</span>
 	</svelte:element>
-{:else if data.editing}
-	{#if !data.source || data.status === 'failed' || data.status === 'unavailable'}
+{:else if !data.source || data.status === 'failed' || data.status === 'unavailable'}
+	{#if data.editing || (data.source && !hideOnHome)}
 		<BlockStub {block} {data} />
-	{:else}
-		<div class="dn-vc-gig dn-vc-gig--stub">
-			<span class="dn-vc-gig__date">
-				<b>--</b>
-				<span class="dn-vc-gig__mo">GIG</span>
-			</span>
-			<span class="dn-vc-gig__what">
-				<span class="dn-vc-gig__artist">No upcoming gigs</span>
-				<span class="dn-vc-gig__venue">Next show from artists you follow</span>
-			</span>
-		</div>
 	{/if}
+{:else if data.editing || !hideOnHome}
+	<div class="dn-vc-gig" class:dn-vc-gig--stub={hiddenCue} class:dn-vc-gig--empty={!hiddenCue}>
+		<span class="dn-vc-gig__date">
+			<b>--</b>
+			<span class="dn-vc-gig__mo">GIG</span>
+		</span>
+		<span class="dn-vc-gig__what">
+			<span class="dn-vc-gig__artist">No upcoming gigs</span>
+			<span class="dn-vc-gig__venue">
+				{hiddenCue ? 'Hidden when empty' : 'Next show from artists you follow'}
+			</span>
+		</span>
+	</div>
 {/if}
