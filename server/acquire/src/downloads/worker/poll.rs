@@ -184,19 +184,20 @@ fn picked_by_hand(task: &TaskRow, handle: &SourceHandle) -> bool {
 impl DownloadWorker {
     /// Poll every live task through the watchdog. Each source's tasks are
     /// polled in their own round, the rounds side by side, so a client that
-    /// stops answering only holds up its own tasks.
-    pub(super) async fn poll_pass(self: &Arc<Self>, pass: &Pass) {
+    /// stops answering only holds up its own tasks. Returns the IDs of all
+    /// tasks polled in this pass.
+    pub(super) async fn poll_pass(self: &Arc<Self>, pass: &Pass) -> HashSet<String> {
         let Some(tasks) = self
             .read_step("downloads.live", |store| {
                 store.list_active(&[TaskStatus::Downloading, TaskStatus::Processing])
             })
             .await
         else {
-            return;
+            return HashSet::new();
         };
-        let live: HashSet<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
+        let polled: HashSet<String> = tasks.iter().map(|task| task.id.clone()).collect();
         if let Ok(mut cache) = self.poll_cache.lock() {
-            cache.retain(|task_id, _| live.contains(task_id.as_str()));
+            cache.retain(|task_id, _| polled.contains(task_id.as_str()));
         }
         if let Ok(mut backoff) = self.poll_backoff.lock() {
             backoff.retain(|(tag, _), _| pass.sources.iter().any(|source| source.tag() == *tag));
@@ -226,6 +227,7 @@ impl DownloadWorker {
                 .map(|round| self.poll_round(pass, round)),
         )
         .await;
+        polled
     }
 
     /// Poll one source's tasks in turn. The first poll a client does not

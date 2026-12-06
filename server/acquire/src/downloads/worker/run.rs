@@ -80,11 +80,11 @@ impl DownloadWorker {
             config,
             now: self.now_unix_f64(),
         };
-        self.poll_pass(&pass_ctx).await;
-        let enqueued = self.enqueue_pass(&pass_ctx).await;
+        let polled = self.poll_pass(&pass_ctx).await;
+        let enqueued = self.enqueue_pass(&pass_ctx, &polled).await;
         if enqueued > 0 {
             pass_ctx.now = self.now_unix_f64();
-            self.poll_pass(&pass_ctx).await;
+            let _ = self.poll_pass(&pass_ctx).await;
         }
         self.retry_pass(&pass_ctx).await;
         self.cleanup_pass(&pass_ctx).await;

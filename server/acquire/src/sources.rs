@@ -596,8 +596,9 @@ impl SlskdSource {
                 .filter(|(name, _)| is_audio(name))
                 .map(|(name, size)| (name.as_str(), size))
                 .collect();
-            let missing_records =
-                status.audio_matched < status.files_total && status.files_failed == 0;
+            let missing_records = status.audio_matched < status.files_total
+                && status.files_failed == 0
+                && status.files_completed == status.audio_matched;
             if status.files_total > 0
                 && audio_entries.len() == status.files_total
                 && audio_entries.iter().all(|(_, size)| *size > 0)
