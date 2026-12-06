@@ -3241,7 +3241,7 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
     let mock = MockSlskd::start().await.expect("mock starts");
     mock.script_responses(vec![crate::common::acquire::soulseek_peer(1)]);
     mock.queue_enqueued(true);
-    mock.set_handler_delay_ms(200);
+    mock.set_handler_delay_ms(300);
 
     let db = AcquireDb::scratch().expect("scratch db");
     db.add_user("u1", "brief", "user").await.expect("user");
@@ -3290,7 +3290,9 @@ async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
         async move { worker.run_once(1).await }.with_subscriber(dispatch_a)
     };
     let cancel_a = async {
-        while mock.search_texts().is_empty() {
+        // `max_in_flight` bumps before MockSlskd's search handler delay, whereas
+        // `search_texts` is recorded only after the sleep finishes.
+        while mock.max_in_flight() == 0 {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         journal

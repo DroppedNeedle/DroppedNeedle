@@ -201,16 +201,7 @@ impl Targets {
 
     /// One edition's audio tracklist as the catalog reads it, to judge a
     /// folder against: `None` when MusicBrainz does not know the release.
-    /// Asked at background priority for what the cache does not hold.
-    pub async fn catalog_tracklist(
-        &self,
-        release_mbid: &str,
-    ) -> Result<Option<Vec<ExpectedTrack>>, CatalogError> {
-        self.catalog_tracklist_at(release_mbid, RequestPriority::BackgroundSync)
-            .await
-    }
-
-    /// [`Self::catalog_tracklist`] asking MusicBrainz at `priority` on cache miss.
+    /// Asks MusicBrainz at `priority` for what the cache does not hold.
     pub async fn catalog_tracklist_at(
         &self,
         release_mbid: &str,

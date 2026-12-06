@@ -1803,9 +1803,11 @@ mod tests {
         }
     }
 
+    type MockCallLog = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
     #[derive(Clone, Default)]
     struct MockState {
-        calls: Arc<Mutex<Vec<(String, Option<String>)>>>,
+        calls: MockCallLog,
         groups: Arc<HashMap<String, serde_json::Value>>,
         search_pages: Arc<HashMap<(String, u32), serde_json::Value>>,
     }
