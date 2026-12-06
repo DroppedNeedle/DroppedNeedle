@@ -174,6 +174,20 @@ export const LayoutQueryKeyFactory = {
 	personalization: () => key(ADMIN, 'layouts', 'personalization')
 };
 
+// Reusable custom cards (personal and house), card-private per-user KV state,
+// and the admins' code cards policy and usage summary.
+export const CardQueryKeyFactory = {
+	feature: 'cards',
+	user: (userId: UserId) => key(userScope(userId), 'cards'),
+	lists: (userId: UserId) => key(userScope(userId), 'cards', 'list'),
+	list: (userId: UserId, scope: string) => key(userScope(userId), 'cards', 'list', scope),
+	detail: (userId: UserId, cardId: string, hash: string) =>
+		key(userScope(userId), 'cards', 'detail', cardId, hash),
+	state: (userId: UserId, cardId: string) => key(userScope(userId), 'cards', 'state', cardId),
+	settings: () => key(ADMIN, 'cards', 'settings'),
+	usage: () => key(ADMIN, 'cards', 'usage')
+};
+
 // Which Discover and sidebar sections the caller shows.
 export const SectionPrefsQueryKeyFactory = {
 	prefs: (userId: UserId) => key(userScope(userId), 'section-prefs')

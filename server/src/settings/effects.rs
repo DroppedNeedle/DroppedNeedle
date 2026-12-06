@@ -21,7 +21,9 @@ use tokio::sync::watch;
 use droppedneedle_kernel::events::{Event, EventHub, LayoutPolicyChanged};
 use droppedneedle_kernel::jobs::events_kick::EventsKick;
 use droppedneedle_kernel::runtime_config::effects::Effect;
-use droppedneedle_kernel::runtime_config::sections::{Personalization, PersonalizationMode};
+use droppedneedle_kernel::runtime_config::sections::{
+    CodeCardsPolicy, CustomCards, Personalization, PersonalizationMode,
+};
 use droppedneedle_kernel::runtime_config::{ConfigStore, Live, registry};
 
 /// Carries out one effect. Production wires the events sweep and the
@@ -54,17 +56,20 @@ pub struct LiveSaveEffects {
     pub events: EventHub,
     /// Live personalization policy section read when broadcasting changes.
     pub personalization: Live<Personalization>,
+    /// Live custom cards policy section read when broadcasting changes.
+    pub custom_cards: Live<CustomCards>,
 }
 
 impl LiveSaveEffects {
     /// Build over the kick, the worker's wake, the roots refresh, the event
-    /// hub and the live personalization policy.
+    /// hub, and the live layout and custom cards policies.
     pub fn new(
         kick: Arc<dyn EventsKick>,
         download_wake: DownloadWake,
         roots_saved: LibraryRootsSaved,
         events: EventHub,
         personalization: Live<Personalization>,
+        custom_cards: Live<CustomCards>,
     ) -> Self {
         Self {
             kick,
@@ -72,6 +77,7 @@ impl LiveSaveEffects {
             roots_saved,
             events,
             personalization,
+            custom_cards,
         }
     }
 }
@@ -93,8 +99,17 @@ impl SaveEffects for LiveSaveEffects {
                         .personalization
                         .read()
                         .map_or(PersonalizationMode::Allow, |section| section.mode);
+                    let code_cards_policy = self
+                        .custom_cards
+                        .read()
+                        .map_or(CodeCardsPolicy::AdminsOnly, |section| {
+                            section.code_cards_policy
+                        });
                     self.events
-                        .publish(Event::LayoutPolicyChanged(LayoutPolicyChanged { mode }));
+                        .publish(Event::LayoutPolicyChanged(LayoutPolicyChanged {
+                            mode,
+                            code_cards_policy,
+                        }));
                 }
             }
         })

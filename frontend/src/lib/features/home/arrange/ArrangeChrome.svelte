@@ -160,7 +160,7 @@
 	/** Hide was pressed on a widget: off the draft, with Undo in the message. */
 	export function hide(item: HomeBoardItem) {
 		const undo = session.hide(item);
-		offerUndo(`${item.title} ${item.entry.kind === 'custom' ? 'removed' : 'hidden'}`, undo);
+		offerUndo(`${item.title} ${item.entry.kind === 'builtin' ? 'hidden' : 'removed'}`, undo);
 	}
 
 	/** Edit was pressed on a custom widget: the builder, in the sheet. */

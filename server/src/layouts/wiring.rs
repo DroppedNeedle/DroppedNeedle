@@ -24,6 +24,8 @@ impl LayoutsSetup {
             store,
             platform.settings.live(),
             platform.settings.live(),
+            platform.settings.live(),
+            platform.settings.live(),
             platform.events.clone(),
         );
         Self {

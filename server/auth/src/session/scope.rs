@@ -29,7 +29,10 @@ pub const GLOBAL_DENY_PREFIXES: &[&str] = &[
     "/api/v3/settings/wrapped",
     "/api/v3/settings/jellyfin",
     "/api/v3/settings/plex",
+    "/api/v3/settings/custom-cards",
     "/api/v3/plugins",
+    "/api/v3/admin/custom-cards",
+    "/api/v3/admin/card-feeds",
 ];
 
 /// Exact route templates denied to ALL API keys, including `full_access`.
@@ -40,6 +43,7 @@ pub const GLOBAL_DENY_EXACT: &[&str] = &[
     "/api/v3/me/email",
     "/api/v3/remotes/{source}/connection",
     "/api/v3/events/stream",
+    "/api/v3/custom-cards/runtime",
 ];
 
 /// Strict `GET`/`HEAD` exact route template allowlist for `stats_health` keys.
@@ -67,6 +71,7 @@ pub const READ_ONLY_DENY_PREFIXES: &[&str] = &[
     "/api/v3/acquire/spotify",
     "/api/v3/admin/backups",
     "/api/v3/admin/layouts",
+    "/api/v3/custom-cards",
     "/api/v3/setup",
 ];
 
@@ -178,6 +183,13 @@ mod tests {
             "/api/v3/plugins/install",
             "/api/v3/plugins/ext/{name}/{subpath}",
             "/api/v3/events/stream",
+            "/api/v3/settings/custom-cards",
+            "/api/v3/admin/custom-cards",
+            "/api/v3/admin/custom-cards/{card_id}",
+            "/api/v3/admin/custom-cards/usage",
+            "/api/v3/admin/card-feeds",
+            "/api/v3/admin/card-feeds/{slug}",
+            "/api/v3/custom-cards/runtime",
         ];
         for path in denied {
             for scope in ApiKeyScope::ALL {
@@ -270,6 +282,9 @@ mod tests {
             "/api/v3/admin/backups",
             "/api/v3/admin/backups/{name}/restore-report",
             "/api/v3/admin/layouts/{page}",
+            "/api/v3/custom-cards",
+            "/api/v3/custom-cards/{card_id}",
+            "/api/v3/custom-cards/{card_id}/state",
             "/api/v3/admin/support-bundle",
             "/api/v3/admin/problems/recent",
             "/api/v3/setup/found",

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { insertRow } from '$lib/ui/board/boardEngine';
 import type { ResolvedBoardItem } from '../queries/layouts.svelte';
+import { ruleOf } from '../state/widgets';
 import { HomeArrangeSession, type ArrangeStart } from './session.svelte';
 
 const builtin = (
@@ -118,5 +119,37 @@ describe('arranging Home', () => {
 			['bi_popular_albums', 0, 1],
 			['bi_your_music_card', 0, 2]
 		]);
+	});
+
+	it('keeps an already-placed card spot width in allowedWidths when stock narrows to paper', () => {
+		const narrowedCard: ResolvedBoardItem = {
+			kind: 'card',
+			id: 'cc_wide',
+			card_id: 'cc_1',
+			card_title: 'Wide Banner',
+			card_stock: 'paper',
+			card_kind: 'visual',
+			card_scope: 'house',
+			card_hash: '0'.repeat(64),
+			card_capabilities: {
+				reads: [],
+				does: [],
+				storage: false,
+				plugins: [],
+				feeds: [],
+				sizes: ['quarter', 'half', 'three_quarter'],
+				rows: [1],
+				uses_personal_sources: false
+			},
+			width: 'full',
+			rows: 2,
+			col: 0,
+			row: 0,
+			available: true,
+			unavailable_reason: null
+		};
+		const rule = ruleOf(narrowedCard);
+		expect(rule.allowedWidths).toEqual(['quarter', 'half', 'three_quarter', 'full']);
+		expect(rule.maxRows).toBe(2);
 	});
 });

@@ -1263,7 +1263,10 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let policy_event = next_event(&mut ada_events, "layout.policy_changed").await;
-    assert_eq!(policy_event, json!({ "mode": "house_default" }));
+    assert_eq!(
+        policy_event,
+        json!({ "mode": "house_default", "code_cards_policy": "admins_only" })
+    );
 
     // Ada keeps her personal layout; rowless Bob inherits house with admin_downloads marked unavailable;
     // Admin sees edit_targets=["own", "house"].
@@ -1312,7 +1315,10 @@ async fn personalization_policies_shared_house_layout_reset_all_and_sse() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let policy_event = next_event(&mut ada_events, "layout.policy_changed").await;
-    assert_eq!(policy_event, json!({ "mode": "force" }));
+    assert_eq!(
+        policy_event,
+        json!({ "mode": "force", "code_cards_policy": "admins_only" })
+    );
 
     let (_, ada_force) = call(&app, &ada.authorization, "GET", ME_HOME, None).await;
     assert_eq!(ada_force["source"], json!("house"));

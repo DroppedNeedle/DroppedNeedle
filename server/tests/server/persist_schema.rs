@@ -72,7 +72,7 @@ fn schema_rows(connection: &Connection) -> Vec<(String, String, String, Option<S
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 221);
+    assert_eq!(table_names(&connection).len(), 224);
     assert_eq!(
         scalar(
             &connection,
@@ -597,6 +597,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0206_track_management_artwork.sql",
         "3fb4d0ba1161743568b338d624535803a63ea997c78eb71ab412a7625d53ad2e",
+    ),
+    (
+        "0207_custom_cards.sql",
+        "10ad100756b1743481364c47750b145a4ebf45f93854c5816f2870b38a6802f8",
     ),
 ];
 
@@ -5830,6 +5834,11 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("acquire_held_files", "entry_id", "acquire_held_entries", "CASCADE"),
     ("acquire_playlist_syncs", "grant_reviewed_by_id", "auth_users", "SET NULL"),
     ("acquire_playlist_syncs", "playlist_id", "catalog_playlists", "CASCADE"),
+    ("app_card_feeds", "updated_by_user_id", "auth_users", "SET NULL"),
+    ("app_custom_card_state", "card_id", "app_custom_cards", "CASCADE"),
+    ("app_custom_card_state", "user_id", "auth_users", "CASCADE"),
+    ("app_custom_cards", "owner_user_id", "auth_users", "CASCADE"),
+    ("app_custom_cards", "updated_by_user_id", "auth_users", "SET NULL"),
     ("app_custom_css_saves", "user_id", "auth_users", "CASCADE"),
     ("app_page_layouts", "user_id", "auth_users", "CASCADE"),
     ("app_section_prefs", "user_id", "auth_users", "CASCADE"),
@@ -6426,6 +6435,10 @@ fn state<T: Copy>(
 #[rustfmt::skip]
 fn state_columns() -> Vec<StateColumn> {
     use droppedneedle::appearance::{ThemeChoice, TrackPopularityFlames};
+    use droppedneedle::cards::models::{
+        CardFeedFormat, CardStock, CustomCardKind, CustomCardScope, CustomCardSource,
+    };
+    use droppedneedle::layouts::models::WidgetWidth;
     use droppedneedle_acquire::dispatch::DispatchOrigin;
     use droppedneedle_acquire::downloads::landing_rows::ImportOutcome;
     use droppedneedle_acquire::downloads::quarantine::QuarantineReason;
@@ -6598,6 +6611,12 @@ fn state_columns() -> Vec<StateColumn> {
         state("import_pending_links", "ref_kind", &RefKind::ALL, RefKind::as_str),
         state("import_runs", "exit_code", &ExitCode::ALL, ExitCode::as_str),
         // app
+        state("app_card_feeds", "format", &CardFeedFormat::ALL, CardFeedFormat::as_str),
+        state("app_custom_cards", "default_width", &WidgetWidth::ALL, WidgetWidth::as_str),
+        state("app_custom_cards", "kind", &CustomCardKind::ALL, CustomCardKind::as_str),
+        state("app_custom_cards", "scope", &CustomCardScope::ALL, CustomCardScope::as_str),
+        state("app_custom_cards", "source_kind", &CustomCardSource::ALL, CustomCardSource::as_str),
+        state("app_custom_cards", "stock", &CardStock::ALL, CardStock::as_str),
         state("app_page_layouts", "page", &PageKey::ALL, PageKey::as_str),
         state("app_shared_page_layouts", "page", &PageKey::ALL, PageKey::as_str),
         state("app_user_appearances", "theme", &ThemeChoice::ALL, ThemeChoice::as_str),
@@ -9984,5 +10003,194 @@ fn upgrade_0205_to_0206_backfills_applied_folder_artwork_hash() {
         hash_for("t_embedded"),
         None,
         "embedded-only album keeps NULL folder artwork hash"
+    );
+}
+
+/// 0207 adds the three empty `STRICT` custom card tables (`app_custom_cards`,
+/// `app_custom_card_state`, `app_card_feeds`) with FK cascades/set-null and
+/// `CHECK` guards.
+#[test]
+fn custom_cards_upgrade_adds_three_empty_tables() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 207)
+        .expect("migration 0207 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO auth_users (id, display_name, created_at) VALUES
+                 ('u-owner', 'Owner', 1),
+                 ('u-admin', 'Admin', 1);",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 207);
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+
+    for table in [
+        "app_custom_cards",
+        "app_custom_card_state",
+        "app_card_feeds",
+    ] {
+        assert_eq!(
+            scalar(&connection, &format!("SELECT COUNT(*) FROM {table}")),
+            0,
+            "{table} starts empty"
+        );
+        let ddl: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(ddl.ends_with("STRICT"), "{table} must be STRICT: {ddl}");
+    }
+
+    let valid_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // CHECK constraints reject invalid stock, torn on code cards, scope/owner
+    // mismatches, non-hex hashes, and invalid feed slugs/TTLs.
+    for (label, sql) in [
+        (
+            "acid stock rejected",
+            format!(
+                "INSERT INTO app_custom_cards (id, owner_user_id, scope, kind, stock, title, \
+                 capabilities_json, definition_json, content_hash, created_at, updated_at) \
+                 VALUES ('c-bad-stock', 'u-owner', 'personal', 'visual', 'acid', 'Bad', \
+                 '{{}}', '{{}}', '{valid_hash}', 1, 1)"
+            ),
+        ),
+        (
+            "torn stock rejected on code card",
+            format!(
+                "INSERT INTO app_custom_cards (id, owner_user_id, scope, kind, stock, title, \
+                 capabilities_json, definition_json, content_hash, created_at, updated_at) \
+                 VALUES ('c-bad-torn', 'u-owner', 'personal', 'code', 'torn', 'Bad', \
+                 '{{}}', '{{}}', '{valid_hash}', 1, 1)"
+            ),
+        ),
+        (
+            "house card with owner_user_id rejected",
+            format!(
+                "INSERT INTO app_custom_cards (id, owner_user_id, scope, kind, stock, title, \
+                 capabilities_json, definition_json, content_hash, created_at, updated_at) \
+                 VALUES ('c-bad-house', 'u-owner', 'house', 'visual', 'plain', 'Bad', \
+                 '{{}}', '{{}}', '{valid_hash}', 1, 1)"
+            ),
+        ),
+        (
+            "personal card with null owner_user_id rejected",
+            format!(
+                "INSERT INTO app_custom_cards (id, owner_user_id, scope, kind, stock, title, \
+                 capabilities_json, definition_json, content_hash, created_at, updated_at) \
+                 VALUES ('c-bad-personal', NULL, 'personal', 'visual', 'plain', 'Bad', \
+                 '{{}}', '{{}}', '{valid_hash}', 1, 1)"
+            ),
+        ),
+        (
+            "uppercase content_hash rejected",
+            "INSERT INTO app_custom_cards (id, owner_user_id, scope, kind, stock, title, \
+             capabilities_json, definition_json, content_hash, created_at, updated_at) \
+             VALUES ('c-bad-hash', 'u-owner', 'personal', 'visual', 'plain', 'Bad', \
+             '{}', '{}', '0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef', 1, 1)"
+                .to_owned(),
+        ),
+        (
+            "invalid feed slug rejected",
+            "INSERT INTO app_card_feeds (slug, url, format, created_at, updated_at) \
+             VALUES ('-bad_slug', 'https://example.com/feed.json', 'json', 1, 1)"
+                .to_owned(),
+        ),
+        (
+            "feed cache_ttl_seconds below 60 rejected",
+            "INSERT INTO app_card_feeds (slug, url, format, cache_ttl_seconds, created_at, updated_at) \
+             VALUES ('fast-feed', 'https://example.com/feed.json', 'json', 30, 1, 1)"
+                .to_owned(),
+        ),
+    ] {
+        assert!(
+            connection.execute(&sql, []).is_err(),
+            "{label} must fail CHECK"
+        );
+    }
+
+    // Valid inserts + FK CASCADE / SET NULL behavior.
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO app_custom_cards (id, owner_user_id, updated_by_user_id, scope, kind, \
+                 stock, title, capabilities_json, definition_json, content_hash, created_at, updated_at) \
+             VALUES \
+                 ('c-personal', 'u-owner', 'u-owner', 'personal', 'visual', 'torn', 'Mine', \
+                  '{{}}', '{{}}', '{valid_hash}', 1, 1), \
+                 ('c-house', NULL, 'u-admin', 'house', 'code', 'paper', 'House', \
+                  '{{}}', '{{}}', '{valid_hash}', 1, 1);
+             INSERT INTO app_custom_card_state (user_id, card_id, key, value_json, updated_at) \
+             VALUES \
+                 ('u-owner', 'c-personal', 'k1', '1', 1), \
+                 ('u-owner', 'c-house', 'k2', '2', 1), \
+                 ('u-admin', 'c-house', 'k3', '3', 1);
+             INSERT INTO app_card_feeds (slug, url, format, updated_by_user_id, created_at, updated_at) \
+             VALUES ('vinyl-news', 'https://example.com/news.xml', 'rss', 'u-admin', 1, 1);"
+        ))
+        .unwrap();
+
+    // Deleting u-owner cascades their personal card and all their state rows.
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u-owner'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_custom_cards WHERE id = 'c-personal'"
+        ),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_custom_card_state WHERE user_id = 'u-owner'"
+        ),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM app_custom_card_state WHERE user_id = 'u-admin'"
+        ),
+        1
+    );
+
+    // Deleting u-admin SET NULLs updated_by_user_id on house card and feed, and cascades u-admin state.
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u-admin'", [])
+        .unwrap();
+    let house_updater: Option<String> = connection
+        .query_row(
+            "SELECT updated_by_user_id FROM app_custom_cards WHERE id = 'c-house'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(house_updater, None);
+    let feed_updater: Option<String> = connection
+        .query_row(
+            "SELECT updated_by_user_id FROM app_card_feeds WHERE slug = 'vinyl-news'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(feed_updater, None);
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM app_custom_card_state"),
+        0
     );
 }

@@ -213,6 +213,7 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
         .area(crate::layouts::wiring::routes(), |state| {
             state.layouts.clone()
         })
+        .area(crate::cards::wiring::routes(), |state| state.cards.clone())
         .area(droppedneedle_plugins::wiring::routes(), |state| {
             state.plugins.clone()
         })

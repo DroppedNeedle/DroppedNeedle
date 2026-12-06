@@ -23,6 +23,7 @@ pub mod admin;
 pub mod app;
 pub mod appearance;
 pub mod bootstrap;
+pub mod cards;
 pub mod docs;
 pub mod handlers;
 pub mod layouts;

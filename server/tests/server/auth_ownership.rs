@@ -116,6 +116,8 @@ enum Owned {
     Share,
     /// A playlist folder, which only its owner sees or changes.
     PlaylistFolder,
+    /// A personal custom card and its per-user KV state.
+    CustomCard,
 }
 
 const ADMITTED: u16 = 0;
@@ -501,6 +503,70 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         Owned::PlaylistFolder,
         "DELETE",
         "/api/v3/playlist-folders/{folder_id}",
+        404,
+        404,
+    ),
+    // Personal custom cards and their KV state: unseen by other users and admins.
+    (
+        Owned::CustomCard,
+        "GET",
+        "/api/v3/custom-cards/{card_id}",
+        404,
+        404,
+    ),
+    (
+        Owned::CustomCard,
+        "GET",
+        "/api/v3/custom-cards/{card_id}/export",
+        404,
+        404,
+    ),
+    (
+        Owned::CustomCard,
+        "POST",
+        "/api/v3/custom-cards/{card_id}/duplicate",
+        404,
+        404,
+    ),
+    (
+        Owned::CustomCard,
+        "PUT",
+        "/api/v3/custom-cards/{card_id}",
+        404,
+        404,
+    ),
+    (
+        Owned::CustomCard,
+        "GET",
+        "/api/v3/custom-cards/{card_id}/state",
+        404,
+        404,
+    ),
+    (
+        Owned::CustomCard,
+        "PUT",
+        "/api/v3/custom-cards/{card_id}/state/{key}",
+        404,
+        404,
+    ),
+    (
+        Owned::CustomCard,
+        "DELETE",
+        "/api/v3/custom-cards/{card_id}/state/{key}",
+        404,
+        404,
+    ),
+    (
+        Owned::CustomCard,
+        "DELETE",
+        "/api/v3/custom-cards/{card_id}/state",
+        404,
+        404,
+    ),
+    (
+        Owned::CustomCard,
+        "DELETE",
+        "/api/v3/custom-cards/{card_id}",
         404,
         404,
     ),
@@ -1112,6 +1178,28 @@ fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
         ("PUT", "/api/v3/playlists/{playlist_id}/members") => Some(json!({"user_ids": []})),
         ("PUT", "/api/v3/playlists/{playlist_id}/folder") => Some(json!({"folder_id": null})),
         ("PATCH", "/api/v3/playlist-folders/{folder_id}") => Some(json!({"name": "Renamed"})),
+        ("PUT", "/api/v3/custom-cards/{card_id}") => Some(json!({
+            "expected_revision": 1,
+            "title": "Renamed card",
+            "description": "Updated copy",
+            "stock": "bordered",
+            "default_width": "half",
+            "default_rows": 1,
+            "definition": {
+                "kind": "visual",
+                "version": 1,
+                "sources": [],
+                "bands": [{
+                    "id": "b1",
+                    "ratio": "1",
+                    "columns": [{"blocks": [{"id": "k1", "kind": "headline", "text": "Changed"}]}]
+                }]
+            }
+        })),
+        ("POST", "/api/v3/custom-cards/{card_id}/duplicate") => Some(json!({})),
+        ("PUT", "/api/v3/custom-cards/{card_id}/state/{key}") => {
+            Some(json!({"value": {"count": 2}}))
+        }
         ("PUT", "/api/v3/playlists/{playlist_id}/sync") => Some(json!({"enabled": true})),
         ("PUT", "/api/v3/playlists/{playlist_id}/rotation") => Some(json!({"pinned": true})),
         ("PATCH", "/api/v3/playlists/{playlist_id}/visibility") => {
@@ -1250,6 +1338,46 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
                 .expect("folder id")
                 .to_owned();
             ids.insert("folder_id", folder_id);
+        }
+        Owned::CustomCard => {
+            let (status, card) = call(
+                app,
+                owner,
+                "POST",
+                "/api/v3/custom-cards",
+                Some(json!({
+                    "kind": "visual",
+                    "title": format!("Card {n}"),
+                    "description": "Personal note",
+                    "stock": "plain",
+                    "default_width": "half",
+                    "default_rows": 1,
+                    "definition": {
+                        "kind": "visual",
+                        "version": 1,
+                        "sources": [],
+                        "bands": [{
+                            "id": "b1",
+                            "ratio": "1",
+                            "columns": [{"blocks": [{"id": "k1", "kind": "headline", "text": "Hello"}]}]
+                        }]
+                    }
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{card}");
+            let card_id = card["id"].as_str().expect("card id").to_owned();
+            let (status, saved_state) = call(
+                app,
+                owner,
+                "PUT",
+                &format!("/api/v3/custom-cards/{card_id}/state/pref"),
+                Some(json!({"value": {"count": 1}})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{saved_state}");
+            ids.insert("card_id", card_id);
+            ids.insert("key", "pref".to_owned());
         }
         Owned::Share => {
             let id = 5000 + n;
@@ -1597,6 +1725,10 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
         Owned::AppPassword => read("/api/v3/me/app-passwords".to_owned()).await,
         Owned::Share => read("/api/v3/me/shares".to_owned()).await["shares"].clone(),
         Owned::PlaylistFolder => read("/api/v3/playlist-folders".to_owned()).await,
+        Owned::CustomCard => json!([
+            read(fill("/api/v3/custom-cards/{card_id}", ids)).await,
+            read(fill("/api/v3/custom-cards/{card_id}/state", ids)).await,
+        ]),
         Owned::Session => {
             let sessions = read("/api/v3/auth/sessions".to_owned()).await;
             json!(
@@ -1763,6 +1895,7 @@ async fn another_users_resources_stay_out_of_reach() {
         Owned::TagWrite,
         Owned::Share,
         Owned::PlaylistFolder,
+        Owned::CustomCard,
     ];
     let mut wrong = Vec::new();
     for (n, kind) in (0u32..).step_by(2).zip(families) {
@@ -2946,6 +3079,135 @@ async fn body_ids_never_reach_another_users_resources() {
         status,
         StatusCode::OK,
         "owner pins own smart playlist: {body}"
+    );
+
+    // Pinning another user's personal custom card in a personal layout.
+    let card_ids = seed(&app, Owned::CustomCard, &ada, 4).await;
+    let with_personal_card = json!({
+        "expected_revision": 0,
+        "document": {
+            "version": 1,
+            "show_year_in_review": true,
+            "items": [{
+                "kind": "card",
+                "id": "cc_other",
+                "card_id": card_ids["card_id"],
+                "width": "half",
+                "rows": 1
+            }],
+            "hidden": []
+        }
+    });
+    for who in [&bob, &admin] {
+        let (status, body) = call(
+            &app,
+            who,
+            "PUT",
+            layout_uri,
+            Some(with_personal_card.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "personal custom card in layout for {}: {body}",
+            who.username
+        );
+    }
+    let mut with_card_rev2 = with_personal_card;
+    with_card_rev2["expected_revision"] = json!(2);
+    let (status, body) = call(&app, &ada, "PUT", layout_uri, Some(with_card_rev2)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "owner pins own personal custom card: {body}"
+    );
+    app.stop().await;
+}
+
+/// House cards are readable by every signed-in user, while their KV state stays
+/// strictly keyed by `(user_id, card_id, key)`: A's writes never show in B's
+/// reads and B's writes/clears never touch A's.
+#[tokio::test]
+async fn house_card_state_stays_isolated_per_user() {
+    let app = TestApp::start("auth-house-card-state").await;
+    let admin = Who {
+        id: String::new(),
+        username: "admin".to_owned(),
+        auth: app.login_admin().await,
+    };
+    let ada = user(&app, "ada").await;
+    let bob = user(&app, "bob").await;
+
+    let (status, created) = call(
+        &app,
+        &admin,
+        "POST",
+        "/api/v3/admin/custom-cards",
+        Some(json!({
+            "kind": "visual",
+            "title": "House board note",
+            "stock": "plain",
+            "default_width": "half",
+            "default_rows": 1,
+            "definition": {
+                "kind": "visual",
+                "version": 1,
+                "sources": [],
+                "bands": [{
+                    "id": "b1",
+                    "ratio": "1",
+                    "columns": [{"blocks": [{"id": "k1", "kind": "note", "text": "Shared"}]}]
+                }]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let card_id = created["id"].as_str().expect("house card id");
+    let state_uri = format!("/api/v3/custom-cards/{card_id}/state");
+    let key_uri = format!("{state_uri}/view");
+
+    // Ada writes her own value for "view".
+    let (status, body) = call(
+        &app,
+        &ada,
+        "PUT",
+        &key_uri,
+        Some(json!({"value": "ada-compact"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Bob sees empty state on the same house card.
+    let (status, bob_state) = call(&app, &bob, "GET", &state_uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{bob_state}");
+    assert_eq!(bob_state["entries"], json!({}), "B sees A's house state");
+
+    // Bob writes and then clears his own state for "view".
+    let (status, body) = call(
+        &app,
+        &bob,
+        "PUT",
+        &key_uri,
+        Some(json!({"value": "bob-expanded"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, bob_state) = call(&app, &bob, "GET", &state_uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{bob_state}");
+    assert_eq!(bob_state["entries"]["view"], json!("bob-expanded"));
+
+    let (status, body) = call(&app, &bob, "DELETE", &state_uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // Ada's state is completely untouched.
+    let (status, ada_state) = call(&app, &ada, "GET", &state_uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{ada_state}");
+    assert_eq!(
+        ada_state["entries"]["view"],
+        json!("ada-compact"),
+        "B's write/clear altered A's house card state: {ada_state}"
     );
     app.stop().await;
 }

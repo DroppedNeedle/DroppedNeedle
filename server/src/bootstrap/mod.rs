@@ -39,6 +39,7 @@ use crate::{
     admin::AdminSetup,
     app::create_app_with_web,
     appearance::store::AppearanceStore,
+    cards::wiring::CardsSetup,
     layouts::wiring::LayoutsSetup,
     settings::{
         effects::{Effects, LiveSaveEffects},
@@ -651,6 +652,7 @@ pub(crate) async fn build_on(
         config_store.live(),
     ));
     let layouts = LayoutsSetup::build(p);
+    let cards = CardsSetup::build(p);
     let state = AppState::new(
         p.ids.clone(),
         config.clone(),
@@ -663,6 +665,7 @@ pub(crate) async fn build_on(
         admin,
         settings,
         layouts,
+        cards,
         setup,
         jobs.clone(),
         plugins,
@@ -840,6 +843,7 @@ fn build_settings_and_effects(
             Arc::new(move || download_worker.wake()),
             Arc::new(move || roots_library.roots_saved()),
             p.events.clone(),
+            p.settings.live(),
             p.settings.live(),
         )),
     );

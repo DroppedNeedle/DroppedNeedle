@@ -23,7 +23,11 @@ import { createEventDispatcher, EVENT_TABLE } from './dispatcher';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQueryKeyFactory';
-import { HomeQueryKeyFactory, LayoutQueryKeyFactory } from '$lib/queries/featureKeys';
+import {
+	CardQueryKeyFactory,
+	HomeQueryKeyFactory,
+	LayoutQueryKeyFactory
+} from '$lib/queries/featureKeys';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const contract = JSON.parse(
@@ -118,10 +122,14 @@ describe('event dispatcher', () => {
 		expect(swept(HomeQueryKeyFactory.home('user-1'))).toBe(true);
 
 		h.invalidate.mockClear();
-		emit('layout.policy_changed', { mode: 'force' });
+		emit('layout.policy_changed', { mode: 'force', code_cards_policy: 'admins_only' });
 		expect(swept(LayoutQueryKeyFactory.me('user-1', 'home'))).toBe(true);
 		expect(swept(LayoutQueryKeyFactory.personalization())).toBe(true);
 		expect(swept(HomeQueryKeyFactory.home('user-1'))).toBe(true);
+		expect(swept(CardQueryKeyFactory.settings())).toBe(true);
+		expect(swept(CardQueryKeyFactory.list('user-1', 'all'))).toBe(true);
+		expect(swept(CardQueryKeyFactory.usage())).toBe(true);
+		expect(swept(CardQueryKeyFactory.detail('user-1', 'c1', 'hash1'))).toBe(false);
 	});
 
 	it('toasts once per id, through replays and restarts', () => {

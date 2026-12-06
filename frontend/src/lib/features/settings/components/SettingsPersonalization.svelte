@@ -61,7 +61,7 @@
 		if (!data) return '';
 		if (!data.is_customized) return 'Not set up yet. It starts as a copy of the default.';
 		const widgets = data.document.items.length;
-		const custom = data.document.items.filter((item) => item.kind === 'custom').length;
+		const custom = data.document.items.filter((item) => item.kind !== 'builtin').length;
 		return [
 			`${widgets} widget${widgets === 1 ? '' : 's'}`,
 			`${custom} custom`,

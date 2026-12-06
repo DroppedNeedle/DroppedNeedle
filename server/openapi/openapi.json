@@ -1054,6 +1054,350 @@
         ]
       }
     },
+    "/api/v3/admin/custom-cards": {
+      "post": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Create a shared house card directly (`scope = 'house'`, admin only).",
+        "operationId": "create_house_card",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomCardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created shared house card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCardDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid card (`INVALID_CARD`), personal source refused (`PRIVATE_WIDGET_NOT_SHARED`), or house cap reached (`CARD_LIMIT_REACHED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Code cards turned off (`CODE_CARDS_FORBIDDEN`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/custom-cards/usage": {
+      "get": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Read instance-wide custom card counts and placed Code Card spot counts\nacross admin Homes, member Homes, and shared house layouts (admin only).",
+        "operationId": "get_custom_card_usage",
+        "responses": {
+          "200": {
+            "description": "Custom card library and spot usage counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCardUsageResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/custom-cards/{card_id}": {
+      "put": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Update an existing shared house card (`scope = 'house'`, admin only).",
+        "operationId": "update_house_card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "House card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCustomCardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated shared house card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCardDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid card (`INVALID_CARD`) or personal source refused (`PRIVATE_WIDGET_NOT_SHARED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Code cards turned off (`CODE_CARDS_FORBIDDEN`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "House card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision (`STALE_REVISION`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Delete a shared house card (admin only), cascading KV state and stripping\nplacements from shared house layouts and all personal layouts atomically.",
+        "operationId": "delete_house_card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "House card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "House card deleted"
+          },
+          "404": {
+            "description": "House card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/admin/custom-cards/{card_id}/clone-to-house": {
+      "post": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Snapshot an admin's own personal card (or an existing house card) into a\nnew shared `scope = 'house'` card (`source_kind = 'house_copy'`).",
+        "operationId": "clone_card_to_house",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "Source card identifier (admin's own personal card or house card)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DuplicateCustomCardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created shared house snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCardDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid title (`INVALID_CARD`), personal source refused (`PRIVATE_WIDGET_NOT_SHARED`), or house cap reached (`CARD_LIMIT_REACHED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Code cards turned off (`CODE_CARDS_FORBIDDEN`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/admin/discover/health": {
       "get": {
         "tags": [
@@ -5597,6 +5941,822 @@
           },
           "404": {
             "description": "No art for this release"
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/custom-cards": {
+      "get": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "List caller's personal cards and/or shared house cards (without definitions).",
+        "operationId": "list_custom_cards",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "Which scope of cards to list (`all`, `personal`, or `house`).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CardListScope"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Custom card summaries and limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCardListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid scope filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Create a new personal custom card (`scope = 'personal'`).",
+        "operationId": "create_custom_card",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomCardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created personal custom card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCardDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid card (`INVALID_CARD`) or personal card limit reached (`CARD_LIMIT_REACHED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Code cards forbidden (`CODE_CARDS_FORBIDDEN`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/custom-cards/import": {
+      "post": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Import a `.dncard.html` or `.dncard.json` file or paste into the caller's\npersonal card library.",
+        "operationId": "import_custom_card",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportCustomCardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Imported personal custom card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCardDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid card (`INVALID_CARD`) or personal card limit reached (`CARD_LIMIT_REACHED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Code cards forbidden (`CODE_CARDS_FORBIDDEN`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/custom-cards/{card_id}": {
+      "get": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Read one custom card (personal card owned by caller, or any house card)\nwith `ETag` and `If-None-Match` (`304 Not Modified`) support.",
+        "operationId": "get_custom_card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "Custom card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full custom card detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCardDetail"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified (matching ETag)"
+          },
+          "404": {
+            "description": "Card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Update an existing personal custom card owned by the caller.",
+        "operationId": "update_custom_card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "Custom card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCustomCardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated personal custom card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCardDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid card (`INVALID_CARD`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Code cards forbidden (`CODE_CARDS_FORBIDDEN`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision (`STALE_REVISION`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Delete a personal custom card owned by the caller, cascading KV state and\nstripping placements from the owner's layouts atomically.",
+        "operationId": "delete_custom_card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "Custom card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Custom card deleted"
+          },
+          "404": {
+            "description": "Card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/custom-cards/{card_id}/duplicate": {
+      "post": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Duplicate a caller's personal card or any shared house card into a new\npersonal card.",
+        "operationId": "duplicate_custom_card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "Source custom card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DuplicateCustomCardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Duplicated personal custom card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCardDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid title (`INVALID_CARD`) or personal card limit reached (`CARD_LIMIT_REACHED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Code cards forbidden (`CODE_CARDS_FORBIDDEN`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/custom-cards/{card_id}/export": {
+      "get": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Export a readable custom card as a portable `.dncard.html` or `.dncard.json`\nfile containing no host secrets or user IDs.",
+        "operationId": "export_custom_card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "Custom card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Portable custom card export",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportCustomCardResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/custom-cards/{card_id}/state": {
+      "get": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Read all KV state entries stored by the caller for one custom card.",
+        "operationId": "get_card_state",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "Custom card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Caller's KV state entries and quota usage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardStateResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Clear all KV state entries for `(caller, card_id)`.",
+        "operationId": "clear_card_state",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "Custom card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Card state cleared"
+          },
+          "404": {
+            "description": "Card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/custom-cards/{card_id}/state/{key}": {
+      "put": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Insert or overwrite one KV state entry for `(caller, card_id, key)`.",
+        "operationId": "put_card_state_key",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "Custom card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "description": "State key (`^[A-Za-z0-9_.:-]{1,64}$`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetCardStateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved KV entry and updated quota usage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetCardStateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid key/value (`INVALID_CARD_STATE`) or quota exceeded (`CARD_STATE_LIMIT_EXCEEDED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Delete one KV state key for `(caller, card_id)`.",
+        "operationId": "delete_card_state_key",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "description": "Custom card identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "description": "State key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "State key removed"
+          },
+          "400": {
+            "description": "Invalid key (`INVALID_CARD_STATE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Card not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -36853,6 +38013,70 @@
         ]
       }
     },
+    "/api/v3/settings/custom-cards": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Read the custom cards policy.",
+        "operationId": "get_custom_cards_settings",
+        "responses": {
+          "200": {
+            "description": "Custom cards policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCards"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Save the custom cards policy and notify connected tabs.",
+        "operationId": "put_custom_cards_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomCards"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved custom cards policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomCards"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/settings/download-client/config": {
       "get": {
         "tags": [
@@ -48615,6 +49839,71 @@
                 "$ref": "#/components/schemas/WidgetWidth"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "A reusable custom card placed from `app_custom_cards`.",
+            "required": [
+              "id",
+              "card_id",
+              "width",
+              "kind"
+            ],
+            "properties": {
+              "card_id": {
+                "type": "string"
+              },
+              "col": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop column the widget starts on (`0..=3`), set with `row`.",
+                "maximum": 3,
+                "minimum": 0
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "card"
+                ]
+              },
+              "row": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop grid row (`0..=200`), set with `col`.",
+                "maximum": 200,
+                "minimum": 0
+              },
+              "rows": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "settings": {
+                "type": "object",
+                "description": "Optional per-spot setting overrides (max 6 entries, <= 4096 B JSON).",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/CardSettingValue"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "width": {
+                "$ref": "#/components/schemas/WidgetWidth"
+              }
+            }
           }
         ],
         "description": "One widget placed on a customizable board (persisted and submitted on PUT)."
@@ -49711,6 +51000,83 @@
           }
         }
       },
+      "CardAction": {
+        "type": "string",
+        "description": "Click-gated action a code card may request from the host bridge.",
+        "enum": [
+          "play",
+          "queue",
+          "control",
+          "open",
+          "favorite",
+          "rate"
+        ]
+      },
+      "CardCapabilities": {
+        "type": "object",
+        "description": "Lightweight capability summary persisted in `capabilities_json` and\nattached to summaries, details, and resolved Home board items so arrange\nmode and trust receipts never have to fetch full card definitions.",
+        "properties": {
+          "does": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardAction"
+            },
+            "description": "Declared click-gated bridge actions."
+          },
+          "feeds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Declared admin-configured named external feed slugs."
+          },
+          "plugins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardPluginCapability"
+            },
+            "description": "Declared opted-in publisher plugin routes."
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Declared built-in read-only data feeds (`snake_case` canonical IDs)."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Supported row heights (`1..=3`) for this card."
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardSettingSpec"
+            },
+            "description": "Declared per-spot configurable settings (max 6)."
+          },
+          "sizes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WidgetWidth"
+            },
+            "description": "Supported board widths for this card."
+          },
+          "storage": {
+            "type": "boolean",
+            "description": "Whether the card declares per-(user, card) KV storage access."
+          },
+          "uses_personal_sources": {
+            "type": "boolean",
+            "description": "True when any declared read or visual source depends on personal-only\ndata (`smart_playlists.*`) that cannot be saved on a `scope = 'house'` card."
+          }
+        }
+      },
       "CardDecision": {
         "type": "object",
         "description": "One decision on a card: the albums to approve. Every other album\nstill waiting on it is rejected in the same write.",
@@ -49752,6 +51118,231 @@
             "minimum": 0
           }
         }
+      },
+      "CardDefinition": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/VisualCardDefinition",
+                "description": "Native visual card tree built from bands and blocks."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "visual"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "Native visual card tree built from bands and blocks."
+          },
+          {
+            "type": "object",
+            "description": "Single-file HTML/CSS/JS document containing `<script type=\"application/json\" id=\"dn-card\">`.",
+            "required": [
+              "html",
+              "kind"
+            ],
+            "properties": {
+              "html": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "code"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Stored card definition discriminated by `kind`."
+      },
+      "CardListScope": {
+        "type": "string",
+        "description": "Scope filter for `GET /api/v3/custom-cards`.",
+        "enum": [
+          "all",
+          "personal",
+          "house"
+        ]
+      },
+      "CardPluginCapability": {
+        "type": "object",
+        "description": "One opted-in plugin route declared in a code card's manifest.",
+        "required": [
+          "plugin",
+          "method",
+          "path"
+        ],
+        "properties": {
+          "method": {
+            "$ref": "#/components/schemas/PluginMethod",
+            "description": "HTTP method (`GET`, `POST`, or `DELETE`)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Route path within the plugin (`^[a-z0-9][a-z0-9/_-]{0,63}$`)."
+          },
+          "plugin": {
+            "type": "string",
+            "description": "Plugin slug (`^[a-z0-9][a-z0-9-]{0,31}$`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CardSettingKind": {
+        "type": "string",
+        "description": "Field type for one per-spot card setting declared in a manifest.",
+        "enum": [
+          "artist",
+          "genre",
+          "playlist",
+          "text",
+          "number",
+          "switch",
+          "choice"
+        ]
+      },
+      "CardSettingSpec": {
+        "type": "object",
+        "description": "Schema of one per-spot setting declared in a code card's manifest.",
+        "required": [
+          "id",
+          "type",
+          "label"
+        ],
+        "properties": {
+          "default": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CardSettingValue"
+              }
+            ],
+            "description": "Default value used when a board spot has not overridden this setting."
+          },
+          "id": {
+            "type": "string",
+            "description": "Setting identifier (`^[a-z][a-z0-9_]{0,31}$`)."
+          },
+          "label": {
+            "type": "string",
+            "description": "Short human label (`1..=40` chars)."
+          },
+          "max": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional maximum integer when `type = \"number\"`."
+          },
+          "max_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional maximum text length when `type = \"text\"` (`1..=140`).",
+            "minimum": 0
+          },
+          "min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional minimum integer when `type = \"number\"`."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Allowed options when `type = \"choice\"` (`2..=12` items)."
+          },
+          "type": {
+            "$ref": "#/components/schemas/CardSettingKind",
+            "description": "Control kind rendered by the host."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CardSettingValue": {
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer",
+            "format": "int64"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Typed per-spot setting value on a placed custom card (`Eq`-preserving)."
+      },
+      "CardStateResponse": {
+        "type": "object",
+        "description": "Answer for `GET /api/v3/custom-cards/{card_id}/state`.",
+        "required": [
+          "entries",
+          "key_count",
+          "total_bytes",
+          "max_keys",
+          "max_total_bytes"
+        ],
+        "properties": {
+          "entries": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "key_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_keys": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_total_bytes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "CardStock": {
+        "type": "string",
+        "description": "Visual plate stock behind a custom card on Home.",
+        "enum": [
+          "plain",
+          "bordered",
+          "paper",
+          "torn"
+        ]
       },
       "CatalogCorrectionResponse": {
         "type": "object",
@@ -50332,6 +51923,15 @@
           "very_close",
           "close",
           "further"
+        ]
+      },
+      "CodeCardsPolicy": {
+        "type": "string",
+        "description": "Who may author and run sandboxed Code Cards on Home boards.\n\nVisual Studio cards run no user script and stay available for everyone\nregardless of this policy. Under [`CodeCardsPolicy::AdminsOnly`], admins\nauthor personal and house Code Cards while every signed-in viewer sees and\nruns `scope = 'house'` Code Cards placed by an admin.",
+        "enum": [
+          "off",
+          "admins_only",
+          "all_users"
         ]
       },
       "Concert": {
@@ -51190,6 +52790,52 @@
           }
         }
       },
+      "CreateCardSource": {
+        "type": "string",
+        "description": "Client-selectable provenance when creating a card directly.",
+        "enum": [
+          "authored",
+          "ejected"
+        ]
+      },
+      "CreateCustomCardRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/custom-cards` and `POST /api/v3/admin/custom-cards`.",
+        "required": [
+          "kind",
+          "title",
+          "definition"
+        ],
+        "properties": {
+          "default_rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "default_width": {
+            "$ref": "#/components/schemas/WidgetWidth"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/CardDefinition"
+          },
+          "description": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CustomCardKind"
+          },
+          "source_kind": {
+            "$ref": "#/components/schemas/CreateCardSource"
+          },
+          "stock": {
+            "$ref": "#/components/schemas/CardStock"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateFolderBody": {
         "type": "object",
         "description": "New folder body.",
@@ -51290,6 +52936,335 @@
             "description": "When it was saved, unix milliseconds."
           }
         }
+      },
+      "CustomCardDetail": {
+        "type": "object",
+        "description": "Full custom card record including `definition` returned by `GET/POST/PUT`.",
+        "required": [
+          "id",
+          "scope",
+          "kind",
+          "stock",
+          "title",
+          "description",
+          "schema_version",
+          "revision",
+          "default_width",
+          "default_rows",
+          "capabilities",
+          "content_hash",
+          "source_kind",
+          "created_at",
+          "updated_at",
+          "definition"
+        ],
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/CardCapabilities"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "default_rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "default_width": {
+            "$ref": "#/components/schemas/WidgetWidth"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/CardDefinition"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CustomCardKind"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/CustomCardScope"
+          },
+          "source_kind": {
+            "$ref": "#/components/schemas/CustomCardSource"
+          },
+          "stock": {
+            "$ref": "#/components/schemas/CardStock"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_by_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Admin who last updated a house card, when known (omitted for non-admins)."
+          }
+        }
+      },
+      "CustomCardKind": {
+        "type": "string",
+        "description": "Rendering kind of a saved custom card.",
+        "enum": [
+          "visual",
+          "code"
+        ]
+      },
+      "CustomCardLimits": {
+        "type": "object",
+        "description": "Server-enforced limits returned alongside custom card listings.",
+        "required": [
+          "max_personal",
+          "max_house",
+          "max_code_per_board",
+          "max_definition_bytes"
+        ],
+        "properties": {
+          "max_code_per_board": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_definition_bytes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_house": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_personal": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "CustomCardListResponse": {
+        "type": "object",
+        "description": "List answer for `GET /api/v3/custom-cards`.",
+        "required": [
+          "items",
+          "limits"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomCardSummary"
+            }
+          },
+          "limits": {
+            "$ref": "#/components/schemas/CustomCardLimits"
+          }
+        }
+      },
+      "CustomCardScope": {
+        "type": "string",
+        "description": "Ownership scope of a saved custom card.",
+        "enum": [
+          "personal",
+          "house"
+        ]
+      },
+      "CustomCardSource": {
+        "type": "string",
+        "description": "How a custom card entered the library.",
+        "enum": [
+          "authored",
+          "ejected",
+          "imported",
+          "house_copy"
+        ]
+      },
+      "CustomCardSummary": {
+        "type": "object",
+        "description": "Lightweight custom card metadata returned by `GET /api/v3/custom-cards`\n(omits `definition`).",
+        "required": [
+          "id",
+          "scope",
+          "kind",
+          "stock",
+          "title",
+          "description",
+          "schema_version",
+          "revision",
+          "default_width",
+          "default_rows",
+          "capabilities",
+          "content_hash",
+          "source_kind",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/CardCapabilities"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "default_rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "default_width": {
+            "$ref": "#/components/schemas/WidgetWidth"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CustomCardKind"
+          },
+          "placed_house_spots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Number of spots on shared house layouts referencing this house card\n(populated for admins on `scope = 'house'` cards only).",
+            "minimum": 0
+          },
+          "placed_member_homes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Number of distinct users whose personal Home layouts place this house\ncard (populated for admins on `scope = 'house'` cards only).",
+            "minimum": 0
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/CustomCardScope"
+          },
+          "source_kind": {
+            "$ref": "#/components/schemas/CustomCardSource"
+          },
+          "stock": {
+            "$ref": "#/components/schemas/CardStock"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_by_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Admin who last updated a house card, when known (omitted for non-admins)."
+          }
+        }
+      },
+      "CustomCardUsageResponse": {
+        "type": "object",
+        "description": "Admin usage summary for `GET /api/v3/admin/custom-cards/usage`.",
+        "required": [
+          "code_spots_admin_homes",
+          "code_spots_member_homes",
+          "code_spots_house",
+          "personal_visual_cards",
+          "personal_code_cards",
+          "house_visual_cards",
+          "house_code_cards"
+        ],
+        "properties": {
+          "code_spots_admin_homes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of placed Code Card spots on admins' personal Homes.",
+            "minimum": 0
+          },
+          "code_spots_house": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of placed Code Card spots on shared house layouts.",
+            "minimum": 0
+          },
+          "code_spots_member_homes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of placed Code Card spots on non-admin members' personal Homes.",
+            "minimum": 0
+          },
+          "house_code_cards": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total house code cards saved.",
+            "minimum": 0
+          },
+          "house_visual_cards": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total house visual cards saved.",
+            "minimum": 0
+          },
+          "personal_code_cards": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total personal code cards saved across all users.",
+            "minimum": 0
+          },
+          "personal_visual_cards": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total personal visual cards saved across all users.",
+            "minimum": 0
+          }
+        }
+      },
+      "CustomCards": {
+        "type": "object",
+        "description": "Admin custom-card settings (`custom_cards` section).",
+        "properties": {
+          "code_cards_policy": {
+            "$ref": "#/components/schemas/CodeCardsPolicy",
+            "description": "Who may author and run sandboxed Code Cards."
+          }
+        },
+        "additionalProperties": false
       },
       "CustomCssSummary": {
         "type": "object",
@@ -54581,6 +56556,19 @@
           }
         }
       },
+      "DuplicateCustomCardRequest": {
+        "type": "object",
+        "description": "Optional request body for `POST /api/v3/custom-cards/{card_id}/duplicate`\nand `POST /api/v3/admin/custom-cards/{card_id}/clone-to-house`.",
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "DuplicateEvidence": {
         "type": "string",
         "description": "How one copy names its group.",
@@ -56468,6 +58456,26 @@
           "two_discs",
           "name_shared"
         ]
+      },
+      "ExportCustomCardResponse": {
+        "type": "object",
+        "description": "Answer for `GET /api/v3/custom-cards/{card_id}/export`.",
+        "required": [
+          "filename",
+          "media_type",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string"
+          }
+        }
       },
       "ExportFormat": {
         "type": "string",
@@ -58911,6 +60919,20 @@
           }
         }
       },
+      "ImportCustomCardRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/custom-cards/import`.",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "Raw `.dncard.html` or `.dncard.json` document."
+          }
+        },
+        "additionalProperties": false
+      },
       "ImportDecisionView": {
         "type": "object",
         "description": "What the import decided about the task's newest landing.",
@@ -59801,11 +61823,16 @@
       },
       "LayoutPolicyChanged": {
         "type": "object",
-        "description": "`layout.policy_changed`: an admin saved the personalization mode. Sent to\neveryone so open tabs refresh their effective layout and edit affordances.",
+        "description": "`layout.policy_changed`: an admin saved the personalization mode or custom\ncard policy. Sent to everyone so open tabs refresh their effective layout\nand edit affordances.",
         "required": [
-          "mode"
+          "mode",
+          "code_cards_policy"
         ],
         "properties": {
+          "code_cards_policy": {
+            "$ref": "#/components/schemas/CodeCardsPolicy",
+            "description": "The active code cards policy."
+          },
           "mode": {
             "$ref": "#/components/schemas/PersonalizationMode",
             "description": "The active personalization mode."
@@ -67566,6 +69593,9 @@
         "required": [
           "page",
           "mode",
+          "code_cards_policy",
+          "can_author_code_cards",
+          "csp_enforced",
           "source",
           "edit_targets",
           "has_personal_layout",
@@ -67581,6 +69611,18 @@
               "$ref": "#/components/schemas/BuiltinWidgetInfo"
             },
             "description": "Availability and catalog metadata for every built-in widget on this page."
+          },
+          "can_author_code_cards": {
+            "type": "boolean",
+            "description": "Whether this viewer may author, import, duplicate, or place personal Code Cards."
+          },
+          "code_cards_policy": {
+            "$ref": "#/components/schemas/CodeCardsPolicy",
+            "description": "Active server policy for sandboxed Code Cards."
+          },
+          "csp_enforced": {
+            "type": "boolean",
+            "description": "True while the parent app enforces CSP framing rules (`content_security_policy != off`)."
           },
           "document": {
             "$ref": "#/components/schemas/ResolvedPageLayoutDocument",
@@ -72501,6 +74543,15 @@
           }
         }
       },
+      "PluginMethod": {
+        "type": "string",
+        "description": "HTTP method declared by a code card's plugin route capability.",
+        "enum": [
+          "GET",
+          "POST",
+          "DELETE"
+        ]
+      },
       "PluginRefKind": {
         "type": "string",
         "description": "What an install was asked to follow.",
@@ -76868,6 +78919,136 @@
                 "$ref": "#/components/schemas/WidgetWidth"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "A reusable custom card with lightweight metadata and viewer availability.",
+            "required": [
+              "id",
+              "card_id",
+              "width",
+              "available",
+              "kind"
+            ],
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "card_capabilities": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CardCapabilities"
+                  }
+                ]
+              },
+              "card_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "card_id": {
+                "type": "string"
+              },
+              "card_kind": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CustomCardKind"
+                  }
+                ]
+              },
+              "card_scope": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CustomCardScope"
+                  }
+                ]
+              },
+              "card_stock": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CardStock"
+                  }
+                ]
+              },
+              "card_title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "col": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop column the widget starts on (`0..=3`), set with `row`.",
+                "maximum": 3,
+                "minimum": 0
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "card"
+                ]
+              },
+              "row": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Desktop grid row (`0..=200`), set with `col`.",
+                "maximum": 200,
+                "minimum": 0
+              },
+              "rows": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "settings": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/CardSettingValue"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "unavailable_reason": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/UnavailableReason"
+                  }
+                ]
+              },
+              "width": {
+                "$ref": "#/components/schemas/WidgetWidth"
+              }
+            }
           }
         ],
         "description": "A board item returned on GET/PUT/DELETE responses, annotated with viewer\navailability while keeping saved slots intact across role changes."
@@ -81004,6 +83185,43 @@
           }
         }
       },
+      "SetCardStateRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v3/custom-cards/{card_id}/state/{key}`.",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {}
+        },
+        "additionalProperties": false
+      },
+      "SetCardStateResponse": {
+        "type": "object",
+        "description": "Answer for `PUT /api/v3/custom-cards/{card_id}/state/{key}`.",
+        "required": [
+          "key",
+          "value",
+          "key_count",
+          "total_bytes"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "key_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "value": {}
+        }
+      },
       "SetCounts": {
         "type": "object",
         "description": "What a set was made from, as counted when it was built.",
@@ -81377,6 +83595,9 @@
         "required": [
           "page",
           "mode",
+          "code_cards_policy",
+          "can_author_code_cards",
+          "csp_enforced",
           "is_customized",
           "revision",
           "personal_override_count",
@@ -81390,6 +83611,18 @@
               "$ref": "#/components/schemas/BuiltinWidgetInfo"
             },
             "description": "Availability and catalog metadata for every built-in widget on this page."
+          },
+          "can_author_code_cards": {
+            "type": "boolean",
+            "description": "Whether this viewer may author, import, duplicate, or place personal Code Cards."
+          },
+          "code_cards_policy": {
+            "$ref": "#/components/schemas/CodeCardsPolicy",
+            "description": "Active server policy for sandboxed Code Cards."
+          },
+          "csp_enforced": {
+            "type": "boolean",
+            "description": "True while the parent app enforces CSP framing rules (`content_security_policy != off`)."
           },
           "document": {
             "$ref": "#/components/schemas/ResolvedPageLayoutDocument",
@@ -84866,7 +87099,8 @@
           "role",
           "service",
           "source_gone",
-          "plugin_off"
+          "plugin_off",
+          "policy_off"
         ]
       },
       "UndoMode": {
@@ -85000,6 +87234,43 @@
             "description": "True when a newer release exists (or a dev build failed comparison)."
           }
         }
+      },
+      "UpdateCustomCardRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v3/custom-cards/{card_id}` and `PUT /api/v3/admin/custom-cards/{card_id}`.",
+        "required": [
+          "expected_revision",
+          "title",
+          "definition"
+        ],
+        "properties": {
+          "default_rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "default_width": {
+            "$ref": "#/components/schemas/WidgetWidth"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/CardDefinition"
+          },
+          "description": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Must match the stored card revision (`409 STALE_REVISION` otherwise)."
+          },
+          "stock": {
+            "$ref": "#/components/schemas/CardStock"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateFolderBody": {
         "type": "object",
@@ -86214,6 +88485,210 @@
             "description": "True makes the playlist public; false makes it private."
           }
         }
+      },
+      "VisualBand": {
+        "type": "object",
+        "description": "One horizontal band of 1-3 columns in a visual card.",
+        "required": [
+          "id",
+          "columns"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisualColumn"
+            },
+            "description": "Columns in left-to-right order (length must match `ratio`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Unique band identifier within the card (`1..=32` safe ASCII chars)."
+          },
+          "ratio": {
+            "$ref": "#/components/schemas/VisualBandRatio",
+            "description": "Column width ratio preset."
+          }
+        },
+        "additionalProperties": false
+      },
+      "VisualBandRatio": {
+        "type": "string",
+        "description": "Column ratio preset for one horizontal band in a visual card.",
+        "enum": [
+          "1",
+          "1:1",
+          "2:1",
+          "1:2",
+          "1:1:1"
+        ]
+      },
+      "VisualBlock": {
+        "type": "object",
+        "description": "One native block placed inside a visual card column.",
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "field": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional field name within the bound source."
+          },
+          "id": {
+            "type": "string",
+            "description": "Unique block identifier within the card (`1..=32` safe ASCII chars)."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/VisualBlockKind",
+            "description": "Closed native block component kind."
+          },
+          "options": {
+            "type": "object",
+            "description": "Optional typed display options for the block.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CardSettingValue"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "show_at": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisualBreakpoint"
+            },
+            "description": "Optional breakpoints at which this block appears (empty means all)."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional card-level source id this block binds to."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional static plain text (e.g. kicker, headline, or note copy)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "VisualBlockKind": {
+        "type": "string",
+        "description": "Closed list of the 12 native Controlled Chaos blocks in Card Studio.",
+        "enum": [
+          "kicker",
+          "headline",
+          "note",
+          "figure",
+          "meter",
+          "tags",
+          "cover",
+          "shelf",
+          "now_playing",
+          "gig",
+          "buttons",
+          "rule"
+        ]
+      },
+      "VisualBreakpoint": {
+        "type": "string",
+        "description": "Breakpoint visibility chip for one visual block.",
+        "enum": [
+          "quarter",
+          "half",
+          "three_quarter",
+          "full",
+          "phone"
+        ]
+      },
+      "VisualCardDefinition": {
+        "type": "object",
+        "description": "Closed JSON definition for a visual card.",
+        "required": [
+          "version",
+          "bands"
+        ],
+        "properties": {
+          "bands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisualBand"
+            },
+            "description": "1 to 4 stacked layout bands."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisualSource"
+            },
+            "description": "Up to 3 shared card-level data sources."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Visual card schema version (must be `1`).",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "VisualColumn": {
+        "type": "object",
+        "description": "One vertical stack of blocks inside a band.",
+        "properties": {
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisualBlock"
+            },
+            "description": "Ordered blocks stacked top to bottom."
+          }
+        },
+        "additionalProperties": false
+      },
+      "VisualSource": {
+        "type": "object",
+        "description": "One card-level data binding (`A`, `B`, or `C`) shared across blocks.",
+        "required": [
+          "id",
+          "read"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Local source key referenced by blocks (`^[a-z][a-z0-9_]{0,15}$`)."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional human-readable name hint kept across portable export/import."
+          },
+          "params": {
+            "type": "object",
+            "description": "Optional query parameters for the read (filters, sort, cadence, entity id).",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CardSettingValue"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "read": {
+            "type": "string",
+            "description": "Canonical built-in read ID (from the verified `reads` table)."
+          }
+        },
+        "additionalProperties": false
       },
       "WaitingAlbumView": {
         "type": "object",
