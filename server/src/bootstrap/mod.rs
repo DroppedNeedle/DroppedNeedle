@@ -314,7 +314,14 @@ pub async fn build_with(config: AppConfig, outbound: Outbound) -> Result<Built, 
             interrupted: true, ..
         } => return Err(BootRefusal::Interrupted.into()),
     };
-    build_on(config, outbound, lock, None, RecentProblems::new()).await
+    Box::pin(build_on(
+        config,
+        outbound,
+        lock,
+        None,
+        RecentProblems::new(),
+    ))
+    .await
 }
 
 /// [`build_with`] under `data_lock`, both of a server's locks. `setup_seed`

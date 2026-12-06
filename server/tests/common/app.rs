@@ -158,44 +158,47 @@ impl TestApp {
         configure: impl FnOnce(AppConfig) -> AppConfig,
         place: impl FnOnce(&AppConfig),
     ) -> Self {
-        let dir = ScratchDir::new(tag);
-        let mut config = AppConfig::with_root(0, &dir);
-        config.shutdown_grace = SHUTDOWN_GRACE;
-        let config = configure(config);
-        std::fs::create_dir_all(&config.cache_dir).expect("cache dir creates");
-        std::fs::create_dir_all(config.config_dir()).expect("config dir creates");
-        // A database that holds data comes with its key, as the server's
-        // first start leaves them.
-        migrated_db(&config.library_db_path);
-        droppedneedle_kernel::runtime_config::Crypto::load_or_generate(&config.config_dir())
-            .expect("key file writes");
-        place(&config);
+        Box::pin(async move {
+            let dir = ScratchDir::new(tag);
+            let mut config = AppConfig::with_root(0, &dir);
+            config.shutdown_grace = SHUTDOWN_GRACE;
+            let config = configure(config);
+            std::fs::create_dir_all(&config.cache_dir).expect("cache dir creates");
+            std::fs::create_dir_all(config.config_dir()).expect("config dir creates");
+            // A database that holds data comes with its key, as the server's
+            // first start leaves them.
+            migrated_db(&config.library_db_path);
+            droppedneedle_kernel::runtime_config::Crypto::load_or_generate(&config.config_dir())
+                .expect("key file writes");
+            place(&config);
 
-        let slskd = MockSlskd::start().await.expect("mock slskd starts");
-        let sabnzbd = SabnzbdMock::new();
-        let (sabnzbd_url, sabnzbd_server) = serve_loopback(sabnzbd.router())
-            .await
-            .expect("mock SABnzbd starts");
-        let plex = serve_plex().await.expect("mock Plex starts");
+            let slskd = MockSlskd::start().await.expect("mock slskd starts");
+            let sabnzbd = SabnzbdMock::new();
+            let (sabnzbd_url, sabnzbd_server) = serve_loopback(sabnzbd.router())
+                .await
+                .expect("mock SABnzbd starts");
+            let plex = serve_plex().await.expect("mock Plex starts");
 
-        let mut app = Self {
-            config,
-            slskd,
-            sabnzbd,
-            sabnzbd_url,
-            plex,
-            outbound,
-            router: None,
-            state: None,
-            admin: tokio::sync::OnceCell::new(),
-            stop: None,
-            server: None,
-            shutdown_log: Arc::default(),
-            sabnzbd_server,
-            _dir: dir,
-        };
-        app.boot().await;
-        app
+            let mut app = Self {
+                config,
+                slskd,
+                sabnzbd,
+                sabnzbd_url,
+                plex,
+                outbound,
+                router: None,
+                state: None,
+                admin: tokio::sync::OnceCell::new(),
+                stop: None,
+                server: None,
+                shutdown_log: Arc::default(),
+                sabnzbd_server,
+                _dir: dir,
+            };
+            app.boot().await;
+            app
+        })
+        .await
     }
 
     /// Build the app on the data directory and serve it.

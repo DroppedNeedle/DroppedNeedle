@@ -375,7 +375,7 @@ describe('a Studio card on Home', () => {
 		await show(def, { items: [], total: 0 }, { width: 'half', look: 'medium', arranging: false });
 		await expect.poll(() => document.querySelector('.dn-vc.is-collapsed')).not.toBeNull();
 
-		document.body.innerHTML = '';
+		document.body.replaceChildren();
 		await show(def, { items: [], total: 0 }, { width: 'half', look: 'medium', arranging: true });
 		await expect.element(page.getByText('Hidden while empty', { exact: true })).toBeVisible();
 		expect(document.querySelector('.dn-vc.is-collapsed')).toBeNull();
