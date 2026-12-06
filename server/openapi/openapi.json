@@ -10612,6 +10612,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "drop_edition_pin",
+            "in": "query",
+            "description": "Drop any pinned edition on the retried task so any official edition\nof the release group is accepted.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

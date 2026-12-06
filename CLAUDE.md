@@ -849,12 +849,26 @@ Run from the repo root. `make help` lists every target.
   they came, replaces and joins nothing, and has no match and no flag;
   the commit that adds it offers it to identification. A download that
   does not fit its request is never placed this way.
-- A download's edition is a pin only when a person picked it, the library
-  holds the album in it, or the download fetches for a copy ("Get missing
-  tracks", upgrades): only that release is accepted. Any other release on
-  a task is a preference (`TaskPlan::release_preferred`): tried first,
-  another release of the same release group accepted, a release of
-  another group refused. A missing flag means a pin.
+- A download's edition mode is explicit (`EditionMode::AnyOfGroup` vs
+  `EditionMode::Pinned` on `TaskPlan` and `JobPayload`). Default 1-click
+  album downloads, non-upgrade downloads over an automatic `BestFit` library
+  match, and upgrades of a copy with no settled release run in `AnyOfGroup`:
+  the chosen release is tried first as a preference, any official release of
+  the same release group is accepted, and another group is refused. `Pinned`
+  applies when a person explicitly picked an edition, when the library holds
+  a copy whose edition a person chose (`Manual`, including v2 pins), or when
+  the download fetches for or upgrades a copy with a settled release ("Get
+  missing tracks", upgrades). When a `Pinned` album download lands tagged as
+  another pressing of the same release group whose MusicBrainz tracklist has
+  the exact same track count and canonical recordings as the pinned edition,
+  landing accepts and retags it to the pinned edition (holding if
+  `import_write_tags` is off, the format is not writable, or the destination
+  folder keeps its own tags under `EffectivePolicy::LocalMetadata`); genuine
+  tracklist or recording mismatches hold when the attempt was picked by a
+  person (`picked_by_person && attempt_pinned`) and fail over without
+  quarantine when automatic. Legacy `plan_json` rows without `edition_mode`
+  preserve `planned_album` and `is_for` pin guards and fall back to
+  `release_preferred` (absent = pin).
 - Files that land for a release the library holds join its copy when
   acquire names no copy and none of the files replaces a track, chosen
   once in library import planning whichever way they came: a live copy on

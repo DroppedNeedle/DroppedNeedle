@@ -215,8 +215,13 @@ impl Acted {
 
     /// Decided by a hold of [`LandingService::hold_decided`].
     fn holding(decision: Decision, (held, unheld, format_set_held): (usize, usize, bool)) -> Self {
+        let local_only = matches!(
+            &decision.outcome,
+            Outcome::Hold { code, .. } if !code.against_source()
+        );
         Self {
             unheld,
+            local_only,
             format_set_held,
             ..Self::decided(decision, held)
         }
@@ -355,15 +360,18 @@ impl LandingService {
         };
         let mut target = target_for(task, &details, &plan);
         target.wait_for_files = patient;
-        // A waiver covers only the attempt that fetched the candidate the
-        // person confirmed, never a failover or a fallback search.
-        target.quality_waived = plan.quality_waived && attempt_pinned(&task.id, handle.as_deref());
-        // The album's chosen edition (manual identity, pin, best fit) is
-        // the only acceptable release: matching, the missing positions and
-        // the pinned-edition check all use it. A download fetched for one
-        // copy is matched against that copy's release instead. An edition
-        // that does not read is never taken as none: the landing waits.
-        // Either way the release is no longer only a preference.
+        // A waiver and a person-picked hold cover only the attempt that
+        // fetched the candidate the person confirmed, never a failover or a
+        // fallback search.
+        let pinned_attempt = attempt_pinned(&task.id, handle.as_deref());
+        target.quality_waived = plan.quality_waived && pinned_attempt;
+        target.picked_by_person = task.picked_by_person && pinned_attempt;
+        // A download fetched for one planned copy stays pinned to that copy's
+        // release. Otherwise, consult the library's chosen edition for the
+        // group: Manual copies and settled-release upgrades stay Pinned, while
+        // non-upgrade downloads over an automatic BestFit copy stay AnyOfGroup
+        // (unless the user explicitly pinned an edition). An edition that does
+        // not read is never taken as none: the landing waits.
         if let Some(planned) = &target.planned_album {
             target.release_mbid = Some(planned.release_mbid.trim().to_ascii_lowercase());
             target.edition_mode = EditionMode::Pinned;
@@ -392,8 +400,9 @@ impl LandingService {
             .iter()
             .filter_map(|file| Some((file.path.clone(), file.size.filter(|size| *size > 0)?)))
             .collect();
-        // A band that does not read is never the default band: the landing
-        // waits, the files stay and the source is not blamed.
+        // A band or tag-writing setting that does not read is never taken as
+        // a default: the landing waits, the files stay and the source is not
+        // blamed.
         let Some(settings) = self.policy.read() else {
             let rejection = Rejection {
                 code: Reason::SettingsUnreadable,
@@ -403,6 +412,16 @@ impl LandingService {
             };
             return self.reject_unprobed(task, attempt_id, rejection).await;
         };
+        let Some(writes_tags) = library.import_writes_tags() else {
+            let rejection = Rejection {
+                code: Reason::SettingsUnreadable,
+                disposition: Disposition::Temporary,
+                quarantine: None,
+                detail: "the library settings cannot be read".to_owned(),
+            };
+            return self.reject_unprobed(task, attempt_id, rejection).await;
+        };
+        target.writes_tags = writes_tags;
         let paths: Vec<PathBuf> = reported.into_iter().map(|file| file.path).collect();
         let probed =
             tokio::task::spawn_blocking(move || probe::probe_landed(&paths, &skipped)).await;
@@ -812,6 +831,10 @@ impl LandingService {
             extras: Vec::new(),
         };
         let upgrade = target.origin == "upgrade";
+        let require_tag_write = matches!(
+            matched.sibling_check,
+            matching::SiblingCheck::EquivalentRetag { .. }
+        );
         let batch = intake::IntakeBatch {
             files: landing
                 .audio
@@ -827,6 +850,8 @@ impl LandingService {
                 release: found.release.clone(),
                 join: target.planned_album.clone(),
                 asked: target.album_wanted.clone(),
+                require_tag_write,
+                read_only_tag_reason: require_tag_write.then_some(Reason::NotChosenEdition),
             },
             origin: intake::Origin::Download {
                 task_id: task.id.clone(),
@@ -1283,6 +1308,8 @@ pub fn target_for(task: &TaskRow, details: &TaskDetails, plan: &TaskPlan) -> Tar
             .collect(),
         planned_album: planned_album(details, plan),
         quality_waived: false,
+        picked_by_person: false,
+        writes_tags: false,
     }
 }
 
@@ -1702,13 +1729,8 @@ fn checks_json(checks: &[Check]) -> String {
 /// Apply the album's chosen edition to a landing target.
 fn apply_chosen_edition(target: &mut Target, pin: crate::edition::ChosenEdition, task_id: &str) {
     let is_upgrade = target.origin == "upgrade";
-    let automatic = pin.basis == crate::edition::EditionBasis::BestFit;
-    if is_upgrade && automatic {
-        if target.release_mbid.is_none() {
-            target.release_mbid = Some(pin.release_mbid);
-        }
-        target.edition_mode = EditionMode::AnyOfGroup;
-    } else {
+    let manual = pin.basis == crate::edition::EditionBasis::Manual;
+    if is_upgrade || manual {
         if target
             .release_mbid
             .as_deref()
@@ -1722,6 +1744,14 @@ fn apply_chosen_edition(target: &mut Target, pin: crate::edition::ChosenEdition,
         }
         target.release_mbid = Some(pin.release_mbid);
         target.edition_mode = EditionMode::Pinned;
+    } else if target.edition_mode == EditionMode::Pinned && target.release_mbid.is_some() {
+        // Explicit user pin on a non-upgrade download over an automatic
+        // BestFit library match: preserve the person's pin.
+    } else {
+        if target.release_mbid.is_none() {
+            target.release_mbid = Some(pin.release_mbid);
+        }
+        target.edition_mode = EditionMode::AnyOfGroup;
     }
 }
 
@@ -1826,18 +1856,33 @@ mod tests {
             release_mbid: "auto-release-mbid".to_owned(),
             basis: EditionBasis::BestFit,
         };
-        let mut auto_target = Target {
+        // Settled-release upgrades stay Pinned (equivalent sibling pressings
+        // still pass via content-equivalence + retag).
+        let mut auto_upgrade = Target {
             origin: "upgrade".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            release_mbid: None,
+            edition_mode: EditionMode::AnyOfGroup,
+            ..Target::default()
+        };
+        apply_chosen_edition(&mut auto_upgrade, auto_pin.clone(), "task-2");
+        assert_eq!(auto_upgrade.edition_mode, EditionMode::Pinned);
+        assert_eq!(
+            auto_upgrade.release_mbid.as_deref(),
+            Some("auto-release-mbid")
+        );
+
+        // Non-upgrade album downloads over an automatic BestFit match stay
+        // AnyOfGroup, using the library's release only as a preferred reference.
+        let mut auto_user = Target {
+            origin: "user".to_owned(),
             release_group_mbid: "rg-1".to_owned(),
             release_mbid: None,
             edition_mode: EditionMode::Pinned,
             ..Target::default()
         };
-        apply_chosen_edition(&mut auto_target, auto_pin, "task-2");
-        assert_eq!(auto_target.edition_mode, EditionMode::AnyOfGroup);
-        assert_eq!(
-            auto_target.release_mbid.as_deref(),
-            Some("auto-release-mbid")
-        );
+        apply_chosen_edition(&mut auto_user, auto_pin, "task-3");
+        assert_eq!(auto_user.edition_mode, EditionMode::AnyOfGroup);
+        assert_eq!(auto_user.release_mbid.as_deref(), Some("auto-release-mbid"));
     }
 }

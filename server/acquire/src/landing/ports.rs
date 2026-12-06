@@ -109,6 +109,10 @@ pub struct ImportRequest {
     /// Files that came with the album and are none of its music; the
     /// library files those its patterns name beside the music.
     pub sidecars: Vec<droppedneedle_library::import::SidecarSource>,
+    /// Require the import to rewrite tags on disk, failing with
+    /// [`ImportFailure::ReadOnlyTags`] when tag writing is disabled, the
+    /// format is not writable, or the destination keeps its own tags.
+    pub require_tag_write: bool,
 }
 
 /// What the library did with an import.
@@ -162,6 +166,10 @@ pub enum ImportFailure {
     /// The tag writer refused a downloaded file (corrupt or unwriteable tags).
     /// Non-retryable: treated as a corrupt release source.
     TagRefused(String),
+    /// Retagging was required, but tag writing is off, the format is not
+    /// writable, or the destination folder keeps its own tags
+    /// (`EffectivePolicy::LocalMetadata`).
+    ReadOnlyTags(String),
 }
 
 /// The library as the landing sees it. MusicBrainz is asked at the
@@ -307,6 +315,12 @@ pub trait LandingLibrary: Send + Sync {
     /// it reads the folders.
     fn library_off(&self) -> bool {
         false
+    }
+
+    /// Whether library imports write tags (`import_write_tags`), or `None`
+    /// when the library settings section cannot be read.
+    fn import_writes_tags(&self) -> Option<bool> {
+        Some(true)
     }
 
     /// Whether a library scan is running or queued: the import folder

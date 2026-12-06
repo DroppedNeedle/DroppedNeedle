@@ -2969,6 +2969,7 @@ async fn the_scan_loop_sweeps_album_art_when_a_publish_asks() {
                 }],
                 extras: Vec::new(),
                 actor: None,
+                require_tag_write: false,
             })
             .expect("imported")
             .album_id

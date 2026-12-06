@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use super::matching::{
-    FoundRelease, MatchState, MatchSummary, album_tag, file_name_parts, is_various,
+    FoundRelease, MatchState, MatchSummary, SiblingCheck, album_tag, file_name_parts, is_various,
 };
 use super::probe::{LandedFile, Landing};
 use super::quality::{RecipeFit, names_format, recipe_fit};
@@ -163,6 +163,13 @@ pub struct Target {
     /// A person confirmed this attempt's candidate outside the quality
     /// band: its files are kept whatever their quality.
     pub quality_waived: bool,
+    /// A person explicitly picked this attempt (`task.picked_by_person &&
+    /// attempt_pinned`), so a same-group edition mismatch holds for them
+    /// instead of automatically rejecting.
+    pub picked_by_person: bool,
+    /// Whether `import_write_tags` is enabled in library settings for this
+    /// landing (resolved fail-closed before matching).
+    pub writes_tags: bool,
 }
 
 impl Target {
@@ -822,6 +829,12 @@ impl ImportSpec for PinnedEdition {
     }
 
     fn check(&self, subject: &Subject<'_>) -> Verdict {
+        if matches!(
+            subject.matched.map(|matched| &matched.state),
+            Some(MatchState::Unavailable(_))
+        ) {
+            return Verdict::accept();
+        }
         let Some(pin) = subject.target.release_mbid.as_deref() else {
             return Verdict::accept();
         };
@@ -868,6 +881,49 @@ impl ImportSpec for PinnedEdition {
             }
             return Verdict::accept();
         }
+        if let Some(other) = subject
+            .matched
+            .and_then(|matched| matched.other_album.as_deref())
+        {
+            return Verdict::reject(
+                Reason::WrongAlbum,
+                Disposition::Permanent,
+                Some(QuarantineReason::VerifyFailed),
+                format!("the files are tagged as release {other}, which belongs to another album"),
+            );
+        }
+        if let Some(sibling) = subject.matched.map(|matched| &matched.sibling_check) {
+            match sibling {
+                SiblingCheck::EquivalentRetag { source_release_id } => {
+                    return Verdict::note(format!(
+                        "accepted equivalent pressing {source_release_id} and retagged to pinned edition"
+                    ));
+                }
+                SiblingCheck::EquivalentReadOnlyTags { source_release_id } => {
+                    return Verdict::hold(
+                        Reason::NotChosenEdition,
+                        format!(
+                            "matches pinned edition tracks, but tag writing is off or format is not writable, so pressing {source_release_id} tags would remain on disk"
+                        ),
+                    );
+                }
+                SiblingCheck::TracklistDiffers { source_release_id } => {
+                    let detail = format!(
+                        "the files are tagged as release {source_release_id}, whose tracklist or recordings differ from the pinned edition {pin}"
+                    );
+                    if subject.target.picked_by_person {
+                        return Verdict::hold(Reason::NotChosenEdition, detail);
+                    }
+                    return Verdict::reject(
+                        Reason::NotPinnedEdition,
+                        Disposition::Permanent,
+                        None,
+                        detail,
+                    );
+                }
+                SiblingCheck::None => {}
+            }
+        }
         let pinned = subject
             .matched
             .and_then(|matched| matched.best())
@@ -895,14 +951,18 @@ impl ImportSpec for PinnedEdition {
             .collect();
         let other: Vec<&str> = tagged.iter().copied().filter(|id| !is_pin(id)).collect();
         if !tagged.is_empty() && other.len() * 2 > tagged.len() {
+            let detail = format!(
+                "the files are tagged as release {}, not the pinned edition {pin}",
+                other[0]
+            );
+            if subject.target.picked_by_person {
+                return Verdict::hold(Reason::NotChosenEdition, detail);
+            }
             return Verdict::reject(
                 Reason::NotPinnedEdition,
                 Disposition::Permanent,
-                Some(QuarantineReason::VerifyFailed),
-                format!(
-                    "the files are tagged as release {}, not the pinned edition {pin}",
-                    other[0]
-                ),
+                None,
+                detail,
             );
         }
         let set_aside = subject
@@ -2825,6 +2885,7 @@ mod tests {
             set_aside: HashMap::new(),
             other_album: None,
             preferred_group: None,
+            sibling_check: SiblingCheck::None,
         };
         let subject_same = Subject {
             target: &target,
@@ -2871,5 +2932,124 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn pinned_tracklist_mismatch_holds_only_on_person_pinned_attempt_and_fails_over_without_quarantine()
+     {
+        let base_target = Target {
+            artist_name: "Artist".to_owned(),
+            album_title: "Album (Deluxe)".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            release_mbid: Some("rel-deluxe".to_owned()),
+            edition_mode: EditionMode::Pinned,
+            origin: "user".to_owned(),
+            ..Target::default()
+        };
+        let landing = Landing::default();
+        let policy = QualityPolicy::default();
+        let summary = MatchSummary {
+            state: MatchState::Contradictory,
+            found: None,
+            considered: vec![("rel-deluxe".to_owned(), 1.0)],
+            owned: crate::landing::ports::OwnedTracks::default(),
+            album_copies: HashMap::new(),
+            set_aside: HashMap::new(),
+            other_album: None,
+            preferred_group: None,
+            sibling_check: SiblingCheck::TracklistDiffers {
+                source_release_id: "rel-standard".to_owned(),
+            },
+        };
+
+        // Person-picked attempt holds with Reason::NotChosenEdition.
+        let picked_target = Target {
+            picked_by_person: true,
+            ..base_target.clone()
+        };
+        let picked_subject = Subject {
+            target: &picked_target,
+            landing: &landing,
+            policy: &policy,
+            matched: Some(&summary),
+            heard: None,
+        };
+        assert!(
+            matches!(
+                PinnedEdition.check(&picked_subject),
+                Verdict::Hold {
+                    code: Reason::NotChosenEdition,
+                    ..
+                }
+            ),
+            "person-picked tracklist mismatch must hold as NotChosenEdition"
+        );
+
+        // Automatic download or failover rejects as NotPinnedEdition with NO quarantine.
+        let auto_subject = Subject {
+            target: &base_target,
+            landing: &landing,
+            policy: &policy,
+            matched: Some(&summary),
+            heard: None,
+        };
+        assert!(
+            matches!(
+                PinnedEdition.check(&auto_subject),
+                Verdict::Reject(Rejection {
+                    code: Reason::NotPinnedEdition,
+                    disposition: Disposition::Permanent,
+                    quarantine: None,
+                    ..
+                })
+            ),
+            "automatic tracklist mismatch must reject without VerifyFailed quarantine"
+        );
+    }
+
+    #[test]
+    fn pinned_different_release_group_still_rejects_and_quarantines() {
+        let target = Target {
+            artist_name: "Artist".to_owned(),
+            album_title: "Album".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            release_mbid: Some("rel-pin".to_owned()),
+            edition_mode: EditionMode::Pinned,
+            picked_by_person: true,
+            origin: "user".to_owned(),
+            ..Target::default()
+        };
+        let landing = Landing::default();
+        let policy = QualityPolicy::default();
+        let summary = MatchSummary {
+            state: MatchState::Contradictory,
+            found: None,
+            considered: vec![("rel-pin".to_owned(), 1.0)],
+            owned: crate::landing::ports::OwnedTracks::default(),
+            album_copies: HashMap::new(),
+            set_aside: HashMap::new(),
+            other_album: Some("rel-wrong-album".to_owned()),
+            preferred_group: None,
+            sibling_check: SiblingCheck::None,
+        };
+        let subject = Subject {
+            target: &target,
+            landing: &landing,
+            policy: &policy,
+            matched: Some(&summary),
+            heard: None,
+        };
+        assert!(
+            matches!(
+                PinnedEdition.check(&subject),
+                Verdict::Reject(Rejection {
+                    code: Reason::WrongAlbum,
+                    disposition: Disposition::Permanent,
+                    quarantine: Some(QuarantineReason::VerifyFailed),
+                    ..
+                })
+            ),
+            "different release group on pinned album must still reject as WrongAlbum and quarantine"
+        );
     }
 }

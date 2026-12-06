@@ -166,7 +166,7 @@ impl RequestsService {
             artist_name: release.artist_name.clone(),
             album_title: release.title.clone(),
             artist_mbid: Some(release.artist_mbid.clone()),
-            release_mbid: self.chosen_release_or_none(&key).await,
+            release_mbid: self.chosen_manual_release_or_none(&key).await,
             ..fresh_record(
                 RequestKind::Album,
                 key.clone(),
@@ -510,7 +510,7 @@ impl RequestsService {
             .check_storage_admission(principal.user_id(), role, DispatchOrigin::User)
             .await?;
 
-        let release_mbid = self.chosen_release(&mbid).await?.or(asked.clone());
+        let release_mbid = self.chosen_manual_release(&mbid).await?.or(asked.clone());
         let needs_approval = !granted && !auto_approves(role);
         let record = RequestRecord {
             artist_name,
@@ -854,7 +854,7 @@ impl RequestsService {
 
         let mut records = Vec::with_capacity(resolvable.len());
         for (mbid, item, artist_name, album_title) in &resolvable {
-            let release_mbid = self.chosen_release_or_none(mbid).await;
+            let release_mbid = self.chosen_manual_release_or_none(mbid).await;
             let record = RequestRecord {
                 artist_name: artist_name.clone(),
                 album_title: album_title.clone(),
@@ -1017,7 +1017,9 @@ impl RequestsService {
             ) else {
                 continue;
             };
-            let release_mbid = self.chosen_release_or_none(&item.release_group_mbid).await;
+            let release_mbid = self
+                .chosen_manual_release_or_none(&item.release_group_mbid)
+                .await;
             let artist_mbid = Some(item.artist_mbid.trim().to_owned()).filter(|id| !id.is_empty());
             records.push(RequestRecord {
                 artist_name,
@@ -1174,7 +1176,7 @@ impl RequestsService {
         {
             return Ok(None);
         }
-        Ok(match self.chosen_release(&existing.key).await? {
+        Ok(match self.chosen_manual_release(&existing.key).await? {
             Some(_) => None,
             None => Some(release),
         })

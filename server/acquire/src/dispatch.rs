@@ -293,33 +293,49 @@ impl DownloadDispatch {
                 .map_err(|error| DispatchError::from(StoreError::Db(error)))?,
             _ => None,
         };
-        let release_preferred = release_mbid.is_none()
-            && request.origin == DispatchOrigin::Upgrade
-            && chosen
-                .as_ref()
-                .is_some_and(|edition| edition.basis == crate::edition::EditionBasis::BestFit);
         let chosen_mbid = chosen.as_ref().map(|edition| edition.release_mbid.as_str());
-        let details_release_mbid = if release_preferred {
+        let effective_release = release_mbid.or(chosen_mbid);
+        let edition_mode = if is_track {
             None
         } else {
-            release_mbid.or(chosen_mbid)
+            Some(match request.origin {
+                // "Get missing tracks" / edition refill always pins the target copy's edition.
+                DispatchOrigin::Edition => crate::edition::EditionMode::Pinned,
+                // Upgrades stay Pinned whenever the copy has a settled release
+                // (equivalent sibling pressings pass via content-equivalence +
+                // retag). Group-only copies with no settled release use AnyOfGroup.
+                DispatchOrigin::Upgrade => {
+                    if effective_release.is_some() || planned_album.is_some() {
+                        crate::edition::EditionMode::Pinned
+                    } else {
+                        crate::edition::EditionMode::AnyOfGroup
+                    }
+                }
+                _ => {
+                    if release_mbid.is_some() {
+                        crate::edition::EditionMode::Pinned
+                    } else if matches!(
+                        chosen,
+                        Some(ref c) if c.basis == crate::edition::EditionBasis::Manual
+                    ) {
+                        crate::edition::EditionMode::Pinned
+                    } else {
+                        crate::edition::EditionMode::AnyOfGroup
+                    }
+                }
+            })
         };
-        let plan_release_mbid = release_mbid.or(chosen_mbid);
+        let details_release_mbid =
+            if is_track || edition_mode == Some(crate::edition::EditionMode::Pinned) {
+                effective_release
+            } else {
+                None
+            };
+        let plan_release_mbid = effective_release;
         let (release_group_mbid, recording_mbid) = if is_track {
             (String::new(), key.to_owned())
         } else {
             (key.to_owned(), String::new())
-        };
-        let edition_mode = if is_track {
-            None
-        } else if release_preferred
-            || (details_release_mbid.is_none()
-                && plan_release_mbid.is_none()
-                && planned_album.is_none())
-        {
-            Some(crate::edition::EditionMode::AnyOfGroup)
-        } else {
-            Some(crate::edition::EditionMode::Pinned)
         };
         let origin = request.origin.as_str();
         let task = NewTask {

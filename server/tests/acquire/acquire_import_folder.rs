@@ -302,6 +302,7 @@ impl Rig {
                     path: album_dir.join("cover.jpg"),
                     rel: "cover.jpg".to_owned(),
                 }],
+                require_tag_write: false,
             })
             .await
             .expect("the publish committed");

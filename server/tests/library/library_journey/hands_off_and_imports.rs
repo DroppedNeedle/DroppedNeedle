@@ -3747,6 +3747,7 @@ async fn an_import_in_place_of_a_missing_track_marks_nothing() {
             }],
             extras: Vec::new(),
             actor: None,
+            require_tag_write: false,
         })
         .expect("imported");
     rescan(&managed.library).await;
@@ -3809,6 +3810,7 @@ async fn an_import_that_cannot_read_the_albums_match_leaves_it_alone() {
                 files,
                 extras: Vec::new(),
                 actor: None,
+                require_tag_write: false,
             })
             .expect("imported")
     };
@@ -4030,6 +4032,7 @@ async fn import_and_management_name_a_file_alike() {
                 }],
                 extras: Vec::new(),
                 actor: None,
+                require_tag_write: false,
             })
             .expect("imported");
         let placed = imported.paths[0]
@@ -4155,6 +4158,7 @@ async fn a_file_staging_cannot_read_is_a_local_fault() {
             }],
             extras: Vec::new(),
             actor: None,
+            require_tag_write: false,
         })
         .expect_err("the file does not read");
     assert!(matches!(refused, ImportError::LocalFault(_)), "{refused:?}");
@@ -4223,6 +4227,7 @@ async fn an_import_never_lands_under_an_excluded_path() {
             }],
             extras: Vec::new(),
             actor: None,
+            require_tag_write: false,
         })
     };
 
@@ -4365,6 +4370,7 @@ fn join_second_track(
             }],
             extras: Vec::new(),
             actor: None,
+            require_tag_write: false,
         },
         Some(ImportJoin {
             album_id: album.to_owned(),
@@ -5026,6 +5032,7 @@ async fn import_write_tags_false_keeps_original_tags_while_recording_musicbrainz
                     }],
                     extras: Vec::new(),
                     actor: None,
+                    require_tag_write: false,
                 },
                 None,
                 &|path| std::fs::File::open(path),
@@ -5238,6 +5245,7 @@ async fn import_into_auto_managed_root_writes_and_moves_once_and_automatic_skips
                 }],
                 extras: Vec::new(),
                 actor: Some("non-existent-actor".to_owned()),
+                require_tag_write: false,
             })
         }
     })
@@ -5482,6 +5490,7 @@ async fn single_pass_import_with_use_edition_cover_and_cover_sidecar_defers_to_a
                     }],
                     extras: Vec::new(),
                     actor: Some("non-existent-actor".to_owned()),
+                    require_tag_write: false,
                 },
                 None,
                 &|path| std::fs::File::open(path),

@@ -151,14 +151,23 @@ impl DownloadQueue {
     }
 
     /// Retry one settled task now. Answers the new task's id.
-    pub async fn retry(&self, viewer: &Viewer, task_id: &str) -> Result<String, QueueError> {
+    pub async fn retry(
+        &self,
+        viewer: &Viewer,
+        task_id: &str,
+        drop_edition_pin: bool,
+    ) -> Result<String, QueueError> {
         let row = self.owned(viewer, task_id).await?;
-        self.retry_task(&row.task).await
+        self.retry_task(&row.task, drop_edition_pin).await
     }
 
-    async fn retry_task(&self, task: &TaskRow) -> Result<String, QueueError> {
+    async fn retry_task(
+        &self,
+        task: &TaskRow,
+        drop_edition_pin: bool,
+    ) -> Result<String, QueueError> {
         self.worker
-            .retry_now(task)
+            .retry_now(task, drop_edition_pin)
             .await
             .map_err(|error| match error {
                 RetryError::Conflict(message) => QueueError::Conflict(message.to_owned()),
@@ -240,7 +249,7 @@ impl DownloadQueue {
             {
                 continue;
             }
-            match self.retry_task(&task).await {
+            match self.retry_task(&task, false).await {
                 Ok(_) => retried += 1,
                 Err(QueueError::Conflict(message)) => {
                     tracing::info!(task_id = %task.id, %message, "bulk retry skipped a task");
