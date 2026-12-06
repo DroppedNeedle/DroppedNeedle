@@ -184,6 +184,11 @@ export const CardQueryKeyFactory = {
 	detail: (userId: UserId, cardId: string, hash: string) =>
 		key(userScope(userId), 'cards', 'detail', cardId, hash),
 	state: (userId: UserId, cardId: string) => key(userScope(userId), 'cards', 'state', cardId),
+	reads: (userId: UserId) => key(userScope(userId), 'cards', 'read'),
+	read: (userId: UserId, feed: string, params?: unknown) =>
+		params === undefined
+			? key(userScope(userId), 'cards', 'read', feed)
+			: key(userScope(userId), 'cards', 'read', feed, params),
 	settings: () => key(ADMIN, 'cards', 'settings'),
 	usage: () => key(ADMIN, 'cards', 'usage')
 };

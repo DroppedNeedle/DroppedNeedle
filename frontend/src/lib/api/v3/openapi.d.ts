@@ -1959,6 +1959,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/custom-cards/runtime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve the sealed Code Card runtime shell HTML.
+         * @description Authenticated session users only (API keys are refused globally by scope
+         *     policy). Performs zero database reads and sends the full sealed CSP and
+         *     security headers on both `200 OK` and `304 Not Modified`.
+         */
+        get: operations["get_card_runtime"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/custom-cards/{card_id}": {
         parameters: {
             query?: never;
@@ -36888,6 +36910,42 @@ export interface operations {
             };
             /** @description Server busy (`SERVER_BUSY`) */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_card_runtime: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sealed Code Card runtime shell HTML */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": unknown;
+                };
+            };
+            /** @description Not modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

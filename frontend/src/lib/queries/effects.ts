@@ -93,7 +93,8 @@ export const EFFECTS = {
 		{ everyScope: [DownloadQueryKeyFactory.feature] },
 		{ everyScope: [DropImportQueryKeyFactory.feature] },
 		{ key: SearchQueryKeyFactory.v3.root(userId) },
-		{ key: AlbumQueryKeyFactory.unlinkedCopiesPrefix(userId) }
+		{ key: AlbumQueryKeyFactory.unlinkedCopiesPrefix(userId) },
+		{ everyScope: [CardQueryKeyFactory.feature, 'read'] }
 	],
 	/** Scans, identification or operations moved without touching the catalog. */
 	libraryActivityChanged: (userId: UserId): Sweep[] => [
@@ -596,7 +597,8 @@ export const EFFECTS = {
 		{ key: PlaylistQueryKeyFactory.smartList(userId) },
 		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },
 		{ key: PlaylistQueryKeyFactory.smartMatches(userId) },
-		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true }
+		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
+		{ key: CardQueryKeyFactory.reads(userId) }
 	],
 	/** Which copies the caller's media servers hold of each album. */
 	albumMatchesChanged: (userId: UserId): Sweep[] => [{ key: AlbumMatchKeyFactory.user(userId) }],
@@ -605,7 +607,10 @@ export const EFFECTS = {
 		{ key: RemoteQueryKeyFactory.source(userId, source) }
 	],
 	/** The library, in every scope. */
-	anyLibraryChanged: (): Sweep[] => [{ everyScope: [LibraryQueryKeyFactory.feature] }],
+	anyLibraryChanged: (): Sweep[] => [
+		{ everyScope: [LibraryQueryKeyFactory.feature] },
+		{ everyScope: [CardQueryKeyFactory.feature, 'read'] }
+	],
 	/** Weekly Mix auto-requests waiting for an admin. */
 	personalMixApprovalsChanged: (): Sweep[] => [
 		{ key: ScrobblePreferencesQueryKeyFactory.personalMixApprovals() }
@@ -675,7 +680,8 @@ export const EFFECTS = {
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
 		{ key: LibraryQueryKeyFactory.albumPrefix(userId), mark: true },
 		{ key: LibraryQueryKeyFactory.catalog.stats(userId), exact: true },
-		{ key: LibraryQueryKeyFactory.catalog.root(userId), favoritesLists: true }
+		{ key: LibraryQueryKeyFactory.catalog.root(userId), favoritesLists: true },
+		{ key: CardQueryKeyFactory.reads(userId) }
 	],
 	/** The caller's task list itself, not the lists nested under it. */
 	downloadTaskListChanged: (userId: UserId): Sweep[] => [

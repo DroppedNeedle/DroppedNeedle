@@ -4,6 +4,7 @@
 
 pub mod handlers;
 pub mod models;
+pub mod runtime;
 pub mod service;
 pub(crate) mod sql;
 pub mod store;

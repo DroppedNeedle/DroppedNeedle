@@ -23,7 +23,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('downloads'),
 		every('drop-import'),
 		key(U, 'search'),
-		key(U, 'albums', 'unlinked-copies')
+		key(U, 'albums', 'unlinked-copies'),
+		every('cards', 'read')
 	],
 	libraryActivityChanged: [key(U, 'library', 'activity')],
 	libraryOperationsChanged: [
@@ -241,11 +242,12 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key(U, 'playlists', 'smart-list'),
 		key(U, 'playlists', 'smart-detail'),
 		key(U, 'playlists', 'smart-matches'),
-		{ key: [U, 'library', 'catalog'], mark: true }
+		{ key: [U, 'library', 'catalog'], mark: true },
+		key(U, 'cards', 'read')
 	],
 	albumMatchesChanged: [key(U, 'album-match')],
 	remoteSourceChanged: [key(U, 'remotes', 'job')],
-	anyLibraryChanged: [every('library')],
+	anyLibraryChanged: [every('library'), every('cards', 'read')],
 	personalMixApprovalsChanged: [
 		key('admin', 'me', 'scrobble-preferences', 'personal-mix-approvals')
 	],
@@ -281,7 +283,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		{ key: [U, 'library', 'catalog'], mark: true },
 		{ key: [U, 'library', 'album'], mark: true },
 		{ key: [U, 'library', 'catalog', 'stats'], exact: true },
-		{ key: [U, 'library', 'catalog'], favoritesLists: true }
+		{ key: [U, 'library', 'catalog'], favoritesLists: true },
+		key(U, 'cards', 'read')
 	],
 	downloadTaskListChanged: [{ key: [U, 'downloads', 'tasks', 'anon', 0], exact: true }],
 	downloadActivityChanged: [{ key: [U, 'downloads', 'tasks', 'anon', 0, 'activity'], exact: true }],

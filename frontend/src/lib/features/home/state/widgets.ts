@@ -84,6 +84,14 @@ export interface HomeBoardItem extends BoardItemMeta {
 	entry: ResolvedBoardItem;
 }
 
+/** Narrowed type for a resolved custom card spot on Home's board. */
+export type CardSpotEntry = Extract<ResolvedBoardItem, { kind: 'card' }>;
+
+/** Type guard for custom card spots so Svelte templates avoid bare DaisyUI class tokens. */
+export function isCardSpot(entry: ResolvedBoardItem): entry is CardSpotEntry {
+	return entry.kind === 'card';
+}
+
 export function ruleOf(
 	entry: Pick<ResolvedBoardItem, 'kind'> & Partial<ResolvedBoardItem>
 ): WidgetRule {

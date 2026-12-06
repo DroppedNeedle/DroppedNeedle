@@ -15,6 +15,7 @@
 	import HomeEmptyLibrary from '$lib/features/home/components/HomeEmptyLibrary.svelte';
 	import HomeBuiltinWidget from '$lib/features/home/components/HomeBuiltinWidget.svelte';
 	import CustomWidget from '$lib/features/home/components/CustomWidget.svelte';
+	import CardSlot from '$lib/features/home/components/CardSlot.svelte';
 	import YearHomeTicket from '$lib/features/year/components/YearHomeTicket.svelte';
 	import { getHomeQuery } from '$lib/features/home/queries/home.svelte';
 	import {
@@ -32,6 +33,7 @@
 		BUILTIN_RULES,
 		defaultHomeDocument,
 		hiddenForRole,
+		isCardSpot,
 		toHomeItem,
 		unavailableText,
 		type HomeBoardItem
@@ -94,7 +96,7 @@
 				...unavailableText(entry, entry.unavailable_reason, authStore.isAdmin)
 			};
 		}
-		if (entry.kind === 'custom') return { available: true };
+		if (entry.kind === 'custom' || isCardSpot(entry)) return { available: true };
 		if (entry.kind !== 'builtin') return { available: false };
 		switch (entry.widget) {
 			case 'your_music_card':
@@ -311,6 +313,14 @@
 			<LazySection minHeight={item.rows > 1 ? '20rem' : '10rem'}>
 				<CustomWidget config={item.entry.config} {look} rows={item.rows} {perRow} />
 			</LazySection>
+		{:else if isCardSpot(item.entry)}
+			<CardSlot
+				entry={item.entry}
+				{look}
+				rows={item.rows}
+				arranging={session !== null}
+				cspEnforced={layout?.csp_enforced ?? false}
+			/>
 		{/if}
 
 		{#snippet failed(_error, reset)}

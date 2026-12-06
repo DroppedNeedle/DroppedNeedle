@@ -25,7 +25,7 @@
 		"queries/AuthQueryKeyFactory.ts",
 		"queries/types.ts"
 	],
-	"cards": ["queries/cards.svelte.ts"],
+	"cards": ["queries/cards.svelte.ts", "runtime/CodeCardWidget.svelte", "runtime/plate.ts"],
 	"discover": [
 		"components/DiscoverTeaserBand.svelte",
 		"components/FoundOnDiscover.svelte",

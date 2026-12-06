@@ -20,7 +20,9 @@ const MAX_BROTLI_BYTES = 292_000;
 // Libraries kept off Home, each known by a string its build always keeps.
 const KEPT_OFF = [
 	{ name: 'marked', mark: 'input parameter is undefined or null' },
-	{ name: 'dompurify', mark: 'SAFE_FOR_TEMPLATES' }
+	{ name: 'dompurify', mark: 'SAFE_FOR_TEMPLATES' },
+	{ name: '@codemirror', mark: 'cm-editor' },
+	{ name: 'card-bridge-host', mark: 'dn:card-bridge-host' }
 ];
 
 const OUTPUT = '.svelte-kit/output/client';

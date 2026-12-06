@@ -8,11 +8,13 @@ on:
     branches-ignore: ['dependabot/**']
     paths:
       - 'frontend/**'
+      - 'server/src/cards/runtime_shell.html'
       - '.github/node-version'
       - '.github/workflows/frontend-ci.yml'
   pull_request:
     paths:
       - 'frontend/**'
+      - 'server/src/cards/runtime_shell.html'
       - '.github/node-version'
       - '.github/workflows/frontend-ci.yml'
 
@@ -55,6 +57,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Check card runtime shell is up to date
+        run: pnpm run card-runtime:check
 
       - name: Run ESLint
         run: pnpm run lint
