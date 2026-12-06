@@ -70,7 +70,8 @@ pub async fn choose<H: SlskdHttp>(
         tracklist: &target.tracklist,
         wanted: &target.wanted,
         single_track: target.track.is_some(),
-        release_preferred: target.release_preferred,
+        album_title: &target.album_title,
+        edition_mode: target.edition_mode,
     };
     let policy = repo.policy();
     let whole = |picks: Vec<FolderPick>| {
@@ -179,7 +180,8 @@ mod tests {
             tracklist: &tracklist,
             wanted: &[],
             single_track: false,
-            release_preferred: false,
+            album_title: "Album",
+            edition_mode: crate::edition::EditionMode::Pinned,
         };
         let SoulseekMiss::Nothing { reason, .. } = miss(
             &[stranger],

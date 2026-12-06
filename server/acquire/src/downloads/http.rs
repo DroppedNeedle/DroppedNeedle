@@ -120,6 +120,8 @@ pub struct DownloadTaskResponse {
     pub origin: DispatchOrigin,
     pub release_group_mbid: String,
     pub release_mbid: Option<String>,
+    /// Whether this album download is explicitly pinned to `release_mbid`.
+    pub edition_pinned: bool,
     pub release_track_mbid: Option<String>,
     pub recording_mbid: Option<String>,
     pub artist_mbid: Option<String>,
@@ -218,6 +220,7 @@ impl From<TaskView> for DownloadTaskResponse {
             origin: task.origin,
             release_group_mbid: task.release_group_mbid,
             release_mbid: extras.release_mbid,
+            edition_pinned: extras.edition_pinned,
             release_track_mbid: extras.release_track_mbid,
             recording_mbid: task.recording_mbid,
             artist_mbid: extras.artist_mbid,
@@ -1077,6 +1080,8 @@ pub struct SearchJobResponse {
     pub release_group_mbid: Option<String>,
     /// The edition the candidates were ranked against.
     pub release_mbid: Option<String>,
+    /// Whether this search is explicitly pinned to `release_mbid`.
+    pub edition_pinned: bool,
     /// Tracks on that edition, when its tracklist could be read.
     pub tracks_total: Option<usize>,
     pub candidate_count: usize,
@@ -1142,6 +1147,7 @@ impl From<JobView> for SearchJobResponse {
             text: reason.text().to_owned(),
             action: reason.action().to_owned(),
         });
+        let edition_pinned = view.edition_pinned();
         let payload = view.payload.unwrap_or_default();
         let candidates: Vec<SearchCandidateView> = payload
             .candidates
@@ -1156,6 +1162,7 @@ impl From<JobView> for SearchJobResponse {
             year: view.row.year,
             release_group_mbid: view.row.release_group_mbid,
             release_mbid: payload.release_mbid,
+            edition_pinned,
             tracks_total: payload.tracks_total,
             candidate_count: candidates.len(),
             candidates,

@@ -928,7 +928,7 @@ async fn a_persons_pick_skips_the_fit_and_a_review_pick_must_fit() {
         barcode: None,
         wanted: Vec::new(),
         track: None,
-        release_preferred: false,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
     };
     let candidates = rig.source.search(&target).await.expect("search lists");
@@ -1214,7 +1214,7 @@ async fn a_song_search_lists_an_album_without_the_song() {
             duration_seconds: None,
             no_album: None,
         }),
-        release_preferred: false,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
     };
     let candidates = rig.source.search(&target).await.expect("search lists");

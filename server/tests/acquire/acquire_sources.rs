@@ -909,7 +909,7 @@ fn album(artist: &str, title: &str) -> SearchTarget {
         barcode: None,
         wanted: Vec::new(),
         track: None,
-        release_preferred: false,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
     }
 }

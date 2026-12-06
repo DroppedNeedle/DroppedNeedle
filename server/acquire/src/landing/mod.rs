@@ -53,6 +53,7 @@ use super::downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
 use super::downloads::plan::{PlannedAlbum, TaskPlan};
 use super::downloads::sources::SourceHandle;
 use super::downloads::store::{StoreError, TaskDetails, TaskRow};
+use crate::edition::EditionMode;
 use crate::held::store::{
     EntryOrigin, FileState, GroupKey, HeldFile, HeldRoot, HeldRows, NewEntry, NewFile,
     Pairing as HeldPairing,
@@ -365,7 +366,7 @@ impl LandingService {
         // Either way the release is no longer only a preference.
         if let Some(planned) = &target.planned_album {
             target.release_mbid = Some(planned.release_mbid.trim().to_ascii_lowercase());
-            target.release_preferred = false;
+            target.edition_mode = EditionMode::Pinned;
         } else if !target.release_group_mbid.is_empty() {
             let pin = match library
                 .chosen_edition_with_basis(&target.release_group_mbid)
@@ -1241,18 +1242,17 @@ pub fn target_for(task: &TaskRow, details: &TaskDetails, plan: &TaskPlan) -> Tar
         .or_else(|| plan.release_mbid.clone())
         .map(|mbid| mbid.trim().to_ascii_lowercase())
         .filter(|mbid| !mbid.is_empty());
-    // A release in the details that the plan is not for is a pin.
-    let release_preferred = task.download_type == "album"
-        && plan.release_preferred
-        && release_mbid
-            .as_deref()
-            .is_some_and(|release| plan.is_for(release));
+    let edition_mode = if task.download_type == "album" {
+        plan.edition_mode(details.release_mbid.as_deref())
+    } else {
+        EditionMode::Pinned
+    };
     Target {
         artist_name: task.artist_name.clone(),
         album_title: task.album_title.clone(),
         release_group_mbid: task.release_group_mbid.trim().to_ascii_lowercase(),
         release_mbid,
-        release_preferred,
+        edition_mode,
         year: details.year,
         is_track: task.download_type == "track",
         recording_mbid: task
@@ -1707,7 +1707,7 @@ fn apply_chosen_edition(target: &mut Target, pin: crate::edition::ChosenEdition,
         if target.release_mbid.is_none() {
             target.release_mbid = Some(pin.release_mbid);
         }
-        target.release_preferred = true;
+        target.edition_mode = EditionMode::AnyOfGroup;
     } else {
         if target
             .release_mbid
@@ -1721,7 +1721,7 @@ fn apply_chosen_edition(target: &mut Target, pin: crate::edition::ChosenEdition,
             );
         }
         target.release_mbid = Some(pin.release_mbid);
-        target.release_preferred = false;
+        target.edition_mode = EditionMode::Pinned;
     }
 }
 
@@ -1807,13 +1807,14 @@ mod tests {
             origin: "upgrade".to_owned(),
             release_group_mbid: "rg-1".to_owned(),
             release_mbid: Some("other-release-mbid".to_owned()),
-            release_preferred: true,
+            edition_mode: EditionMode::AnyOfGroup,
             ..Target::default()
         };
         apply_chosen_edition(&mut target, manual_pin, "task-1");
-        assert!(
-            !target.release_preferred,
-            "manual pin must enforce strict release_preferred = false on upgrade"
+        assert_eq!(
+            target.edition_mode,
+            EditionMode::Pinned,
+            "manual pin must enforce strict EditionMode::Pinned on upgrade"
         );
         assert_eq!(
             target.release_mbid.as_deref(),
@@ -1829,11 +1830,11 @@ mod tests {
             origin: "upgrade".to_owned(),
             release_group_mbid: "rg-1".to_owned(),
             release_mbid: None,
-            release_preferred: false,
+            edition_mode: EditionMode::Pinned,
             ..Target::default()
         };
         apply_chosen_edition(&mut auto_target, auto_pin, "task-2");
-        assert!(auto_target.release_preferred);
+        assert_eq!(auto_target.edition_mode, EditionMode::AnyOfGroup);
         assert_eq!(
             auto_target.release_mbid.as_deref(),
             Some("auto-release-mbid")

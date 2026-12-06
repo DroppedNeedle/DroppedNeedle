@@ -127,6 +127,7 @@ describe("an admin reviewing another user's download from Requests", () => {
 			source: 'soulseek',
 			release_group_mbid: ALBUM,
 			release_mbid: null,
+			edition_pinned: false,
 			release_track_mbid: null,
 			recording_mbid: null,
 			artist_name: 'Portishead',
@@ -175,6 +176,7 @@ describe("an admin reviewing another user's download from Requests", () => {
 		year: 1994,
 		release_group_mbid: ALBUM,
 		release_mbid: null,
+		edition_pinned: false,
 		tracks_total: 11,
 		candidate_count: 1,
 		candidates: [

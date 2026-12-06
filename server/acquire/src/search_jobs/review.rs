@@ -9,7 +9,33 @@
 //! or turn them all down. The setting can also park every album, or turn
 //! the look off so the worker grabs its best guess as before.
 
-use super::candidates::{Candidate, CandidateTier};
+use std::collections::{BTreeSet, HashMap};
+
+use droppedneedle_providers::RequestPriority;
+
+use super::candidates::{Candidate, CandidateNoteCode, CandidateTier};
+use crate::downloads::plan::ExpectedTrack;
+use crate::downloads::source_tag::SourceTag;
+use crate::edition::EditionMode;
+use crate::target::Targets;
+
+/// Cached edition tracklists checked before spending network budget.
+pub const MAX_CACHED_EDITION_CHECKS: usize = 12;
+
+/// Tracklists read over MusicBrainz for other editions of an album, at most,
+/// whatever they answer.
+pub const MAX_EDITION_READS: usize = 4;
+
+/// A folder recommended for another edition of the album.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fitted {
+    /// Its place among the candidates after re-ranking and re-numbering.
+    pub index: usize,
+    /// The edition it holds whole.
+    pub release_mbid: String,
+    /// That edition's audio tracks.
+    pub tracks: usize,
+}
 
 /// `download_policy.search_review`: wait for a pick on every album.
 pub const ALWAYS: &str = "always";
@@ -75,6 +101,225 @@ pub fn verdict(mode: ReviewMode, candidates: &[Candidate]) -> Verdict {
     Verdict::Park
 }
 
+struct BestEditionFit {
+    best_quality: usize,
+    minor_drift: bool,
+    best_pos: usize,
+    release_mbid: String,
+    tracks: usize,
+    fitted: Vec<(usize, usize, Candidate)>,
+}
+
+fn score_edition(
+    candidates: &[Candidate],
+    unfit_positions: &[usize],
+    release_mbid: String,
+    tracklist: &[ExpectedTrack],
+) -> Option<BestEditionFit> {
+    let mut fitted: Vec<(usize, usize, Candidate)> = Vec::new();
+    let mut best_key: Option<(usize, bool, usize)> = None;
+    for &pos in unfit_positions {
+        let mut clone = candidates[pos].clone();
+        if let Some(quality) = clone.fit_edition(tracklist, EditionMode::AnyOfGroup) {
+            let minor_drift = clone.view.note.code == CandidateNoteCode::MinorLengthDrift;
+            let key = (quality, minor_drift, pos);
+            if best_key.is_none_or(|current| key < current) {
+                best_key = Some(key);
+            }
+            fitted.push((pos, quality, clone));
+        }
+    }
+    let (best_quality, minor_drift, best_pos) = best_key?;
+    Some(BestEditionFit {
+        best_quality,
+        minor_drift,
+        best_pos,
+        release_mbid,
+        tracks: tracklist.len(),
+        fitted,
+    })
+}
+
+/// For an album whose edition is `AnyOfGroup` and that no candidate fits:
+/// look for a Soulseek folder that holds another edition of the album whole.
+/// Checks cached tracklists first (0 MB calls, up to `MAX_CACHED_EDITION_CHECKS`),
+/// then up to `MAX_EDITION_READS` preference-sorted uncached editions, scoring
+/// clones across editions to prefer the best quality step and early-exiting on
+/// top recipe quality (`quality == 0`). Re-sorts the Soulseek group and
+/// re-numbers `candidate_index` sequentially when a winning edition is found.
+pub async fn fit_other_edition(
+    targets: &Targets,
+    release_group_mbid: &str,
+    edition_mode: EditionMode,
+    exclude_release: impl Fn(&str) -> bool,
+    priority: RequestPriority,
+    candidates: &mut [Candidate],
+) -> Option<Fitted> {
+    let group = release_group_mbid.trim();
+    if edition_mode != EditionMode::AnyOfGroup
+        || group.is_empty()
+        || candidates
+            .iter()
+            .any(|candidate| candidate.view.tier == CandidateTier::Recommended)
+    {
+        return None;
+    }
+    let unfit_positions: Vec<usize> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| candidate.unfit_for_its_edition())
+        .map(|(pos, _)| pos)
+        .collect();
+    let counts: BTreeSet<usize> = unfit_positions
+        .iter()
+        .map(|&pos| candidates[pos].listed_audio())
+        .filter(|count| *count > 0)
+        .collect();
+    if counts.is_empty() {
+        return None;
+    }
+    let editions = match targets.group_editions_at(group, priority).await {
+        Ok(editions) => editions,
+        Err(error) => {
+            tracing::info!(
+                release_group_mbid = %group,
+                %error,
+                "search review: the album's editions could not be read; no other edition tried"
+            );
+            return None;
+        }
+    };
+    let matching_editions: Vec<(String, usize)> = editions
+        .into_iter()
+        .filter(|(release, count)| {
+            *count > 0 && counts.contains(count) && !exclude_release(release)
+        })
+        .collect();
+    if matching_editions.is_empty() {
+        return None;
+    }
+
+    let mut cached_editions: Vec<(String, Vec<ExpectedTrack>)> = Vec::new();
+    let mut uncached_ids: Vec<String> = Vec::new();
+    for (release, _) in matching_editions {
+        if cached_editions.len() == MAX_CACHED_EDITION_CHECKS
+            && uncached_ids.len() == MAX_EDITION_READS
+        {
+            break;
+        }
+        if let Some(tracklist) = targets.cached_catalog_tracklist(&release).await {
+            if !tracklist.is_empty() && cached_editions.len() < MAX_CACHED_EDITION_CHECKS {
+                cached_editions.push((release, tracklist));
+            }
+        } else if uncached_ids.len() < MAX_EDITION_READS {
+            uncached_ids.push(release);
+        }
+    }
+
+    fn pick_better(best: &mut Option<BestEditionFit>, fit: BestEditionFit) {
+        let better = match best {
+            None => true,
+            Some(current) => {
+                (fit.best_quality, fit.minor_drift, fit.best_pos)
+                    < (current.best_quality, current.minor_drift, current.best_pos)
+            }
+        };
+        if better {
+            *best = Some(fit);
+        }
+    }
+
+    let mut best: Option<BestEditionFit> = None;
+
+    for (release, tracklist) in cached_editions {
+        if let Some(fit) = score_edition(candidates, &unfit_positions, release, &tracklist) {
+            pick_better(&mut best, fit);
+            if best
+                .as_ref()
+                .is_some_and(|b| b.best_quality == 0 && !b.minor_drift)
+            {
+                break;
+            }
+        }
+    }
+
+    if !best.as_ref().is_some_and(|b| b.best_quality == 0) {
+        for release in uncached_ids {
+            let tracklist = match targets.catalog_tracklist_at(&release, priority).await {
+                Ok(Some(tracklist)) if !tracklist.is_empty() => tracklist,
+                Ok(_) => continue,
+                Err(error) => {
+                    tracing::info!(
+                        release_group_mbid = %group,
+                        release_mbid = %release,
+                        %error,
+                        "search review: another edition's tracklist could not be read; no further edition tried"
+                    );
+                    break;
+                }
+            };
+            if let Some(fit) = score_edition(candidates, &unfit_positions, release, &tracklist) {
+                pick_better(&mut best, fit);
+                if best.as_ref().is_some_and(|b| b.best_quality == 0) {
+                    break;
+                }
+            }
+        }
+    }
+
+    let winner = best?;
+    let mut quality_by_pos: HashMap<usize, usize> = HashMap::with_capacity(winner.fitted.len());
+    for (pos, quality, fitted_candidate) in winner.fitted {
+        candidates[pos] = fitted_candidate;
+        quality_by_pos.insert(pos, quality);
+    }
+
+    let slsk_start = candidates
+        .iter()
+        .position(|candidate| SourceTag::Soulseek == candidate.view.source)
+        .unwrap_or(0);
+    let slsk_end = slsk_start
+        + candidates[slsk_start..]
+            .iter()
+            .take_while(|candidate| SourceTag::Soulseek == candidate.view.source)
+            .count();
+
+    let mut ranked_slsk: Vec<((u8, usize, bool, usize), Candidate)> = (slsk_start..slsk_end)
+        .map(|pos| {
+            let candidate = candidates[pos].clone();
+            let key = match quality_by_pos.get(&pos) {
+                Some(&quality) => (
+                    0u8,
+                    quality,
+                    candidate.view.note.code == CandidateNoteCode::MinorLengthDrift,
+                    pos,
+                ),
+                None => (1u8, usize::MAX, false, pos),
+            };
+            (key, candidate)
+        })
+        .collect();
+    ranked_slsk.sort_by_key(|(key, _)| *key);
+    for (slot, (_, candidate)) in candidates[slsk_start..slsk_end].iter_mut().zip(ranked_slsk) {
+        *slot = candidate;
+    }
+
+    for (index, candidate) in candidates.iter_mut().enumerate() {
+        candidate.view.candidate_index = index;
+    }
+
+    tracing::info!(
+        release_group_mbid = %group,
+        release_mbid = %winner.release_mbid,
+        "search review: a folder holds another edition of the album whole"
+    );
+    Some(Fitted {
+        index: slsk_start,
+        release_mbid: winner.release_mbid,
+        tracks: winner.tracks,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,7 +362,8 @@ mod tests {
             tracklist: &tracklist,
             wanted: &[],
             single_track: false,
-            release_preferred: false,
+            album_title: "Album",
+            edition_mode: EditionMode::Pinned,
         };
         rank_listing(hits, request, &DownloadPolicy::default())
             .into_iter()

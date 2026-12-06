@@ -17,6 +17,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::requests::sql;
 
+/// Whether a download or manual search accepts any official edition of a
+/// release group or is explicitly pinned to one release MBID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditionMode {
+    /// Any official edition of the release group is acceptable. A release MBID,
+    /// if present, is only a preferred reference tracklist for search/ranking.
+    #[default]
+    AnyOfGroup,
+    /// Explicitly pinned to one specific release MBID (person choice, Manual
+    /// library identity, "Get missing tracks" refill, or upgrade of a copy
+    /// with a settled release).
+    Pinned,
+}
+
 /// Why this edition was chosen. [`chosen_edition`] answers the first two;
 /// a single track resolved to an album may also take the release it was
 /// requested from or the best official release. A track task's plan

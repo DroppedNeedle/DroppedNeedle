@@ -1246,7 +1246,7 @@ async fn a_wrong_album_copy_the_search_review_took_is_passed_over() {
         barcode: None,
         wanted: Vec::new(),
         track: None,
-        release_preferred: false,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
     };
     let candidates = source.search(&target).await.expect("search runs");
@@ -1487,7 +1487,7 @@ async fn album_search_finds_the_same_title_with_different_punctuation() {
         barcode: None,
         wanted: vec![],
         track: None,
-        release_preferred: false,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
     };
 
@@ -1608,7 +1608,7 @@ async fn soulseek_picks_follow_the_saved_quality_policy() {
         barcode: None,
         wanted: Vec::new(),
         track: None,
-        release_preferred: false,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
     };
 
@@ -1667,7 +1667,7 @@ async fn soulseek_counts_only_readable_files_as_audio() {
         barcode: None,
         wanted: Vec::new(),
         track: None,
-        release_preferred: false,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
         tracklist_unread: false,
     };
 

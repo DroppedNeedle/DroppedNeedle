@@ -31,7 +31,7 @@ use self::reasons::TrackReason;
 use super::downloads::journal::Journal;
 use super::downloads::plan::{ExpectedTrack, TaskPlan, TrackAlbum, TrackPosition};
 use super::downloads::store::{TaskDetails, TaskRow, TrackAlbumColumns};
-use super::edition::{EditionBasis, chosen_edition, library_holds};
+use super::edition::{EditionBasis, EditionMode, chosen_edition, library_holds};
 use droppedneedle_catalog::metadata::Catalog;
 use droppedneedle_catalog::metadata::error::CatalogError;
 use droppedneedle_providers::RequestPriority;
@@ -69,9 +69,8 @@ pub struct SearchTarget {
     pub wanted: Vec<TrackPosition>,
     /// Set for a single-track task.
     pub track: Option<TrackWant>,
-    /// For an album: no person chose the release, so the landing may take
-    /// another edition of the album. False for a pin and for a track.
-    pub release_preferred: bool,
+    /// Whether this target accepts any edition in the group or is pinned to one release.
+    pub edition_mode: EditionMode,
     /// MusicBrainz did not answer just now for the release's tracklist, or
     /// for the album page's edition of an album no edition was asked for,
     /// so candidates are judged on file counts. False when it answered,
@@ -165,15 +164,21 @@ impl Targets {
     }
 
     /// The editions MusicBrainz lists for `group`, each with its track
-    /// count across all media, in the album page's order. Empty when
+    /// count across all media, in the album page's preference order. Empty when
     /// MusicBrainz does not know the group. Read from the catalog, asked at
     /// background priority for what its cache does not hold.
     pub async fn group_editions(&self, group: &str) -> Result<Vec<(String, usize)>, CatalogError> {
-        match self
-            .catalog
-            .album_editions_at(group, RequestPriority::BackgroundSync)
+        self.group_editions_at(group, RequestPriority::BackgroundSync)
             .await
-        {
+    }
+
+    /// [`Self::group_editions`] asking MusicBrainz at `priority` on cache miss.
+    pub async fn group_editions_at(
+        &self,
+        group: &str,
+        priority: RequestPriority,
+    ) -> Result<Vec<(String, usize)>, CatalogError> {
+        match self.catalog.album_editions_at(group, priority).await {
             Ok(editions) => Ok(editions
                 .items
                 .into_iter()
@@ -187,6 +192,13 @@ impl Targets {
         }
     }
 
+    /// One edition's audio tracklist already held in the catalog cache; never
+    /// dials out.
+    pub async fn cached_catalog_tracklist(&self, release_mbid: &str) -> Option<Vec<ExpectedTrack>> {
+        let info = self.catalog.cached_edition_tracks(release_mbid).await?;
+        Some(catalog_tracks_to_expected(info.tracks))
+    }
+
     /// One edition's audio tracklist as the catalog reads it, to judge a
     /// folder against: `None` when MusicBrainz does not know the release.
     /// Asked at background priority for what the cache does not hold.
@@ -194,30 +206,22 @@ impl Targets {
         &self,
         release_mbid: &str,
     ) -> Result<Option<Vec<ExpectedTrack>>, CatalogError> {
-        let tracks = match self
-            .catalog
-            .edition_tracks_at(release_mbid, RequestPriority::BackgroundSync)
+        self.catalog_tracklist_at(release_mbid, RequestPriority::BackgroundSync)
             .await
-        {
+    }
+
+    /// [`Self::catalog_tracklist`] asking MusicBrainz at `priority` on cache miss.
+    pub async fn catalog_tracklist_at(
+        &self,
+        release_mbid: &str,
+        priority: RequestPriority,
+    ) -> Result<Option<Vec<ExpectedTrack>>, CatalogError> {
+        let tracks = match self.catalog.edition_tracks_at(release_mbid, priority).await {
             Ok(info) => info.tracks,
             Err(CatalogError::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        Ok(Some(
-            tracks
-                .into_iter()
-                .filter(|track| !track.media_format.as_deref().is_some_and(is_video_format))
-                .map(|track| ExpectedTrack {
-                    track_number: i64::from(track.position),
-                    disc_number: i64::from(track.disc_number),
-                    duration_seconds: track.length.map(|ms| ms as f64 / 1000.0),
-                    recording_mbid: track.recording_id,
-                    title: Some(track.title),
-                    release_track_mbid: track.release_track_id,
-                    isrcs: Vec::new(),
-                })
-                .collect(),
-        ))
+        Ok(Some(catalog_tracks_to_expected(tracks)))
     }
 
     /// The task's target, resolved now or read back from its plan. A plan
@@ -325,8 +329,11 @@ impl Targets {
         let same_release = release
             .as_deref()
             .is_some_and(|release| plan.is_for(release));
-        // As the landing reads it: a release the plan is not for is a pin.
-        let release_preferred = preferred || (plan.release_preferred && same_release);
+        let edition_mode = if preferred {
+            EditionMode::AnyOfGroup
+        } else {
+            plan.edition_mode(details.release_mbid.as_deref())
+        };
         let (mut tracklist, mut barcode) = if same_release {
             (plan.expected_tracks.clone(), plan.barcode.clone())
         } else {
@@ -379,7 +386,7 @@ impl Targets {
             tracklist,
             barcode,
             track: None,
-            release_preferred,
+            edition_mode,
             tracklist_unread,
         }
     }
@@ -407,6 +414,8 @@ impl Targets {
                 let mut plan = store.task_plan(&task_id)?;
                 if !(plan.is_for(&asked) || plan.is_for(&found)) {
                     plan.planned_album = None;
+                    plan.edition_mode = Some(EditionMode::Pinned);
+                    plan.release_preferred = false;
                 }
                 plan.redirected_from = (!asked.eq_ignore_ascii_case(&found)).then_some(asked);
                 plan.release_mbid = Some(found);
@@ -454,6 +463,7 @@ impl Targets {
                 plan.release_mbid = Some(found);
                 plan.expected_tracks = tracklist;
                 plan.barcode = barcode;
+                plan.edition_mode = Some(EditionMode::AnyOfGroup);
                 plan.release_preferred = true;
                 let now = crate::db::unix_secs_f64(clock.as_ref());
                 store.set_task_plan(&task_id, &plan, now)?;
@@ -505,7 +515,7 @@ impl Targets {
                 tracklist: plan.expected_tracks.clone(),
                 barcode: plan.barcode.clone(),
                 wanted: album.wanted.clone(),
-                release_preferred: false,
+                edition_mode: EditionMode::Pinned,
                 tracklist_unread: false,
                 track: Some(TrackWant {
                     artist: task.artist_name.clone(),
@@ -536,7 +546,7 @@ impl Targets {
             }],
             barcode: None,
             wanted: vec![TrackPosition { disc: 1, track: 0 }],
-            release_preferred: false,
+            edition_mode: EditionMode::Pinned,
             tracklist_unread: false,
             track: Some(TrackWant {
                 artist: task.artist_name.clone(),
@@ -667,7 +677,7 @@ impl Targets {
             tracklist,
             barcode: release.barcode.clone(),
             wanted,
-            release_preferred: false,
+            edition_mode: EditionMode::Pinned,
             tracklist_unread: false,
             track: Some(TrackWant {
                 artist: task.artist_name.clone(),
@@ -681,6 +691,24 @@ impl Targets {
 
 fn same_position(track: &ExpectedTrack, position: TrackPosition) -> bool {
     track.disc_number == i64::from(position.disc) && track.track_number == i64::from(position.track)
+}
+
+fn catalog_tracks_to_expected(
+    tracks: Vec<droppedneedle_catalog::metadata::models::AlbumTrack>,
+) -> Vec<ExpectedTrack> {
+    tracks
+        .into_iter()
+        .filter(|track| !track.media_format.as_deref().is_some_and(is_video_format))
+        .map(|track| ExpectedTrack {
+            track_number: i64::from(track.position),
+            disc_number: i64::from(track.disc_number),
+            duration_seconds: track.length.map(|ms| ms as f64 / 1000.0),
+            recording_mbid: track.recording_id,
+            title: Some(track.title),
+            release_track_mbid: track.release_track_id,
+            isrcs: Vec::new(),
+        })
+        .collect()
 }
 
 /// The release's tracks as the plan's tracklist.

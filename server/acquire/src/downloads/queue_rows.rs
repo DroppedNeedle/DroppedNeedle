@@ -15,10 +15,12 @@ use droppedneedle_kernel::db::statement::ListLen;
 use rusqlite::{OptionalExtension as _, Row, params};
 
 use super::landing_rows::ImportOutcome;
+use super::plan::TaskPlan;
 use super::sql;
 use super::state::TaskStatus;
 use super::store::{DownloadStore, NewTask, StoreError, TaskRow};
 use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms};
+use crate::edition::EditionMode;
 use crate::held::store::{FileState, HeldRows};
 use crate::reason::Reason;
 use crate::requests::settle::relink;
@@ -377,6 +379,7 @@ impl DownloadStore<'_> {
 #[derive(Debug, Clone, Default)]
 pub struct TaskExtras {
     pub release_mbid: Option<String>,
+    pub edition_pinned: bool,
     pub release_track_mbid: Option<String>,
     pub artist_mbid: Option<String>,
     pub track_title: Option<String>,
@@ -407,10 +410,46 @@ impl QueueTask {
     /// Decode one `download_tasks` row with the queue view's extras, over
     /// the table's one mapper.
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let task = TaskRow::from_row(row)?;
+        let release_mbid: Option<String> = row.get("release_mbid")?;
+        let plan_json: Option<String> = row.get("plan_json")?;
+        let has_details_release = release_mbid
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let edition_pinned = if task.download_type == "album" {
+            match plan_json
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(json) => match TaskPlan::decode(json) {
+                    Ok(plan) => {
+                        let has_plan_release = plan
+                            .release_mbid
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty());
+                        plan.edition_mode(release_mbid.as_deref()) == EditionMode::Pinned
+                            && (has_details_release || has_plan_release)
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            task_id = %task.id,
+                            %error,
+                            "download task plan_json unreadable when deriving edition_pinned"
+                        );
+                        has_details_release
+                    }
+                },
+                None => has_details_release,
+            }
+        } else {
+            false
+        };
         Ok(Self {
-            task: TaskRow::from_row(row)?,
+            task,
             extras: TaskExtras {
-                release_mbid: row.get("release_mbid")?,
+                release_mbid,
+                edition_pinned,
                 release_track_mbid: row.get("release_track_mbid")?,
                 artist_mbid: row.get("artist_mbid")?,
                 track_title: row.get("track_title")?,

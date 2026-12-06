@@ -310,6 +310,17 @@ impl DownloadDispatch {
         } else {
             (key.to_owned(), String::new())
         };
+        let edition_mode = if is_track {
+            None
+        } else if release_preferred
+            || (details_release_mbid.is_none()
+                && plan_release_mbid.is_none()
+                && planned_album.is_none())
+        {
+            Some(crate::edition::EditionMode::AnyOfGroup)
+        } else {
+            Some(crate::edition::EditionMode::Pinned)
+        };
         let origin = request.origin.as_str();
         let task = NewTask {
             id: task_id.clone(),
@@ -327,7 +338,8 @@ impl DownloadDispatch {
         };
         let plan = TaskPlan {
             release_mbid: plan_release_mbid.map(str::to_owned),
-            release_preferred,
+            release_preferred: edition_mode == Some(crate::edition::EditionMode::AnyOfGroup),
+            edition_mode,
             album_wanted: wanted,
             planned_album,
             album_version: matches!(

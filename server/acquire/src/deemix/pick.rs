@@ -84,7 +84,7 @@ impl Mode {
     pub fn of(target: &SearchTarget) -> Mode {
         if target.track.is_some() {
             Mode::Song
-        } else if target.release_preferred {
+        } else if target.edition_mode == crate::edition::EditionMode::AnyOfGroup {
             Mode::Preferred
         } else {
             Mode::Pin
@@ -950,13 +950,17 @@ mod tests {
             barcode: None,
             wanted: Vec::new(),
             track: None,
-            release_preferred: mode == Mode::Preferred,
+            edition_mode: if mode == Mode::Preferred {
+                crate::edition::EditionMode::AnyOfGroup
+            } else {
+                crate::edition::EditionMode::Pinned
+            },
             tracklist_unread: false,
         }
     }
 
     fn song(mut target: SearchTarget, disc: u32, track: u32) -> SearchTarget {
-        target.release_preferred = false;
+        target.edition_mode = crate::edition::EditionMode::Pinned;
         target.wanted = vec![TrackPosition { disc, track }];
         target.track = Some(TrackWant {
             artist: target.artist.clone(),

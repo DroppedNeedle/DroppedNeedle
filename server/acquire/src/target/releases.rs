@@ -151,7 +151,7 @@ mod tests {
             barcode: None,
             wanted: Vec::new(),
             track: None,
-            release_preferred: false,
+            edition_mode: crate::edition::EditionMode::Pinned,
             tracklist_unread: false,
         }
     }

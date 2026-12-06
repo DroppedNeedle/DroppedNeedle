@@ -26,6 +26,7 @@ use crate::deemix::pick::{Misfit, Score};
 use crate::downloads::plan::ExpectedTrack;
 use crate::downloads::quarantine::RejectedCopies;
 use crate::downloads::source_tag::SourceTag;
+use crate::edition::EditionMode;
 use crate::plugin_source::{Band, ScoredRelease, release_identity};
 use crate::reason::Reason;
 use crate::slskd::folders::{FolderPick, RankRequest, rank_listing};
@@ -92,6 +93,9 @@ pub enum CandidateNoteCode {
     TitleConflict,
     /// Some track lengths are off the edition's.
     Lengths,
+    /// The folder holds the whole edition, with minor length drift on a
+    /// sparse track within the album-level tolerance band.
+    MinorLengthDrift,
     /// The search does not show the quality of some files.
     Quality,
     /// The edition's tracklist could not be read.
@@ -231,11 +235,16 @@ pub struct Candidate {
     listed: Option<ListedFolder>,
 }
 
-/// What a Soulseek folder was ranked from.
+/// What a Soulseek folder was ranked from, retained in memory while the
+/// search runs so `fit_other_edition` always sees every file in the peer
+/// folder even when `only_paired` trimmed `pick.files`.
 #[derive(Debug, Clone, PartialEq)]
-struct ListedFolder {
-    hits: Vec<SearchResult>,
-    policy: DownloadPolicy,
+pub(crate) struct ListedFolder {
+    /// Complete raw hits from the peer folder (unfiltered by `only_paired`).
+    pub hits: Vec<SearchResult>,
+    pub policy: DownloadPolicy,
+    pub album_title: String,
+    pub single_track: bool,
 }
 
 /// Mark each candidate a landing turned down for this album before: still
@@ -315,12 +324,20 @@ impl Candidate {
     }
 
     /// [`Self::from_folder`] for a folder a search ranked under `policy`,
-    /// keeping its hits while the search runs so the search review can
-    /// judge it against another edition ([`Self::fit_edition`]).
-    pub fn from_listed_folder(pick: FolderPick, policy: &DownloadPolicy) -> Self {
+    /// keeping its full raw folder hits while the search runs so
+    /// `fit_other_edition` can judge it against another edition
+    /// ([`Self::fit_edition`]).
+    pub fn from_listed_folder(
+        pick: FolderPick,
+        policy: &DownloadPolicy,
+        album_title: &str,
+        single_track: bool,
+    ) -> Self {
         let listed = ListedFolder {
-            hits: pick.files.clone(),
+            hits: pick.folder_hits.clone(),
             policy: policy.clone(),
+            album_title: album_title.to_owned(),
+            single_track,
         };
         Self {
             listed: Some(listed),
@@ -329,22 +346,24 @@ impl Candidate {
     }
 
     /// A Soulseek folder that is possible only because of how it fits the
-    /// edition it was ranked against: it misses tracks, a length is off,
-    /// or the tracklist could not be read. One possible for its quality, or
-    /// refused, never is. A copy turned down before is only marked when the
-    /// search is stored, and the enqueue skips it then.
+    /// edition it was ranked against: it misses tracks, has a title conflict,
+    /// a length is off, or the tracklist could not be read. One possible for
+    /// its quality, or refused, never is. A copy turned down before is only
+    /// marked when the search is stored, and the enqueue skips it then.
     pub fn unfit_for_its_edition(&self) -> bool {
         self.listed.is_some()
             && self.view.tier == CandidateTier::Possible
             && matches!(
                 self.view.note.code,
                 CandidateNoteCode::Incomplete
+                    | CandidateNoteCode::TitleConflict
                     | CandidateNoteCode::Lengths
                     | CandidateNoteCode::NoTracklist
             )
     }
 
-    /// The audio files of a Soulseek folder whose hits are kept.
+    /// The audio files of a Soulseek folder whose hits are kept (full folder
+    /// count, never truncated by `only_paired`).
     pub fn listed_audio(&self) -> usize {
         self.listed.as_ref().map_or(0, |listed| {
             listed
@@ -357,33 +376,39 @@ impl Candidate {
 
     /// Judge a Soulseek folder against another edition's `tracklist` the
     /// way the ranking judges one: when, ranked against it, the folder is
-    /// one folder that would be recommended, it is recommended now, its
-    /// counts and note those of that edition, and true is answered. Any
-    /// other candidate is left as it is.
-    pub fn fit_edition(&mut self, tracklist: &[ExpectedTrack]) -> bool {
-        let Some(listed) = &self.listed else {
-            return false;
-        };
+    /// one folder that would be recommended, rebuild this candidate from
+    /// [`Self::from_folder`] (refreshing `pin` and `view.files`) and return
+    /// its recipe `quality` step. Any other candidate is left as it is.
+    pub fn fit_edition(
+        &mut self,
+        tracklist: &[ExpectedTrack],
+        edition_mode: EditionMode,
+    ) -> Option<usize> {
+        let listed = self.listed.as_ref()?;
         let request = RankRequest {
             tracklist,
             wanted: &[],
-            single_track: false,
-            release_preferred: true,
+            single_track: listed.single_track,
+            album_title: &listed.album_title,
+            edition_mode,
         };
-        let picks = rank_listing(&listed.hits, request, &listed.policy);
-        let [pick] = picks.as_slice() else {
-            return false;
-        };
-        let (tier, note) = folder_note(pick);
-        if pick.out_of_band || tier != CandidateTier::Recommended {
-            return false;
+        let mut picks = rank_listing(&listed.hits, request, &listed.policy);
+        if picks.len() != 1 {
+            return None;
         }
-        self.view.tier = tier;
-        self.view.note = note;
-        self.view.tracks_matched = Some(pick.coverage);
-        self.view.length_misses = Some(pick.duration_misses);
-        self.view.tracks_total = Some(pick.total);
-        true
+        let pick = picks.remove(0);
+        let (tier, _) = folder_note(&pick);
+        if pick.out_of_band || tier != CandidateTier::Recommended {
+            return None;
+        }
+        let quality = pick.quality;
+        let index = self.view.candidate_index;
+        let kept_listed = self.listed.take();
+        let mut rebuilt = Self::from_folder(pick);
+        rebuilt.listed = kept_listed;
+        rebuilt.view.candidate_index = index;
+        *self = rebuilt;
+        Some(quality)
     }
 
     /// A ranked Soulseek folder; one whose known quality is outside the
@@ -731,6 +756,30 @@ fn folder_note(pick: &FolderPick) -> (CandidateTier, CandidateNote) {
             ),
         );
     }
+    match pick.title_conflicts.as_slice() {
+        [] => {}
+        [one] => {
+            return possible(
+                CandidateNoteCode::TitleConflict,
+                format!(
+                    "Holds all {} tracks of this edition, but \"{}\" fills \"{}\" under another title.",
+                    pick.total, one.file, one.title
+                ),
+            );
+        }
+        [first, ..] => {
+            return possible(
+                CandidateNoteCode::TitleConflict,
+                format!(
+                    "Holds all {} tracks of this edition, but {} files fill tracks under other titles, such as \"{}\" for \"{}\".",
+                    pick.total,
+                    pick.title_conflicts.len(),
+                    first.file,
+                    first.title
+                ),
+            );
+        }
+    }
     if pick.duration_misses > 0 {
         let text = if pick.duration_misses == 1 {
             "1 track length does not match this edition.".to_owned()
@@ -748,32 +797,30 @@ fn folder_note(pick: &FolderPick) -> (CandidateTier, CandidateNote) {
             "The search does not show the quality of some files.".to_owned(),
         );
     }
-    // A title conflict only says what the folder looks like: the ranking
-    // already puts it after a folder whose names agree.
-    let note = match pick.title_conflicts.as_slice() {
-        [] => CandidateNote::new(
+    if pick.soft_duration_drifts > 0 {
+        let text = if pick.soft_duration_drifts == 1 {
+            format!(
+                "Holds all {} tracks; 1 track length differs slightly.",
+                pick.total
+            )
+        } else {
+            format!(
+                "Holds all {} tracks; {} track lengths differ slightly.",
+                pick.total, pick.soft_duration_drifts
+            )
+        };
+        return (
+            CandidateTier::Recommended,
+            CandidateNote::new(CandidateNoteCode::MinorLengthDrift, text),
+        );
+    }
+    (
+        CandidateTier::Recommended,
+        CandidateNote::new(
             CandidateNoteCode::Complete,
             format!("Holds all {} tracks of this edition.", pick.total),
         ),
-        [one] => CandidateNote::new(
-            CandidateNoteCode::TitleConflict,
-            format!(
-                "Holds all {} tracks of this edition, but \"{}\" fills \"{}\" under another title.",
-                pick.total, one.file, one.title
-            ),
-        ),
-        [first, ..] => CandidateNote::new(
-            CandidateNoteCode::TitleConflict,
-            format!(
-                "Holds all {} tracks of this edition, but {} files fill tracks under other titles, such as \"{}\" for \"{}\".",
-                pick.total,
-                pick.title_conflicts.len(),
-                first.file,
-                first.title
-            ),
-        ),
-    };
-    (CandidateTier::Recommended, note)
+    )
 }
 
 /// Use the lowest bitrate of lossy tracks or the highest bit depth of
@@ -828,4 +875,69 @@ fn extension_of(filename: &str) -> String {
         .map(|(_, extension)| extension.to_ascii_lowercase())
         .filter(|extension| extension.len() <= 5 && !extension.contains(['/', '\\']))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::downloads::plan::ExpectedTrack;
+    use crate::slskd::folders::{RankRequest, rank_listing};
+
+    #[test]
+    fn title_conflict_demotes_to_possible_and_remains_unfit_for_edition_refit() {
+        let tracklist: Vec<ExpectedTrack> = (1..=11)
+            .map(|n| ExpectedTrack {
+                track_number: n,
+                disc_number: 1,
+                duration_seconds: Some(210.0),
+                recording_mbid: None,
+                title: Some(format!("Expected Song {n}")),
+                release_track_mbid: None,
+                isrcs: Vec::new(),
+            })
+            .collect();
+        let hits: Vec<SearchResult> = (1..=11)
+            .map(|n| {
+                let name = if n == 5 {
+                    "05 Completely Different Bonus.flac".to_owned()
+                } else {
+                    format!("{n:02} Expected Song {n}.flac")
+                };
+                SearchResult {
+                    username: "peer".to_owned(),
+                    filename: format!("Music\\Album\\{name}"),
+                    parent_directory: String::new(),
+                    size: 1_000,
+                    extension: "flac".to_owned(),
+                    bitrate: None,
+                    bit_depth: Some(16),
+                    sample_rate: Some(44_100),
+                    duration: Some(210.0),
+                    has_free_slot: true,
+                    upload_speed: 100,
+                    queue_length: 0,
+                }
+            })
+            .collect();
+        let policy = DownloadPolicy::default();
+        let request = RankRequest {
+            tracklist: &tracklist,
+            wanted: &[],
+            single_track: false,
+            album_title: "Album",
+            edition_mode: EditionMode::AnyOfGroup,
+        };
+        let picks = rank_listing(&hits, request, &policy);
+        assert_eq!(picks.len(), 1);
+        assert_eq!(picks[0].coverage, 11);
+        assert_eq!(picks[0].title_conflicts.len(), 1);
+
+        let candidate = Candidate::from_listed_folder(picks[0].clone(), &policy, "Album", false);
+        assert_eq!(candidate.view.tier, CandidateTier::Possible);
+        assert_eq!(candidate.view.note.code, CandidateNoteCode::TitleConflict);
+        assert!(
+            candidate.unfit_for_its_edition(),
+            "TitleConflict candidate must remain eligible for fit_other_edition"
+        );
+    }
 }

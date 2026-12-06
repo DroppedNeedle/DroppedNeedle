@@ -9573,7 +9573,7 @@ fn a_preference_gives_way_to_the_edition_the_files_complete() {
             album_title: "Dummy".to_owned(),
             release_group_mbid: mb(60, 1, 0),
             release_mbid: Some(preferred.id.clone()),
-            release_preferred: true,
+            edition_mode: droppedneedle_acquire::edition::EditionMode::AnyOfGroup,
             ..Target::default()
         };
         choose(&local, releases, &HashMap::new(), &target)

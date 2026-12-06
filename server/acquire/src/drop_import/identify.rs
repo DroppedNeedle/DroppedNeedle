@@ -353,9 +353,15 @@ pub async fn assigned(
         Ok(chosen) => chosen,
         Err(outcome) => return outcome,
     };
+    let edition_mode = if chosen.is_some() {
+        crate::edition::EditionMode::Pinned
+    } else {
+        crate::edition::EditionMode::AnyOfGroup
+    };
     let mut target = Target {
         release_group_mbid: group.clone(),
         release_mbid: chosen,
+        edition_mode,
         ..Target::default()
     };
     let local = local_album(&landing.audio, &target);
@@ -363,7 +369,10 @@ pub async fn assigned(
     if let Some(pin) = target.release_mbid.clone() {
         match library.release(&pin, PERSON).await {
             Ok(Some(release)) => releases.push(release),
-            Ok(None) => target.release_mbid = None,
+            Ok(None) => {
+                target.release_mbid = None;
+                target.edition_mode = crate::edition::EditionMode::AnyOfGroup;
+            }
             Err(error) => return Outcome::Unavailable(error.0),
         }
     }
@@ -479,6 +488,7 @@ async fn chosen_edition(
         let pinned = Target {
             release_group_mbid: group.clone(),
             release_mbid: Some(pin),
+            edition_mode: crate::edition::EditionMode::Pinned,
             ..target.clone()
         };
         let again = find(library, &pinned, landing).await;
@@ -499,4 +509,245 @@ async fn chosen_edition(
     }
     summary.owned = library.owned(&group, None).await;
     Outcome::Matched(Box::new(summary))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+
+    use droppedneedle_kernel::db::DbError;
+    use droppedneedle_library::identify::sources::{HeardFiles, ReleaseHit, SourceError};
+    use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack};
+    use droppedneedle_library::tags::read::HeaderInfo;
+    use droppedneedle_library::tags::{AudioFormat, AudioTag};
+    use droppedneedle_providers::RequestPriority;
+    use futures_util::future::BoxFuture;
+
+    use super::{Outcome, identify};
+    use crate::landing::ports::{
+        ImportFailure, ImportReceipt, ImportRequest, LandingLibrary, OwnedCopy, OwnedTracks,
+        VersionRow,
+    };
+    use crate::landing::probe::{LandedFile, Landing};
+    use crate::reason::Reason;
+
+    struct FakeLibrary {
+        chosen: Option<String>,
+        releases: HashMap<String, Release>,
+    }
+
+    impl LandingLibrary for FakeLibrary {
+        fn search<'a>(
+            &'a self,
+            _title: &'a str,
+            _artist: &'a str,
+            _priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+            _priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+            let found = self.releases.get(&mbid.to_ascii_lowercase()).cloned();
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn canonical_recording<'a>(
+            &'a self,
+            _mbid: &'a str,
+            _priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn chosen_edition<'a>(
+            &'a self,
+            _release_group_mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, DbError>> {
+            let chosen = self.chosen.clone();
+            Box::pin(async move { Ok(chosen) })
+        }
+
+        fn owned<'a>(
+            &'a self,
+            _release_group_mbid: &'a str,
+            _album: Option<&'a str>,
+        ) -> BoxFuture<'a, OwnedTracks> {
+            Box::pin(async { OwnedTracks::default() })
+        }
+
+        fn held_tier<'a>(
+            &'a self,
+            _release_group_mbid: &'a str,
+            _album: Option<&'a str>,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async { None })
+        }
+
+        fn owned_copies<'a>(
+            &'a self,
+            _release_group_mbid: &'a str,
+            _album: Option<&'a str>,
+            _release_mbid: &'a str,
+            _release_track_mbid: &'a str,
+            _recording_mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<OwnedCopy>, DbError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn version_row<'a>(
+            &'a self,
+            _track_id: &'a str,
+            _planned: &'a crate::downloads::plan::PlannedAlbum,
+            _release: &'a Release,
+        ) -> BoxFuture<'a, Result<Option<VersionRow>, DbError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn fingerprints(
+            &self,
+            _files: Vec<(String, PathBuf)>,
+            _priority: RequestPriority,
+        ) -> BoxFuture<'_, HeardFiles> {
+            Box::pin(async { Ok(HashMap::new()) })
+        }
+
+        fn library_dirs(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+
+        fn import(
+            &self,
+            _request: ImportRequest,
+        ) -> BoxFuture<'_, Result<ImportReceipt, ImportFailure>> {
+            Box::pin(async { Err(ImportFailure::LocalFault("unused".to_owned())) })
+        }
+
+        fn publish_settled<'a>(&'a self, _task_id: &'a str) -> BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn placed_sources<'a>(
+            &'a self,
+            _staging: &'a str,
+        ) -> BoxFuture<'a, Result<Option<HashSet<String>>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    fn make_release(id: &str, group: &str, tracks: &[(&str, &str, u64)]) -> Release {
+        Release {
+            id: id.to_owned(),
+            release_group_id: group.to_owned(),
+            title: "Rumours".to_owned(),
+            artists: vec![CreditedArtist {
+                id: "11111111-1111-4111-8111-111111111111".to_owned(),
+                name: "Fleetwood Mac".to_owned(),
+                sort_name: Some("Fleetwood Mac".to_owned()),
+                join: String::new(),
+                disambiguation: None,
+            }],
+            status: Some("Official".to_owned()),
+            media: vec![ReleaseMedium {
+                position: 1,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: tracks.len() as u32,
+            }],
+            tracks: tracks
+                .iter()
+                .enumerate()
+                .map(|(i, (rec, title, len_ms))| ReleaseTrack {
+                    id: format!("rt-{id}-{}", i + 1),
+                    recording_id: (*rec).to_owned(),
+                    title: (*title).to_owned(),
+                    artists: Vec::new(),
+                    disc: 1,
+                    position: (i + 1) as u32,
+                    absolute_position: (i + 1) as u32,
+                    length_ms: Some(*len_ms),
+                    isrcs: Vec::new(),
+                    genres: Vec::new(),
+                })
+                .collect(),
+            ..Release::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn chosen_edition_enforces_pin_when_dropped_files_fit_sibling_release() {
+        const GROUP: &str = "22222222-2222-4222-8222-222222222222";
+        const CHOSEN: &str = "33333333-3333-4333-8333-333333333333";
+        const SIBLING: &str = "44444444-4444-4444-8444-444444444444";
+
+        let rel_chosen = make_release(
+            CHOSEN,
+            GROUP,
+            &[
+                ("rec-chosen-1", "Second Hand News", 163_000),
+                ("rec-chosen-2", "Dreams", 254_000),
+            ],
+        );
+        let rel_sibling = make_release(
+            SIBLING,
+            GROUP,
+            &[
+                ("rec-sib-1", "Silver Springs Live", 340_000),
+                ("rec-sib-2", "Gold Dust Woman Acoustic", 360_000),
+            ],
+        );
+        let library = FakeLibrary {
+            chosen: Some(CHOSEN.to_owned()),
+            releases: HashMap::from([
+                (CHOSEN.to_owned(), rel_chosen),
+                (SIBLING.to_owned(), rel_sibling),
+            ]),
+        };
+        let landed = |idx: u32, title: &str, rec: &str, secs: f64| LandedFile {
+            path: PathBuf::from(format!("/drop/Rumours/{idx:02} {title}.flac")),
+            format: AudioFormat::Flac,
+            size_bytes: 20_000_000,
+            tag: AudioTag {
+                title: title.to_owned(),
+                artist: "Fleetwood Mac".to_owned(),
+                album_artist: Some("Fleetwood Mac".to_owned()),
+                album: "Rumours".to_owned(),
+                track_number: idx,
+                disc_number: 1,
+                musicbrainz_release_group_id: Some(GROUP.to_owned()),
+                musicbrainz_release_id: Some(SIBLING.to_owned()),
+                musicbrainz_recording_id: Some(rec.to_owned()),
+                ..AudioTag::default()
+            },
+            header: HeaderInfo {
+                duration_seconds: Some(secs),
+                bit_depth: Some(16),
+                sample_rate: Some(44_100),
+                ..HeaderInfo::default()
+            },
+        };
+        let landing = Landing {
+            audio: vec![
+                landed(1, "Silver Springs Live", "rec-sib-1", 340.0),
+                landed(2, "Gold Dust Woman Acoustic", "rec-sib-2", 360.0),
+            ],
+            ..Landing::default()
+        };
+
+        let outcome = identify(&library, &landing, "Fleetwood Mac - Rumours").await;
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Review {
+                    reason: Reason::NotChosenEdition,
+                    ..
+                }
+            ),
+            "dropped files matching a non-chosen sibling release must review as NotChosenEdition, got {outcome:?}"
+        );
+    }
 }

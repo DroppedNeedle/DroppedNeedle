@@ -14875,7 +14875,7 @@ export interface components {
          * @description The stable code of a [`CandidateNote`].
          * @enum {string}
          */
-        CandidateNoteCode: "complete" | "incomplete" | "title_conflict" | "lengths" | "quality" | "no_tracklist" | "names_album" | "title_unclear" | "strong" | "weak" | "turned_down_before";
+        CandidateNoteCode: "complete" | "incomplete" | "title_conflict" | "lengths" | "minor_length_drift" | "quality" | "no_tracklist" | "names_album" | "title_unclear" | "strong" | "weak" | "turned_down_before";
         /**
          * @description Why a candidate is outside the download settings. Declared in the order
          *     the page names them: the first that applies is shown.
@@ -17233,6 +17233,8 @@ export interface components {
             download_type: string;
             /** Format: int64 */
             downloaded_bytes: number;
+            /** @description Whether this album download is explicitly pinned to `release_mbid`. */
+            edition_pinned: boolean;
             /** Format: int64 */
             files_completed: number;
             /** Format: int64 */
@@ -28887,6 +28889,8 @@ export interface components {
             candidate_count: number;
             /** @description Best first within each source; sources in the configured order. */
             candidates: components["schemas"]["SearchCandidateView"][];
+            /** @description Whether this search is explicitly pinned to `release_mbid`. */
+            edition_pinned: boolean;
             job_id: string;
             /** @description Why the search failed or found nothing, and what to do. */
             reason?: null | components["schemas"]["DownloadReason"];

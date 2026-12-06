@@ -23,6 +23,7 @@ function task(overrides: Partial<DownloadTask> = {}): DownloadTask {
 		source: 'soulseek',
 		release_group_mbid: 'rg',
 		release_mbid: null,
+		edition_pinned: false,
 		release_track_mbid: null,
 		recording_mbid: null,
 		artist_name: 'A',
