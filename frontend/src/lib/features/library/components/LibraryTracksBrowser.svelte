@@ -81,7 +81,7 @@
 		'artist-desc': 'Artist Z-A',
 		album: 'Album A-Z',
 		'album-desc': 'Album Z-A'
-	} satisfies Record<Exclude<LibraryTrackSort, 'hearted'>, string>;
+	} satisfies Record<Exclude<LibraryTrackSort, 'hearted' | 'random'>, string>;
 	const SORTS = Object.keys(sortLabels) as (keyof typeof sortLabels)[];
 	const labels = {
 		artist: 'Artist',
