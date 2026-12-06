@@ -1057,6 +1057,8 @@ impl Management {
                 relative_path: &file.relative_path,
             })
             .collect();
+        let prefer_local_cover_art = self.parts.settings.prefer_local_cover_art();
+        let embedded_enabled = pinned.profile.artwork.embedded_enabled;
         let organized_pins = OrganizedPins {
             profile_id: &pinned.profile.id,
             profile_revision: &revisions.profile,
@@ -1064,6 +1066,10 @@ impl Management {
             naming_revision: &revisions.naming,
             tagging_scripts: organized::script_pins(&pinned.tagging_scripts),
             expected_root: None,
+            tracks_local_folder_artwork: embedded_enabled
+                && !super::planner::uses_edition_cover(&pinned.profile)
+                && prefer_local_cover_art,
+            tracks_unmatched_folder_artwork: embedded_enabled,
         };
         // A library whose places cannot be read now has nothing organized.
         let managed = match sandbox.as_ref() {
@@ -1110,16 +1116,29 @@ impl Management {
                 .collect();
             format!("{key_material}\u{0}scripts:{}", scripts.join(","))
         };
-        // A hand-back asks for a fresh look: no run made before it, done,
-        // stepped back or waiting, answers for the album.
-        let key_material = match self
-            .parts
-            .db
-            .read_blocking("management.hand_backs", |conn| {
-                Ok::<_, ManagementError>(takeover::hand_backs(conn, album_id)?)
-            })? {
+        // A hand-back asks for a fresh look, and a changed folder cover asks
+        // for a fresh run when this profile embeds local folder art.
+        let (hand_backs, folder_art_hash) =
+            self.parts
+                .db
+                .read_blocking("management.automatic_key_inputs", |conn| {
+                    let hand_backs = takeover::hand_backs(conn, album_id)?;
+                    let release = organized::applied_release(conn, album_id, identity.as_ref())?;
+                    let folder_art_hash =
+                        if organized_pins.tracks_folder_artwork_for(release.as_deref()) {
+                            store::album_folder_artwork(conn, album_id)?.map(|art| art.content_hash)
+                        } else {
+                            None
+                        };
+                    Ok::<_, ManagementError>((hand_backs, folder_art_hash))
+                })?;
+        let key_material = match hand_backs {
             0 => key_material,
             count => format!("{key_material}\u{0}handed-back:{count}"),
+        };
+        let key_material = match folder_art_hash {
+            Some(hash) => format!("{key_material}\u{0}folder-art:{hash}"),
+            None => key_material,
         };
         // Each retry of missed sources is a run of its own, even when
         // nothing else changed since the last.

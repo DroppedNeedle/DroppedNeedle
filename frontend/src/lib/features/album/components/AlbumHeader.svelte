@@ -4,7 +4,7 @@
 	import type { AlbumView } from '$lib/features/library/queries/types';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import AlbumDownloadStatus from '$lib/features/downloads/components/AlbumDownloadStatus.svelte';
-	import { formatTotalDuration } from '$lib/utils/formatting';
+	import { formatTotalDuration, isValidMbid } from '$lib/utils/formatting';
 	import type { Snippet } from 'svelte';
 	import {
 		Check,
@@ -13,6 +13,7 @@
 		FolderCog,
 		FolderSync,
 		FolderTree,
+		Image as ImageIcon,
 		Link,
 		Play,
 		Plus,
@@ -24,7 +25,11 @@
 		TriangleAlert
 	} from 'lucide-svelte';
 	import { startRadio } from '$lib/features/player/playback/launchRadio';
-	import { createRescanAlbumMutation } from '$lib/features/library/queries/LibraryMutations.svelte';
+	import {
+		albumCoverRefreshToast,
+		createRefreshAlbumCoverMutation,
+		createRescanAlbumMutation
+	} from '$lib/features/library/queries/LibraryMutations.svelte';
 	import { createRequestUpgradeAlbumMutation } from '$lib/features/downloads/queries/UpgradeQueries.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -171,6 +176,7 @@
 	}
 
 	const rescan = createRescanAlbumMutation();
+	const refreshCover = createRefreshAlbumCoverMutation();
 	// With the edition's plan read, "In Library" counts the edition's tracks a
 	// file sits on: a file that sits on none reads "Unmatched files", never
 	// owned. Before the plan is there, held files are counted.
@@ -190,6 +196,21 @@
 		} catch (e) {
 			toastStore.show({
 				message: e instanceof Error ? e.message : 'Rescan failed',
+				type: 'error'
+			});
+		}
+	}
+
+	async function handleRefreshCover() {
+		try {
+			const result = await refreshCover.mutateAsync({
+				localAlbumId: localAlbumId || undefined,
+				releaseGroupMbid: releaseGroupMbid || album.musicbrainz_id
+			});
+			toastStore.show(albumCoverRefreshToast(result));
+		} catch (e) {
+			toastStore.show({
+				message: e instanceof Error ? e.message : 'Cover refresh failed.',
 				type: 'error'
 			});
 		}
@@ -271,6 +292,14 @@
 				icon: RefreshCw,
 				disabled: refreshing,
 				onclick: onrefresh
+			});
+		}
+		if (authStore.isAdmin && isValidMbid(releaseGroupMbid || album.musicbrainz_id)) {
+			items.push({
+				label: refreshCover.isPending ? 'Refreshing cover...' : 'Refresh cover',
+				icon: ImageIcon,
+				disabled: refreshCover.isPending,
+				onclick: () => void handleRefreshCover()
 			});
 		}
 		if (libraryInLibrary && authStore.isAdmin) {

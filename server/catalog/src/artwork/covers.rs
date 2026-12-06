@@ -27,10 +27,11 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use droppedneedle_auth::User;
-use droppedneedle_kernel::error::ApiError;
-use droppedneedle_kernel::extract::ValidQuery;
+use droppedneedle_auth::{Admin, User};
+use droppedneedle_kernel::error::{ApiError, Unavailable};
+use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
+use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -99,6 +100,56 @@ pub enum CoverLookup {
     Missing,
 }
 
+/// Which album to refresh from Cover Art Archive.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefreshCoverTarget {
+    /// Local library album id, when owned.
+    pub local_album_id: Option<String>,
+    /// Explicit MusicBrainz release id.
+    pub release_mbid: Option<String>,
+    /// Explicit MusicBrainz release-group id.
+    pub release_group_mbid: Option<String>,
+}
+
+/// Outcome of refreshing one album's cover from Cover Art Archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverRefreshOutcome {
+    /// Fresh archive art was fetched and stored.
+    Found,
+    /// Cover Art Archive answered that no front cover exists yet.
+    Missing,
+    /// Cover Art Archive did not answer in time or returned an outage.
+    Unavailable,
+    /// The album is not linked to MusicBrainz; nothing was fetched.
+    Unlinked,
+}
+
+/// Result of `POST /api/v3/covers/refresh`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RefreshCoverResult {
+    /// What the refresh found.
+    pub outcome: CoverRefreshOutcome,
+    /// Whether the album currently has servable local art (folder or embedded).
+    pub has_local_art: bool,
+    /// Whether the server currently prefers local cover art over archive art.
+    pub prefer_local_cover_art: bool,
+    /// Hex SHA-256 of the fetched cover bytes, when `outcome` is `found`.
+    #[schema(required = true)]
+    pub cover_hash: Option<String>,
+}
+
+/// Errors returned by [`CoverArt::refresh_album_cover`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshCoverError {
+    /// The requested `local_album_id` does not exist or has been retired.
+    NotFound,
+    /// The request had no valid target or carried a malformed MBID.
+    InvalidInput(String),
+    /// The local database could not be read.
+    Store(StoreError),
+}
+
 /// Cover art port.
 pub trait CoverArt: Send + Sync + 'static {
     /// Release-group cover by MBID.
@@ -145,6 +196,12 @@ pub trait CoverArt: Send + Sync + 'static {
         artist_id: &'a str,
         size: Option<&'a str>,
     ) -> BoxFuture<'a, Option<CoverBytes>>;
+    /// Evict cached Cover Art Archive entries for one album and fetch fresh
+    /// front art at user priority.
+    fn refresh_album_cover<'a>(
+        &'a self,
+        target: RefreshCoverTarget,
+    ) -> BoxFuture<'a, Result<RefreshCoverResult, RefreshCoverError>>;
 }
 
 /// Handler state: the art port behind an `Arc` so handlers stay non-generic
@@ -162,7 +219,8 @@ impl CoversState {
     }
 }
 
-/// Cover routes, for any signed-in user.
+/// Cover routes: cover reads for any signed-in user, and per-album
+/// archive refresh for admins.
 pub fn routes() -> Routes<CoversState> {
     Routes::new()
         .user(routes!(cover_from_release_group))
@@ -171,6 +229,7 @@ pub fn routes() -> Routes<CoversState> {
         .user(routes!(artist_cover_credit))
         .user(routes!(album_artwork))
         .user(routes!(library_artist_artwork))
+        .admin(routes!(refresh_album_cover))
 }
 
 /// Who made an artist's picture and under which licence. Plain text.
@@ -229,6 +288,18 @@ pub struct ArtistArtQuery {
     /// 250, 375, 500, 1200, or absent / `original` for full size.
     #[serde(default)]
     pub size: String,
+}
+
+/// Request body for `POST /api/v3/covers/refresh`.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct RefreshCoverRequest {
+    /// Local library album id.
+    pub local_album_id: Option<String>,
+    /// MusicBrainz release id.
+    pub release_mbid: Option<String>,
+    /// MusicBrainz release-group id.
+    pub release_group_mbid: Option<String>,
 }
 
 /// Validate a release-cover `size` value. `Ok(None)` means full size;
@@ -560,4 +631,71 @@ pub async fn library_artist_artwork(
         Some(art) => art_response(art, &headers, PRIVATE_SHORT_CACHE),
         None => missing_response(),
     }
+}
+
+fn trimmed_non_empty(value: Option<String>) -> Option<String> {
+    value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+fn validate_optional_mbid(value: Option<String>, field: &str) -> Result<Option<String>, ApiError> {
+    let Some(mbid) = trimmed_non_empty(value) else {
+        return Ok(None);
+    };
+    let lower = mbid.to_ascii_lowercase();
+    if !is_valid_mbid(&lower) {
+        return Err(ApiError::invalid_input(format!(
+            "{field} must be a valid MusicBrainz UUID."
+        )));
+    }
+    Ok(Some(lower))
+}
+
+/// Refresh one album's cover from Cover Art Archive.
+///
+/// Clears only this album's cached Cover Art Archive entries and miss markers,
+/// then fetches a fresh front cover at user priority.
+#[utoipa::path(
+    post,
+    tag = "platform",
+    path = "/api/v3/covers/refresh",
+    request_body = RefreshCoverRequest,
+    responses(
+        (status = 200, description = "Cover refresh outcome", body = RefreshCoverResult),
+        (status = 400, description = "Missing target or malformed MBID"),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Admin required"),
+        (status = 404, description = "Local album not found"),
+        (status = 503, description = "Server busy"),
+    )
+)]
+pub async fn refresh_album_cover(
+    State(state): State<CoversState>,
+    _admin: Admin,
+    ValidJson(body): ValidJson<RefreshCoverRequest>,
+) -> Result<axum::Json<RefreshCoverResult>, ApiError> {
+    let local_album_id = trimmed_non_empty(body.local_album_id);
+    let release_mbid = validate_optional_mbid(body.release_mbid, "release_mbid")?;
+    let release_group_mbid = validate_optional_mbid(body.release_group_mbid, "release_group_mbid")?;
+    if local_album_id.is_none() && release_mbid.is_none() && release_group_mbid.is_none() {
+        return Err(ApiError::invalid_input(
+            "Provide at least one of local_album_id, release_mbid, or release_group_mbid.",
+        ));
+    }
+    let result = state
+        .covers
+        .refresh_album_cover(RefreshCoverTarget {
+            local_album_id,
+            release_mbid,
+            release_group_mbid,
+        })
+        .await
+        .map_err(|error| match error {
+            RefreshCoverError::NotFound => ApiError::not_found(),
+            RefreshCoverError::InvalidInput(message) => ApiError::invalid_input(message),
+            RefreshCoverError::Store(StoreError::Busy(operation)) => {
+                ApiError::unavailable(Unavailable::ServerBusy, operation)
+            }
+            RefreshCoverError::Store(error) => ApiError::internal(error),
+        })?;
+    Ok(axum::Json(result))
 }

@@ -198,6 +198,24 @@ droppedneedle_kernel::sql! {
                                  AND relative_path = ?2 AND availability = 'indexed'";
     pub(super) ALBUM_TRACK_PATHS = "SELECT root_id, relative_path FROM local_tracks \
          WHERE local_album_id = ?1 AND availability = 'indexed' ORDER BY root_id";
+    /// The scanned folder cover for album `?1`, when present with a content hash.
+    pub(super) ALBUM_FOLDER_ARTWORK = "SELECT version, content_hash \
+         FROM local_album_artwork \
+         WHERE local_album_id = ?1 AND source = 'folder' AND content_hash IS NOT NULL";
+    /// The scanned folder cover file path for album `?1`.
+    pub(super) ALBUM_FOLDER_ARTWORK_FILE = "SELECT source_locator \
+         FROM local_album_artwork \
+         WHERE local_album_id = ?1 AND source = 'folder' AND source_locator IS NOT NULL";
+    /// Advance only `applied_folder_artwork_hash` on a managed track whose
+    /// revision still matches `?3`, so a wide preview that saw a folder cover
+    /// change and planned no artwork change never loops even when unrelated
+    /// sources were deferred or a warning kept larger embedded art.
+    pub(super) ADVANCE_FOLDER_ARTWORK_HASH = "UPDATE library_track_management_state \
+         SET applied_folder_artwork_hash = ?2, \
+             row_revision = row_revision + 1 \
+         WHERE local_track_id = ?1 \
+           AND row_revision = ?3 \
+           AND last_outcome IN ('succeeded', 'managed')";
     pub(super) ALBUM_HAS_CUSTOM_EDITION = "SELECT 1 FROM library_custom_edition_active WHERE local_album_id = ?1";
     pub(super) EDITION_REMAP_ATTEMPTS = "SELECT attempts FROM library_edition_remap_queue WHERE local_album_id = ?1";
     pub(super) MATCH_GATE = "SELECT state, reason_code FROM library_album_match_state WHERE local_album_id = ?1";
@@ -366,8 +384,8 @@ droppedneedle_kernel::sql! {
     pub(super) WRITE_MANAGED_STATE = "INSERT INTO library_track_management_state (local_track_id, applied_profile_id, \
          applied_profile_revision, applied_naming_script_revision, applied_override_revision, \
          last_operation_job_id, managed_root_id, last_managed_at, last_outcome, \
-         managed_path_revision, written_sha256) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?11, ?9, ?10) \
+         managed_path_revision, written_sha256, applied_folder_artwork_hash) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?11, ?9, ?10, ?12) \
          ON CONFLICT (local_track_id) DO UPDATE SET \
          written_sha256 = COALESCE(excluded.written_sha256, \
          library_track_management_state.written_sha256), \
@@ -379,6 +397,7 @@ droppedneedle_kernel::sql! {
          managed_root_id = excluded.managed_root_id, \
          last_managed_at = excluded.last_managed_at, last_outcome = excluded.last_outcome, \
          managed_path_revision = excluded.managed_path_revision, \
+         applied_folder_artwork_hash = excluded.applied_folder_artwork_hash, \
          last_reason_code = NULL, \
          row_revision = library_track_management_state.row_revision + 1";
     pub(super) WRITE_MANAGED_IDENTITY = "INSERT INTO library_track_management_identity (local_track_id, \
@@ -394,6 +413,7 @@ droppedneedle_kernel::sql! {
          ON CONFLICT (local_track_id) DO UPDATE SET applied_profile_id = NULL, \
          applied_profile_revision = NULL, applied_naming_script_revision = NULL, \
          applied_override_revision = NULL, managed_path_revision = NULL, \
+         applied_folder_artwork_hash = NULL, \
          last_operation_job_id = excluded.last_operation_job_id, \
          last_managed_at = excluded.last_managed_at, last_outcome = 'restored', \
          row_revision = library_track_management_state.row_revision + 1";
@@ -408,6 +428,7 @@ droppedneedle_kernel::sql! {
          applied_override_revision = excluded.applied_override_revision, \
          managed_root_id = excluded.managed_root_id, \
          managed_path_revision = excluded.managed_path_revision, \
+         applied_folder_artwork_hash = NULL, \
          last_operation_job_id = excluded.last_operation_job_id, \
          last_managed_at = excluded.last_managed_at, \
          last_outcome = 'undone', last_reason_code = NULL, \
@@ -423,7 +444,7 @@ droppedneedle_kernel::sql! {
          s.applied_naming_script_revision, s.applied_override_revision, s.managed_root_id, \
          s.last_outcome, s.last_managed_at, i.applied_album_identity_revision, \
          i.applied_track_identity_revision, s.managed_path_revision, s.last_operation_job_id, \
-         i.applied_release_mbid, i.applied_release_track_mbid \
+         i.applied_release_mbid, i.applied_release_track_mbid, s.applied_folder_artwork_hash \
          FROM library_track_management_state s \
          LEFT JOIN library_track_management_identity i ON i.local_track_id = s.local_track_id \
          WHERE s.local_track_id = ?1";
@@ -1207,6 +1228,10 @@ droppedneedle_kernel::sql! {
         root_id: String,
         relative_path: String,
     }
+    pub(super) row AlbumFolderArtwork for [ALBUM_FOLDER_ARTWORK] {
+        version: i64,
+        content_hash: String,
+    }
     pub(super) row MatchGate for [MATCH_GATE] {
         state: String,
         reason_code: String,
@@ -1278,6 +1303,7 @@ droppedneedle_kernel::sql! {
         last_operation_job_id: Option<String>,
         applied_release_mbid: Option<String>,
         applied_release_track_mbid: Option<String>,
+        applied_folder_artwork_hash: Option<String>,
     }
     pub(super) row EditSubject for [TRACK_TO_EDIT] {
         track_id: String,

@@ -536,6 +536,10 @@ pub struct AlbumExtras {
     /// release, asked for because the profile uses it: only then may it
     /// replace a cover file already beside the album.
     pub edition_cover: bool,
+    /// `cover` was read from the album's own scanned folder cover file
+    /// (for an unmatched `local:` album): embedded into tracks, never written
+    /// back as a duplicate external `cover.*`.
+    pub local_cover: bool,
     /// The library track whose plan carries the album's cover file.
     pub cover_owner: Option<String>,
     /// Whether the recording and work credits are on the release.

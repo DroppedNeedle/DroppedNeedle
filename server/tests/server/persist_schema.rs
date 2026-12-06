@@ -594,6 +594,10 @@ const SHIPPED: &[(&str, &str)] = &[
         "0205_format_stats_codec.sql",
         "8a7fa7d8ddce36287e6a193e5d6e204dcf9af3d511619cc2fd3cb53811e9d297",
     ),
+    (
+        "0206_track_management_artwork.sql",
+        "3fb4d0ba1161743568b338d624535803a63ea997c78eb71ab412a7625d53ad2e",
+    ),
 ];
 
 /// Upgrading an instance keeps existing sessions valid and outside the
@@ -9900,5 +9904,85 @@ fn upgrade_0204_to_0205_keys_format_stats_by_codec() {
             ("flac".to_owned(), (1, 4000)),
             ("m4a".to_owned(), (1, 1000)),
         ])
+    );
+}
+
+/// 0206 adds `applied_folder_artwork_hash` to `library_track_management_state`
+/// and backfills it from existing `source = 'folder'` rows on
+/// `local_album_artwork` only for already-managed (`succeeded`/`managed`)
+/// tracks, so upgrading never invalidates already-organized albums.
+#[test]
+fn upgrade_0205_to_0206_backfills_applied_folder_artwork_hash() {
+    let at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.version == 206)
+        .expect("migration 0206 must be registered");
+    let connection = migrate(
+        Connection::open_in_memory().unwrap(),
+        &Chain::new(&MIGRATIONS[..at], None),
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('a1', 'Artist', 'artist', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_name, album_artist_name_folded, album_artist_id,
+                 grouping_source, created_at, updated_at) VALUES
+                 ('al_folder',   'r1', 'g1', 'Folder Cover',   'folder cover',   'Artist', 'artist', 'a1', 'automatic', 1, 1),
+                 ('al_embedded', 'r1', 'g2', 'Embedded Cover', 'embedded cover', 'Artist', 'artist', 'a1', 'automatic', 1, 1);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                 album_title, album_title_folded, disc_number, track_number, file_format,
+                 availability, ingest_source, imported_at, membership_source) VALUES
+                 ('t_succ',     'al_folder',   'r1', '/m/a/01.flac', 'a/01.flac', 'h1', 100, 1, 's1', 'One',   'one',   'Folder Cover',   'folder cover',   1, 1, 'flac', 'indexed', 'scan', 1, 'automatic'),
+                 ('t_managed',  'al_folder',   'r1', '/m/a/02.flac', 'a/02.flac', 'h2', 100, 1, 's2', 'Two',   'two',   'Folder Cover',   'folder cover',   1, 2, 'flac', 'indexed', 'scan', 1, 'automatic'),
+                 ('t_undone',   'al_folder',   'r1', '/m/a/03.flac', 'a/03.flac', 'h3', 100, 1, 's3', 'Three', 'three', 'Folder Cover',   'folder cover',   1, 3, 'flac', 'indexed', 'scan', 1, 'automatic'),
+                 ('t_restored', 'al_folder',   'r1', '/m/a/04.flac', 'a/04.flac', 'h4', 100, 1, 's4', 'Four',  'four',  'Folder Cover',   'folder cover',   1, 4, 'flac', 'indexed', 'scan', 1, 'automatic'),
+                 ('t_embedded', 'al_embedded', 'r1', '/m/b/01.flac', 'b/01.flac', 'h5', 100, 1, 's5', 'Five',  'five',  'Embedded Cover', 'embedded cover', 1, 1, 'flac', 'indexed', 'scan', 1, 'automatic');
+             INSERT INTO local_album_artwork (local_album_id, source, source_locator, content_hash, version, updated_at) VALUES
+                 ('al_folder',   'folder',   '/m/a/cover.jpg', 'folder-sha-256',   1, 10),
+                 ('al_embedded', 'embedded', 't_embedded',     'embedded-sha-256', 1, 10);
+             INSERT INTO library_track_management_state (local_track_id, last_outcome) VALUES
+                 ('t_succ',     'succeeded'),
+                 ('t_managed',  'managed'),
+                 ('t_undone',   'undone'),
+                 ('t_restored', 'restored'),
+                 ('t_embedded', 'succeeded');",
+        )
+        .unwrap();
+
+    let connection = migrate(connection, &Chain::new(&MIGRATIONS[..=at], None)).unwrap();
+    assert_eq!(scalar(&connection, "PRAGMA user_version"), 206);
+
+    let hash_for = |track_id: &str| -> Option<String> {
+        connection
+            .query_row(
+                "SELECT applied_folder_artwork_hash FROM library_track_management_state WHERE local_track_id = ?1",
+                [track_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        hash_for("t_succ").as_deref(),
+        Some("folder-sha-256"),
+        "succeeded track gets existing folder cover hash backfilled"
+    );
+    assert_eq!(
+        hash_for("t_managed").as_deref(),
+        Some("folder-sha-256"),
+        "managed track gets existing folder cover hash backfilled"
+    );
+    assert_eq!(hash_for("t_undone"), None, "undone track is not backfilled");
+    assert_eq!(
+        hash_for("t_restored"),
+        None,
+        "restored track is not backfilled"
+    );
+    assert_eq!(
+        hash_for("t_embedded"),
+        None,
+        "embedded-only album keeps NULL folder artwork hash"
     );
 }

@@ -47,6 +47,24 @@ pub struct OrganizedPins<'a> {
     pub tagging_scripts: Vec<ScriptPin>,
     /// The library folder the run moves files into, when not their own.
     pub expected_root: Option<&'a str>,
+    /// Whether matched albums under this run embed local folder art
+    /// (`embedded_enabled && !use_edition_cover && prefer_local_cover_art`).
+    pub tracks_local_folder_artwork: bool,
+    /// Whether unmatched (`local:`) albums under this run embed local folder
+    /// art (`embedded_enabled`).
+    pub tracks_unmatched_folder_artwork: bool,
+}
+
+impl OrganizedPins<'_> {
+    /// Whether folder cover hash changes invalidate an album identified by
+    /// `release`.
+    pub(super) fn tracks_folder_artwork_for(&self, release: Option<&str>) -> bool {
+        if release.is_some_and(|release| release.starts_with(custom::LOCAL_PREFIX)) {
+            self.tracks_unmatched_folder_artwork
+        } else {
+            self.tracks_local_folder_artwork
+        }
+    }
 }
 
 /// The pins of a run's tagging scripts, in the order they run.
@@ -170,6 +188,7 @@ struct FileFacts<'a> {
     identity: &'a FileIdentity,
     live_path_revision: Option<&'a str>,
     root_id: &'a str,
+    folder_artwork_hash: Option<&'a str>,
 }
 
 /// Whether one file is as this run would leave it, its recorded outcome
@@ -205,6 +224,12 @@ fn file_organized(
         && state.path_revision.as_deref() == facts.live_path_revision
         && state.override_revision.as_deref()
             == Some(identity.override_revision.to_string().as_str())
+        // A new or replaced folder cover asks for a re-check when this run
+        // embeds local folder art.
+        && (!pins.tracks_folder_artwork_for(facts.release)
+            || facts.folder_artwork_hash.is_none_or(|hash| {
+                state.applied_folder_artwork_hash.as_deref() == Some(hash)
+            }))
 }
 
 /// Whether a planned file is left exactly as it is: eligible with no
@@ -254,6 +279,8 @@ pub struct BeforePlan {
     /// anything else meanwhile (an upgrade, a plugin's file) is not
     /// overwritten.
     states: HashMap<String, i64>,
+    /// The album's scanned `source = 'folder'` artwork hash when planning began.
+    folder_artwork_hash: Option<String>,
 }
 
 impl Management {
@@ -350,13 +377,16 @@ impl Management {
                     }
                     states.push(state);
                 }
-                Ok(Some((
-                    states,
-                    read_identities(conn, album_id, files)?,
-                    scripts,
-                )))
+                let identities = read_identities(conn, album_id, files)?;
+                let folder_artwork_hash =
+                    if pins.tracks_folder_artwork_for(identities.release.as_deref()) {
+                        store::album_folder_artwork(conn, album_id)?.map(|art| art.content_hash)
+                    } else {
+                        None
+                    };
+                Ok(Some((states, identities, scripts, folder_artwork_hash)))
             })?;
-        let Some((states, identities, scripts)) = read else {
+        let Some((states, identities, scripts, folder_artwork_hash)) = read else {
             return Ok(None);
         };
         applied.0.extend(scripts);
@@ -381,6 +411,7 @@ impl Management {
                 identity,
                 live_path_revision: live.as_deref(),
                 root_id: file.root_id,
+                folder_artwork_hash: folder_artwork_hash.as_deref(),
             };
             if !file_organized(pins, &facts, written) {
                 return Ok(None);
@@ -402,7 +433,7 @@ impl Management {
             .iter()
             .map(|file| automatic::path_revision(sandbox, file.root_id, file.relative_path))
             .collect();
-        let (identities, states) =
+        let (identities, states, folder_artwork_hash) =
             self.parts
                 .db
                 .read_blocking("management.before_plan", |conn| {
@@ -411,12 +442,14 @@ impl Management {
                     Ok::<_, ManagementError>((
                         read_identities(conn, album_id, files)?,
                         super::takeover::state_revisions(conn, &[album_id.to_owned()])?,
+                        store::album_folder_artwork(conn, album_id)?.map(|art| art.content_hash),
                     ))
                 })?;
         Ok(BeforePlan {
             identities,
             paths,
             states,
+            folder_artwork_hash,
         })
     }
 
@@ -487,6 +520,8 @@ impl Management {
                 if read_identities(tx, album_id, files)? != before.identities
                     || super::takeover::state_revisions(tx, &[album_id.to_owned()])?
                         != before.states
+                    || store::album_folder_artwork(tx, album_id)?.map(|art| art.content_hash)
+                        != before.folder_artwork_hash
                 {
                     return Ok::<_, ManagementError>(false);
                 }
@@ -520,12 +555,94 @@ impl Management {
                             path_revision: path.clone(),
                             found_sha256: Some(sha.as_str()),
                             sources_deferred: false,
+                            applied_folder_artwork_hash: before.folder_artwork_hash.as_deref(),
                         },
                         now,
                     )?;
                 }
                 Ok(true)
             })
+    }
+
+    /// When a wide preview re-planned an already-managed album whose folder
+    /// cover changed and planned zero artwork changes (even if `record_organized`
+    /// returned `false` because of unrelated deferred sources under
+    /// `LocalCacheOnly` or a warning such as `never_replace_with_smaller`),
+    /// advance ONLY `applied_folder_artwork_hash` on managed tracks whose state
+    /// revision still matches `before.states` so subsequent wide previews do
+    /// not loop. Blocking.
+    pub(super) fn advance_folder_artwork_hash(
+        &self,
+        album_id: &str,
+        files: &[FileAt<'_>],
+        items: &[PlannedItem],
+        before: &BeforePlan,
+        pins: &OrganizedPins<'_>,
+    ) -> Result<(), ManagementError> {
+        let Some(folder_hash) = before.folder_artwork_hash.as_deref() else {
+            return Ok(());
+        };
+        if !pins.tracks_folder_artwork_for(before.identities.release.as_deref()) {
+            return Ok(());
+        }
+        if files.is_empty() || items.len() != files.len() {
+            return Ok(());
+        }
+        let no_artwork_work = items.iter().all(|item| {
+            item.eligibility.writes()
+                && !item.diff.artwork_changed
+                && !item
+                    .desired
+                    .artwork
+                    .iter()
+                    .any(|art| art.output_kind == "external_art")
+                && !item
+                    .diff
+                    .deferred_sources
+                    .iter()
+                    .any(|source| source == "cover")
+        });
+        if !no_artwork_work {
+            return Ok(());
+        }
+        self.parts.db.write_blocking(
+            Lane::Background,
+            "management.advance_folder_artwork_hash",
+            |tx| {
+                if store::album_folder_artwork(tx, album_id)?
+                    .map(|art| art.content_hash)
+                    .as_deref()
+                    != Some(folder_hash)
+                {
+                    return Ok::<_, ManagementError>(());
+                }
+                for file in files {
+                    let Some(&expected_revision) = before.states.get(file.track_id) else {
+                        continue;
+                    };
+                    let Some(state) = store::track_state(tx, file.track_id)? else {
+                        continue;
+                    };
+                    let same_profile = state.profile_id.as_deref() == Some(pins.profile_id)
+                        && state.profile_revision.as_deref().is_some_and(|revision| {
+                            revision == pins.profile_revision
+                                || pins
+                                    .older_profile_revisions
+                                    .iter()
+                                    .any(|older| older == revision)
+                        });
+                    if same_profile {
+                        store::advance_folder_artwork_hash(
+                            tx,
+                            file.track_id,
+                            folder_hash,
+                            expected_revision,
+                        )?;
+                    }
+                }
+                Ok(())
+            },
+        )
     }
 }
 
@@ -548,6 +665,7 @@ mod tests {
             last_operation_job_id: Some("job".to_owned()),
             applied_release_mbid: Some("release".to_owned()),
             applied_release_track_mbid: Some("release-track".to_owned()),
+            applied_folder_artwork_hash: Some("folder-hash".to_owned()),
         }
     }
 
@@ -564,7 +682,11 @@ mod tests {
         ]
     }
 
-    fn pins(expected_root: Option<&str>) -> OrganizedPins<'_> {
+    fn pins(
+        expected_root: Option<&str>,
+        tracks_local_folder_artwork: bool,
+        tracks_unmatched_folder_artwork: bool,
+    ) -> OrganizedPins<'_> {
         OrganizedPins {
             profile_id: "profile",
             profile_revision: "profile-rev",
@@ -572,6 +694,8 @@ mod tests {
             naming_revision: "naming-rev",
             tagging_scripts: scripts(),
             expected_root,
+            tracks_local_folder_artwork,
+            tracks_unmatched_folder_artwork,
         }
     }
 
@@ -587,6 +711,9 @@ mod tests {
         overrides: u64,
         live: Option<&'static str>,
         expected_root: Option<&'static str>,
+        tracks_local_folder_artwork: bool,
+        tracks_unmatched_folder_artwork: bool,
+        folder_artwork_hash: Option<&'static str>,
     }
 
     fn organized() -> Case {
@@ -601,6 +728,9 @@ mod tests {
             overrides: 0,
             live: Some("path-rev"),
             expected_root: None,
+            tracks_local_folder_artwork: true,
+            tracks_unmatched_folder_artwork: true,
+            folder_artwork_hash: Some("folder-hash"),
         }
     }
 
@@ -610,7 +740,11 @@ mod tests {
 
     fn judge_as(case: &Case, written: fn(&TrackState) -> bool) -> bool {
         file_organized(
-            &pins(case.expected_root),
+            &pins(
+                case.expected_root,
+                case.tracks_local_folder_artwork,
+                case.tracks_unmatched_folder_artwork,
+            ),
             &FileFacts {
                 state: &case.state,
                 applied_scripts: case.applied.as_deref(),
@@ -623,6 +757,7 @@ mod tests {
                 },
                 live_path_revision: case.live,
                 root_id: "music",
+                folder_artwork_hash: case.folder_artwork_hash,
             },
             written,
         )
@@ -707,6 +842,13 @@ mod tests {
                 case.live = None;
             }),
             changed("a kept tag value changed", &|case| case.overrides = 1),
+            changed("a new folder cover appeared", &|case| {
+                case.state.applied_folder_artwork_hash = None;
+                case.folder_artwork_hash = Some("new-folder-hash");
+            }),
+            changed("the folder cover was replaced", &|case| {
+                case.folder_artwork_hash = Some("replaced-folder-hash");
+            }),
         ];
         for case in &cases {
             assert!(!judge(case), "{}: must be planned again", case.name);

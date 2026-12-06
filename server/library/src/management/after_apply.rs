@@ -266,6 +266,18 @@ impl Management {
                         })
                     })
                     .collect();
+                let written_external_cover_hash: Option<String> = items
+                    .iter()
+                    .filter(|item| item.eligibility.writes())
+                    .find_map(|item| {
+                        item.desired
+                            .artwork
+                            .iter()
+                            .find(|art| {
+                                art.output_kind == "external_art" && !art.blob_sha256.is_empty()
+                            })
+                            .map(|art| art.blob_sha256.clone())
+                    });
                 let missed_sources = marks.iter().any(|mark| mark.sources_deferred);
                 let album_id = items.first().map(|item| item.album_id.as_str());
                 // In a folder managed without asking, an album that missed
@@ -293,6 +305,10 @@ impl Management {
                     .db
                     .write_blocking(Lane::Background, "management.mark_managed", |tx| {
                         use crate::identify::sqlite::{read_album_identity, read_track_identity};
+                        let mut album_folder_hashes: std::collections::HashMap<
+                            String,
+                            Option<String>,
+                        > = std::collections::HashMap::new();
                         for mark in &marks {
                             // The match each file was written for, read on
                             // this transaction.
@@ -316,6 +332,18 @@ impl Management {
                             let track_identity = track
                                 .map(|identity| identity.row_revision)
                                 .or_else(|| is_local.then_some(0));
+                            let folder_artwork_hash = if let Some(hash) =
+                                written_external_cover_hash.as_ref()
+                            {
+                                Some(hash.clone())
+                            } else if let Some(cached) = album_folder_hashes.get(&mark.album_id) {
+                                cached.clone()
+                            } else {
+                                let hash = store::album_folder_artwork(tx, &mark.album_id)?
+                                    .map(|art| art.content_hash);
+                                album_folder_hashes.insert(mark.album_id.clone(), hash.clone());
+                                hash
+                            };
                             store::mark_managed(
                                 tx,
                                 &ManagedMark {
@@ -333,6 +361,7 @@ impl Management {
                                     path_revision: mark.path.clone(),
                                     found_sha256: mark.found.as_deref(),
                                     sources_deferred: mark.sources_deferred,
+                                    applied_folder_artwork_hash: folder_artwork_hash.as_deref(),
                                 },
                                 now,
                             )?;

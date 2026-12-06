@@ -310,7 +310,7 @@ impl Sandbox {
 
     /// True when `path` is inside a recycle bin: a library root's
     /// `.recycle` folder, or one of the session's bins.
-    fn in_a_bin(&self, path: &Path) -> bool {
+    pub(crate) fn in_a_bin(&self, path: &Path) -> bool {
         self.roots
             .iter()
             .chain(&self.remove_only)

@@ -1788,6 +1788,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/covers/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh one album's cover from Cover Art Archive.
+         * @description Clears only this album's cached Cover Art Archive entries and miss markers,
+         *     then fetches a fresh front cover at user priority.
+         */
+        post: operations["refresh_album_cover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/covers/release-group/{release_group_id}": {
         parameters: {
             query?: never;
@@ -15154,6 +15175,11 @@ export interface components {
              */
             unchanged_count: number;
         };
+        /**
+         * @description Outcome of refreshing one album's cover from Cover Art Archive.
+         * @enum {string}
+         */
+        CoverRefreshOutcome: "found" | "missing" | "unavailable" | "unlinked";
         /** @description Cover-upload body: the image as base64 in JSON. */
         CoverUploadBody: {
             /** @description Mime type of the image. */
@@ -25830,6 +25856,35 @@ export interface components {
          * @enum {string}
          */
         RefreshCode: "EXTERNAL_REFRESH_NOT_CONFIGURED" | "EXTERNAL_REFRESH_AUTH_FAILED" | "EXTERNAL_REFRESH_NOT_FOUND" | "EXTERNAL_REFRESH_UNREACHABLE" | "EXTERNAL_REFRESH_FAILED" | "EXTERNAL_REFRESH_INTERRUPTED";
+        /** @description Request body for `POST /api/v3/covers/refresh`. */
+        RefreshCoverRequest: {
+            /**
+             * @description Local library album id.
+             * @default null
+             */
+            local_album_id: string | null;
+            /**
+             * @description MusicBrainz release-group id.
+             * @default null
+             */
+            release_group_mbid: string | null;
+            /**
+             * @description MusicBrainz release id.
+             * @default null
+             */
+            release_mbid: string | null;
+        };
+        /** @description Result of `POST /api/v3/covers/refresh`. */
+        RefreshCoverResult: {
+            /** @description Hex SHA-256 of the fetched cover bytes, when `outcome` is `found`. */
+            cover_hash: string | null;
+            /** @description Whether the album currently has servable local art (folder or embedded). */
+            has_local_art: boolean;
+            /** @description What the refresh found. */
+            outcome: components["schemas"]["CoverRefreshOutcome"];
+            /** @description Whether the server currently prefers local cover art over archive art. */
+            prefer_local_cover_art: boolean;
+        };
         /**
          * @description Where a rescan stands.
          * @enum {string}
@@ -35539,6 +35594,75 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    refresh_album_cover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefreshCoverRequest"];
+            };
+        };
+        responses: {
+            /** @description Cover refresh outcome */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefreshCoverResult"];
+                };
+            };
+            /** @description Missing target or malformed MBID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Local album not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Server busy */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

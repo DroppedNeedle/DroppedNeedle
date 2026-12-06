@@ -5379,6 +5379,95 @@
         ]
       }
     },
+    "/api/v3/covers/refresh": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "Refresh one album's cover from Cover Art Archive.",
+        "description": "Clears only this album's cached Cover Art Archive entries and miss markers,\nthen fetches a fresh front cover at user priority.",
+        "operationId": "refresh_album_cover",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshCoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Cover refresh outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshCoverResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing target or malformed MBID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Local album not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/covers/release-group/{release_group_id}": {
       "get": {
         "tags": [
@@ -51020,6 +51109,16 @@
           }
         }
       },
+      "CoverRefreshOutcome": {
+        "type": "string",
+        "description": "Outcome of refreshing one album's cover from Cover Art Archive.",
+        "enum": [
+          "found",
+          "missing",
+          "unavailable",
+          "unlinked"
+        ]
+      },
       "CoverUploadBody": {
         "type": "object",
         "description": "Cover-upload body: the image as base64 in JSON.",
@@ -74597,6 +74696,68 @@
           "EXTERNAL_REFRESH_FAILED",
           "EXTERNAL_REFRESH_INTERRUPTED"
         ]
+      },
+      "RefreshCoverRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/covers/refresh`.",
+        "properties": {
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local library album id.",
+            "default": null
+          },
+          "release_group_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "MusicBrainz release-group id.",
+            "default": null
+          },
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "MusicBrainz release id.",
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "RefreshCoverResult": {
+        "type": "object",
+        "description": "Result of `POST /api/v3/covers/refresh`.",
+        "required": [
+          "outcome",
+          "has_local_art",
+          "prefer_local_cover_art",
+          "cover_hash"
+        ],
+        "properties": {
+          "cover_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hex SHA-256 of the fetched cover bytes, when `outcome` is `found`."
+          },
+          "has_local_art": {
+            "type": "boolean",
+            "description": "Whether the album currently has servable local art (folder or embedded)."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CoverRefreshOutcome",
+            "description": "What the refresh found."
+          },
+          "prefer_local_cover_art": {
+            "type": "boolean",
+            "description": "Whether the server currently prefers local cover art over archive art."
+          }
+        }
       },
       "RefreshState": {
         "type": "string",

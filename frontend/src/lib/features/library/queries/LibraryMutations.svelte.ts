@@ -7,9 +7,11 @@ import { libraryStore } from '$lib/stores/library';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { LibraryQueryKeyFactory } from './LibraryQueryKeyFactory';
+import { bumpCoverRefresh } from '$lib/media/coverRefresh.svelte';
 import type { LibraryAlbumStatus } from '$lib/features/library/queries/types';
 import type { components } from '$lib/api/v3/openapi';
 import {
+	albumCoverRefreshed,
 	albumLocalCopyChanged,
 	albumRemovalsChanged,
 	albumStatusChanged,
@@ -25,6 +27,41 @@ import {
 } from '$lib/queries/effects';
 
 type LibraryScanSchedule = components['schemas']['LibraryScanSchedule'];
+export type RefreshCoverResult = components['schemas']['RefreshCoverResult'];
+
+export interface RefreshAlbumCoverVars {
+	localAlbumId?: string;
+	releaseMbid?: string;
+	releaseGroupMbid?: string;
+	/** Extra MBIDs (such as the local album's release group) whose cached cover URLs should bust. */
+	bustMbids?: ReadonlyArray<string | null | undefined>;
+}
+
+/** Short toast copy for the result of `POST /api/v3/covers/refresh`. */
+export function albumCoverRefreshToast(result: RefreshCoverResult): {
+	message: string;
+	type: 'success' | 'info' | 'error';
+} {
+	switch (result.outcome) {
+		case 'found':
+			return {
+				message:
+					result.has_local_art && result.prefer_local_cover_art
+						? 'Archive cover refreshed (this page still shows local cover art).'
+						: 'Cover refreshed from Cover Art Archive.',
+				type: 'success'
+			};
+		case 'missing':
+			return { message: 'No cover on Cover Art Archive yet.', type: 'info' };
+		case 'unavailable':
+			return {
+				message: 'Cover Art Archive did not answer. Try again shortly.',
+				type: 'error'
+			};
+		case 'unlinked':
+			return { message: 'This album is not linked to MusicBrainz.', type: 'info' };
+	}
+}
 
 export function createRemoveLibraryAlbumMutation() {
 	return createAppMutation(() => ({
@@ -175,6 +212,38 @@ export function createRemoveLibraryTrackMutation() {
 				);
 			},
 			effects: (_data, { albumMbid, albumId }) => changed(albumMbid, albumId)
+		}),
+		client
+	);
+}
+
+/**
+ * Evict cached Cover Art Archive entries for one album and fetch fresh front
+ * art at user priority (admin only). Busts cover image URLs on `found` and
+ * invalidates local album/list queries so any stale `art_missing: true` clears.
+ */
+export function createRefreshAlbumCoverMutation() {
+	const client = useQueryClient();
+	return createAppMutation(
+		() => ({
+			mutationFn: (vars: RefreshAlbumCoverVars) =>
+				api.v3.POST(v3('/api/v3/covers/refresh'), {
+					local_album_id: vars.localAlbumId ?? null,
+					release_mbid: vars.releaseMbid ?? null,
+					release_group_mbid: vars.releaseGroupMbid ?? null
+				}),
+			onSuccess: (result, vars) => {
+				if (result.outcome === 'found') {
+					bumpCoverRefresh(
+						[vars.releaseMbid, vars.releaseGroupMbid, ...(vars.bustMbids ?? [])],
+						result.cover_hash
+					);
+				}
+			},
+			effects: (result, vars) =>
+				result.outcome === 'found' || result.outcome === 'missing'
+					? [albumCoverRefreshed(authStore.user?.id, vars.localAlbumId)]
+					: []
 		}),
 		client
 	);

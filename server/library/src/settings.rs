@@ -17,7 +17,7 @@ use super::service::ServiceError;
 use crate::edition_prefs::LivePreferences;
 use crate::policy::{self as library_policy, clean_absolute};
 use droppedneedle_kernel::runtime_config::secret_sections::{
-    IdentificationPolicy, LibraryRoot as StoredRoot, TypedLibrary,
+    AdvancedSettings, IdentificationPolicy, LibraryRoot as StoredRoot, TypedLibrary,
 };
 use droppedneedle_kernel::runtime_config::sections::{
     FilesystemWatcher, LibraryManagement, LibraryScanSchedule, MusicBrainzSettings,
@@ -48,6 +48,8 @@ pub struct LibrarySettings {
     pub musicbrainz: Live<MusicBrainzSettings>,
     /// Sound analysis's switch and pause.
     pub sound: Live<SoundAnalysisSettings>,
+    /// Advanced settings (`prefer_local_cover_art`).
+    pub advanced: Live<AdvancedSettings>,
     /// Adding a root and Library Management's settings write here, and
     /// correction previews are signed with its data key.
     pub(crate) store: ConfigStore,
@@ -66,6 +68,7 @@ impl LibrarySettings {
             editions: LivePreferences::new(config),
             musicbrainz: config.live(),
             sound: config.live(),
+            advanced: config.live(),
             store: config.clone(),
         }
     }
@@ -76,6 +79,19 @@ impl LibrarySettings {
     /// would send every job to review.
     pub fn identification_readable(&self) -> bool {
         self.editions.current().is_some() && self.musicbrainz.read().is_some()
+    }
+
+    /// Whether local cover art is preferred over Cover Art Archive now.
+    /// Defaults to `true` when the section cannot be read, matching the cover
+    /// service.
+    pub fn prefer_local_cover_art(&self) -> bool {
+        match self.advanced.get() {
+            Ok(settings) => settings.prefer_local_cover_art,
+            Err(error) => {
+                tracing::warn!(%error, "cannot read advanced settings; preferring local art");
+                true
+            }
+        }
     }
 
     /// Sign `message` for `purpose` with the server's data key.

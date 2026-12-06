@@ -1349,3 +1349,496 @@ async fn fill_artist_image_skips_source_when_blob_already_cached() {
         "cached artist portrait blob must short-circuit fill_artist_image before calling MB/AudioDB"
     );
 }
+
+async fn post_json(
+    app: Router,
+    uri: &str,
+    body: serde_json::Value,
+) -> (StatusCode, Vec<(String, String)>, serde_json::Value) {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
+        .collect();
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, headers, json)
+}
+
+fn admin_router(covers: Arc<dyn covers::CoverArt>) -> Router {
+    with_test_principal(
+        covers::routes()
+            .with_state(CoversState::new(covers))
+            .into_router(),
+        test_principal("admin-1", Role::Admin, "s-admin", SessionKind::Standard),
+    )
+}
+
+fn role_router(covers: Arc<dyn covers::CoverArt>, role: Role) -> Router {
+    with_test_principal(
+        covers::routes()
+            .with_state(CoversState::new(covers))
+            .into_router(),
+        test_principal("u-role", role, "s-role", SessionKind::Standard),
+    )
+}
+
+/// `refresh_album_cover` evicts a cached 7-day miss marker, fetches fresh cover
+/// art from Cover Art Archive, warms `ReleaseGroup Size500` when `Release Full`
+/// succeeded, falls back to release group when release has no cover, and maps
+/// `Missing`, `Unavailable`, and `Unlinked` cleanly.
+#[tokio::test]
+async fn refresh_album_cover_clears_miss_fetches_warms_rg500_and_handles_outcomes() {
+    use droppedneedle_catalog::artwork::covers::{CoverRefreshOutcome, RefreshCoverTarget};
+
+    const RG_REFRESH: &str = "0a1b2c3d-0000-4000-8000-0000000000c0";
+    const REL: &str = "0a1b2c3d-0000-4000-8000-0000000000c1";
+    const REL_MISS: &str = "0a1b2c3d-0000-4000-8000-0000000000c2";
+    const RG_FALLBACK: &str = "0a1b2c3d-0000-4000-8000-0000000000c3";
+    const RG_NONE: &str = "0a1b2c3d-0000-4000-8000-0000000000c4";
+    const RG_DOWN: &str = "0a1b2c3d-0000-4000-8000-0000000000c5";
+
+    let rig = rig(None).await;
+    rig.runtime
+        .db()
+        .write(Lane::Foreground, "refresh seed", |tx| {
+            tx.execute_batch(&format!(
+                "UPDATE local_album_external_identities SET release_group_mbid = '{RG_REFRESH}', release_mbid = '{REL}' WHERE local_album_id = 'al1';
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                     album_artist_name, album_artist_name_folded, album_artist_id, grouping_source,
+                     created_at, updated_at) VALUES
+                     ('al_unlinked', 'r1', 'g_unlinked', 'Unlinked', 'unlinked', 'Aurora', 'aurora', 'a1', 'automatic', 1, 1);"
+            ))
+            .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+
+    let rel_png = solid_png(RED, 200);
+    let rg500_png = solid_png(BLUE, 500);
+    let fallback_png = solid_png(GREEN, 400);
+    let cdn_rel = "https://archive.org/download/mbid-rel/front.png";
+    let cdn_rg500 = "https://archive.org/download/mbid-rg/front-500.png";
+    let cdn_fb = "https://archive.org/download/mbid-fb/front.png";
+
+    rig.archive.wire.answer(
+        &format!("{COVER_ART_ARCHIVE_BASE}/release/{REL}/front"),
+        307,
+        &[("location", cdn_rel)],
+        "",
+    );
+    rig.archive.wire.answer(
+        cdn_rel,
+        200,
+        &[("content-type", "image/png")],
+        rel_png.as_slice(),
+    );
+    rig.archive.wire.answer(
+        &format!("{COVER_ART_ARCHIVE_BASE}/release-group/{RG_REFRESH}/front-500"),
+        307,
+        &[("location", cdn_rg500)],
+        "",
+    );
+    rig.archive.wire.answer(
+        cdn_rg500,
+        200,
+        &[("content-type", "image/png")],
+        rg500_png.as_slice(),
+    );
+
+    rig.archive.wire.answer(
+        &format!("{COVER_ART_ARCHIVE_BASE}/release/{REL_MISS}/front"),
+        404,
+        &[],
+        "",
+    );
+    rig.archive.wire.answer(
+        &format!("{COVER_ART_ARCHIVE_BASE}/release-group/{RG_FALLBACK}/front"),
+        307,
+        &[("location", cdn_fb)],
+        "",
+    );
+    rig.archive.wire.answer(
+        cdn_fb,
+        200,
+        &[("content-type", "image/png")],
+        fallback_png.as_slice(),
+    );
+    rig.archive.wire.answer(
+        &format!("{COVER_ART_ARCHIVE_BASE}/release-group/{RG_NONE}/front"),
+        404,
+        &[],
+        "",
+    );
+    rig.archive.wire.answer(
+        &format!("{COVER_ART_ARCHIVE_BASE}/release-group/{RG_DOWN}/front"),
+        503,
+        &[],
+        "",
+    );
+
+    let service = rig.service(true);
+    // Seed 7-day miss markers before refresh.
+    service
+        .cache()
+        .put_miss(&format!("caa:release:{REL}:full"), MISS_TTL_SECS)
+        .await;
+    service
+        .cache()
+        .put_miss(&format!("caa:release:{REL}:miss"), MISS_TTL_SECS)
+        .await;
+    service
+        .cache()
+        .put_miss(
+            &format!("caa:release-group:{RG_REFRESH}:500"),
+            MISS_TTL_SECS,
+        )
+        .await;
+    service
+        .cache()
+        .put_miss(
+            &format!("caa:release-group:{RG_REFRESH}:miss"),
+            MISS_TTL_SECS,
+        )
+        .await;
+    assert!(service.known_missing().release_group_cover(RG_REFRESH));
+
+    // 1. Refresh owned album: clears misses, fetches Release Full + warms RG Size500.
+    let found = service
+        .refresh_album_cover(RefreshCoverTarget {
+            local_album_id: Some("al1".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("refresh ok");
+    assert_eq!(found.outcome, CoverRefreshOutcome::Found);
+    assert!(!found.has_local_art);
+    assert!(found.prefer_local_cover_art);
+    assert_eq!(
+        found.cover_hash.as_deref(),
+        Some(droppedneedle_catalog::artwork::cache::sha256_hex(&rel_png).as_str())
+    );
+    assert!(
+        !service.known_missing().release_group_cover(RG_REFRESH),
+        "known_missing cleared"
+    );
+
+    // Web UI GET /release-group/{RG_REFRESH}?size=500 is already warm (0 extra CAA calls).
+    let calls_before = rig.archive.calls().len();
+    let (status, _, body) = get(
+        Rig::router(service.clone()),
+        &format!("/api/v3/covers/release-group/{RG_REFRESH}?size=500"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, rg500_png);
+    assert_eq!(
+        rig.archive.calls().len(),
+        calls_before,
+        "release-group 500 was warmed during refresh"
+    );
+
+    // 2. Release 404 falls back to ReleaseGroup Full and warms RG Size500 locally.
+    let fallback = service
+        .refresh_album_cover(RefreshCoverTarget {
+            release_mbid: Some(REL_MISS.to_owned()),
+            release_group_mbid: Some(RG_FALLBACK.to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("fallback refresh ok");
+    assert_eq!(fallback.outcome, CoverRefreshOutcome::Found);
+    assert!(
+        service
+            .cache()
+            .holds(&format!("caa:release-group:{RG_FALLBACK}:500")),
+        "release-group 500 warmed from Full bytes"
+    );
+
+    // 3. Missing (404)
+    let missing = service
+        .refresh_album_cover(RefreshCoverTarget {
+            release_group_mbid: Some(RG_NONE.to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("missing ok");
+    assert_eq!(missing.outcome, CoverRefreshOutcome::Missing);
+    assert_eq!(missing.cover_hash, None);
+
+    // 4. Unavailable (503)
+    let unavailable = service
+        .refresh_album_cover(RefreshCoverTarget {
+            release_group_mbid: Some(RG_DOWN.to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("unavailable ok");
+    assert_eq!(unavailable.outcome, CoverRefreshOutcome::Unavailable);
+    assert_eq!(unavailable.cover_hash, None);
+
+    // 5. Unlinked local album makes 0 outbound CAA calls.
+    let calls_before_unlinked = rig.archive.calls().len();
+    let unlinked = service
+        .refresh_album_cover(RefreshCoverTarget {
+            local_album_id: Some("al_unlinked".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("unlinked ok");
+    assert_eq!(unlinked.outcome, CoverRefreshOutcome::Unlinked);
+    assert_eq!(unlinked.cover_hash, None);
+    assert_eq!(
+        rig.archive.calls().len(),
+        calls_before_unlinked,
+        "unlinked album makes zero outbound CAA calls"
+    );
+}
+
+/// An older in-flight `page:` fetch that started before `refresh_album_cover`
+/// cannot overwrite the refreshed cache entry with stale bytes or a stale
+/// 7-day miss marker.
+#[tokio::test]
+async fn stale_inflight_page_fetch_cannot_overwrite_refresh_album_cover() {
+    use droppedneedle_catalog::artwork::covers::{
+        CoverArt as _, CoverRefreshOutcome, RefreshCoverTarget,
+    };
+    use droppedneedle_catalog::artwork::remote::RemoteCovers;
+    use droppedneedle_providers::coverart::{ArtworkBytes, DownloadSize, EntityKind};
+    use droppedneedle_providers::{ProviderError, RequestPriority};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    struct GatedCovers {
+        first_entered: Arc<Notify>,
+        release_first: Arc<Notify>,
+        calls: AtomicUsize,
+        first_answer: Option<Vec<u8>>,
+        second_answer: Vec<u8>,
+    }
+
+    impl RemoteCovers for GatedCovers {
+        fn front<'a>(
+            &'a self,
+            _entity: EntityKind,
+            _mbid: &'a str,
+            _size: DownloadSize,
+            _priority: RequestPriority,
+        ) -> futures_util::future::BoxFuture<'a, Result<Option<ArtworkBytes>, ProviderError>>
+        {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            let first_entered = Arc::clone(&self.first_entered);
+            let release_first = Arc::clone(&self.release_first);
+            let first_answer = self.first_answer.clone();
+            let second_answer = self.second_answer.clone();
+            Box::pin(async move {
+                if call == 0 {
+                    first_entered.notify_one();
+                    release_first.notified().await;
+                    Ok(first_answer.map(|bytes| ArtworkBytes {
+                        bytes,
+                        content_type: "image/png".to_owned(),
+                    }))
+                } else {
+                    Ok(Some(ArtworkBytes {
+                        bytes: second_answer,
+                        content_type: "image/png".to_owned(),
+                    }))
+                }
+            })
+        }
+    }
+
+    let stale_png = solid_png(RED, 200);
+    let fresh_png = solid_png(BLUE, 200);
+    let fresh_hash = droppedneedle_catalog::artwork::cache::sha256_hex(&fresh_png);
+
+    for (label, stale_answer) in [
+        ("stale bytes", Some(stale_png.clone())),
+        ("stale 404 miss", None),
+    ] {
+        let rig = rig(None).await;
+        let first_entered = Arc::new(Notify::new());
+        let release_first = Arc::new(Notify::new());
+        let remote = Arc::new(GatedCovers {
+            first_entered: Arc::clone(&first_entered),
+            release_first: Arc::clone(&release_first),
+            calls: AtomicUsize::new(0),
+            first_answer: stale_answer,
+            second_answer: fresh_png.clone(),
+        });
+        let config = crate::common::config_store(&rig.dir.join(format!("settings-{label}")));
+        let cache = ArtworkCache::new(
+            rig.dir.join(format!("covers-{label}")),
+            1024 * 1024,
+            Arc::new(SystemClock),
+        );
+        let service = Arc::new(ArtworkService::new(
+            cache.clone(),
+            LocalArtwork::new(rig.runtime.db().clone()),
+            remote,
+            config.live(),
+            Arc::new(rig.archive.providers.images.clone()),
+            Arc::new(NoArtistImages),
+        ));
+
+        // Start a `page:` fetch (size=500) that pauses mid-flight.
+        let svc_page = Arc::clone(&service);
+        let page_task =
+            tokio::spawn(async move { svc_page.release_group_cover(RG, Some("500")).await });
+        first_entered.notified().await;
+
+        // Admin clicks Refresh cover while the old `page:` fetch is still in flight.
+        let refreshed = service
+            .refresh_album_cover(RefreshCoverTarget {
+                release_group_mbid: Some(RG.to_owned()),
+                ..Default::default()
+            })
+            .await
+            .expect("refresh completes without blocking on stale page flight");
+        assert_eq!(refreshed.outcome, CoverRefreshOutcome::Found, "{label}");
+        assert_eq!(refreshed.cover_hash.as_deref(), Some(fresh_hash.as_str()));
+
+        // Now let the old `page:` fetch finish.
+        release_first.notify_one();
+        let _ = page_task.await;
+        // Give the spawned flight task a tick to settle any attempted cache write.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let key_500 = format!("caa:release-group:{RG}:500");
+        let miss_key = format!("caa:release-group:{RG}:miss");
+        assert_eq!(
+            cache.key(&key_500).await,
+            Some(KeyEntry::Hit {
+                hash: fresh_hash.clone(),
+                content_type: "image/png".to_owned(),
+            }),
+            "{label}: refreshed 500 entry must not be overwritten"
+        );
+        assert_eq!(
+            cache.key(&miss_key).await,
+            None,
+            "{label}: stale 404 must not write a 7-day miss marker"
+        );
+    }
+}
+
+/// `POST /api/v3/covers/refresh` enforces admin auth (403 for user/trusted),
+/// validates target & MBIDs (400), returns 404 on unknown/retired local album,
+/// never counts dangling embedded artwork rows as `has_local_art`, and maps
+/// `StoreError::Busy` to 503 `SERVER_BUSY`.
+#[tokio::test]
+async fn refresh_album_cover_http_route_enforces_admin_validation_and_error_mapping() {
+    use droppedneedle_catalog::artwork::covers::RefreshCoverError;
+    use droppedneedle_catalog::local::stores::StoreError;
+    use droppedneedle_catalog::test_support::FakeCoverArt;
+
+    let rig = rig(None).await;
+    rig.runtime
+        .db()
+        .write(Lane::Foreground, "http refresh seed", |tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                     album_artist_name, album_artist_name_folded, album_artist_id, grouping_source,
+                     retired_into_album_id, created_at, updated_at) VALUES
+                     ('al_retired', 'r1', 'g_ret', 'Retired', 'retired', 'Aurora', 'aurora', 'a1', 'automatic', 'al1', 1, 1);
+                 INSERT INTO local_album_artwork (local_album_id, source, source_locator, content_hash, version, updated_at)
+                     VALUES ('al1', 'embedded', 'missing-track-id', 'dead-sha', 1, 10);"
+            ))
+            .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+    rig.archive.wire.answer(
+        &format!("{COVER_ART_ARCHIVE_BASE}/release-group/{RG}/front"),
+        307,
+        &[("location", CDN)],
+        "",
+    );
+    let service = rig.service(true);
+
+    // Non-admin roles (User and Trusted) are refused with 403.
+    for role in [Role::User, Role::Trusted] {
+        let (status, _, body) = post_json(
+            role_router(service.clone(), role),
+            "/api/v3/covers/refresh",
+            serde_json::json!({ "release_group_mbid": RG }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role:?}: {body}");
+    }
+
+    // Empty `{}` and malformed MBID -> 400 INVALID_INPUT.
+    let (status, _, body) = post_json(
+        admin_router(service.clone()),
+        "/api/v3/covers/refresh",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "INVALID_INPUT");
+
+    let (status, _, body) = post_json(
+        admin_router(service.clone()),
+        "/api/v3/covers/refresh",
+        serde_json::json!({ "release_mbid": "not-a-uuid" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "INVALID_INPUT");
+
+    // Unknown or retired local_album_id -> 404 NOT_FOUND.
+    for missing_id in ["no-such-album", "al_retired"] {
+        let (status, _, body) = post_json(
+            admin_router(service.clone()),
+            "/api/v3/covers/refresh",
+            serde_json::json!({ "local_album_id": missing_id }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{missing_id}: {body}");
+    }
+
+    // Admin POST on album with a dangling embedded artwork row -> 200 with has_local_art == false.
+    let (status, _, body) = post_json(
+        admin_router(service.clone()),
+        "/api/v3/covers/refresh",
+        serde_json::json!({ "local_album_id": "al1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "found");
+    assert_eq!(
+        body["has_local_art"], false,
+        "dangling embedded artwork row must not count as servable local art"
+    );
+    assert_eq!(body["prefer_local_cover_art"], true);
+    assert!(body["cover_hash"].is_string());
+
+    // StoreError::Busy -> 503 SERVER_BUSY with Retry-After: 1.
+    let busy_covers = Arc::new(FakeCoverArt::empty().with_refresh_result(Err(
+        RefreshCoverError::Store(StoreError::Busy("album cover identities".to_owned())),
+    )));
+    let (status, headers, body) = post_json(
+        admin_router(busy_covers),
+        "/api/v3/covers/refresh",
+        serde_json::json!({ "local_album_id": "al1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["code"], "SERVER_BUSY");
+    assert_eq!(header(&headers, "retry-after"), Some("1"));
+}

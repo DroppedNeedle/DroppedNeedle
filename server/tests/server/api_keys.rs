@@ -402,6 +402,19 @@ async fn scopes_and_csrf_exemption() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/covers/refresh",
+        &[("x-api-key", ro_key.as_str())],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "read_only key refused on POST /api/v3/covers/refresh"
+    );
 
     // full_access: normal writes succeed without Origin (CSRF exempt), even with foreign Origin.
     let (status, _, _) = call(
@@ -416,6 +429,19 @@ async fn scopes_and_csrf_exemption() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/covers/refresh",
+        &[("x-api-key", full_key.as_str())],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "full_access admin key reaches POST /api/v3/covers/refresh"
+    );
 
     // full_access still blocked on every global denylist route.
     let global_denied = [

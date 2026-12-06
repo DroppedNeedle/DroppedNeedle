@@ -74,7 +74,10 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-use crate::artwork::covers::{CoverArt, CoverBytes, CoverLookup, CoverOrigin};
+use crate::artwork::covers::{
+    CoverArt, CoverBytes, CoverLookup, CoverOrigin, CoverRefreshOutcome, RefreshCoverError,
+    RefreshCoverResult, RefreshCoverTarget,
+};
 use crate::local::stores::StoreError;
 use droppedneedle_providers::coverart::{ArtworkBytes, DownloadSize, EntityKind};
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
@@ -100,6 +103,8 @@ pub const PAGE_SETTLE: Duration = Duration::from_secs(2);
 pub const WARM_WAIT: Duration = Duration::from_millis(2_500);
 /// How long compat clients (which cannot poll) wait for an archive fetch.
 pub const COMPAT_WAIT: Duration = Duration::from_secs(20);
+/// Total time budget for an explicit admin per-album Cover Art Archive refresh.
+pub const REFRESH_WAIT: Duration = Duration::from_secs(20);
 /// The archive said it has no cover: ask again after seven days.
 pub const MISS_TTL_SECS: u64 = 7 * 24 * 3600;
 /// A source could not be asked (down, refusing, or resting after
@@ -433,6 +438,250 @@ impl ArtworkService {
         }
         self.settled(&caa_miss_key(EntityKind::ReleaseGroup, &mbid))
             .await
+    }
+
+    /// Evict only this album's cached Cover Art Archive entries and miss
+    /// markers, then ask Cover Art Archive directly (bypassing `Singleflight`)
+    /// at user priority for fresh front art.
+    pub async fn refresh_album_cover(
+        &self,
+        target: RefreshCoverTarget,
+    ) -> Result<RefreshCoverResult, RefreshCoverError> {
+        let explicit_release = normalize_optional_mbid(target.release_mbid, "release_mbid")?;
+        let explicit_group =
+            normalize_optional_mbid(target.release_group_mbid, "release_group_mbid")?;
+        let local_album_id = target
+            .local_album_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        if local_album_id.is_none() && explicit_release.is_none() && explicit_group.is_none() {
+            return Err(RefreshCoverError::InvalidInput(
+                "Provide at least one of local_album_id, release_mbid, or release_group_mbid."
+                    .to_owned(),
+            ));
+        }
+        let (release_mbid, release_group_mbid, has_local_art) = if let Some(album_id) =
+            local_album_id
+        {
+            let Some(identities) =
+                self.local
+                    .album_cover_identities(&album_id)
+                    .await
+                    .map_err(|error| {
+                        RefreshCoverError::Store(StoreError::db("album cover identities", error))
+                    })?
+            else {
+                return Err(RefreshCoverError::NotFound);
+            };
+            let db_release = identities
+                .release_mbid
+                .map(|id| id.trim().to_ascii_lowercase())
+                .filter(|id| is_valid_mbid(id));
+            let db_group = identities
+                .release_group_mbid
+                .map(|id| id.trim().to_ascii_lowercase())
+                .filter(|id| is_valid_mbid(id));
+            (
+                db_release.or(explicit_release),
+                db_group.or(explicit_group),
+                identities.has_local_art,
+            )
+        } else {
+            let mut local = false;
+            if let Some(mbid) = explicit_release.as_deref() {
+                local = self
+                    .local
+                    .by_release(mbid)
+                    .await
+                    .map_err(|error| {
+                        RefreshCoverError::Store(StoreError::db("release local art lookup", error))
+                    })?
+                    .is_some();
+            }
+            if !local && let Some(mbid) = explicit_group.as_deref() {
+                local = self
+                    .local
+                    .by_release_group(mbid)
+                    .await
+                    .map_err(|error| {
+                        RefreshCoverError::Store(StoreError::db(
+                            "release group local art lookup",
+                            error,
+                        ))
+                    })?
+                    .is_some();
+            }
+            (explicit_release, explicit_group, local)
+        };
+
+        let prefer_local_cover_art = self.prefers_local_art();
+        if release_mbid.is_none() && release_group_mbid.is_none() {
+            return Ok(RefreshCoverResult {
+                outcome: CoverRefreshOutcome::Unlinked,
+                has_local_art,
+                prefer_local_cover_art,
+                cover_hash: None,
+            });
+        }
+
+        let mut keys = Vec::new();
+        for (entity, mbid) in [
+            (EntityKind::Release, release_mbid.as_deref()),
+            (EntityKind::ReleaseGroup, release_group_mbid.as_deref()),
+        ] {
+            if let Some(mbid) = mbid {
+                for size in [
+                    DownloadSize::Full,
+                    DownloadSize::Size1200,
+                    DownloadSize::Size500,
+                    DownloadSize::Size250,
+                ] {
+                    keys.push(caa_key(entity, mbid, size));
+                }
+                keys.push(caa_miss_key(entity, mbid));
+            }
+        }
+        self.cache.forget_keys(&keys).await;
+
+        let deadline = tokio::time::Instant::now() + REFRESH_WAIT;
+        if let Some(rel) = release_mbid.as_deref() {
+            match self
+                .fetch_refresh_file(EntityKind::Release, rel, DownloadSize::Full, deadline)
+                .await
+            {
+                Fetched::Found(cover) => {
+                    if let Some(rg) = release_group_mbid.as_deref()
+                        && deadline > tokio::time::Instant::now()
+                    {
+                        let _ = self
+                            .fetch_refresh_file(
+                                EntityKind::ReleaseGroup,
+                                rg,
+                                DownloadSize::Size500,
+                                deadline,
+                            )
+                            .await;
+                    }
+                    return Ok(RefreshCoverResult {
+                        outcome: CoverRefreshOutcome::Found,
+                        has_local_art,
+                        prefer_local_cover_art,
+                        cover_hash: Some(cover.hash),
+                    });
+                }
+                Fetched::Unreachable => {
+                    return Ok(RefreshCoverResult {
+                        outcome: CoverRefreshOutcome::Unavailable,
+                        has_local_art,
+                        prefer_local_cover_art,
+                        cover_hash: None,
+                    });
+                }
+                Fetched::Missing => {}
+            }
+        }
+
+        if let Some(rg) = release_group_mbid.as_deref() {
+            match self
+                .fetch_refresh_file(EntityKind::ReleaseGroup, rg, DownloadSize::Full, deadline)
+                .await
+            {
+                Fetched::Found(cover) => {
+                    let rg_500_key = caa_key(EntityKind::ReleaseGroup, rg, DownloadSize::Size500);
+                    let rg_500_gen = self.cache.key_generation(&rg_500_key);
+                    let sized = self.sized(cover.clone(), Some("500")).await;
+                    let _ = self
+                        .cache
+                        .put_if_generation(
+                            &rg_500_key,
+                            rg_500_gen,
+                            sized.bytes,
+                            &sized.content_type,
+                        )
+                        .await;
+                    return Ok(RefreshCoverResult {
+                        outcome: CoverRefreshOutcome::Found,
+                        has_local_art,
+                        prefer_local_cover_art,
+                        cover_hash: Some(cover.hash),
+                    });
+                }
+                Fetched::Missing => {
+                    return Ok(RefreshCoverResult {
+                        outcome: CoverRefreshOutcome::Missing,
+                        has_local_art,
+                        prefer_local_cover_art,
+                        cover_hash: None,
+                    });
+                }
+                Fetched::Unreachable => {
+                    return Ok(RefreshCoverResult {
+                        outcome: CoverRefreshOutcome::Unavailable,
+                        has_local_art,
+                        prefer_local_cover_art,
+                        cover_hash: None,
+                    });
+                }
+            }
+        }
+
+        Ok(RefreshCoverResult {
+            outcome: CoverRefreshOutcome::Missing,
+            has_local_art,
+            prefer_local_cover_art,
+            cover_hash: None,
+        })
+    }
+
+    /// One direct Cover Art Archive fetch for [`Self::refresh_album_cover`],
+    /// bypassing `Singleflight` and guarded by the post-eviction key
+    /// generation.
+    async fn fetch_refresh_file(
+        &self,
+        entity: EntityKind,
+        mbid: &str,
+        size: DownloadSize,
+        deadline: tokio::time::Instant,
+    ) -> Fetched {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Fetched::Unreachable;
+        }
+        let key = caa_key(entity, mbid, size);
+        let miss_key = caa_miss_key(entity, mbid);
+        let key_gen = self.cache.key_generation(&key);
+        let miss_gen = self.cache.key_generation(&miss_key);
+        match tokio::time::timeout(
+            remaining,
+            fetch_and_store(
+                self.remote.as_ref(),
+                &self.cache,
+                CoverFetch {
+                    entity,
+                    mbid,
+                    size,
+                    priority: RequestPriority::ImageFetch,
+                },
+                &key,
+                key_gen,
+                miss_gen,
+            ),
+        )
+        .await
+        {
+            Ok(fetched) => fetched,
+            Err(_) => {
+                tracing::debug!(
+                    entity = entity.path(),
+                    mbid,
+                    "cover refresh ran out of time"
+                );
+                self.cache
+                    .put_unreachable_if_generation(&key, key_gen, OUTAGE_TTL_SECS)
+                    .await;
+                Fetched::Unreachable
+            }
+        }
     }
 
     /// Fetch and cache a release group's 500 px cover now (the precache
@@ -1081,6 +1330,8 @@ impl ArtworkService {
         let flight = tokio::spawn(async move {
             flights
                 .run(&flight_key, move || async move {
+                    let key_gen = cache.key_generation(&key);
+                    let miss_gen = cache.key_generation(&shared_miss);
                     let fetch = fetch_and_store(
                         remote.as_ref(),
                         &cache,
@@ -1091,12 +1342,16 @@ impl ArtworkService {
                             priority,
                         },
                         &key,
+                        key_gen,
+                        miss_gen,
                     );
                     Ok(match tokio::time::timeout(FLIGHT_LIMIT, fetch).await {
                         Ok(fetched) => fetched,
                         Err(_) => {
                             tracing::debug!(mbid = %mbid, "cover fetch ran out of time");
-                            cache.put_unreachable(&key, OUTAGE_TTL_SECS).await;
+                            cache
+                                .put_unreachable_if_generation(&key, key_gen, OUTAGE_TTL_SECS)
+                                .await;
                             Fetched::Unreachable
                         }
                     })
@@ -1247,12 +1502,15 @@ struct CoverFetch<'a> {
 }
 
 /// One archive fetch: store the bytes, a miss marker, or an unreachable
-/// marker.
+/// marker, guarded by the key and shared-miss generations captured when the
+/// fetch began so a stale flight never overwrites a refreshed entry.
 async fn fetch_and_store(
     remote: &dyn RemoteCovers,
     cache: &ArtworkCache,
     fetch: CoverFetch<'_>,
     key: &str,
+    key_gen: u64,
+    miss_gen: u64,
 ) -> Fetched {
     let CoverFetch {
         entity,
@@ -1262,9 +1520,13 @@ async fn fetch_and_store(
     } = fetch;
     match remote.front(entity, mbid, size, priority).await {
         Ok(Some(art)) => {
-            let hash = cache
-                .put(Some(key), art.bytes.clone(), &art.content_type)
-                .await;
+            let hash = match cache
+                .put_if_generation(key, key_gen, art.bytes.clone(), &art.content_type)
+                .await
+            {
+                Some(hash) => hash,
+                None => sha256_hex(&art.bytes),
+            };
             Fetched::Found(CoverBytes {
                 bytes: art.bytes,
                 content_type: art.content_type,
@@ -1275,9 +1537,11 @@ async fn fetch_and_store(
             })
         }
         Ok(None) => {
-            cache.put_miss(key, MISS_TTL_SECS).await;
             cache
-                .put_miss(&caa_miss_key(entity, mbid), MISS_TTL_SECS)
+                .put_miss_if_generation(key, key_gen, MISS_TTL_SECS)
+                .await;
+            cache
+                .put_miss_if_generation(&caa_miss_key(entity, mbid), miss_gen, MISS_TTL_SECS)
                 .await;
             Fetched::Missing
         }
@@ -1285,11 +1549,11 @@ async fn fetch_and_store(
             tracing::warn!(%error, entity = entity.path(), mbid, "cover art archive fetch failed");
             match failure_marker(&error) {
                 Marker::Unreachable(ttl) => {
-                    cache.put_unreachable(key, ttl).await;
+                    cache.put_unreachable_if_generation(key, key_gen, ttl).await;
                     Fetched::Unreachable
                 }
                 Marker::Miss(ttl) => {
-                    cache.put_miss(key, ttl).await;
+                    cache.put_miss_if_generation(key, key_gen, ttl).await;
                     Fetched::Missing
                 }
             }
@@ -1471,10 +1735,31 @@ async fn resolve_artist(
     }
 }
 
+/// Cache key for one Cover Art Archive file.
+fn caa_key(entity: EntityKind, mbid: &str, size: DownloadSize) -> String {
+    format!("caa:{}:{mbid}:{}", entity.path(), size.label())
+}
+
 /// Shared size-independent Cover Art Archive miss key: a 404 means the entity
 /// has no front cover at any resolution.
 fn caa_miss_key(entity: EntityKind, mbid: &str) -> String {
     format!("caa:{}:{mbid}:miss", entity.path())
+}
+
+fn normalize_optional_mbid(
+    value: Option<String>,
+    field: &str,
+) -> Result<Option<String>, RefreshCoverError> {
+    let Some(raw) = value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = raw.to_ascii_lowercase();
+    if !is_valid_mbid(&lower) {
+        return Err(RefreshCoverError::InvalidInput(format!(
+            "{field} must be a valid MusicBrainz UUID."
+        )));
+    }
+    Ok(Some(lower))
 }
 
 /// The archive file a validated size (`250`, `375`, `500`, `1200`, or
@@ -1621,5 +1906,12 @@ impl CoverArt for ArtworkService {
                 }
             }
         })
+    }
+
+    fn refresh_album_cover<'a>(
+        &'a self,
+        target: RefreshCoverTarget,
+    ) -> BoxFuture<'a, Result<RefreshCoverResult, RefreshCoverError>> {
+        Box::pin(ArtworkService::refresh_album_cover(self, target))
     }
 }

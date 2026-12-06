@@ -23,9 +23,9 @@ use super::models::{
 };
 use super::reasons::{self, ItemReason};
 use super::sql::{
-    self, ActivationPreflightAlbumRow, AlbumDisplayMetaRow, AlbumScopeRow, AppliedBundle,
-    BundleJournalState, ItemRow, LiveUndo, PreviewBundleItemRow, RefreshJobs, SnapshotRow,
-    TrackStateRow, UndoCountsRow, WorkOutcome, WritableBundle,
+    self, ActivationPreflightAlbumRow, AlbumDisplayMetaRow, AlbumFolderArtwork, AlbumScopeRow,
+    AppliedBundle, BundleJournalState, ItemRow, LiveUndo, PreviewBundleItemRow, RefreshJobs,
+    SnapshotRow, TrackStateRow, UndoCountsRow, WorkOutcome, WritableBundle,
 };
 use crate::clock::at_secs;
 use crate::jobs::{
@@ -1494,6 +1494,9 @@ pub struct ManagedMark<'a> {
     /// lyrics, a cover, AcoustID): it is recorded `managed`, not
     /// `succeeded`, so it does not count as organized.
     pub sources_deferred: bool,
+    /// The folder cover's content hash (or the written external cover's
+    /// `blob_sha256`) that this track was organized against.
+    pub applied_folder_artwork_hash: Option<&'a str>,
 }
 
 /// Record that a profile run wrote (or left as it wanted) one file.
@@ -1521,6 +1524,7 @@ pub fn mark_managed(
             } else {
                 "succeeded"
             },
+            mark.applied_folder_artwork_hash,
         ],
     )?;
     tx.execute(
@@ -1635,6 +1639,9 @@ pub struct TrackState {
     /// The release and release track the file was written from.
     pub applied_release_mbid: Option<String>,
     pub applied_release_track_mbid: Option<String>,
+    /// The scanned folder cover content hash this track was last organized
+    /// against.
+    pub applied_folder_artwork_hash: Option<String>,
 }
 
 impl TrackState {
@@ -1678,8 +1685,62 @@ pub fn track_state(conn: &Connection, track_id: &str) -> rusqlite::Result<Option
             last_operation_job_id: row.last_operation_job_id,
             applied_release_mbid: row.applied_release_mbid,
             applied_release_track_mbid: row.applied_release_track_mbid,
+            applied_folder_artwork_hash: row.applied_folder_artwork_hash,
         })
     })
+}
+
+/// A scanned folder cover row on an album.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderArtwork {
+    pub version: i64,
+    pub content_hash: String,
+}
+
+/// Read an album's scanned `source = 'folder'` artwork version and content hash.
+pub fn album_folder_artwork(
+    conn: &Connection,
+    album_id: &str,
+) -> rusqlite::Result<Option<FolderArtwork>> {
+    conn.query_row(
+        crate::management::sql::ALBUM_FOLDER_ARTWORK.text(),
+        params![album_id],
+        AlbumFolderArtwork::read,
+    )
+    .optional()
+    .map(|row| {
+        row.map(|row| FolderArtwork {
+            version: row.version,
+            content_hash: row.content_hash,
+        })
+    })
+}
+
+/// Read an album's scanned `source = 'folder'` artwork file path (`source_locator`).
+pub fn album_folder_artwork_file(
+    conn: &Connection,
+    album_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        crate::management::sql::ALBUM_FOLDER_ARTWORK_FILE.text(),
+        params![album_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+/// Advance only `applied_folder_artwork_hash` on a managed track whose row
+/// revision still matches `expected_row_revision`.
+pub fn advance_folder_artwork_hash(
+    tx: &Transaction<'_>,
+    track_id: &str,
+    folder_artwork_hash: &str,
+    expected_row_revision: i64,
+) -> rusqlite::Result<usize> {
+    tx.execute(
+        crate::management::sql::ADVANCE_FOLDER_ARTWORK_HASH.text(),
+        params![track_id, folder_artwork_hash, expected_row_revision],
+    )
 }
 
 /// Save (or drop) the overrides a tag edit asked to keep. Safe to run

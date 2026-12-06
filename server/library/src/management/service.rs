@@ -193,10 +193,13 @@ struct RootOrganizedPins {
     older_profile_revisions: Vec<String>,
     naming_revision: String,
     tagging_scripts: Vec<organized::ScriptPin>,
+    tracks_local_folder_artwork: bool,
+    tracks_unmatched_folder_artwork: bool,
 }
 
 impl RootOrganizedPins {
-    fn from_pinned(pinned: &PinnedProfile) -> Self {
+    fn from_pinned(pinned: &PinnedProfile, prefer_local_cover_art: bool) -> Self {
+        let embedded_enabled = pinned.profile.artwork.embedded_enabled;
         Self {
             profile_id: pinned.profile.id.clone(),
             profile_revision: pinned.profile.revision.clone(),
@@ -206,6 +209,10 @@ impl RootOrganizedPins {
                 pinned.multi_disc_naming_script.as_ref(),
             ),
             tagging_scripts: organized::script_pins(&pinned.tagging_scripts),
+            tracks_local_folder_artwork: embedded_enabled
+                && !planner::uses_edition_cover(&pinned.profile)
+                && prefer_local_cover_art,
+            tracks_unmatched_folder_artwork: embedded_enabled,
         }
     }
 
@@ -217,6 +224,8 @@ impl RootOrganizedPins {
             naming_revision: &self.naming_revision,
             tagging_scripts: self.tagging_scripts.clone(),
             expected_root,
+            tracks_local_folder_artwork: self.tracks_local_folder_artwork,
+            tracks_unmatched_folder_artwork: self.tracks_unmatched_folder_artwork,
         }
     }
 }
@@ -1910,11 +1919,17 @@ impl Management {
         let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
             ManagementError::Conflict(format!("No library folder can be written: {error}"))
         })?;
-        let default_org_pins = RootOrganizedPins::from_pinned(&pinned);
+        let prefer_local_cover_art = self.parts.settings.prefer_local_cover_art();
+        let default_org_pins = RootOrganizedPins::from_pinned(&pinned, prefer_local_cover_art);
         let root_org_pins: std::collections::HashMap<String, RootOrganizedPins> = pinned
             .root_profiles
             .iter()
-            .map(|(root_id, rp)| (root_id.clone(), RootOrganizedPins::from_pinned(rp)))
+            .map(|(root_id, rp)| {
+                (
+                    root_id.clone(),
+                    RootOrganizedPins::from_pinned(rp, prefer_local_cover_art),
+                )
+            })
             .collect();
         let all_scopes = self
             .parts
@@ -3425,11 +3440,17 @@ impl Management {
             ManagementError::Conflict(format!("No library folder can be written: {error}"))
         })?;
         let registry = self.parts.core.live_registry();
-        let default_org_pins = RootOrganizedPins::from_pinned(&pinned);
+        let prefer_local_cover_art = self.parts.settings.prefer_local_cover_art();
+        let default_org_pins = RootOrganizedPins::from_pinned(&pinned, prefer_local_cover_art);
         let root_org_pins: std::collections::HashMap<String, RootOrganizedPins> = pinned
             .root_profiles
             .iter()
-            .map(|(root_id, rp)| (root_id.clone(), RootOrganizedPins::from_pinned(rp)))
+            .map(|(root_id, rp)| {
+                (
+                    root_id.clone(),
+                    RootOrganizedPins::from_pinned(rp, prefer_local_cover_art),
+                )
+            })
             .collect();
         let albums = self
             .parts
@@ -3678,7 +3699,7 @@ impl Management {
             // Unconfirmed activation dry runs preview proposed settings and
             // must never mark albums organized.
             if !is_activation_dry_run && let Some(before_plan) = &before_plan {
-                self.record_organized(
+                let recorded = self.record_organized(
                     &effective_scope.album_id,
                     &at,
                     &items,
@@ -3687,6 +3708,15 @@ impl Management {
                     &snapshot.job.id,
                     &sandbox,
                 )?;
+                if !recorded {
+                    self.advance_folder_artwork_hash(
+                        &effective_scope.album_id,
+                        &at,
+                        &items,
+                        before_plan,
+                        &album_org_pins,
+                    )?;
+                }
             }
             ordinal += items.len() as i64;
             summary.bundle_count += 1;

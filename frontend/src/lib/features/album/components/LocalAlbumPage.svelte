@@ -1,6 +1,16 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { Check, Disc3, FileUp, FolderCog, FolderTree, Link, Play, Trash2 } from 'lucide-svelte';
+	import {
+		Check,
+		Disc3,
+		FileUp,
+		FolderCog,
+		FolderTree,
+		Image as ImageIcon,
+		Link,
+		Play,
+		Trash2
+	} from 'lucide-svelte';
 	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
 	import ShareLinkModal from '$lib/features/profile/components/ShareLinkModal.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -71,6 +81,10 @@
 	import type { AlbumBasicInfo, LocalTrackInfo } from '$lib/features/album/queries/types';
 	import type { TrackView } from '$lib/features/library/queries/types';
 	import { createLibraryContributionMutation } from '$lib/features/library/queries/LibraryContributionMutations.svelte';
+	import {
+		albumCoverRefreshToast,
+		createRefreshAlbumCoverMutation
+	} from '$lib/features/library/queries/LibraryMutations.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { artistHref, libraryAlbumHref } from '$lib/utils/entityRoutes';
 
@@ -97,6 +111,7 @@
 	const downloadAccessQuery = getDownloadAccessQuery(() => authStore.user?.id);
 	const downloadAllowed = $derived(downloadAccessQuery.data?.allowed === true);
 	const contributionMutation = createLibraryContributionMutation();
+	const refreshCover = createRefreshAlbumCoverMutation();
 
 	// One ratings read for the album and its tracks, once the tracks are in.
 	const ratingsQuery = getRatingsQuery(() =>
@@ -206,6 +221,22 @@
 		organizeFilesOpen = true;
 	}
 
+	async function handleRefreshCover(): Promise<void> {
+		if (!album) return;
+		try {
+			const result = await refreshCover.mutateAsync({
+				localAlbumId: album.id,
+				bustMbids: [album.release_group_mbid, album.release_mbid]
+			});
+			toastStore.show(albumCoverRefreshToast(result));
+		} catch (e) {
+			toastStore.show({
+				message: e instanceof Error ? e.message : 'Cover refresh failed.',
+				type: 'error'
+			});
+		}
+	}
+
 	// The hero's menu: Album organization's four actions and Remove for an
 	// album with files, for admins, and the MusicBrainz contribution for a
 	// curator on a local-only album.
@@ -220,6 +251,14 @@
 			});
 		}
 		if (authStore.isAdmin) {
+			if (album && Boolean(album.release_mbid || album.release_group_mbid)) {
+				items.push({
+					label: refreshCover.isPending ? 'Refreshing cover...' : 'Refresh cover',
+					icon: ImageIcon,
+					disabled: refreshCover.isPending,
+					onclick: () => void handleRefreshCover()
+				});
+			}
 			if (canManageFiles && album) {
 				items.push({
 					label: 'Organize this album...',
@@ -505,6 +544,8 @@
 					bind:open={organizeFilesOpen}
 					albumId={organizeFilesAlbumId}
 					albumTitle={organizeFilesAlbumTitle}
+					hasMusicBrainzLink={Boolean(album?.release_mbid || album?.release_group_mbid)}
+					releaseGroupMbid={album?.release_group_mbid ?? null}
 				/>
 			{/if}
 		{/if}
