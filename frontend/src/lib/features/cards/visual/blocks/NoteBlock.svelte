@@ -5,10 +5,11 @@
 <script lang="ts">
 	import Card from '$lib/ui/Card.svelte';
 	import Tape from '$lib/ui/Tape.svelte';
-	import { textOption } from '../blockData';
+	import { textOption, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
+	import BlockStub from './BlockStub.svelte';
 
-	let { block }: { block: VisualBlock } = $props();
+	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
 	const text = $derived(block.text?.trim() ?? '');
 	const look = $derived(textOption(block, 'look', 'plain'));
@@ -24,4 +25,6 @@
 	{:else}
 		<p class="dn-vc-note">{text}</p>
 	{/if}
+{:else if data.editing}
+	<BlockStub {block} {data} />
 {/if}

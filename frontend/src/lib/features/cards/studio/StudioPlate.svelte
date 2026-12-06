@@ -10,7 +10,7 @@
 	import { prefersReducedMotion } from 'svelte/motion';
 	import Tape from '$lib/ui/Tape.svelte';
 	import Proof from '../make/Proof.svelte';
-	import type { ProofView } from '../make/proof';
+	import { PROOF_WIDTH_SHORT, type ProofView } from '../make/proof';
 	import VisualCard from '../visual/VisualCard.svelte';
 	import { headlineText, kickerText } from '../visual/blockData';
 	import type { VisualData } from '../visual/data.svelte';
@@ -24,7 +24,7 @@
 		type VisualSource
 	} from '../visual/document';
 	import { sameDropTarget, type StudioDropTarget, type VisualEditor } from '../visual/editor';
-	import { breakpointOf, hiddenLine } from '../visual/layout';
+	import { NONE_HIDDEN, breakpointOf, hiddenLine } from '../visual/layout';
 	import { emptyLine } from '../visual/sources';
 	import { UNTITLED } from './copy';
 	import { blockKey } from './keyboard';
@@ -41,6 +41,8 @@
 		fill?: boolean;
 		/** Blocks this size hides. */
 		hidden?: number;
+		/** Ids of blocks this size hides whole. */
+		hiddenIds?: ReadonlySet<string>;
 		/** A block was picked or added on the plate. */
 		onpick?: () => void;
 		/** Enable desktop canvas drag-and-drop and foot guidance; off on phone slips. */
@@ -55,6 +57,7 @@
 		strip = true,
 		fill = false,
 		hidden = $bindable(0),
+		hiddenIds = $bindable(NONE_HIDDEN),
 		onpick,
 		tools = true
 	}: Props = $props();
@@ -63,6 +66,7 @@
 
 	let draggingId = $state<string | null>(null);
 	let dropTarget = $state<StudioDropTarget | null>(null);
+	let clipped = $state(0);
 	let empty = $state<VisualSource | null>(null);
 	let root = $state<HTMLElement | null>(null);
 
@@ -396,6 +400,9 @@
 	};
 
 	const at = $derived(breakpointOf(view.width, view.phone));
+	const sizeLabel = $derived(
+		`${view.phone ? 'Phone' : PROOF_WIDTH_SHORT[view.width]} · ${view.rows} ${view.rows === 1 ? 'row' : 'rows'}`
+	);
 </script>
 
 <div class="dn-studio-plate" class:is-fill={fill} bind:this={root}>
@@ -413,20 +420,26 @@
 				{editor}
 				onstate={(state) => {
 					hidden = state.hidden;
+					hiddenIds = state.hiddenIds;
+					clipped = state.clipped;
 					empty = state.empty;
 				}}
 			/>
 		{/snippet}
 		{#snippet foot()}
-			{#if hidden > 0 || empty || tools}
+			{#if hidden > 0 || clipped > 0 || empty || tools}
 				<span class="dn-studio-plate__foot">
 					{#if hidden > 0}
 						<Tape look="ink" size="sm">{hiddenLine(hidden, at)}</Tape>
+					{:else if clipped > 0}
+						<span>
+							Showing what fits at {sizeLabel}.{view.rows < 3 ? ' Raise rows to show more.' : ''}
+						</span>
 					{/if}
 					{#if empty}
 						<span>Shows "{emptyLine(empty)}" on Home while its source is empty.</span>
 					{/if}
-					{#if tools && hidden === 0 && !empty}
+					{#if tools && hidden === 0 && clipped === 0 && !empty}
 						<span>Click a block to inspect it, or drag it anywhere on the card.</span>
 					{/if}
 				</span>

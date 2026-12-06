@@ -90,3 +90,19 @@ describe('StudioDraft drag-and-drop moves', () => {
 		expect(draft.dropInNewBand('k2')).toBe(false);
 	});
 });
+
+describe('StudioDraft new Shelf source default', () => {
+	it('starts a brand-new albums source with limit 4 for Shelf while keeping Cover at 1', () => {
+		const shelfDraft = new StudioDraft();
+		const shelf = shelfDraft.add('shelf');
+		expect(shelf?.source).toBe('a');
+		expect(shelfDraft.definition.sources[0]?.read).toBe('library.albums');
+		expect(shelfDraft.definition.sources[0]?.params?.limit).toBe(4);
+
+		const coverDraft = new StudioDraft();
+		const cover = coverDraft.add('cover');
+		expect(cover?.source).toBe('a');
+		expect(coverDraft.definition.sources[0]?.read).toBe('library.albums');
+		expect(coverDraft.definition.sources[0]?.params?.limit).toBe(1);
+	});
+});

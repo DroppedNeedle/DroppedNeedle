@@ -35,6 +35,8 @@ export interface BlockData {
 	barcode: boolean;
 	/** Links and buttons work; off while the card is edited. */
 	live: boolean;
+	/** Drawn inside the Studio editor; empty blocks show a stub instead of collapsing. */
+	editing: boolean;
 	look: BoardLook;
 }
 
@@ -95,7 +97,8 @@ export function blockDataFor(
 	data: VisualData,
 	at: VisualBreakpoint,
 	look: BoardLook,
-	live: boolean
+	live: boolean,
+	editing = false
 ): Map<string, BlockData> {
 	const out = new Map<string, BlockData>();
 	let primaryTaken = false;
@@ -134,6 +137,7 @@ export function blockDataFor(
 			primary,
 			barcode,
 			live,
+			editing,
 			look
 		});
 	}

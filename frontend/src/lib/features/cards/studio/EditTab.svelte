@@ -22,6 +22,7 @@
 		sourceLetter,
 		type VisualBlock
 	} from '../visual/document';
+	import { NONE_HIDDEN } from '../visual/layout';
 	import {
 		KIND_FIELDS,
 		KIND_LABELS,
@@ -38,13 +39,25 @@
 		draft: StudioDraft;
 		choices: StudioChoices;
 		house: boolean;
+		/** Ids of blocks currently hidden whole by plate overflow. */
+		hiddenIds?: ReadonlySet<string>;
+		/** False when the proof is already at its 3-row maximum. */
+		canRaiseRows?: boolean;
 		/** Inside an expanded Hierarchy Inspector row (suppresses the duplicate title). */
 		embedded?: boolean;
 		/** Called after Duplicate creates and selects a copy. */
 		onduplicated?: () => void;
 	}
 
-	let { draft, choices, house, embedded = false, onduplicated }: Props = $props();
+	let {
+		draft,
+		choices,
+		house,
+		hiddenIds = NONE_HIDDEN,
+		canRaiseRows = true,
+		embedded = false,
+		onduplicated
+	}: Props = $props();
 
 	const NOTE_MAX = 140;
 	let sourceExpanded = $state(false);
@@ -93,7 +106,10 @@
 	}
 
 	function newSource(target: VisualBlock) {
-		const added = draft.addSource(sourceKindFor(target.kind));
+		const added = draft.addSource(
+			sourceKindFor(target.kind),
+			target.kind === 'shelf' ? { limit: 4 } : undefined
+		);
 		if (added) draft.update(target.id, { source: added.id, field: undefined });
 	}
 </script>
@@ -108,6 +124,13 @@
 	<div class="dn-studio-edit">
 		{#if !embedded}
 			<p class="dn-studio-group">Selected · {BLOCK_LABELS[block.kind]}</p>
+		{/if}
+		{#if hiddenIds.has(id)}
+			<p class="dn-studio-hint">
+				{canRaiseRows
+					? 'Too tall to fit at this size. Raise rows or move it up.'
+					: 'Too tall to fit at 3 rows. Move it up or shorten this card.'}
+			</p>
 		{/if}
 
 		{#if reads}

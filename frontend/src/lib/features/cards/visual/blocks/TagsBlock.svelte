@@ -5,8 +5,10 @@
 <script lang="ts">
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import type { BlockData } from '../blockData';
+	import type { VisualBlock } from '../document';
+	import BlockStub from './BlockStub.svelte';
 
-	let { data }: { data: BlockData } = $props();
+	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
 	const tags = $derived.by(() => {
 		const item = data.item;
@@ -32,4 +34,6 @@
 			<StatusChip size="xs" tone={tag.lossless ? 'action' : 'neutral'}>{tag.text}</StatusChip>
 		{/each}
 	</div>
+{:else if data.editing}
+	<BlockStub {block} {data} />
 {/if}

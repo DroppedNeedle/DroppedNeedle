@@ -9,10 +9,15 @@
 	import { textOption, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
 	import type { VisualItem } from '../sources';
+	import BlockStub from './BlockStub.svelte';
 
-	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
+	let { block, data, maxItems }: { block: VisualBlock; data: BlockData; maxItems?: number } =
+		$props();
 
-	const items = $derived(data.answer?.items ?? []);
+	const allItems = $derived(data.answer?.items ?? []);
+	const items = $derived(
+		maxItems !== undefined && maxItems >= 0 ? allItems.slice(0, maxItems) : allItems
+	);
 	const covers = $derived(textOption(block, 'show', 'list') === 'covers' && data.look !== 'narrow');
 </script>
 
@@ -73,4 +78,6 @@
 			{/each}
 		</ol>
 	{/if}
+{:else if data.editing}
+	<BlockStub {block} {data} />
 {/if}

@@ -3,10 +3,13 @@
 	3 OF 9"). Nothing at all while nothing plays.
 -->
 <script lang="ts">
+	import { Disc3 } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import type { BlockData } from '../blockData';
+	import type { VisualBlock } from '../document';
+	import BlockStub from './BlockStub.svelte';
 
-	let { data }: { data: BlockData } = $props();
+	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
 	const item = $derived(data.item);
 	const player = $derived(data.answer?.player ?? null);
@@ -35,4 +38,18 @@
 			{/if}
 		</span>
 	</div>
+{:else if data.editing}
+	{#if !data.source || data.status === 'failed' || data.status === 'unavailable'}
+		<BlockStub {block} {data} />
+	{:else}
+		<div class="dn-vc-now dn-vc-now--stub">
+			<span class="dn-vc-now__art dn-vc-now__art--stub" aria-hidden="true">
+				<Disc3 class="size-5" />
+			</span>
+			<span class="min-w-0">
+				<span class="dn-vc-now__title">Nothing playing</span>
+				<span class="dn-vc-now__by">Updates live while music plays</span>
+			</span>
+		</div>
+	{/if}
 {/if}

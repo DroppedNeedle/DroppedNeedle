@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { kickerText, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
+	import BlockStub from './BlockStub.svelte';
 
 	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
@@ -10,4 +11,6 @@
 
 {#if text}
 	<p class="dn-vc-kicker">{text}</p>
+{:else if data.editing}
+	<BlockStub {block} {data} />
 {/if}

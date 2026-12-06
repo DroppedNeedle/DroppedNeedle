@@ -31,7 +31,7 @@
 		type VisualBreakpoint
 	} from '../visual/document';
 	import { samePlace } from '../visual/editor';
-	import { shownAt } from '../visual/layout';
+	import { NONE_HIDDEN, shownAt } from '../visual/layout';
 	import { BLOCK_ICONS } from './blockIcons';
 	import BlockPicker from './BlockPicker.svelte';
 	import EditTab from './EditTab.svelte';
@@ -44,11 +44,23 @@
 		house: boolean;
 		/** Current proof breakpoint, so hidden blocks show a quiet chip. */
 		at: VisualBreakpoint;
+		/** Ids of blocks currently hidden whole by plate overflow. */
+		hiddenIds?: ReadonlySet<string>;
+		/** False when the proof is already at its 3-row maximum. */
+		canRaiseRows?: boolean;
 		/** Currently expanded block row in the hierarchy (lifted so tab switches keep it). */
 		expandedId?: string | null;
 	}
 
-	let { draft, choices, house, at, expandedId = $bindable(null) }: Props = $props();
+	let {
+		draft,
+		choices,
+		house,
+		at,
+		hiddenIds = NONE_HIDDEN,
+		canRaiseRows = true,
+		expandedId = $bindable(null)
+	}: Props = $props();
 
 	const DRAG_THRESHOLD_PX = 6;
 	const ratios = RATIOS.map((ratio) => ({ value: ratio, label: RATIO_LABELS[ratio] }));
@@ -463,6 +475,8 @@
 													</span>
 													{#if !shownAt(block, at)}
 														<StatusChip size="xs">Off at {BREAKPOINT_SHORT[at]}</StatusChip>
+													{:else if hiddenIds.has(block.id)}
+														<StatusChip size="xs" tone="warning">Too tall</StatusChip>
 													{/if}
 													<span class="dn-insp__chev" aria-hidden="true">
 														{#if open}
@@ -480,6 +494,8 @@
 														{draft}
 														{choices}
 														{house}
+														{hiddenIds}
+														{canRaiseRows}
 														embedded
 														onduplicated={() => (expandedId = draft.selected)}
 													/>

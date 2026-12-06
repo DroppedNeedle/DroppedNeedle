@@ -19,7 +19,8 @@
 	import ShelfBlock from './ShelfBlock.svelte';
 	import TagsBlock from './TagsBlock.svelte';
 
-	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
+	let { block, data, maxItems }: { block: VisualBlock; data: BlockData; maxItems?: number } =
+		$props();
 
 	const waiting = $derived(data.status === 'loading' && !block.text?.trim());
 </script>
@@ -31,21 +32,21 @@
 {:else if block.kind === 'headline'}
 	<HeadlineBlock {block} {data} />
 {:else if block.kind === 'note'}
-	<NoteBlock {block} />
+	<NoteBlock {block} {data} />
 {:else if block.kind === 'figure'}
 	<FigureBlock {block} {data} />
 {:else if block.kind === 'meter'}
-	<MeterBlock {data} />
+	<MeterBlock {block} {data} />
 {:else if block.kind === 'tags'}
-	<TagsBlock {data} />
+	<TagsBlock {block} {data} />
 {:else if block.kind === 'cover'}
 	<CoverBlock {block} {data} />
 {:else if block.kind === 'shelf'}
-	<ShelfBlock {block} {data} />
+	<ShelfBlock {block} {data} {maxItems} />
 {:else if block.kind === 'now_playing'}
-	<NowPlayingBlock {data} />
+	<NowPlayingBlock {block} {data} />
 {:else if block.kind === 'gig'}
-	<GigBlock {data} />
+	<GigBlock {block} {data} />
 {:else if block.kind === 'buttons'}
 	<ButtonsBlock {block} {data} />
 {:else}

@@ -6,6 +6,7 @@
 	import BarcodeTicket from '$lib/ui/BarcodeTicket.svelte';
 	import { sourceName, type BlockData } from '../blockData';
 	import type { VisualBlock } from '../document';
+	import BlockStub from './BlockStub.svelte';
 
 	let { block, data }: { block: VisualBlock; data: BlockData } = $props();
 
@@ -31,4 +32,6 @@
 			class="dn-vc-ticket"
 		/>
 	{/if}
+{:else if data.editing}
+	<BlockStub {block} {data} />
 {/if}
