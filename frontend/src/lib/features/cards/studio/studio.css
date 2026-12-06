@@ -1,0 +1,116 @@
+/*
+  The Card Studio's working surface: quiet panes beside the proof, mono caps
+  group heads, and the phone's sticky proof over its slips.
+*/
+
+.dn-studio-group {
+	margin: 0 0 0.375rem;
+	font-family: var(--font-mono);
+	font-size: 0.6875rem;
+	font-weight: 700;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: var(--dn-muted);
+}
+
+.dn-studio-hint {
+	margin: 0;
+	font-size: 0.8125rem;
+	color: var(--dn-muted);
+}
+
+.dn-studio-opening {
+	min-height: 20rem;
+	border: 1px solid var(--dn-line);
+	border-radius: var(--radius-box, 0.75rem);
+	background: var(--dn-mat);
+}
+
+.dn-studio-start__grid {
+	display: grid;
+	align-items: start;
+	gap: 0.75rem;
+}
+
+@media (min-width: 640px) {
+	.dn-studio-start__grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+@media (min-width: 1024px) {
+	.dn-studio-start__grid {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+}
+
+.dn-studio-live {
+	display: grid;
+	grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+	gap: 1.25rem;
+	align-items: start;
+}
+
+.dn-studio-live__proof {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+}
+
+.dn-studio-live__pane {
+	min-width: 0;
+	border: 1px solid var(--dn-line);
+	border-radius: var(--radius-box, 0.75rem);
+	background: var(--color-base-100);
+}
+
+.dn-studio-live__pane .dn-studio-tabs {
+	padding-inline: 0.875rem;
+}
+
+.dn-studio-live__body {
+	padding: 0.875rem;
+	border-top: 1px solid var(--dn-line);
+}
+
+.dn-studio-pushed {
+	display: grid;
+	gap: 1rem;
+	justify-items: stretch;
+}
+
+.dn-studio-pushed > :first-child {
+	justify-self: start;
+}
+
+.dn-studio-phone {
+	display: grid;
+	gap: 1rem;
+}
+
+.dn-studio-phone__proof {
+	position: relative;
+	display: grid;
+	gap: 0.375rem;
+	justify-items: start;
+	padding-block: 0.5rem;
+	background: var(--color-base-100);
+	border-bottom: 1px solid var(--dn-line);
+}
+
+.dn-studio-phone__proof > :last-child {
+	width: 100%;
+}
+
+/* a one-row proof stays in view over the slips; a taller one would fill the screen */
+.dn-studio-phone__proof.is-sticky {
+	position: sticky;
+	top: -1rem;
+	z-index: 1;
+}
+
+.dn-studio-phone__acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}

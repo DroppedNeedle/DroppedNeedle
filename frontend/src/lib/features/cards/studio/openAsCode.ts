@@ -1,0 +1,469 @@
+// Open as code: a Studio card written out as one Code card file. The
+// layout and the fixed words become markup, each source a `dn.read` call
+// and each block a few lines that fill it in. It is a copy to keep
+// working on by hand or with an agent; the Studio card stays as it was.
+import type { BoardWidth } from '$lib/ui/board/layout';
+import type { CardStock } from '../queries/cards.svelte';
+import { buttonsOf } from '../visual/blockData';
+import {
+	BREAKPOINTS,
+	RATIO_COLUMNS,
+	allBlocks,
+	allowsFull,
+	type VisualBlock,
+	type VisualCardDefinition
+} from '../visual/document';
+
+export interface EjectInput {
+	title: string;
+	stock: CardStock;
+	width: BoardWidth;
+	rows: number;
+	definition: VisualCardDefinition;
+}
+
+const TITLE_MAX = 60;
+
+function escapeHtml(text: string): string {
+	return text
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
+}
+
+const RATIO_CLASS: Record<string, string> = {
+	'1': 'r1',
+	'1:1': 'r11',
+	'2:1': 'r21',
+	'1:2': 'r12',
+	'1:1:1': 'r111'
+};
+
+const COVER_SIZES = new Set(['sm', 'md', 'lg']);
+
+/** A cover's size class: one of the three, never text from the file. */
+function coverSize(block: VisualBlock): string {
+	const size = block.options?.size;
+	return typeof size === 'string' && COVER_SIZES.has(size) ? size : 'md';
+}
+
+/** The fixed words a block prints, or null when it reads them from a source. */
+function fixedText(block: VisualBlock): string | null {
+	const text = block.text?.trim();
+	if (block.kind === 'note') return text ?? '';
+	if ((block.kind === 'kicker' || block.kind === 'headline') && text) return text;
+	return null;
+}
+
+function blockMarkup(block: VisualBlock): string {
+	// only known words reach the markup, whatever a hand-edited file holds
+	const sizes = (block.show_at ?? []).filter((each) => BREAKPOINTS.includes(each));
+	const at = sizes.length ? ` data-at="${sizes.join(' ')}"` : '';
+	const fixed = fixedText(block);
+	const id = ` data-block="${escapeHtml(block.id)}"`;
+	switch (block.kind) {
+		case 'kicker':
+			return `<p class="dn-kicker blk"${id}${at}>${escapeHtml(fixed ?? '')}</p>`;
+		case 'headline':
+			return `<h2 class="dn-title blk head"${id}${at}>${escapeHtml(fixed ?? '')}</h2>`;
+		case 'note':
+			return `<p class="blk note"${id}${at}>${escapeHtml(fixed ?? '')}</p>`;
+		case 'rule':
+			return `<hr class="blk rule${block.options?.look === 'dotted' ? ' dotted' : ''}"${id}${at}>`;
+		case 'cover':
+			return `<img class="dn-cover blk cover ${coverSize(block)}"${id}${at} alt="" data-empty="yes">`;
+		default:
+			return `<div class="blk ${block.kind.replace('_', '-')}"${id}${at}></div>`;
+	}
+}
+
+function markup(def: VisualCardDefinition): string {
+	return def.bands
+		.map((band) => {
+			const columns = band.columns
+				.map((column) => {
+					const blocks = column.blocks.map((block) => `      ${blockMarkup(block)}`).join('\n');
+					return `    <div class="col">\n${blocks}\n    </div>`;
+				})
+				.join('\n');
+			const count = RATIO_COLUMNS[band.ratio];
+			return `  <section class="band ${RATIO_CLASS[band.ratio]} c${count}">\n${columns}\n  </section>`;
+		})
+		.join('\n');
+}
+
+const STYLE = `<style>
+  .card { display: flex; flex-direction: column; gap: 12px; height: 100%; overflow: hidden; }
+  html[data-surface='bordered'] .card, html[data-surface='paper'] .card { padding: 16px 18px; }
+  .band { display: grid; gap: 12px 16px; align-items: start; }
+  .r11 { grid-template-columns: 1fr 1fr; }
+  .r21 { grid-template-columns: 2fr 1fr; }
+  .r12 { grid-template-columns: 1fr 2fr; }
+  .r111 { grid-template-columns: 1fr 1fr 1fr; }
+  .card[data-look='narrow'] .c2, .card[data-look='narrow'] .c3, .card[data-look='medium'] .c3 {
+    grid-template-columns: 1fr;
+  }
+  .col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .blk[hidden] { display: none; }
+  .head { font-size: 2.25rem; line-height: 0.95; overflow-wrap: anywhere; }
+  .card[data-look='medium'] .head { font-size: 1.875rem; }
+  .card[data-look='narrow'] .head { font-size: 1.5rem; }
+  .note { margin: 0; font-size: 0.875rem; line-height: 1.4; white-space: pre-line; }
+  .rule { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--dn-line); }
+  .rule.dotted { border-top: 2px dotted var(--dn-line); }
+  .cover { width: min(100%, 7.5rem); aspect-ratio: 1; object-fit: cover; }
+  .cover.sm { width: min(100%, 4.5rem); }
+  .cover.lg { width: min(100%, 11rem); }
+  .tags, .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+  .figure b { font-family: var(--font-display); font-size: 2.5rem; font-weight: 400; line-height: 1; }
+  .figure span { margin-left: 6px; }
+  .meter i { display: block; height: 8px; border: 1px solid var(--dn-line); border-radius: 999px; overflow: hidden; }
+  .meter i b { display: block; height: 100%; background: var(--dn-title, var(--color-base-content)); }
+  .shelf ol { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+  .shelf li { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+  .shelf li b { font-family: var(--font-display); font-weight: 400; font-size: 1.25rem; }
+  .shelf li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gig { display: flex; gap: 12px; padding: 8px 12px; border: 1px solid var(--dn-line); border-radius: 12px; }
+  .gig b { font-family: var(--font-display); font-weight: 400; font-size: 2rem; line-height: 1; }
+</style>`;
+
+/** How each read's answer turns into the items blocks show. */
+const ITEMS: Record<string, string> = {
+	'library.albums': `album`,
+	'library.artist_albums': `album`,
+	'library.tracks': `track`,
+	'smart_playlists.tracks': `track`,
+	'library.artists': `artist`,
+	'library.artist_gap': `gap`,
+	'listening.recent': `shelf`,
+	'listening.top_albums': `shelf`,
+	'discover.pick': `pick`,
+	'requests.mine': `request`,
+	'following.concerts': `gig`,
+	'player.now': `now`
+};
+
+const READERS: Record<string, string> = {
+	album: `  album: (data) => (data.items || []).map((a) => ({
+    title: a.title, artist: a.artist_name, year: a.year, format: a.format,
+    tracks: a.track_count + ' tracks',
+    cover: { kind: 'album', id: a.id, art_missing: a.art_missing, release_group_mbid: a.release_group_mbid },
+    play: { kind: 'album', id: a.id },
+    path: '/album/' + (a.release_group_mbid && !a.guess_contradicted ? a.release_group_mbid : a.id)
+  })),`,
+	track: `  track: (data) => (data.items || []).map((t) => ({
+    title: t.title, artist: t.artist_name, album: t.album_title, year: t.year, format: t.format, genre: t.genre,
+    cover: { kind: 'album', id: t.album_id, art_missing: t.art_missing },
+    play: { kind: 'track', id: t.id, album_id: t.album_id },
+    path: '/album/' + t.album_id
+  })),`,
+	artist: `  artist: (data) => (data.items || []).map((a) => ({
+    title: a.name, albums: a.album_count + ' albums', tracks: a.track_count + ' songs',
+    cover: { kind: 'artist', id: a.id, art_missing: a.art_missing, mbid: a.artist_mbid },
+    path: '/artist/' + (a.artist_mbid || a.id)
+  })),`,
+	gap: `  gap: (data) => (data.missing || []).map((g) => ({
+    title: g.title, artist: g.artist_name, year: g.year,
+    cover: { kind: 'release_group', id: g.release_group_mbid },
+    path: '/album/' + g.release_group_mbid
+  })),`,
+	shelf: `  shelf: (data) => (data.items || []).map((s) => ({
+    title: s.title || s.name, artist: s.artist_name || s.name, year: s.year,
+    plays: s.listen_count ? s.listen_count + ' plays' : '',
+    cover: s.local_id ? { kind: 'album', id: s.local_id } : null,
+    play: s.kind === 'album' && s.local_id ? { kind: 'album', id: s.local_id } : null,
+    path: s.local_id ? '/album/' + s.local_id : null
+  })),`,
+	pick: `  pick: (data) => (data && data.next ? [data.next] : []).map((p) => ({
+    title: p.album.title, artist: p.album.artist_name, year: p.album.year, reason: p.reason,
+    cover: p.album.local_id ? { kind: 'album', id: p.album.local_id } : null,
+    play: p.album.local_id ? { kind: 'album', id: p.album.local_id } : null,
+    path: p.album.local_id ? '/album/' + p.album.local_id : '/discover'
+  })),`,
+	request: `  request: (data) => (data.items || []).map((r) => ({
+    title: r.track_title || r.album_title, artist: r.artist_name, status: r.status.replace('_', ' '),
+    path: '/requests'
+  })),`,
+	gig: `  gig: (data) => (data.items || []).map((g) => ({
+    title: g.artist_name, artist: g.artist_name, event: g.event_name, venue: g.venue_name || '',
+    city: g.city || g.matched_city, date: g.local_date
+  })),`,
+	now: `  now: (data) => (data.track ? [data.track] : []).map((t) => ({
+    title: t.title, artist: t.artist, album: t.album, cover: t.cover_ref,
+    place: data.queue_length ? 'Track ' + (data.queue_index + 1) + ' of ' + data.queue_length : ''
+  })),`
+};
+
+const RUNTIME = `const pad = (n) => String(n).padStart(2, '0');
+const dayKey = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+function weekKey(date) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + 3);
+  const first = new Date(d.getFullYear(), 0, 4);
+  const week = 1 + Math.round(((d - first) / 86400000 - 3 + ((first.getDay() + 6) % 7)) / 7);
+  return d.getFullYear() + '-W' + pad(week);
+}
+function hash(text) {
+  let h = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(text)) {
+    h ^= byte;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+const visit = Math.floor(Math.random() * 0xffffffff);
+
+// a shuffle that changes each day or week reads with a seed made from the date
+function readParams(params) {
+  const out = Object.assign({}, params);
+  const changes = out.changes;
+  delete out.changes;
+  if (out.sort === 'random') {
+    if (changes === 'day') out.seed = hash(dayKey(new Date()));
+    else if (changes === 'week') out.seed = hash(weekKey(new Date()));
+    else if (changes === 'visit') out.seed = visit;
+  }
+  return out;
+}
+
+const answers = {};
+const items = (id) => (answers[id] ? answers[id].items : []);
+const el = (id) => document.querySelector('[data-block="' + id + '"]');
+const report = (error) => dn.log(error.message);
+
+async function load() {
+  await Promise.all(Object.entries(sources).map(async ([id, source]) => {
+    try {
+      const data = source.read === 'player.now' ? dn.player.state : await dn.read(source.read, readParams(source.params));
+      answers[id] = { data, items: (readers[source.kind] || (() => []))(data || {}) };
+    } catch (error) {
+      answers[id] = { data: null, items: [] };
+      report(error);
+    }
+  }));
+}
+
+function chip(text) {
+  const span = document.createElement('span');
+  span.className = 'dn-chip';
+  span.textContent = text;
+  return span;
+}
+
+const draw = {
+  text(node, block) {
+    const first = items(block.source)[0];
+    const text = first ? first[block.field || 'title'] : '';
+    node.textContent = text == null ? '' : String(text);
+  },
+  async cover(node, block) {
+    const first = items(block.source)[0];
+    const url = first && first.cover ? await dn.cover(first.cover, { size: 250 }).catch(() => null) : null;
+    if (url) node.src = url;
+    node.dataset.empty = url ? '' : 'yes';
+  },
+  tags(node, block) {
+    const first = items(block.source)[0];
+    node.replaceChildren(...(first ? [first.format, first.genre, first.year] : [])
+      .filter(Boolean).map((text) => chip(String(text).toUpperCase())));
+  },
+  figure(node, block) {
+    const answer = answers[block.source];
+    const data = (answer && answer.data) || {};
+    let value = String(items(block.source).length);
+    let unit = block.text || 'Items';
+    if (block.field === 'lossless') { value = Math.round(100 * (data.lossless_tracks || 0) / (data.total_tracks || 1)) + '%'; unit = block.text || 'Lossless'; }
+    else if (block.field === 'albums') { value = String(data.total_albums || 0); unit = block.text || 'Albums'; }
+    else if (block.field === 'artists') { value = String(data.total_artists || 0); unit = block.text || 'Artists'; }
+    else if (block.field === 'tracks') { value = String(data.total_tracks || 0); unit = block.text || 'Songs'; }
+    else if (block.field === 'plays') { value = String(data.your_plays || 0); unit = block.text || 'Plays'; }
+    else if (block.field === 'favourites') { value = String(data.favorite_albums || 0); unit = block.text || 'Favourites'; }
+    node.innerHTML = '<p><b></b><span class="dn-kicker"></span></p>';
+    node.querySelector('b').textContent = value;
+    node.querySelector('span').textContent = unit;
+  },
+  meter(node, block) {
+    const answer = answers[block.source];
+    const data = (answer && answer.data) || {};
+    let share = 0;
+    let line = items(block.source).length + ' on your shelves';
+    if (block.field === 'lossless') { share = (data.lossless_tracks || 0) / (data.total_tracks || 1); line = Math.round(share * 100) + '% of songs lossless'; }
+    else if (block.field === 'favourites') { share = (data.favorite_albums || 0) / (data.total_albums || 1); line = Math.round(share * 100) + '% of albums are favourites'; }
+    node.innerHTML = '<i><b></b></i><p class="dn-kicker"></p>';
+    node.querySelector('b').style.width = Math.round(share * 100) + '%';
+    node.querySelector('i').hidden = !block.field || block.field === 'gap';
+    node.querySelector('p').textContent = line;
+  },
+  shelf(node, block) {
+    const list = document.createElement('ol');
+    items(block.source).forEach((item, i) => {
+      const row = document.createElement('li');
+      row.innerHTML = '<b></b><span></span>';
+      row.querySelector('b').textContent = String(i + 1);
+      row.querySelector('span').textContent = item.title + (item.artist && item.artist !== item.title ? ' · ' + item.artist : '');
+      list.append(row);
+    });
+    node.replaceChildren(list);
+  },
+  now(node, block) {
+    const first = items(block.source)[0];
+    node.innerHTML = first ? '<p class="dn-kicker"></p><p></p>' : '';
+    if (!first) return;
+    node.querySelector('.dn-kicker').textContent = first.place || 'Now playing';
+    node.querySelector('p:last-child').textContent = first.title + ' · ' + first.artist;
+  },
+  gig(node, block) {
+    const first = items(block.source)[0];
+    node.innerHTML = first ? '<b></b><div><p></p><p class="dn-kicker"></p></div>' : '';
+    if (!first) return;
+    node.querySelector('b').textContent = first.date.slice(8);
+    node.querySelector('p').textContent = first.title;
+    node.querySelector('.dn-kicker').textContent = [first.venue, first.city].filter(Boolean).join(' · ');
+  },
+  buttons(node, block) {
+    const first = items(block.source)[0];
+    node.replaceChildren();
+    if (!first) return;
+    for (const kind of block.buttons) {
+      if (kind !== 'open' && !first.play) continue;
+      if (kind === 'open' && !first.path) continue;
+      const button = document.createElement('button');
+      button.className = kind === block.primary ? 'dn-btn dn-btn--play' : 'dn-btn';
+      button.textContent = kind === 'play' ? 'Play' : kind === 'shuffle' ? 'Shuffle' : 'Open';
+      button.onclick = () =>
+        (kind === 'open' ? dn.open(first.path) : dn.player.play(first.play, { shuffle: kind === 'shuffle' })).catch(report);
+      node.append(button);
+    }
+  }
+};
+
+// draws every block, or only those reading one of the sources named
+function fill(only) {
+  for (const block of blocks) {
+    if (only && !only.has(block.source)) continue;
+    const node = el(block.id);
+    if (node && draw[block.draw]) Promise.resolve(draw[block.draw](node, block)).then(fit).catch(report);
+  }
+  fit();
+}
+
+// blocks show only at their sizes, and whole blocks drop from the end while the card overflows
+function fit() {
+  const card = document.getElementById('card');
+  const at = dn.size.phone ? 'phone' : dn.size.width;
+  card.dataset.look = dn.size.look;
+  const nodes = Array.from(card.querySelectorAll('.blk'));
+  for (const node of nodes) {
+    const sizes = node.dataset.at ? node.dataset.at.split(' ') : null;
+    const empty = node.dataset.empty === 'yes' || (node.tagName !== 'IMG' && node.tagName !== 'HR' && !node.textContent.trim());
+    node.hidden = (sizes && !sizes.includes(at)) || empty;
+  }
+  const shown = nodes.filter((node) => !node.hidden);
+  while (card.scrollHeight > card.clientHeight + 1 && shown.length) shown.pop().hidden = true;
+}
+
+dn.on('size', fit);
+// the player moves often: redraw only what reads it, so covers and buttons elsewhere stay put
+const playing = new Set(Object.keys(sources).filter((id) => sources[id].read === 'player.now'));
+dn.on('player', () => {
+  if (!playing.size) return;
+  for (const id of playing) answers[id] = { data: dn.player.state, items: readers.now(dn.player.state) };
+  fill(playing);
+});
+await load();
+fill();`;
+
+/** The data each filled block needs in the script. */
+function blockPlan(def: VisualCardDefinition) {
+	let primaryTaken = false;
+	return allBlocks(def).flatMap((block) => {
+		const fixed = fixedText(block);
+		if (fixed !== null || block.kind === 'rule') return [];
+		const plan: Record<string, unknown> = { id: block.id, source: block.source ?? null };
+		switch (block.kind) {
+			case 'kicker':
+			case 'headline':
+				plan.draw = 'text';
+				plan.field = block.field ?? 'title';
+				break;
+			case 'now_playing':
+				plan.draw = 'now';
+				break;
+			case 'buttons': {
+				plan.draw = 'buttons';
+				const buttons = buttonsOf(block);
+				plan.buttons = buttons;
+				const acid = primaryTaken ? undefined : buttons.find((each) => each !== 'open');
+				if (acid) primaryTaken = true;
+				plan.primary = acid ?? null;
+				break;
+			}
+			default:
+				plan.draw = block.kind;
+				plan.field = block.field ?? null;
+				if (block.text?.trim()) plan.text = block.text.trim();
+		}
+		return [plan];
+	});
+}
+
+export function openAsCode(card: EjectInput): string {
+	const def = card.definition;
+	const stock = card.stock === 'torn' ? 'paper' : card.stock;
+	const sizes: BoardWidth[] = allowsFull(stock)
+		? ['quarter', 'half', 'three_quarter', 'full']
+		: ['quarter', 'half', 'three_quarter'];
+	const reads = [...new Set(def.sources.map((source) => source.read))].sort();
+	const buttons = allBlocks(def)
+		.filter((block) => block.kind === 'buttons')
+		.flatMap((block) => buttonsOf(block));
+	const does = [
+		...(buttons.some((each) => each !== 'open') ? ['play'] : []),
+		...(buttons.includes('open') ? ['open'] : [])
+	];
+	const name = Array.from(card.title.trim() || 'Studio card')
+		.slice(0, TITLE_MAX)
+		.join('');
+	const manifest = {
+		api: 1,
+		name,
+		description: `Made from the Studio card ${name}.`,
+		stock,
+		sizes,
+		default_width: sizes.includes(card.width) ? card.width : 'half',
+		rows: [1, 2, 3],
+		default_rows: Math.min(Math.max(card.rows, 1), 3),
+		reads,
+		does
+	};
+	const sources = Object.fromEntries(
+		def.sources.map((source) => [
+			source.id,
+			{ read: source.read, kind: ITEMS[source.read] ?? null, params: source.params ?? {} }
+		])
+	);
+	const kinds = [...new Set(Object.values(sources).map((source) => source.kind))].filter(
+		(kind): kind is string => kind !== null
+	);
+	const readers = kinds.map((kind) => READERS[kind]).join('\n');
+	const json = (value: unknown) => JSON.stringify(value, null, 2).replace(/</g, '\\u003c');
+
+	return `<script type="application/json" id="dn-card">
+${json(manifest)}
+</script>
+${STYLE}
+<div class="card" id="card">
+${markup(def)}
+</div>
+<script type="module">
+const sources = ${json(sources)};
+const blocks = ${json(blockPlan(def))};
+const readers = {
+${readers}
+};
+${RUNTIME}
+</script>
+`;
+}

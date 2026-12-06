@@ -6,7 +6,8 @@
 	Your cards (placing one makes a house copy). Taking a card off Home
 	keeps it here; Delete removes it and every spot of it, after saying how
 	many. A Code card the policy leaves out says so on its row and cannot
-	be placed; neither can a fifth Code card on one board.
+	be placed; neither can a fifth Code card on one board. Studio cards run
+	no code: anyone may make, place and edit their own.
 -->
 <script lang="ts">
 	import { ApiError } from '$lib/api/errors';
@@ -84,28 +85,30 @@
 	function placeBlocked(card: CustomCardSummary): string {
 		const off = offLine(card);
 		if (off) return `${off}.`;
-		if (card.kind !== 'code') return "Studio cards can't be placed yet.";
 		if (boardFull) return boardFull;
 		if (house && card.capabilities.uses_personal_sources) {
 			return 'Personal smart lists stay on your own Home.';
 		}
-		if (codeSpots >= 4) {
+		if (card.kind === 'code' && codeSpots >= 4) {
 			return `4 of 4 code cards on ${house ? 'the house layout' : 'this Home'}. Take one off first.`;
 		}
 		if (house && card.scope === 'personal' && houseFull) {
 			return 'The house holds all the cards it can. Delete one to place another.';
 		}
-		if (card.scope === 'house' && !house && !isAdmin) {
+		// a house Code card a member places runs their own copy of code; a Studio card runs none
+		if (card.kind === 'code' && card.scope === 'house' && !house && !isAdmin) {
 			const allowed = codeCards.policy === 'all_users' || houseCardIds.has(card.id);
 			if (!allowed) return 'Only an admin can place this one.';
 		}
 		return '';
 	}
 
+	/** A Studio card runs no code, so the code card policy never stops its edit. */
 	function canEdit(card: CustomCardSummary): boolean {
-		if (card.kind !== 'code' || codeCards.policy === 'off') return false;
+		const code = card.kind === 'code';
+		if (code && codeCards.policy === 'off') return false;
 		if (card.scope === 'house') return house && isAdmin;
-		return codeCards.canAuthor;
+		return !code || codeCards.canAuthor;
 	}
 
 	async function exportFile(card: CustomCardSummary) {

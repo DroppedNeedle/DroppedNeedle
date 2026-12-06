@@ -34,11 +34,11 @@ export interface AgentSkillOptions {
 const READ_PARAMS: Record<CanonicalReadId, string> = {
 	'library.stats': '',
 	'library.albums':
-		'limit, offset, sort (name, date_added, year, artist, random, rediscover), order, seed, q, artist_id, genre, decade, year_from, year_to, lossless, format, favorites',
+		'limit, offset, sort (name, date_added, year, artist, random, rediscover), order, seed, q, artist_id, genre, decade, year_from, year_to, lossless, format, rating (1-5), rating_mode (at_least, at_most), favorites',
 	'library.artists':
-		'limit, offset, sort (name, album_count, appearance_count, my_plays, date_added), order, q, genre, favorites, include_play_stats',
+		'limit, offset, sort (name, album_count, appearance_count, my_plays, date_added), order, q, favorites, include_play_stats',
 	'library.tracks':
-		'limit, offset, sort (title, date_added, artist, album, random), order, seed, q, album_id, artist_id, genre, lossless, favorites, include_play_stats',
+		'limit, offset, sort (title, date_added, artist, album, random), order, seed, q, album_id, artist_id, genre, formats (comma-separated, e.g. flac,mp3), lossless, favorites, include_play_stats',
 	'library.genres': '',
 	'library.decades': '',
 	'library.formats': '',

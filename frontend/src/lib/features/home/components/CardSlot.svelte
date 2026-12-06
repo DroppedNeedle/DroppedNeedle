@@ -1,7 +1,7 @@
 <!--
 	Tiny Home board wrapper for custom card spots. Keeps Home's initial bundle
-	clean by dynamically importing `CodeCardWidget` only when a code spot is
-	actually placed on the board.
+	clean by importing `CodeCardWidget` or `VisualCardWidget` only when a
+	spot of that kind is on the board.
 -->
 <script lang="ts">
 	import type { Component } from 'svelte';
@@ -25,6 +25,16 @@
 		arranging?: boolean;
 	}
 
+	interface VisualWidgetProps {
+		cardId: string;
+		contentHash: string | null;
+		title: string;
+		stock: NonNullable<CardSpotEntry['card_stock']>;
+		width: CardSpotEntry['width'];
+		rows: number;
+		look: BoardLook;
+	}
+
 	interface Props {
 		entry: CardSpotEntry;
 		look: BoardLook;
@@ -36,10 +46,12 @@
 	let { entry, look, rows, arranging = false, cspEnforced = false }: Props = $props();
 
 	let CodeWidget = $state<Component<CodeWidgetProps> | null>(null);
+	let VisualWidget = $state<Component<VisualWidgetProps> | null>(null);
 	let loadFailed = $state(false);
 	let attempt = $state(0);
 
 	const isCode = $derived(entry.card_kind === 'code');
+	const isVisual = $derived(entry.card_kind === 'visual');
 	const title = $derived(entry.card_title ?? 'Custom item');
 	const clampedRows = $derived(clampPlateRows(rows));
 	const slotHeight = $derived(plateHeightCss(clampedRows));
@@ -52,6 +64,23 @@
 		import('$lib/features/cards/runtime/CodeCardWidget.svelte')
 			.then((mod) => {
 				if (!gone) CodeWidget = mod.default as unknown as Component<CodeWidgetProps>;
+			})
+			.catch(() => {
+				if (!gone) loadFailed = true;
+			});
+		return () => {
+			gone = true;
+		};
+	});
+
+	$effect(() => {
+		void attempt;
+		if (!isVisual || VisualWidget) return;
+		let gone = false;
+		loadFailed = false;
+		import('$lib/features/cards/visual/VisualCardWidget.svelte')
+			.then((mod) => {
+				if (!gone) VisualWidget = mod.default as unknown as Component<VisualWidgetProps>;
 			})
 			.catch(() => {
 				if (!gone) loadFailed = true;
@@ -77,6 +106,30 @@
 			settings={entry.settings ?? null}
 			{cspEnforced}
 			{arranging}
+		/>
+	{:else if loadFailed}
+		<div class="dn-slot-fallback" style:height={slotHeight} role="alert">
+			<p class="dn-slot-title">{title}</p>
+			<Button variant="caps-link" size="xs" onclick={() => (attempt += 1)}>Retry</Button>
+		</div>
+	{:else}
+		<div
+			class="dn-slot-fallback"
+			style:height={slotHeight}
+			aria-busy="true"
+			aria-label={title}
+		></div>
+	{/if}
+{:else if isVisual}
+	{#if VisualWidget}
+		<VisualWidget
+			cardId={entry.card_id}
+			contentHash={entry.card_hash ?? null}
+			{title}
+			stock={entry.card_stock ?? 'plain'}
+			width={entry.width}
+			rows={clampedRows}
+			{look}
 		/>
 	{:else if loadFailed}
 		<div class="dn-slot-fallback" style:height={slotHeight} role="alert">

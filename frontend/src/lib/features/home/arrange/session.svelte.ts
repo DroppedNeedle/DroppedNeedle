@@ -465,12 +465,16 @@ export class HomeArrangeSession {
 		return entry.kind === 'card' && (entry.card_capabilities?.settings?.length ?? 0) > 0;
 	}
 
-	/** Whether this person may change the card itself from here. */
+	/**
+	 * Whether this person may change the card itself from here. A Studio
+	 * card runs no code, so the code card policy never stops its edit.
+	 */
 	canEditCard(entry: ResolvedBoardItem): boolean {
-		if (entry.kind !== 'card' || entry.card_kind !== 'code') return false;
-		if (this.codeCards.policy === 'off') return false;
+		if (entry.kind !== 'card') return false;
+		const code = entry.card_kind === 'code';
+		if (code && this.codeCards.policy === 'off') return false;
 		if (entry.card_scope === 'house') return this.target === 'house' && this.#viewer.isAdmin;
-		return this.target === 'own' && this.codeCards.canAuthor;
+		return this.target === 'own' && (!code || this.codeCards.canAuthor);
 	}
 
 	/** Puts the inherited layout back in the draft. Returns its Undo. */

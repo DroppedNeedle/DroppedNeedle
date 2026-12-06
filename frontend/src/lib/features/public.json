@@ -35,7 +35,9 @@
 		"runtime/CodeCardWidget.svelte",
 		"runtime/plate.ts",
 		"state/sheetBar.svelte.ts",
-		"state/sources.ts"
+		"state/sources.ts",
+		"studio/StudioView.svelte",
+		"visual/VisualCardWidget.svelte"
 	],
 	"discover": [
 		"components/DiscoverTeaserBand.svelte",

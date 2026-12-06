@@ -21,6 +21,7 @@ type AlbumListSort = Schemas['AlbumListSort'];
 type ArtistListSort = Schemas['ArtistListSort'];
 type TrackListSort = Schemas['TrackListSort'];
 type ListOrder = Schemas['ListOrder'];
+type RatingMode = Schemas['RatingMode'];
 
 export const MAX_CARD_READ_LIMIT = 24;
 
@@ -180,6 +181,11 @@ export async function executeCardRead(
 				year_to: optionalInt(params.year_to, 1800, 2100),
 				lossless: optionalBool(params.lossless),
 				format: optionalString(params.format, 24),
+				rating: optionalInt(params.rating, 1, 5),
+				rating_mode:
+					params.rating_mode === 'at_least' || params.rating_mode === 'at_most'
+						? (params.rating_mode as RatingMode)
+						: undefined,
 				favorites: optionalBool(params.favorites)
 			};
 			return queryClient.fetchQuery({
@@ -199,7 +205,6 @@ export async function executeCardRead(
 						: undefined,
 				order: optionalOrder(params.order),
 				q: optionalString(params.q, 80),
-				genre: optionalString(params.genre, 80),
 				favorites: optionalBool(params.favorites),
 				include_play_stats: optionalBool(params.include_play_stats)
 			};
@@ -224,6 +229,7 @@ export async function executeCardRead(
 				album_id: optionalString(params.album_id),
 				artist_id: optionalString(params.artist_id),
 				genre: optionalString(params.genre, 80),
+				formats: optionalString(params.formats ?? params.format, 80),
 				lossless: optionalBool(params.lossless),
 				favorites: optionalBool(params.favorites),
 				include_play_stats: optionalBool(params.include_play_stats)
@@ -453,7 +459,7 @@ export async function executeCardRead(
 				queryFn: ({ signal }) =>
 					api.v3.GET(v3('/api/v3/requests/active', { query: { mine_only: true } }), { signal })
 			});
-			return Array.isArray(data) ? data.slice(0, limit) : data;
+			return { ...data, items: data.items.slice(0, limit) };
 		}
 
 		case 'admin.downloads': {
