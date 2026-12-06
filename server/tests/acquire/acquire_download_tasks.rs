@@ -1192,6 +1192,7 @@ async fn queued_past_the_wait(
         release_preferred: false,
         edition_mode: None,
         tracks_total: None,
+        policy_revision: None,
         candidates: vec![serde_json::from_value(listed.clone()).expect("candidate decodes")],
     };
     let jobs = JobStore::new(db);

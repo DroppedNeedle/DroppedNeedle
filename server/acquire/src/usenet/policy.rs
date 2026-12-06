@@ -161,6 +161,9 @@ pub struct UsenetPolicy {
     pub retention_days: u32,
     /// Hard upper bound on one album's total size in MB (0 = unbounded).
     pub max_size_mb: u64,
+    /// Stored `DownloadPolicy` revision this policy was built from, when read
+    /// from the live config store.
+    pub policy_revision: Option<i64>,
 }
 
 impl Default for UsenetPolicy {
@@ -177,6 +180,7 @@ impl Default for UsenetPolicy {
             queued_timeout: Duration::from_secs(120 * 60),
             retention_days: 0,
             max_size_mb: 0,
+            policy_revision: None,
         }
     }
 }

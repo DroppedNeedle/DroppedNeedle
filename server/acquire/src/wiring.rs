@@ -150,6 +150,11 @@ impl ClientLives {
         ]
     }
 
+    /// The stored revision of the download policy section.
+    pub(crate) fn policy_revision(&self) -> i64 {
+        self.policy.revision()
+    }
+
     /// The sections as saved right now.
     pub(crate) fn read(&self) -> ClientSettings {
         let indexers = self
@@ -163,12 +168,18 @@ impl ClientLives {
         // A client section that does not read is an unconfigured client.
         // The download policy is never its defaults: without it nothing
         // searches or downloads.
+        // Capture revision before reading the policy so a concurrent save can
+        // only ever leave a conservatively older revision attached to the read.
+        let policy_rev = self.policy.revision();
+        let policy = self.policy.read().map(|policy| (**policy).clone());
+        let policy_revision = policy.is_some().then_some(policy_rev);
         ClientSettings {
             slskd: (**self.slskd.read().unwrap_or_default()).clone(),
             sabnzbd: (**self.sabnzbd.read().unwrap_or_default()).clone(),
             indexers,
             prowlarr: (**self.prowlarr.read().unwrap_or_default()).clone(),
-            policy: self.policy.read().map(|policy| (**policy).clone()),
+            policy,
+            policy_revision,
             backend: **self.backend.read().unwrap_or_default(),
             library_roots: self
                 .library

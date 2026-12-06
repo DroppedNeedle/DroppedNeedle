@@ -51,6 +51,18 @@ fn repository(mock: &MockSlskd) -> SlskdRepository<ReqwestSlskdHttp> {
 }
 
 fn repository_with_key(mock: &MockSlskd, api_key: &str) -> SlskdRepository<ReqwestSlskdHttp> {
+    repository_with_clock(
+        mock,
+        api_key,
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+    )
+}
+
+fn repository_with_clock(
+    mock: &MockSlskd,
+    api_key: &str,
+    clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
+) -> SlskdRepository<ReqwestSlskdHttp> {
     let http = ReqwestSlskdHttp::new(reqwest::Client::new(), &mock.base_url(), api_key);
     // Never created: these repositories only talk to the mock.
     let mount = std::env::temp_dir().join(format!("slskd-unused-{}", std::process::id()));
@@ -60,6 +72,7 @@ fn repository_with_key(mock: &MockSlskd, api_key: &str) -> SlskdRepository<Reqwe
         api_key,
         mount,
         test_policy(),
+        clock,
     )
 }
 
@@ -865,6 +878,7 @@ async fn locator_finds_only_this_transfers_file() {
         MOCK_API_KEY,
         downloads.to_path_buf(),
         test_policy(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     )
     .with_incomplete_mount(incomplete.to_path_buf());
     let handle = TaskHandle::new("alice", vec!["stranded.flac".to_owned()]);
@@ -1042,7 +1056,10 @@ async fn an_offline_peer_passes_to_the_next_folder() {
     use droppedneedle_acquire::sources::SlskdSource;
 
     let mock = MockSlskd::start().await.expect("mock starts");
-    let repo = std::sync::Arc::new(repository(&mock));
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
+    let repo = std::sync::Arc::new(repository_with_clock(&mock, MOCK_API_KEY, clock.clone()));
     mock.set_offline_peers(&["alice"]);
     let err = repo
         .enqueue(&[EnqueueFile {
@@ -1080,6 +1097,9 @@ async fn an_offline_peer_passes_to_the_next_folder() {
     let best = first.username.clone();
 
     mock.set_offline_peers(&[best.as_str()]);
+    // Expire the 5-minute search cache so the next enqueue runs one live
+    // search and passes over the offline peer within that same search.
+    clock.advance(6 * 60 * 1_000);
     let searches = mock.search_texts().len();
     let next = source.enqueue("t1", 0).await.expect("takes the next peer");
     assert_ne!(next.username, best, "the offline peer is passed over");
@@ -1176,8 +1196,11 @@ async fn a_wrong_album_copy_from_another_peer_is_passed_over() {
     let journal = Arc::new(Journal::new(db, quiet_ticks()));
     seed_album_task(&journal, "t1").await;
     seed_album_task(&journal, "t2").await;
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
     let source = SlskdSource::new(
-        Arc::new(repository(&mock)),
+        Arc::new(repository_with_clock(&mock, MOCK_API_KEY, clock.clone())),
         journal.clone(),
         no_targets(&journal).await,
     );
@@ -1195,6 +1218,7 @@ async fn a_wrong_album_copy_from_another_peer_is_passed_over() {
     let handle = source.enqueue("t2", 0).await.expect("enqueues");
     assert_eq!(handle.username, "other", "twin holds the turned-down copy");
 
+    clock.advance(6 * 60 * 1_000);
     mock.script_responses(vec![album_peer("twin", "flac")]);
     let err = source
         .enqueue("t2", 0)
@@ -1420,6 +1444,7 @@ async fn a_search_still_running_is_not_deleted() {
         MOCK_API_KEY,
         std::env::temp_dir().join("slskd-unused-open-search"),
         test_policy(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
 
     let found = repo
@@ -1654,8 +1679,11 @@ async fn soulseek_counts_only_readable_files_as_audio() {
     let mock = MockSlskd::start().await.expect("mock starts");
     let db = AcquireDb::scratch().expect("scratch db");
     let journal = Arc::new(Journal::new(db, quiet_ticks()));
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
     let source = SlskdSource::new(
-        Arc::new(repository(&mock)),
+        Arc::new(repository_with_clock(&mock, MOCK_API_KEY, clock.clone())),
         journal.clone(),
         no_targets(&journal).await,
     );
@@ -1684,6 +1712,7 @@ async fn soulseek_counts_only_readable_files_as_audio() {
         .collect();
     assert_eq!(offered, ["lossless"], "the APE folder is not offered");
 
+    clock.advance(6 * 60 * 1_000);
     mock.script_responses(vec![album_peer("monkeys", "ape")]);
     let offered = source.search(&target).await.expect("search runs");
     assert!(offered.is_empty(), "an APE-only folder is never offered");
@@ -1827,6 +1856,7 @@ async fn empty_search_degrades_to_empty_when_application_check_fails() {
             MOCK_API_KEY,
             mount.clone(),
             test_policy(),
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
         );
         let found = repo
             .search_album("Radiohead", "OK Computer", Some(1997))
@@ -2108,6 +2138,7 @@ async fn get_status_recovers_removed_transfers_within_attempt_window_and_ignores
         MOCK_API_KEY,
         mount.clone(),
         test_policy(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
     let handle = TaskHandle::new(
         "peer",
@@ -2143,6 +2174,7 @@ async fn get_status_recovers_removed_transfers_within_attempt_window_and_ignores
         MOCK_API_KEY,
         mount.clone(),
         test_policy(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
     let split = repo.get_status(&handle).await.expect("split status");
     assert_eq!(split.status, "completed");
@@ -2165,6 +2197,7 @@ async fn get_status_recovers_removed_transfers_within_attempt_window_and_ignores
         MOCK_API_KEY,
         mount.clone(),
         test_policy(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
     let single = TaskHandle::new("peer", vec!["Album\\01.flac".to_owned()])
         .with_sizes(vec![100])
@@ -2186,6 +2219,7 @@ async fn get_status_recovers_removed_transfers_within_attempt_window_and_ignores
         MOCK_API_KEY,
         mount,
         test_policy(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
     let legacy = TaskHandle::new("peer", vec!["Album\\01.flac".to_owned()]);
     let _ = repo.get_status(&legacy).await.expect("legacy status");
@@ -2274,6 +2308,7 @@ async fn abort_active_and_remove_transfer_records_continue_past_single_delete_er
         MOCK_API_KEY,
         mount.clone(),
         test_policy(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
     assert!(
         repo.abort_active(&handle).await.is_err(),
@@ -2297,11 +2332,127 @@ async fn abort_active_and_remove_transfer_records_continue_past_single_delete_er
         MOCK_API_KEY,
         mount,
         test_policy(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
     assert!(repo.abort(&handle).await.is_err(), "error is propagated");
     assert_eq!(
         *deleted.lock().expect("deleted"),
         vec!["id-1".to_owned(), "id-2".to_owned(), "id-3".to_owned()],
         "remove_transfer_records must continue deleting all remaining transfers"
+    );
+}
+
+/// Complete, non-empty search results are reused from memory until the
+/// 5-minute TTL expires; empty results, errors, and incomplete timed-out
+/// searches are never cached.
+#[tokio::test]
+async fn search_cache_reuses_complete_non_empty_results_until_ttl_and_skips_empty_error_or_salvaged()
+ {
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![album_peer("alice", "flac")]);
+    let repo = repository_with_clock(&mock, MOCK_API_KEY, clock.clone());
+
+    // 1. Complete, non-empty results hit slskd once and reuse cache within 5 min.
+    let first = repo
+        .search_album("Massive Attack", "Blue Lines", None)
+        .await
+        .expect("first search");
+    assert!(!first.is_empty());
+    let posts_after_first = mock.search_texts().len();
+    assert!(posts_after_first >= 1);
+
+    clock.advance(4 * 60 * 1_000);
+    let second = repo
+        .search_album("Massive Attack", "Blue Lines", None)
+        .await
+        .expect("cached search");
+    assert_eq!(second, first, "cached hit returns identical results");
+    assert_eq!(
+        mock.search_texts().len(),
+        posts_after_first,
+        "identical query within 5 min must hit memory cache with zero POST /searches"
+    );
+
+    // 2. Advancing past 5 min (5m01s total elapsed) expires the entry.
+    clock.advance(61 * 1_000);
+    let third = repo
+        .search_album("Massive Attack", "Blue Lines", None)
+        .await
+        .expect("re-search after TTL");
+    assert_eq!(third, first);
+    assert!(
+        mock.search_texts().len() > posts_after_first,
+        "expired entry must re-search slskd"
+    );
+
+    // 3. Empty results are never cached.
+    mock.script_responses(vec![]);
+    let before_empty = mock.search_texts().len();
+    let empty_1 = repo
+        .search_album("Unknown Artist", "Nothing Here", None)
+        .await
+        .expect("empty 1");
+    assert!(empty_1.is_empty());
+    let after_empty_1 = mock.search_texts().len();
+    assert!(after_empty_1 > before_empty);
+    let empty_2 = repo
+        .search_album("Unknown Artist", "Nothing Here", None)
+        .await
+        .expect("empty 2");
+    assert!(empty_2.is_empty());
+    assert!(
+        mock.search_texts().len() > after_empty_1,
+        "empty search results must never be cached"
+    );
+
+    // 4. Error responses are never cached.
+    mock.refuse_while(Some("Disconnected"));
+    let err_1 = repo
+        .search_album("Error Artist", "Error Album", None)
+        .await
+        .expect_err("refused 1");
+    assert!(matches!(err_1, ClientError::Unavailable { .. }));
+    mock.refuse_while(None);
+    mock.script_responses(vec![album_peer("alice", "flac")]);
+    let after_err = repo
+        .search_album("Error Artist", "Error Album", None)
+        .await
+        .expect("succeeds once error clears");
+    assert!(!after_err.is_empty(), "error must never be cached");
+
+    // 5. Incomplete / timed-out searches are never cached.
+    let open_http = OpenSearchHttp::default();
+    let fast_policy = DownloadPolicy {
+        search_timeout: Duration::from_millis(5),
+        completion_grace: Duration::from_millis(5),
+        poll_interval: Duration::from_millis(2),
+        ..DownloadPolicy::default()
+    };
+    let open_repo = SlskdRepository::new(
+        SlskdClient::new(open_http.clone()),
+        "http://slskd.invalid",
+        MOCK_API_KEY,
+        std::env::temp_dir().join("slskd-unused-open-cache"),
+        fast_policy,
+        clock,
+    );
+    let first_open = open_repo
+        .search_track("Cave", "Incomplete", None)
+        .await
+        .expect("timed-out 1");
+    assert!(first_open.is_empty());
+    let starts_after_1 = open_http.started.load(Ordering::SeqCst);
+    assert!(starts_after_1 >= 1);
+    let second_open = open_repo
+        .search_track("Cave", "Incomplete", None)
+        .await
+        .expect("timed-out 2");
+    assert!(second_open.is_empty());
+    assert!(
+        open_http.started.load(Ordering::SeqCst) > starts_after_1,
+        "timed-out / incomplete search must never be cached"
     );
 }

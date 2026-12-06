@@ -31,7 +31,7 @@ use super::downloads::store::TaskRow;
 use super::landing::quality::names_format;
 use super::reason::Reason;
 use super::search_jobs::candidates::{Candidate, CandidateRefusal, MAX_PER_SOURCE, Pin};
-use super::search_jobs::pinned;
+use super::search_jobs::{JobCandidatePlan, job_candidates};
 use super::target::reasons::TrackReason;
 use super::target::{SearchTarget, Targets};
 use super::usenet::policy::{QualityTier, UsenetPolicy};
@@ -432,8 +432,17 @@ impl PluginDownloadSource {
         let index = candidate_index.max(0) as usize;
         // The automatic search review's pick of a copy a landing turned
         // down for the album is dropped: the walk below finds another.
-        if let Some(Pin::Release { identity }) =
-            pinned(&self.journal, &task, &self.tag, candidate_index).await
+        if let JobCandidatePlan::Pinned {
+            pin: Pin::Release { identity },
+            ..
+        } = job_candidates(
+            &self.journal,
+            &task,
+            &self.tag,
+            candidate_index,
+            self.policy.usenet.policy_revision,
+        )
+        .await
             && (task.picked_by_person || !skipped.blocks(&identity))
         {
             // The release a person picked from a manual search, found

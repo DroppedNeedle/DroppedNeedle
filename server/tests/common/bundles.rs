@@ -816,6 +816,7 @@ pub fn settings_closed(platform: &Platform) -> droppedneedle::settings::wiring::
             platform.http.public_no_redirect().clone(),
             &Providers::closed(),
             droppedneedle_auth::federated::settings::InstallIds::new(platform.settings.clone()),
+            platform.clock.clone(),
         )),
     )
 }

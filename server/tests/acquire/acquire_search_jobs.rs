@@ -1466,6 +1466,7 @@ async fn park_on_search(journal: &Journal, task_id: &'static str, job_id: &str) 
                 release_preferred: false,
                 edition_mode: Some(droppedneedle_acquire::edition::EditionMode::Pinned),
                 tracks_total: Some(4),
+                policy_revision: None,
                 candidates: Vec::new(),
             },
             task_id,
@@ -2589,4 +2590,1142 @@ async fn fit_other_edition_checks_cached_first_clones_across_editions_and_preser
         "parked preferred review must stay AnyOfGroup"
     );
     assert!(!parked_payload.edition_pinned());
+}
+
+fn peer_hires(username: &str, folder: &str, queue_length: i64) -> Value {
+    let files: Vec<Value> = TITLES
+        .iter()
+        .enumerate()
+        .map(|(index, (title, length))| {
+            json!({
+                "filename": format!("{folder}\\0{} {title}.flac", index + 1),
+                "size": 50_000_000,
+                "extension": "flac",
+                "bitDepth": 24,
+                "sampleRate": 96_000,
+                "length": length,
+            })
+        })
+        .collect();
+    json!({
+        "username": username,
+        "hasFreeUploadSlot": true,
+        "uploadSpeed": 1_000_000,
+        "queueLength": queue_length,
+        "fileCount": files.len(),
+        "lockedFileCount": 0,
+        "files": files,
+        "lockedFiles": [],
+        "token": 1,
+    })
+}
+
+fn peer_lossy(username: &str, folder: &str, ext: &str, bitrate: i32) -> Value {
+    let files: Vec<Value> = TITLES
+        .iter()
+        .enumerate()
+        .map(|(index, (title, length))| {
+            json!({
+                "filename": format!("{folder}\\0{} {title}.{ext}", index + 1),
+                "size": 8_000_000,
+                "extension": ext,
+                "bitRate": bitrate,
+                "length": length,
+            })
+        })
+        .collect();
+    json!({
+        "username": username,
+        "hasFreeUploadSlot": true,
+        "uploadSpeed": 1_000_000,
+        "queueLength": 0,
+        "fileCount": files.len(),
+        "lockedFileCount": 0,
+        "files": files,
+        "lockedFiles": [],
+        "token": 1,
+    })
+}
+
+async fn finish_manual_search(
+    rig: &Rig,
+    owner: &Principal,
+    release_mbid: Option<&str>,
+) -> (String, JobPayload) {
+    let mut updates = rig.events.subscribe(owner.user_id());
+    let StartOutcome::Searching(job_id) = rig
+        .jobs
+        .start(
+            owner,
+            AlbumSearch {
+                artist_name: "Massive Attack".to_owned(),
+                album_title: "Blue Lines".to_owned(),
+                year: Some(1991),
+                release_group_mbid: Some(GROUP.to_owned()),
+                release_mbid: release_mbid.map(str::to_owned),
+            },
+        )
+        .await
+        .expect("manual search starts")
+    else {
+        panic!("expected Searching");
+    };
+    tokio::time::timeout(crate::common::PATIENCE, async {
+        while rig
+            .jobs
+            .get(owner, &job_id)
+            .await
+            .expect("job reads")
+            .row
+            .status
+            == JobStatus::Searching
+        {
+            updates.next().await.expect("events open");
+        }
+    })
+    .await
+    .expect("manual search finishes");
+    let view = rig.jobs.get(owner, &job_id).await.expect("job reads");
+    assert_eq!(view.row.status, JobStatus::Completed);
+    (job_id, view.payload.expect("payload decodes"))
+}
+
+async fn fail_attempt(
+    journal: &Journal,
+    attempt_id: &str,
+    task_id: &str,
+    source: &str,
+    candidate_index: i64,
+    handle: &SourceHandle,
+    at: f64,
+) {
+    use droppedneedle_acquire::downloads::state::AttemptState;
+    let attempt_id = attempt_id.to_owned();
+    let task_id = task_id.to_owned();
+    let source = source.to_owned();
+    let job_name = handle.job_name.clone();
+    let handle_json = serde_json::to_string(handle).expect("handle encodes");
+    journal
+        .run("test.fail_attempt", move |store| {
+            store.insert_attempt(
+                &attempt_id,
+                &task_id,
+                &source,
+                candidate_index,
+                &job_name,
+                &handle_json,
+                AttemptState::Complete,
+                at,
+            )
+        })
+        .await
+        .expect("attempt journals");
+}
+
+fn slskd_source_from_worker(
+    worker: &DownloadWorker,
+) -> Arc<dyn droppedneedle_acquire::downloads::sources::DownloadSource> {
+    worker
+        .sources_now()
+        .into_iter()
+        .find(|source| source.tag() == droppedneedle_acquire::downloads::SourceTag::Soulseek)
+        .expect("slskd source configured")
+}
+
+/// A failover attempt within the 15-minute TTL reuses the next ranked
+/// candidate from the completed search job with `handle.pinned == false`
+/// and zero new slskd searches.
+#[tokio::test]
+async fn failover_reuses_fresh_search_job_candidates_without_live_search() {
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    const MINUTE: i64 = 60 * 1_000;
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![
+        peer_hires("peer_a", "@@music\\Massive Attack\\Blue Lines A", 0),
+        peer_hires("peer_b", "@@music\\Massive Attack\\Blue Lines B", 2),
+    ]);
+    let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+    let rig = rig_with(&mock, false, Arc::new(fixed_albums()), clock.clone(), None).await;
+    let owner = principal("u1");
+
+    let (job_id, payload) = finish_manual_search(&rig, &owner, Some(RELEASE)).await;
+    let peers: Vec<_> = payload
+        .candidates
+        .iter()
+        .filter_map(|c| c.view.username.as_deref())
+        .collect();
+    assert_eq!(peers, ["peer_a", "peer_b"]);
+
+    let task_id = rig
+        .jobs
+        .pick(&owner, &job_id, 0, false)
+        .await
+        .expect("pick starts task");
+    let source = slskd_source_from_worker(&rig.worker);
+    let first = source
+        .enqueue(&task_id, 0)
+        .await
+        .expect("attempt 0 enqueues");
+    assert_eq!(first.username, "peer_a");
+    assert!(first.pinned);
+    fail_attempt(
+        &rig.journal,
+        "att-0",
+        &task_id,
+        "soulseek",
+        0,
+        &first,
+        1_800_000_010.0,
+    )
+    .await;
+
+    // Advance past the 5-minute search cache TTL while staying within the
+    // 15-minute job candidate TTL, and clear mock responses so a live search
+    // could not succeed.
+    clock.advance(6 * MINUTE);
+    mock.script_responses(vec![]);
+    let searches_before = mock.search_texts().len();
+
+    let second = source
+        .enqueue(&task_id, 1)
+        .await
+        .expect("attempt 1 reuses cached peer_b");
+    assert_eq!(second.username, "peer_b");
+    assert!(!second.pinned, "failover never sets pinned");
+    assert_eq!(
+        mock.search_texts().len(),
+        searches_before,
+        "failover must spend zero new slskd searches"
+    );
+    drop(rig.staging);
+}
+
+/// Tightening `DownloadPolicy` after a search job completes invalidates its
+/// cached candidates on failover so a now-forbidden copy is never enqueued.
+#[tokio::test]
+async fn failover_invalidates_cached_candidates_after_download_policy_edit() {
+    use droppedneedle_kernel::runtime_config::sections::recipe_for_range;
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![
+        peer(
+            "peer_flac",
+            "@@music\\Massive Attack\\Blue Lines FLAC",
+            &[0, 1, 2, 3],
+        ),
+        peer_lossy(
+            "peer_mp3",
+            "@@music\\Massive Attack\\Blue Lines MP3",
+            "mp3",
+            320,
+        ),
+    ]);
+    let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+    let rig = rig_with(&mock, false, Arc::new(fixed_albums()), clock.clone(), None).await;
+    let owner = principal("u1");
+
+    let (job_id, payload) = finish_manual_search(&rig, &owner, Some(RELEASE)).await;
+    let peers: Vec<_> = payload
+        .candidates
+        .iter()
+        .filter_map(|c| c.view.username.as_deref())
+        .collect();
+    assert_eq!(peers, ["peer_flac", "peer_mp3"]);
+
+    let task_id = rig
+        .jobs
+        .pick(&owner, &job_id, 0, false)
+        .await
+        .expect("pick starts task");
+    let source = slskd_source_from_worker(&rig.worker);
+    let first = source
+        .enqueue(&task_id, 0)
+        .await
+        .expect("attempt 0 enqueues");
+    assert_eq!(first.username, "peer_flac");
+    fail_attempt(
+        &rig.journal,
+        "att-0",
+        &task_id,
+        "soulseek",
+        0,
+        &first,
+        1_800_000_010.0,
+    )
+    .await;
+
+    // Tighten DownloadPolicy to lossless-only; peer_mp3 is now forbidden.
+    save_policy(&rig.settings, |policy| {
+        policy.quality_min = "lossless".to_owned();
+        policy.quality_max = "lossless".to_owned();
+        policy.quality_recipe = recipe_for_range("lossless", "lossless", &[]);
+    });
+    mock.script_responses(vec![
+        peer_lossy(
+            "peer_mp3",
+            "@@music\\Massive Attack\\Blue Lines MP3",
+            "mp3",
+            320,
+        ),
+        peer(
+            "peer_live_flac",
+            "@@music\\Massive Attack\\Blue Lines Live",
+            &[0, 1, 2, 3],
+        ),
+    ]);
+    let searches_before = mock.search_texts().len();
+
+    let live_source = slskd_source_from_worker(&rig.worker);
+    let second = live_source
+        .enqueue(&task_id, 1)
+        .await
+        .expect("attempt 1 runs live search and picks lossless peer");
+    assert_eq!(second.username, "peer_live_flac");
+    assert!(!second.pinned);
+    assert!(
+        mock.search_texts().len() > searches_before,
+        "policy edit must invalidate cached candidates and trigger live search"
+    );
+
+    // Layer 2 defense-in-depth when revision proof is absent (`policy_revision: None`):
+    // a narrow FLAC recipe (Cd) must fall through to live search so full
+    // depth/sample-rate metadata is checked instead of trusting CandidateFile.
+    {
+        use droppedneedle_acquire::downloads::sources::DownloadSource as _;
+        use droppedneedle_acquire::slskd::{
+            DownloadPolicy as SlskdPolicy, ReqwestSlskdHttp, SlskdClient, SlskdRepository,
+        };
+        use droppedneedle_acquire::sources::SlskdSource;
+        use droppedneedle_kernel::runtime_config::sections::{
+            QualityRecipeEntry, RecipeFormat, RecipeQuality,
+        };
+
+        let narrow_policy = SlskdPolicy {
+            quality_min: "lossless".to_owned(),
+            quality_max: "lossless".to_owned(),
+            quality_recipe: vec![QualityRecipeEntry {
+                format: RecipeFormat::Flac,
+                quality: RecipeQuality::Cd,
+                min_bitrate_kbps: None,
+                max_bitrate_kbps: None,
+                bit_depth: None,
+                sample_rate_hz: None,
+            }],
+            search_timeout: std::time::Duration::from_secs(2),
+            completion_grace: std::time::Duration::from_secs(2),
+            poll_interval: std::time::Duration::from_millis(10),
+            policy_revision: None,
+        };
+        let repo = Arc::new(SlskdRepository::new(
+            SlskdClient::new(ReqwestSlskdHttp::new(
+                reqwest::Client::new(),
+                &mock.base_url(),
+                droppedneedle_testkit::slskd::MOCK_API_KEY,
+            )),
+            &mock.base_url(),
+            droppedneedle_testkit::slskd::MOCK_API_KEY,
+            rig.staging.join("unused-narrow-mount"),
+            narrow_policy,
+            clock.clone(),
+        ));
+        let narrow_source = SlskdSource::new(
+            repo,
+            rig.journal.clone(),
+            crate::common::acquire::no_targets(&rig.journal).await,
+        );
+        mock.script_responses(vec![
+            peer_hires("peer_24bit", "@@music\\Massive Attack\\Blue Lines 24", 0),
+            peer(
+                "peer_cd",
+                "@@music\\Massive Attack\\Blue Lines CD",
+                &[0, 1, 2, 3],
+            ),
+        ]);
+        let before_narrow = mock.search_texts().len();
+        let picked_cd = narrow_source
+            .enqueue(&task_id, 1)
+            .await
+            .expect("narrow FLAC recipe without revision proof falls through to live search");
+        assert_eq!(picked_cd.username, "peer_cd");
+        assert!(
+            mock.search_texts().len() > before_narrow,
+            "narrow FLAC recipe with no revision proof must run live search"
+        );
+    }
+    drop(rig.staging);
+}
+
+/// Failover skips refused candidates, respects TTL expiry (while preserving
+/// manual picks on `source_index == 0`), bypasses cached failover on partial
+/// refills, skips `candidate_index` even after cross-source hops mutate
+/// `task.source`, advances automatic review picks into `Pinned.tail` when the
+/// top pin is blocklisted, and never waives quality on Deemix `CachedFailover`.
+#[tokio::test]
+async fn failover_skips_refused_expired_and_mutated_source_initial_candidate() {
+    use droppedneedle_acquire::deemix::client::DeemixClient;
+    use droppedneedle_acquire::deemix::session::DeemixSession;
+    use droppedneedle_acquire::deemix::source::{DeemixParts, DeemixSource};
+    use droppedneedle_acquire::downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
+    use droppedneedle_acquire::downloads::sources::{DownloadSource as _, SourceError};
+    use droppedneedle_acquire::downloads::{ExpectedTrack, TaskPlan};
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_providers::Providers;
+    use droppedneedle_testkit::deemix::DeemixMock;
+    use droppedneedle_testkit::usenet::serve_loopback;
+
+    const MINUTE: i64 = 60 * 1_000;
+
+    // (a) Candidate #1 is Refused (OGG 320); failover skips it and takes peer_good.
+    {
+        let mock = MockSlskd::start().await.expect("mock starts");
+        mock.script_responses(vec![
+            peer_hires("peer_a", "@@music\\Massive Attack\\Blue Lines A", 0),
+            peer_lossy(
+                "peer_ogg",
+                "@@music\\Massive Attack\\Blue Lines OGG",
+                "ogg",
+                320,
+            ),
+            peer_hires("peer_good", "@@music\\Massive Attack\\Blue Lines Good", 3),
+        ]);
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let rig = rig_with(&mock, false, Arc::new(fixed_albums()), clock.clone(), None).await;
+        let owner = principal("u1");
+        let (job_id, payload) = finish_manual_search(&rig, &owner, Some(RELEASE)).await;
+        // Put the refused candidate at index 1 in the stored payload to verify
+        // remaining_for_source filters refused candidates regardless of position.
+        let mut reordered = payload.clone();
+        let refused_pos = reordered
+            .candidates
+            .iter()
+            .position(|c| c.is_refused())
+            .expect("ogg candidate is refused");
+        let refused_candidate = reordered.candidates.remove(refused_pos);
+        reordered.candidates.insert(1, refused_candidate);
+        for (i, c) in reordered.candidates.iter_mut().enumerate() {
+            c.view.candidate_index = i;
+        }
+        let blob = serde_json::to_string(&reordered).expect("payload encodes");
+        let job_id_sql = job_id.clone();
+        rig.journal
+            .db()
+            .write("test.reorder", move |tx| {
+                tx.execute(
+                    "UPDATE search_jobs SET candidates_blob = ?1 WHERE id = ?2",
+                    rusqlite::params![blob, job_id_sql],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("payload updates");
+
+        let task_id = rig
+            .jobs
+            .pick(&owner, &job_id, 0, false)
+            .await
+            .expect("pick starts");
+        let source = slskd_source_from_worker(&rig.worker);
+        let first = source.enqueue(&task_id, 0).await.expect("attempt 0");
+        assert_eq!(first.username, "peer_a");
+        fail_attempt(
+            &rig.journal,
+            "att-0",
+            &task_id,
+            "soulseek",
+            0,
+            &first,
+            1_800_000_010.0,
+        )
+        .await;
+        clock.advance(6 * MINUTE);
+        mock.script_responses(vec![]);
+        let searches_before = mock.search_texts().len();
+        let second = source.enqueue(&task_id, 1).await.expect("attempt 1");
+        assert_eq!(
+            second.username, "peer_good",
+            "(a) refused candidate skipped"
+        );
+        assert!(!second.pinned);
+        assert_eq!(mock.search_texts().len(), searches_before);
+        drop(rig.staging);
+    }
+
+    // (b) Advancing ManualClock > 15 min expires cached failover, while a
+    // person's explicit pick on source_index == 0 still works after 25 min.
+    {
+        let mock = MockSlskd::start().await.expect("mock starts");
+        mock.script_responses(vec![
+            peer_hires("peer_a", "@@music\\Massive Attack\\Blue Lines A", 0),
+            peer_hires("peer_b", "@@music\\Massive Attack\\Blue Lines B", 2),
+        ]);
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let rig = rig_with(&mock, false, Arc::new(fixed_albums()), clock.clone(), None).await;
+        let owner = principal("u1");
+        let (job_id, _) = finish_manual_search(&rig, &owner, Some(RELEASE)).await;
+        clock.advance(25 * MINUTE);
+        mock.script_responses(vec![peer_hires(
+            "peer_live",
+            "@@music\\Massive Attack\\Blue Lines Live",
+            0,
+        )]);
+        let task_id = rig
+            .jobs
+            .pick(&owner, &job_id, 0, false)
+            .await
+            .expect("late manual pick starts");
+        let source = slskd_source_from_worker(&rig.worker);
+        let searches_before_pick = mock.search_texts().len();
+        let first = source
+            .enqueue(&task_id, 0)
+            .await
+            .expect("manual pick ignores TTL");
+        assert_eq!(first.username, "peer_a");
+        assert!(first.pinned);
+        assert_eq!(mock.search_texts().len(), searches_before_pick);
+        fail_attempt(
+            &rig.journal,
+            "att-0",
+            &task_id,
+            "soulseek",
+            0,
+            &first,
+            1_800_001_510.0,
+        )
+        .await;
+        let searches_before_failover = mock.search_texts().len();
+        let second = source
+            .enqueue(&task_id, 1)
+            .await
+            .expect("expired failover runs live search");
+        assert_eq!(second.username, "peer_live");
+        assert!(!second.pinned);
+        assert!(
+            mock.search_texts().len() > searches_before_failover,
+            "(b) >15m expired failover must run live search"
+        );
+        drop(rig.staging);
+    }
+
+    // (c) Partial refill bypasses cached failover and runs a live search.
+    {
+        let mock = MockSlskd::start().await.expect("mock starts");
+        mock.script_responses(vec![
+            peer_hires("peer_a", "@@music\\Massive Attack\\Blue Lines A", 0),
+            peer_hires("peer_b", "@@music\\Massive Attack\\Blue Lines B", 2),
+        ]);
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let rig = rig_with(&mock, false, Arc::new(fixed_albums()), clock.clone(), None).await;
+        let owner = principal("u1");
+        let (job_id, _) = finish_manual_search(&rig, &owner, Some(RELEASE)).await;
+        let task_id = rig
+            .jobs
+            .pick(&owner, &job_id, 0, false)
+            .await
+            .expect("pick starts");
+        let source = slskd_source_from_worker(&rig.worker);
+        let first = source.enqueue(&task_id, 0).await.expect("attempt 0");
+        fail_attempt(
+            &rig.journal,
+            "att-0",
+            &task_id,
+            "soulseek",
+            0,
+            &first,
+            1_800_000_010.0,
+        )
+        .await;
+        let task_id_refill = task_id.clone();
+        rig.journal
+            .run("test.partial", move |store| {
+                store.record_import_decision(&ImportDecisionRow {
+                    task_id: task_id_refill,
+                    outcome: ImportOutcome::Partial,
+                    files_imported: 2,
+                    checks_json: "[]".to_owned(),
+                    missing_positions: "[[1,3],[1,4]]".to_owned(),
+                    decided_at: 1_800_000_020.0,
+                    ..Default::default()
+                })
+            })
+            .await
+            .expect("partial records");
+        clock.advance(6 * MINUTE);
+        mock.script_responses(vec![peer_hires(
+            "peer_refill",
+            "@@music\\Massive Attack\\Blue Lines Refill",
+            0,
+        )]);
+        let searches_before = mock.search_texts().len();
+        let second = source
+            .enqueue(&task_id, 1)
+            .await
+            .expect("refill runs live search");
+        assert_eq!(second.username, "peer_refill");
+        assert_eq!(
+            second.filenames.len(),
+            2,
+            "refill fetches only missing tracks"
+        );
+        assert!(
+            mock.search_texts().len() > searches_before,
+            "(c) partial refill must run live search"
+        );
+        drop(rig.staging);
+    }
+
+    // (d) Cross-source hop mutates task.source away from soulseek; returning to
+    // soulseek on source_index > 0 still skips candidate_index (peer_a).
+    {
+        let mock = MockSlskd::start().await.expect("mock starts");
+        mock.script_responses(vec![
+            peer_hires("peer_a", "@@music\\Massive Attack\\Blue Lines A", 0),
+            peer_hires("peer_b", "@@music\\Massive Attack\\Blue Lines B", 2),
+        ]);
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let rig = rig_with(&mock, false, Arc::new(fixed_albums()), clock.clone(), None).await;
+        let owner = principal("u1");
+        let (job_id, _) = finish_manual_search(&rig, &owner, Some(RELEASE)).await;
+        let task_id = rig
+            .jobs
+            .pick(&owner, &job_id, 0, false)
+            .await
+            .expect("pick starts");
+        let task_id_hop = task_id.clone();
+        rig.journal
+            .run("test.hop", move |store| {
+                store.set_task_source(&task_id_hop, "usenet", None, 1_800_000_010.0)
+            })
+            .await
+            .expect("task.source mutates");
+        clock.advance(6 * MINUTE);
+        mock.script_responses(vec![]);
+        let searches_before = mock.search_texts().len();
+        let source = slskd_source_from_worker(&rig.worker);
+        // No tried Soulseek attempts recorded in journal: ONLY candidate_index
+        // skipping via payload.candidates[0].view.source can prevent re-picking peer_a!
+        let second = source
+            .enqueue(&task_id, 1)
+            .await
+            .expect("returns to soulseek skipping candidate 0");
+        assert_eq!(
+            second.username, "peer_b",
+            "(d) mutated task.source must not re-pick initial candidate_index"
+        );
+        assert!(!second.pinned);
+        assert_eq!(mock.search_texts().len(), searches_before);
+        drop(rig.staging);
+    }
+
+    // (e) Automatic review pick whose pin (#0) is blocklisted advances directly
+    // into Pinned.tail (#1) with zero live search.
+    {
+        let mock = MockSlskd::start().await.expect("mock starts");
+        mock.script_responses(vec![
+            peer_hires("peer_a", "@@music\\Massive Attack\\Blue Lines A", 0),
+            peer_hires("peer_b", "@@music\\Massive Attack\\Blue Lines B", 2),
+        ]);
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let rig = rig_with(&mock, true, Arc::new(fixed_albums()), clock.clone(), None).await;
+        let task_id = "0123456789abcdef0123456789abcd21";
+        seed_task(
+            &rig.journal,
+            task_id,
+            "user",
+            Some(RELEASE),
+            1_800_000_000.0,
+        )
+        .await;
+        rig.worker.run_once(1).await;
+        looks_settle(&rig.worker).await;
+        let reviewed = rig
+            .journal
+            .read_task(task_id)
+            .await
+            .expect("task reads")
+            .expect("task exists");
+        assert_eq!(reviewed.candidate_index, Some(0));
+        assert!(!reviewed.picked_by_person);
+
+        // Blocklist peer_a's files before enqueueing attempt 0.
+        let job_id = reviewed.search_job_id.clone().expect("reviewed job");
+        let job_row = JobStore::new(rig.journal.db().clone())
+            .get(&job_id)
+            .await
+            .expect("job reads")
+            .expect("job exists");
+        let payload = JobPayload::decode(&job_row.blob).expect("payload decodes");
+        let droppedneedle_acquire::search_jobs::candidates::Pin::Soulseek {
+            username, files, ..
+        } = &payload.candidates[0].pin
+        else {
+            panic!("expected soulseek pin");
+        };
+        assert_eq!(username, "peer_a");
+        let blocked_identities: Vec<String> = files
+            .iter()
+            .map(|f| {
+                droppedneedle_acquire::downloads::quarantine::canonical_soulseek_identity(&format!(
+                    "{username}/{}",
+                    f.filename
+                ))
+            })
+            .collect();
+        rig.journal
+            .run("test.block_pin", move |store| {
+                for identity in blocked_identities {
+                    store.record_quarantine(
+                        "soulseek",
+                        &identity,
+                        "manual",
+                        None,
+                        Some(GROUP),
+                        1_800_000_010.0,
+                        86_400.0,
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .expect("blocklist seeds");
+
+        clock.advance(6 * MINUTE);
+        mock.script_responses(vec![]);
+        let searches_before = mock.search_texts().len();
+        let source = slskd_source_from_worker(&rig.worker);
+        let enqueued = source
+            .enqueue(task_id, 0)
+            .await
+            .expect("(e) blocklisted review pin advances into Pinned.tail");
+        assert_eq!(enqueued.username, "peer_b");
+        assert!(!enqueued.pinned);
+        assert_eq!(mock.search_texts().len(), searches_before);
+        drop(rig.staging);
+    }
+
+    // (f) Deemix CachedFailover never sets waived = true even when the task was
+    // picked_by_person with quality_waived = true on attempt 0.
+    {
+        let mock = DeemixMock::new();
+        mock.offer_saved_login();
+        {
+            let mut state = mock.state();
+            state.connect["settingsData"]["settings"]["overwriteFile"] = json!("y");
+            state.connect_signed_in["settingsData"]["settings"]["overwriteFile"] = json!("y");
+        }
+        let (deemix_base, _deemix_guard) =
+            serve_loopback(mock.router()).await.expect("Deemix mock");
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let scratch = AcquireDb::scratch().expect("scratch db");
+        let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+        db.add_user("u1", "U", "user").await.expect("user seeds");
+        let dir = scratch.path().parent().expect("scratch dir").to_path_buf();
+        let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+        let providers = Providers::build(
+            &platform,
+            crate::common::outbound_at("http://127.0.0.1:9").providers(),
+            droppedneedle_kernel::db::cache::CacheDb::scratch(),
+        );
+        let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+        let settings_dir = crate::common::ScratchDir::new("deemix-waive-settings");
+        let settings =
+            droppedneedle_acquire::test_support::scratch_settings(&settings_dir).expect("settings");
+        let mount = crate::common::ScratchDir::new("deemix-waive-mount");
+        let factory = HttpClientFactory::new().expect("http factory");
+        let client = DeemixClient::new(
+            factory.no_redirect().clone(),
+            &deemix_base,
+            Arc::new(DeemixSession::new()),
+            std::time::Duration::from_secs(10),
+        )
+        .expect("deemix client");
+        let source = DeemixSource::new(DeemixParts {
+            client,
+            previews: providers.previews.clone(),
+            journal: journal.clone(),
+            targets: crate::common::acquire::no_targets(&journal).await,
+            policy: settings.live(),
+            downloads_mount: mount.to_path_buf(),
+            neighbours: Arc::new(|| Some(Vec::new())),
+            clock: clock.clone(),
+            memory: Arc::default(),
+        });
+
+        let fixture_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/deemix/tracklist_album.json");
+        let tracklist_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(fixture_path).expect("fixture"))
+                .expect("json");
+        let tracks: Vec<ExpectedTrack> = tracklist_json["tracks"]
+            .as_array()
+            .expect("tracks")
+            .iter()
+            .map(|t| ExpectedTrack {
+                track_number: t["track_position"].as_i64().expect("pos"),
+                disc_number: t["disk_number"].as_i64().expect("disc"),
+                duration_seconds: t["duration"].as_f64(),
+                recording_mbid: None,
+                title: t["title_short"].as_str().map(str::to_owned),
+                release_track_mbid: None,
+                isrcs: vec![t["isrc"].as_str().expect("isrc").to_owned()],
+            })
+            .collect();
+        let task_plan = TaskPlan {
+            release_mbid: Some("rel-in-rainbows".to_owned()),
+            expected_tracks: tracks,
+            quality_waived: true,
+            ..TaskPlan::default()
+        };
+        let task_id = "t-deemix-waive";
+        journal
+            .run("test.seed_deemix", move |store| {
+                store.insert_task(
+                    &NewTask {
+                        id: task_id.to_owned(),
+                        user_id: "u1".to_owned(),
+                        artist_name: "Radiohead".to_owned(),
+                        album_title: "In Rainbows".to_owned(),
+                        release_group_mbid: "rg-in-rainbows".to_owned(),
+                        origin: "user".to_owned(),
+                        retry_count: 0,
+                    },
+                    1_800_000_000.0,
+                )?;
+                store.set_task_plan(task_id, &task_plan, 1_800_000_000.0)
+            })
+            .await
+            .expect("task seeds");
+        let cand0: droppedneedle_acquire::search_jobs::candidates::Candidate =
+            serde_json::from_value(json!({
+                "view": {
+                    "candidate_index": 0, "source": "deezer", "title": "Radiohead - In Rainbows",
+                    "tier": "refused", "note": {"code": "complete", "text": "complete"},
+                    "refusal": ["quality_outside_range"],
+                    "files": [], "file_count": 10, "size_bytes": 0,
+                },
+                "pin": {"kind": "release", "identity": "deezer:album:14880659"},
+            }))
+            .expect("cand0");
+        let cand1: droppedneedle_acquire::search_jobs::candidates::Candidate =
+            serde_json::from_value(json!({
+                "view": {
+                    "candidate_index": 1, "source": "deezer", "title": "Radiohead - In Rainbows",
+                    "tier": "recommended", "note": {"code": "complete", "text": "complete"},
+                    "refusal": [],
+                    "files": [], "file_count": 10, "size_bytes": 0,
+                },
+                "pin": {"kind": "release", "identity": "deezer:album:14880659"},
+            }))
+            .expect("cand1");
+        let jobs = JobStore::new(db.clone());
+        jobs.insert(NewJob {
+            id: "job-deemix-waive".to_owned(),
+            user_id: "u1".to_owned(),
+            artist_name: "Radiohead".to_owned(),
+            album_title: "In Rainbows".to_owned(),
+            year: Some(2007),
+            release_group_mbid: Some("rg-in-rainbows".to_owned()),
+            release_mbid: Some("rel-in-rainbows".to_owned()),
+        })
+        .await
+        .expect("job inserts");
+        let current_rev = settings.revision("download_policy");
+        jobs.finish(
+            "job-deemix-waive",
+            JobStatus::Completed,
+            JobPayload {
+                candidates: vec![cand0, cand1],
+                policy_revision: Some(current_rev),
+                ..JobPayload::default()
+            },
+            None,
+        )
+        .await
+        .expect("job finishes");
+        journal
+            .run("test.link_deemix", |store| {
+                store.link_candidate(
+                    task_id,
+                    "deezer",
+                    None,
+                    "job-deemix-waive",
+                    0,
+                    true,
+                    1_800_000_000.0,
+                )
+            })
+            .await
+            .expect("link");
+
+        // Free account only gives MP3 128; default policy requires >= MP3 320.
+        // On source_index == 1 (CachedFailover), quality_waived must NOT apply.
+        let err = source
+            .enqueue(task_id, 1)
+            .await
+            .expect_err("(f) CachedFailover must not waive quality on Deemix");
+        assert!(
+            matches!(err, SourceError::Unavailable(_)),
+            "expected Unavailable (quality refused), got {err:?}"
+        );
+        assert_eq!(mock.calls_to("/api/addToQueue").len(), 0);
+        drop(settings_dir);
+        drop(mount);
+    }
+}
+
+/// Cross-source failover from Soulseek to Deemix reuses the cached Deezer
+/// album ID from the fresh search job without calling `/api/search`.
+#[tokio::test]
+async fn cross_source_failover_reuses_cached_other_source_candidates() {
+    use droppedneedle_acquire::deemix::client::DeemixClient;
+    use droppedneedle_acquire::deemix::session::DeemixSession;
+    use droppedneedle_acquire::deemix::source::{DeemixParts, DeemixSource};
+    use droppedneedle_acquire::downloads::sources::DownloadSource as _;
+    use droppedneedle_acquire::downloads::{ExpectedTrack, TaskPlan};
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_kernel::runtime_config::sections::{DownloadPolicy, recipe_for_range};
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_providers::Providers;
+    use droppedneedle_testkit::deemix::DeemixMock;
+    use droppedneedle_testkit::usenet::serve_loopback;
+
+    let mock = DeemixMock::new();
+    mock.offer_saved_login();
+    {
+        let mut state = mock.state();
+        state.connect["settingsData"]["settings"]["overwriteFile"] = json!("y");
+        state.connect_signed_in["settingsData"]["settings"]["overwriteFile"] = json!("y");
+    }
+    let (deemix_base, _deemix_guard) = serve_loopback(mock.router()).await.expect("Deemix mock");
+    let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+    let scratch = AcquireDb::scratch().expect("scratch db");
+    let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    let dir = scratch.path().parent().expect("scratch dir").to_path_buf();
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let providers = Providers::build(
+        &platform,
+        crate::common::outbound_at("http://127.0.0.1:9").providers(),
+        droppedneedle_kernel::db::cache::CacheDb::scratch(),
+    );
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let settings_dir = crate::common::ScratchDir::new("deemix-cross-settings");
+    let settings =
+        droppedneedle_acquire::test_support::scratch_settings(&settings_dir).expect("settings");
+    // Allow MP3 128 for the free Deemix mock account.
+    let mut policy = (**settings.live::<DownloadPolicy>().read().expect("policy")).clone();
+    policy.quality_min = "low".to_owned();
+    policy.quality_recipe = recipe_for_range("low", "lossless", &[]);
+    settings.save_blocking(policy).expect("policy saves");
+
+    let mount = crate::common::ScratchDir::new("deemix-cross-mount");
+    let factory = HttpClientFactory::new().expect("http factory");
+    let client = DeemixClient::new(
+        factory.no_redirect().clone(),
+        &deemix_base,
+        Arc::new(DeemixSession::new()),
+        std::time::Duration::from_secs(10),
+    )
+    .expect("deemix client");
+    let source = DeemixSource::new(DeemixParts {
+        client,
+        previews: providers.previews.clone(),
+        journal: journal.clone(),
+        targets: crate::common::acquire::no_targets(&journal).await,
+        policy: settings.live(),
+        downloads_mount: mount.to_path_buf(),
+        neighbours: Arc::new(|| Some(Vec::new())),
+        clock: clock.clone(),
+        memory: Arc::default(),
+    });
+
+    let fixture_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/deemix/tracklist_album.json");
+    let tracklist_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture_path).expect("fixture"))
+            .expect("json");
+    let tracks: Vec<ExpectedTrack> = tracklist_json["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .map(|t| ExpectedTrack {
+            track_number: t["track_position"].as_i64().expect("pos"),
+            disc_number: t["disk_number"].as_i64().expect("disc"),
+            duration_seconds: t["duration"].as_f64(),
+            recording_mbid: None,
+            title: t["title_short"].as_str().map(str::to_owned),
+            release_track_mbid: None,
+            isrcs: vec![t["isrc"].as_str().expect("isrc").to_owned()],
+        })
+        .collect();
+    let task_plan = TaskPlan {
+        release_mbid: Some("rel-in-rainbows".to_owned()),
+        expected_tracks: tracks,
+        ..TaskPlan::default()
+    };
+    let task_id = "t-cross-source";
+    journal
+        .run("test.seed_cross", move |store| {
+            store.insert_task(
+                &NewTask {
+                    id: task_id.to_owned(),
+                    user_id: "u1".to_owned(),
+                    artist_name: "Radiohead".to_owned(),
+                    album_title: "In Rainbows".to_owned(),
+                    release_group_mbid: "rg-in-rainbows".to_owned(),
+                    origin: "user".to_owned(),
+                    retry_count: 0,
+                },
+                1_800_000_000.0,
+            )?;
+            store.set_task_plan(task_id, &task_plan, 1_800_000_000.0)
+        })
+        .await
+        .expect("task seeds");
+
+    // Search job holds Soulseek (#0) + Deezer (#1).
+    let slskd_cand: droppedneedle_acquire::search_jobs::candidates::Candidate =
+        serde_json::from_value(json!({
+            "view": {
+                "candidate_index": 0, "source": "soulseek", "title": "In Rainbows",
+                "tier": "recommended", "note": {"code": "complete", "text": "complete"},
+                "username": "peer_a", "files": [], "file_count": 10, "size_bytes": 100_000,
+            },
+            "pin": {
+                "kind": "soulseek", "username": "peer_a", "folder": "@@music\\In Rainbows",
+                "files": [{"filename": "@@music\\In Rainbows\\01.flac", "size": 10_000}],
+            },
+        }))
+        .expect("slskd cand");
+    let deezer_cand: droppedneedle_acquire::search_jobs::candidates::Candidate =
+        serde_json::from_value(json!({
+            "view": {
+                "candidate_index": 1, "source": "deezer", "title": "Radiohead - In Rainbows",
+                "tier": "recommended", "note": {"code": "complete", "text": "complete"},
+                "files": [], "file_count": 10, "size_bytes": 0,
+            },
+            "pin": {"kind": "release", "identity": "deezer:album:14880659"},
+        }))
+        .expect("deezer cand");
+    let jobs = JobStore::new(db.clone());
+    jobs.insert(NewJob {
+        id: "job-cross".to_owned(),
+        user_id: "u1".to_owned(),
+        artist_name: "Radiohead".to_owned(),
+        album_title: "In Rainbows".to_owned(),
+        year: Some(2007),
+        release_group_mbid: Some("rg-in-rainbows".to_owned()),
+        release_mbid: Some("rel-in-rainbows".to_owned()),
+    })
+    .await
+    .expect("job inserts");
+    let current_rev = settings.revision("download_policy");
+    let payload = JobPayload {
+        candidates: vec![slskd_cand, deezer_cand],
+        policy_revision: Some(current_rev),
+        ..JobPayload::default()
+    };
+    jobs.finish("job-cross", JobStatus::Completed, payload, None)
+        .await
+        .expect("job finishes");
+
+    journal
+        .run("test.link_cross", |store| {
+            store.link_candidate(
+                task_id,
+                "soulseek",
+                Some("peer_a"),
+                "job-cross",
+                0,
+                true,
+                1_800_000_000.0,
+            )
+        })
+        .await
+        .expect("link");
+
+    // Soulseek exhausted -> Deemix enters at source_index == 0 and reuses the
+    // cached Deezer album ID without calling /api/search.
+    let handle = source
+        .enqueue(task_id, 0)
+        .await
+        .expect("cross-source failover enqueues cached Deezer album");
+    assert_eq!(handle.release_identity, "deezer:album:14880659");
+    assert!(
+        !handle.pinned,
+        "cross-source cached failover must not set pinned"
+    );
+    assert_eq!(
+        mock.calls_to("/api/search").len(),
+        0,
+        "cross-source failover must not re-search Deezer"
+    );
+    assert_eq!(mock.calls_to("/api/addToQueue").len(), 1);
+    drop(settings_dir);
+    drop(mount);
+}
+
+/// Cached failover advances immediately past an offline peer to the next
+/// cached candidate in the same pass without backoff or live search.
+#[tokio::test]
+async fn cached_failover_advances_past_offline_peer_without_backoff() {
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    const MINUTE: i64 = 60 * 1_000;
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![
+        peer_hires("peer_a", "@@music\\Massive Attack\\Blue Lines A", 0),
+        peer_hires("peer_b", "@@music\\Massive Attack\\Blue Lines B", 1),
+        peer_hires("peer_c", "@@music\\Massive Attack\\Blue Lines C", 2),
+    ]);
+    let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+    let rig = rig_with(&mock, false, Arc::new(fixed_albums()), clock.clone(), None).await;
+    let owner = principal("u1");
+
+    let (job_id, payload) = finish_manual_search(&rig, &owner, Some(RELEASE)).await;
+    let peers: Vec<_> = payload
+        .candidates
+        .iter()
+        .filter_map(|c| c.view.username.as_deref())
+        .collect();
+    assert_eq!(peers, ["peer_a", "peer_b", "peer_c"]);
+
+    let task_id = rig
+        .jobs
+        .pick(&owner, &job_id, 0, false)
+        .await
+        .expect("pick starts");
+    let source = slskd_source_from_worker(&rig.worker);
+    let first = source.enqueue(&task_id, 0).await.expect("attempt 0");
+    assert_eq!(first.username, "peer_a");
+    fail_attempt(
+        &rig.journal,
+        "att-0",
+        &task_id,
+        "soulseek",
+        0,
+        &first,
+        1_800_000_010.0,
+    )
+    .await;
+
+    mock.set_offline_peers(&["peer_b"]);
+    clock.advance(6 * MINUTE);
+    mock.script_responses(vec![]);
+    let searches_before = mock.search_texts().len();
+
+    let second = source
+        .enqueue(&task_id, 1)
+        .await
+        .expect("cached failover advances past offline peer_b to peer_c");
+    assert_eq!(second.username, "peer_c");
+    assert!(!second.pinned);
+    assert_eq!(
+        mock.search_texts().len(),
+        searches_before,
+        "advancing past offline cached peer must spend zero new slskd searches"
+    );
+    drop(rig.staging);
 }

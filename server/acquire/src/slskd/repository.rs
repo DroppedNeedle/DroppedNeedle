@@ -8,8 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use droppedneedle_kernel::clock::Clock;
 use droppedneedle_library::tags::format_for_extension;
 use tokio::sync::Semaphore;
 use unicode_normalization::UnicodeNormalization;
@@ -40,6 +41,14 @@ const ARTIST_ONLY_LIMITS: SearchLimits = SearchLimits {
 
 /// What slskd's status says while it is not logged in to Soulseek.
 const NOT_LOGGED_IN: &str = "slskd is running but not logged in to the Soulseek network";
+
+/// How long one slskd query rung's complete, non-empty results stay reusable in memory.
+const SEARCH_CACHE_TTL_MS: i64 = 5 * 60 * 1_000;
+/// Cap on cached slskd query rungs before opportunistic eviction.
+const SEARCH_CACHE_CAP: usize = 128;
+
+type SearchCacheKey = (String, Option<SearchLimits>);
+type SearchCacheEntry = (i64, Vec<SearchResult>);
 
 /// Whether the `server` block of slskd's application status says it is
 /// logged in; none when the block is missing or doesn't say.
@@ -164,6 +173,8 @@ pub struct SlskdRepository<T: SlskdHttp> {
     search_permits: Arc<Semaphore>,
     enqueue_permits: Arc<Semaphore>,
     policy: DownloadPolicy,
+    clock: Arc<dyn Clock>,
+    search_cache: Mutex<HashMap<SearchCacheKey, SearchCacheEntry>>,
 }
 
 impl<T: SlskdHttp> SlskdRepository<T> {
@@ -174,6 +185,7 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         api_key: &str,
         downloads: impl Into<DownloadsFolder>,
         policy: DownloadPolicy,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             client,
@@ -185,6 +197,8 @@ impl<T: SlskdHttp> SlskdRepository<T> {
             search_permits: Arc::new(Semaphore::new(1)),
             enqueue_permits: Arc::new(Semaphore::new(1)),
             policy,
+            clock,
+            search_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -694,40 +708,87 @@ impl<T: SlskdHttp> SlskdRepository<T> {
             .map_err(|err| ClientError::transport(Service::Slskd, err.to_string()))
     }
 
-    /// Run one query rung: start the search and poll past the search
-    /// window by the completion grace. Once slskd has finished it and its
-    /// responses are read, delete it, so searches don't pile up in slskd's
-    /// search database (#735). One still running when the wait ends, or
-    /// whose read failed, is left to slskd.
+    fn cached_search(&self, key: &SearchCacheKey) -> Option<Vec<SearchResult>> {
+        let now_ms = self.clock.now_ms();
+        let guard = self
+            .search_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get(key)
+            .filter(|(expires_at_ms, _)| *expires_at_ms > now_ms)
+            .map(|(_, results)| results.clone())
+    }
+
+    fn store_cached_search(&self, key: SearchCacheKey, results: Vec<SearchResult>) {
+        let now_ms = self.clock.now_ms();
+        let expires_at_ms = now_ms.saturating_add(SEARCH_CACHE_TTL_MS);
+        let mut guard = self
+            .search_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() >= SEARCH_CACHE_CAP && !guard.contains_key(&key) {
+            guard.retain(|_, (until, _)| *until > now_ms);
+            if guard.len() >= SEARCH_CACHE_CAP
+                && let Some(evict_key) = guard
+                    .iter()
+                    .min_by_key(|(_, (until, _))| *until)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&evict_key);
+            }
+        }
+        guard.insert(key, (expires_at_ms, results));
+    }
+
+    /// Run one query rung: check the short-TTL memory cache first (without
+    /// waiting on the search semaphore), then start the search and poll past
+    /// the search window by the completion grace. Once slskd has finished it
+    /// and its responses are read, delete it, so searches don't pile up in
+    /// slskd's search database (#735). Complete, non-empty results are cached
+    /// until `SEARCH_CACHE_TTL_MS`; errors, empty responses, and incomplete
+    /// timed-out searches are never cached.
     async fn run_search(
         &self,
         query: &str,
         limits: Option<SearchLimits>,
     ) -> Result<Vec<SearchResult>, ClientError> {
+        let key = (query.to_owned(), limits);
+        if let Some(cached) = self.cached_search(&key) {
+            return Ok(cached);
+        }
         let _permit = self
             .search_permits
             .acquire()
             .await
             .map_err(|err| ClientError::transport(Service::Slskd, err.to_string()))?;
+        if let Some(cached) = self.cached_search(&key) {
+            return Ok(cached);
+        }
         let timeout = self.policy.search_timeout;
         let search = self.client.start_search(query, timeout, limits).await?;
-        let Some(results) = self.read_search(&search.id, timeout).await? else {
-            return Ok(Vec::new());
-        };
+        let (results, complete) = self.read_search(&search.id, timeout).await?;
+        if !complete {
+            return Ok(results);
+        }
         if let Err(error) = self.client.delete_search(&search.id).await {
             tracing::warn!(search_id = %search.id, %error, "slskd search not deleted");
+        }
+        if !results.is_empty() {
+            self.store_cached_search(key, results.clone());
         }
         Ok(results)
     }
 
     /// Poll one started search until it completes and read its responses,
-    /// or `None` when its window and grace pass first: slskd restarts a
-    /// search's timeout on every answer, so a slow trickle can outlast it.
+    /// returning `(results, true)` on completion or `(Vec::new(), false)` when
+    /// its window and grace pass first: slskd restarts a search's timeout on
+    /// every answer, so a slow trickle can outlast it.
     async fn read_search(
         &self,
         search_id: &str,
         timeout: std::time::Duration,
-    ) -> Result<Option<Vec<SearchResult>>, ClientError> {
+    ) -> Result<(Vec<SearchResult>, bool), ClientError> {
         let deadline = tokio::time::Instant::now() + timeout + self.policy.completion_grace;
         loop {
             if tokio::time::Instant::now() >= deadline {
@@ -736,12 +797,12 @@ impl<T: SlskdHttp> SlskdRepository<T> {
                     waited_secs = (timeout + self.policy.completion_grace).as_secs(),
                     "slskd search did not complete in time"
                 );
-                return Ok(None);
+                return Ok((Vec::new(), false));
             }
             let state = self.client.get_search_state(search_id).await?;
             if state.is_complete {
                 let responses = self.client.get_search_responses(search_id).await?;
-                return Ok(Some(parse_search_responses(&responses)));
+                return Ok((parse_search_responses(&responses), true));
             }
             tokio::time::sleep(self.policy.poll_interval).await;
         }

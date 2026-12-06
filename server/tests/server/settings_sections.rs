@@ -1242,6 +1242,7 @@ async fn live_probes_answer_honest_verdicts() {
             },
         ),
         install.clone(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
     let dead = "http://127.0.0.1:9";
     let unreachable = LiveProbes::new(
@@ -1250,6 +1251,7 @@ async fn live_probes_answer_honest_verdicts() {
         http.public_no_redirect().clone(),
         &droppedneedle_providers::Providers::closed(),
         install,
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
 
     // A server address that does not parse names no server: the media

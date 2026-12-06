@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use self::candidates::{Candidate, CandidateRefusal, Pin};
+use self::candidates::{Candidate, CandidateNoteCode, CandidateRefusal, Pin};
 use self::store::{JobPayload, JobRow, JobStatus, JobStore, NewJob, PickRefusal, PickedTask};
 use super::dispatch::DispatchOrigin;
 use super::downloads::journal::Journal;
@@ -349,6 +349,7 @@ impl SearchJobs {
             edition_mode,
             tracklist_unread: false,
         };
+        let policy_revision = self.worker.policy_revision();
         let sources = self.worker.sources_now();
         let (mut candidates, failed) = search_sources(&sources, &target, &job.id).await;
         let mut tracks_total = (!target.tracklist.is_empty()).then_some(target.tracklist.len());
@@ -382,6 +383,7 @@ impl SearchJobs {
             release_preferred: edition_mode == EditionMode::AnyOfGroup,
             edition_mode: Some(edition_mode),
             tracks_total,
+            policy_revision: Some(policy_revision),
             candidates,
         };
         match self.store.finish(&job.id, status, payload, reason).await {
@@ -768,35 +770,124 @@ fn source_label(source: &str) -> String {
         .map_or_else(|_| source.to_owned(), |tag| tag.label().to_owned())
 }
 
-/// The candidate a person picked for this task, when `source` is about to
-/// make its first attempt at it. Anything unreadable is logged and the
-/// source searches as usual.
-pub async fn pinned(
+/// How long a finished search job's ranked candidates stay reusable for
+/// failover and cross-source switches (15 minutes).
+pub const CANDIDATE_REUSE_TTL_SECONDS: f64 = 15.0 * 60.0;
+
+/// How a download source should use the search job linked to a task.
+#[derive(Debug, Clone)]
+pub enum JobCandidatePlan {
+    /// First attempt of the exact candidate selected for this source.
+    /// Carries `tail`: remaining non-refused, non-empty candidates for the
+    /// same source (used immediately on offline peer or filtered-out review
+    /// pick when `!task.picked_by_person`).
+    Pinned { pin: Pin, tail: Vec<Candidate> },
+    /// Failover (`source_index > 0`) or cross-source switch (`source_index == 0`
+    /// on another source that the same fresh search job already searched).
+    /// Contains only non-refused, non-empty candidates for `source` in ranked
+    /// order. Never waives quality (`handle.pinned = false`).
+    CachedFailover(Vec<Candidate>),
+    /// No usable cached plan (no job, expired past the TTL, policy revision
+    /// changed, undecodable, or empty for `source`).
+    LiveSearch,
+}
+
+/// Resolve how `source` should use the search job linked to `task`, if any.
+/// Anything unreadable is logged and the source searches live.
+pub async fn job_candidates(
     journal: &Journal,
     task: &TaskRow,
     source: &SourceTag,
     source_index: i64,
-) -> Option<Pin> {
-    if source_index != 0 {
-        return None;
-    }
-    let job_id = task.search_job_id.as_deref()?;
-    let index = usize::try_from(task.candidate_index?).ok()?;
+    current_policy_revision: Option<i64>,
+) -> JobCandidatePlan {
+    let Some(job_id) = task.search_job_id.as_deref() else {
+        return JobCandidatePlan::LiveSearch;
+    };
     let job = match JobStore::new(journal.db().clone()).get(job_id).await {
         Ok(job) => job,
         Err(error) => {
             tracing::warn!(task_id = %task.id, %error, "picked candidate unreadable; searching instead");
-            return None;
+            return JobCandidatePlan::LiveSearch;
         }
     };
-    let Some(payload) = job.and_then(|job| JobPayload::decode(&job.blob)) else {
+    let Some(job) = job else {
         tracing::warn!(task_id = %task.id, job_id, "picked candidate's search is gone; searching instead");
-        return None;
+        return JobCandidatePlan::LiveSearch;
     };
-    payload
-        .candidates
-        .into_iter()
-        .nth(index)
-        .filter(|candidate| *source == candidate.view.source)
-        .map(|candidate| candidate.pin)
+    let Some(payload) = JobPayload::decode(&job.blob) else {
+        tracing::warn!(task_id = %task.id, job_id, "picked candidate's search payload unreadable; searching instead");
+        return JobCandidatePlan::LiveSearch;
+    };
+    let job_time = job.completed_at.unwrap_or(job.updated_at);
+    let now = journal.db().now_unix_f64();
+    let policy_current =
+        current_policy_revision.is_none() || payload.policy_revision == current_policy_revision;
+    let fresh =
+        policy_current && now >= job_time && (now - job_time) <= CANDIDATE_REUSE_TTL_SECONDS;
+
+    let remaining_for_source = |skip_index: Option<usize>| -> Vec<Candidate> {
+        payload
+            .candidates
+            .iter()
+            .enumerate()
+            .filter(|(i, candidate)| {
+                Some(*i) != skip_index
+                    && *source == candidate.view.source
+                    && !candidate.is_refused()
+                    && !candidate.holds_nothing()
+                    && candidate.view.note.code != CandidateNoteCode::TurnedDownBefore
+            })
+            .map(|(_, candidate)| candidate.clone())
+            .collect()
+    };
+
+    if source_index == 0 {
+        let picked_index = task
+            .candidate_index
+            .and_then(|idx| usize::try_from(idx).ok());
+        if let Some(idx) = picked_index
+            && let Some(candidate) = payload.candidates.get(idx)
+            && *source == candidate.view.source
+        {
+            if !task.picked_by_person && !policy_current {
+                return JobCandidatePlan::LiveSearch;
+            }
+            let tail = if fresh {
+                remaining_for_source(Some(idx))
+            } else {
+                Vec::new()
+            };
+            return JobCandidatePlan::Pinned {
+                pin: candidate.pin.clone(),
+                tail,
+            };
+        }
+        if fresh {
+            let list = remaining_for_source(None);
+            if !list.is_empty() {
+                return JobCandidatePlan::CachedFailover(list);
+            }
+        }
+        return JobCandidatePlan::LiveSearch;
+    }
+
+    if !fresh {
+        return JobCandidatePlan::LiveSearch;
+    }
+    let skip = task
+        .candidate_index
+        .and_then(|idx| usize::try_from(idx).ok())
+        .filter(|&idx| {
+            payload
+                .candidates
+                .get(idx)
+                .is_some_and(|candidate| *source == candidate.view.source)
+        });
+    let list = remaining_for_source(skip);
+    if list.is_empty() {
+        JobCandidatePlan::LiveSearch
+    } else {
+        JobCandidatePlan::CachedFailover(list)
+    }
 }
