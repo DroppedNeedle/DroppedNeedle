@@ -99,9 +99,9 @@ pub struct SlskdSearchResponse {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SlskdEnqueueResponse {
-    #[serde(rename = "Enqueued")]
+    #[serde(rename = "Enqueued", alias = "enqueued")]
     pub enqueued: Vec<serde_json::Value>,
-    #[serde(rename = "Failed")]
+    #[serde(rename = "Failed", alias = "failed")]
     pub failed: Vec<serde_json::Value>,
 }
 
@@ -140,6 +140,16 @@ pub struct SlskdTransfer {
     pub requested_at: Option<String>,
     #[serde(default)]
     pub started_at: Option<String>,
+    #[serde(default)]
+    pub enqueued_at: Option<String>,
+    #[serde(default)]
+    pub ended_at: Option<String>,
+    #[serde(default)]
+    pub attempts: Option<i64>,
+    #[serde(default)]
+    pub next_attempt_at: Option<String>,
+    #[serde(default)]
+    pub removed: bool,
 }
 
 /// One directory of a peer's transfers.

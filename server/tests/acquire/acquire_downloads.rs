@@ -2392,3 +2392,206 @@ async fn nzb_paced_retry_after_sets_task_backoff() {
     assert_eq!(attempts().await.len(), 1, "one client job is journaled");
     assert_eq!(grabs.load(Ordering::SeqCst), 1, "the grab is sent");
 }
+
+#[test]
+fn watchdog_stalls_wedged_partial_download_at_stall_timeout() {
+    let config = WatchdogConfig::default();
+    let watchdog = Watchdog::new(config.clone());
+    let sample = PollSample {
+        elapsed_seconds: config.stall_timeout_seconds + 10.0,
+        idle_seconds: config.stall_timeout_seconds + 1.0,
+        has_active_transfer: false,
+        downloaded_bytes: 1_048_576,
+        all_terminal: false,
+        all_succeeded: false,
+        materialize_wait_seconds: 0.0,
+    };
+    assert_eq!(
+        watchdog.evaluate(&sample),
+        WatchdogOutcome::Stalled,
+        "wedged partial download with downloaded_bytes > 0 must stall at 30m, not wait 2h"
+    );
+}
+
+#[tokio::test]
+async fn poll_memory_latches_ever_materialized_and_never_started_survives_cleanup_deferral() {
+    use droppedneedle_acquire::downloads::SourceTag;
+    use droppedneedle_acquire::downloads::sources::SourceHandle;
+    use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
+    use droppedneedle_testkit::slskd::{MOCK_API_KEY, MockSlskd};
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "brief", "user").await.expect("user");
+    let dir = db.path().parent().expect("dir").to_path_buf();
+    let slskd_dir = dir.join("slskd");
+    let album_dir = slskd_dir.join("Album");
+    std::fs::create_dir_all(&album_dir).expect("album dir");
+    let on_disk = album_dir.join("01.flac");
+    std::fs::write(&on_disk, b"keep-my-file").expect("file on disk");
+
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_700_000_000_000,
+    ));
+    let db_clocked = AcquireDb::new(
+        db.db().clone(),
+        Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>,
+    );
+    let journal = Arc::new(Journal::new(db_clocked.clone(), quiet_ticks()));
+
+    let remote = r"@@music\Album\01.flac".to_owned();
+    let handle = SourceHandle {
+        username: "peer-ghost".to_owned(),
+        filenames: vec![remote.clone()],
+        sizes: vec![999_999],
+        job_name: "slskd-never-started".to_owned(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let handle_json = serde_json::to_string(&handle).expect("encode");
+
+    // Seed a Downloading task whose slskd transfer never materialized.
+    journal
+        .run("test.seed", move |store| {
+            store.insert_task(&new_task("t-ns"), 1_700_000_000.0)?;
+            store.transition_task("t-ns", TaskStatus::Downloading, 1_700_000_000.0, None)?;
+            store.insert_attempt(
+                "t-ns-a0",
+                "t-ns",
+                "soulseek",
+                0,
+                "slskd-never-started",
+                &handle_json,
+                AttemptState::Acquiring,
+                1_700_000_000.0,
+            )
+        })
+        .await
+        .expect("seed");
+
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&dir.join("settings"))
+        .expect("settings");
+    settings
+        .save_secret_blocking(SlskdConnection {
+            enabled: true,
+            url: mock.base_url(),
+            api_key: MOCK_API_KEY.into(),
+            ..SlskdConnection::default()
+        })
+        .expect("slskd saves");
+    crate::common::acquire::review_off_in(&settings);
+
+    // Make slskd fail removals so the deferral case below exercises cleanup retry.
+    mock.fail_removals(true);
+
+    let (worker, _) = crate::common::acquire::worker_over(
+        &db_clocked,
+        journal.clone(),
+        &settings,
+        slskd_dir.clone(),
+        Arc::new(crate::common::acquire::FixedAlbums::default()),
+        None,
+        droppedneedle_kernel::events::EventHub::new(),
+    )
+    .await;
+
+    // Advance past the 90s materialize timeout with populated handle.sizes and no slskd transfers.
+    clock.advance(95_000);
+    worker.run_once(1).await;
+
+    // 1. MaterializeTimeout must NOT quarantine peer-ghost in download_quarantine.
+    let quarantine = journal
+        .read("test.q", |store| store.list_quarantine())
+        .await
+        .expect("quarantine");
+    assert!(
+        quarantine.is_empty(),
+        "NeverStarted / MaterializeTimeout must not poison download_quarantine: {quarantine:?}"
+    );
+    // 2. The file on disk must NOT be deleted by NeverStarted cleanup!
+    assert!(
+        on_disk.is_file(),
+        "NeverStarted cleanup must never call discard or delete files on disk"
+    );
+
+    // 3. Explicit deferral test: seed a second NeverStarted CleanupPending attempt whose abort
+    // fails once, verify error_code stays 'never_started', then retry succeeds without deleting on_disk.
+    let on_disk_2 = album_dir.join("02.flac");
+    std::fs::write(&on_disk_2, b"keep-after-defer").expect("file 2 on disk");
+    let remote2 = r"@@music\Album\02.flac".to_owned();
+    mock.inject_transfer_progress(
+        "peer-defer",
+        &remote2,
+        16,
+        0,
+        "Queued, Remotely",
+        None,
+        None,
+    );
+    let handle2 = SourceHandle {
+        username: "peer-defer".to_owned(),
+        filenames: vec![remote2.clone()],
+        sizes: vec![16],
+        job_name: "slskd-ns-defer".to_owned(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let handle2_json = serde_json::to_string(&handle2).expect("encode");
+    journal
+        .run("test.seed_defer", move |store| {
+            store.insert_task(&new_task("t-ns-defer"), 1_700_000_000.0)?;
+            store.transition_task("t-ns-defer", TaskStatus::Failed, 1_700_000_000.0, None)?;
+            store.insert_attempt(
+                "t-ns-defer-a0",
+                "t-ns-defer",
+                "soulseek",
+                0,
+                "slskd-ns-defer",
+                &handle2_json,
+                AttemptState::CleanupPending,
+                1_700_000_000.0,
+            )?;
+            let moved = store.transition_attempt(
+                "t-ns-defer-a0",
+                1,
+                AttemptState::CleanupPending,
+                1_700_000_000.0,
+                Some(AttemptDisposition::Discard),
+                Some(Reason::NeverStarted.code()),
+                true,
+            )?;
+            assert!(moved.is_some(), "seed transition must stamp never_started");
+            Ok(())
+        })
+        .await
+        .expect("seed defer");
+
+    // Pass 1: fail_removals=true -> abort fails -> defers, preserving error_code = 'never_started'.
+    worker.run_once(2).await;
+    let deferred = journal.read_attempts("t-ns-defer").await.expect("attempts");
+    assert_eq!(deferred[0].state, AttemptState::CleanupPending);
+    assert_eq!(
+        deferred[0].error_code.as_deref(),
+        Some(Reason::NeverStarted.code()),
+        "cleanup deferral must preserve never_started error_code"
+    );
+    assert!(on_disk_2.is_file(), "file stays during deferral");
+
+    // Pass 2: removals succeed, make attempt due -> completes via abort without deleting on_disk_2!
+    mock.fail_removals(false);
+    db_clocked
+        .write("test.due", |tx| {
+            tx.execute(
+                "UPDATE download_attempts SET next_retry_at = 0 WHERE id = 't-ns-defer-a0'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("due");
+    worker.run_once(3).await;
+    let done = journal.read_attempts("t-ns-defer").await.expect("attempts");
+    assert_eq!(done[0].state, AttemptState::Complete);
+    assert!(
+        on_disk_2.is_file(),
+        "retried NeverStarted cleanup must still use abort and never delete files on disk"
+    );
+}

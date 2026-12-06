@@ -178,6 +178,32 @@ impl Journal {
         .await
     }
 
+    /// Stored handles of active or preserved Soulseek attempts excluding
+    /// `exclude_job_name` (when non-empty).
+    pub async fn read_active_slskd_handles(
+        &self,
+        exclude_job_name: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        let exclude = exclude_job_name.to_owned();
+        self.read("downloads.active_slskd_handles", move |store| {
+            store.active_slskd_handles(&exclude)
+        })
+        .await
+    }
+
+    /// Wait-spending deferred landing decision count for one attempt.
+    pub async fn read_deferred_decision_count(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+    ) -> Result<u32, StoreError> {
+        let (task_id, attempt_id) = (task_id.to_owned(), attempt_id.to_owned());
+        self.read("downloads.deferred_decisions", move |store| {
+            store.deferred_decision_count(&task_id, &attempt_id)
+        })
+        .await
+    }
+
     /// Stored handles of Soulseek copies a landing turned down as the wrong
     /// album for one album (see [`DownloadStore::album_wrong_album_copies`]).
     pub async fn read_wrong_album_copies(

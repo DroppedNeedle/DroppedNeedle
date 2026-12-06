@@ -7,9 +7,7 @@ use std::sync::Arc;
 use super::{DownloadWorker, Pass, handled_count, live_attempt};
 use crate::downloads::quarantine::{QUARANTINE_TTL_SECONDS, QuarantineReason, failover_identities};
 use crate::downloads::source_tag::SourceTag;
-use crate::downloads::sources::{
-    DownloadSource, OrphanOwnership, SourceError, SourceHandle, TransferProgress,
-};
+use crate::downloads::sources::{DownloadSource, SourceError, SourceHandle, TransferProgress};
 use crate::downloads::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, TaskOutcome, TaskRow};
 use crate::downloads::watchdog::{PollSample, WatchdogOutcome};
@@ -77,6 +75,11 @@ pub(super) struct PollMemory {
     /// A poll since the batch was last active reported it waiting in its
     /// client's own queue, or this run has not yet seen it active there.
     pub(super) waited_at_client: bool,
+    /// Latched true once the client has ever materialized a transfer for this
+    /// attempt (or bytes moved, or the source keeps a local queue), so a later
+    /// empty/zero-byte poll (e.g. slskd `Removed=1`) never trips
+    /// `MaterializeTimeout`.
+    pub(super) ever_materialized: bool,
 }
 
 impl PollMemory {
@@ -85,25 +88,32 @@ impl PollMemory {
     /// batch in a queue the client keeps for itself may have waited there
     /// all the while the worker was away, so it counts as waiting until it
     /// turns active.
-    fn reseeded(enqueued_at: f64, last_polled_at: f64, source: &dyn DownloadSource) -> Self {
+    fn reseeded(
+        enqueued_at: f64,
+        last_polled_at: f64,
+        downloaded_bytes: u64,
+        source: &dyn DownloadSource,
+    ) -> Self {
         // The preferred-quality wait starts again from the last poll: when
         // it began is not stored.
         Self {
             enqueued_at,
-            last_bytes: 0,
+            last_bytes: downloaded_bytes,
             last_move_at: last_polled_at,
             give_way_from: last_polled_at,
             waited_at_client: source.queue_is_local(),
+            ever_materialized: downloaded_bytes > 0 || source.queue_is_local(),
         }
     }
 
     /// Take one poll's progress into the memory and turn it into the
     /// watchdog's sample. Growing bytes count as movement, and so does a
     /// batch turning active after it waited in its client's own queue, so
-    /// that wait is not read as a stall. A batch exists, rather than never
-    /// started, once slskd reports a Soulseek transfer's size (it waits at
-    /// the peer) or the client says, or last said, that it holds it in its
-    /// queue.
+    /// that wait is not read as a stall. Once materialized (a Soulseek
+    /// transfer reports a size, bytes move, a transfer turns active, or the
+    /// client reports holding it in its queue), `ever_materialized` latches
+    /// true and `downloaded_bytes` stays monotonic so a momentary empty poll
+    /// never triggers `MaterializeTimeout` or `GiveWay`.
     fn sample(&mut self, progress: &TransferProgress, now: f64, soulseek: bool) -> PollSample {
         if progress.downloaded_bytes > self.last_bytes {
             self.last_move_at = now;
@@ -117,19 +127,25 @@ impl PollMemory {
         } else if progress.queued_at_client {
             self.waited_at_client = true;
         }
-        let materialized = (soulseek && progress.total_bytes.is_some())
+        if (soulseek && progress.total_bytes.is_some())
+            || progress.downloaded_bytes > 0
+            || progress.has_active_transfer
             || progress.queued_at_client
-            || self.waited_at_client;
+            || self.waited_at_client
+        {
+            self.ever_materialized = true;
+        }
         PollSample {
             elapsed_seconds: now - self.enqueued_at,
             idle_seconds: now - self.last_move_at,
             has_active_transfer: progress.has_active_transfer,
-            downloaded_bytes: progress.downloaded_bytes,
+            downloaded_bytes: self.last_bytes,
             all_terminal: progress.all_terminal,
             all_succeeded: progress.all_succeeded,
-            materialize_wait_seconds: if progress.downloaded_bytes == 0
+            materialize_wait_seconds: if !self.ever_materialized
+                && self.last_bytes == 0
+                && progress.downloaded_bytes == 0
                 && !progress.has_active_transfer
-                && !materialized
             {
                 now - self.enqueued_at
             } else {
@@ -140,12 +156,15 @@ impl PollMemory {
 }
 
 /// The blocklist a verdict that fails a copy over files it under. A wait
-/// or a stall in a queue the client keeps for itself says nothing against
-/// the copy, so it files none there.
+/// or a stall in a queue the client keeps for itself, or a transfer that
+/// never materialized, says nothing against the copy, so it files none there.
 fn verdict_quarantine(
     outcome: WatchdogOutcome,
     source: &dyn DownloadSource,
 ) -> Option<QuarantineReason> {
+    if outcome == WatchdogOutcome::MaterializeTimeout {
+        return None;
+    }
     let local_wait = matches!(
         outcome,
         WatchdogOutcome::QueuedTimeout | WatchdogOutcome::Stalled
@@ -185,12 +204,21 @@ impl DownloadWorker {
         // Grouped by the source of each task's live attempt, the client its
         // poll asks.
         let mut rounds: HashMap<Option<SourceTag>, Vec<&TaskRow>> = HashMap::new();
+        let mut live_attempt_ids: HashSet<String> = HashSet::new();
+        let mut all_attempts_read = true;
         for task in &tasks {
             let Some(attempts) = self.attempts(&task.id).await else {
+                all_attempts_read = false;
                 continue;
             };
+            for attempt in &attempts {
+                live_attempt_ids.insert(attempt.row.id.clone());
+            }
             let tag = live_attempt(&attempts).map(|attempt| attempt.row.source.clone());
             rounds.entry(tag).or_default().push(task);
+        }
+        if all_attempts_read && let Ok(mut waits) = self.landing_waits.lock() {
+            waits.retain(|attempt_id, _| live_attempt_ids.contains(attempt_id));
         }
         futures_util::future::join_all(
             rounds
@@ -256,13 +284,16 @@ impl DownloadWorker {
             // A read failure is not "no attempt": leave the task alone.
             return Polled::Answered;
         };
-        if task.status == TaskStatus::Processing
-            && live_attempt(&attempts).is_none()
-            && self.resume_landing(pass, task, &attempts).await
-        {
-            // A landing the last process left running (a reimport whose
-            // attempt is no longer live) picks up again instead of the
-            // task being requeued for a fresh download.
+        if task.status == TaskStatus::Processing {
+            if !self.resume_landing(pass, task, &attempts).await {
+                // No handle-bearing attempt exists at all: back to queued for a
+                // fresh enqueue.
+                let task_id = task.id.clone();
+                self.step("downloads.requeue", move |store| {
+                    store.transition_task(&task_id, TaskStatus::Queued, now, None)
+                })
+                .await;
+            }
             return Polled::Answered;
         }
         let Some(attempt) = live_attempt(&attempts).cloned() else {
@@ -372,6 +403,7 @@ impl DownloadWorker {
         PollMemory::reseeded(
             attempt.created_at,
             task.last_polled_at.unwrap_or(now),
+            task.downloaded_bytes.max(0) as u64,
             source,
         )
     }
@@ -411,6 +443,19 @@ impl DownloadWorker {
             }
             WatchdogOutcome::Completed => {
                 self.start_landing(task, attempt, source, handle, now).await;
+                return;
+            }
+            WatchdogOutcome::Terminal
+                if attempt.source == SourceTag::Soulseek
+                    && progress.files_completed > 0
+                    && !progress.succeeded_filenames.is_empty() =>
+            {
+                if pass.library.is_some() {
+                    self.touch_poll(&task.id, now).await;
+                } else {
+                    self.record_progress(pass, task, &progress).await;
+                    self.start_landing(task, attempt, source, handle, now).await;
+                }
                 return;
             }
             WatchdogOutcome::Terminal => (
@@ -522,16 +567,16 @@ impl DownloadWorker {
 
     /// Fail one attempt over to the next candidate: blocklist the failed
     /// release under `quarantine` (never for a reason that says nothing
-    /// against the source), discard client records, then settle the attempt
-    /// and requeue the task in one write so the next pass enqueues the
-    /// following candidate.
+    /// against the source), hand the attempt to `cleanup_pass` for deferred
+    /// discard, and requeue the task in one write so the next pass enqueues
+    /// the following candidate without stalling `poll_round` on client DELETEs.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn fail_over(
         &self,
         now: f64,
         task: &TaskRow,
         attempt: &AttemptRow,
-        source: &Arc<dyn DownloadSource>,
+        _source: &Arc<dyn DownloadSource>,
         handle: &SourceHandle,
         outcome: TaskOutcome<'_>,
         quarantine: Option<QuarantineReason>,
@@ -542,42 +587,19 @@ impl DownloadWorker {
             self.quarantine_failed(task, attempt, handle, quarantine, outcome, now)
                 .await;
         }
-        let settled_state = match self.ownership.bundles_settled(&task.id).await {
-            Ok(true) => match source.discard(handle).await {
-                Ok(_) => AttemptState::Complete,
-                Err(error) => {
-                    tracing::warn!(task_id = %task.id, %error, "discard failed; cleanup will retry");
-                    AttemptState::CleanupPending
-                }
-            },
-            Ok(false) => {
-                tracing::info!(
-                    task_id = %task.id,
-                    "discard deferred during fail-over: publisher bundle not yet settled"
-                );
-                AttemptState::CleanupPending
-            }
-            Err(error) => {
-                tracing::warn!(
-                    task_id = %task.id,
-                    %error,
-                    "discard deferred during fail-over: publish ownership unreadable"
-                );
-                AttemptState::CleanupPending
-            }
-        };
         let attempt_id = attempt.id.clone();
         let revision = attempt.row_revision;
         let task_id = task.id.clone();
         let (reason, text) = (outcome.reason, outcome.text.to_owned());
+        let error_code = (reason == Reason::NeverStarted).then_some(Reason::NeverStarted.code());
         self.step("downloads.fail_over", move |store| {
             store.transition_attempt(
                 &attempt_id,
                 revision,
-                settled_state,
+                AttemptState::CleanupPending,
                 now,
                 Some(AttemptDisposition::Discard),
-                None,
+                error_code,
                 true,
             )?;
             store.transition_task(
@@ -590,6 +612,9 @@ impl DownloadWorker {
         .await;
         if let Ok(mut cache) = self.poll_cache.lock() {
             cache.remove(&task.id);
+        }
+        if let Ok(mut waits) = self.landing_waits.lock() {
+            waits.remove(&attempt.id);
         }
     }
 
@@ -731,6 +756,7 @@ mod tests {
             last_move_at: 0.0,
             give_way_from: 0.0,
             waited_at_client: false,
+            ever_materialized: false,
         }
     }
 
@@ -800,7 +826,7 @@ mod tests {
 
         // After the worker was away, a batch there may have waited in its
         // queue all along: turning active starts its stall clock.
-        let mut memory = PollMemory::reseeded(0.0, 10.0 * MINUTE, &local);
+        let mut memory = PollMemory::reseeded(0.0, 10.0 * MINUTE, 0, &local);
         assert_eq!(judge(&local, &mut memory, started(), 150.0, false).0, go_on);
 
         let mut memory = enqueued();
@@ -818,7 +844,7 @@ mod tests {
         );
 
         let elsewhere = Queue { local: false };
-        let mut memory = PollMemory::reseeded(0.0, 10.0 * MINUTE, &elsewhere);
+        let mut memory = PollMemory::reseeded(0.0, 10.0 * MINUTE, 0, &elsewhere);
         assert_eq!(
             judge(&elsewhere, &mut memory, started(), 150.0, false),
             (WatchdogOutcome::Stalled, blocklist)
@@ -832,7 +858,27 @@ mod tests {
                 2.0,
                 false
             ),
-            (WatchdogOutcome::MaterializeTimeout, blocklist)
+            (WatchdogOutcome::MaterializeTimeout, None)
+        );
+        // Once bytes move, a subsequent zero-byte empty poll never fires MaterializeTimeout.
+        let mut memory = enqueued();
+        let moved = TransferProgress {
+            downloaded_bytes: 1024,
+            total_bytes: Some(2048),
+            has_active_transfer: true,
+            ..Default::default()
+        };
+        assert_eq!(judge(&elsewhere, &mut memory, moved, 1.0, true).0, go_on);
+        assert_eq!(
+            judge(
+                &elsewhere,
+                &mut memory,
+                TransferProgress::default(),
+                5.0,
+                true
+            )
+            .0,
+            go_on
         );
         let mut memory = enqueued();
         assert_eq!(

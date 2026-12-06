@@ -142,7 +142,7 @@ impl Watchdog {
         {
             return WatchdogOutcome::GiveWay;
         }
-        if sample.has_active_transfer {
+        if sample.has_active_transfer || sample.downloaded_bytes > 0 {
             if sample.idle_seconds >= self.config.stall_timeout_seconds {
                 return WatchdogOutcome::Stalled;
             }

@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use unicode_normalization::UnicodeNormalization as _;
 
 use super::client_error::ClientError;
 use super::downloads::TrackPosition;
@@ -555,18 +556,108 @@ impl SlskdSource {
             username: handle.username,
             filenames: handle.filenames,
             pinned: pinned_pick,
+            enqueued_at_ms: Some(self.journal.db().clock().now_ms()),
             ..SourceHandle::new(SourceTag::Soulseek)
         })
     }
 
     async fn progress(&self, handle: &SourceHandle) -> Result<TransferProgress, SourceError> {
         let repo_handle =
-            super::slskd::repository::TaskHandle::new(&handle.username, handle.filenames.clone());
+            super::slskd::repository::TaskHandle::new(&handle.username, handle.filenames.clone())
+                .with_sizes(handle.sizes.clone())
+                .with_enqueued_at_ms(handle.enqueued_at_ms);
         let status = self
             .repo
             .get_status(&repo_handle)
             .await
             .map_err(client_error)?;
+
+        if status.status != "completed"
+            && !status.has_active_transfer
+            && handle.sizes.len() == handle.filenames.len()
+        {
+            let is_audio = |filename: &str| {
+                droppedneedle_library::tags::format_for_extension(
+                    &super::slskd::extension_from_filename(filename),
+                )
+                .is_some()
+            };
+            let audio_entries: Vec<(&str, i64)> = handle
+                .filenames
+                .iter()
+                .zip(handle.sizes.iter().copied())
+                .filter(|(name, _)| is_audio(name))
+                .map(|(name, size)| (name.as_str(), size))
+                .collect();
+            let missing_records =
+                status.audio_matched < status.files_total && status.files_failed == 0;
+            if status.files_total > 0
+                && audio_entries.len() == status.files_total
+                && audio_entries.iter().all(|(_, size)| *size > 0)
+                && missing_records
+            {
+                let mut resolved_paths: HashSet<PathBuf> =
+                    HashSet::with_capacity(audio_entries.len());
+                let mut all_verified = true;
+                for &(filename, expected_size) in &audio_entries {
+                    match self
+                        .repo
+                        .get_file_path_exact(&repo_handle, filename, expected_size)
+                        .await
+                    {
+                        Ok(Some(path)) => {
+                            if !resolved_paths.insert(path) {
+                                all_verified = false;
+                                break;
+                            }
+                        }
+                        Ok(None) => {
+                            all_verified = false;
+                            break;
+                        }
+                        Err(error) => {
+                            tracing::debug!(
+                                peer = %handle.username,
+                                %error,
+                                "slskd disk verification error; failing closed"
+                            );
+                            all_verified = false;
+                            break;
+                        }
+                    }
+                }
+                if all_verified && resolved_paths.len() == audio_entries.len() {
+                    tracing::info!(
+                        peer = %handle.username,
+                        files = audio_entries.len(),
+                        "slskd transfers cleared; verified all audio files on disk"
+                    );
+                    let total_bytes: u64 = audio_entries
+                        .iter()
+                        .map(|(_, size)| *size as u64)
+                        .fold(0_u64, u64::saturating_add);
+                    let audio_count = u32::try_from(audio_entries.len()).unwrap_or(u32::MAX);
+                    return Ok(TransferProgress {
+                        all_terminal: true,
+                        all_succeeded: true,
+                        has_active_transfer: false,
+                        downloaded_bytes: total_bytes,
+                        succeeded_filenames: audio_entries
+                            .into_iter()
+                            .map(|(name, _)| name.to_owned())
+                            .collect(),
+                        queue_position_start: None,
+                        queue_position_end: None,
+                        total_bytes: Some(total_bytes),
+                        files_total: audio_count,
+                        files_completed: audio_count,
+                        files_failed: 0,
+                        queued_at_client: false,
+                    });
+                }
+            }
+        }
+
         let all_terminal = matches!(status.status.as_str(), "completed" | "partial" | "failed");
         Ok(TransferProgress {
             all_terminal,
@@ -640,6 +731,40 @@ impl SlskdSource {
                 })
         };
 
+        // When no landing-recorded paths exist, protect files referenced by
+        // active or preserved sibling Soulseek attempts (both exact peer+path
+        // and cross-peer shared `{mount}/{leaf_dir}/{basename}` layout).
+        let (protected_exact, protected_leaf) = if read.is_none() {
+            let mut exact: HashSet<(String, String)> = HashSet::new();
+            let mut leaf: HashSet<(String, String)> = HashSet::new();
+            let siblings = self
+                .journal
+                .read_active_slskd_handles(&handle.job_name)
+                .await
+                .map_err(|error| SourceError::LocalFault(error.to_string()))?;
+            for json in siblings {
+                match serde_json::from_str::<SourceHandle>(&json) {
+                    Ok(sib) => {
+                        for f in &sib.filenames {
+                            exact.insert((
+                                sib.username.clone(),
+                                super::slskd::repository::exact_transfer_path(f),
+                            ));
+                            if let Some(key) = remote_leaf_key(f) {
+                                leaf.insert(key);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "active slskd sibling handle does not decode");
+                    }
+                }
+            }
+            (exact, leaf)
+        } else {
+            (HashSet::new(), HashSet::new())
+        };
+
         let removed = tokio::task::spawn_blocking(move || -> Result<(), std::io::Error> {
             let real_mount = match downloads_folder.resolve() {
                 Ok(real) => real,
@@ -664,7 +789,18 @@ impl SlskdSource {
             for (filename, size) in &files {
                 let located = match &read {
                     Some(read) => read.get(filename).cloned(),
-                    None => locator.locate_for_removal(&username, filename, *size)?,
+                    None => {
+                        let owned_by_sibling = protected_exact.contains(&(
+                            username.clone(),
+                            super::slskd::repository::exact_transfer_path(filename),
+                        )) || remote_leaf_key(filename)
+                            .is_some_and(|key| protected_leaf.contains(&key));
+                        if owned_by_sibling {
+                            None
+                        } else {
+                            locator.locate_for_removal(&username, filename, *size)?
+                        }
+                    }
                 };
                 let Some(located) = located else {
                     continue;
@@ -755,6 +891,25 @@ impl SlskdSource {
             super::slskd::repository::TaskHandle::new(&handle.username, handle.filenames.clone());
         self.repo.abort(&repo_handle).await.map_err(client_error)
     }
+}
+
+/// Normalized `(leaf_dir, basename)` key for cross-peer sibling protection
+/// under slskd's default `{mount}/{leaf_dir}/{basename}` layout.
+fn remote_leaf_key(remote_filename: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = remote_filename
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    let basename = *parts.last()?;
+    let leaf_dir = if parts.len() >= 2 {
+        parts[parts.len() - 2]
+    } else {
+        ""
+    };
+    Some((
+        leaf_dir.nfc().collect::<String>().to_lowercase(),
+        basename.nfc().collect::<String>().to_lowercase(),
+    ))
 }
 
 impl DownloadSource for SlskdSource {

@@ -200,6 +200,8 @@ pub struct DownloadWorker {
     plugins: Arc<droppedneedle_plugins::host::PluginHost>,
     /// Finished downloads are imported through the landing.
     landing: Arc<LandingService>,
+    /// Wait-spending deferred landing passes per attempt id, seeded from
+    /// `download_import_decisions` on cache miss so budgets survive restarts.
     landing_waits: Mutex<HashMap<String, u32>>,
     /// Tasks whose landing runs right now, off the pass. The poll and
     /// enqueue passes leave them alone.

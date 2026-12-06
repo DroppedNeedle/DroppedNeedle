@@ -72,6 +72,41 @@ impl Locator {
         remote_filename: &str,
         size: Option<i64>,
     ) -> Option<PathBuf> {
+        self.locate_file_inner(username, remote_filename, size, false)
+    }
+
+    /// Resolve a finished transfer inside the mounted slskd downloads
+    /// directory, strictly requiring a regular non-symlink file whose byte
+    /// length matches `expected_size` exactly. Fails closed on non-positive
+    /// sizes, metadata errors, symlinks, or truncated/size-mismatched files.
+    #[must_use]
+    pub fn locate_file_exact(
+        &self,
+        username: &str,
+        remote_filename: &str,
+        expected_size: i64,
+    ) -> Option<PathBuf> {
+        if expected_size <= 0 {
+            return None;
+        }
+        let path = self.locate_file_inner(username, remote_filename, Some(expected_size), true)?;
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.file_type().is_file()
+            || meta.file_type().is_symlink()
+            || meta.len() != expected_size as u64
+        {
+            return None;
+        }
+        Some(path)
+    }
+
+    fn locate_file_inner(
+        &self,
+        username: &str,
+        remote_filename: &str,
+        size: Option<i64>,
+        require_exact_size: bool,
+    ) -> Option<PathBuf> {
         let parts: Vec<&str> = remote_filename
             .split(['/', '\\'])
             .filter(|part| !part.is_empty() && *part != ".")
@@ -101,13 +136,14 @@ impl Locator {
             // With a known expected size a byte-mismatched same-named file
             // is a stale leftover from another peer's folder (issue #397).
             // Unknown size keeps the old name-only behavior, as does an
-            // unreadable size (fail open; the verifier owns that file).
+            // unreadable size (fail open; the verifier owns that file), unless
+            // exact-size verification is requested (which fails closed).
             match expected_size {
-                None => true,
+                None => !require_exact_size,
                 Some(want) => candidate
                     .metadata()
                     .map(|meta| meta.len() as i64 == want)
-                    .unwrap_or(true),
+                    .unwrap_or(!require_exact_size),
             }
         };
         let find_direct_exact = |directory: &Path| -> Option<PathBuf> {
@@ -151,7 +187,18 @@ impl Locator {
         };
         if let Some(root) = &user_root
             && let Some(hit) = walk_find_preferring_parents(root, &mount, &parts, &|entry| {
-                entry.file_name() == basename
+                if entry.file_name() != basename {
+                    return false;
+                }
+                if require_exact_size {
+                    expected_size.is_some_and(|want| {
+                        entry
+                            .metadata()
+                            .is_ok_and(|meta| meta.is_file() && meta.len() as i64 == want)
+                    })
+                } else {
+                    true
+                }
             })
         {
             return Some(hit);
@@ -272,6 +319,7 @@ impl Locator {
                 basename,
                 &normalised_basename,
                 expected_size,
+                require_exact_size,
                 &mut budget,
             ) {
                 AliasOutcome::Hit(path) => return Some(path),
@@ -289,6 +337,7 @@ impl Locator {
             basename,
             &normalised_basename,
             expected_size,
+            require_exact_size,
             &mut budget,
         ) {
             AliasOutcome::Hit(path) => return Some(path),
@@ -316,7 +365,7 @@ impl Locator {
                 &mount,
                 &expected_key,
                 expected_size,
-                false,
+                require_exact_size,
                 &mut budget,
             ) {
                 AliasOutcome::Hit(path) => return Some(path),
@@ -1311,6 +1360,7 @@ fn fill_chunk(file: &mut std::fs::File, chunk: &mut [u8]) -> std::io::Result<usi
     Ok(filled)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk_find_normalised(
     root: &Path,
     mount: &Path,
@@ -1318,6 +1368,7 @@ fn walk_find_normalised(
     basename: &str,
     normalised_basename: &str,
     expected_size: Option<i64>,
+    require_exact_size: bool,
     budget: &mut EntryBudget,
 ) -> AliasOutcome {
     let root = match root.canonicalize() {
@@ -1373,7 +1424,7 @@ fn walk_find_normalised(
         }
     }
     match pick_unique_preferring_parents(mount, matches, parts) {
-        AliasOutcome::NotFound if expected_size.is_some() => {
+        AliasOutcome::NotFound if expected_size.is_some() && !require_exact_size => {
             pick_unique_preferring_parents(mount, ungated, parts)
         }
         outcome => outcome,

@@ -3040,3 +3040,174 @@ fn acquire_source_gates() {
         found.join("\n")
     );
 }
+
+#[tokio::test]
+async fn slskd_progress_verifies_audio_on_disk_when_transfers_vanish() {
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-disk-fallback");
+    let mount = dir.join("downloads");
+    let album = mount.join("Album");
+    std::fs::create_dir_all(&album).expect("album dir");
+    std::fs::write(album.join("01 One.flac"), b"1234567890").expect("track 1");
+    std::fs::write(album.join("02 Two.flac"), b"abcdefghijkl").expect("track 2");
+
+    let journal = journal_with_task("t-disk-fallback", "Artist", "Album").await;
+    let targets = no_targets(&journal).await;
+    let source = slskd_source_for(&mock, mount.clone(), journal.clone(), targets.clone());
+
+    let f1 = r"@@music\Album\01 One.flac".to_owned();
+    let f2 = r"@@music\Album\02 Two.flac".to_owned();
+    // 0 transfers in slskd, distinct exact-size non-symlink audio files on disk -> completed!
+    let handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![f1.clone(), f2.clone()],
+        sizes: vec![10, 12],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let progress = source.poll(&handle).await.expect("poll succeeds");
+    assert!(progress.all_terminal, "disk fallback marks terminal");
+    assert!(progress.all_succeeded, "disk fallback marks succeeded");
+    assert_eq!(progress.files_completed, 2);
+    assert_eq!(progress.files_failed, 0);
+    assert_eq!(progress.downloaded_bytes, 22);
+    assert_eq!(progress.total_bytes, Some(22));
+    assert_eq!(progress.succeeded_filenames, vec![f1.clone(), f2.clone()]);
+
+    // Short handle.sizes (sizes.len() < filenames.len()) must fail closed.
+    let short_sizes = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![f1.clone(), f2.clone()],
+        sizes: vec![10],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let p_short = source.poll(&short_sizes).await.expect("poll succeeds");
+    assert!(!p_short.all_terminal, "short sizes must not upgrade");
+
+    // Truncated file under {mount}/{username}/ must fail closed.
+    let user_dir = mount.join("trunc_peer/StubAlbum");
+    std::fs::create_dir_all(&user_dir).expect("user dir");
+    std::fs::write(user_dir.join("01 Stub.flac"), b"short").expect("stub");
+    let stub_handle = SourceHandle {
+        username: "trunc_peer".to_owned(),
+        filenames: vec![r"@@music\StubAlbum\01 Stub.flac".to_owned()],
+        sizes: vec![100],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let p_stub = source.poll(&stub_handle).await.expect("poll succeeds");
+    assert!(!p_stub.all_terminal, "truncated file must not upgrade");
+
+    // Two distinct handle filenames resolving to the same single file on disk must fail closed.
+    let dup_handle = SourceHandle {
+        username: "peer".to_owned(),
+        filenames: vec![
+            r"@@music\Album\01 One.flac".to_owned(),
+            r"@@other\Album\01 One.flac".to_owned(),
+        ],
+        sizes: vec![10, 10],
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let p_dup = source.poll(&dup_handle).await.expect("poll succeeds");
+    assert!(
+        !p_dup.all_terminal,
+        "duplicate resolved path must not upgrade"
+    );
+
+    // Live Queued, Remotely transfers for all audio files must NOT trigger disk fallback
+    // even when exact-size files already exist on disk.
+    mock.inject_transfer_progress("peer", &f1, 10, 0, "Queued, Remotely", None, None);
+    mock.inject_transfer_progress("peer", &f2, 12, 0, "Queued, Remotely", None, None);
+    let p_queued = source.poll(&handle).await.expect("poll succeeds");
+    assert!(
+        !p_queued.all_terminal,
+        "queued live transfers must not complete prematurely from files on disk"
+    );
+    assert!(!p_queued.all_succeeded);
+
+    // An explicit transfer failure must NOT be overwritten into all_succeeded by disk fallback.
+    mock.reset();
+    mock.inject_transfer_progress("peer", &f1, 10, 0, "Completed, Errored", None, None);
+    let p_failed = source.poll(&handle).await.expect("poll succeeds");
+    assert!(
+        !p_failed.all_succeeded,
+        "explicit transfer failure must not be overwritten into all_succeeded"
+    );
+}
+
+#[tokio::test]
+async fn slskd_discard_skips_files_owned_by_active_sibling_attempt() {
+    use droppedneedle_acquire::downloads::AttemptState;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let dir = ScratchDir::new("slskd-discard-sibling");
+    let mount = dir.join("downloads");
+    let album = mount.join("Album");
+    std::fs::create_dir_all(&album).expect("album dir");
+    let track1 = album.join("01.flac");
+    let track2 = album.join("02.flac");
+    std::fs::write(&track1, b"123456").expect("track 1");
+    std::fs::write(&track2, b"abcdef").expect("track 2");
+
+    let journal = journal_with_task("t-sibling", "Artist", "Album").await;
+    let targets = no_targets(&journal).await;
+
+    // Cross-peer sibling with empty job_name: peerB holds Music\Album\01.flac under {mount}/Album/01.flac.
+    let sibling_cross = SourceHandle {
+        username: "peerB".to_owned(),
+        filenames: vec![r"FLAC\Album\01.flac".to_owned()],
+        sizes: vec![6],
+        job_name: String::new(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    // Same-peer sibling with empty job_name holding 02.flac.
+    let sibling_same = SourceHandle {
+        username: "peerA".to_owned(),
+        filenames: vec![r"Music\Album\02.flac".to_owned()],
+        sizes: vec![6],
+        job_name: String::new(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    for (id, sib) in [
+        ("a-sib-cross", &sibling_cross),
+        ("a-sib-same", &sibling_same),
+    ] {
+        let id = id.to_owned();
+        let json = serde_json::to_string(sib).expect("encode");
+        journal
+            .run("test.seed_sib", move |store| {
+                store.insert_attempt(
+                    &id,
+                    "t-sibling",
+                    "soulseek",
+                    1,
+                    "",
+                    &json,
+                    AttemptState::InUse,
+                    2.0,
+                )
+            })
+            .await
+            .expect("insert sibling");
+    }
+
+    let source = slskd_source_for(&mock, mount.clone(), journal.clone(), targets);
+    // Attempt 1 (peerA, empty job_name, no stored_paths) discards: must NOT delete either sibling file.
+    let attempt1 = SourceHandle {
+        username: "peerA".to_owned(),
+        filenames: vec![
+            r"Music\Album\01.flac".to_owned(),
+            r"Music\Album\02.flac".to_owned(),
+        ],
+        sizes: vec![6, 6],
+        job_name: String::new(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    assert!(source.discard(&attempt1).await.expect("discard succeeds"));
+    assert!(
+        track1.is_file(),
+        "cross-peer sibling file in shared leaf dir must not be deleted"
+    );
+    assert!(
+        track2.is_file(),
+        "same-peer sibling file must not be deleted"
+    );
+}

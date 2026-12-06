@@ -958,6 +958,33 @@ impl<'conn> DownloadStore<'conn> {
         )
     }
 
+    /// Stored handles of active or preserved Soulseek attempts excluding
+    /// `exclude_job_name` (when non-empty).
+    pub fn active_slskd_handles(&self, exclude_job_name: &str) -> Result<Vec<String>, StoreError> {
+        self.rows(
+            sql::ACTIVE_SLSKD_HANDLES.text(),
+            rusqlite::params![exclude_job_name],
+            |row| row.get(0),
+        )
+    }
+
+    /// Count wait-spending deferred landing decisions for one attempt so
+    /// landing wait budgets survive restarts without counting busy/outage rows.
+    pub fn deferred_decision_count(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+    ) -> Result<u32, StoreError> {
+        let refused =
+            droppedneedle_library::identify::sources::AcoustIdUnavailable::Refused.to_string();
+        let count: i64 = self.conn.query_row(
+            sql::DEFERRED_DECISIONS_FOR_ATTEMPT.text(),
+            rusqlite::params![task_id, attempt_id, refused],
+            |row| row.get(0),
+        )?;
+        Ok(u32::try_from(count.max(0)).unwrap_or(u32::MAX))
+    }
+
     /// Every attempt for a task, oldest first.
     pub fn list_attempts(&self, task_id: &str) -> Result<Vec<AttemptRow>, StoreError> {
         self.rows(

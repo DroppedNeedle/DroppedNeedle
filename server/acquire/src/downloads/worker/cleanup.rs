@@ -8,6 +8,7 @@ use crate::downloads::recovery::{FAILOVER_CLAIM_LIMIT, FAILOVER_LEASE_SECONDS};
 use crate::downloads::sources::{OrphanOwnership, SourceHandle};
 use crate::downloads::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, StoreError};
+use crate::reason::Reason;
 
 /// How long a failed download's files are kept for "Retry import" (90
 /// days).
@@ -78,9 +79,18 @@ impl DownloadWorker {
     /// Settle one claimed cleanup row.
     async fn cleanup_one(&self, pass: &Pass, attempt: &AttemptRow) {
         let now = pass.now;
+        let never_started = attempt.error_code.as_deref() == Some(Reason::NeverStarted.code());
+        let defer_code = |code: &'static str| {
+            if never_started {
+                Reason::NeverStarted.code()
+            } else {
+                code
+            }
+        };
         if self.landing_in_flight(&attempt.task_id) {
             // A landing (a reimport) is reading these files: try later.
-            self.defer_cleanup(attempt, "landing_in_flight", now).await;
+            self.defer_cleanup(attempt, defer_code("landing_in_flight"), now)
+                .await;
             return;
         }
         let read = async {
@@ -114,16 +124,51 @@ impl DownloadWorker {
         let Some(source) = pass.source_for(&attempt.source) else {
             // No adapter for this source: defer with backoff rather than
             // spinning on a row this worker can never settle.
-            self.defer_cleanup(attempt, "no_adapter", now).await;
+            self.defer_cleanup(attempt, defer_code("no_adapter"), now)
+                .await;
             return;
         };
+        if never_started {
+            // A transfer that never materialized at the client clears only
+            // stray client records via `abort` and never deletes files on disk.
+            match source.abort(&handle).await {
+                Ok(_) => {
+                    let attempt_id = attempt.id.clone();
+                    let revision = attempt.row_revision;
+                    let disposition = attempt.disposition;
+                    self.step("downloads.cleanup_done", move |store| {
+                        store.transition_attempt(
+                            &attempt_id,
+                            revision,
+                            AttemptState::Complete,
+                            now,
+                            Some(disposition),
+                            None,
+                            true,
+                        )
+                    })
+                    .await;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        attempt_id = %attempt.id,
+                        %error,
+                        "never-started transfer abort failed"
+                    );
+                    self.defer_cleanup(attempt, Reason::NeverStarted.code(), now)
+                        .await;
+                }
+            }
+            return;
+        }
         let cancelled = task.is_some_and(|task| task.status == TaskStatus::Cancelled);
         if cancelled
             && attempt.disposition == AttemptDisposition::Discard
             && let Err(error) = source.abort(&handle).await
         {
             tracing::warn!(attempt_id = %attempt.id, %error, "cancelled transfer abort failed");
-            self.defer_cleanup(attempt, "abort_failed", now).await;
+            self.defer_cleanup(attempt, defer_code("abort_failed"), now)
+                .await;
             return;
         }
         match self.ownership.bundles_settled(&attempt.task_id).await {
@@ -134,7 +179,8 @@ impl DownloadWorker {
                     task_id = %attempt.task_id,
                     "cleanup deferred: publisher bundle not yet settled"
                 );
-                self.defer_cleanup(attempt, "bundles_unsettled", now).await;
+                self.defer_cleanup(attempt, defer_code("bundles_unsettled"), now)
+                    .await;
                 return;
             }
             Err(error) => {
@@ -144,7 +190,7 @@ impl DownloadWorker {
                     %error,
                     "cleanup deferred: publish ownership unreadable"
                 );
-                self.defer_cleanup(attempt, "ownership_unreadable", now)
+                self.defer_cleanup(attempt, defer_code("ownership_unreadable"), now)
                     .await;
                 return;
             }
@@ -169,7 +215,8 @@ impl DownloadWorker {
             }
             Err(error) => {
                 tracing::warn!(attempt_id = %attempt.id, %error, "cleanup discard failed");
-                self.defer_cleanup(attempt, "discard_failed", now).await;
+                self.defer_cleanup(attempt, defer_code("discard_failed"), now)
+                    .await;
             }
         }
     }

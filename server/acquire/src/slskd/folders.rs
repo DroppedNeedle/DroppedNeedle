@@ -336,8 +336,8 @@ fn judge(
         // under its own title, the folder's other audio is left behind too;
         // pairing by name is a guess, so a folder short of a track, one where
         // a file fills a track under another title, or a release that is only
-        // a preference, keeps it. Files that are not audio, such as the
-        // cover, always come.
+        // a preference, keeps it. Non-audio sidecars are never enqueued:
+        // landings only import audio, and artwork comes from MusicBrainz/CAA.
         let only_paired = !request.release_preferred
             && total > 0
             && coverage == total
@@ -349,17 +349,14 @@ fn judge(
         files
             .iter()
             .filter(|hit| {
+                let Some(format) = landing_format(&hit.extension) else {
+                    return false;
+                };
                 request.tracklist.is_empty()
                     || paired.contains(hit.filename.as_str())
-                    || landing_format(&hit.extension).is_none_or(|format| {
-                        !only_paired
-                            && policy.recipe_fit(
-                                format,
-                                hit.bitrate,
-                                hit.bit_depth,
-                                hit.sample_rate,
-                            ) != RecipeFit::Outside
-                    })
+                    || (!only_paired
+                        && policy.recipe_fit(format, hit.bitrate, hit.bit_depth, hit.sample_rate)
+                            != RecipeFit::Outside)
             })
             .map(|hit| (*hit).clone())
             .collect()
@@ -705,7 +702,7 @@ mod tests {
     /// title: a folder short of a track, or one filling a track with a file
     /// named for another song, may hold the real file under a name that did
     /// not pair, and a preferred release may land as another edition the
-    /// extra files make whole. The cover always comes.
+    /// extra files make whole. Non-audio sidecars are never enqueued.
     #[test]
     fn whole_album_leaves_unpaired_audio_only_for_a_fully_paired_pin() {
         let two = [track(1, "Alpha", 200.0), track(2, "Beta", 210.0)];
@@ -724,17 +721,11 @@ mod tests {
                 ..hit("peer", r"Share\Album\cover.jpg", 0.0, true)
             },
         ];
-        let paired = [
-            r"Share\Album\01 Alpha.flac",
-            r"Share\Album\02 Beta.flac",
-            r"Share\Album\cover.jpg",
-        ]
-        .as_slice();
+        let paired = [r"Share\Album\01 Alpha.flac", r"Share\Album\02 Beta.flac"].as_slice();
         let everything = [
             r"Share\Album\01 Alpha.flac",
             r"Share\Album\02 Beta.flac",
             r"Share\Album\03 Bonus Interview.flac",
-            r"Share\Album\cover.jpg",
         ]
         .as_slice();
         let cases: [(&str, &[ExpectedTrack], bool, &[&str]); 4] = [
@@ -767,7 +758,51 @@ mod tests {
                     .map(|file| file.filename.as_str())
                     .collect();
                 assert_eq!(filenames, fetched, "{case}");
-                assert_eq!(picks[0].held, fetched.len() - 1, "{case}");
+                assert_eq!(picks[0].held, fetched.len(), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn to_fetch_excludes_sidecars_lrc_log_cue_jpg() {
+        let two = [track(1, "Alpha", 200.0), track(2, "Beta", 210.0)];
+        let sidecar = |name: &str, ext: &str| SearchResult {
+            extension: ext.to_owned(),
+            ..hit("peer", name, 0.0, true)
+        };
+        let hits = [
+            hit("peer", r"Share\Album\01 Alpha.flac", 200.0, true),
+            hit("peer", r"Share\Album\02 Beta.flac", 210.0, true),
+            sidecar(r"Share\Album\01 Alpha.lrc", "lrc"),
+            sidecar(r"Share\Album\Album.log", "log"),
+            sidecar(r"Share\Album\Album.cue", "cue"),
+            sidecar(r"Share\Album\cover.jpg", "jpg"),
+            sidecar(r"Share\Album\info.txt", "txt"),
+        ];
+        let policy = DownloadPolicy::default();
+        for (label, tracklist) in [("with tracklist", two.as_slice()), ("empty tracklist", &[])] {
+            let request = RankRequest {
+                tracklist,
+                wanted: &[],
+                single_track: false,
+                release_preferred: false,
+            };
+            for picks in [
+                rank_folders(&hits, request, &policy),
+                rank_listing(&hits, request, &policy),
+            ] {
+                assert_eq!(picks.len(), 1, "{label}");
+                let filenames: Vec<_> = picks[0]
+                    .files
+                    .iter()
+                    .map(|file| file.filename.as_str())
+                    .collect();
+                assert_eq!(
+                    filenames,
+                    [r"Share\Album\01 Alpha.flac", r"Share\Album\02 Beta.flac"],
+                    "{label}: non-audio sidecars must never be enqueued"
+                );
+                assert_eq!(picks[0].held, 2, "{label}");
             }
         }
     }

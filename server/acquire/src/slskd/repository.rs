@@ -56,6 +56,8 @@ pub struct TaskHandle {
     pub source: String,
     pub username: String,
     pub filenames: Vec<String>,
+    pub sizes: Vec<i64>,
+    pub enqueued_at_ms: Option<i64>,
 }
 
 impl TaskHandle {
@@ -65,7 +67,21 @@ impl TaskHandle {
             source: crate::downloads::source_tag::SourceTag::Soulseek.to_string(),
             username: username.to_owned(),
             filenames,
+            sizes: Vec::new(),
+            enqueued_at_ms: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_sizes(mut self, sizes: Vec<i64>) -> Self {
+        self.sizes = sizes;
+        self
+    }
+
+    #[must_use]
+    pub fn with_enqueued_at_ms(mut self, enqueued_at_ms: Option<i64>) -> Self {
+        self.enqueued_at_ms = enqueued_at_ms;
+        self
     }
 }
 
@@ -111,6 +127,7 @@ pub struct TaskStatus {
     pub succeeded_filenames: Vec<String>,
     pub has_active_transfer: bool,
     pub matched_transfers: usize,
+    pub audio_matched: usize,
     pub queue_position_start: Option<i64>,
     pub queue_position_end: Option<i64>,
 }
@@ -369,10 +386,84 @@ impl<T: SlskdHttp> SlskdRepository<T> {
     }
 
     /// Aggregate per-file status for one task.
+    ///
+    /// When `enqueued_at_ms` is present and some or all expected transfers are
+    /// missing from live downloads (e.g. slskd auto-removed completed records),
+    /// falls back to `?includeRemoved=true` and merges only removed records
+    /// whose recency timestamp falls within `[enqueued_at_ms - 60_000, ..]`.
+    /// Live transfers are never dropped by that window (tolerating container
+    /// clock skew).
     pub async fn get_status(&self, handle: &TaskHandle) -> Result<TaskStatus, ClientError> {
-        let transfers = self.client.get_downloads(&handle.username).await?;
-        let matched = match_transfers(handle, &transfers);
-        Ok(aggregate_status(handle, &matched))
+        let live_transfers = self.client.get_downloads(&handle.username).await?;
+        let matched_live = match_transfers(handle, &live_transfers);
+        let is_audio =
+            |filename: &str| format_for_extension(&extension_from_filename(filename)).is_some();
+        let audio_files = handle
+            .filenames
+            .iter()
+            .filter(|name| is_audio(name))
+            .count();
+        let expected_audio = if audio_files > 0 {
+            audio_files
+        } else {
+            handle.filenames.len()
+        };
+        let matched_audio = {
+            let latest = latest_transfer_per_file(&matched_live);
+            if audio_files > 0 {
+                latest
+                    .iter()
+                    .filter(|transfer| is_audio(&transfer.filename))
+                    .count()
+            } else {
+                latest.len()
+            }
+        };
+        if let Some(ts_ms) = handle.enqueued_at_ms
+            && !handle.filenames.is_empty()
+            && (matched_live.is_empty() || matched_audio < expected_audio)
+        {
+            match self
+                .client
+                .get_downloads_including_removed(&handle.username)
+                .await
+            {
+                Ok(all_transfers) => {
+                    let live_ids: HashSet<String> = live_transfers
+                        .iter()
+                        .map(|transfer| transfer.id.clone())
+                        .collect();
+                    let cutoff_ms = ts_ms.saturating_sub(60_000);
+                    let matched_all = match_transfers(handle, &all_transfers);
+                    let mut merged = live_transfers;
+                    for transfer in matched_all {
+                        if live_ids.contains(&transfer.id) {
+                            continue;
+                        }
+                        if transfer_recency_ms(transfer).is_some_and(|ms| ms >= cutoff_ms) {
+                            merged.push(transfer.clone());
+                        } else {
+                            tracing::debug!(
+                                peer = %handle.username,
+                                transfer_id = %transfer.id,
+                                "ignoring removed slskd transfer outside attempt window"
+                            );
+                        }
+                    }
+                    let matched = match_transfers(handle, &merged);
+                    return Ok(aggregate_status(handle, &matched));
+                }
+                Err(error @ (ClientError::BadRequest { .. } | ClientError::NotFound { .. })) => {
+                    tracing::debug!(
+                        peer = %handle.username,
+                        %error,
+                        "slskd includeRemoved fallback unavailable; using live transfers only"
+                    );
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(aggregate_status(handle, &matched_live))
     }
 
     /// Remove the transfer records for one task.
@@ -387,15 +478,33 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         let transfers = self.client.get_downloads(&handle.username).await?;
         let matched = match_transfers(handle, &transfers);
         let mut ok = true;
+        let mut first_error: Option<ClientError> = None;
         for transfer in &matched {
             if is_completed_succeeded(transfer) {
                 continue;
             }
-            ok = self
+            match self
                 .client
                 .cancel_transfer(&handle.username, &transfer.id)
-                .await?
-                && ok;
+                .await
+            {
+                Ok(removed) => ok = removed && ok,
+                Err(error) => {
+                    tracing::warn!(
+                        peer = %handle.username,
+                        transfer_id = %transfer.id,
+                        %error,
+                        "slskd transfer delete failed; continuing"
+                    );
+                    ok = false;
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         Ok(ok)
     }
@@ -408,12 +517,30 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         let transfers = self.client.get_downloads(&handle.username).await?;
         let matched = match_transfers(handle, &transfers);
         let mut ok = true;
+        let mut first_error: Option<ClientError> = None;
         for transfer in &matched {
-            ok = self
+            match self
                 .client
                 .cancel_transfer(&handle.username, &transfer.id)
-                .await?
-                && ok;
+                .await
+            {
+                Ok(removed) => ok = removed && ok,
+                Err(error) => {
+                    tracing::warn!(
+                        peer = %handle.username,
+                        transfer_id = %transfer.id,
+                        %error,
+                        "slskd transfer delete failed; continuing"
+                    );
+                    ok = false;
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         Ok(ok)
     }
@@ -510,13 +637,42 @@ impl<T: SlskdHttp> SlskdRepository<T> {
         remote_filename: &str,
         size: Option<i64>,
     ) -> Result<Option<PathBuf>, ClientError> {
+        self.locate_file_blocking(handle, remote_filename, size, false)
+            .await
+    }
+
+    /// Resolve a finished transfer to a regular non-symlink on-disk file whose
+    /// byte length matches `expected_size` exactly, off the async runtime.
+    pub async fn get_file_path_exact(
+        &self,
+        handle: &TaskHandle,
+        remote_filename: &str,
+        expected_size: i64,
+    ) -> Result<Option<PathBuf>, ClientError> {
+        self.locate_file_blocking(handle, remote_filename, Some(expected_size), true)
+            .await
+    }
+
+    async fn locate_file_blocking(
+        &self,
+        handle: &TaskHandle,
+        remote_filename: &str,
+        size: Option<i64>,
+        require_exact_size: bool,
+    ) -> Result<Option<PathBuf>, ClientError> {
         let locator =
             super::locate::Locator::new(self.downloads.clone(), self.incomplete_mount.clone());
         let username = handle.username.clone();
         let remote = remote_filename.to_owned();
-        tokio::task::spawn_blocking(move || locator.locate_file(&username, &remote, size))
-            .await
-            .map_err(|err| ClientError::transport(Service::Slskd, err.to_string()))
+        tokio::task::spawn_blocking(move || {
+            if require_exact_size {
+                size.and_then(|want| locator.locate_file_exact(&username, &remote, want))
+            } else {
+                locator.locate_file(&username, &remote, size)
+            }
+        })
+        .await
+        .map_err(|err| ClientError::transport(Service::Slskd, err.to_string()))
     }
 
     /// Basename-keyed partial fallback confined to the incomplete mount.
@@ -693,10 +849,18 @@ pub fn state_flags(state: &str) -> HashSet<String> {
 
 fn is_completed_succeeded(transfer: &SlskdTransfer) -> bool {
     let flags = state_flags(&transfer.state);
-    if !flags.contains("succeeded") {
-        return false;
+    if flags.contains("succeeded") {
+        return transfer.size <= 0 || transfer.bytes_transferred >= transfer.size;
     }
-    transfer.size <= 0 || transfer.bytes_transferred >= transfer.size
+    flags.contains("completed")
+        && !flags.contains("errored")
+        && !flags.contains("cancelled")
+        && !flags.contains("failed")
+        && !flags.contains("rejected")
+        && !flags.contains("timedout")
+        && !flags.contains("aborted")
+        && transfer.size > 0
+        && transfer.bytes_transferred >= transfer.size
 }
 
 /// Filenames slskd actually accepted.
@@ -707,7 +871,11 @@ pub fn accepted_filenames(result: &SlskdEnqueueResponse, requested: &[String]) -
     fn names(entries: &[serde_json::Value]) -> Vec<String> {
         let mut out = Vec::new();
         for entry in entries {
-            if let Some(filename) = entry.get("filename").and_then(|value| value.as_str()) {
+            if let Some(filename) = entry
+                .get("filename")
+                .or_else(|| entry.get("Filename"))
+                .and_then(|value| value.as_str())
+            {
                 out.push(filename.to_owned());
             } else if let Some(text) = entry.as_str() {
                 out.push(text.to_owned());
@@ -737,7 +905,7 @@ fn normalised_filename(value: &str) -> String {
 }
 
 /// Transfer path key with separators normalised, but not Unicode.
-fn exact_transfer_path(value: &str) -> String {
+pub(crate) fn exact_transfer_path(value: &str) -> String {
     value.replace('\\', "/")
 }
 
@@ -804,7 +972,7 @@ pub fn match_transfers<'t>(
 /// the later record wins. Winners keep their original input order.
 #[must_use]
 pub fn latest_transfer_per_file<'t>(transfers: &[&'t SlskdTransfer]) -> Vec<&'t SlskdTransfer> {
-    let mut best: HashMap<String, (i64, usize, &SlskdTransfer)> = HashMap::new();
+    let mut best: HashMap<String, ((i64, i64), usize, &SlskdTransfer)> = HashMap::new();
     for (index, transfer) in transfers.iter().enumerate() {
         let key = exact_transfer_path(&transfer.filename);
         let recency = transfer_recency(transfer);
@@ -823,25 +991,34 @@ pub fn latest_transfer_per_file<'t>(transfers: &[&'t SlskdTransfer]) -> Vec<&'t 
     winners.into_iter().map(|(_, transfer)| transfer).collect()
 }
 
-/// Best-effort recency key for one transfer record:
-/// RequestedAt first, falling back to StartedAt (requestedAt is
-/// absent/mixed across slskd versions, PR #222). Absent or unparseable
-/// values rank as the oldest possible instant; naive timestamps read as
-/// UTC. slskd's `id` is a GUID, not monotonic, so it carries no recency
-/// signal.
-fn transfer_recency(transfer: &SlskdTransfer) -> i64 {
-    for text in [&transfer.requested_at, &transfer.started_at]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(epoch) = parse_datetime(text) {
-            return epoch;
-        }
-    }
-    i64::MIN
+/// Best-effort timestamp in epoch milliseconds across slskd's transfer
+/// timestamps (`endedAt`, `startedAt`, `enqueuedAt`, `requestedAt`).
+fn transfer_recency_ms(transfer: &SlskdTransfer) -> Option<i64> {
+    [
+        &transfer.ended_at,
+        &transfer.started_at,
+        &transfer.enqueued_at,
+        &transfer.requested_at,
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|text| parse_datetime(text))
+    .max()
 }
 
-/// Parse the ISO-8601 timestamps slskd emits into epoch seconds. Naive
+/// Best-effort recency key for one transfer record: latest sub-second
+/// timestamp across slskd's fields, then `attempts` to break ties. Absent or
+/// unparseable timestamps rank as the oldest possible instant; naive
+/// timestamps read as UTC. slskd's `id` is a GUID, not monotonic, so it
+/// carries no recency signal.
+fn transfer_recency(transfer: &SlskdTransfer) -> (i64, i64) {
+    (
+        transfer_recency_ms(transfer).unwrap_or(i64::MIN),
+        transfer.attempts.unwrap_or(0),
+    )
+}
+
+/// Parse the ISO-8601 timestamps slskd emits into epoch milliseconds. Naive
 /// timestamps read as UTC. Returns `None` for unparseable values.
 fn parse_datetime(text: &str) -> Option<i64> {
     let text = text.trim().replace('T', " ");
@@ -869,9 +1046,21 @@ fn parse_datetime(text: &str) -> Option<i64> {
             time = head;
         }
     }
-    // Drop fractional seconds.
-    let time = time.split(['.', ',']).next()?;
-    let mut clock = time.split(':');
+    // Parse up to 3 fractional digits after `.` or `,`, right-padded with '0'.
+    let (clock_part, frac_ms) = match time.split_once(['.', ',']) {
+        Some((head, frac)) => {
+            if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let prefix = &frac[..frac.len().min(3)];
+            let mut padded = [b'0'; 3];
+            padded[..prefix.len()].copy_from_slice(prefix.as_bytes());
+            let ms: i64 = std::str::from_utf8(&padded).ok()?.parse().ok()?;
+            (head, ms)
+        }
+        None => (time, 0),
+    };
+    let mut clock = clock_part.split(':');
     let hour: i64 = clock.next()?.parse().ok()?;
     let minute: i64 = clock.next()?.parse().ok()?;
     let second: i64 = clock.next()?.parse().ok()?;
@@ -884,17 +1073,17 @@ fn parse_datetime(text: &str) -> Option<i64> {
         time::Date::from_calendar_date(i32::try_from(year).ok()?, month, u8::try_from(day).ok()?)
             .ok()?;
     let midnight = date.midnight().assume_utc().unix_timestamp();
-    Some(midnight + hour * 3600 + minute * 60 + second - offset_seconds)
+    let secs = midnight + hour * 3600 + minute * 60 + second - offset_seconds;
+    secs.checked_mul(1_000)?.checked_add(frac_ms)
 }
 
 /// Per-file status from matched transfer records.
-/// File-level verdicts judge each file only by its latest attempt; byte
-/// totals stay sum-over-all-records on purpose so cumulative progress
-/// keeps counting prior attempts. A "succeeded" flag only counts when the
-/// transfer moved at least `size` bytes (size known positive); a short
-/// succeeded record is a truncated stub (issue #122): failed when terminal,
-/// non-terminal when still active. Unknown or non-positive sizes fail open
-/// to the flag verdict.
+/// File-level verdicts and byte totals judge each file only by its latest
+/// attempt. When `latest` is empty, byte totals remain 0 (never falling back
+/// to `handle.sizes`) so unmaterialized batches still trip `MaterializeTimeout`.
+/// When `files_total > 0` (audio tracks in the batch), batch completion and
+/// `has_active_transfer` are driven by audio tracks alone so leftover sidecars
+/// never stall or fail an otherwise complete audio download.
 #[must_use]
 pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> TaskStatus {
     let is_audio =
@@ -905,23 +1094,68 @@ pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> Ta
         .iter()
         .filter(|name| is_audio(name))
         .count();
-    let bytes_total: i64 = transfers.iter().map(|transfer| transfer.size).sum();
-    let bytes_downloaded: i64 = transfers
-        .iter()
-        .map(|transfer| transfer.bytes_transferred)
-        .sum();
 
     let mut completed = 0;
     let mut failed = 0;
     let mut audio_completed = 0;
     let mut audio_failed = 0;
+    let mut audio_matched = 0;
     let mut succeeded_filenames = Vec::new();
     let mut has_active_transfer = false;
     let mut queue_positions: Vec<i64> = Vec::new();
 
     let latest = latest_transfer_per_file(transfers);
+    let (bytes_total, bytes_downloaded) = if latest.is_empty() {
+        (0_i64, 0_i64)
+    } else if !handle.filenames.is_empty() {
+        let mut by_exact: HashMap<String, &SlskdTransfer> = HashMap::with_capacity(latest.len());
+        let mut by_nfc: HashMap<String, Vec<&SlskdTransfer>> = HashMap::with_capacity(latest.len());
+        for transfer in &latest {
+            by_exact.insert(exact_transfer_path(&transfer.filename), *transfer);
+            by_nfc
+                .entry(normalised_path(&transfer.filename))
+                .or_default()
+                .push(*transfer);
+        }
+        let mut total = 0_i64;
+        let mut downloaded = 0_i64;
+        for (idx, filename) in handle.filenames.iter().enumerate() {
+            let latest_t = by_exact
+                .get(&exact_transfer_path(filename))
+                .copied()
+                .or_else(|| {
+                    by_nfc
+                        .get(&normalised_path(filename))
+                        .filter(|list| list.len() == 1)
+                        .and_then(|list| list.first().copied())
+                });
+            let size = latest_t
+                .map(|t| t.size)
+                .filter(|&s| s > 0)
+                .or_else(|| handle.sizes.get(idx).copied().filter(|&s| s > 0))
+                .unwrap_or(0);
+            let moved = latest_t.map(|t| t.bytes_transferred.max(0)).unwrap_or(0);
+            total = total.saturating_add(size);
+            downloaded = downloaded.saturating_add(moved);
+        }
+        (total, downloaded)
+    } else {
+        let total = latest
+            .iter()
+            .map(|t| t.size.max(0))
+            .fold(0_i64, i64::saturating_add);
+        let downloaded = latest
+            .iter()
+            .map(|t| t.bytes_transferred.max(0))
+            .fold(0_i64, i64::saturating_add);
+        (total, downloaded)
+    };
+
     for transfer in &latest {
-        let audio = usize::from(is_audio(&transfer.filename));
+        let transfer_is_audio = is_audio(&transfer.filename);
+        let audio = usize::from(transfer_is_audio);
+        audio_matched += audio;
+        let active_counts = files_total == 0 || transfer_is_audio;
         let flags = state_flags(&transfer.state);
         if let Some(place) = transfer.place_in_queue
             && place >= 0
@@ -934,7 +1168,9 @@ pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> Ta
                 // Truncated stub flagged succeeded: never importable. Still
                 // active -> stay non-terminal; terminal -> fail over/retries.
                 if flags.contains("inprogress") || flags.contains("initializing") {
-                    has_active_transfer = true;
+                    if active_counts {
+                        has_active_transfer = true;
+                    }
                 } else {
                     failed += 1;
                     audio_failed += audio;
@@ -957,8 +1193,19 @@ pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> Ta
             // instead of failing over on the next poll.
             failed += 1;
             audio_failed += audio;
+        } else if flags.contains("completed") {
+            if transfer.size > 0 && transfer.bytes_transferred >= transfer.size {
+                completed += 1;
+                audio_completed += audio;
+                succeeded_filenames.push(transfer.filename.clone());
+            } else {
+                failed += 1;
+                audio_failed += audio;
+            }
         } else if flags.contains("inprogress") || flags.contains("initializing") {
-            has_active_transfer = true;
+            if active_counts {
+                has_active_transfer = true;
+            }
         }
     }
 
@@ -968,23 +1215,38 @@ pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> Ta
         0.0
     };
 
-    // Terminal only once every enqueued file has a terminal matched
-    // transfer, so a not-yet-materialised record can't trigger a premature
-    // terminal state.
-    let all_terminal = !transfers.is_empty()
-        && (completed + failed) == latest.len()
-        && (completed + failed) >= file_count
-        && file_count > 0;
-    let status = if all_terminal && failed == 0 && completed == file_count {
-        "completed"
-    } else if all_terminal && completed > 0 {
-        "partial"
-    } else if all_terminal {
-        "failed"
-    } else if completed > 0 || bytes_downloaded > 0 {
-        "downloading"
+    let status = if files_total > 0 {
+        let all_audio_terminal = !latest.is_empty()
+            && (audio_completed + audio_failed) == audio_matched
+            && audio_matched >= files_total;
+        if all_audio_terminal && audio_failed == 0 && audio_completed == files_total {
+            "completed"
+        } else if all_audio_terminal && audio_completed > 0 {
+            "partial"
+        } else if all_audio_terminal {
+            "failed"
+        } else if audio_completed > 0 || bytes_downloaded > 0 {
+            "downloading"
+        } else {
+            "queued"
+        }
     } else {
-        "queued"
+        // Non-audio edge case: retain file_count-based terminal logic.
+        let all_terminal = !transfers.is_empty()
+            && (completed + failed) == latest.len()
+            && (completed + failed) >= file_count
+            && file_count > 0;
+        if all_terminal && failed == 0 && completed == file_count {
+            "completed"
+        } else if all_terminal && completed > 0 {
+            "partial"
+        } else if all_terminal {
+            "failed"
+        } else if completed > 0 || bytes_downloaded > 0 {
+            "downloading"
+        } else {
+            "queued"
+        }
     }
     .to_owned();
 
@@ -999,6 +1261,7 @@ pub fn aggregate_status(handle: &TaskHandle, transfers: &[&SlskdTransfer]) -> Ta
         succeeded_filenames,
         has_active_transfer,
         matched_transfers: transfers.len(),
+        audio_matched,
         queue_position_start: queue_positions.iter().min().copied(),
         queue_position_end: queue_positions.iter().max().copied(),
     }
@@ -1089,17 +1352,21 @@ mod tests {
         );
     }
 
-    /// slskd's timestamps read to unix seconds, naive ones as UTC, with an
-    /// offset taken off and fractions dropped; a date that does not exist
-    /// reads as nothing.
+    /// slskd's timestamps read to unix milliseconds, naive ones as UTC, with an
+    /// offset taken off and up to 3 fractional digits kept; a date that does not
+    /// exist reads as nothing.
     #[test]
-    fn slskd_timestamps_read_to_unix_seconds() {
-        const AT: i64 = 1_771_506_245;
-        assert_eq!(parse_datetime("2026-02-19T13:04:05"), Some(AT));
-        assert_eq!(parse_datetime("2026-02-19T13:04:05.1234567Z"), Some(AT));
+    fn slskd_timestamps_read_to_unix_milliseconds() {
+        const AT_MS: i64 = 1_771_506_245_000;
+        assert_eq!(parse_datetime("2026-02-19T13:04:05"), Some(AT_MS));
+        assert_eq!(
+            parse_datetime("2026-02-19T13:04:05.1234567Z"),
+            Some(AT_MS + 123)
+        );
+        assert_eq!(parse_datetime("2026-02-19T13:04:05,5Z"), Some(AT_MS + 500));
         assert_eq!(
             parse_datetime("2026-02-19 13:04:05+02:00"),
-            Some(AT - 7_200)
+            Some(AT_MS - 7_200_000)
         );
         assert_eq!(parse_datetime("2026-02-30T13:04:05"), None);
         assert_eq!(parse_datetime("not a date"), None);
