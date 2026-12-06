@@ -12,10 +12,12 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { ChevronRight, Flag, Hand } from 'lucide-svelte';
+	import { ChevronRight, Flag, Hand, X } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { createImportHeldMutation } from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import { getLibraryAlbumDetailQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
@@ -75,11 +77,14 @@
 	const canEdit = $derived(authStore.isTrusted);
 
 	// No copies: the edition a request gets, named from the album's editions.
+	// Fetch lazily: only when an edition is explicitly pinned or the sheet is open.
+	let sheetOpen = $state(false);
+	let sheetMounted = $state(false);
 	const wanted = $derived(!copy && request ? request : null);
 	const editionsQuery = getAlbumEditionsQuery(
 		userId,
 		() => groupMbid,
-		() => Boolean(wanted)
+		() => Boolean(wanted && ((wanted.picked && wanted.release) || sheetOpen))
 	);
 	const wantedEdition = $derived(
 		wanted?.release
@@ -88,6 +93,17 @@
 	);
 	const wantedLines = $derived.by(() => {
 		if (!wanted) return null;
+		const canChange = canEdit && !wanted.locked;
+		if (!wanted.picked) {
+			return {
+				name: 'Any edition',
+				chip: wanted.locked ? 'Downloading' : null,
+				subtitle: 'Best available copy',
+				facts: '',
+				canChange,
+				label: `Any edition. Best available copy.${canChange ? ' Change edition' : ''}`
+			};
+		}
 		const facts = wantedEdition
 			? {
 					title: wantedEdition.title,
@@ -99,18 +115,16 @@
 				}
 			: null;
 		const name = facts ? editionName(facts) : 'Edition';
-		const state = wanted.locked ? 'Downloading' : wanted.requested ? 'Requested' : 'To get';
+		const chip = wanted.locked ? 'Downloading' : 'Pinned';
 		return {
 			name,
-			state,
+			chip,
+			subtitle: '',
 			facts: facts ? editionFactsLine(facts) : '',
-			canChange: canEdit && !wanted.locked,
-			label: `${state}: ${name}.${canEdit && !wanted.locked ? ' Change edition' : ''}`
+			canChange,
+			label: `${wanted.locked ? 'Downloading' : 'Pinned edition'}: ${name}.${canChange ? ' Change edition' : ''}`
 		};
 	});
-
-	let sheetOpen = $state(false);
-	let sheetMounted = $state(false);
 
 	let sheetCopies = $state<AlbumView[]>([]);
 
@@ -214,9 +228,9 @@
 </script>
 
 {#if wanted && wantedLines}
-	{#if editionsQuery.isPending && wanted.release}
+	{#if wanted.picked && editionsQuery.isPending && wanted.release}
 		<div
-			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-base-content/10 p-3"
+			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-line bg-base-200 p-3"
 			aria-hidden="true"
 		>
 			<div class="skeleton h-10 w-10 shrink-0 rounded-full"></div>
@@ -225,10 +239,31 @@
 				<div class="skeleton h-3 w-3/4"></div>
 			</div>
 		</div>
+	{:else if wantedLines.canChange && wanted.picked && !wanted.requested && wanted.clear}
+		<div
+			class="flex w-full max-w-xl items-center gap-2 rounded-box border border-line bg-base-200 p-3 transition-colors hover:border-edge motion-reduce:transition-none"
+		>
+			<button
+				type="button"
+				class="flex min-w-0 flex-1 items-center gap-3 rounded-field text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+				aria-label={wantedLines.label}
+				onclick={openSheet}
+			>
+				{@render wantedBody(wantedLines)}
+			</button>
+			<IconButton
+				variant="ghost"
+				size="sm"
+				icon={X}
+				label="Clear edition pin"
+				class="shrink-0 max-sm:min-h-11 max-sm:min-w-11"
+				onclick={wanted.clear}
+			/>
+		</div>
 	{:else if wantedLines.canChange}
 		<button
 			type="button"
-			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-base-content/10 bg-base-100/40 p-3 text-left backdrop-blur-sm transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
+			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-line bg-base-200 p-3 text-left transition-colors hover:border-edge focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus motion-reduce:transition-none"
 			aria-label={wantedLines.label}
 			onclick={openSheet}
 		>
@@ -236,7 +271,7 @@
 		</button>
 	{:else}
 		<div
-			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-base-content/10 bg-base-100/40 p-3 backdrop-blur-sm"
+			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-line bg-base-200 p-3"
 			role="group"
 			aria-label={wantedLines.label}
 		>
@@ -247,7 +282,7 @@
 	<!-- The copy left this page; only the sheet stays until it closes. -->
 {:else if statusQuery.isPending && !status}
 	<div
-		class="flex w-full max-w-xl items-center gap-3 rounded-box border border-base-content/10 p-3"
+		class="flex w-full max-w-xl items-center gap-3 rounded-box border border-line bg-base-200 p-3"
 		aria-hidden="true"
 	>
 		<div class="skeleton h-10 w-10 shrink-0 rounded-full"></div>
@@ -296,7 +331,7 @@
 	{#if canEdit}
 		<button
 			type="button"
-			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-base-content/10 bg-base-100/40 p-3 text-left backdrop-blur-sm transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
+			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-line bg-base-200 p-3 text-left transition-colors hover:border-edge focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus motion-reduce:transition-none"
 			aria-label={plateLines.label}
 			onclick={openSheet}
 		>
@@ -304,7 +339,7 @@
 		</button>
 	{:else}
 		<div
-			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-base-content/10 bg-base-100/40 p-3 backdrop-blur-sm"
+			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-line bg-base-200 p-3"
 			role="group"
 			aria-label={plateLines.label.replace(/ (Change|Choose) edition$/, '')}
 		>
@@ -314,18 +349,22 @@
 {/snippet}
 
 {#snippet wantedBody(wantedCopy: NonNullable<typeof wantedLines>)}
-	<EditionDisc fill={0} tone={wanted?.locked ? 'busy' : 'none'} spinning={false} />
+	<EditionDisc fill={0} tone="busy" spinning={false} />
 	<span class="min-w-0 flex-1">
 		<span class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
 			<span class="font-semibold">{wantedCopy.name}</span>
-			<span class="text-xs font-medium text-muted">{wantedCopy.state}</span>
+			{#if wantedCopy.chip}
+				<StatusChip tone="action" size="xs">{wantedCopy.chip}</StatusChip>
+			{/if}
 		</span>
-		{#if wantedCopy.facts}
-			<span class="block text-xs text-muted">{wantedCopy.facts}</span>
+		{#if wantedCopy.subtitle}
+			<span class="block text-xs text-muted">{wantedCopy.subtitle}</span>
+		{:else if wantedCopy.facts}
+			<span class="block font-mono text-xs text-muted tabular-nums">{wantedCopy.facts}</span>
 		{/if}
 	</span>
 	{#if wantedCopy.canChange}
-		<span class="flex shrink-0 items-center gap-0.5 self-end text-sm font-medium text-primary">
+		<span class="flex shrink-0 items-center gap-0.5 text-sm font-medium text-primary">
 			Change<ChevronRight class="h-4 w-4" aria-hidden="true" />
 		</span>
 	{/if}

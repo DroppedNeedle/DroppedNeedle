@@ -557,6 +557,9 @@ export function createAlbumPageState(
 		) ?? null
 	);
 	const switchEdition = createSwitchRequestedEditionMutation();
+	function clearEditionPin(): void {
+		if (!isRequested) pickedRelease = null;
+	}
 	const editionPick = $derived.by((): EditionRequestPick | null => {
 		if (!album || inLibrary || libraryInLibrary || !authStore.isTrusted) return null;
 		if (isRequested && !liveRequest) return null;
@@ -584,7 +587,8 @@ export function createAlbumPageState(
 					message: answer.message,
 					type: answer.status === 'downloading' ? 'info' : 'success'
 				});
-			}
+			},
+			clear: !isRequested ? clearEditionPin : undefined
 		};
 	});
 

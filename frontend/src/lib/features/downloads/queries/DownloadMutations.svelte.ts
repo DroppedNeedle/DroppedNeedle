@@ -305,15 +305,29 @@ export function retryJoinedRunning(taskId: string, answeredId: string): boolean 
 	return answered?.user_id !== source.user_id;
 }
 
+export type RetryDownloadInput = string | { taskId: string; dropEditionPin?: boolean };
+
 export function createRetryDownloadMutation() {
 	return createAppMutation(() => ({
-		effects: tasks,
-		mutationFn: (id: string) =>
-			api.v3.POST(v3('/api/v3/downloads/tasks/{task_id}/retry', { path: { task_id: id } })),
+		effects: (_data, input: RetryDownloadInput) => {
+			const dropEditionPin = typeof input !== 'string' && Boolean(input.dropEditionPin);
+			return dropEditionPin ? [...tasks(), anyRequestChanged()] : tasks();
+		},
+		mutationFn: (input: RetryDownloadInput) => {
+			const taskId = typeof input === 'string' ? input : input.taskId;
+			const dropEditionPin = typeof input !== 'string' && Boolean(input.dropEditionPin);
+			return api.v3.POST(
+				v3('/api/v3/downloads/tasks/{task_id}/retry', {
+					path: { task_id: taskId },
+					query: dropEditionPin ? { drop_edition_pin: true } : undefined
+				})
+			);
+		},
 		// After the lists refreshed, so a retry that joined a running download says so.
-		onSettled: (data, _error, id) => {
+		onSettled: (data, _error, input) => {
 			if (!data) return;
-			const message = retryJoinedRunning(id, data.task_id)
+			const taskId = typeof input === 'string' ? input : input.taskId;
+			const message = retryJoinedRunning(taskId, data.task_id)
 				? 'Already downloading.'
 				: 'Download retry initiated';
 			toastStore.show({ message, type: 'info' });

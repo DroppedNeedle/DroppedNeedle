@@ -19,12 +19,18 @@
 	let {
 		jobId,
 		onClose,
-		closable = true
+		closable = true,
+		broadening = false,
+		onSearchAnyEdition
 	}: {
 		jobId: string;
 		onClose?: () => void;
 		/** False drops Close, for a host that hides the panel itself and leaves the search waiting. */
 		closable?: boolean;
+		/** True while the host is cancelling a pinned search and starting an unpinned one. */
+		broadening?: boolean;
+		/** Broaden a pinned search to any official edition of the album. */
+		onSearchAnyEdition?: () => void;
 	} = $props();
 
 	const jobQuery = getSearchJobQuery(() => jobId);
@@ -40,7 +46,9 @@
 
 	const job = $derived(jobQuery.data);
 	const candidates = $derived(job?.candidates ?? []);
-	const busy = $derived(picked || pickingIndex !== null || dismiss.isPending || cancel.isPending);
+	const busy = $derived(
+		picked || pickingIndex !== null || broadening || dismiss.isPending || cancel.isPending
+	);
 
 	// Sources are not comparable with each other, so each gets its own group,
 	// ranked within. Plugin groups take the plugin's display name.
@@ -135,10 +143,7 @@
 	}
 </script>
 
-<section
-	class="mt-3 space-y-3 border-t border-base-content/10 pt-3"
-	aria-label="Manual search results"
->
+<section class="mt-3 space-y-3 border-t border-line pt-3" aria-label="Manual search results">
 	{#if jobQuery.isLoading}
 		<div class="skeleton h-20 w-full rounded-box"></div>
 	{:else if jobQuery.isError}
@@ -156,19 +161,37 @@
 		{:else if job.status === 'cancelled'}
 			<p class="text-sm text-muted">This search was closed.</p>
 		{:else if job.reason}
-			<div class="rounded-box border border-base-300 bg-base-100 px-3 py-2 text-sm">
+			<div class="rounded-box border border-line bg-base-100 px-3 py-2 text-sm">
 				<p class="font-semibold">{job.reason.text}</p>
 				<p class="text-muted">{job.reason.action}</p>
 			</div>
 		{/if}
 
 		{#if job.status === 'completed' && candidates.length > 0}
-			<p class="text-xs text-muted">
-				{candidates.length}
-				{candidates.length === 1 ? 'candidate' : 'candidates'}{job.tracks_total
-					? `, compared with the ${job.tracks_total}-track edition`
-					: ''}. Picking is safe: every file is checked before it reaches your library.
-			</p>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<p class="text-xs text-muted">
+					{#if job.edition_pinned}
+						{candidates.length}
+						{candidates.length === 1 ? 'candidate' : 'candidates'}<span aria-hidden="true">
+							&nbsp;·&nbsp;
+						</span>Pinned edition{#if job.tracks_total != null}<span aria-hidden="true">
+								&nbsp;·&nbsp;
+							</span>{job.tracks_total}
+							{job.tracks_total === 1 ? 'track' : 'tracks'}{/if}
+					{:else}
+						{candidates.length}
+						{candidates.length === 1 ? 'candidate' : 'candidates'}<span aria-hidden="true">
+							&nbsp;·&nbsp;
+						</span>Best match (any edition). Picking is safe: every file is checked before it
+						reaches your library.
+					{/if}
+				</p>
+				{#if job.edition_pinned && onSearchAnyEdition}
+					<Button variant="ghost" size="xs" onclick={onSearchAnyEdition} disabled={busy}>
+						{broadening ? 'Searching...' : 'Search any edition'}
+					</Button>
+				{/if}
+			</div>
 			{#each groups as group (group.key)}
 				{@const visible = showAll ? group.items : group.items.slice(0, 3)}
 				<div class="space-y-2">
@@ -195,7 +218,12 @@
 			{:else}
 				<span></span>
 			{/if}
-			<div class="flex items-center gap-1">
+			<div class="flex flex-wrap items-center justify-end gap-1">
+				{#if job.edition_pinned && onSearchAnyEdition && (job.status === 'failed' || (job.status === 'completed' && candidates.length === 0))}
+					<Button variant="ghost" size="xs" onclick={onSearchAnyEdition} disabled={busy}>
+						{broadening ? 'Searching...' : 'Search any edition'}
+					</Button>
+				{/if}
 				{#if job.status === 'completed' && job.release_group_mbid}
 					<Button
 						variant="ghost"

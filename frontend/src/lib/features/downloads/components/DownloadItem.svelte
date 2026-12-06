@@ -21,7 +21,10 @@
 		retryJoinedRunning
 	} from '$lib/features/downloads/queries/DownloadMutations.svelte';
 	import { createDownloadStream } from '$lib/features/downloads/queries/DownloadSSE.svelte';
-	import { createStartAlbumSearchMutation } from '$lib/features/downloads/queries/SearchQueries.svelte';
+	import {
+		createCancelSearchMutation,
+		createStartAlbumSearchMutation
+	} from '$lib/features/downloads/queries/SearchQueries.svelte';
 	import {
 		canCancel,
 		canReimport,
@@ -60,6 +63,7 @@
 	const stopRetry = createStopAutoRetryMutation();
 	const reimport = createReimportDownloadMutation();
 	const search = createStartAlbumSearchMutation();
+	const cancelSearch = createCancelSearchMutation();
 	const stream = createDownloadStream();
 
 	// A failed/partial task waiting on its next auto-retry: offer an off-switch so the
@@ -103,6 +107,19 @@
 	const canSearchManually = $derived(
 		canRetry(task) && task.download_type !== 'track' && !!task.release_group_mbid
 	);
+	const canRetryAnyEdition = $derived(
+		canRetry(task) &&
+			task.download_type !== 'track' &&
+			task.edition_pinned &&
+			task.origin !== 'upgrade' &&
+			task.origin !== 'edition'
+	);
+	const canBroadenSearch = $derived(
+		task.download_type !== 'track' &&
+			!!task.release_group_mbid &&
+			task.origin !== 'upgrade' &&
+			task.origin !== 'edition'
+	);
 	function onSearchManually() {
 		search.mutate(
 			{
@@ -110,7 +127,7 @@
 				album_title: task.album_title,
 				year: task.year,
 				release_group_mbid: task.release_group_mbid,
-				release_mbid: task.release_mbid
+				release_mbid: task.edition_pinned ? task.release_mbid : undefined
 			},
 			{
 				onSuccess: (data) => {
@@ -119,18 +136,42 @@
 			}
 		);
 	}
+	let broadening = $state(false);
+	async function onSearchAnyEdition(activeJobId: string) {
+		if (broadening || cancelSearch.isPending || search.isPending) return;
+		broadening = true;
+		try {
+			await cancelSearch.mutateAsync(activeJobId);
+			const data = await search.mutateAsync({
+				artist_name: task.artist_name,
+				album_title: task.album_title,
+				year: task.year,
+				release_group_mbid: task.release_group_mbid,
+				release_mbid: undefined
+			});
+			if (data.job_id) {
+				reviewOpen = false;
+				manualJobId = data.job_id;
+			}
+		} catch {
+			// Mutation onError handlers show the toast.
+		} finally {
+			broadening = false;
+		}
+	}
 	// Once retry is clicked the row is about to move to the active queue (the failed task
 	// is superseded by a new attempt); keep the button disabled until then so a second
 	// click can't spawn a duplicate. Reset if the retry call fails, or if it joined a
 	// download already running: then this row stays and nothing new is coming.
-	let retried = $state(false);
-	function onRetry() {
-		retried = true;
-		retry.mutate(task.id, {
+	let retryingKind = $state<'any' | 'pinned' | null>(null);
+	const retried = $derived(retryingKind !== null);
+	function onRetry(dropEditionPin = false) {
+		retryingKind = dropEditionPin ? 'any' : 'pinned';
+		retry.mutate(dropEditionPin ? { taskId: task.id, dropEditionPin: true } : task.id, {
 			onSuccess: (data) => {
-				if (retryJoinedRunning(task.id, data.task_id)) retried = false;
+				if (retryJoinedRunning(task.id, data.task_id)) retryingKind = null;
 			},
-			onError: () => (retried = false)
+			onError: () => (retryingKind = null)
 		});
 	}
 </script>
@@ -188,6 +229,9 @@
 					remote-queue hints, just the source key. -->
 				{#if task.source && !['soulseek', 'usenet', 'deezer'].includes(task.source)}
 					<StatusChip size="xs">{task.source}</StatusChip>
+				{/if}
+				{#if task.edition_pinned}
+					<StatusChip tone="warning" size="xs">Pinned edition</StatusChip>
 				{/if}
 				{#if isOwnedByOther}
 					<span class="row__note">(another user's download)</span>
@@ -287,6 +331,45 @@
 					{reimport.isPending ? 'Checking...' : 'Retry import'}
 				</Button>
 			{/if}
+			{#if liveTaskId}
+				<Button variant="ghost" size="sm" icon={ArrowUp} href="#download-{liveTaskId}">
+					See the download
+				</Button>
+			{:else if canRetryAnyEdition}
+				<Button
+					variant="outline"
+					size="sm"
+					icon={RotateCcw}
+					onclick={() => onRetry(true)}
+					disabled={retry.isPending || retried}
+					title="Retry matching any official edition of this album"
+					aria-label="Retry any edition"
+				>
+					{retryingKind === 'any' ? 'Retrying...' : 'Retry any edition'}
+				</Button>
+				<Button
+					variant="ghost"
+					size="sm"
+					onclick={() => onRetry(false)}
+					disabled={retry.isPending || retried}
+					title="Retry keeping the pinned edition"
+					aria-label="Retry pinned"
+				>
+					{retryingKind === 'pinned' ? 'Retrying...' : 'Retry pinned'}
+				</Button>
+			{:else if canRetry(task)}
+				<Button
+					variant="outline"
+					size="sm"
+					icon={RotateCcw}
+					onclick={() => onRetry(false)}
+					disabled={retry.isPending || retried}
+					title="Retry"
+					aria-label="Retry download"
+				>
+					{retried ? 'Retrying...' : 'Retry'}
+				</Button>
+			{/if}
 			{#if canSearchManually}
 				<Button
 					variant="ghost"
@@ -298,23 +381,6 @@
 					aria-label="Search sources and pick a copy"
 				>
 					{search.isPending ? 'Starting…' : 'Pick a source'}
-				</Button>
-			{/if}
-			{#if liveTaskId}
-				<Button variant="ghost" size="sm" icon={ArrowUp} href="#download-{liveTaskId}">
-					See the download
-				</Button>
-			{:else if canRetry(task)}
-				<Button
-					variant="outline"
-					size="sm"
-					icon={RotateCcw}
-					onclick={onRetry}
-					disabled={retry.isPending || retried}
-					title="Retry"
-					aria-label="Retry download"
-				>
-					{retried ? 'Retrying…' : 'Retry'}
 				</Button>
 			{/if}
 			{#if isScheduledRetry}
@@ -344,13 +410,32 @@
 		</div>
 	</div>
 
-	{#if parkedJobId && reviewOpen}
+	{#if manualJobId}
+		{@const activeManualJobId = manualJobId}
 		<div class="row__results">
-			<ManualSearch jobId={parkedJobId} onClose={() => (reviewOpen = false)} />
+			{#key activeManualJobId}
+				<ManualSearch
+					jobId={activeManualJobId}
+					{broadening}
+					onClose={() => (manualJobId = null)}
+					onSearchAnyEdition={canBroadenSearch
+						? () => void onSearchAnyEdition(activeManualJobId)
+						: undefined}
+				/>
+			{/key}
 		</div>
-	{:else if manualJobId}
+	{:else if parkedJobId && reviewOpen}
 		<div class="row__results">
-			<ManualSearch jobId={manualJobId} onClose={() => (manualJobId = null)} />
+			{#key parkedJobId}
+				<ManualSearch
+					jobId={parkedJobId}
+					{broadening}
+					onClose={() => (reviewOpen = false)}
+					onSearchAnyEdition={canBroadenSearch
+						? () => void onSearchAnyEdition(parkedJobId)
+						: undefined}
+				/>
+			{/key}
 		</div>
 	{/if}
 </Card>

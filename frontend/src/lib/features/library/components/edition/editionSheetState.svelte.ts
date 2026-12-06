@@ -17,4 +17,6 @@ export interface EditionRequestPick {
 	albumTitle: string;
 	/** Make `release` the edition to get. Rejects with a sentence to show. */
 	pick: (release: string) => Promise<void>;
+	/** Clear a pre-request edition pin back to automatic matching. */
+	clear?: () => void;
 }

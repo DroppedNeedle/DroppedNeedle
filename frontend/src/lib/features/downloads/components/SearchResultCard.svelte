@@ -44,7 +44,15 @@
 	const isDeezer = $derived(candidate.source === 'deezer');
 	const recommended = $derived(candidate.tier === 'recommended');
 	const refusal = $derived(candidate.refusal?.[0] ?? null);
-	const noteTone = $derived(recommended ? 'text-success' : refusal ? 'text-muted' : 'text-warning');
+	const noteTone = $derived(
+		candidate.note.code === 'minor_length_drift'
+			? 'text-muted'
+			: recommended
+				? 'text-success'
+				: refusal
+					? 'text-muted'
+					: 'text-warning'
+	);
 	const scoreLabel = $derived(
 		candidate.score != null ? `score ${Math.round(candidate.score * 100)}%` : null
 	);
