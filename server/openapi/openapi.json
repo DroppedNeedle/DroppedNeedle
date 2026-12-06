@@ -72842,6 +72842,17 @@
             "description": "How many: failed jobs, journal rows, folders.",
             "minimum": 0
           },
+          "disk": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProblemDisk"
+              }
+            ],
+            "description": "Disk details for disk problems (`disk_low`, `disk_nearly_full`, or a\ndisk `could_not_check`)."
+          },
           "kind": {
             "$ref": "#/components/schemas/ProblemKind",
             "description": "What is wrong."
@@ -72868,6 +72879,42 @@
               "null"
             ],
             "description": "What it is about, a name the server gives: a settings section key,\na download client (`slskd`, `sabnzbd`, `nzbget`, `deemix`), a loop\nname, a job kind, a folder role (`data`, `library`, ...) or an\noutside service key. Never text a person typed."
+          }
+        }
+      },
+      "ProblemDisk": {
+        "type": "object",
+        "description": "Disk details for a disk problem (`disk_low`, `disk_nearly_full`, or a\ndisk `could_not_check`).",
+        "required": [
+          "path",
+          "filesystem"
+        ],
+        "properties": {
+          "filesystem": {
+            "type": "string",
+            "description": "Filesystem kind (`tmpfs`, `overlay`, `ext4`, `nfs`, ...)."
+          },
+          "free_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes free, when the last check read them.",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder path as the server sees it."
+          },
+          "total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Filesystem size in bytes, when read.",
+            "minimum": 0
           }
         }
       },

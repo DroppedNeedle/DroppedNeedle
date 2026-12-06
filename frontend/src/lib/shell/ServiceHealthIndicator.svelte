@@ -124,7 +124,7 @@
 					aria-label="What is wrong"
 				>
 					<ul class="divide-y divide-base-200">
-						{#each problems.slice(0, 3) as problem (problem.kind + ':' + (problem.subject ?? ''))}
+						{#each problems.slice(0, 3) as problem (problem.kind + ':' + (problem.subject ?? '') + ':' + (problem.disk?.path ?? ''))}
 							<li class="px-4 py-3 text-sm">{describeProblem(problem).sentence}</li>
 						{/each}
 					</ul>

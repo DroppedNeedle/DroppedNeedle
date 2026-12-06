@@ -100,6 +100,27 @@ pub struct FilesystemSpace {
     pub local: bool,
     /// How that compares with what the app needs there.
     pub level: DiskLevel,
+    /// Index in `folders` of the first folder whose own level reached `level`.
+    alert_folder: usize,
+}
+
+impl FilesystemSpace {
+    /// The first folder on this filesystem whose own threshold reached
+    /// [`Self::level`], falling back to the first folder listed.
+    pub fn alert_folder(&self) -> Option<&Watched> {
+        self.folders
+            .get(self.alert_folder)
+            .or_else(|| self.folders.first())
+    }
+}
+
+fn level_rank(level: DiskLevel) -> u8 {
+    match level {
+        DiskLevel::Ok => 0,
+        DiskLevel::Unknown => 1,
+        DiskLevel::Low => 2,
+        DiskLevel::Critical => 3,
+    }
 }
 
 /// The latest reading of every watched folder.
@@ -114,16 +135,10 @@ pub struct DiskSample {
 impl DiskSample {
     /// The worst level in the sample.
     pub fn worst(&self) -> DiskLevel {
-        let rank = |level: DiskLevel| match level {
-            DiskLevel::Ok => 0,
-            DiskLevel::Unknown => 1,
-            DiskLevel::Low => 2,
-            DiskLevel::Critical => 3,
-        };
         self.filesystems
             .iter()
             .map(|fs| fs.level)
-            .max_by_key(|level| rank(*level))
+            .max_by_key(|level| level_rank(*level))
             .unwrap_or(DiskLevel::Ok)
     }
 }
@@ -180,8 +195,11 @@ pub const READ_BOUND: Duration = Duration::from_secs(2);
 pub const WATCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The loop's name on the supervisor.
 pub const DISK_WATCH_JOB: &str = "disk-watch";
-/// Below this, any folder other than the data folder is low.
+/// Below this, any folder other than the data or temp folder is low.
 pub const LOW_ELSEWHERE: u64 = 2 * GIB;
+/// Cap on the temp folder's low-space threshold; smaller mounts use a quarter,
+/// down to [`DISK_FULL_BELOW`].
+pub const LOW_TEMP: u64 = 512 * MIB;
 /// Below this on the data or temp folder, a fault answers `DISK_FULL`.
 pub const DISK_FULL_BELOW: u64 = 64 * MIB;
 const MIB: u64 = 1024 * 1024;
@@ -333,6 +351,7 @@ impl DiskWatch {
                                 kind: crate::db::filesystem_name(space.magic),
                                 local: crate::db::filesystem_is_local(space.magic),
                                 level: DiskLevel::Ok,
+                                alert_folder: 0,
                             },
                         ));
                     }
@@ -346,6 +365,7 @@ impl DiskWatch {
                         kind: "unknown",
                         local: false,
                         level: DiskLevel::Unknown,
+                        alert_folder: 0,
                     },
                 )),
             }
@@ -354,8 +374,17 @@ impl DiskWatch {
             .into_iter()
             .map(|(_, mut fs)| {
                 if let Some(free) = fs.free {
-                    let data = fs.folders.iter().any(|f| f.role == FolderRole::Data);
-                    fs.level = level_for(free, data, used.flatten());
+                    let mut worst = DiskLevel::Ok;
+                    let mut alert_index = 0;
+                    for (index, folder) in fs.folders.iter().enumerate() {
+                        let level = level_for_folder(folder.role, free, fs.total, used.flatten());
+                        if level_rank(level) > level_rank(worst) {
+                            worst = level;
+                            alert_index = index;
+                        }
+                    }
+                    fs.level = worst;
+                    fs.alert_folder = alert_index;
                 }
                 fs
             })
@@ -449,25 +478,56 @@ impl DiskWatch {
     }
 }
 
-/// The level for `free` bytes. The data disk is low below twice what the
-/// database and undo copies hold plus 1 GiB, critical below what they hold
-/// plus 256 MiB; with `used` unknown it counts them as nothing. Any other
-/// folder is low below 2 GiB.
-fn level_for(free: u64, data: bool, used: Option<u64>) -> DiskLevel {
-    if data {
-        let used = used.unwrap_or(0);
-        if free < used.saturating_add(256 * MIB) {
-            return DiskLevel::Critical;
-        }
-        if free < used.saturating_mul(2).saturating_add(GIB) {
-            return DiskLevel::Low;
-        }
-        return DiskLevel::Ok;
+/// Low-space threshold for the temp folder: [`LOW_TEMP`] on disks of 2 GiB or
+/// larger, or a quarter of smaller mounts down to [`DISK_FULL_BELOW`].
+fn temp_low_threshold(total: Option<u64>) -> u64 {
+    match total {
+        Some(t) if t > 0 => LOW_TEMP.min(t / 4).max(DISK_FULL_BELOW),
+        _ => LOW_TEMP,
     }
-    if free < LOW_ELSEWHERE {
-        DiskLevel::Low
-    } else {
-        DiskLevel::Ok
+}
+
+/// The level for one folder on a filesystem with `free` bytes free of `total`.
+/// The data disk is low below twice what the database and undo copies hold plus
+/// 1 GiB, critical below what they hold plus 256 MiB (counting `used` as zero
+/// when unknown). The temp folder uses [`temp_low_threshold`]; any other folder
+/// is low below [`LOW_ELSEWHERE`].
+fn level_for_folder(
+    role: FolderRole,
+    free: u64,
+    total: Option<u64>,
+    used: Option<u64>,
+) -> DiskLevel {
+    match role {
+        FolderRole::Data => {
+            let used = used.unwrap_or(0);
+            if free < used.saturating_add(256 * MIB) {
+                DiskLevel::Critical
+            } else if free < used.saturating_mul(2).saturating_add(GIB) {
+                DiskLevel::Low
+            } else {
+                DiskLevel::Ok
+            }
+        }
+        FolderRole::Temp => {
+            if free < temp_low_threshold(total) {
+                DiskLevel::Low
+            } else {
+                DiskLevel::Ok
+            }
+        }
+        FolderRole::Config
+        | FolderRole::Imports
+        | FolderRole::Library
+        | FolderRole::RecycleBin
+        | FolderRole::Downloads
+        | FolderRole::ImportFolder => {
+            if free < LOW_ELSEWHERE {
+                DiskLevel::Low
+            } else {
+                DiskLevel::Ok
+            }
+        }
     }
 }
 
@@ -640,5 +700,217 @@ mod tests {
         release.send(()).unwrap();
         watch.check().await;
         assert_eq!(started.load(Ordering::SeqCst), 2);
+    }
+
+    fn watch_with(folders: Vec<Watched>, reader: SpaceReader) -> DiskWatch {
+        DiskWatch::new(
+            reader,
+            Arc::new(move || folders.clone()),
+            PathBuf::from("/data/library.db"),
+            PathBuf::from("/data/undo"),
+            Arc::new(ManualClock::at(1_000)),
+        )
+    }
+
+    #[tokio::test]
+    async fn small_tmpfs_temp_disk_uses_quarter_threshold() {
+        let temp_free = Arc::new(AtomicU64::new(900 * MIB));
+        let seen = Arc::clone(&temp_free);
+        let reader: SpaceReader = Arc::new(move |path: &Path| {
+            Ok(if path == Path::new("/tmp") {
+                Space {
+                    device: 3,
+                    free: seen.load(Ordering::SeqCst),
+                    total: GIB,
+                    magic: 0x01021994,
+                }
+            } else {
+                Space {
+                    device: DATA_DEVICE,
+                    free: 50 * GIB,
+                    total: 100 * GIB,
+                    ..Space::default()
+                }
+            })
+        });
+        let watch = watch_with(
+            vec![Watched {
+                role: FolderRole::Temp,
+                path: PathBuf::from("/tmp"),
+            }],
+            reader,
+        );
+
+        watch.check().await;
+        let sample = watch.latest().unwrap();
+        let temp = sample
+            .filesystems
+            .iter()
+            .find(|fs| fs.folders.iter().any(|f| f.role == FolderRole::Temp))
+            .unwrap();
+        assert_eq!(temp.level, DiskLevel::Ok);
+
+        temp_free.store(200 * MIB, Ordering::SeqCst);
+        watch.check().await;
+        let sample = watch.latest().unwrap();
+        let temp = sample
+            .filesystems
+            .iter()
+            .find(|fs| fs.folders.iter().any(|f| f.role == FolderRole::Temp))
+            .unwrap();
+        assert_eq!(temp.level, DiskLevel::Low);
+        assert_eq!(
+            temp.alert_folder(),
+            Some(&Watched {
+                role: FolderRole::Temp,
+                path: PathBuf::from("/tmp"),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn large_disk_temp_caps_threshold_at_512_mib() {
+        let temp_free = Arc::new(AtomicU64::new(GIB));
+        let seen = Arc::clone(&temp_free);
+        let reader: SpaceReader = Arc::new(move |path: &Path| {
+            Ok(if path == Path::new("/tmp") {
+                Space {
+                    device: 3,
+                    free: seen.load(Ordering::SeqCst),
+                    total: 20 * GIB,
+                    ..Space::default()
+                }
+            } else {
+                Space {
+                    device: DATA_DEVICE,
+                    free: 50 * GIB,
+                    total: 100 * GIB,
+                    ..Space::default()
+                }
+            })
+        });
+        let watch = watch_with(
+            vec![Watched {
+                role: FolderRole::Temp,
+                path: PathBuf::from("/tmp"),
+            }],
+            reader,
+        );
+
+        watch.check().await;
+        let temp_level = || {
+            watch
+                .latest()
+                .unwrap()
+                .filesystems
+                .into_iter()
+                .find(|fs| fs.folders.iter().any(|f| f.role == FolderRole::Temp))
+                .unwrap()
+                .level
+        };
+        assert_eq!(temp_level(), DiskLevel::Ok);
+
+        temp_free.store(400 * MIB, Ordering::SeqCst);
+        watch.check().await;
+        assert_eq!(temp_level(), DiskLevel::Low);
+    }
+
+    #[tokio::test]
+    async fn tiny_tmpfs_temp_respects_disk_full_floor() {
+        let temp_free = Arc::new(AtomicU64::new(80 * MIB));
+        let seen = Arc::clone(&temp_free);
+        let reader: SpaceReader = Arc::new(move |path: &Path| {
+            Ok(if path == Path::new("/tmp") {
+                Space {
+                    device: 3,
+                    free: seen.load(Ordering::SeqCst),
+                    total: 128 * MIB,
+                    magic: 0x01021994,
+                }
+            } else {
+                Space {
+                    device: DATA_DEVICE,
+                    free: 50 * GIB,
+                    total: 100 * GIB,
+                    ..Space::default()
+                }
+            })
+        });
+        let watch = watch_with(
+            vec![Watched {
+                role: FolderRole::Temp,
+                path: PathBuf::from("/tmp"),
+            }],
+            reader,
+        );
+
+        watch.check().await;
+        let temp_level = || {
+            watch
+                .latest()
+                .unwrap()
+                .filesystems
+                .into_iter()
+                .find(|fs| fs.folders.iter().any(|f| f.role == FolderRole::Temp))
+                .unwrap()
+                .level
+        };
+        assert_eq!(temp_level(), DiskLevel::Ok);
+
+        temp_free.store(50 * MIB, Ordering::SeqCst);
+        watch.check().await;
+        assert_eq!(temp_level(), DiskLevel::Low);
+    }
+
+    #[tokio::test]
+    async fn shared_filesystem_names_the_folder_that_crossed_its_threshold() {
+        let reader: SpaceReader = Arc::new(move |path: &Path| {
+            Ok(if path == Path::new("/data") {
+                Space {
+                    device: DATA_DEVICE,
+                    free: 50 * GIB,
+                    total: 100 * GIB,
+                    ..Space::default()
+                }
+            } else {
+                // Temp and Imports share an overlay filesystem with 1.5 GiB free:
+                // Temp (512 MiB cap) is Ok, Imports (2 GiB floor) is Low.
+                Space {
+                    device: 3,
+                    free: GIB + 512 * MIB,
+                    total: 20 * GIB,
+                    magic: 0x794C7630,
+                }
+            })
+        });
+        let watch = watch_with(
+            vec![
+                Watched {
+                    role: FolderRole::Temp,
+                    path: PathBuf::from("/tmp"),
+                },
+                Watched {
+                    role: FolderRole::Imports,
+                    path: PathBuf::from("/app/imports"),
+                },
+            ],
+            reader,
+        );
+
+        watch.check().await;
+        let sample = watch.latest().unwrap();
+        let overlay = sample
+            .filesystems
+            .iter()
+            .find(|fs| fs.folders.iter().any(|f| f.role == FolderRole::Temp))
+            .unwrap();
+        assert_eq!(overlay.level, DiskLevel::Low);
+        assert_eq!(
+            overlay.alert_folder(),
+            Some(&Watched {
+                role: FolderRole::Imports,
+                path: PathBuf::from("/app/imports"),
+            })
+        );
     }
 }
