@@ -125,6 +125,7 @@ Settings holds what applies to everyone on the server and is for admins. What ap
 | ListenBrainz recommendations, on by default | Settings > Services > ListenBrainz |
 | Custom ListenBrainz-compatible scrobble servers (up to 10, for example Koito or Maloja) | Settings > Services > Scrobble servers |
 | Spotify client ID and secret | Settings > Services > Spotify |
+| Notifications: on or off, the ntfy server and its access token ([below](#notifications)) | Settings > Services > Notifications |
 | JamBase, Ticketmaster and Skiddle keys, sweep scope and source tie-break order (defaults to JamBase, Ticketmaster, Skiddle). A JamBase Developer key is personal and non-commercial with a soft limit of 1,000 calls a month where JamBase bills overage; DroppedNeedle reads the free `/quota` endpoint (sitting JamBase out if unreadable), holds back a 20-call reserve, paces calls across the days left in the period, serializes sweeps so overlapping triggers cannot double-spend, and never auto-retries billed lookups. Turning a source off hides its gigs immediately (re-enabling restores them without extra calls). Saving starts a sweep of artists not checked in the last 20 hours | Settings > Services > Live events |
 | Lidarr import ([below](#lidarr-import)) | Settings > Services > Lidarr import |
 | Users, roles, quotas, Jellyfin and Plex user import, default limits | Settings > Users |
@@ -145,7 +146,7 @@ Settings holds what applies to everyone on the server and is for admins. What ap
 | App version, update check, release notes, supporting development | Settings > About |
 | Your Home layout | Customise on Home ([Arranging Home](discovery.md#arranging-home)) |
 | Scrobbling accounts, Now Playing and your listening history | Profile > Scrobbling |
-| Your own Navidrome, Jellyfin and Plex logins, Spotify | Profile > Linked accounts |
+| Your own Navidrome, Jellyfin and Plex logins, Spotify, and where your notifications go | Profile > Linked accounts |
 | App-passwords, addresses for music apps, share links | Profile > Apps and sharing |
 | Discover page sections, the weekly set's day, Your Weekly Mix, playlists in your apps, lists on rotation | Profile > Home and Discover |
 | Sidebar | Profile > Appearance > Sidebar |
@@ -173,6 +174,17 @@ Settings > Services > Lidarr import (admin) adds the artists your Lidarr monitor
 2. Under Artist sync, every artist Lidarr monitors is listed, except any whose MusicBrainz id is not a valid one. If Lidarr sends an artist with no MusicBrainz id at all, the list does not load. Those you already follow are marked Following; the rest are ticked. Untick any you don't want and press Import.
 
 When Lidarr monitors every new album of an artist, the list marks it Auto-download, and the new follow gets auto-download turned on. An artist you already follow keeps its own auto-download setting. The follows go to the admin who runs the import. DroppedNeedle only reads Lidarr's status and artist list and changes nothing in Lidarr. It does not sync by itself: open the row again and import to pick up artists added to Lidarr since.
+
+### Notifications
+
+DroppedNeedle can tell people on their phones when a request they made reaches the library or fails, through [ntfy](https://ntfy.sh) or a Discord webhook.
+
+1. An admin turns on **Send notifications** under Settings > Services > Notifications. The ntfy server is `https://ntfy.sh` unless you run your own. Add an access token only if your server needs one to publish, and give that token write access only to topics with a prefix of their own (such as `dn-`), since people choose their own topic names.
+2. Each person opens Profile > Linked accounts > Notifications and sets an ntfy topic, a Discord webhook, or both, then presses **Send a test**.
+   - **ntfy:** pick a hard-to-guess topic and subscribe to it on the same server in the ntfy app. Anyone who knows the topic's name can read it.
+   - **Discord:** in the channel's settings, open Integrations, then Webhooks, make one and copy its URL. Only Discord's own webhook addresses are taken.
+
+Everyone who asked for an album or song gets the note, not only the first person who asked. A followed artist's new release and a quality upgrade send nothing. A note that can't be delivered right away is tried again for about a day. ntfy.sh takes 250 messages a day from one server in all, so a large household may want its own ntfy server.
 
 ### Custom CSS
 

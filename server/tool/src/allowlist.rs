@@ -318,6 +318,7 @@ mod tests {
             "personalization",
             "custom_cards",
             "new_accounts",
+            "notification_settings",
             // This install's own id.
             "instance_id",
         ];

@@ -101,6 +101,7 @@ media_scrobble_status kept: scrobble delivery health for their linked Last.fm an
 media_scrobbler_links kept: their own links and delivery health for admin-listed scrobble servers
 media_scrobbler_sends kept: counted plays still waiting to reach their scrobble servers (plays are kept)
 compat_user_settings kept: their music app settings
+acquire_notification_targets kept: where their notices go and which ones they want
 media_navidrome_folder_preferences kept: the Navidrome folders they chose
 app_section_prefs kept: which Discover and Home sections they switched off
 app_page_layouts kept: their customizable page layout preferences, not listening history

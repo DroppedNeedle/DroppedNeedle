@@ -16,7 +16,7 @@ use crate::requests::ledger::{
     CancelDecision, RequestRecord, RequestStatus, WatchOutcome, validate_mbid,
 };
 use crate::requests::models::{ClearHistoryResponse, RequestKind};
-use crate::requests::settle::land_held;
+use crate::requests::settle::{land_held, on_album_in_library};
 use crate::requests::sqlite::{lane_error, row_key};
 use droppedneedle_auth::{Admin, Principal};
 use droppedneedle_kernel::events::{RequestBatchKind, RequestsDecided, UserNotice, new_event_id};
@@ -688,9 +688,14 @@ impl RequestsService {
         };
         match kind {
             RequestKind::Album => {
-                self.store
-                    .settle_in_library(&key, WatchOutcome::InLibrary, self.now_epoch())
-                    .await?;
+                // No notices: the retry's answer tells its caller, as a held track's does.
+                let at = self.library.clock().now_ms();
+                self.library
+                    .write("requests.retry_settle", move |tx| {
+                        Ok(on_album_in_library(tx, &key, WatchOutcome::InLibrary, at)?)
+                    })
+                    .await
+                    .map_err(|error| lane_error("requests.retry_settle", error))?;
             }
             RequestKind::Track => {
                 let row = row_key(kind, &key);

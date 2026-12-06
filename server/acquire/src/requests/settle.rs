@@ -5,7 +5,9 @@
 //! records its album reaching the library. Requests that reach the
 //! library come back as [`Fulfilled`] and are announced once, after that
 //! transaction commits ([`announce_fulfilled`]). A repeated settle finds
-//! the rows already moved and announces nothing.
+//! the rows already moved and announces nothing. The notices to the people
+//! who asked, about rows that reached the library or failed, are queued
+//! inside the transaction ([`TickSink::queue_notices`]).
 //!
 //! The same writes land what arrived in the libraries of the people who
 //! wait for it ([`super::waits`], [`droppedneedle_library::holdings::land`]).
@@ -36,6 +38,8 @@ use crate::flows::seams::{FlowEvent, TickSink};
 pub struct Fulfilled {
     /// The request's MBID (the release group for albums).
     pub key: String,
+    /// The row's key as stored (`track:` before a song's MBID).
+    pub stored_key: String,
     /// Who asked, when the row has an owner.
     pub user_id: Option<String>,
     /// The album that arrived (empty for a track whose album is unknown).
@@ -74,6 +78,7 @@ fn fulfilled_rows(
             };
             Ok(Fulfilled {
                 key,
+                stored_key: stored,
                 user_id,
                 release_group_mbid,
             })
@@ -252,6 +257,15 @@ pub(crate) async fn held_import_holders(
     Ok(found)
 }
 
+/// The rows one task's settle moved.
+#[derive(Debug, Default)]
+pub(crate) struct TaskSettled {
+    /// The rows that reached the library.
+    pub(crate) fulfilled: Vec<Fulfilled>,
+    /// The stored keys of the rows that failed.
+    pub(crate) failed: Vec<String>,
+}
+
 /// Settle the request that follows `task`, which just settled as
 /// `outcome`: a live row takes the task's result, and a completed task also
 /// imports a failed or incomplete row (a retry that served it) and one
@@ -261,15 +275,15 @@ pub(crate) async fn held_import_holders(
 /// Whatever the outcome, the albums the task placed files on land for
 /// whoever waits; a completed task that placed none, because the library
 /// held everything already, lands the library's copy. Answers the rows
-/// that reached the library.
+/// that reached the library and the rows that failed.
 pub(crate) fn on_task_settled(
     conn: &Connection,
     task: &SettledTask<'_>,
     outcome: TaskStatus,
     at_ms: i64,
-) -> rusqlite::Result<Vec<Fulfilled>> {
+) -> rusqlite::Result<TaskSettled> {
     let Some((status, finished_too)) = settled_status(outcome) else {
-        return Ok(Vec::new());
+        return Ok(TaskSettled::default());
     };
     let stamp = (status != RequestStatus::Incomplete).then_some(at_ms);
     let rows = fulfilled_rows(
@@ -294,14 +308,24 @@ pub(crate) fn on_task_settled(
             waits::end_request(conn, &key)?;
         }
     }
+    if outcome == TaskStatus::Failed {
+        let failed = rows.into_iter().map(|row| row.stored_key).collect();
+        return Ok(TaskSettled {
+            failed,
+            ..TaskSettled::default()
+        });
+    }
     if !completed {
-        return Ok(Vec::new());
+        return Ok(TaskSettled::default());
     }
     if task.download_type == "album" && !task.release_group_mbid.is_empty() {
         conn.prepare_cached(sql::FULFIL_WATCH.text())?
             .execute(params![task.release_group_mbid, "imported", at_ms])?;
     }
-    Ok(rows)
+    Ok(TaskSettled {
+        fulfilled: rows,
+        failed: Vec::new(),
+    })
 }
 
 /// The library now holds album `release_group_mbid`: its open, waiting or

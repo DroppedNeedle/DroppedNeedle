@@ -27,9 +27,9 @@ use crate::setup::SetupCandidates;
 use droppedneedle_acquire::imports::mount::MountRow;
 use droppedneedle_library::{contrib::ContribProviders, identify::providers::IdentifyProviders};
 use droppedneedle_providers::{
-    acoustid, audiodb, coverart, discogs, geocoding, github, hibp, itunes, jambase, lastfm,
-    listenbrainz, lrclib, musicbrainz, plextv::PLEX_TV_BASE, skiddle, spotify, ticketmaster,
-    wikidata, youtube,
+    acoustid, audiodb, coverart, discogs, discord, geocoding, github, hibp, itunes, jambase,
+    lastfm, listenbrainz, lrclib, musicbrainz, plextv::PLEX_TV_BASE, skiddle, spotify,
+    ticketmaster, wikidata, youtube,
 };
 
 /// A provider port the builder fills with its live client unless one is
@@ -102,6 +102,8 @@ pub struct Outbound {
     /// The Pwned Passwords range API behind the password screen, up to
     /// the hash prefix.
     pub pwned_passwords: String,
+    /// Discord's webhooks API: people's notices are posted under it.
+    pub discord_webhooks: String,
     /// plex.tv account API root.
     pub plex_tv: String,
     /// Spotify Web API root.
@@ -159,6 +161,7 @@ impl Outbound {
             youtube_oembed: youtube::OEMBED_URL.to_owned(),
             acoustid: acoustid::DEFAULT_BASE_URL.to_owned(),
             pwned_passwords: hibp::RANGE_BASE.to_owned(),
+            discord_webhooks: discord::WEBHOOKS_BASE.to_owned(),
             plex_tv: PLEX_TV_BASE.to_owned(),
             spotify_api: spotify::API_BASE.to_owned(),
             spotify_accounts: spotify::ACCOUNTS_BASE.to_owned(),
@@ -208,6 +211,7 @@ impl Outbound {
             spotify_cover_cdn: self.spotify_cover_cdn.clone(),
             plex_tv: self.plex_tv.clone(),
             pwned_passwords: self.pwned_passwords.clone(),
+            discord_webhooks: self.discord_webhooks.clone(),
         }
     }
 

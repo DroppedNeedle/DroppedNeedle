@@ -5,6 +5,7 @@ import {
 	Activity,
 	Archive,
 	AudioLines,
+	Bell,
 	Blocks,
 	CalendarClock,
 	CloudDownload,
@@ -413,6 +414,16 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		icon: CloudDownload,
 		words: 'lidarr monitored artists follow sync',
 		settings: [['Lidarr URL', 'address'], ['Lidarr API key'], ['Import artists', 'artist sync']]
+	},
+	notifications: {
+		label: 'Notifications',
+		icon: Bell,
+		words: 'ntfy discord phone push alerts request ready failed',
+		settings: [
+			['Send notifications', 'enable'],
+			['ntfy server', 'address'],
+			['ntfy access token', 'token']
+		]
 	},
 	accounts: {
 		label: 'Accounts',

@@ -1838,6 +1838,7 @@ mod tests {
             spotify_accounts: unused.clone(),
             spotify_cover_cdn: None,
             plex_tv: unused.clone(),
+            discord_webhooks: unused.clone(),
             pwned_passwords: unused,
         }
     }

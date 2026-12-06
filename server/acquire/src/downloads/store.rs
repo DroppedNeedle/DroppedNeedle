@@ -25,7 +25,7 @@ use super::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms as secs};
 use crate::dispatch::DispatchOrigin;
 use crate::reason::Reason;
-use crate::requests::settle::{Fulfilled, SettledTask, on_task_settled, task_request_key};
+use crate::requests::settle::{SettledTask, TaskSettled, on_task_settled, task_request_key};
 
 /// Journal failures: the database's own, or a lifecycle write the journal
 /// refuses. A write closure over the journal fails with this type, so a
@@ -467,11 +467,12 @@ pub enum ReimportStart {
 /// The download journal over one SQLite connection.
 ///
 /// A write that settles a task also settles the requests linked to it, in
-/// the same transaction; the requests that reached the library are kept
-/// here until the transaction commits (see [`Self::take_fulfilled`]).
+/// the same transaction; the requests that reached the library or failed
+/// are kept here for the end of the transaction (see
+/// [`Self::take_settled`]).
 pub struct DownloadStore<'conn> {
     pub(super) conn: &'conn Connection,
-    fulfilled: RefCell<Vec<Fulfilled>>,
+    settled: RefCell<TaskSettled>,
 }
 
 impl<'conn> DownloadStore<'conn> {
@@ -485,14 +486,15 @@ impl<'conn> DownloadStore<'conn> {
     pub fn new(conn: &'conn Connection) -> Self {
         Self {
             conn,
-            fulfilled: RefCell::new(Vec::new()),
+            settled: RefCell::new(TaskSettled::default()),
         }
     }
 
-    /// The requests this store's writes brought to the library, to be
-    /// announced once the transaction commits.
-    pub(crate) fn take_fulfilled(&self) -> Vec<Fulfilled> {
-        self.fulfilled.take()
+    /// The requests this store's writes brought to the library or failed:
+    /// their notices are queued in the transaction, and the fulfilled ones
+    /// announced once it commits.
+    pub(crate) fn take_settled(&self) -> TaskSettled {
+        self.settled.take()
     }
 
     /// Settle the requests linked to `task_id`, which settled as `status`
@@ -517,7 +519,9 @@ impl<'conn> DownloadStore<'conn> {
         };
         let task = SettledTask::from_key(task_id, &row);
         let moved = on_task_settled(self.conn, &task, status, at_ms)?;
-        self.fulfilled.borrow_mut().extend(moved);
+        let mut settled = self.settled.borrow_mut();
+        settled.fulfilled.extend(moved.fulfilled);
+        settled.failed.extend(moved.failed);
         Ok(())
     }
 
