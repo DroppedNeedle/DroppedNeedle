@@ -126,8 +126,8 @@ services:
 | Release types | Settings > Release Types |
 | Your Home layout | Customise on Home ([Arranging Home](discovery.md#arranging-home)) |
 | Who arranges Home, and the house layout (admin) | Settings > Personalization |
-| Who may make Code cards for Home (admin) | Settings > Personalization > Custom cards |
-| Plugin routes and named feeds Code cards may read (admin) | Settings > Personalization |
+| Who may make Code cards for Home (admin), see [Custom cards](custom-cards.md#for-admins) | Settings > Personalization > Custom cards |
+| Plugin routes and named feeds Code cards may read (admin), see [Custom cards](custom-cards.md#for-admins) | Settings > Personalization |
 | Discover page sections, the weekly set's day | Settings > Discover |
 | Sidebar | Settings > Sidebar |
 | MusicBrainz server (official or your own mirror) | Settings > MusicBrainz |

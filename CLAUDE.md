@@ -168,9 +168,10 @@ Run from the repo root. `make help` lists every target.
   logged. A 5xx answers the fixed internal error with the request id, except
   the closed list in `Unavailable` (server busy, media server down, GitHub
   refusing, limiting or failing a plugin install, the server waiting for its
-  upgrade from v2, or a full disk), each with a fixed sentence. A compat 5xx
-  gets its protocol's failure shape. A message a user must read needs an
-  honest 4xx or a new `Unavailable` row.
+  upgrade from v2, a full disk, or an admin's named card feed not answering:
+  `CardFeed`, 502 `CARD_FEED_UNAVAILABLE`), each with a fixed sentence. A
+  compat 5xx gets its protocol's failure shape. A message a user must read
+  needs an honest 4xx or a new `Unavailable` row.
 - A full disk is `DISK_FULL` (507, no `Retry-After`): the boundary, upgrade
   mode's included, gives it instead of the fixed internal error while the
   data or temp folder has under 64 MiB free. It reads that space through the
@@ -596,6 +597,31 @@ Run from the repo root. `make help` lists every target.
   every write and read of stored rows, and `PresenceRegistry` applies it on
   every presence write; anything else becomes no cover. A host goes on that
   list only as an exact name or a suffix only that service owns.
+- Custom Home cards (`app_custom_cards`, `app_custom_card_state`,
+  `app_card_feeds`) are reusable rows owned by `[app]`; a shared house layout
+  may reference only `scope = 'house'` snapshots, never a user's mutable
+  personal card.
+- Code cards run only inside the sealed runtime page
+  (`/api/v3/custom-cards/runtime`, `sandbox="allow-scripts"`, never
+  `allow-same-origin`, `connect-src 'none'`, fixed-height plates with zero
+  iframe self-resizing) over a per-card `MessageChannel` enforcing declared
+  manifest capabilities, user click gestures on actions, parent CSP
+  enforcement, and `custom_cards.code_cards_policy` (default `admins_only`:
+  admins author, everyone sees `scope = 'house'` cards, `off` stops all).
+  That page (`server/src/cards/runtime.rs`) and the plugin panel page
+  (`plugins/src/panel.rs`) are the two routes that set their own policy with
+  `script-src 'unsafe-inline'`: each is sandboxed to an opaque origin with
+  nothing to connect to, so neither runs as the app.
+- External data for cards comes only through admin-allowed `publisher`
+  plugin routes (`[[route]] cards = true`) or admin-configured named
+  read-only feeds (`app_card_feeds`, slug-only lookup, encrypted secret
+  header via `Crypto`, explicit `allow_lan` split blocking cloud metadata
+  and public-to-LAN bounces, 5 s deadline, 256 KiB cap, server-side JSON/RSS
+  parsing via `quick-xml`, `Unavailable::CardFeed`, in-memory singleflight
+  TTL cache `>= 60 s`). A feed is fetched only by the factory's
+  `card_feed_public()` (`allow_lan` off) or `card_feed()` (`allow_lan` on)
+  client, both with redirects off and `.no_proxy()`, and
+  `providers_gate.rs` lists the feed files that may call them.
 
 **Config and dependencies**
 - Deployment values come from the environment only through `AppConfig::load`,

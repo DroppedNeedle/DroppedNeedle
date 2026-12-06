@@ -149,6 +149,7 @@ Follow [Upgrading from v2](docs/upgrading-from-v2.md), and read [What changed in
 - [Connect your music app](docs/connect-your-app.md): Subsonic and Jellyfin apps.
 - [Your library](docs/library.md) and [Library Management](docs/library-management.md).
 - [Requests and downloads](docs/downloads.md) and [Discovery](docs/discovery.md).
+- [Custom cards](docs/custom-cards.md): your own Home cards, built from blocks or written as code.
 - [Reverse proxy and security](docs/reverse-proxy-and-security.md) and [Backups and restore](docs/backups-and-restore.md).
 - [Troubleshooting](docs/troubleshooting.md).
 - [Plugins](PLUGINS.md) and [Writing a plugin](docs/writing-a-plugin.md).
