@@ -76,8 +76,8 @@ const theme = EditorView.theme({
 		border: '1px solid var(--dn-edge)',
 		borderRadius: 'var(--radius-field)',
 		fontSize: '0.875rem',
-		minHeight: '16rem',
-		maxHeight: '32rem'
+		minHeight: 'var(--dn-code-min-height, 16rem)',
+		maxHeight: 'var(--dn-code-max-height, 32rem)'
 	},
 	'&.cm-focused': { outline: '2px solid var(--dn-focus)', outlineOffset: '2px' },
 	'.cm-scroller': {

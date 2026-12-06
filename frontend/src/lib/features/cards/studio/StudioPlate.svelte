@@ -1,14 +1,13 @@
 <!--
 	The Studio's plate: the card in the proof at its true size, drawn by the
-	same renderer as Home. Each block is a button that selects it, ringed
-	while selected; under the proof its tape names it beside Move up, Move
-	down and Delete. A block dragged from Add drops where the acid bar
-	shows. Under the mat, an ink tape says how many blocks this size hides.
+	same renderer as Home. On desktop, every block can be clicked to inspect
+	on the right or clicked and dragged directly around the card (between
+	blocks, across columns, onto a band edge to split side by side, or onto
+	a new band below).
 -->
 <script lang="ts">
-	import { tick } from 'svelte';
-	import { ArrowDown, ArrowUp, Trash2 } from 'lucide-svelte';
-	import IconButton from '$lib/ui/IconButton.svelte';
+	import { onDestroy, tick } from 'svelte';
+	import { prefersReducedMotion } from 'svelte/motion';
 	import Tape from '$lib/ui/Tape.svelte';
 	import Proof from '../make/Proof.svelte';
 	import type { ProofView } from '../make/proof';
@@ -17,18 +16,19 @@
 	import type { VisualData } from '../visual/data.svelte';
 	import {
 		BLOCK_LABELS,
+		VISUAL_LIMITS,
+		blockById,
+		placeOf,
 		sourceById,
-		type BlockPlace,
 		type VisualBlock,
-		type VisualBlockKind,
 		type VisualSource
 	} from '../visual/document';
-	import { samePlace, type VisualEditor } from '../visual/editor';
+	import { sameDropTarget, type StudioDropTarget, type VisualEditor } from '../visual/editor';
 	import { breakpointOf, hiddenLine } from '../visual/layout';
 	import { emptyLine } from '../visual/sources';
 	import { UNTITLED } from './copy';
 	import { blockKey } from './keyboard';
-	import { BLOCK_DRAG, type StudioDraft } from './studio.svelte';
+	import type { StudioDraft } from './studio.svelte';
 
 	interface Props {
 		draft: StudioDraft;
@@ -37,11 +37,13 @@
 		/** Widths the card's stock allows. */
 		sizes: readonly ('quarter' | 'half' | 'three_quarter' | 'full')[];
 		strip?: boolean;
+		/** Stretch the cutting mat to fill the desktop workspace pane. */
+		fill?: boolean;
 		/** Blocks this size hides. */
 		hidden?: number;
-		/** A block was picked on the plate. */
+		/** A block was picked or added on the plate. */
 		onpick?: () => void;
-		/** The selected block's tape and buttons under the proof; a phone's slips have their own. */
+		/** Enable desktop canvas drag-and-drop and foot guidance; off on phone slips. */
 		tools?: boolean;
 	}
 
@@ -51,17 +53,35 @@
 		view = $bindable(),
 		sizes,
 		strip = true,
+		fill = false,
 		hidden = $bindable(0),
 		onpick,
 		tools = true
 	}: Props = $props();
 
-	let insert = $state<BlockPlace | null>(null);
+	const DRAG_THRESHOLD_PX = 6;
+
+	let draggingId = $state<string | null>(null);
+	let dropTarget = $state<StudioDropTarget | null>(null);
 	let empty = $state<VisualSource | null>(null);
 	let root = $state<HTMLElement | null>(null);
 
-	const KINDS = new Set(Object.keys(BLOCK_LABELS));
-	const isKind = (value: string): value is VisualBlockKind => KINDS.has(value);
+	interface PointerDrag {
+		id: string;
+		pointerId: number;
+		startX: number;
+		startY: number;
+		x: number;
+		y: number;
+		t: number;
+		vx: number;
+		tilt: number;
+		started: boolean;
+		ghost: HTMLElement | null;
+	}
+
+	let activeDrag: PointerDrag | null = null;
+	let suppressClick = false;
 
 	function name(block: VisualBlock): string {
 		const source = sourceById(draft.definition, block.source);
@@ -80,6 +100,245 @@
 		});
 	}
 
+	function makeGhost(id: string): HTMLElement {
+		const block = blockById(draft.definition, id);
+		const label = block ? name(block) : 'Block';
+		const layer = document.createElement('div');
+		layer.className = 'dn-studio-ghost';
+		layer.setAttribute('aria-hidden', 'true');
+		layer.dataset.theme = view.theme;
+		const slip = document.createElement('span');
+		slip.className = 'dn-studio-ghost__slip';
+		slip.textContent = label;
+		layer.append(slip);
+		document.body.append(layer);
+		return layer;
+	}
+
+	function positionGhost(drag: PointerDrag) {
+		if (!drag.ghost) return;
+		const tilt = prefersReducedMotion.current ? 0 : drag.tilt;
+		const x = drag.x - 16;
+		const y = drag.y - 18;
+		drag.ghost.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(${tilt.toFixed(2)}deg)`;
+	}
+
+	function canSplitBand(draggedId: string, bandIndex: number): boolean {
+		const band = draft.definition.bands[bandIndex];
+		const from = placeOf(draft.definition, draggedId);
+		if (!band || !from) return false;
+		if (band.columns.length >= 3) return false;
+		if (from.band === bandIndex) {
+			const sourceCol = band.columns[from.column];
+			return Boolean(sourceCol && sourceCol.blocks.length > 1);
+		}
+		return true;
+	}
+
+	function hitTarget(clientX: number, clientY: number, draggedId: string): StudioDropTarget | null {
+		const cardEl = root?.querySelector<HTMLElement>('.dn-vc');
+		if (!cardEl) return null;
+		const cardRect = cardEl.getBoundingClientRect();
+		const margin = 56;
+		if (
+			clientX < cardRect.left - margin ||
+			clientX > cardRect.right + margin ||
+			clientY < cardRect.top - margin ||
+			clientY > cardRect.bottom + margin
+		) {
+			return null;
+		}
+
+		const newBandEl = cardEl.querySelector<HTMLElement>('[data-drop-new-band]');
+		if (newBandEl) {
+			const nbRect = newBandEl.getBoundingClientRect();
+			if (clientY >= nbRect.top - 4) {
+				return { kind: 'new-band' };
+			}
+		}
+
+		const bandEls = Array.from(cardEl.querySelectorAll<HTMLElement>('[data-drop-band]')).filter(
+			(el) => !el.classList.contains('is-out')
+		);
+		if (bandEls.length === 0) return null;
+
+		// Pick the band containing clientY, else the closest band vertically.
+		let bestBand = bandEls[0];
+		let bestDist = Infinity;
+		for (const el of bandEls) {
+			const r = el.getBoundingClientRect();
+			if (clientY >= r.top && clientY <= r.bottom) {
+				bestBand = el;
+				break;
+			}
+			const dist = clientY < r.top ? r.top - clientY : clientY - r.bottom;
+			if (dist < bestDist) {
+				bestDist = dist;
+				bestBand = el;
+			}
+		}
+
+		const bandIndex = Number(bestBand.dataset.dropBand);
+		const bandRect = bestBand.getBoundingClientRect();
+		const stacked = bestBand.dataset.stacked === '1';
+
+		// Dragging to the left or right edge of a 1- or 2-column band splits it side by side.
+		if (!stacked && canSplitBand(draggedId, bandIndex)) {
+			const edge = Math.min(48, Math.max(24, bandRect.width * 0.16));
+			if (clientX <= bandRect.left + edge) {
+				return { kind: 'split', band: bandIndex, side: 'left' };
+			}
+			if (clientX >= bandRect.right - edge) {
+				return { kind: 'split', band: bandIndex, side: 'right' };
+			}
+		}
+
+		const colEls = Array.from(bestBand.querySelectorAll<HTMLElement>('[data-drop-col]'));
+		if (colEls.length === 0) return null;
+
+		let bestCol = colEls[0];
+		let bestColDist = Infinity;
+		for (const el of colEls) {
+			const r = el.getBoundingClientRect();
+			if (clientX >= r.left && clientX <= r.right) {
+				bestCol = el;
+				break;
+			}
+			const dist = clientX < r.left ? r.left - clientX : clientX - r.right;
+			if (dist < bestColDist) {
+				bestColDist = dist;
+				bestCol = el;
+			}
+		}
+
+		const shownBlocks = Array.from(
+			bestCol.querySelectorAll<HTMLElement>(':scope > [data-block]')
+		).filter((node) => !node.classList.contains('is-over'));
+
+		for (const node of shownBlocks) {
+			const rect = node.getBoundingClientRect();
+			if (clientY < rect.top + rect.height / 2) {
+				return {
+					kind: 'place',
+					place: {
+						band: Number(node.dataset.band),
+						column: Number(node.dataset.col),
+						index: Number(node.dataset.idx)
+					}
+				};
+			}
+		}
+
+		return {
+			kind: 'place',
+			place: {
+				band: Number(bestCol.dataset.band),
+				column: Number(bestCol.dataset.col),
+				index: Number(bestCol.dataset.endIdx)
+			}
+		};
+	}
+
+	function detachDragListeners() {
+		window.removeEventListener('pointermove', onPointerMove);
+		window.removeEventListener('pointerup', onPointerUp);
+		window.removeEventListener('pointercancel', onPointerCancel);
+		window.removeEventListener('keydown', onDragKeyDown, true);
+	}
+
+	function finishDrag(commit: boolean, pointerStillDown = false) {
+		const drag = activeDrag;
+		if (!drag) return;
+		activeDrag = null;
+		detachDragListeners();
+		drag.ghost?.remove();
+
+		const target = dropTarget;
+		const wasStarted = drag.started;
+		draggingId = null;
+		dropTarget = null;
+		if (!wasStarted) return;
+
+		if (commit && target) {
+			if (target.kind === 'place') {
+				draft.dropMove(drag.id, target.place);
+			} else if (target.kind === 'split') {
+				draft.splitDrop(drag.id, target.band, target.side);
+			} else if (target.kind === 'new-band') {
+				draft.dropInNewBand(drag.id);
+			}
+		} else if (!commit) {
+			draft.status = 'Move cancelled.';
+		}
+
+		if (pointerStillDown) {
+			const release = () => {
+				window.removeEventListener('pointerup', release);
+				window.removeEventListener('pointercancel', release);
+				window.setTimeout(() => {
+					suppressClick = false;
+				}, 0);
+			};
+			window.addEventListener('pointerup', release, { once: true });
+			window.addEventListener('pointercancel', release, { once: true });
+		} else {
+			window.setTimeout(() => {
+				suppressClick = false;
+			}, 0);
+		}
+	}
+
+	function onPointerMove(event: PointerEvent) {
+		const drag = activeDrag;
+		if (!drag || event.pointerId !== drag.pointerId) return;
+		const now = performance.now();
+		if (!drag.started) {
+			const travel = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+			if (travel < DRAG_THRESHOLD_PX) return;
+			drag.started = true;
+			suppressClick = true;
+			draggingId = drag.id;
+			draft.select(drag.id);
+			onpick?.();
+			drag.ghost = makeGhost(drag.id);
+			draft.status = `Moving ${draft.label(blockById(draft.definition, drag.id))}. Drop in a column, at an edge to split, or press Escape.`;
+		}
+		event.preventDefault();
+		const dt = Math.max(8, now - drag.t);
+		const instantVx = (event.clientX - drag.x) / dt;
+		drag.vx = drag.vx * 0.72 + instantVx * 0.28;
+		drag.tilt = Math.max(-5, Math.min(5, drag.vx * 5));
+		drag.t = now;
+		drag.x = event.clientX;
+		drag.y = event.clientY;
+		positionGhost(drag);
+		const nextTarget = hitTarget(event.clientX, event.clientY, drag.id);
+		if (!sameDropTarget(dropTarget, nextTarget)) {
+			dropTarget = nextTarget;
+		}
+	}
+
+	function onPointerUp(event: PointerEvent) {
+		if (!activeDrag || event.pointerId !== activeDrag.pointerId) return;
+		finishDrag(true);
+	}
+
+	function onPointerCancel(event: PointerEvent) {
+		if (!activeDrag || event.pointerId !== activeDrag.pointerId) return;
+		finishDrag(false);
+	}
+
+	function onDragKeyDown(event: KeyboardEvent) {
+		if (event.key !== 'Escape' || !activeDrag?.started) return;
+		event.preventDefault();
+		event.stopPropagation();
+		finishDrag(false, true);
+	}
+
+	onDestroy(() => {
+		finishDrag(false);
+	});
+
 	const editor: VisualEditor = {
 		get selected() {
 			return draft.selected;
@@ -87,10 +346,20 @@
 		get lifted() {
 			return draft.lifted;
 		},
-		get insert() {
-			return insert;
+		get dragging() {
+			return draggingId;
+		},
+		get draggable() {
+			return tools;
+		},
+		get canAddBand() {
+			return draft.definition.bands.length < VISUAL_LIMITS.bands;
+		},
+		get dropTarget() {
+			return dropTarget;
 		},
 		select(id) {
+			if (suppressClick) return;
 			draft.select(id);
 			onpick?.();
 		},
@@ -101,21 +370,27 @@
 			event.stopPropagation();
 			focusBlock(id);
 		},
-		dragover(event, place) {
-			if (!event.dataTransfer?.types.includes(BLOCK_DRAG)) return;
-			event.preventDefault();
-			event.dataTransfer.dropEffect = 'copy';
-			if (!samePlace(insert, place)) insert = place;
-		},
-		drop(event, place) {
-			insert = null;
-			const kind = event.dataTransfer?.getData(BLOCK_DRAG) ?? '';
-			if (!isKind(kind)) return;
-			event.preventDefault();
-			draft.add(kind, place);
-		},
-		dragleave() {
-			insert = null;
+		pointerdown(event, id) {
+			if (!tools) return;
+			if (event.pointerType === 'mouse' && event.button !== 0) return;
+			if (activeDrag) finishDrag(false);
+			activeDrag = {
+				id,
+				pointerId: event.pointerId,
+				startX: event.clientX,
+				startY: event.clientY,
+				x: event.clientX,
+				y: event.clientY,
+				t: performance.now(),
+				vx: 0,
+				tilt: 0,
+				started: false,
+				ghost: null
+			};
+			window.addEventListener('pointermove', onPointerMove, { passive: false });
+			window.addEventListener('pointerup', onPointerUp);
+			window.addEventListener('pointercancel', onPointerCancel);
+			window.addEventListener('keydown', onDragKeyDown, true);
 		},
 		name
 	};
@@ -123,8 +398,8 @@
 	const at = $derived(breakpointOf(view.width, view.phone));
 </script>
 
-<div class="dn-studio-plate" bind:this={root}>
-	<Proof bind:view {sizes} rows={[1, 2, 3]} {strip}>
+<div class="dn-studio-plate" class:is-fill={fill} bind:this={root}>
+	<Proof bind:view {sizes} rows={[1, 2, 3]} {strip} {fill}>
 		{#snippet plate(box, shown)}
 			<VisualCard
 				definition={draft.definition}
@@ -143,66 +418,38 @@
 			/>
 		{/snippet}
 		{#snippet foot()}
-			<span class="dn-studio-plate__foot">
-				{#if hidden > 0}
-					<Tape look="ink" size="sm">{hiddenLine(hidden, at)}</Tape>
-				{/if}
-				{#if empty}
-					<span>Shows "{emptyLine(empty)}" on Home while its source is empty.</span>
-				{/if}
-			</span>
+			{#if hidden > 0 || empty || tools}
+				<span class="dn-studio-plate__foot">
+					{#if hidden > 0}
+						<Tape look="ink" size="sm">{hiddenLine(hidden, at)}</Tape>
+					{/if}
+					{#if empty}
+						<span>Shows "{emptyLine(empty)}" on Home while its source is empty.</span>
+					{/if}
+					{#if tools && hidden === 0 && !empty}
+						<span>Click a block to inspect it, or drag it anywhere on the card.</span>
+					{/if}
+				</span>
+			{/if}
 		{/snippet}
 	</Proof>
-	{#if tools && draft.block}
-		{@const block = draft.block}
-		{@const label = BLOCK_LABELS[block.kind]}
-		<div class="dn-studio-sel" role="group" aria-label="Selected block">
-			<Tape look="ink" size="sm">{label}</Tape>
-			<span class="dn-studio-sel__tools">
-				<IconButton
-					variant="ghost"
-					size="sm"
-					icon={ArrowUp}
-					label="Move {label} up"
-					onclick={() => draft.move(block.id, -1)}
-				/>
-				<IconButton
-					variant="ghost"
-					size="sm"
-					icon={ArrowDown}
-					label="Move {label} down"
-					onclick={() => draft.move(block.id, 1)}
-				/>
-				<IconButton
-					variant="ghost"
-					size="sm"
-					icon={Trash2}
-					label="Delete {label}"
-					onclick={() => draft.remove(block.id)}
-				/>
-			</span>
-		</div>
-	{/if}
 </div>
 
 <style>
+	.dn-studio-plate {
+		display: flex;
+		flex-direction: column;
+		gap: 0.625rem;
+		min-width: 0;
+	}
+	.dn-studio-plate.is-fill {
+		min-height: 0;
+		height: 100%;
+	}
 	.dn-studio-plate__foot {
 		display: inline-flex;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.5rem;
-	}
-	.dn-studio-plate {
-		display: grid;
-		gap: 0.5rem;
-	}
-	.dn-studio-sel {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-	}
-	.dn-studio-sel__tools {
-		display: inline-flex;
-		gap: 0.125rem;
 	}
 </style>

@@ -2,8 +2,7 @@
 // bar say things the same way.
 
 export const STUDIO_TABS = [
-	{ id: 'add' as const, label: 'Add' },
-	{ id: 'edit' as const, label: 'Edit' },
+	{ id: 'edit' as const, label: 'Inspector' },
 	{ id: 'settings' as const, label: 'Card' }
 ];
 

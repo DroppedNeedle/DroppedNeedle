@@ -118,16 +118,126 @@ async function startPick() {
 }
 
 describe('the Card Studio', () => {
-	it('starts from a template drawn with the library, and adds a block under the selected one', async () => {
+	it('starts from uniform template tiles drawn with the library, and adds a block via Add block', async () => {
 		routes();
 		await openStudio();
 		await expect.element(page.getByRole('button', { name: /^Crate dig/ })).toBeVisible();
+
+		// Every template tile's preview mat shares one uniform height so rows align cleanly.
+		const matHeights = Array.from(
+			document.querySelectorAll<HTMLElement>('.dn-studio-tile__mat')
+		).map((el) => Math.round(el.getBoundingClientRect().height));
+		expect(matHeights.length).toBeGreaterThanOrEqual(5);
+		expect(Math.max(...matHeights) - Math.min(...matHeights)).toBeLessThanOrEqual(2);
+
 		await startPick();
 
 		await expect.element(status()).toHaveTextContent('Started from Pick of the day.');
 		await expect.element(page.getByRole('button', { name: 'Add to Home' })).toBeEnabled();
+		// Inspector and Card are the only two tabs (Add block sits at the top of Inspector).
+		await expect.element(page.getByRole('tab', { name: 'Inspector' })).toBeVisible();
+		await expect.element(page.getByRole('tab', { name: 'Card' })).toBeVisible();
+		expect(page.getByRole('tab', { name: 'Add' }).query()).toBeNull();
+
+		await page.getByRole('button', { name: 'Add block', exact: true }).click();
 		await page.getByRole('button', { name: 'Headline', exact: true }).click();
 		await expect.element(status()).toHaveTextContent('Headline added below Cover.');
+
+		// Clicking a block row in the right-hand Hierarchy expands its inline controls, and clicking again collapses it.
+		const kickerRow = page.getByRole('button', { name: /Kicker/ }).last();
+		await kickerRow.click();
+		await expect.element(kickerRow).toHaveAttribute('aria-expanded', 'true');
+		await expect.element(page.getByRole('textbox', { name: 'Words' })).toBeVisible();
+		await kickerRow.click();
+		await expect.element(kickerRow).toHaveAttribute('aria-expanded', 'false');
+
+		// Switching to Card and clicking a block on the canvas returns to Inspector with that block expanded,
+		// and its Edit source fold never clips source popovers with overflow: hidden.
+		await page.getByRole('tab', { name: 'Card' }).click();
+		await page.getByRole('button', { name: 'Cover block' }).click();
+		await expect
+			.element(page.getByRole('tab', { name: 'Inspector' }))
+			.toHaveAttribute('aria-selected', 'true');
+		const coverRow = page.getByRole('button', { name: /Cover.*Source A/ });
+		await expect.element(coverRow).toHaveAttribute('aria-expanded', 'true');
+		const fold = document.querySelector<HTMLElement>('.dn-studio-edit__source-fold')!;
+		expect(getComputedStyle(fold).overflow).not.toBe('hidden');
+	});
+
+	it('moves a block by click-and-drag on the card and cancels on Escape', async () => {
+		routes();
+		await openStudio();
+		await startPick();
+		const order = () =>
+			Array.from(document.querySelectorAll<HTMLElement>('.dn-vc [data-block]')).map(
+				(node) => node.dataset.block
+			);
+		const before = order();
+		const kicker = document.querySelector<HTMLElement>(
+			'.dn-vc [aria-label="Kicker: Pick of the day"]'
+		)!;
+		const headline = document.querySelector<HTMLElement>('.dn-vc [data-block]:nth-of-type(2)')!;
+		expect(kicker).not.toBeNull();
+		expect(headline).not.toBeNull();
+
+		const kr = kicker.getBoundingClientRect();
+		const hr = headline.getBoundingClientRect();
+
+		// Drag kicker past the bottom of the headline, then cancel with Escape.
+		kicker.dispatchEvent(
+			new PointerEvent('pointerdown', {
+				pointerId: 1,
+				pointerType: 'mouse',
+				button: 0,
+				clientX: kr.left + kr.width / 2,
+				clientY: kr.top + kr.height / 2,
+				bubbles: true
+			})
+		);
+		window.dispatchEvent(
+			new PointerEvent('pointermove', {
+				pointerId: 1,
+				pointerType: 'mouse',
+				clientX: hr.left + hr.width / 2,
+				clientY: hr.bottom + 4,
+				bubbles: true
+			})
+		);
+		window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await expect.element(status()).toHaveTextContent('Move cancelled.');
+		expect(order()).toEqual(before);
+
+		// Now drag kicker past the bottom of the headline and drop to reorder.
+		kicker.dispatchEvent(
+			new PointerEvent('pointerdown', {
+				pointerId: 2,
+				pointerType: 'mouse',
+				button: 0,
+				clientX: kr.left + kr.width / 2,
+				clientY: kr.top + kr.height / 2,
+				bubbles: true
+			})
+		);
+		window.dispatchEvent(
+			new PointerEvent('pointermove', {
+				pointerId: 2,
+				pointerType: 'mouse',
+				clientX: hr.left + hr.width / 2,
+				clientY: hr.bottom + 4,
+				bubbles: true
+			})
+		);
+		window.dispatchEvent(
+			new PointerEvent('pointerup', {
+				pointerId: 2,
+				pointerType: 'mouse',
+				clientX: hr.left + hr.width / 2,
+				clientY: hr.bottom + 4,
+				bubbles: true
+			})
+		);
+		await expect.element(status()).toHaveTextContent('Kicker moved:');
+		expect(order()).not.toEqual(before);
 	});
 
 	it('moves a block from the keyboard and puts it back on Escape', async () => {
